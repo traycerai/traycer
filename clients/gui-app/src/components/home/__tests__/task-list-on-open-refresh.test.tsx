@@ -7,6 +7,7 @@ import {
   USER_ID,
 } from "@/lib/history-composition/test-support/history-answering-peer-integration";
 import {
+  committed,
   heldReply,
   historyServer,
   onePage,
@@ -458,8 +459,7 @@ describe("Task lists outside History read when the person can see them", () => {
     expect(server.queryClient.isFetching()).toBe(1);
     expectQuietList();
 
-    await held.release();
-    expect(server.queryClient.isFetching()).toBe(0);
+    await held.release(server.expectIdle);
     expectQuietList();
   });
 
@@ -496,11 +496,10 @@ describe("Task lists outside History read when the person can see them", () => {
     server.serve(held.reply);
 
     fireEvent.click(refresh);
-    await tick(0);
-    expect(refresh.hasAttribute("disabled")).toBe(true);
+    await committed(() => expect(refresh.hasAttribute("disabled")).toBe(true));
     expect(refresh.querySelector(".lucide-refresh-cw")).toBeNull();
 
-    await held.release();
+    await held.release(server.expectIdle);
     expect(screen.getByText("Couldn't load tasks.")).toBeTruthy();
   });
 });

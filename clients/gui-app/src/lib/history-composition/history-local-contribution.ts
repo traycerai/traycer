@@ -216,6 +216,15 @@ export function historyContribution(
   return holds.has(key) ? PENDING : settled.get(key)?.contribution;
 }
 
+/** What the computer last contributed, whatever is being read since. */
+export function lastHistoryContribution(
+  accountId: string,
+  hostId: string,
+  filters: TaskFilters | null,
+): HistoryHostContribution | undefined {
+  return settled.get(scopeKey(accountId, hostId, filters))?.contribution;
+}
+
 /** The answer to hand to another window; `null` while there is none to give. */
 export function settledHistoryContribution(
   accountId: string,

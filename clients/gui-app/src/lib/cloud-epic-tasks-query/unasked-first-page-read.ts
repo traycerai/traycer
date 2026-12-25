@@ -80,15 +80,18 @@ export async function answerReplacing(
   answer: Promise<ListTasksResponse>,
   page: {
     readonly signal: AbortSignal;
-    /** A cursor read that this one gives way to continues `held`. */
-    readonly isBeingExtended: () => boolean;
+    /**
+     * A cursor read that this one gives way to has started or ended since: the
+     * pages after `held` may be ones the answer cannot be placed before.
+     */
+    readonly wasExtended: () => boolean;
     readonly isStale: () => boolean;
   },
 ): Promise<ListTasksResponse> {
   try {
     const next = await answer;
-    if (page.isBeingExtended()) {
-      throw new Error("More of this task list is being loaded.");
+    if (page.wasExtended()) {
+      throw new Error("More of this task list was loaded meanwhile.");
     }
     const cloudPage = next.completeness?.cloudPage ?? "settled";
     if (cloudPage !== "settled" && cloudPage !== held.completeness?.cloudPage) {

@@ -17,14 +17,19 @@ type RefreshableList = Pick<
 export interface OnScreenList {
   readonly onScreen: boolean;
   /**
-   * Whether it also reads once per interval. A list whose rows are being
-   * picked must not move, so it only reads when shown.
+   * Whether its page is also read once per interval. A list whose rows are
+   * being picked must not move, so it holds the page for every list on it.
    */
   readonly ticks: boolean;
 }
 
+interface TickingList {
+  readonly ticks: boolean;
+  readonly read: () => void;
+}
+
 interface TickingPage {
-  readonly reads: Set<() => void>;
+  readonly lists: Set<TickingList>;
   readonly stop: () => void;
 }
 
@@ -37,25 +42,27 @@ const tickingPages = new Map<string, TickingPage>();
 
 function readPageEveryInterval(
   pageIdentity: string,
-  read: () => void,
+  list: TickingList,
 ): () => void {
   const page = tickingPages.get(pageIdentity) ?? startTicking(pageIdentity);
-  page.reads.add(read);
+  page.lists.add(list);
   return () => {
-    page.reads.delete(read);
-    if (page.reads.size > 0) return;
+    page.lists.delete(list);
+    if (page.lists.size > 0) return;
     page.stop();
     tickingPages.delete(pageIdentity);
   };
 }
 
 function startTicking(pageIdentity: string): TickingPage {
-  const reads = new Set<() => void>();
+  const lists = new Set<TickingList>();
   const page: TickingPage = {
-    reads,
+    lists,
     stop: startVisibleInterval({
-      // Any one of the lists reads the page they share.
-      tick: () => reads.values().next().value?.(),
+      tick: () => {
+        const [anyList, ...others] = lists;
+        if (anyList.ticks && others.every((list) => list.ticks)) anyList.read();
+      },
       intervalMs: TASK_LIST_REFRESH_INTERVAL_MS,
       fireOnShow: false,
     }),
@@ -81,10 +88,11 @@ export function useOnScreenListRefresh(
     if (onScreen) read(SHOWN_LIST_MAX_AGE_MS);
   }, [onScreen, pageIdentity]);
   useEffect(() => {
-    if (!onScreen || !ticks) return;
-    return readPageEveryInterval(pageIdentity, () =>
-      read(TICK_PAGE_MIN_AGE_MS),
-    );
+    if (!onScreen) return;
+    return readPageEveryInterval(pageIdentity, {
+      ticks,
+      read: () => read(TICK_PAGE_MIN_AGE_MS),
+    });
   }, [onScreen, ticks, pageIdentity]);
 }
 

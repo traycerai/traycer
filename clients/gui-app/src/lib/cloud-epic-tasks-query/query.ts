@@ -89,6 +89,7 @@ import {
   type HistoryHostContribution,
 } from "@/lib/history-composition/compose-history-page";
 import {
+  lastHistoryContribution,
   noteHistoryContribution,
   noteUnfilteredHistoryContributionPending,
   readHistoryHostContribution,
@@ -100,14 +101,13 @@ import {
 } from "@/lib/history-search";
 import { dedupSortWorkspaces } from "@/components/home/data/home-page.data";
 import {
+  cloudEpicTasksCursorReadSteps,
   cloudEpicTasksFirstPageDispatchKeepsPages,
   cloudEpicTasksHasPendingReopen,
   cloudEpicTasksPageGeneration,
   cloudEpicTasksPageIdentity,
   cloudEpicTasksPendingReopenSeq,
   completeCloudEpicTasksFirstPageFetch,
-  hasCloudEpicTasksCursorPages,
-  hasInFlightCloudEpicTasksNextPage,
   keepCloudEpicTasksRowsLeavingFirstPage,
   resetCloudEpicTasksPageIdentity,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
@@ -577,6 +577,17 @@ async function readHistoryContributionForPage(
     );
   }
   const unfiltered = options.filters === null;
+  // A read nobody asked for that cannot ask the computer says nothing about
+  // the rows it gave before: they stay, also while it is still opening.
+  const isUnasked =
+    options.abortSignal !== undefined &&
+    unaskedReaderOf(options.abortSignal) !== null;
+  const contributedBefore = (): HistoryHostContribution | null => {
+    const last = isUnasked
+      ? lastHistoryContribution(userId, hostId, options.filters)
+      : undefined;
+    return last?.kind === "contributed" ? last : null;
+  };
   const held: { abandon: (() => void) | null } = { abandon: null };
   const readStartedAt = startUnfilteredHistoryContributionRead();
   try {
@@ -586,6 +597,7 @@ async function readHistoryContributionForPage(
       signal: options.abortSignal,
       onIncomplete: unfiltered
         ? () => {
+            if (contributedBefore() !== null) return;
             held.abandon = noteUnfilteredHistoryContributionPending(
               userId,
               hostId,
@@ -593,6 +605,8 @@ async function readHistoryContributionForPage(
           }
         : null,
     });
+    const kept = contribution.kind === "absent" ? contributedBefore() : null;
+    if (kept !== null) return kept;
     if (unfiltered || readProcessHostRpcTierPlan().pool !== null) {
       noteHistoryContribution(userId, hostId, {
         filters: options.filters,
@@ -841,6 +855,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
       // A read nobody asked for waits for the whole answer: the local half
       // alone is less than the page on screen, and its cloud half can fail.
       const unaskedReader = unaskedReaderOf(signal);
+      const cursorReadSteps = cloudEpicTasksCursorReadSteps(identity);
       const keptUnlessReplaced =
         unaskedReader !== null &&
         held !== undefined &&
@@ -859,11 +874,9 @@ export function cloudEpicTasksFirstPageQueryOptions(
           ? answer
           : answerReplacing(keptUnlessReplaced, answer, {
               signal,
-              isBeingExtended: () =>
+              wasExtended: () =>
                 unaskedReader === "list" &&
-                (hasInFlightCloudEpicTasksNextPage(identity) ||
-                  (replacedPage === undefined &&
-                    hasCloudEpicTasksCursorPages(identity))),
+                cloudEpicTasksCursorReadSteps(identity) !== cursorReadSteps,
               isStale: () =>
                 client.getQueryState(queryKey)?.isInvalidated === true,
             });

@@ -31,7 +31,6 @@ export function OpenEpicInNewWindowDialog(
     tasks,
     query,
     firstPageError,
-    refreshError,
     refetch,
     fetchNextPage,
     hasNextPage,
@@ -80,7 +79,7 @@ export function OpenEpicInNewWindowDialog(
             state={openEpicPickerBodyState({
               rows,
               isLoading: isFirstLoad,
-              isError: firstPageError !== null || refreshError !== null,
+              isError: firstPageError !== null,
               isAvailable: props.flow.isAvailable,
               initialLegRefused,
               hasNextPage,

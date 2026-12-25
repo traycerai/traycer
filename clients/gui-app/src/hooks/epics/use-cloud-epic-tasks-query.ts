@@ -200,14 +200,9 @@ export interface CloudEpicTasksQueryResult {
   /**
    * `query.error`, while there is nothing to show in its place: neither the
    * cached page, nor rows that only a read the list made itself failed to
-   * replace.
+   * replace. A failed {@link refetch} is always stated, over either.
    */
   readonly firstPageError: Error | null;
-  /**
-   * Why the last {@link refetch} of this page left it as it was, a cached page
-   * included.
-   */
-  readonly refreshError: Error | null;
   readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   readonly fetchNextPage: () => void;
   /**
@@ -652,41 +647,39 @@ export function useCloudEpicTasksQueryForClient(
   const nextPageMutation = useMutation<
     ListTasksResponse,
     unknown,
-    NextPageVariables
+    NextPageVariables,
+    () => void
   >({
+    // Until `onSettled`, so the read has not ended before its page is appended.
+    onMutate: ({ identity }) => beginCloudEpicTasksNextPageRead(identity),
+    onSettled: (_page, _error, _variables, releaseNextPage) =>
+      releaseNextPage?.(),
     mutationFn: async (variables) => {
-      const releaseNextPage = beginCloudEpicTasksNextPageRead(
-        variables.identity,
+      const page = await fetchCloudEpicTasksCursorPageByHostId(
+        variables.scope.hostId,
+        variables.scope.userId,
+        {
+          request: variables.request,
+          cursor: variables.cursor,
+          abortSignal: variables.signal,
+          queryClient,
+        },
       );
-      try {
-        const page = await fetchCloudEpicTasksCursorPageByHostId(
-          variables.scope.hostId,
-          variables.scope.userId,
-          {
-            request: variables.request,
-            cursor: variables.cursor,
-            abortSignal: variables.signal,
-            queryClient,
-          },
-        );
-        const cursor = resolveNextCursor(page);
-        if (
-          variables.visitedCursors !== null &&
-          page.hasMore &&
-          (cursor === null || variables.visitedCursors.has(cursor))
-        ) {
-          throw new HostRpcError({
-            code: "RPC_ERROR",
-            message: "History pagination did not return a new cursor.",
-            requestId: "history-select-all",
-            method: "epic.listTasks",
-            fatalDetails: null,
-          });
-        }
-        return page;
-      } finally {
-        releaseNextPage();
+      const cursor = resolveNextCursor(page);
+      if (
+        variables.visitedCursors !== null &&
+        page.hasMore &&
+        (cursor === null || variables.visitedCursors.has(cursor))
+      ) {
+        throw new HostRpcError({
+          code: "RPC_ERROR",
+          message: "History pagination did not return a new cursor.",
+          requestId: "history-select-all",
+          method: "epic.listTasks",
+          fatalDetails: null,
+        });
       }
+      return page;
     },
     onSuccess: (page, variables) => {
       if (
@@ -1360,7 +1353,6 @@ export function useCloudEpicTasksQueryForClient(
       presentsCachedPage: false,
       firstPagePending: false,
       firstPageError: null,
-      refreshError: null,
       filterUnsupported,
       fetchNextPage,
       nextCursor: null,
@@ -1392,7 +1384,6 @@ export function useCloudEpicTasksQueryForClient(
       presentsCachedPage,
       refreshError,
     ),
-    refreshError,
     filterUnsupported: null,
     fetchNextPage,
     nextCursor: lastNextCursor,
@@ -1578,8 +1569,8 @@ function statedFirstPageError(
   presentsCachedPage: boolean,
   refreshError: Error | null,
 ): Error | null {
-  if (presentsCachedPage) return null;
-  return query.data === undefined ? query.error : refreshError;
+  if (query.data === undefined && !presentsCachedPage) return query.error;
+  return refreshError;
 }
 
 function collectPageTasks(

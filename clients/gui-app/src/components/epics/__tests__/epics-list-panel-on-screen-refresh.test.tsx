@@ -9,9 +9,11 @@ import {
   USER_ID,
 } from "@/lib/history-composition/test-support/history-answering-peer-integration";
 import {
+  committed,
   computerHistoryServer,
   heldReply,
   historyServer,
+  historyServerWithAppRetries,
   onePage,
   row,
   tick,
@@ -39,6 +41,7 @@ import type {
   ListTasksRequest,
   ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   EpicsListPanel,
@@ -50,6 +53,7 @@ import { observeOwnHistoryRecordChange } from "@/hooks/home/use-optimistic-activ
 import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import {
   completeLocalHistoryRead,
+  incompleteLocalHistoryRead,
   preservedCloudLocalHistoryRow,
   settledComputerCloudPageAt16,
   settledPoolTailPageAt16,
@@ -58,7 +62,16 @@ import {
   HISTORY_SEARCH_DEBOUNCE_MS,
   parseHistorySearch,
 } from "@/lib/history-search";
+import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import {
+  historyReplicaAddress,
+  historyReplicaService,
+} from "@/lib/view-replica/history-replica";
 import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
+import {
+  hasInFlightCloudEpicTasksNextPage,
+  useCloudEpicTasksPagesStore,
+} from "@/stores/epics/cloud-epic-tasks-pages-store";
 
 /** Past the activity layer's debounce. */
 const AFTER_ACTIVITY_DEBOUNCE_MS = 1_000;
@@ -156,6 +169,12 @@ async function mountPanel(
     showPane: (visible) => view.rerender(inPane(visible)),
     unmount: view.unmount,
   };
+}
+
+/** Ticks to times counted from now: waiting for a read moves the clock. */
+function clockFromNow(): (ms: number) => Promise<void> {
+  const start = Date.now();
+  return (ms) => tick(start + ms - Date.now());
 }
 
 function ownActivity(taskId: string): void {
@@ -368,6 +387,38 @@ describe("History reads its page while it is on screen", () => {
     expect(screen.getByText("listed")).toBeTruthy();
   });
 
+  it("states a failed Refresh over a saved copy until one succeeds", async () => {
+    const server = await historyServer(unavailable);
+    await viewReplicaStore.warm(USER_ID);
+    const address = historyReplicaAddress(
+      USER_ID,
+      POOL_HOST_ID,
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    if (address === null) throw new Error("Missing replica address");
+    viewReplicaStore.write(
+      historyReplicaService,
+      address,
+      settledPoolHistoryPage([row("saved")], false, undefined),
+      { observedAt: Date.now(), sourceGeneration: null },
+    );
+    await mountPanel(server, {});
+    const error = () => screen.queryByTestId("epics-list-error");
+    expect(screen.getByText("saved")).toBeTruthy();
+    expect(error()).toBeNull();
+
+    await refreshByHand(server);
+    expect(error()).not.toBeNull();
+
+    server.serve(onePage);
+    // Past the spinner's minimum, during which the button takes no press.
+    await tick(1_000);
+    await refreshByHand(server);
+    expect(error()).toBeNull();
+    expect(screen.getByText("listed")).toBeTruthy();
+    expect(screen.queryByText("saved")).toBeNull();
+  });
+
   it("does not retry a failed first load on the timer", async () => {
     const server = await historyServer(unavailable);
     await mountPanel(server, {});
@@ -396,6 +447,46 @@ describe("History reads its page while it is on screen", () => {
     expect(server.reads()).toHaveLength(before + 1);
   });
 
+  it.each(["History", "the sidebar"])(
+    "holds the page the sidebar shows while History selects, $0 on it first",
+    async (first) => {
+      const server = await historyServer(onePage);
+      const panel = historyPanelElement(
+        server.queryClient,
+        server.binding,
+        parseHistorySearch({}),
+      );
+      const inPane = (visible: boolean): ReactElement =>
+        createElement(
+          PaneVisibilityContext.Provider,
+          { value: visible },
+          panel,
+        );
+      const sidebar = phoneSidebar(server, true);
+      if (first === "the sidebar") render(sidebar);
+      const history = render(inPane(true));
+      if (first === "History") render(sidebar);
+      await server.settle();
+      await startSelecting();
+      const before = server.reads().length;
+
+      await tick(15_000);
+      await tick(15_000);
+      expect(server.reads()).toHaveLength(before);
+
+      await press("Cancel");
+      await tick(15_000);
+      expect(server.reads()).toHaveLength(before + 1);
+
+      await startSelecting();
+      history.rerender(inPane(false));
+      await tick(15_000);
+      expect(server.reads()).toHaveLength(before + 2);
+      await tick(15_000);
+      expect(server.reads()).toHaveLength(before + 3);
+    },
+  );
+
   it("leaves Select tasks enabled during a re-read", async () => {
     const server = await historyServer(onePage);
     await mountPanel(server, {});
@@ -413,7 +504,7 @@ describe("History reads its page while it is on screen", () => {
         .getByRole("menuitem", { name: "Select tasks" })
         .getAttribute("aria-disabled"),
     ).toBeNull();
-    await held.release();
+    await held.release(server.expectIdle);
   });
 
   it("keeps saying nothing matches while an empty filtered list is re-read", async () => {
@@ -432,7 +523,7 @@ describe("History reads its page while it is on screen", () => {
     expect(server.queryClient.isFetching()).toBe(1);
     expect(screen.getByTestId("epics-list-filtered-empty")).toBeTruthy();
     expect(screen.queryByTestId("epics-list-filter-loading")).toBeNull();
-    await held.release();
+    await held.release(server.expectIdle);
   });
 
   it("lets a running Select all hold every task through a re-read", async () => {
@@ -459,8 +550,8 @@ describe("History reads its page while it is on screen", () => {
         .map((read) => read.cursor),
     ).toEqual([undefined, "page-two"]);
 
-    await reread.release();
-    await cursorRead.release();
+    await reread.release(() => expect(server.queryClient.isFetching()).toBe(0));
+    await cursorRead.release(server.expectIdle);
 
     expect(screen.getByRole("button", { name: "Deselect all" })).toBeTruthy();
     for (const id of ["top", "bottom", "older"])
@@ -492,11 +583,71 @@ describe("History reads its page while it is on screen", () => {
         .map((read) => read.cursor),
     ).toEqual([undefined, "page-two"]);
 
-    await reread.release();
-    await cursorRead.release();
+    await reread.release(() => expect(server.queryClient.isFetching()).toBe(0));
+    await cursorRead.release(server.expectIdle);
 
     for (const id of ["top", "bottom", "older"])
       expect(screen.getByText(id)).toBeTruthy();
+  });
+
+  it("keeps the rows of a Show more that started and landed inside a tick's read", async () => {
+    const server = await historyServer(shortFirstPage);
+    await mountPanel(server, {});
+    // Its bottom row is on neither the page it replaces nor a loaded one, so
+    // applying it would clear the loaded rows.
+    const reread = heldReply(() =>
+      Promise.resolve(
+        settledPoolHistoryPage([row("top"), row("unseen")], true, "page-two"),
+      ),
+    );
+    server.serve((params) =>
+      params.cursor === undefined
+        ? reread.reply(params)
+        : shortFirstPage(params),
+    );
+    await tick(15_000);
+    await showMore();
+    await committed(() => expect(server.queryClient.isMutating()).toBe(0));
+    expect(screen.getByText("older")).toBeTruthy();
+
+    await reread.release(server.expectIdle);
+    for (const id of ["top", "bottom", "older"])
+      expect(screen.getByText(id)).toBeTruthy();
+
+    server.serve(newTaskOnTop);
+    const before = server.reads().length;
+    await tick(15_000);
+    await server.settle();
+    expect(server.reads()).toHaveLength(before + 1);
+    for (const id of ["new", "top", "bottom", "older"])
+      expect(screen.getByText(id)).toBeTruthy();
+  });
+
+  it("counts a cursor read as in flight until its page is appended", async () => {
+    const server = await historyServer(shortFirstPage);
+    await mountPanel(server, {});
+    const inFlightAsAppended: Array<{ identity: string; inFlight: boolean }> =
+      [];
+    const unsubscribe = useCloudEpicTasksPagesStore.subscribe(
+      (state, previous) => {
+        for (const [identity, pages] of Object.entries(state.pagesByIdentity)) {
+          if (pages === previous.pagesByIdentity[identity]) continue;
+          inFlightAsAppended.push({
+            identity,
+            inFlight: hasInFlightCloudEpicTasksNextPage(identity),
+          });
+        }
+      },
+    );
+
+    await showMore();
+    await committed(server.expectIdle);
+    unsubscribe();
+
+    expect(inFlightAsAppended.map((page) => page.inFlight)).toEqual([true]);
+    expect(
+      hasInFlightCloudEpicTasksNextPage(inFlightAsAppended[0].identity),
+    ).toBe(false);
   });
 
   it("sends no tick while a cursor read is in flight", async () => {
@@ -514,7 +665,7 @@ describe("History reads its page while it is on screen", () => {
     await tick(15_000);
     expect(server.reads()).toHaveLength(before);
 
-    await cursorRead.release();
+    await cursorRead.release(server.expectIdle);
     await tick(15_000);
     expect(server.reads()).toHaveLength(before + 1);
   });
@@ -542,7 +693,7 @@ describe("History reads its page while it is on screen", () => {
       expect(screen.getByText("old")).toBeTruthy();
       expect(statements()).toEqual([]);
 
-      await cloudHalf.release();
+      await cloudHalf.release(server.expectIdle);
       expect(
         screen.getByText(answer === "failure" ? "old" : "newer"),
       ).toBeTruthy();
@@ -581,6 +732,90 @@ describe("History reads its page while it is on screen", () => {
     expect(server.reads()).toHaveLength(before + 1);
     expect(screen.getByText("shared")).toBeTruthy();
     expect(statements()).toEqual([]);
+  });
+
+  /** The computer's answer with one row that the cloud page does not have. */
+  const oneLocalRow = () =>
+    completeLocalHistoryRead(
+      [],
+      [preservedCloudLocalHistoryRow("orphan", "Orphan", 100, 1)],
+      [],
+    );
+  const unreadable = (): never => {
+    throw new Error("local history unavailable");
+  };
+  const newCloudPage: Reply = () =>
+    Promise.resolve(settledPoolHistoryPage([row("newer")], false, undefined));
+
+  it.each([
+    {
+      tick: "fails to read it, beside a new cloud page",
+      local: unreadable,
+      cloud: newCloudPage,
+      shown: ["newer", "Orphan"],
+    },
+    {
+      tick: "reads neither half",
+      local: unreadable,
+      cloud: unavailable,
+      shown: ["listed", "Orphan"],
+    },
+    {
+      tick: "reads that it has none",
+      local: () => completeLocalHistoryRead([], [], []),
+      cloud: newCloudPage,
+      shown: ["newer"],
+    },
+  ])(
+    "shows the computer's rows it last gave when a tick $tick",
+    async ({ local, cloud, shown }) => {
+      const server = await historyServer(onePage);
+      server.serveLocalHistory(oneLocalRow);
+      await mountPanel(server, {});
+      expect(screen.getByText("Orphan")).toBeTruthy();
+      server.serveLocalHistory(local);
+      server.serve(cloud);
+      const before = server.reads().length;
+
+      await tick(15_000);
+      await server.settle();
+
+      expect(server.reads()).toHaveLength(before + 1);
+      expect(
+        ["listed", "newer", "Orphan"].filter(
+          (title) => screen.queryByText(title) !== null,
+        ),
+      ).toEqual(shown);
+      expect(statements()).toEqual([]);
+    },
+  );
+
+  it("shows the computer's rows while a tick waits for its store to open", async () => {
+    const server = await historyServer(onePage);
+    server.serveLocalHistory(oneLocalRow);
+    await mountPanel(server, {});
+    let open: () => void = () => undefined;
+    const opened = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let asked = 0;
+    server.serveLocalHistory(() => {
+      asked += 1;
+      // The read that waits for the store is held until the test opens it.
+      return asked === 1
+        ? incompleteLocalHistoryRead(true)
+        : opened.then(oneLocalRow);
+    });
+
+    await tick(15_000);
+
+    expect(asked).toBe(2);
+    expect(screen.getByText("Orphan")).toBeTruthy();
+    expect(screen.getByText("listed")).toBeTruthy();
+    expect(statements()).toEqual([]);
+    open();
+    await server.settle();
+    expect(screen.getByText("Orphan")).toBeTruthy();
   });
 
   it("keeps every loaded row for a list that mounts after a failed tick", async () => {
@@ -633,18 +868,20 @@ describe("History reads its page while it is on screen", () => {
         panel,
       );
     const view = render(searching(""));
-    const search = async (query: string): Promise<void> => {
+    const search = async (query: string, landed: () => void): Promise<void> => {
       view.rerender(searching(query));
       await tick(HISTORY_SEARCH_DEBOUNCE_MS);
-      await tick(0);
+      await committed(landed);
     };
+    const listed = (title: string) => () =>
+      expect(screen.getByText(title)).toBeTruthy();
     // The tray keeps the unsearched page observed, as it does in the app.
     renderHook(() => useTrayEpicsSource(), {
       wrapper: makeWrapper(server.queryClient, server.binding),
     });
     await server.settle();
-    await search("beta");
-    await search("");
+    await search("beta", listed("beta"));
+    await search("", listed("listed"));
     const refresh = heldReply(unavailable);
     server.serve((params) =>
       params.filters?.query === undefined
@@ -653,15 +890,16 @@ describe("History reads its page while it is on screen", () => {
     );
     openMoreMenu();
     fireEvent.click(screen.getByTestId("epics-list-refresh"));
-    await tick(0);
-    await search("beta");
+    await committed(() => expect(server.queryClient.isFetching()).toBe(1));
+    await search("beta", listed("beta"));
 
-    await refresh.release();
+    await refresh.release(server.expectIdle);
     expect(screen.getByText("beta")).toBeTruthy();
     expect(screen.queryByTestId("epics-list-error")).toBeNull();
 
-    await search("");
-    expect(screen.getByTestId("epics-list-error")).toBeTruthy();
+    await search("", () =>
+      expect(screen.getByTestId("epics-list-error")).toBeTruthy(),
+    );
   });
 
   it("keeps a failed Refresh's error on screen while Retry runs", async () => {
@@ -674,12 +912,13 @@ describe("History reads its page while it is on screen", () => {
       const held = heldReply(answer);
       server.serve(held.reply);
       fireEvent.click(screen.getByTestId("epics-list-error-retry"));
-      await tick(0);
+      await committed(() =>
+        expect(
+          screen.getByTestId("epics-list-refresh").getAttribute("aria-busy"),
+        ).toBe("true"),
+      );
       expect(error()).not.toBeNull();
-      expect(
-        screen.getByTestId("epics-list-refresh").getAttribute("aria-busy"),
-      ).toBe("true");
-      await held.release();
+      await held.release(server.expectIdle);
     };
 
     await retry(unavailable);
@@ -717,24 +956,26 @@ describe("History reads its page while it is on screen", () => {
   });
 
   it("waits a whole interval after a tick whose read failed", async () => {
-    const server = await historyServer(onePage);
+    const server = await historyServerWithAppRetries(onePage);
+    const tickUntil = clockFromNow();
     await mountPanel(server, {});
     server.serve(unavailable);
-    await tick(5_000);
+    await tickUntil(5_000);
     render(phoneSidebar(server, true));
-    await tick(0);
-    await tick(10_000);
+    await server.settle();
+    await tickUntil(15_000);
     const afterFirstTick = server.reads().length;
 
-    await tick(14_900);
+    await tickUntil(29_900);
     expect(server.reads()).toHaveLength(afterFirstTick);
 
-    await tick(100);
+    await tickUntil(30_000);
     expect(server.reads()).toHaveLength(afterFirstTick + 1);
   });
 
   it("attempts one read per interval for two lists on one page, failed ones too", async () => {
-    const server = await historyServer(onePage);
+    const server = await historyServerWithAppRetries(onePage);
+    const tickUntil = clockFromNow();
     render(
       historyPanelElement(
         server.queryClient,
@@ -742,14 +983,14 @@ describe("History reads its page while it is on screen", () => {
         parseHistorySearch({}),
       ),
     );
-    await tick(0);
+    await server.settle();
     // Exactly half an interval apart, where neither list's own timer would find
-    // the other's read fresh. Only flushes, so the clock does not drift.
-    await tick(7_500);
+    // the other's read fresh.
+    await tickUntil(7_500);
     render(phoneSidebar(server, true));
-    await tick(0);
+    await server.settle();
     server.serve(unavailable);
-    await tick(7_500);
+    await tickUntil(15_000);
     const before = server.reads().length;
 
     await tick(60_000);
