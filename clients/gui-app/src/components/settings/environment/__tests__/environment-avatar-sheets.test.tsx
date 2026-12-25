@@ -1,6 +1,7 @@
 import { type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -14,7 +15,11 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
@@ -40,6 +45,7 @@ import {
 } from "@/lib/attachments/transcript-image-bytes-store";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { invalidateSpriteSheetReads } from "@/hooks/environment/use-sprite-sheet-queries";
 import {
   clearSpriteSheetImages,
   readHeldSpriteSheet,
@@ -53,6 +59,7 @@ const REMOVE = "environment.configuration.spriteSheets.remove";
 const ENVIRONMENT_ID = "env-1";
 const ROBOTS = "robots.avatars-4x2.png";
 const CATS = "cats.avatars-2x2.webp";
+const DOGS = "dogs.avatars-2x2.webp";
 
 type RemoveRequest = RequestOfMethod<HostRpcRegistry, typeof REMOVE>;
 type RemoveAnswer = ResponseOfMethod<HostRpcRegistry, typeof REMOVE>;
@@ -61,9 +68,16 @@ const bound = vi.hoisted(
   (): {
     binding: RealSignInBinding["binding"] | null;
     source: TaskSpriteSheetSource | null;
+    viewing: HostClient<HostRpcRegistry> | null;
     images: Map<string, LoadedSpriteSheet>;
     readHosts: readonly HostClient<HostRpcRegistry>[];
-  } => ({ binding: null, source: null, images: new Map(), readHosts: [] }),
+  } => ({
+    binding: null,
+    source: null,
+    viewing: null,
+    images: new Map(),
+    readHosts: [],
+  }),
 );
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
@@ -71,6 +85,9 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 }));
 // Which computer the sheets are asked of, and their images, have their own
 // reads; this file needs a computer that is known and images that are held.
+vi.mock("@/hooks/environment/team/use-team-viewing-host", () => ({
+  useTeamViewingHost: () => ({ client: bound.viewing }),
+}));
 vi.mock("@/components/task-bots/use-task-sprite-sheet-source", () => ({
   useTaskSpriteSheetSource: () => bound.source,
   useEnvironmentSpriteSheet: (_environmentId: string, fileName: string) =>
@@ -80,47 +97,43 @@ vi.mock("@/hooks/environment/use-sprite-sheet-read-hosts", () => ({
   useSpriteSheetReadHosts: () => bound.readHosts,
 }));
 
-interface Mounted {
-  readonly signIn: RealSignInBinding;
+interface Sheet {
+  readonly fileName: string;
+  readonly columns: number;
+  readonly rows: number;
+}
+
+interface Computer {
+  readonly client: HostClient<HostRpcRegistry>;
   readonly removed: RemoveRequest[];
   /** How many times the environment's sheets have been read. */
   readonly listReads: () => number;
-  /** The person's role on the team changes while the page stays open. */
-  readonly becomes: (role: ConfigurationRole) => void;
+  /** Whether the computer holds the environment, from its next list read. */
+  readonly serves: (served: boolean) => void;
 }
 
-let mounted: Mounted | null = null;
-
 /**
- * The section on a team's page, read as `role`, on a computer whose
- * environment holds `sheets` and that gives `answer` to a removal.
+ * A computer reached at `entry` whose environment holds `sheets` and that
+ * gives `answer` to a removal.
  */
-async function renderSection(options: {
-  readonly role: ConfigurationRole;
-  readonly sheets: readonly {
-    fileName: string;
-    columns: number;
-    rows: number;
-  }[];
-  readonly answer: RemoveAnswer;
-}): Promise<Mounted> {
-  const signIn = await createRealSignInBinding();
-  bound.binding = signIn.binding;
-  let role = options.role;
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
+function computerHolding(
+  entry: HostDirectoryEntry,
+  sheets: readonly Sheet[],
+  answer: RemoveAnswer,
+): Computer {
   const removed: RemoveRequest[] = [];
   let listReads = 0;
+  let serving = true;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "avatar-sheets",
     handlers: {
       [LIST]: () => {
         listReads += 1;
+        if (!serving) return Promise.resolve({ outcome: "not_served" });
         return Promise.resolve({
           outcome: "listed",
-          sheets: options.sheets.map((sheet) => ({
+          sheets: sheets.map((sheet) => ({
             ...sheet,
             sha256: "a".repeat(64),
             byteLength: 10,
@@ -130,28 +143,62 @@ async function renderSection(options: {
       },
       [REMOVE]: (request) => {
         removed.push(request);
-        return Promise.resolve(options.answer);
+        return Promise.resolve(answer);
       },
     },
   });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) =>
-      hostId === mockRemoteHostEntry.hostId ? mockRemoteHostEntry : null,
+    findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
     messenger,
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  recordNegotiatedHostManifest(mockRemoteHostEntry.hostId, {
+  recordNegotiatedHostManifest(entry.hostId, {
     [LIST]: { major: 1, minor: 0 },
     [REMOVE]: { major: 1, minor: 0 },
   });
-  const client = spine.createRequester(mockRemoteHostEntry);
-  bound.readHosts = [client];
+  return {
+    client: spine.createRequester(entry),
+    removed,
+    listReads: () => listReads,
+    serves: (served) => {
+      serving = served;
+    },
+  };
+}
+
+interface Mounted extends Omit<Computer, "client"> {
+  readonly signIn: RealSignInBinding;
+  /** The person's role on the team changes while the page stays open. */
+  readonly becomes: (role: ConfigurationRole) => void;
+}
+
+let queryClient: QueryClient;
+let mounted: Mounted | null = null;
+
+/**
+ * The section on a team's page, read as `role`, with the app's own computer
+ * holding `sheets` and giving `answer` to a removal.
+ */
+async function renderSection(options: {
+  readonly role: ConfigurationRole;
+  readonly sheets: readonly Sheet[];
+  readonly answer: RemoveAnswer;
+}): Promise<Mounted> {
+  const signIn = await createRealSignInBinding();
+  bound.binding = signIn.binding;
+  let role = options.role;
+  const computer = computerHolding(
+    mockRemoteHostEntry,
+    options.sheets,
+    options.answer,
+  );
+  bound.readHosts = [computer.client];
   bound.source = {
-    client,
+    client: computer.client,
     hostId: mockRemoteHostEntry.hostId,
     environmentId: null,
     supported: false,
@@ -176,8 +223,9 @@ async function renderSection(options: {
   await screen.findByRole("heading", { name: "Avatar sheets" });
   return {
     signIn,
-    removed,
-    listReads: () => listReads,
+    removed: computer.removed,
+    listReads: computer.listReads,
+    serves: computer.serves,
     becomes: (next) => {
       role = next;
       view.rerender(<EnvironmentAvatarSheets />);
@@ -206,6 +254,9 @@ const TWO_SHEETS = [
 ];
 
 beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
   URL.createObjectURL = () => "blob:sheet";
   URL.revokeObjectURL = () => undefined;
   installTranscriptImageBytesBackend(createMemoryTranscriptImageBytesBackend());
@@ -217,6 +268,7 @@ afterEach(() => {
   mounted = null;
   bound.binding = null;
   bound.source = null;
+  bound.viewing = null;
   bound.images.clear();
   bound.readHosts = [];
   clearSpriteSheetImages();
@@ -308,6 +360,60 @@ describe("an environment's avatar sheets in settings", () => {
     mounted.becomes("viewer");
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mounted.removed).toEqual([]);
+  });
+
+  it("lists and removes on the team computer Settings is showing, not the app's", async () => {
+    const team = computerHolding(
+      mockLocalHostEntry,
+      [{ fileName: DOGS, columns: 2, rows: 2 }],
+      { outcome: "removed" },
+    );
+    bound.viewing = team.client;
+    mounted = await renderSection({
+      role: "editor",
+      sheets: TWO_SHEETS,
+      answer: { outcome: "removed" },
+    });
+
+    expect(
+      screen.getAllByRole("listitem").map((row) => row.textContent),
+    ).toEqual(["dogsRemove"]);
+    expect(team.listReads()).toBe(1);
+    expect(mounted.listReads()).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove dogs" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+
+    await waitFor(() =>
+      expect(team.removed).toEqual([
+        { environmentId: ENVIRONMENT_ID, fileName: DOGS },
+      ]),
+    );
+    expect(mounted.removed).toEqual([]);
+  });
+
+  it("does not reopen a confirmation when a list that went away comes back", async () => {
+    mounted = await renderSection({
+      role: "editor",
+      sheets: TWO_SHEETS,
+      answer: { outcome: "removed" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove cats" }));
+    await screen.findByRole("dialog");
+
+    mounted.serves(false);
+    await act(() => invalidateSpriteSheetReads(queryClient));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("heading", { name: "Avatar sheets", hidden: true }),
+      ).toBeNull(),
+    );
+    mounted.serves(true);
+    await act(() => invalidateSpriteSheetReads(queryClient));
+    await screen.findByRole("heading", { name: "Avatar sheets", hidden: true });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(mounted.removed).toEqual([]);
   });
 

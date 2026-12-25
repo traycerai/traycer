@@ -24,7 +24,9 @@ import {
   SPRITE_SHEETS_REMOVE_METHOD,
   useSpriteSheetRemove,
 } from "@/hooks/environment/use-sprite-sheet-remove-mutation";
+import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
 import { spriteCellCrop } from "@/lib/task-bots/sprite-sheet";
 import {
@@ -49,8 +51,12 @@ export function EnvironmentAvatarSheets(): ReactNode {
   const source = useConfigurationSource();
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const canEdit = useCanEditConfiguration();
-  // The computer a task's sheet menus ask when no task's session names one.
-  const { client, hostId } = useTaskSpriteSheetSource(null);
+  // The computer this page is showing for the team; with none picked, the
+  // one a task's sheet menus ask when no task's session names one.
+  const viewing = useTeamViewingHost();
+  const fallback = useTaskSpriteSheetSource(null);
+  const client = viewing.client ?? fallback.client;
+  const { hostId } = useReactiveHostReadiness(client);
   const listed = useHostSupportsMethod(hostId, {
     method: SPRITE_SHEETS_LIST_METHOD,
     environmentId,
@@ -63,12 +69,15 @@ export function EnvironmentAvatarSheets(): ReactNode {
   const readHosts = useSpriteSheetReadHosts(null, environmentId);
   const remove = useSpriteSheetRemove(client);
   const [removing, setRemoving] = useState<string | null>(null);
-  if (environmentId === null || list.data?.outcome !== "listed") return null;
-  const { sheets } = list.data;
+  const sheets =
+    environmentId !== null && list.data?.outcome === "listed"
+      ? list.data.sheets
+      : null;
   const mayRemove = canEdit && removable;
-  // A confirmation left open by someone who may no longer remove is
-  // withdrawn, so it cannot come back with the right to remove.
-  if (removing !== null && !mayRemove) setRemoving(null);
+  // A confirmation left open by someone who may no longer remove, or whose
+  // list is gone, is withdrawn: it cannot come back with either.
+  if (removing !== null && (!mayRemove || sheets === null)) setRemoving(null);
+  if (environmentId === null || sheets === null) return null;
   return (
     <section
       aria-labelledby="environment-avatar-sheets-heading"
