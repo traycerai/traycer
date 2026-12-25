@@ -29,6 +29,7 @@ import {
   CanvasCommentPointPins,
   CanvasCommentsControl,
 } from "./canvas-comments";
+import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { getActiveTileOwner } from "@/stores/active-tile-owner";
@@ -156,7 +157,7 @@ export function CanvasSelectionProvider(
   const queryClient = useQueryClient();
   const paneFocused = usePaneFocused();
   const docked = use(TileDockContext) !== null;
-  const commentsEnabled = useFrameCommentsEnabled() && props.viewOnly !== true;
+  const commentsEnabled = useFrameCommentsEnabled();
   const [commentMessage, setCommentMessage] = useState<string | null>(null);
   const openComment = useCallback(
     async (selection: CanvasSelection): Promise<void> => {
@@ -524,59 +525,54 @@ export function CanvasSelectionProvider(
             fullscreenBoard={fullscreenBoard}
           />
         ) : null,
-      renderCommentDraft: () =>
-        props.viewOnly === true ? null : (
-          <AnchoredDraftPopover
-            epicId={epicId}
-            artifactId={artifactId}
-            {...owner}
-            hostClient={hostClient}
-            onCreated={() => undefined}
-            onClosed={() => {
-              // On a phone the box is not beside the element, so an outline
-              // left after it would mark nothing.
-              if (
-                docked &&
-                registry.view?.commenting === true &&
-                holdsElement()
-              )
-                dropElement();
-            }}
-            onTidInserted={adoptInsertedTid}
-            stamper={stamper}
-            keepInView={({ selection }) => {
-              if (selection === null) return;
-              const locator = frameLocator(selection.element);
-              if (locator !== null)
-                void registry
-                  .get(selection.boardPath)
-                  .bridge?.keepElementInView(locator);
-            }}
-            captureFrameDocument={(path) => {
-              const filed = filedDocuments.current.get(path);
-              if (filed === undefined) return () => false;
-              const { bridge } = filed;
-              const listed = registry.get(path).bridge !== null;
-              const live = bridge.servedDocumentGeneration();
-              const generation = listed ? live : filed.generation;
-              // A listed board that reloaded since it was filed, or a page
-              // about to be taken off the list: only staying on the list tells
-              // them apart.
-              const mustStayListed = listed && live !== filed.generation;
-              return () =>
-                generation !== null &&
-                filedDocuments.current.get(path)?.bridge === bridge &&
-                bridge.servedDocumentGeneration() === generation &&
-                (!mustStayListed || registry.get(path).bridge === bridge);
-            }}
-            sendToChat={{
-              scope,
-              frameFor: (path) => registry.get(path).frame,
-              authorityFor: (path) =>
-                canvasSourceAuthority(registry.get(path).source),
-            }}
-          />
-        ),
+      renderCommentDraft: () => (
+        <AnchoredDraftPopover
+          epicId={epicId}
+          artifactId={artifactId}
+          {...owner}
+          hostClient={hostClient}
+          onCreated={() => undefined}
+          onClosed={() => {
+            // On a phone the box is not beside the element, so an outline
+            // left after it would mark nothing.
+            if (docked && registry.view?.commenting === true && holdsElement())
+              dropElement();
+          }}
+          onTidInserted={adoptInsertedTid}
+          stamper={stamper}
+          keepInView={({ selection }) => {
+            if (selection === null) return;
+            const locator = frameLocator(selection.element);
+            if (locator !== null)
+              void registry
+                .get(selection.boardPath)
+                .bridge?.keepElementInView(locator);
+          }}
+          captureFrameDocument={(path) => {
+            const filed = filedDocuments.current.get(path);
+            if (filed === undefined) return () => false;
+            const { bridge } = filed;
+            const listed = registry.get(path).bridge !== null;
+            const live = bridge.servedDocumentGeneration();
+            const generation = listed ? live : filed.generation;
+            // A listed board that reloaded since it was filed, or a page
+            // about to be taken off the list: only staying on the list tells
+            // them apart.
+            const mustStayListed = listed && live !== filed.generation;
+            return () =>
+              generation !== null &&
+              filedDocuments.current.get(path)?.bridge === bridge &&
+              bridge.servedDocumentGeneration() === generation &&
+              (!mustStayListed || registry.get(path).bridge === bridge);
+          }}
+          sendToChat={{
+            scope,
+            frameFor: (path) => registry.get(path).frame,
+            authorityFor: (path) =>
+              canvasSourceAuthority(registry.get(path).source),
+          }}
+        />
+      ),
       renderTextUndo: (store) =>
         props.viewOnly === true ? null : (
           <CanvasTextUndo
@@ -768,7 +764,7 @@ export function CanvasSelectionProvider(
       },
       renderOverlay: (path, editing) => (
         <>
-          {editing && props.viewOnly !== true ? (
+          {editing ? (
             <CanvasEditingOverlay
               scope={scope}
               {...owner}
@@ -913,7 +909,13 @@ export function CanvasSelectionProvider(
             : (event) => copySelectedText(event, artifactId)
         }
       >
-        {props.children}
+        <CanvasCommentedSpotProvider
+          epicId={epicId}
+          artifactId={artifactId}
+          owner={owner}
+        >
+          {props.children}
+        </CanvasCommentedSpotProvider>
         <CanvasCommentIndex
           scope={scope}
           registry={registry}

@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type {
@@ -1097,6 +1098,29 @@ describe("<SharingPanel /> My agents", () => {
       const text = await hintText();
       expect(text).toContain("makes all of your agents on this task private");
       expect(text).not.toContain("threads and workers");
+    });
+
+    it("opens on a finger's tap, and closes on a tap elsewhere", async () => {
+      testState.sharingDefaultSupported = true;
+      renderSharingPanel();
+      const user = userEvent.setup();
+
+      await user.pointer({
+        keys: "[TouchA]",
+        target: screen.getByTestId("epic-sharing-my-agents-hint"),
+      });
+      // Read once the whole tap is over: the click it ends in must not close it.
+      expect(screen.getByRole("tooltip").textContent).toContain(
+        "your agents on this task",
+      );
+
+      await user.pointer({
+        keys: "[TouchA]",
+        target: screen.getByText("Share my agents"),
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("tooltip")).toBeNull();
+      });
     });
   });
 

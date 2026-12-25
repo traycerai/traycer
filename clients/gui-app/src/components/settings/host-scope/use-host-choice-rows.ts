@@ -37,10 +37,16 @@ export function useHostChoiceRows(input: HostChoiceRowsInput): {
     if (expanded) return { ...projection, openingIds };
     const permitted = new Set(choices.map((row) => row.hostId));
     const ids = new Set<string>();
-    if (selectedId !== null && permitted.has(selectedId)) ids.add(selectedId);
     for (const id of openingIds) if (permitted.has(id)) ids.add(id);
     for (const row of projection.rows) ids.add(row.hostId);
     const nextIds = [...ids].slice(0, HOST_CHOICE_SHORTLIST_LIMIT);
+    // A pick from outside a full list takes the last slot, so no other row moves.
+    if (
+      selectedId !== null &&
+      permitted.has(selectedId) &&
+      !nextIds.includes(selectedId)
+    )
+      nextIds[HOST_CHOICE_SHORTLIST_LIMIT - 1] = selectedId;
     let byId = new Map(projection.rows.map((row) => [row.hostId, row]));
     if (nextIds.some((id) => !byId.has(id))) {
       // A now-offline row no longer ranks, but its current reason and duplicate
