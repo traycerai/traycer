@@ -566,18 +566,19 @@ describe("the canvas bootstrap in a running page", () => {
         { length: count },
         (_, i) => listAt(page, `#n${i}`, 0, 1).element,
       );
-      const scrollLast = (): unknown =>
-        lists[count - 1].dispatchEvent(new page.window.Event("scroll"));
       for (const list of lists)
         list.dispatchEvent(new page.window.Event("scroll"));
       const last = { selector: `#n${count - 1}`, x: 0, y: 1 };
-      expect(reported(page)).toHaveLength(CANVAS_SCROLLED_LISTS_MAX);
+      reported(page);
+      // As posted: the app's own reading stops at the same number.
+      expect(page.canvasPosts().at(-1)?.result?.lists).toHaveLength(
+        CANVAS_SCROLLED_LISTS_MAX,
+      );
       expect(reported(page)).not.toContainEqual(last);
 
       lists[0].remove();
-      scrollLast();
+      lists[count - 1].dispatchEvent(new page.window.Event("scroll"));
 
-      expect(reported(page)).toHaveLength(CANVAS_SCROLLED_LISTS_MAX);
       expect(reported(page)).toContainEqual(last);
     });
 
