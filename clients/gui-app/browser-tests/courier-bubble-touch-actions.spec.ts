@@ -178,6 +178,11 @@ async function hitIsIn(
   );
 }
 
+/**
+ * Every row in view, by its key. A row counts from its first whole pixel: rows
+ * not measured yet stand at estimates in parts of a pixel, so the end of the
+ * list can rest up to half a pixel off the foot of its view.
+ */
 async function visibleRowBoxes(
   page: Page,
   excludedRowKey: string | undefined,
@@ -191,7 +196,7 @@ async function visibleRowBoxes(
       for (const row of document.querySelectorAll("[data-row-key]")) {
         if (row.getAttribute("data-row-key") === excludedRowKey) continue;
         const rect = row.getBoundingClientRect();
-        if (rect.bottom <= view.top || rect.top >= view.bottom) continue;
+        if (rect.bottom < view.top + 1 || rect.top > view.bottom - 1) continue;
         boxes[row.getAttribute("data-row-key") ?? ""] =
           `${String(rect.top)}+${String(rect.height)}`;
       }
