@@ -7,19 +7,18 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { FIND_BLOCK_ATTR } from "@/lib/find-engine/find-blocks";
+import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { cn } from "@/lib/utils";
-import { FindMirror } from "@/markdown/components/find-mirror";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import {
   changedSkills,
-  countedNames,
   madeChanges,
   skillsLineWords,
   type ChangedSkill,
 } from "./changed-skills";
 import { ChangedSkillsMenu } from "./changed-skills-menu";
 import { SkillWorkerLink, WorkerChangesButton } from "./skill-workers";
-import { useKeepDrawnText } from "./skills-line-find";
+import { namesOnLine, useKeepDrawnNames } from "./skills-line-find";
 import type {
   AgentSkillChange,
   SkillChangeStanding,
@@ -50,31 +49,35 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * each of their changes, by whom and when.
  */
 export function SkillsLine(props: {
+  /** The line's segment id, which stays as later changes join the line. */
+  readonly lineId: string;
   /** In order, and all made in one environment. */
   readonly changes: readonly AgentSkillChange[];
-  readonly findUnitId: string;
 }): ReactNode {
   const home = useSkillHome(props.changes);
   return (
     <SkillsLineAt
       key={home?.environment.environmentId}
+      lineId={props.lineId}
       changes={props.changes}
       home={home}
-      findUnitId={props.findUnitId}
     />
   );
 }
 
 function SkillsLineAt(props: {
+  readonly lineId: string;
   readonly changes: readonly AgentSkillChange[];
   readonly home: SkillHome | null;
-  readonly findUnitId: string;
 }): ReactNode {
-  const { changes, home } = props;
+  const { lineId, changes, home } = props;
   const [menuOpen, setMenuOpen] = useState(false);
   const made = madeChanges(useSkillChangeStandings(changes, home));
   const skills = changedSkills(made);
-  useKeepDrawnText(changes, made, skills);
+  const found = namesOnLine(made, skills);
+  useKeepDrawnNames(changes, found);
+  const find = useCardFind(lineId);
+  const findUnitId = chatFindSegmentUnitId(lineId);
   const counts = skills.length > 1;
   const byWorkers = workersBehind(made).length > 0;
   const open = counts ? () => setMenuOpen(true) : skillOpener(home, skills[0]);
@@ -88,7 +91,7 @@ function SkillsLineAt(props: {
       // On touch Review's taller hit area reaches past the row into the
       // bubble drawn after it, so the row stands above that bubble there.
       className={cn(
-        "relative flex w-full justify-start py-0.5 pointer-coarse:z-10",
+        "relative flex w-full flex-col items-start py-0.5 pointer-coarse:z-10",
         // Its time gives way first where the row is narrow.
         byWorkers ? "@container" : null,
       )}
@@ -98,11 +101,8 @@ function SkillsLineAt(props: {
           decision and as the run grows. */}
       <span aria-hidden className="pointer-events-none absolute inset-0" />
       <div
-        data-chat-find-unit={props.findUnitId}
-        // A match on a name the row only counts marks the whole row.
-        {...{ [FIND_BLOCK_ATTR]: "skills" }}
-        // The mark stays inside the row, which clips what is drawn further out.
-        className="group/skills relative flex max-w-full min-w-0 rounded-sm data-find-hit:bg-primary/9 data-[find-hit=active]:bg-primary/16 data-[find-hit=active]:outline-2 data-[find-hit=active]:outline-primary/75"
+        data-chat-find-unit={found.counts ? undefined : findUnitId}
+        className="group/skills relative flex max-w-full min-w-0"
       >
         {counts ? (
           <SkillsMenuButton
@@ -132,10 +132,19 @@ function SkillsLineAt(props: {
             ) : null
           }
           onOpen={open}
-          instanceId={props.findUnitId}
+          instanceId={findUnitId}
         />
-        <FindMirror text={countedNames(made, skills)} />
       </div>
+      {/* Where a match on a name the row only counts can be read. The menus
+          would take the keyboard from the find bar. */}
+      {found.counts && find?.forcedOpen === true ? (
+        <p
+          data-chat-find-unit={findUnitId}
+          className="m-0 max-w-full px-1 text-ui-sm text-foreground/75"
+        >
+          {found.names.join(", ")}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -216,7 +225,9 @@ function SkillsLineWords(props: {
         </>
       )}
       {/* The names give way before the words between them do. */}
-      <span className="min-w-0 truncate">{verb}</span>
+      <span data-find-skip="" className="min-w-0 truncate">
+        {verb}
+      </span>
       {who === null ? (
         <Sparkles className="size-3.5 shrink-0" aria-hidden />
       ) : null}
@@ -226,12 +237,15 @@ function SkillsLineWords(props: {
           <span className="max-w-80 min-w-8 shrink-99 truncate text-foreground/75">
             {named}
           </span>
-          <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
+          <span
+            data-find-skip=""
+            className="min-w-0 overflow-hidden text-ellipsis whitespace-pre"
+          >
             {rest}
           </span>
         </span>
       ) : (
-        <span className="min-w-4 shrink-9999 truncate">
+        <span data-find-skip="" className="min-w-4 shrink-9999 truncate">
           <span className="text-foreground/75 underline decoration-foreground/30 underline-offset-2">
             {named}
           </span>

@@ -3,7 +3,7 @@ import type {
   SkillChangeOutcome,
   SkillChangeStanding,
 } from "./skill-change-standing";
-import { skillWorkersPhrase, workersBehind } from "./worker-skills";
+import { workersBehind } from "./worker-skills";
 
 /**
  * What a run did to a skill: what the changes that took effect left it as, or,
@@ -141,34 +141,18 @@ function skillsSentence(skills: readonly ChangedSkill[]): SkillsSentence {
     : severalSkillsSentence(skills);
 }
 
-/**
- * What a line says, in the order it is drawn. A line of workers' changes starts
- * with `who`, which is `null` for the bot's own.
- */
+/** What a line says, behind who did it where the changes are workers'. */
 export function skillsLineWords(
   made: readonly SkillChangeStanding[],
   skills: readonly ChangedSkill[],
-) {
+): SkillsSentence {
   const sentence = skillsSentence(skills);
-  const workers = workersBehind(made);
-  if (workers.length === 0) return { who: null, ...sentence };
+  if (workersBehind(made).length === 0) return sentence;
+  const { verb } = sentence;
   return {
     ...sentence,
-    who: skillWorkersPhrase(workers),
-    verb: `${sentence.verb.charAt(0).toLowerCase()}${sentence.verb.slice(1)}`,
+    verb: `${verb.charAt(0).toLowerCase()}${verb.slice(1)}`,
   };
-}
-
-/** The skills and the workers a line counts instead of naming, which its menus list; empty when it names each. */
-export function countedNames(
-  made: readonly SkillChangeStanding[],
-  skills: readonly ChangedSkill[],
-): string {
-  const workers = workersBehind(made);
-  return [
-    ...(skills.length === 1 ? [] : skills.map(({ name }) => name)),
-    ...(workers.length === 1 ? [] : workers.map(({ worker }) => worker.name)),
-  ].join("\n");
 }
 
 /** Where a change that waited can stand, short of having taken effect. */

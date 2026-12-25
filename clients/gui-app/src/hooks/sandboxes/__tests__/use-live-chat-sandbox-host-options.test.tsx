@@ -189,7 +189,7 @@ function ChatHostStatus(): ReactNode {
         composer={null}
         environmentLabelForHost={null}
       />
-      <ChatSandboxFooter line={view.line} />
+      <ChatSandboxFooter line={view.line} typingStarts />
     </>
   );
 }
@@ -429,7 +429,7 @@ it.each(["forward", "reverse"])(
       return (
         <>
           <output data-testid={id}>{live.state.kind}</output>
-          <ChatSandboxFooter line={view.line} />
+          <ChatSandboxFooter line={view.line} typingStarts />
         </>
       );
     }
@@ -626,7 +626,9 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
 
     await waitFor(() => {
       expect(
-        screen.getByText(/test-box is stopped · your next message starts it/),
+        screen.getByText(
+          /test-box is stopped · starts from a cold boot when you type/,
+        ),
       ).toBeTruthy();
       expect(
         screen.getByTestId("settings-host-switcher-status").textContent,
@@ -669,7 +671,7 @@ describe("a live chat's host chip after another client stops its sandbox", () =>
     sources.serving = { ownerHostId: HOST, state: "at-rest", catchingUp: null };
     act(() => chat.rerender(tree()));
     await screen.findByText(
-      /test-box is stopped · your next message starts it/,
+      /test-box is stopped · starts from a cold boot when you type/,
     );
     await act(async () => {
       finishInitial(registry("awake"));

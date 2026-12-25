@@ -122,6 +122,7 @@ import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import {
   useChatSandboxStart,
   useHeldChatMessage,
+  type ChatSandboxStart,
 } from "@/hooks/sandboxes/use-chat-sandbox-start";
 import { useSandboxSendRefusal } from "@/hooks/sandboxes/use-sandbox-send-refusal";
 import {
@@ -400,6 +401,7 @@ import {
   type ChatSessionStoreHandle,
   type PreSnapshotRetryEvidence,
 } from "@/stores/chats/chat-session-store";
+import { sleepWasAsked } from "@/stores/chats/asked-chat-sleeps";
 import { useRememberLiveUsage } from "@/stores/chats/last-live-chat";
 import { ownerControlAnswer } from "@/stores/chats/subscriber-may-act";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
@@ -432,6 +434,7 @@ import {
 } from "@/components/chat/segments/subagent-continue-as-chat";
 import {
   useSubagentDockView,
+  type SubagentDockView,
   useSubagentDrillIn,
   type SubagentDrillIn,
 } from "@/components/chat/segments/subagent-open-as-chat";
@@ -868,7 +871,7 @@ interface ChatTileSessionViewProps {
   readonly ownerUserId?: string;
   readonly restingSandbox?: ChatBoxSandbox;
   /** Starts that sandbox with no message to hold. */
-  readonly onStartSandbox?: () => void;
+  readonly onStartSandbox?: ChatSandboxStart["start"];
   /** The line under the chat, for what its sandbox is. */
   readonly sandboxLine: ChatSandboxLine | null;
   /**
@@ -2145,7 +2148,7 @@ function LiveChatTile(props: ChatTileProps) {
             calmWait={drawnOpening ? "transcript" : "body"}
           />
         </ChatStateLineContext>
-        <ChatSandboxFooter line={sandbox.line} />
+        <ChatSandboxFooter line={sandbox.line} typingStarts={false} />
       </div>
     );
   }
@@ -2316,6 +2319,7 @@ function useChatTileSandboxPresentation(input: {
     node.id,
   );
   const start = useChatSandboxStart(
+    { epicId, chatId: node.id },
     sandboxState,
     useHeldChatMessage(epicId, node.id),
   );
@@ -3093,6 +3097,28 @@ function useMoveToPickedHost(input: {
         pickedHostId: hostId,
       }),
     [chatId, epicId, name, openChangeHost, ownerUserId, sourceHostId, tabId],
+  );
+}
+
+/** Whether the tile shows a message box whose next edit starts its sandbox. */
+function typingStartsSandbox(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sandbox: ChatBoxSandbox | undefined;
+  readonly runtime: ChatLowerRuntimeState;
+  readonly subagentView: SubagentDockView | null;
+  readonly access: {
+    readonly isViewer: boolean;
+    readonly messageInput: boolean;
+  };
+}): boolean {
+  return (
+    input.sandbox?.kind === "resting" &&
+    !sleepWasAsked(input, input.sandbox.sandbox) &&
+    showChatComposer(input.runtime) &&
+    input.subagentView === null &&
+    !input.access.isViewer &&
+    input.access.messageInput
   );
 }
 
@@ -3991,6 +4017,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                                       epicId={view.currentEpicId}
                                       viewTabId={view.viewTabId}
                                       tabHostId={view.tabHostId}
+                                      ownerUserId={
+                                        view.lower.access.ownerUserId
+                                      }
                                       workspaceRoots={view.linkResolutionRoots}
                                       messages={view.messages}
                                       activeTurnId={view.activeTurnId}
@@ -4163,7 +4192,17 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                     </CourierViewEyeScope>
                   </CourierSkinContext>
                 </ComposerDropPane>
-                <ChatSandboxFooter line={footerLine} />
+                <ChatSandboxFooter
+                  line={footerLine}
+                  typingStarts={typingStartsSandbox({
+                    epicId: view.currentEpicId,
+                    chatId: view.node.id,
+                    sandbox: props.restingSandbox,
+                    runtime: composerRuntime,
+                    subagentView: subagentDockView,
+                    access: view.lower.access,
+                  })}
+                />
                 <ChatTileErrorNoticeToasts handle={view.handle} />
                 <ChatTileRestoreResultToasts handle={view.handle} />
                 <RevertOnEditDialog
@@ -4750,6 +4789,8 @@ function useStartSideChatFromComposer(tile: {
   readonly dispatchUi: Dispatch<ChatTileUiAction>;
   readonly activeEditingQueueItemId: string | null;
   readonly queueEditWorkspace: QueueEditWorkspace | null;
+  /** Starts the sandbox under the box; `null` unless it sleeps. */
+  readonly startAsleepSandbox: (() => void) | null;
 }): (input: ChatComposerSideChatInput) => boolean | Promise<boolean> {
   const {
     epicId,
@@ -4765,6 +4806,7 @@ function useStartSideChatFromComposer(tile: {
     dispatchUi,
     activeEditingQueueItemId,
     queueEditWorkspace,
+    startAsleepSandbox,
   } = tile;
   const sideChatCancelsRef = useRef(new Set<CancelFn>());
   // A side chat whose create is still out. Its question stays in the box until
@@ -4781,6 +4823,11 @@ function useStartSideChatFromComposer(tile: {
   return useCallback(
     (input: ChatComposerSideChatInput): boolean | Promise<boolean> => {
       if (profile === null || sideChatOutRef.current) return false;
+      if (startAsleepSandbox !== null) {
+        // The side chat is made on the sandbox, so its question waits in the box.
+        startAsleepSandbox();
+        return false;
+      }
       const side = sideConversationOf(epicId, chatId, hostId);
       if (side.kind === "refused") {
         toast.error(side.message);
@@ -4902,6 +4949,7 @@ function useStartSideChatFromComposer(tile: {
       chat?.userId,
       worktreeBinding,
       viewTabId,
+      startAsleepSandbox,
     ],
   );
 }
@@ -6079,7 +6127,6 @@ function useChatTileSessionViewModel(
   });
   const { refusalNow: sandboxSendRefusalNow } = sandboxSend;
   const sendWait = useTileSendWait({
-    canAct,
     keptPicks,
     sandboxSend,
     agentInstall: useChatAgentInstall(
@@ -6718,6 +6765,27 @@ function useChatTileSessionViewModel(
     target:
       props.restingSandbox?.kind === "resting" ? props.restingSandbox : null,
   });
+  const { onStartSandbox } = props;
+  const sandboxSleeps = props.restingSandbox?.kind === "resting";
+  const startAsleepSandbox = useMemo(
+    () =>
+      sandboxSleeps && onStartSandbox !== undefined
+        ? () => onStartSandbox("send")
+        : null,
+    [onStartSandbox, sandboxSleeps],
+  );
+  // What a staged folder change would stop, only the running sandbox can say:
+  // the press starts it, and the next one asks.
+  const submitHeldMessage = useCallback(
+    (submit: ChatComposerSubmitInput): boolean => {
+      if (judgeGatedSend(STAGED_SEND_FOLDERS)?.commitsRebind === true) {
+        startAsleepSandbox?.();
+        return false;
+      }
+      return submitBoundSandboxMessage(submit);
+    },
+    [judgeGatedSend, startAsleepSandbox, submitBoundSandboxMessage],
+  );
   // The ordinary road for a message on this session: the parked message of an
   // evicted chat takes it too, once the session is the host's.
   const submitLiveMessage = useCallback(
@@ -6945,8 +7013,7 @@ function useChatTileSessionViewModel(
           },
         }).accepted;
       }
-      if (props.restingSandbox !== undefined)
-        return submitBoundSandboxMessage(input);
+      if (props.restingSandbox !== undefined) return submitHeldMessage(input);
       if (evictedSend?.parks === true) {
         return evictedSend.park(input, {
           type: "user",
@@ -6961,7 +7028,7 @@ function useChatTileSessionViewModel(
       uiState.queueEditReplyQuote,
       uiState.queueEditSessionId,
       props.restingSandbox,
-      submitBoundSandboxMessage,
+      submitHeldMessage,
       evictedSend,
       submitLiveMessage,
       submitThroughRebindGate,
@@ -7060,7 +7127,10 @@ function useChatTileSessionViewModel(
     dispatchUi,
     activeEditingQueueItemId,
     queueEditWorkspace,
+    startAsleepSandbox,
   });
+  // Over a sleeping sandbox these send as the message box does there.
+  const sendsHeld = sandboxSleeps && canParkCreatorMessage;
   const takesSends =
     !inputClosed &&
     !turnStopBusy &&
@@ -7068,8 +7138,12 @@ function useChatTileSessionViewModel(
       state.pendingApprovals,
       state.pendingFileEditApprovals.length,
     );
-  const canSendOnceReady = canAct && takesSends;
+  const canSendOnceReady = (canAct || sendsHeld) && takesSends;
   const canSendNextStep = canSendOnceReady && !sendWait.waits;
+  // Where nothing can go out yet, only a sandbox on its way is worth a reason.
+  const sendOffReason = canSendOnceReady
+    ? sendWait.reason
+    : sandboxSend.refusal;
   // `canSendNextStep`, re-derived from LIVE store state for the consent
   // dialog's deferred dispatch. The render-scope boolean above is what the
   // click checked, and it can be a whole open dialog stale by confirm time —
@@ -7114,17 +7188,19 @@ function useChatTileSessionViewModel(
         promptWithFileContent(step.prompt, step.file ?? null),
         slashCatalog,
       );
+      const submit: ChatComposerSubmitInput = {
+        content,
+        contentText: step.prompt,
+        attachments: [],
+        settings: nextStepSettings,
+        deliveryPolicy: "auto",
+        restore: { content, browserAnnotations: [] },
+        restartConfirmed: false,
+      };
+      if (sendsHeld) return submitHeldMessage(submit);
       // An armed send is not yet a send: the dialog's confirm dispatches it.
       return submitThroughRebindGate({
-        submit: {
-          content,
-          contentText: step.prompt,
-          attachments: [],
-          settings: nextStepSettings,
-          deliveryPolicy: "auto",
-          restore: { content, browserAnnotations: [] },
-          restartConfirmed: false,
-        },
+        submit,
         dispatch: dispatchUserSend,
         refusal: nextStepSendRefusal,
         fromEviction: false,
@@ -7137,7 +7213,9 @@ function useChatTileSessionViewModel(
       nextStepSendRefusal,
       nextStepSettings,
       profile,
+      sendsHeld,
       slashCatalog,
+      submitHeldMessage,
       submitThroughRebindGate,
     ],
   );
@@ -7147,7 +7225,7 @@ function useChatTileSessionViewModel(
     viewerUserId: profile === null ? null : profile.userId,
     hostId: handle.servingHostId ?? chatHostId,
     settings: chatSettingsSeed,
-    canSend: canSendOnceReady,
+    canSend: canAct && canSendOnceReady,
     sendWaitsRefusal,
     chatActions,
     queue: state.queue,
@@ -7173,16 +7251,18 @@ function useChatTileSessionViewModel(
       plainTextPromptContent("Implement the plan above."),
       slashCatalog,
     );
+    const submit: ChatComposerSubmitInput = {
+      content,
+      contentText: "Implement the plan above.",
+      attachments: [],
+      settings: nextStepSettings,
+      deliveryPolicy: "auto",
+      restore: { content, browserAnnotations: [] },
+      restartConfirmed: false,
+    };
+    if (sendsHeld) return submitHeldMessage(submit);
     const outcome = submitThroughRebindGate({
-      submit: {
-        content,
-        contentText: "Implement the plan above.",
-        attachments: [],
-        settings: nextStepSettings,
-        deliveryPolicy: "auto",
-        restore: { content, browserAnnotations: [] },
-        restartConfirmed: false,
-      },
+      submit,
       dispatch: dispatchUserSend,
       refusal: nextStepSendRefusal,
       fromEviction: false,
@@ -7195,7 +7275,9 @@ function useChatTileSessionViewModel(
     nextStepSendRefusal,
     nextStepSettings,
     profile,
+    sendsHeld,
     slashCatalog,
+    submitHeldMessage,
     submitThroughRebindGate,
   ]);
   const planActions = useMemo<ChatPlanActionsContextValue>(
@@ -7991,7 +8073,7 @@ function useChatTileSessionViewModel(
     restoreContext,
     messages: pinnedTodoRenderState.messages,
     reactions: reactionsValue,
-    sendOffReason: takesSends && !readsOnly ? sendWait.reason : null,
+    sendOffReason: takesSends && !readsOnly ? sendOffReason : null,
     pendingInlineEditMessageId: uiState.inlineEdit?.pendingMessageId ?? null,
     reopenedInlineEditTargetMessageId:
       uiState.inlineEdit?.pendingMessageId &&
@@ -8136,6 +8218,8 @@ export interface ChatSessionMessagesSurfaceProps {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly tabHostId: string | null;
+  /** The chat's owner, when the tile knows it. */
+  readonly ownerUserId?: string | null;
   readonly workspaceRoots: ReadonlyArray<string>;
   readonly messages: ReadonlyArray<ChatMessageModel>;
   /**
@@ -8210,8 +8294,12 @@ export function ChatSessionMessagesSurface(
     props.activeTurnId,
   );
   const preContentSession = useChatMovePreContentSession(
-    props.epicId,
-    props.node.id,
+    {
+      epicId: props.epicId,
+      tabId: props.viewTabId,
+      chatId: props.node.id,
+      sourceOwnerUserId: props.ownerUserId ?? undefined,
+    },
     props.tabHostId,
     {
       fatalClose: props.fatalClose,
@@ -8412,11 +8500,9 @@ const AGENT_MODEL_LOADING =
  * Whether a message of the tile's own has to wait: for the chat's sandbox, the
  * model of a kept agent or the agent's install. `reason` is what a button says
  * meanwhile, `null` where there is nothing to say; `refusal` answers it as of
- * the call. A sandbox on its way has no connection to act on, so its reason
- * alone needs none.
+ * the call.
  */
 function useTileSendWait(input: {
-  readonly canAct: boolean;
   readonly keptPicks: {
     readonly chat: KeptPicksChat;
     readonly agentModelUnresolved: boolean;
@@ -8448,7 +8534,7 @@ function useTileSendWait(input: {
     (agentModelUnresolved ? AGENT_MODEL_LOADING : agentInstall.reason);
   return {
     waits: reason !== null || agentInstall.installing,
-    reason: input.canAct ? reason : sandboxSend.refusal,
+    reason,
     refusal,
   };
 }

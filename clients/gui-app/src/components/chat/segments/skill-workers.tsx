@@ -92,7 +92,6 @@ export function WorkerChangesButton(props: {
           type="button"
           variant="plain-link"
           size="inline"
-          data-find-include="true"
           // Opens on a finished click, as the row itself does.
           onPointerDown={(event) => {
             event.preventDefault();

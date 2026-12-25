@@ -7,6 +7,8 @@ import { disposeAllOpenEpicSessions } from "@/lib/registries/epic-session-regist
 import { clearSessionCreatedEpics } from "@/lib/epics/session-created-epics";
 import { clearLandedInitialChats } from "@/lib/epics/landed-initial-chats";
 import { clearNewTaskOpenings } from "@/stores/epics/initial-chat-handoff-store";
+import { clearComposerFocusHandover } from "@/lib/composer/composer-focus-handover";
+import { clearOpeningSends } from "@/stores/sandboxes/opening-send-store";
 import { clearNewTaskBots } from "@/lib/bots-in-tasks/new-task-bot";
 import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
@@ -97,6 +99,8 @@ export function EpicSessionLifecycleBridge(
       clearLandedInitialChats();
       clearNewTaskBots();
       clearNewTaskOpenings();
+      clearOpeningSends();
+      clearComposerFocusHandover();
       // An agent started for a draft runs as the outgoing account.
       closeAllNewChatPrestarts();
       // A released computer this window remembered was the outgoing person's.
