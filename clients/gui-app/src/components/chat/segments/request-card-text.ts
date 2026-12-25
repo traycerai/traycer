@@ -1,0 +1,178 @@
+import {
+  approvalCardText,
+  nameIsWholeInput,
+  type ApprovalCardText,
+} from "@traycer/protocol/host/agent/gui/approval-text";
+import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
+import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
+import type {
+  ChatRequestSecret,
+  ChatRequestSettlement,
+} from "@traycer/protocol/persistence/epic/content-blocks";
+import { searchableLine } from "@/lib/find-engine/searchable-text";
+import type { ApprovalSegment } from "@/stores/composer/chat-store";
+
+/**
+ * What a permission is for, as the transcript records it: a tool call, at its
+ * approval block, or a file edit, at its stamped `file_change` row with the
+ * paths of the rows folded into it. A child's request in its parent's chat
+ * has no block and passes the live card's.
+ */
+export type PermissionSubject =
+  | { readonly kind: "tool"; readonly segment: ApprovalSegment }
+  | {
+      readonly kind: "fileEdit";
+      readonly paths: ReadonlyArray<string>;
+      readonly operation: string;
+    };
+
+/**
+ * What a call's card says of it. `call` names a tool and its input; a shell
+ * call, or one named by its whole input, shows the `command` alone; one with
+ * no name has only its `description`, if any.
+ */
+export type ToolPermissionText =
+  | {
+      readonly kind: "command";
+      readonly command: string;
+      readonly isShellCall: boolean;
+    }
+  | { readonly kind: "description"; readonly description: string | null }
+  | {
+      readonly kind: "call";
+      readonly name: string;
+      readonly input: ApprovalCardText;
+    };
+
+/** `liveToolName` names a call whose block does not, while its request is open. */
+export function toolPermissionText(
+  segment: ApprovalSegment,
+  liveToolName: string | null,
+): ToolPermissionText {
+  if (segment.inputDetail?.kind === "command") {
+    const { command } = segment.inputDetail;
+    return { kind: "command", command, isShellCall: true };
+  }
+  const toolName = segment.toolName ?? liveToolName;
+  if (toolName === null) {
+    return { kind: "description", description: segment.description };
+  }
+  if (nameIsWholeInput(toolName, segment.inputDetail)) {
+    return { kind: "command", command: toolName, isShellCall: false };
+  }
+  return {
+    kind: "call",
+    name: bareToolName(toolName),
+    input: approvalCardText(
+      toolName,
+      segment.inputSummary,
+      segment.description ?? "",
+      segment.inputDetail,
+    ),
+  };
+}
+
+/** The call a decided approval's line names. */
+export function decidedApprovalCall(
+  approval: Pick<
+    ApprovalSegment,
+    "toolName" | "description" | "inputSummary" | "inputDetail"
+  >,
+): string {
+  const { description, inputDetail, inputSummary, toolName } = approval;
+  return (
+    toolHeaderLine(toolName, inputSummary, inputDetail) ??
+    toolName ??
+    description ??
+    "Approval"
+  );
+}
+
+/** Find's unit for the reason under a decided approval's line. */
+export function approvalReasonFindUnitId(lineFindUnitId: string): string {
+  return `${lineFindUnitId}:reason`;
+}
+
+/** What the person's answer to a permission names of the call. */
+export function answeredCallSubject(
+  call: Pick<ApprovalSegment, "toolName" | "inputSummary" | "inputDetail">,
+): string {
+  return call.inputDetail?.kind === "command"
+    ? call.inputDetail.command
+    : (call.inputSummary ?? call.toolName ?? "Permission");
+}
+
+/** The person's words on a permission they denied. */
+export function denialNote(
+  settlement: ChatRequestSettlement | null,
+): string | null {
+  return settlement?.outcome === "denied" ? settlement.note : null;
+}
+
+/**
+ * Find's units in a permission or secret card: what is asked for, what stands
+ * under it, and the person's note. The card marks them and the projection
+ * counts them, so what is counted is what can be lit; the card's fixed words
+ * are in none.
+ */
+export function requestCardFindUnitId(
+  requestId: string,
+  part: "asked" | "details" | "note",
+): string {
+  return `request:${requestId}:${part}`;
+}
+
+interface FindUnitText {
+  readonly unitId: string;
+  readonly text: string;
+}
+
+export function permissionCardFindTexts(
+  requestId: string,
+  subject: PermissionSubject,
+  settlement: ChatRequestSettlement | null,
+): ReadonlyArray<FindUnitText> {
+  const { asked, details } = permissionCardWords(subject);
+  return [
+    { unitId: requestCardFindUnitId(requestId, "asked"), text: asked },
+    { unitId: requestCardFindUnitId(requestId, "details"), text: details },
+    {
+      unitId: requestCardFindUnitId(requestId, "note"),
+      text: searchableLine(denialNote(settlement) ?? ""),
+    },
+  ];
+}
+
+function permissionCardWords(subject: PermissionSubject): {
+  readonly asked: string;
+  readonly details: string;
+} {
+  if (subject.kind === "fileEdit") {
+    return { asked: "", details: subject.paths.join("\n") };
+  }
+  const text = toolPermissionText(subject.segment, null);
+  switch (text.kind) {
+    case "command":
+      return { asked: text.command, details: "" };
+    case "description":
+      return { asked: searchableLine(text.description ?? ""), details: "" };
+    case "call":
+      return {
+        asked: text.name,
+        details: [text.input.inputSummary, text.input.headline].join("\n"),
+      };
+  }
+}
+
+export function secretCardFindTexts(
+  requestId: string,
+  secret: ChatRequestSecret,
+): ReadonlyArray<FindUnitText> {
+  return [
+    { unitId: requestCardFindUnitId(requestId, "asked"), text: secret.name },
+    {
+      unitId: requestCardFindUnitId(requestId, "details"),
+      text: searchableLine(secret.reason),
+    },
+  ];
+}
