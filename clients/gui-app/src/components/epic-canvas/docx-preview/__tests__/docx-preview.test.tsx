@@ -785,6 +785,27 @@ describe("<DocxPreview />", () => {
 });
 
 describe("<DocxPreview /> under the app's Find", () => {
+  it("can be searched from a bar that was closed before the viewer came", async () => {
+    mockRenderAsyncWith([{ widthPx: 400, paragraphs: [["A harbour"]] }]);
+    const view = render(inTile(<p>Loading file</p>));
+    act(() => {
+      openActiveTileFind();
+    });
+    typeInFindBox("harbour");
+    fireEvent.click(screen.getByRole("button", { name: "Close find" }));
+
+    view.rerender(inTile(<DocxPreview {...baseProps({})} />));
+    await waitForReady(1);
+    act(() => {
+      openActiveTileFind();
+    });
+
+    expect(findBox()?.value).toBe("harbour");
+    expect(screen.queryByText(/not available/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Match case" }));
+    expect(screen.getByText("1 of 1")).toBeTruthy();
+  });
+
   it("opens and closes the app's bar from Find and from its own search controls", async () => {
     mockRenderAsyncWith([{ widthPx: 400, paragraphs: [["Page one"]] }]);
     render(inTile(<DocxPreview {...baseProps({})} />));
