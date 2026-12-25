@@ -1,335 +1,191 @@
-import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
-import type { ComputerClient } from "../../client";
+import { memo, useMemo } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
+import type { QueueEditSession } from "@/components/epic-canvas/renderers/use-queue-edit-workspace";
+import type { Chat, ChatSession, ComputerClient, Task } from "../../client";
 import { useAppearance } from "../appearance";
-import { Glyph, Surface } from "./Chrome";
-import { request } from "../create/creation";
-import { Field, Row, Section, Sheet } from "../create/sheet";
+import { AppText, Symbol } from "../parts";
+import { useNavigator } from "../shell/navigator";
+import { usePlaces } from "../task/live";
+import { ChangeComputer } from "../task/place/ChangeComputer";
+import { Surface } from "./Chrome";
+import { titleKind } from "./composer/access";
+import { openChatFolders } from "./folders/ChatFolderSheet";
+import {
+  type FolderPlace,
+  useBoundRows,
+  useFolderState,
+} from "./folders/state";
 
-interface Folder {
-  root: string;
-  name: string;
-  branch: string | null;
-  missing: boolean;
-}
+const NOBODY: ReadonlySet<string> = new Set();
 
-export function useFolders(
-  computer: ComputerClient,
-  taskId: string,
-  chatId: string,
-) {
-  const [folders, setFolders] = useState<Folder[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [revision, refresh] = useState(0);
-  const remote = computer.remote;
-  useEffect(() => {
-    if (remote === null) return;
-    let active = true;
-    void request(remote, "worktree.getBinding", {
-      epicId: taskId,
-      ownerKind: "chat",
-      ownerId: chatId,
-    }).then(
-      ({ binding, missingWorktreePaths }) => {
-        if (!active) return;
-        const ordered = (binding?.entries ?? [])
-          .slice()
-          .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
-        setFolders(
-          ordered.map((entry) => ({
-            root: entry.worktreePath ?? entry.workspacePath,
-            name:
-              entry.workspacePath.split(/[\\/]/).filter(Boolean).pop() ??
-              entry.workspacePath,
-            branch: entry.branch,
-            missing: missingWorktreePaths.includes(entry.workspacePath),
-          })),
-        );
-        setFailed(false);
-      },
-      () => {
-        if (active) setFailed(true);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [remote, taskId, chatId, revision]);
-  const available =
-    remote === null
-      ? [{ name: "project", root: "project", branch: "main", missing: false }]
-      : folders;
-  return {
-    folders: available,
-    failed,
-    retry: () => {
-      setFailed(false);
-      refresh((n) => n + 1);
-    },
-  };
-}
-
-interface WorkspaceProps {
-  computer: ComputerClient;
-  folders: Folder[] | null;
-  failed: boolean;
-  retry: () => void;
-}
-export function WorkspaceRow({
+/** The computer a chat runs on and its folder and branch, each one to change. */
+export const WorkspaceRow = memo(function WorkspaceRow({
   computer,
-  folders,
-  failed,
-  retry,
-}: WorkspaceProps) {
+  hostId,
+  task,
+  chat,
+  session,
+  edit,
+}: {
+  computer: ComputerClient;
+  hostId: string;
+  task: Task;
+  chat: Chat;
+  /** Null while the chat connects. */
+  session: ChatSession | null;
+  /** The queued message being edited, whose folders the row then shows. */
+  edit: QueueEditSession | null;
+}) {
+  const navigator = useNavigator();
   const { colors } = useAppearance();
-  const [open, setOpen] = useState(false);
-  const folder = folders?.[0];
-  const label = failed
-    ? "Workspace unavailable"
-    : !folders
-      ? "Loading…"
-      : !folder
-        ? "No folder"
-        : [folder.name, folder.branch].filter(Boolean).join("  ·  ");
+  const name = usePlaces(computer).get(hostId)?.name ?? computer.name;
+  const place = useMemo<FolderPlace | null>(
+    () => (session === null ? null : { computer, hostId, chat, session, edit }),
+    [computer, hostId, chat, session, edit],
+  );
   return (
-    <>
-      <Surface style={styles.workspace} interactive>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={"Workspace, " + computer.name + ", " + label}
-          hitSlop={4}
-          onPress={() => setOpen(true)}
-          style={styles.trigger}
-        >
-          <Glyph
-            name="desktopcomputer"
-            fallback="monitor"
-            size={15}
-            color={colors.text}
-          />
-          <Text
-            style={[styles.label, { color: colors.text }]}
+    <Surface style={styles.row} interactive>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Computer, ${name}`}
+        accessibilityHint="Changes the computer"
+        disabled={place === null || computer.remote === null}
+        onPress={() =>
+          navigator.present({
+            title: "Change computer",
+            detents: "half",
+            render: () => (
+              <ChangeComputer
+                source={{ computer, task, chat, hostId, kind: titleKind(chat) }}
+              />
+            ),
+          })
+        }
+        style={[styles.part, styles.computer]}
+      >
+        <Symbol name="desktopcomputer" size={14} color={colors.muted} />
+        <AppText kind="footnote" weight="500" numberOfLines={1}>
+          {name}
+        </AppText>
+      </Pressable>
+      <View style={[styles.divider, { backgroundColor: colors.border }]} />
+      {place === null ? (
+        <View style={[styles.part, styles.folder]}>
+          <AppText kind="footnote" tone="muted">
+            Linking folder…
+          </AppText>
+        </View>
+      ) : (
+        <FolderPart place={place} computerName={name} />
+      )}
+    </Surface>
+  );
+});
+
+function FolderPart({
+  place,
+  computerName,
+}: {
+  place: FolderPlace;
+  computerName: string;
+}) {
+  const navigator = useNavigator();
+  const { colors } = useAppearance();
+  const state = useFolderState(place);
+  const { rows, primary } = useBoundRows(place.computer.remote, state, NOBODY);
+  const wrong = rows.find(
+    (row) => row.notice !== null || row.state === "absent",
+  );
+  const more = rows.length - 1;
+  const words =
+    primary === null
+      ? state.known
+        ? "No folder attached"
+        : "Linking folder…"
+      : `${primary.name}, ${primary.branch}`;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={[
+        `Folder, ${words}`,
+        more > 0 && `and ${more} more`,
+        wrong?.notice,
+        state.staged !== null && "Changes with your next message",
+      ]
+        .filter(Boolean)
+        .join(", ")}
+      disabled={!state.known}
+      onPress={() => openChatFolders(navigator, place, computerName)}
+      style={[styles.part, styles.folder]}
+    >
+      <Symbol
+        name={
+          wrong !== undefined
+            ? "exclamationmark.triangle.fill"
+            : primary?.location === "local" || primary === null
+              ? "folder"
+              : "arrow.triangle.branch"
+        }
+        size={14}
+        color={wrong === undefined ? colors.muted : colors.danger}
+      />
+      {primary === null ? (
+        <AppText kind="footnote" tone="muted" numberOfLines={1}>
+          {words}
+        </AppText>
+      ) : (
+        <>
+          <AppText
+            kind="footnote"
+            weight="500"
             numberOfLines={1}
-            ellipsizeMode="tail"
+            style={styles.name}
           >
-            {computer.name.split(".")[0] || computer.name}
-          </Text>
-          <View style={[styles.divider, { backgroundColor: colors.border }]} />
-          <Glyph
-            name="folder"
-            fallback="folder"
-            size={15}
-            color={colors.text}
-          />
-          <Text
-            style={[
-              styles.label,
-              { color: folder?.missing ? colors.error : colors.text },
-            ]}
+            {primary.name}
+          </AppText>
+          <AppText
+            kind="footnote"
+            tone="muted"
             numberOfLines={1}
             ellipsizeMode="middle"
+            style={styles.branch}
           >
-            {folder?.name ?? label}
-          </Text>
-          <Glyph
-            name="chevron.down"
-            fallback="chevron-down"
-            size={10}
-            color={colors.muted}
-          />
-        </Pressable>
-      </Surface>
-      {open && (
-        <Sheet title="Workspace" close={() => setOpen(false)}>
-          <Section>Computer</Section>
-          <Row
-            icon="monitor"
-            label={computer.name}
-            selected
-            onPress={() => setOpen(false)}
-          />
-          <Section>Folders</Section>
-          {failed ? (
-            <Row
-              label="Couldn’t load workspace. Try again."
-              icon="refresh-cw"
-              onPress={retry}
-            />
-          ) : folders?.length ? (
-            folders.map((entry) => (
-              <Row
-                key={entry.root}
-                label={entry.name}
-                icon="folder"
-                detail={[
-                  entry.root,
-                  entry.branch,
-                  entry.missing ? "Folder missing" : null,
-                ]
-                  .filter(Boolean)
-                  .join("  ·  ")}
-                onPress={() => setOpen(false)}
-              />
-            ))
-          ) : (
-            <Text style={{ color: colors.muted, padding: 12 }}>{label}</Text>
+            {primary.branch}
+          </AppText>
+          {more > 0 && (
+            <AppText kind="footnote" tone="muted">
+              +{more}
+            </AppText>
           )}
-        </Sheet>
+        </>
       )}
-    </>
-  );
-}
-
-export function FilePicker({
-  computer,
-  taskId,
-  folders,
-  failed,
-  retry,
-  insert,
-  close,
-}: WorkspaceProps & {
-  taskId: string;
-  insert: (file: string) => void;
-  close: () => void;
-}) {
-  const { colors } = useAppearance();
-  const [query, setQuery] = useState("");
-  const [paths, setPaths] = useState<string[] | null>(null);
-  const [error, setError] = useState(false);
-  const [selection, setSelection] = useState(0);
-  const [revision, reload] = useState(0);
-  const root = folders?.[selection]?.root;
-  const remote = computer.remote;
-  useEffect(() => {
-    if (!root || !remote) return;
-    let active = true;
-    const timer = setTimeout(() => {
-      void request(remote, "workspace.searchPaths", {
-        epicId: taskId,
-        reference: { root },
-        query,
-        kinds: "files",
-        limit: 25,
-      }).then(
-        (result) => {
-          if (!active) return;
-          if (
-            result.outcome !== "ready" ||
-            result.epicId !== taskId ||
-            !("root" in result) ||
-            result.root !== root
-          ) {
-            setError(true);
-            return;
-          }
-          setPaths(result.results.map((item) => item.relPath));
-        },
-        () => {
-          if (active) setError(true);
-        },
-      );
-    }, 200);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [remote, taskId, query, root, revision]);
-  const rows =
-    remote === null
-      ? ["README.md", "src/App.tsx", "src/checkout.ts"].filter((path) =>
-          path.toLowerCase().includes(query.toLowerCase()),
-        )
-      : paths;
-  const note =
-    failed || error
-      ? "Couldn’t load files."
-      : !root && folders
-        ? "No folder is attached to this chat."
-        : rows === null
-          ? "Loading…"
-          : !rows.length
-            ? "No files found."
-            : null;
-  return (
-    <Sheet title="Mention a file" close={close}>
-      {folders &&
-        folders.length > 1 &&
-        folders.map((folder, i) => (
-          <Row
-            key={folder.root}
-            label={folder.name}
-            icon="folder"
-            selected={i === selection}
-            onPress={() => {
-              if (i === selection) return;
-              setSelection(i);
-              setPaths(null);
-              setError(false);
-            }}
-          />
-        ))}
-      <Field
-        label="Search files"
-        value={query}
-        onChange={(value) => {
-          if (value === query) return;
-          setQuery(value);
-          setPaths(null);
-          setError(false);
-        }}
-      />
-      {note ? (
-        <Text style={{ padding: 12, color: colors.muted }}>{note}</Text>
-      ) : (
-        rows?.map((path) => (
-          <Row
-            key={path}
-            label={path}
-            icon="file-text"
-            onPress={() =>
-              insert(
-                folders && folders.length > 1
-                  ? folders[selection].name + "/" + path
-                  : path,
-              )
-            }
-          />
-        ))
+      {state.staged !== null && (
+        <View style={[styles.dot, { backgroundColor: colors.accent }]} />
       )}
-      {(error || failed) && (
-        <Row
-          icon="refresh-cw"
-          label="Try again"
-          onPress={
-            failed
-              ? retry
-              : () => {
-                  setError(false);
-                  setPaths(null);
-                  reload((n) => n + 1);
-                }
-          }
-        />
-      )}
-    </Sheet>
+      <Symbol name="chevron.down" size={9} color={colors.muted} />
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  workspace: {
+  row: {
     alignSelf: "flex-start",
     maxWidth: "100%",
-    borderRadius: 20,
+    flexDirection: "row",
+    alignItems: "center",
+    borderRadius: 18,
     marginBottom: 7,
   },
-  trigger: {
+  part: {
     minHeight: 36,
     flexDirection: "row",
-    gap: 7,
     alignItems: "center",
-    paddingHorizontal: 13,
+    gap: 6,
   },
-  divider: { width: StyleSheet.hairlineWidth, height: 16, marginHorizontal: 3 },
-  label: { fontSize: 14, flexShrink: 1, letterSpacing: -0.15 },
+  computer: { paddingLeft: 13, paddingRight: 10, maxWidth: "42%" },
+  folder: { flexShrink: 1, paddingLeft: 10, paddingRight: 13 },
+  divider: { width: StyleSheet.hairlineWidth, height: 16 },
+  name: { flexShrink: 1 },
+  branch: { flexShrink: 2 },
+  dot: { width: 6, height: 6, borderRadius: 3 },
 });
