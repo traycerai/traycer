@@ -2,7 +2,7 @@ import {
   connectorHeaderLabel,
   connectorProviderLabel,
 } from "@traycer/protocol/environment/connector-provider-labels";
-import type { ConnectorLine } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 
 /** The kinds of line this app draws. */
 export type DrawnConnectorLine = Extract<
@@ -19,16 +19,24 @@ export function drawnConnectorLine(
     case "watching":
     case "receiver":
       return line;
+    case "place":
     case undefined:
       return null;
   }
 }
 
 /** A line's own words, as it draws them and find reads them. */
-export function connectorLineText(line: DrawnConnectorLine): string {
-  return line.kind === "receiver"
-    ? `${connectorHeaderLabel(connectorProviderLabel(line.provider))} › ${line.receiver}`
-    : line.line;
+export function connectorLineText(
+  line: DrawnConnectorLine,
+  botName: string | null,
+): string {
+  if (line.kind !== "receiver") return line.line;
+  const provider = connectorHeaderLabel(connectorProviderLabel(line.provider));
+  const receiver =
+    line.receiver === null
+      ? botName?.trim() || null
+      : line.receiver.name.trim() || null;
+  return receiver === null ? provider : `${provider} › ${receiver}`;
 }
 
 const lines = new WeakMap<object, DrawnConnectorLine>();

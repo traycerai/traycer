@@ -1,5 +1,5 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import type { ConnectorLine } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { mountFixturePage } from "./chat-tree-fixture-session";
 import { OutsideEventBot } from "./outside-event-bot";
 import { SavedConversation } from "./saved-conversation";
@@ -26,11 +26,15 @@ const WATCHING: Scene = {
   nextSteps: ["Look at the worst one"],
 };
 const HANDED_OVER: Scene = {
-  line: { kind: "receiver", provider: "sentry", receiver: "Sentry triage" },
+  line: {
+    kind: "receiver",
+    provider: "sentry",
+    receiver: { chatId: "worker-1", name: "Sentry triage" },
+  },
   message: "Done. My worker Sentry triage gets them now.",
 };
 const HANDED_BACK: Scene = {
-  line: { kind: "receiver", provider: "sentry", receiver: BOT_NAME },
+  line: { kind: "receiver", provider: "sentry", receiver: null },
   message: "Sentry triage was deleted. I get the Sentry issues again.",
 };
 

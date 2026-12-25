@@ -46,17 +46,11 @@ import {
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const taskSelection = vi.hoisted(() => ({ enabled: false }));
-vi.mock(
-  "@traycer-clients/shared/host-transport/served-stream-majors",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
-    >()),
-    get TASK_STATE_SELECTION_SUPPORTED() {
-      return taskSelection.enabled;
-    },
-  }),
-);
+vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
+  get TASK_STATE_SELECTION_SUPPORTED() {
+    return taskSelection.enabled;
+  },
+}));
 
 const viewport = vi.hoisted(() => ({ height: 10_000, calls: 0 }));
 vi.mock("@tanstack/react-virtual", async (importOriginal) => {

@@ -180,7 +180,10 @@ export type SlackPersonLinkStartResponse = z.infer<
 >;
 /**
  * Whether an address installs a Sentry app in one organization: that
- * organization's own host, `<slug>.sentry.io`, and only its install page.
+ * organization's own host, `<slug>.sentry.io`, and only its install page. authn
+ * gives it to its own launch page, to the return page and to a dashboard that
+ * asks with `?organizations=1`. An app gets the address on `https://sentry.io`,
+ * the only one an older app accepts.
  */
 export function isSentryOrganizationInstall(value: string): boolean {
   try {

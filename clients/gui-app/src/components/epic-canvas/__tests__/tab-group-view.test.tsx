@@ -32,6 +32,7 @@ import {
 } from "vitest";
 import { useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
@@ -91,10 +92,7 @@ import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
-import type {
-  ChatServingKey,
-  ChatServingVerdict,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   poolEntry,
   remoteEntry,
@@ -205,6 +203,7 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
 import {
+  EpicSessionPresentationContext,
   EpicSessionContext,
   __getOpenEpicRegistryForTests,
   handleHostIds,
@@ -213,12 +212,14 @@ import {
   chatProjection,
   coolAllEpics,
   warmEpic,
+  warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { markRenameInFlight } from "@/stores/epics/open-epic/rename-in-flight";
 import { readyHost } from "@/lib/chats/__tests__/mounted-surface-fixtures";
 import {
@@ -228,6 +229,7 @@ import {
   useChatTileSurfaceRevision,
 } from "@/lib/chats/chat-tile-surface-owner";
 import { epicTerminalUiIdentityKey } from "@/lib/terminals/pending-create-identity";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
   useEpicTerminalAuthority: () => ({
@@ -303,7 +305,7 @@ interface TestState {
    * and desync the static `useEpicCanvasStore` import this file seeds).
    */
   stableTileSurfaceHostEnabled: boolean;
-  permissionRole: "owner" | "viewer";
+  permissionRole: "owner" | "viewer" | null;
   touchedTabOwners: Set<string> | null;
   /** Every draw of a pane's tab strip, for whatever reason it was drawn. */
   stripDraws: number;
@@ -658,17 +660,11 @@ vi.mock(
 
 const taskSelection = vi.hoisted(() => ({ enabled: false }));
 
-vi.mock(
-  "@traycer-clients/shared/host-transport/served-stream-majors",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
-    >()),
-    get TASK_STATE_SELECTION_SUPPORTED() {
-      return taskSelection.enabled;
-    },
-  }),
-);
+vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
+  get TASK_STATE_SELECTION_SUPPORTED() {
+    return taskSelection.enabled;
+  },
+}));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
@@ -745,6 +741,7 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
     useChatTileSessionBinding: () => ({
       binding: null,
       retryOwnerProbe: null,
+      reopenRefusedHost: null,
     }),
     // What the tile's own binding recorded (the registry's suite proves the
     // binding records it) stands in for the record where a test names one;
@@ -959,7 +956,10 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
     await import("@/components/epic-tabs/pane-visibility-context");
   const { PublishedChatTile } =
     await import("@/components/epic-canvas/renderers/published-chat-tile");
-  function MockTile(props: { readonly id: string }) {
+  function MockTile(props: {
+    readonly id: string;
+    readonly isActive: boolean;
+  }) {
     const closeAutoFocusGuard = usePaneCloseAutoFocusGuard(undefined);
     React.useEffect(() => {
       testState.mounts.set(props.id, (testState.mounts.get(props.id) ?? 0) + 1);
@@ -974,7 +974,7 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
     }, [closeAutoFocusGuard, props.id]);
 
     return (
-      <div data-testid={`tile-${props.id}`}>
+      <div data-testid={`tile-${props.id}`} data-active={props.isActive}>
         <button
           type="button"
           {...paneActivationDeferProps}
@@ -1028,7 +1028,7 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
         </TabHostContext>
       );
     }
-    return <MockTile id={props.node.id} />;
+    return <MockTile id={props.node.id} isActive={props.isActive} />;
   }
 
   return { EpicNodeTile: MockEpicNodeTile };
@@ -1737,6 +1737,57 @@ describe("<TabGroupView />", () => {
     usePaneEmphasisStore.setState({ outlinedInstanceId: null, flash: null });
     useFloatingVideoTilesStore.setState({ instanceIds: new Set() });
     useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
+  });
+
+  it("leaves an opening chat's body in reach while the task's session is establishing", () => {
+    const opening: EpicCanvasTileRef = {
+      type: "chat-opening",
+      id: "opening-1",
+      instanceId: "inst-opening-1",
+      name: "New chat",
+      hostId: UNKNOWN_HOST_PLACEHOLDER,
+    };
+    seedCanvas([opening], opening.instanceId);
+
+    render(
+      <EpicSessionPresentationContext
+        value={{
+          kind: "establishing",
+          targetHostId: null,
+          originalHostId: null,
+          retry: () => undefined,
+          openOnOriginalHost: () => undefined,
+        }}
+      >
+        {groupView([opening], opening.instanceId, true)}
+      </EpicSessionPresentationContext>,
+    );
+
+    expect(
+      screen.getByTestId(`tile-${opening.id}`).closest("[inert]"),
+    ).toBeNull();
+  });
+
+  it.each<[string, EpicCanvasTileRef, string]>([
+    [
+      "an opening chat's body is active",
+      {
+        type: "chat-opening",
+        id: "opening-1",
+        instanceId: "inst-opening-1",
+        name: "New chat",
+        hostId: UNKNOWN_HOST_PLACEHOLDER,
+      },
+      "true",
+    ],
+    ["a chat's body is not active", CHAT, "false"],
+  ])("with no role yet, %s", (_name, tile, active) => {
+    testState.permissionRole = null;
+    seedCanvas([tile], tile.instanceId);
+
+    render(groupView([tile], tile.instanceId, true));
+
+    expect(screen.getByTestId(`tile-${tile.id}`).dataset.active).toBe(active);
   });
 
   it("keeps the real 22-chat pane strip current while selection changes only its two tab owners", () => {
@@ -4622,6 +4673,56 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     ).toBeNull();
   });
 
+  it("reads the copy of a chat its host does not have from that host, and from Traycer cloud once the host is away", async () => {
+    testState.poolConfigured = true;
+    onTestFinished(() => {
+      testState.poolConfigured = false;
+    });
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: CHAT.hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: [CHAT.hostId],
+    });
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.sessionHostId = CHAT.hostId;
+    testState.cloudKnownChatIds.add(CHAT.id);
+    testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
+    seedCanvas([CHAT], CHAT.instanceId);
+    const { container, rerender } = render(
+      groupView([CHAT], CHAT.instanceId, true),
+    );
+    const copy = () =>
+      container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`);
+    const line = () =>
+      container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`);
+
+    await waitFor(() => expect(copy()).not.toBeNull());
+    expect(testState.renderedTileRefs.get(PUBLISHED_COPY_TILE_ID)?.hostId).toBe(
+      CHAT.hostId,
+    );
+    expect(line()?.getAttribute("data-reason")).toBe("chat-not-on-this-host");
+
+    act(() => {
+      authority.goCold(CHAT.hostId);
+    });
+    testState.unreachableHostIds.add(CHAT.hostId);
+    rerender(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() =>
+      expect(
+        testState.renderedTileRefs.get(PUBLISHED_COPY_TILE_ID)?.hostId,
+      ).toBe(POOL_HOST_ID),
+    );
+    expect(copy()).not.toBeNull();
+    expect(line()).toBeNull();
+  });
+
   it("renders the deleted body once both authoritative lists answer without the same-host chat", async () => {
     // Neither reap-exempted (not cloud-known) nor live (no local record) -
     // this is what a stale persisted tab reduces to once nothing anywhere
@@ -5694,11 +5795,8 @@ function closedWith(
   };
 }
 
-// A team sandbox's chat is served by its own host while it is live and by the
-// pool otherwise (`chatServingHostId`), so the canvas fallback has to judge
-// the PEER the witness names rather than the tab's bound host. The witness is
-// the one stub: the hooks, the routing decision and the substitution all run
-// for real.
+// The witness is a stub, and `testState.ownerPoolState` states the chat's host.
+// The hooks, the routing decision and the substitution all run for real.
 class FakeServingWitness implements RetainingChatServingWitness {
   private serving: ChatServing | null = null;
   private readonly listeners = new Set<() => void>();
@@ -5706,14 +5804,6 @@ class FakeServingWitness implements RetainingChatServingWitness {
   set(serving: ChatServing | null): void {
     this.serving = serving;
     for (const listener of this.listeners) listener();
-  }
-
-  verdictFor(chat: ChatServingKey): ChatServingVerdict {
-    if (this.serving === null) return "unknown";
-    return this.serving.state === "live" &&
-      this.serving.ownerHostId === chat.hostId
-      ? "live"
-      : "at-rest";
   }
 
   servingFor(_chat: ChatServingKey): ChatServing | null {
@@ -5732,13 +5822,9 @@ class FakeServingWitness implements RetainingChatServingWitness {
   }
 
   reopen(_chat: ChatServingKey): void {}
-
-  endedUnservedFor(_chat: ChatServingKey): boolean {
-    return false;
-  }
 }
 
-describe("<TabGroupView /> published-copy fallback follows the chat's serving witness", () => {
+describe("<TabGroupView /> published-copy fallback follows where the chat is read", () => {
   const PUBLISHED_COPY_TILE_ID = "published-chat:epic-1:user-1:chat-1";
   let witness: FakeServingWitness;
 
@@ -5748,6 +5834,22 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         {groupView([CHAT], CHAT.instanceId, true)}
       </ChatServingWitnessContext.Provider>
     );
+  }
+
+  function signInAsClickedOwner(): void {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "clicked-owner",
+        userName: "Clicked owner",
+        email: "clicked-owner@example.test",
+      },
+      contextMetadata: {
+        userId: "clicked-owner",
+        username: "Clicked owner",
+      },
+    });
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
   }
 
   beforeEach(() => {
@@ -5869,7 +5971,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       };
       act(() => {
         owner.handle.store.getState().sendMessage({
-          content,
+          content: sendable(content),
           sender: { type: "user", userId: "clicked-owner" },
           settings: {
             ultracode: false,
@@ -6197,48 +6299,52 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     },
   );
 
-  it("keeps the live surface for a sleeping sandbox whose chat the pool serves", async () => {
-    witness.set({
-      ownerHostId: CHAT.hostId,
-      state: "at-rest",
-      catchingUp: null,
-    });
-    testState.unreachableHostIds.add(CHAT.hostId);
-    seedCanvas([CHAT], CHAT.instanceId);
-    const { container } = render(witnessedGroupView());
+  it.each([
+    ["a tab with its owner on record, which reads the copy itself", "user-1"],
+    ["a tab with no owner on record, which stays on its host", undefined],
+  ])(
+    "keeps the tile mounted while the chat's host is away: %s",
+    async (_name, ownerUserId) => {
+      const tab: EpicCanvasTileRef = {
+        ...CHAT,
+        ...(ownerUserId === undefined ? {} : { ownerUserId }),
+      };
+      testState.ownerPoolState = "offline";
+      testState.unreachableHostIds.add(CHAT.hostId);
+      seedCanvas([tab], tab.instanceId);
+      const { container } = render(
+        <ChatServingWitnessContext.Provider value={witness}>
+          {groupView([tab], tab.instanceId, true)}
+        </ChatServingWitnessContext.Provider>,
+      );
 
-    await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
-    });
-    expect(
-      container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
-    ).toBeNull();
-    expect(
-      container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
-    ).toBeNull();
-  });
-
-  it("substitutes the copy for a sandbox that is unreachable while it still holds the chat live", async () => {
-    witness.set({ ownerHostId: CHAT.hostId, state: "live", catchingUp: null });
-    testState.unreachableHostIds.add(CHAT.hostId);
-    seedCanvas([CHAT], CHAT.instanceId);
-    const { container } = render(witnessedGroupView());
-
-    await waitFor(() => {
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+        ).not.toBeNull();
+      });
       expect(
         container.querySelector(
           `[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`,
         ),
-      ).not.toBeNull();
-    });
-    expect(
-      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-    ).toBeNull();
-  });
+      ).toBeNull();
+      expect(
+        container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
+      ).toBeNull();
+    },
+  );
 
-  it("keeps the legacy pool copy after the serving witness changes without an owner snapshot", async () => {
+  it("keeps the pool's copy after the chat's host comes back, until the owner's stream has a snapshot", async () => {
+    const taggedChat: EpicCanvasTileRef = {
+      ...CHAT,
+      ownerUserId: "clicked-owner",
+    };
+    const taggedView = () => (
+      <ChatServingWitnessContext.Provider value={witness}>
+        {groupView([taggedChat], taggedChat.instanceId, true)}
+      </ChatServingWitnessContext.Provider>
+    );
+    testState.ownerPoolState = "offline";
     witness.set({
       ownerHostId: CHAT.hostId,
       state: "catching-up",
@@ -6259,7 +6365,10 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     });
     const clickedOwnerCopyTileId = "published-chat:epic-1:clicked-owner:chat-1";
     testState.useActualChatSessionRegistry = true;
-    const poolSession = createIndexUnavailableChatHandle(null, null);
+    const poolSession = createIndexUnavailableChatHandle(
+      taggedChat.instanceId,
+      "clicked-owner",
+    );
     const indexUnavailableReason: Parameters<
       ChatStreamCallbacks["onConnectionStatus"]
     >[1] = {
@@ -6279,8 +6388,8 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       null,
     );
     expect(poolSession.handle.store.getState().poolCopyRefusal).not.toBeNull();
-    seedCanvas([CHAT], CHAT.instanceId);
-    const { container } = render(witnessedGroupView());
+    seedCanvas([taggedChat], taggedChat.instanceId);
+    const { container, rerender } = render(taggedView());
 
     await waitFor(() => {
       expect(
@@ -6299,7 +6408,6 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
     ).toBeNull();
 
-    // A serving-witness change is not a snapshot from the current owner.
     act(() => {
       witness.set({
         ownerHostId: CHAT.hostId,
@@ -6307,6 +6415,8 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         catchingUp: null,
       });
     });
+    testState.ownerPoolState = "ready";
+    rerender(taggedView());
 
     await waitFor(() => {
       expect(
@@ -6323,9 +6433,23 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     ).toBeNull();
   });
 
-  it("does not substitute for an index-unavailable terminate when no witness applies (a chat its own host serves)", async () => {
-    testState.directoryEntries.clear();
-    testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_INDEX_UNAVAILABLE");
+  it("never reads the pool for a tab with no owner on record, though its host is away and a refused pool session is held", async () => {
+    signInAsClickedOwner();
+    testState.projectedOwnerUserId = "clicked-owner";
+    testState.useActualChatSessionRegistry = true;
+    testState.ownerPoolState = "offline";
+    const poolSession = createIndexUnavailableChatHandle(null, null);
+    poolSession.callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: closedWith("CHAT_INDEX_UNAVAILABLE", null),
+      },
+      null,
+      null,
+    );
+    expect(poolSession.handle.store.getState().poolCopyRefusal).not.toBeNull();
     seedCanvas([CHAT], CHAT.instanceId);
     const { container } = render(witnessedGroupView());
 
@@ -6335,11 +6459,105 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       ).not.toBeNull();
     });
     expect(
-      container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
-    ).toBeNull();
+      container.querySelectorAll('[data-testid^="tile-published-chat:"]'),
+    ).toHaveLength(0);
   });
 
-  it("uses the selected environment owner for a resting sandbox pool refusal", async () => {
+  it("reads the pool's copy once a running host dropped the chat, and gives the tile back once the chat is open on that host again", async () => {
+    const taggedChat: EpicCanvasTileRef = {
+      ...CHAT,
+      ownerUserId: "clicked-owner",
+    };
+    const copyId = "published-chat:epic-1:clicked-owner:chat-1";
+    signInAsClickedOwner();
+    testState.projectedOwnerUserId = "clicked-owner";
+    testState.useActualChatSessionRegistry = true;
+    testState.ownerPoolState = "ready";
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: CHAT.hostId,
+          kind: "remote",
+          teamOwned: true,
+          route: "relay",
+        },
+      ],
+      readyComputers: [CHAT.hostId],
+    });
+    warmEpicAtHost(
+      "epic-1",
+      [
+        chatProjection(CHAT.id, {
+          hostId: CHAT.hostId,
+          userId: "clicked-owner",
+        }),
+      ],
+      CHAT.hostId,
+    );
+    onTestFinished(coolAllEpics);
+    const task = warmEpicHandle();
+    handleHostIds.set(task, CHAT.hostId);
+    const pool = createIndexUnavailableChatHandle(
+      taggedChat.instanceId,
+      "clicked-owner",
+    );
+    pool.callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: closedWith("CHAT_INDEX_UNAVAILABLE", null),
+      },
+      null,
+      null,
+    );
+    const openOnHost = () => {
+      const owner = createChatHandle({
+        instanceId: null,
+        servingHostId: CHAT.hostId,
+        scopeKey: "clicked-owner:owner-chat",
+        expectedOwnerUserId: null,
+      });
+      owner.callbacks.onConnectionStatus("open", null, null, null);
+      owner.callbacks.onWindowedSnapshot(clickedOwnerPoolSnapshot());
+      return owner;
+    };
+    const owner = openOnHost();
+    seedCanvas([taggedChat], taggedChat.instanceId);
+    const { container } = render(
+      <EpicSessionContext.Provider value={task}>
+        <ChatServingWitnessContext.Provider value={witness}>
+          {groupView([taggedChat], taggedChat.instanceId, true)}
+        </ChatServingWitnessContext.Provider>
+      </EpicSessionContext.Provider>,
+    );
+    const shown = (id: string) =>
+      container.querySelector(`[data-testid="tile-${id}"]`) !== null;
+    await waitFor(() => expect(shown(CHAT.id)).toBe(true));
+
+    const registry = __getChatSessionRegistryForTests();
+    act(() => {
+      registry.releaseHandle("epic-1", CHAT.id, CHAT.hostId, owner.handle);
+      registry.evictOldestEligibleForByteBudget();
+    });
+    expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBeNull();
+    expect(shown(CHAT.id)).toBe(true);
+    expect(shown(copyId)).toBe(false);
+
+    act(() => {
+      task.store.setState({ evictedChatIds: new Set([CHAT.id]) });
+    });
+    await waitFor(() => expect(shown(copyId)).toBe(true));
+    expect(shown(CHAT.id)).toBe(false);
+
+    act(() => {
+      openOnHost();
+    });
+    await waitFor(() => expect(shown(CHAT.id)).toBe(true));
+    expect(shown(copyId)).toBe(false);
+  });
+
+  it("uses the selected environment owner for a pool refusal while the sandbox is away", async () => {
     const selected: EpicCanvasTileRef = { ...CHAT, ownerUserId: "env_team" };
     useAuthStore.setState({
       status: "signed-in",
@@ -6356,11 +6574,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       CHAT.hostId,
       remoteEntry(CHAT.hostId, sandboxFacts("team-1")),
     );
-    witness.set({
-      ownerHostId: CHAT.hostId,
-      state: "at-rest",
-      catchingUp: null,
-    });
+    testState.ownerPoolState = "offline";
     const session = createIndexUnavailableChatHandle(
       selected.instanceId,
       "env_team",
@@ -6406,11 +6620,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     });
     testState.useActualChatSessionRegistry = true;
     testState.projectedOwnerUserId = "env_team";
-    witness.set({
-      ownerHostId: CHAT.hostId,
-      state: "at-rest",
-      catchingUp: null,
-    });
+    testState.ownerPoolState = "offline";
     const session = createIndexUnavailableChatHandle(
       selected.instanceId,
       "env_team",

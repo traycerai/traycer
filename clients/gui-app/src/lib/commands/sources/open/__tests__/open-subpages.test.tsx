@@ -71,8 +71,6 @@ import type { OpenTileIntoTargetGroupArgs } from "@/lib/commands/actions/open-in
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
-import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
   EMPTY_PROJECTED_SLICES,
   type ArtifactProjection,
@@ -521,6 +519,7 @@ const publicationTargetsMock = vi.hoisted<{
 // The directory rows a cloud-only leaf reads when it RUNS, to choose between
 // the owner's live chat and its published copy. A host absent here is one
 // the directory does not list: unreachable.
+// Whether the build has a pool, where a chat's copy is read on its own tile.
 const directoryRowsMock = vi.hoisted<{
   current: Record<string, HostDirectoryEntry>;
 }>(() => ({ current: {} }));
@@ -545,13 +544,13 @@ vi.mock(
       await importOriginal<
         typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
       >();
-    const routing =
+    const { poolEntry } =
       await import("@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures");
     return {
       ...actual,
       readProcessHostRpcTierPlan: () =>
         poolMock.built
-          ? actual.createHostRpcTierPlan(routing.poolEntry)
+          ? actual.createHostRpcTierPlan(poolEntry)
           : actual.NO_POOL_HOST_RPC_TIER_PLAN,
     };
   },
@@ -762,10 +761,10 @@ vi.mock("@/lib/host", () => ({
     directory: {
       refresh: spies.refreshHostDirectory,
       onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
       findById: (hostId: string) => directoryRowsMock.current[hostId] ?? null,
       hasConcludedDiscovery: () => true,
       hasFailedDiscovery: () => false,
-      getLocalHostId: () => null,
     },
   }),
   useHostClient: () => ({
@@ -1086,28 +1085,6 @@ function renderItems(
   return renderHook<ReadonlyArray<CommandItem>, unknown>(() => hook(CTX), {
     wrapper: ({ children }) =>
       createElement(QueryClientProvider, { client: queryClient }, children),
-  }).result.current;
-}
-
-const poolServingWitness: RetainingChatServingWitness = {
-  verdictFor: () => "unknown",
-  endedUnservedFor: () => false,
-  subscribe: () => () => undefined,
-  retain: () => () => undefined,
-  reopen: () => undefined,
-  servingFor: () => null,
-};
-
-function renderItemsWithPoolServingWitness(
-  hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
-): ReadonlyArray<CommandItem> {
-  return renderHook(() => hook(CTX), {
-    wrapper: ({ children }) =>
-      createElement(
-        ChatServingWitnessContext.Provider,
-        { value: poolServingWitness },
-        children,
-      ),
   }).result.current;
 }
 
@@ -2378,19 +2355,23 @@ describe("Workers opener sub-page", () => {
         ownerTeamId: "team-1",
       },
     };
+    poolMock.built = true;
     directoryRowsMock.current[owner.hostId] = owner;
     cloudChatsMock.current = [
-      cloudChat({
-        chatId: "creator-sandbox-chat",
-        ownerUserId: "env_team",
-        creatorUserId: "user-test",
-        ownerHostId: owner.hostId,
-        title: "Creator chat",
-        chatKind: "agent",
-        publishedAt: 10,
-      }),
+      {
+        ...cloudChat({
+          chatId: "creator-sandbox-chat",
+          ownerUserId: "env_team",
+          creatorUserId: "user-test",
+          ownerHostId: owner.hostId,
+          title: "Creator chat",
+          chatKind: "agent",
+          publishedAt: 10,
+        }),
+        headSha256: "head-creator",
+      },
     ];
-    const items = renderItemsWithPoolServingWitness(useAgentsOpenerItems);
+    const items = renderItems(useAgentsOpenerItems);
 
     runById(items, "open:chats:cloud:env_team:creator-sandbox-chat");
 

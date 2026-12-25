@@ -100,9 +100,17 @@ export function draftMirrorRequestLifetime(signal: AbortSignal): {
 }
 
 export function draftMirrorWriteIsCurrent(signal: AbortSignal): boolean {
+  return draftMirrorWriteIsOpen(signal) && hostDispatchIsCurrent(signal);
+}
+
+/**
+ * {@link draftMirrorWriteIsCurrent} by what this window has heard, without
+ * asking the main process, whose Clear can still be on its way here. For the
+ * steps before one that asks.
+ */
+export function draftMirrorWriteIsOpen(signal: AbortSignal): boolean {
   return (
     (signal === writes.signal || parentSignals.get(signal) === writes.signal) &&
-    !signal.aborted &&
-    hostDispatchIsCurrent(signal)
+    !signal.aborted
   );
 }

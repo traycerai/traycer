@@ -18,7 +18,6 @@ import {
   NO_SERVING_PEER_DECISION,
   RETAINED_SKILL_CONFIGURATION_METHODS,
   ROUTES_THE_POOL_NEVER_SERVES,
-  chatServingHostId,
   isMachineHostDirectoryEntry,
   createHostRpcTierPlan,
   decideHostRpcDispatch,
@@ -26,7 +25,6 @@ import {
   accountWideAnswerer,
   hostRpcRouteOf,
   hostRpcServingTierHostId,
-  type ChatServingKey,
   type HostRpcRoute,
 } from "../host-rpc-routing";
 import {
@@ -320,7 +318,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes the four pool-only streams, the team guide and a computer's drafts to the pool", () => {
+  it("routes the four pool-only streams, the team guide, a computer's drafts and cloud drafts' files to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -332,6 +330,7 @@ describe("host RPC routing table", () => {
       "chat.serving.subscribe",
       "drafts.deleteForHost",
       "drafts.listForHost",
+      "drafts.readFile",
       "drafts.saveForHost",
       "environment.chats.subscribe",
       "environment.communicationGraph.subscribe",
@@ -1230,11 +1229,12 @@ describe("hostRpcServingTierHostId", () => {
     }
   });
 
-  it("names the pool for a person's drafts for a computer, also when the caller's computer is another one", () => {
+  it("names the pool for a person's drafts for a computer and their files, also when the caller's computer is another one", () => {
     for (const method of [
       "drafts.listForHost",
       "drafts.saveForHost",
       "drafts.deleteForHost",
+      "drafts.readFile",
     ]) {
       expect(
         hostRpcServingTierHostId(
@@ -1317,47 +1317,6 @@ describe("settleProcessHostRpcTierPlan", () => {
     const first = routing.settleProcessHostRpcTierPlan(poolEntry);
     expect(first.pool?.hostId).toBe(POOL_HOST_ID);
     expect(routing.settleProcessHostRpcTierPlan(null)).toBe(first);
-  });
-});
-
-describe("chatServingHostId", () => {
-  const chat: ChatServingKey = {
-    hostId: "chat-host",
-    epicId: "epic-1",
-    chatId: "chat-1",
-  };
-
-  it("keeps the chat on its own host when the witness is not asked", () => {
-    expect(chatServingHostId(chat, null, POOL_PLAN)).toBe("chat-host");
-  });
-
-  it("keeps the chat on its own host when the build has no pool", () => {
-    expect(chatServingHostId(chat, "at-rest", NO_POOL_HOST_RPC_TIER_PLAN)).toBe(
-      "chat-host",
-    );
-    expect(
-      chatServingHostId(
-        Object.assign({}, chat, { offlineOwner: true }),
-        null,
-        NO_POOL_HOST_RPC_TIER_PLAN,
-      ),
-    ).toBe("chat-host");
-  });
-
-  it("routes an offline owner through the pool even before its serving witness answers", () => {
-    expect(
-      chatServingHostId(
-        Object.assign({}, chat, { offlineOwner: true }),
-        null,
-        POOL_PLAN,
-      ),
-    ).toBe(POOL_HOST_ID);
-  });
-
-  it("serves the chat from its host while live and from the pool at rest or unknown", () => {
-    expect(chatServingHostId(chat, "live", POOL_PLAN)).toBe("chat-host");
-    expect(chatServingHostId(chat, "at-rest", POOL_PLAN)).toBe(POOL_HOST_ID);
-    expect(chatServingHostId(chat, "unknown", POOL_PLAN)).toBe(POOL_HOST_ID);
   });
 });
 

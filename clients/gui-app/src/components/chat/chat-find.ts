@@ -8,6 +8,7 @@
 export {
   buildChatFindRows,
   buildSubagentChatFindRows,
+  threadOpeningFindRow,
   subagentChatFindRowId,
   chatFindSubagentChatTaskUnitId,
   chatFindSubagentChatResultUnitId,
@@ -19,8 +20,8 @@ export {
   chatFindNextStepsUnitId,
   chatFindSegmentUnitId,
   chatFindConnectorLineUnitId,
+  chatFindBackgroundCommandUnitId,
   chatFindToolImageGalleryUnitId,
-  chatFindActivityGroupSummaryUnitId,
   chatFindActivityGroupChildHeaderUnitId,
   chatFindSubagentHeaderUnitId,
   chatFindSubagentBodyUnitId,

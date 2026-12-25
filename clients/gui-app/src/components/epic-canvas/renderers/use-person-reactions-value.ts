@@ -19,6 +19,7 @@ import type {
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { NO_FILES, sendableContent } from "@/lib/composer/message-files";
 import {
   personReactionContent,
   type PersonReactionWrite,
@@ -92,9 +93,14 @@ export function usePersonReactionsValue(input: {
         toast(waits);
         return;
       }
+      const content = sendableContent(
+        personReactionContent(reaction),
+        NO_FILES,
+      );
+      if (content === null) return;
       const { activeTurn } = store.getState();
       press.chatActions.sendMessage({
-        content: personReactionContent(reaction),
+        content,
         sender: { type: "user", userId: viewerUserId },
         settings: press.settings,
         attachments: [],

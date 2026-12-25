@@ -165,6 +165,8 @@ export interface MoveInputs {
   readonly runningShellChatIds: ReadonlySet<string>;
   readonly destinationAccess: MoveDestinationAccess;
   readonly destinationSecrets: DestinationSecretsRead;
+  /** The service gives the destination's secrets to its computers too. */
+  readonly secretsReachComputers: boolean;
   readonly destinationConnectors: DestinationConnectorsRead;
 }
 
@@ -1317,6 +1319,7 @@ export function buildMoveOverview(
               label: target.label,
               sandbox: target.sandbox,
             },
+      secretsReachComputers: inputs.secretsReachComputers,
     },
     destinationSecrets: inputs.destinationSecrets,
     destinationConnectors: inputs.destinationConnectors,

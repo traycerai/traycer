@@ -5,6 +5,7 @@ import {
   type DrawnConnectorLine,
 } from "@/components/courier/courier-connector-lines";
 import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
+import { useReplyQuoteBot } from "@/components/courier/detailed-bot-context";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
 
 /**
@@ -17,10 +18,11 @@ export function CourierTriggerLine(props: {
 }): ReactNode {
   const { line, findUnitId } = props;
   const bot = use(TriggerProposalContext)?.bot ?? null;
+  const botName = useReplyQuoteBot()?.botName ?? null;
   return (
     <CourierQuietLine
       provider={line.provider}
-      text={connectorLineText(line)}
+      text={connectorLineText(line, botName)}
       findUnitId={findUnitId}
       onOpen={
         bot === null

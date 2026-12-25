@@ -311,7 +311,7 @@ function useProposalWrites(
               to:
                 proposal.to === undefined || proposal.to === "bot"
                   ? undefined
-                  : { chatId: proposal.to },
+                  : { chatId: proposal.to.chatId },
             },
           },
           origin,

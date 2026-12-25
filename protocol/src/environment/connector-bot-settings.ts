@@ -71,6 +71,9 @@ export type ConnectorBindingOptionsQuery = z.infer<
   typeof connectorBindingOptionsQuerySchema
 >;
 
+const connectorOptionProjectSchema = lazySchema(() =>
+  z.strictObject({ key: identifier, name: z.string().min(1).max(255) }),
+);
 const connectorBindingOptionSchema = lazySchema(() =>
   z.strictObject({
     key: identifier,
@@ -80,6 +83,8 @@ const connectorBindingOptionSchema = lazySchema(() =>
      * couldn't tell, and for every other kind of option.
      */
     sendsToTraycer: z.boolean().optional(),
+    /** The projects a Sentry alert rule watches. Absent as `sendsToTraycer` is. */
+    projects: z.array(connectorOptionProjectSchema).max(100).optional(),
   }),
 );
 /** Answers `scopeKind: "alert"` too, with a Sentry organization's alert rules. */
@@ -99,6 +104,10 @@ export const connectorBindingOptionsResponseReaderSchema = lazySchema(() =>
       .array(
         connectorBindingOptionSchema.strip().extend({
           sendsToTraycer: z.boolean().optional().catch(undefined),
+          projects: z
+            .array(connectorOptionProjectSchema.strip())
+            .optional()
+            .catch(undefined),
         }),
       )
       .max(1_000),
@@ -146,6 +155,11 @@ export const connectorBindingDetailsReaderSchema = lazySchema(() =>
      * No write takes it: only the bot chooses who gets its events.
      */
     receiverChatId: identifier.nullish(),
+    /**
+     * The name `scopeKey` had when it was saved, for when the service can't be
+     * asked any more. Null when none was saved.
+     */
+    scopeName: z.string().max(255).nullable().optional().catch(undefined),
   }),
 );
 export type ConnectorBindingDetails = z.infer<
@@ -618,11 +632,18 @@ export type ConnectorStandingRow = z.infer<typeof connectorStandingRowSchema>;
 export const connectorStandingListResponseSchema = lazySchema(() =>
   z.strictObject({ standing: z.array(connectorStandingRowSchema).max(1_000) }),
 );
-export const connectorStandingListResponseReaderSchema = lazySchema(() =>
-  z.object({
-    standing: z.array(connectorStandingRowSchema.strip()),
-  }),
-);
+/** Leaves out a row this build can't read, such as one of a service added later. */
+export const connectorStandingListResponseReaderSchema = lazySchema(() => {
+  const row = connectorStandingRowSchema.strip();
+  return z.object({
+    standing: z.array(z.unknown()).transform((rows) =>
+      rows.flatMap((entry) => {
+        const read = row.safeParse(entry);
+        return read.success ? [read.data] : [];
+      }),
+    ),
+  });
+});
 /** `PUT` answers the row as the list shows it. */
 export const connectorStandingAnswerSchema = lazySchema(() =>
   z.strictObject({ row: connectorStandingRowSchema }),

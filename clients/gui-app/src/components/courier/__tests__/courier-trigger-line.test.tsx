@@ -5,6 +5,7 @@ import {
   TriggerProposalContext,
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
+import { DetailedBotContext } from "@/components/courier/detailed-bot-context";
 import { CourierConnectorLine } from "@/components/courier/courier-connector-line";
 import type { DrawnConnectorLine } from "@/components/courier/courier-connector-lines";
 import {
@@ -35,7 +36,13 @@ const WATCHING: DrawnConnectorLine = {
 const RECEIVER: DrawnConnectorLine = {
   kind: "receiver",
   provider: "sentry",
-  receiver: "Sentry triage",
+  receiver: { chatId: "worker-1", name: "Sentry triage" },
+};
+
+const BOT_RECEIVER: DrawnConnectorLine = {
+  kind: "receiver",
+  provider: "sentry",
+  receiver: null,
 };
 
 function draw(
@@ -43,9 +50,17 @@ function draw(
   session: TriggerProposalSession | null,
 ): void {
   render(
-    <TriggerProposalContext.Provider value={session}>
-      <CourierConnectorLine segmentId="segment-1" line={line} />
-    </TriggerProposalContext.Provider>,
+    <DetailedBotContext.Provider
+      value={{
+        chatId: "bot-chat-1",
+        botChatId: "bot-chat-1",
+        botName: "Incident triage",
+      }}
+    >
+      <TriggerProposalContext.Provider value={session}>
+        <CourierConnectorLine segmentId="segment-1" line={line} />
+      </TriggerProposalContext.Provider>
+    </DetailedBotContext.Provider>,
   );
 }
 
@@ -62,6 +77,7 @@ describe("the line about a trigger", () => {
       opensOn: { kind: "trigger", bindingId: "binding-1" },
     },
     { line: RECEIVER, words: "Sentry › Sentry triage", opensOn: null },
+    { line: BOT_RECEIVER, words: "Sentry › Incident triage", opensOn: null },
   ])(
     "says “$words” and opens the bot's triggers where it points",
     ({ line, words, opensOn }) => {

@@ -1,4 +1,4 @@
-import { createContext, use } from "react";
+import { createContext, use, useEffectEvent, useLayoutEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ChatCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -224,9 +224,13 @@ export function useOpenedByFind(
   find: CardFind | null,
   [open, setOpen]: readonly [boolean, (open: boolean) => void],
 ): readonly [boolean, (open: boolean) => void] {
-  if (find?.forcedOpen === true && !open) setOpen(true);
+  const forcedOpen = find?.forcedOpen === true;
+  const keepOpen = useEffectEvent(() => setOpen(true));
+  useLayoutEffect(() => {
+    if (forcedOpen) keepOpen();
+  }, [forcedOpen]);
   return [
-    open,
+    open || forcedOpen,
     (next) => {
       if (!next) find?.release();
       setOpen(next);

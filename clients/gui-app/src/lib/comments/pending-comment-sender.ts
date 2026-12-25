@@ -65,7 +65,7 @@ const SAVE_WINDOW_MS = 10 * 60_000;
 /** When the thread list is read again after a save that it does not push. */
 const LIST_REFRESH_AT_MS: readonly number[] = [0, 1_000, 3_000];
 /** The last of those reads. A comment still not listed by then is asked about. */
-const LAST_LIST_REFRESH_AT_MS = 10_000;
+export const LAST_LIST_REFRESH_AT_MS = 10_000;
 /** The longest time the analytics events accept. */
 const MAX_REPORTED_MS = 1_000_000;
 

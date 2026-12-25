@@ -4,6 +4,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { FILE_ATTACHMENT_MAX_BYTES } from "@traycer/protocol/host/drafts/schemas";
 
 import type {
+  FileAttachDestination,
   FileAttachmentUploadClient,
   FileAttachmentUploadTarget,
   FileNodeSettle,
@@ -74,6 +75,11 @@ export function putOnlyRequester(
 
 export function targetFor(hostId: string): FileAttachmentUploadTarget {
   return { hostId, client: UNUSED_REQUESTER };
+}
+
+/** A draft on a person's computer, whose message runs there. */
+export function uploadsTo(hostId: string): FileAttachDestination {
+  return { target: targetFor(hostId), awaitsUpload: true };
 }
 
 /**

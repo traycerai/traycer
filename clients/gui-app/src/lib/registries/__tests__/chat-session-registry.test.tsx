@@ -81,6 +81,7 @@ import {
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   MANUAL_TILE_OPEN,
   commitWithoutNavigation,
@@ -93,8 +94,16 @@ import {
   poolEntry,
   teamSandboxEntry,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import { directoryOf } from "@/lib/chats/test-support/chat-hosts";
+import { openListedEpic } from "@/lib/chats/test-support/listed-epic";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  forgetListedSandboxStates,
+  useListedSandboxStatesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type {
   ChatSessionState,
@@ -107,8 +116,16 @@ import type {
 // the `__setChatStreamClientFactoryForTests` test seam (which collapses BOTH
 // `transportKey` and `ownerIdentityKey` to one hardcoded string, structurally
 // unable to prove this discriminator - see `chat-tile.test.tsx`).
+/** The open task's row of the chat a test publishes, and that task. */
+const listedChatRef = vi.hoisted(
+  (): {
+    value: { readonly hostId: string; readonly userId: string } | null;
+  } => ({ value: null }),
+);
+let openTask: OpenEpicStoreHandle | null = null;
 vi.mock("@/lib/epic-selectors", () => ({
   useOpenEpicId: () => "epic-1",
+  useChatById: () => listedChatRef.value,
 }));
 
 vi.mock(
@@ -189,7 +206,12 @@ const authServiceStub = vi.hoisted(() => ({
     Promise.resolve({ kind: "valid" as const }),
   ),
 }));
+const directoryRef = vi.hoisted((): { value: HostDirectoryService | null } => ({
+  value: null,
+}));
 vi.mock("@/lib/host", () => ({
+  useHostBinding: () =>
+    directoryRef.value === null ? null : { directory: directoryRef.value },
   useHostClient: () => {
     if (globalClientRef.value === null) {
       throw new Error("test: globalClientRef not configured");
@@ -211,7 +233,6 @@ const openTransportRef = vi.hoisted(
     fn: null,
   }),
 );
-let servingWitness: PoolChatServingWitness | null = null;
 const stableOpenTransport = vi.hoisted(() => {
   return (hostId: string) => {
     if (openTransportRef.fn === null) {
@@ -384,6 +405,39 @@ const RELAY_URL = "wss://relay.test/attach";
 const REMOTE_HOST_ID = "chat-registry-remote-host";
 const CHAT_PROFILE_USER_ID = "chat-test-user";
 
+afterEach(() => {
+  openTask = null;
+  listedChatRef.value = null;
+  directoryRef.value = null;
+  forgetListedSandboxStates();
+});
+
+/** Puts the team sandbox, which the server starts and stops, in this state. */
+function teamSandboxIs(state: "running" | "away"): void {
+  const { hostId } = teamSandboxEntry;
+  readySessionHosts.value = new Set(state === "running" ? [hostId] : []);
+  useListedSandboxStatesStore.setState({
+    byHostId: { [hostId]: state === "running" ? "awake" : "suspended" },
+  });
+}
+
+/** The open task lists `chatId` on the team sandbox, with a copy in Traycer cloud. */
+function publishTeamSandboxChat(chatId: string, ownerUserId: string): void {
+  const { hostId } = teamSandboxEntry;
+  directoryRef.value = directoryOf(teamSandboxEntry);
+  listedChatRef.value = { hostId, userId: ownerUserId };
+  openTask = openListedEpic("epic-1", hostId);
+  openTask.store.setState({
+    chatRecordHeads: {
+      [chatRecordKey(ownerUserId, hostId, chatId)]: {
+        headSha256: "a".repeat(64),
+        publishedAt: 1,
+        throughRecordSeq: 1,
+      },
+    },
+  });
+}
+
 /** The team sandbox fixture with no app version, so this build may own a session on it. */
 function ownableTeamSandbox(): RemoteHostDirectoryEntry {
   return {
@@ -504,9 +558,7 @@ function wrapper(props: { readonly children: ReactNode }): ReactNode {
   });
   return (
     <QueryClientProvider client={queryClient}>
-      <ChatServingWitnessContext.Provider value={servingWitness}>
-        {props.children}
-      </ChatServingWitnessContext.Provider>
+      <EpicSessionContext value={openTask}>{props.children}</EpicSessionContext>
     </QueryClientProvider>
   );
 }
@@ -588,8 +640,6 @@ describe("useChatSessionHandle owner identity (R-1)", () => {
   afterEach(() => {
     cleanup();
     disposeAllChatSessions();
-    servingWitness?.dispose();
-    servingWitness = null;
     hostEntryRef.value = null;
     globalClientRef.value = null;
     openTransportRef.fn = null;
@@ -1406,8 +1456,6 @@ describe("the production chat stream client factory forwards every probe", () =>
     vi.restoreAllMocks();
     cleanup();
     disposeAllChatSessions();
-    servingWitness?.dispose();
-    servingWitness = null;
     hostEntryRef.value = null;
     globalClientRef.value = null;
     openTransportRef.fn = null;
@@ -1486,14 +1534,11 @@ describe("the production chat stream client factory forwards every probe", () =>
     expect(authServiceStub.revalidateCurrentContext).toHaveBeenCalledTimes(1);
   });
 
-  /** A team sandbox's chat at rest, whose stream the pool serves. */
-  async function openAtRestOnPool(chatId: string) {
+  /** A sleeping team sandbox's published chat, whose stream the pool serves. */
+  async function openAsleepOnPool(chatId: string) {
     const ownerHostId = teamSandboxEntry.hostId;
-    const servingClient = new FakeStreamClient(true);
     const chatClient = new FakeStreamClient(true);
     const openedHostIds: string[] = [];
-    servingWitness = new PoolChatServingWitness();
-    servingWitness.setStreamClient(servingClient, null);
     useAuthStore.setState({
       status: "signed-in",
       profile: {
@@ -1511,26 +1556,13 @@ describe("the production chat stream client factory forwards every probe", () =>
     };
     globalClientRef.value = buildGlobalClient();
     hostEntryRef.value = teamSandboxEntry;
+    publishTeamSandboxChat(chatId, CHAT_PROFILE_USER_ID);
+    teamSandboxIs("away");
 
     const { result } = renderHook(
       () => useChatSessionHandle(chatId, ownerHostId, true),
       { wrapper },
     );
-    await waitFor(() => expect(servingClient.subscribes).toHaveLength(1));
-    act(() => {
-      servingClient.sessions[0]?.emit(
-        {
-          kind: "serving",
-          hasBinaryPayload: false,
-          serving: {
-            ownerHostId,
-            state: "at-rest",
-            catchingUp: null,
-          },
-        },
-        null,
-      );
-    });
     await waitFor(() => expect(openedHostIds).toEqual([POOL_HOST_ID]));
     await waitFor(() => expect(result.current).not.toBeNull());
     await waitFor(() => expect(chatClient.sessions).toHaveLength(1));
@@ -1541,9 +1573,9 @@ describe("the production chat stream client factory forwards every probe", () =>
     return { handle, chatClient };
   }
 
-  it("revalidates sign-in when a team sandbox at rest is served by the pool", async () => {
+  it("revalidates sign-in when the pool serves a sleeping team sandbox's chat", async () => {
     authServiceStub.revalidateCurrentContext.mockClear();
-    const { chatClient } = await openAtRestOnPool("chat-at-rest-on-pool");
+    const { chatClient } = await openAsleepOnPool("chat-at-rest-on-pool");
 
     act(() => {
       chatClient.sessions[0]?.emitClosed(unauthorizedClose(null));
@@ -1552,8 +1584,8 @@ describe("the production chat stream client factory forwards every probe", () =>
     expect(authServiceStub.revalidateCurrentContext).toHaveBeenCalledTimes(1);
   });
 
-  it("a person's retry redials the computer serving the chat, not the chat's own host", async () => {
-    const { handle } = await openAtRestOnPool("chat-retry-on-pool");
+  it("a person's retry redials the peer serving the chat, not the chat's own host", async () => {
+    const { handle } = await openAsleepOnPool("chat-retry-on-pool");
     redialRemoteSessionsFor.mockClear();
 
     act(() => {
@@ -1695,8 +1727,6 @@ describe("a tile holding an open expectation follows the line of the peer servin
   afterEach(() => {
     cleanup();
     disposeAllChatSessions();
-    servingWitness?.dispose();
-    servingWitness = null;
     hostEntryRef.value = null;
     globalClientRef.value = null;
     openTransportRef.fn = null;
@@ -1727,17 +1757,20 @@ describe("a tile holding an open expectation follows the line of the peer servin
     );
   }
 
-  /** A team sandbox's chat, owner host at the expectation line and the pool below it. */
-  async function openExpectingTile(instanceId: string | undefined) {
-    const servingClient = new FakeStreamClient(true);
+  /** A team sandbox's published chat, opened while that sandbox is in `host`. */
+  function openExpectingTile(tile: {
+    readonly instanceId: string | undefined;
+    readonly host: "running" | "away";
+    readonly ownerMinor: number;
+    readonly poolMinor: number;
+  }) {
+    const { instanceId, host } = tile;
     const opened: WireOpen[] = [];
     // The line each peer negotiates at its next open.
     const peerMinors = new Map<string, number>([
-      [OWNER_HOST_ID, AT_THE_LINE],
-      [POOL_HOST_ID, BELOW_THE_LINE],
+      [OWNER_HOST_ID, tile.ownerMinor],
+      [POOL_HOST_ID, tile.poolMinor],
     ]);
-    servingWitness = new PoolChatServingWitness();
-    servingWitness.setStreamClient(servingClient, null);
     signIn();
     openTransportRef.fn = (servingHostId) => {
       const client = new NegotiatingChatClient(
@@ -1750,7 +1783,8 @@ describe("a tile holding an open expectation follows the line of the peer servin
     globalClientRef.value = buildGlobalClient();
     // A host this build may own a session on, with a session of its own.
     hostEntryRef.value = ownableTeamSandbox();
-    readySessionHosts.value = new Set([OWNER_HOST_ID]);
+    publishTeamSandboxChat(CHAT_ID, EXPECTED.ownerUserId);
+    teamSandboxIs(host);
     installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
 
     const placed =
@@ -1764,7 +1798,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
             hostId: OWNER_HOST_ID,
             ownerTag: EXPECTED.ownerUserId,
           });
-    const { result, unmount } = renderHook(
+    const { result } = renderHook(
       () =>
         useChatSessionHandle(
           CHAT_ID,
@@ -1775,29 +1809,27 @@ describe("a tile holding an open expectation follows the line of the peer servin
                 instanceId: placed,
                 enabled: true,
                 ownerUserId: EXPECTED.ownerUserId,
+                ownerPoolState: host === "running" ? "ready" : "offline",
               },
         ),
       { wrapper },
     );
-    await waitFor(() => expect(servingClient.subscribes).toHaveLength(1));
-    const serve = (state: "live" | "at-rest"): void => {
-      act(() => {
-        servingClient.sessions[0]?.emit(
-          {
-            kind: "serving",
-            hasBinaryPayload: false,
-            serving: { ownerHostId: OWNER_HOST_ID, state, catchingUp: null },
-          },
-          null,
-        );
-      });
-    };
-    return { result, unmount, opened, serve, peerMinors };
+    return { result, opened, peerMinors };
   }
+
+  /** The sandbox at the expectation line and running, the pool below the line. */
+  const RUNNING_AT_THE_LINE = {
+    instanceId: undefined,
+    host: "running",
+    ownerMinor: AT_THE_LINE,
+    poolMinor: BELOW_THE_LINE,
+  } as const;
 
   /**
    * Serves the chat from a machine of the user's own, at the expectation
-   * line, with no serving peer asked about it. Returns the opens the peer sees.
+   * line. A session released by its last tile stays warm in the registry
+   * (`retainWhenIdle`).
+   * Returns the opens the peer sees.
    */
   function serveFromAMachine(): WireOpen[] {
     const opened: WireOpen[] = [];
@@ -1954,9 +1986,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   );
 
   it("pins the first open to the expectation's minor, and the first frame of a 1.49 peer marks it checked, without resubscribing", async () => {
-    const { opened, serve } = await openExpectingTile(undefined);
-
-    serve("live");
+    const { opened } = openExpectingTile(RUNNING_AT_THE_LINE);
     await waitFor(() => expect(opened).toHaveLength(1));
 
     expect(opened[0]).toMatchObject({
@@ -2285,7 +2315,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   function sendTypedMessage(handle: ChatSessionStoreHandle | null): string {
     act(() => {
       handle?.store.getState().sendMessage({
-        content: CONTENT,
+        content: sendable(CONTENT),
         sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
         settings: SETTINGS,
         attachments: [],
@@ -2390,7 +2420,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
     act(() => {
       left?.store.getState().editUserMessage({
         targetMessageId: "sent-message",
-        content: CONTENT,
+        content: sendable(CONTENT),
         sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -2515,10 +2545,10 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("sends no request to a computer below the line for an unchecked expectation: the pinned open is refused first", async () => {
-    const { opened, serve, peerMinors } = await openExpectingTile(undefined);
-    peerMinors.set(OWNER_HOST_ID, BELOW_THE_LINE);
-
-    serve("live");
+    const { opened } = openExpectingTile({
+      ...RUNNING_AT_THE_LINE,
+      ownerMinor: BELOW_THE_LINE,
+    });
     await waitFor(() => expect(opened).toHaveLength(1));
 
     expect(opened[0]).toMatchObject({
@@ -2531,12 +2561,11 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("goes unpinned, and without `expected`, to the pool once checked, and states it again when the chat is live again, keeping the expectation filed", async () => {
-    const { opened, serve } = await openExpectingTile(undefined);
-    serve("live");
+    const { opened } = openExpectingTile(RUNNING_AT_THE_LINE);
     await waitFor(() => expect(opened).toHaveLength(1));
     firstFrame(opened[0]);
 
-    serve("at-rest");
+    act(() => teamSandboxIs("away"));
     await waitFor(() => expect(opened).toHaveLength(2));
     expect(opened[1]).toMatchObject({
       hostId: POOL_HOST_ID,
@@ -2549,7 +2578,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(readChatOpenExpectation(ADDRESS)?.expected).toEqual(EXPECTED);
     expect(checked()).toBe(true);
 
-    serve("live");
+    act(() => teamSandboxIs("running"));
     await waitFor(() => expect(opened).toHaveLength(3));
     expect(opened[2]).toMatchObject({
       hostId: OWNER_HOST_ID,
@@ -2628,8 +2657,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("is ordinary for the session of a tile tagged with another owner that forfeited the entry: no expectation, no pin, none stated, and the session scope names none", async () => {
-    const { opened, serve } = await openExpectingTile(undefined);
-    serve("live");
+    const { opened } = openExpectingTile(RUNNING_AT_THE_LINE);
     await waitFor(() => expect(opened).toHaveLength(1));
     expect(opened[0]).toMatchObject({ pinned: true });
     const token = readChatOpenExpectation(ADDRESS)?.token;
@@ -2671,9 +2699,11 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("opens an unchecked tagged tile unpinned on a 1.48 pool and omits the expectation from its first OPEN", async () => {
-    const { opened, serve } = await openExpectingTile("tagged-pool-tile");
-
-    serve("at-rest");
+    const { opened } = openExpectingTile({
+      ...RUNNING_AT_THE_LINE,
+      instanceId: "tagged-pool-tile",
+      host: "away",
+    });
     await waitFor(() => expect(opened).toHaveLength(1));
 
     expect(opened[0]).toMatchObject({
@@ -2687,11 +2717,12 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("sends only the saved owner from a tagged member of an unchecked filing on 1.49", async () => {
-    const { opened, serve, peerMinors } =
-      await openExpectingTile("tagged-pool-49");
-    peerMinors.set(POOL_HOST_ID, AT_THE_LINE);
-    serve("at-rest");
-
+    const { opened } = openExpectingTile({
+      ...RUNNING_AT_THE_LINE,
+      instanceId: "tagged-pool-49",
+      host: "away",
+      poolMinor: AT_THE_LINE,
+    });
     await waitFor(() => expect(opened).toHaveLength(1));
     expect(opened[0]).toMatchObject({
       hostId: POOL_HOST_ID,
@@ -2704,11 +2735,13 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("keeps pinning, and checks nothing, when the first peer was below the line and the chat then goes live", async () => {
-    const { opened, serve } = await openExpectingTile(undefined);
-    serve("at-rest");
+    const { opened } = openExpectingTile({
+      ...RUNNING_AT_THE_LINE,
+      host: "away",
+    });
     await waitFor(() => expect(opened).toHaveLength(1));
 
-    serve("live");
+    act(() => teamSandboxIs("running"));
     await waitFor(() => expect(opened).toHaveLength(2));
 
     expect(opened[1]).toMatchObject({
@@ -2723,8 +2756,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
   describe("a checked expectation reissued because the peer's line is verified below 1.49", () => {
     /** The owner host accepted the pinned first open: the expectation is checked. */
     async function checkedTile() {
-      const tile = await openExpectingTile(undefined);
-      tile.serve("live");
+      const tile = openExpectingTile(RUNNING_AT_THE_LINE);
       await waitFor(() => expect(tile.opened).toHaveLength(1));
       firstFrame(tile.opened[0]);
       expect(checked()).toBe(true);
@@ -2825,13 +2857,12 @@ describe("a tile holding an open expectation follows the line of the peer servin
       onTestFinished(() => {
         toastError.mockRestore();
       });
-      const { result, opened, serve } = await openExpectingTile(undefined);
+      const { result, opened } = openExpectingTile(RUNNING_AT_THE_LINE);
       // The second tile joins: it files nothing of its own.
       const second = renderHook(
         () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
         { wrapper },
       );
-      serve("live");
       await waitFor(() => expect(opened).toHaveLength(1));
       expect(second.result.current?.store).toBe(result.current?.store);
       expect(states(opened[0])).toBe("expected");
@@ -2933,8 +2964,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
       onTestFinished(() => {
         toastError.mockRestore();
       });
-      const { opened, serve } = await openExpectingTile(undefined);
-      serve("live");
+      const { opened } = openExpectingTile(RUNNING_AT_THE_LINE);
       await waitFor(() => expect(opened).toHaveLength(1));
       openAddressTile("tab-1", "inst-1");
       act(() => {
@@ -3078,8 +3108,6 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
   afterEach(() => {
     cleanup();
     disposeAllChatSessions();
-    servingWitness?.dispose();
-    servingWitness = null;
     hostEntryRef.value = null;
     globalClientRef.value = null;
     openTransportRef.fn = null;
@@ -3613,8 +3641,6 @@ describe("the registry watches the canvas for its tile session record from the f
 
   afterEach(() => {
     cleanup();
-    servingWitness?.dispose();
-    servingWitness = null;
     hostEntryRef.value = null;
     globalClientRef.value = null;
     openTransportRef.fn = null;

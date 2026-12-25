@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ConnectorLine } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
@@ -15,7 +15,7 @@ const WATCHING: ConnectorLine = {
 const RECEIVER: ConnectorLine = {
   kind: "receiver",
   provider: "sentry",
-  receiver: "Sentry triage",
+  receiver: { chatId: "worker-1", name: "Sentry triage" },
 };
 
 const CHANGED: ConnectorLine = {

@@ -134,7 +134,8 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
-  audience: (
+  /** Every service's audience, which an older server answers as one. */
+  audiences: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
   ): readonly unknown[] => [
@@ -151,6 +152,25 @@ export const botConnectorQueryKeys = {
     "standing",
     ...scopeParts(scope),
     ...botParts(bot),
+  ],
+  audience: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ): readonly unknown[] => [
+    ...botConnectorQueryKeys.audiences(scope, bot),
+    provider,
+  ],
+  people: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "people",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
   ],
   descriptors: (
     scope: BotConnectorReadScope,
@@ -256,6 +276,26 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.standing",
       hashAppQueryKey(botConnectorQueryKeys.standing(scope, bot)),
+    ] as const,
+  saveAudience: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ) =>
+    [
+      "bot-connector-settings.saveAudience",
+      hashAppQueryKey(botConnectorQueryKeys.audience(scope, bot, provider)),
+    ] as const,
+  removePerson: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    person: string,
+  ) =>
+    [
+      "bot-connector-settings.removePerson",
+      hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
+      person,
     ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>

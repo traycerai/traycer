@@ -42,20 +42,34 @@ function staticClosure(start: OutputChunk, chunks: readonly OutputChunk[]) {
 }
 
 describe("desktop renderer launch chunks", () => {
-  it("groups app startup dependencies and keeps sibling imports lazy", async () => {
+  it("groups app startup dependencies, keeps sibling imports lazy and table-building libraries apart", async () => {
     const entry = file("entry.ts");
     const preferences = file("preferences.ts");
-    // Use one real group root and one ordinary module. The two lazy
-    // features share different dependencies with the startup app.
+    // Use two real group roots and one ordinary module. The two lazy
+    // features share different dependencies with the startup app, which gets
+    // one of the roots only through the other.
     const sharedA = normalizePath(
       path.resolve(
         DESKTOP_ROOT,
         "../gui-app/src/components/chat/composer/chat-composer.tsx",
       ),
     );
+    const throughA = normalizePath(
+      path.resolve(
+        DESKTOP_ROOT,
+        "../gui-app/src/markdown/traycer-markdown.tsx",
+      ),
+    );
     const sharedB = file("shared-b.ts");
     const lazyA = file("lazy-a.ts");
     const lazyB = file("lazy-b.ts");
+    const appStyle = file("app.css");
+    const lazyStyle = file("lazy.css");
+    // The entry reaches the first two and the app the last two, as in the real
+    // build.
+    const entryTable = file("node_modules/posthog-js/index.js");
+    const sharedTable = file("node_modules/fflate/index.js");
+    const appTable = file("node_modules/tldts/index.js");
     const modules = new Map<string, string>([
       [
         entry,
@@ -66,18 +80,30 @@ Reflect.set(globalThis, "launchLazy", {
 });
 void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
       ],
-      [preferences, 'Reflect.set(globalThis, "preference", "ready");'],
+      [
+        preferences,
+        `import ${JSON.stringify(entryTable)}; import ${JSON.stringify(sharedTable)}; Reflect.set(globalThis, "preference", "ready");`,
+      ],
+      [entryTable, 'Reflect.set(globalThis, "entryTable", "ready");'],
+      [sharedTable, 'Reflect.set(globalThis, "sharedTable", "ready");'],
+      [appTable, 'Reflect.set(globalThis, "appTable", "ready");'],
       [
         sharedA,
-        `import ${JSON.stringify(preferences)}; export const a = "a"; Reflect.set(globalThis, "sharedA", a);`,
+        `import ${JSON.stringify(preferences)}; import ${JSON.stringify(appStyle)}; import { through } from ${JSON.stringify(throughA)}; export const a = "a"; Reflect.set(globalThis, "sharedA", [a, through]);`,
       ],
+      [
+        throughA,
+        'export const through = "through"; Reflect.set(globalThis, "throughA", through);',
+      ],
+      [appStyle, ".app { color: blue; }"],
+      [lazyStyle, ".lazy { color: red; }"],
       [
         sharedB,
         `import ${JSON.stringify(preferences)}; export const b = "b"; Reflect.set(globalThis, "sharedB", b);`,
       ],
       [
         lazyA,
-        `import { a } from ${JSON.stringify(sharedA)}; Reflect.set(globalThis, "lazyA", a);`,
+        `import { a } from ${JSON.stringify(sharedA)}; import ${JSON.stringify(lazyStyle)}; Reflect.set(globalThis, "lazyA", a);`,
       ],
       [
         lazyB,
@@ -124,7 +150,9 @@ void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
               return '<html><head></head><body><script type="module" src="/__launch_fixture__/entry.ts"></script></body></html>';
             }
             if (normalized === RENDERER_APP) {
-              return `import { a } from ${JSON.stringify(sharedA)};
+              return `import ${JSON.stringify(appTable)};
+import ${JSON.stringify(sharedTable)};
+import { a } from ${JSON.stringify(sharedA)};
 import { b } from ${JSON.stringify(sharedB)};
 export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
             }
@@ -159,7 +187,7 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
       [...closure].some((chunk) => hasModule(chunk, id));
     expect(inClosure(entryClosure, preferences)).toBe(true);
     expect(
-      [RENDERER_APP, sharedA, sharedB].some((id) =>
+      [RENDERER_APP, sharedA, sharedB, appTable].some((id) =>
         inClosure(entryClosure, id),
       ),
     ).toBe(false);
@@ -175,18 +203,61 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
       true,
     );
     expect([lazyA, lazyB].some((id) => inClosure(appClosure, id))).toBe(false);
-    const startup = new Set([appChunk, chunkFor(sharedA), chunkFor(sharedB)]);
-    expect(startup.size).toBe(2);
-    expect(chunkFor(sharedA)).not.toBe(appChunk);
+    // What the app needs beyond the page's own files, read from the build.
+    const startup = [...appClosure].filter((chunk) => !entryClosure.has(chunk));
+    expect(new Set(startup)).toEqual(
+      new Set([
+        appChunk,
+        chunkFor(sharedA),
+        chunkFor(throughA),
+        chunkFor(appTable),
+      ]),
+    );
+    expect(startup).toHaveLength(4);
+    expect(chunkFor(sharedB)).toBe(appChunk);
+    for (const table of [entryTable, sharedTable, appTable]) {
+      expect(chunkFor(table).moduleIds.map(normalizedId)).toEqual([table]);
+    }
 
     const index = outputs.find((output) => output.fileName === "index.html");
     if (index?.type !== "asset") throw new Error("Missing renderer HTML");
-    const hints =
-      String(index.source).match(/<link\b[^>]*rel="modulepreload"[^>]*>/g) ??
-      [];
-    expect(hints.join(" ")).toContain(`href="./${appChunk.fileName}"`);
-    for (const lazy of [lazyAChunk, lazyBChunk]) {
-      expect(hints.join(" ")).not.toContain(lazy.fileName);
-    }
+    const html = String(index.source);
+    const held = /<template id="start-files">([\s\S]*?)<\/template>/.exec(
+      html,
+    )?.[1];
+    if (held === undefined) throw new Error("Missing the start files' links");
+    const linked = (markup: string, rel: string) =>
+      [...markup.matchAll(/<link\b[^>]*>/g)]
+        .map(([link]) => link)
+        .filter((link) => link.includes(` rel="${rel}"`))
+        .map((link) => /href="\.\/([^"]+)"/.exec(link)?.[1]);
+    // Beside what its script imports, the page fetches the app's own file and
+    // no other: whatever it fetches is compiled beside its script and holds
+    // back the window's first paint.
+    const page = html.replace(held, "");
+    expect(linked(page, "modulepreload").toSorted()).toEqual(
+      [chunkFor(entryTable), chunkFor(sharedTable), appChunk]
+        .map((chunk) => chunk.fileName)
+        .toSorted(),
+    );
+    expect(linked(page, "preload")).toEqual([]);
+    // Its script fetches the rest of what the app needs, each file once.
+    expect(linked(held, "modulepreload").toSorted()).toEqual(
+      [chunkFor(sharedA), chunkFor(throughA), chunkFor(appTable)]
+        .map((chunk) => chunk.fileName)
+        .toSorted(),
+    );
+    const appStyles = outputs.filter(
+      (output) =>
+        output.type === "asset" && String(output.source).includes(".app"),
+    );
+    expect(appStyles).toHaveLength(1);
+    expect(linked(held, "preload")).toEqual(
+      appStyles.map((output) => output.fileName),
+    );
+    expect(held.match(/ as="style"/g)).toHaveLength(1);
+    // The app asks for them in this mode: a link without it fetches in vain.
+    for (const [link] of held.matchAll(/<link\b[^>]*>/g))
+      expect(link).toMatch(/ crossorigin\b/);
   });
 });

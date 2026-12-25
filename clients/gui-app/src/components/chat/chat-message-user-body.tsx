@@ -152,10 +152,6 @@ import {
   chatFindOmittedFilesUnitId,
   chatFindReplyQuoteUnitId,
 } from "@/components/chat/chat-find";
-import {
-  useCardFind,
-  useOpenedByFind,
-} from "@/stores/chats/chat-find-force-store-context";
 import type {
   ChatMessage as ChatMessageModel,
   ChatMessageSteerBadge,
@@ -165,8 +161,10 @@ import {
   useSetA2AReceivedOpen,
 } from "@/stores/chats/a2a-open-store-context";
 import {
+  useCardFind,
   useChatCollapsibleTileInstanceId,
   useChatFindForcedOpen,
+  useOpenedByFind,
   useSetChatFindForcedOpen,
 } from "@/stores/chats/chat-find-force-store-context";
 import type {
@@ -1239,7 +1237,11 @@ function UserMessageDisplayView({
   // in the commit that mounts it, and one first drawn at its full height moves
   // the reader by that height.
   const [isOverflowing, setIsOverflowing] = useState<boolean | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const findUnitId = chatFindMessageContentUnitId(message.id);
+  const [expanded, setExpanded] = useOpenedByFind(
+    useCardFind(findUnitId),
+    useState(false),
+  );
   const courierSkin = useCourierSkin();
   const pointerBubbles = useCourierPointerBubbles();
   const touch = useCourierTouchLine();
@@ -1268,10 +1270,6 @@ function UserMessageDisplayView({
     return () => observer.disconnect();
   }, [timesShown, batch]);
 
-  const toggleExpanded = useCallback(() => {
-    setExpanded((prev) => !prev);
-  }, []);
-
   const displayContent = useMemo(() => {
     const content = userMessageDisplayContent(message);
     return batch ? externalBatchContent(content) : content;
@@ -1291,8 +1289,15 @@ function UserMessageDisplayView({
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
   const clamped = isOverflowing === true && !expanded;
   const capped = isOverflowing !== false && !expanded;
-  const findUnitId = chatFindMessageContentUnitId(message.id);
-  const copyText = useMemo(() => userMessageCopyText(message), [message]);
+  // From the content as displayed, so each image is named by the label its
+  // chip shows.
+  const copyText = useMemo(
+    () =>
+      displayContent === null
+        ? message.content
+        : composerClipboardPlainText(displayContent),
+    [displayContent, message.content],
+  );
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
   useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
@@ -1389,7 +1394,10 @@ function UserMessageDisplayView({
               </SentImageBytesContext.Provider>
             </div>
             {isOverflowing === true ? (
-              <ShowMoreToggle expanded={expanded} onToggle={toggleExpanded} />
+              <ShowMoreToggle
+                expanded={expanded}
+                onToggle={() => setExpanded(!expanded)}
+              />
             ) : null}
           </UserMessageStamp>
         </UserMessageBubble>

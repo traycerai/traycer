@@ -42,6 +42,7 @@ import {
   usePoolTaskPinReading,
   type TaskPinnedState,
 } from "@/hooks/epic/use-epic-task-pinned-states-query";
+import { useStartPageSent } from "@/hooks/sandboxes/use-start-page-opening";
 import { useEpicPinLocalHomeSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
 import {
   authorizesCloudCapability,
@@ -540,7 +541,9 @@ export function TabContextMenuContent(
   const preservedOrphan = usePreservedOrphanSession(tab);
 
   const showDuplicate = tab.canDuplicate;
-  const showOpenInNewWindow = tab.canOpenInNewWindow;
+  // Its task may exist by now, and only this window learns of it.
+  const messageSent = useStartPageSent(tab.kind === "draft" ? tab.id : null);
+  const showOpenInNewWindow = tab.canOpenInNewWindow && !messageSent;
   let epicMenu: ReactNode = null;
   if (tab.kind === "epic") {
     const epicMenuProps = {
