@@ -673,9 +673,7 @@ describe("PagerDuty's test, before a bot's first incident", () => {
     );
 
     expect(
-      await within(bot).findByText(
-        "Couldn't ask PagerDuty for its test. Try again.",
-      ),
+      await within(bot).findByText("Couldn't ask PagerDuty for its test."),
     ).toBeTruthy();
     await settled(harness);
     expect(within(bot).queryByText("PagerDuty test didn't arrive")).toBeNull();
@@ -690,9 +688,7 @@ describe("PagerDuty's test, before a bot's first incident", () => {
 
     await waitFor(() =>
       expect(
-        within(bot).queryByText(
-          "Couldn't ask PagerDuty for its test. Try again.",
-        ),
+        within(bot).queryByText("Couldn't ask PagerDuty for its test."),
       ).toBeNull(),
     );
     expect(within(bot).getByText("PagerDuty test didn't arrive")).toBeTruthy();
