@@ -123,10 +123,6 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       githubLinkId: z.uuid().optional(),
       /** Asks the server to go on to the events approval in the same browser. */
       continueTo: z.literal("events").optional(),
-      /** The bot whose Add started this. A person who cancels in Slack ends that
-       * bot's wait too. Send it once the server has answered that the bot waits:
-       * an older sign-in service refuses it. */
-      botChatId: z.string().min(1).max(255).optional(),
       /**
        * The bot this install completes: its waiting row, and its name for the
        * browser's pages. `actionSnapshot.install` names the Discord server to
@@ -140,11 +136,6 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       if (
         selection.discord !== undefined &&
         (catalogueId !== "discord" || part !== "events")
-      )
-        return false;
-      if (
-        selection.botChatId !== undefined &&
-        (catalogueId !== "slack" || part === "person" || part === "tools")
       )
         return false;
       if (catalogueId === "github") {

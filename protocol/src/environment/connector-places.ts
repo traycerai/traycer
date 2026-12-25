@@ -87,6 +87,8 @@ export const connectorPlacesResponseSchema = lazySchema(() =>
       threads: z.number().int().nonnegative(),
     }),
     levels: z.strictObject({ place: levels, thread: levels }),
+    /** False when the asking person's writes are refused. Absent when not. */
+    canEdit: z.boolean().optional(),
     nextCursor: cursor.nullable(),
   }),
 );
@@ -125,6 +127,7 @@ export const connectorPlacesResponseReaderSchema = lazySchema(() =>
       threads: z.number().int().nonnegative(),
     }),
     levels: z.object({ place: levelsReader, thread: levelsReader }),
+    canEdit: z.boolean().optional(),
     nextCursor: cursor.nullable(),
   }),
 );

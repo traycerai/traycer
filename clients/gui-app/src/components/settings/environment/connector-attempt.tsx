@@ -129,14 +129,16 @@ export function AttemptActions(props: AttemptActionsProps): ReactNode {
   }
   return (
     <>
-      <AttemptWaysOn {...props} />
+      <AttemptWaysOn {...props} onCancel={returnActions(props.view).cancel} />
       <CancelAttempt view={props.view} />
     </>
   );
 }
 
 /** The same without Cancel, for a row that has its own. */
-export function AttemptWaysOn(props: AttemptActionsProps): ReactNode {
+export function AttemptWaysOn(
+  props: AttemptActionsProps & { readonly onCancel: () => void },
+): ReactNode {
   const { view } = props;
   const actions = returnActions(view);
   switch (attemptPhase(view)) {
@@ -160,7 +162,7 @@ export function AttemptWaysOn(props: AttemptActionsProps): ReactNode {
       );
     case "cancel-failed":
       return (
-        <Button type="button" variant="outline" onClick={actions.cancel}>
+        <Button type="button" variant="outline" onClick={props.onCancel}>
           {COPY.cancelAgain}
         </Button>
       );

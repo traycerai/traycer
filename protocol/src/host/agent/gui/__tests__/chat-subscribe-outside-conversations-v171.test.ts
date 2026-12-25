@@ -331,6 +331,7 @@ describe("the cards and answers 1.71 adds keys to", () => {
       answers: [],
       note: null,
       byName: "Mia Chen",
+      byUserId: "user-mia",
     },
   };
 

@@ -52,7 +52,7 @@ export interface ServiceRowStatus {
 
 const STATUS_ICONS: Readonly<
   Partial<Record<ServiceRowStatus["tone"], LucideIcon>>
-> = { asked: Clock, done: Check, blocked: CircleAlert };
+> = { asked: Clock, attention: CircleAlert, done: Check, blocked: CircleAlert };
 
 const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
   plain: "text-muted-foreground",

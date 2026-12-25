@@ -154,6 +154,7 @@ export function TriggerProposalProvider(props: {
           bot,
           hostId,
           canEdit,
+          publishedCopy: false,
           connect,
           confirmation,
           waitingTriggers,

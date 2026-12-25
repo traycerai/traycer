@@ -471,7 +471,7 @@ function service(): ChatService {
   if (ASK_STATE === "approval") {
     return {
       ...base,
-      waiting: { for: "bot", turnedDown: false, finishUrl: SLACK_PAGE },
+      waiting: { for: "bot", turnedDown: false },
       requestText: "Please approve Reviewer.",
     };
   }
@@ -480,6 +480,14 @@ function service(): ChatService {
       ...base,
       whoCanConnect: "Dana Reed",
       requestText: "Please connect Slack.",
+    };
+  }
+  if (ASK_STATE === "let") {
+    return {
+      ...base,
+      canEdit: false,
+      whoCanConnect: "Dana Reed",
+      requestText: "Please let me change the connectors of Acme Team.",
     };
   }
   if (VIEW === "lines") return { ...base, removed: true };

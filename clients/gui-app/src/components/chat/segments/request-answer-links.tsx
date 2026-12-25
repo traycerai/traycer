@@ -12,6 +12,7 @@ import {
 } from "@/components/chat/segments/use-request-session";
 import { useTranscriptJump } from "@/components/chat/use-open-chat-requests";
 import { useSampledNow } from "@/lib/relative-time";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 /**
@@ -30,6 +31,18 @@ export const RequestAnswerPlacementsContext = createContext<
 /** Whether a person, rather than the agent or the host, settled it. */
 export function settledByPerson(settlement: ChatRequestSettlement): boolean {
   return settlement.by === "owner" || settlement.by === "member";
+}
+
+/**
+ * Whom a settlement's account id names: the viewer or another person, `null`
+ * where it has no id and so says neither.
+ */
+export type RequestSettler = "viewer" | "other" | null;
+
+export function useSettler(settlement: ChatRequestSettlement): RequestSettler {
+  const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  if (viewerUserId === null || settlement.byUserId === undefined) return null;
+  return settlement.byUserId === viewerUserId ? "viewer" : "other";
 }
 
 /** The request a segment raised, settled or not; `null` for one that raised none. */

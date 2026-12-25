@@ -14,9 +14,13 @@ import type {
   ServiceRowServer,
   ServiceRowView,
 } from "@/components/chat/service-rows/service-row-view";
-import { ServiceRowFor } from "@/components/chat/service-rows/service-rows";
+import {
+  ServiceRequestReader,
+  ServiceRowFor,
+} from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
+import { useTranscriptBot } from "@/components/chat/use-transcript-bot";
 import { Button } from "@/components/ui/button";
 import { useBotStanding } from "@/hooks/bot-triggers/use-bot-standing";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -50,14 +54,17 @@ interface ChannelRequestProps {
  */
 export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   const { catalogueId, channel, renderRequest } = props;
-  const bot = useOutsideBot();
+  const ownBot = useOutsideBot();
+  const readBot = useTranscriptBot(ownBot === null);
+  const bot = ownBot ?? readBot;
   const rowBot = useServiceRowBot();
   const canEdit = useCanEditProposals();
   const service = connectorCatalogueName(catalogueId);
   if (service === null) return null;
   // A Discord bot joins one server, by the name it has in Traycer.
   const joins = catalogueId === "discord";
-  const name = bot === null || joins ? outsideBotName(bot) : `@${bot.name}`;
+  const named = bot === null ? outsideBotName(null) : bot.name;
+  const name = bot === null || joins ? named : `@${named}`;
   const card = {
     ...props,
     name,
@@ -67,11 +74,7 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   };
   if (channel.state === "added")
     return (
-      <AddedRequest
-        {...card}
-        name={channel.name === null ? name : `@${channel.name}`}
-        url={channel.url}
-      />
+      <AddedRequest {...card} name={channel.name ?? name} url={channel.url} />
     );
   if (props.dismissed)
     return props.keepsDismissed
@@ -84,15 +87,25 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
           footer: null,
         })
       : null;
-  if (!canEdit || rowBot === null)
-    return renderRequest({
-      kind: "Connector",
-      readOnly: !canEdit,
-      subject: `Add ${name} to ${service}`,
-      verdict: null,
-      body: <ChannelAsk {...card} />,
-      footer: null,
-    });
+  if (!canEdit || rowBot === null) {
+    const ask = (footer: ReactNode): ReactNode =>
+      renderRequest({
+        kind: "Connector",
+        readOnly: !canEdit,
+        subject: `Add ${name} to ${service}`,
+        verdict: null,
+        body: <ChannelAsk {...card} />,
+        footer,
+      });
+    const asked = rowBot ?? readBot;
+    return asked === null ? (
+      ask(null)
+    ) : (
+      <ServiceRequestReader catalogueId={catalogueId} bot={asked.key}>
+        {ask}
+      </ServiceRequestReader>
+    );
+  }
   return <OpenChannelRequest {...card} rowBot={rowBot} />;
 }
 
@@ -257,9 +270,10 @@ function AddedRequest(
           type="button"
           size="xs"
           variant="outline"
+          className="relative @max-xs:before:absolute @max-xs:before:-inset-x-2 @max-xs:before:-inset-y-2.5 @max-xs:before:content-['']"
           onClick={(event) => void openLink(url, "auth", event)}
         >
-          Open in {service}
+          <span className="@max-xs:sr-only">Open in {service}</span>
           <ArrowUpRight aria-hidden />
         </Button>
       ),
@@ -292,7 +306,7 @@ function ChannelActions(props: {
           variant="muted"
           size="icon-sm"
           className="ml-auto @max-md:size-11"
-          aria-label={leave === null ? "Dismiss" : leave.label}
+          aria-label={leave === null ? "Dismiss" : "Cancel"}
           disabled={leaveDisabled}
           onClick={() => onClose(true)}
         >

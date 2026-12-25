@@ -147,7 +147,11 @@ function DiscordStanding(props: {
         className={cn("flex-auto", line && "text-ui-sm text-foreground")}
       />
       {attempt === null ? null : (
-        <AttemptWaysOn view={attempt} onEnterCode={code.open} />
+        <AttemptWaysOn
+          view={attempt}
+          onEnterCode={code.open}
+          onCancel={row.leave}
+        />
       )}
       {suggestedName === null ? null : (
         <ServiceRowButton quiet={false} onClick={onName}>

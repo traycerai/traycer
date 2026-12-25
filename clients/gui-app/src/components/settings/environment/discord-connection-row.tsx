@@ -171,6 +171,7 @@ export function DiscordTrip(props: {
               <AttemptWaysOn
                 view={view}
                 onEnterCode={() => setTyping(view.phase)}
+                onCancel={leave}
               />
               {cancels ? (
                 <CancelButton

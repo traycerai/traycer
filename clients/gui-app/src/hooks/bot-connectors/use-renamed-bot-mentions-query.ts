@@ -41,8 +41,13 @@ export function useRenamedBotMentionsQuery(
       refetchInterval: (query) =>
         query.state.data === true ? false : RENAMED_MENTIONS_POLL_MS,
       queryFn: async ({ signal }) => {
-        const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
-          await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
+        const {
+          mentions,
+          gitlabProjects,
+          chatMentions,
+          gitlabConnected,
+          canEdit,
+        } = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
         // A refresh drops this read, whose answer may predate a write.
         signal.throwIfAborted();
         const listing = {
@@ -50,6 +55,7 @@ export function useRenamedBotMentionsQuery(
           gitlabProjects,
           chatMentions,
           gitlabConnected,
+          canEdit,
         };
         client.setQueryData<MentionListing>(
           botConnectorQueryKeys.mentions(viewer, bot),

@@ -166,7 +166,13 @@ function DiscordRowButtons(
   const { row } = props;
   const { attempt, button } = row.state;
   if (attempt !== null)
-    return <AttemptWaysOn view={attempt} onEnterCode={props.onEnterCode} />;
+    return (
+      <AttemptWaysOn
+        view={attempt}
+        onEnterCode={props.onEnterCode}
+        onCancel={row.leave}
+      />
+    );
   if (row.asksAdmin !== null)
     return <CopyDiscordAdminMessage waiting={row.asksAdmin} />;
   return button === null || button.below ? null : (

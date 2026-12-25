@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
-import { approvalCardText } from "@traycer/protocol/host/agent/gui/approval-text";
+import {
+  approvalCardText,
+  askedPost,
+} from "@traycer/protocol/host/agent/gui/approval-text";
 
 const LONG_COMMAND = `echo ${"a".repeat(100)}; rm -rf /tmp/victim`;
 
@@ -235,5 +238,71 @@ describe("approvalCardText", () => {
       headline: LONG_COMMAND,
       inputDetail: null,
     });
+  });
+});
+
+describe("askedPost", () => {
+  it("splits the question from what it sends", () => {
+    expect(
+      askedPost(
+        "mcp__traycer_a2a__traycer_post",
+        "Post in #run-4?\n\nDeployed.",
+      ),
+    ).toEqual({ question: "Post in #run-4?", sends: "Deployed." });
+  });
+
+  it("sets sends to null when the question stands alone, as for a deletion", () => {
+    expect(
+      askedPost("mcp__traycer_a2a__traycer_post", "Delete a post in #run-4?"),
+    ).toEqual({ question: "Delete a post in #run-4?", sends: null });
+  });
+
+  it("keeps text that itself has blank lines and a question mark whole", () => {
+    const sends = "First line?\n\nSecond paragraph.";
+    expect(
+      askedPost(
+        "mcp__traycer_a2a__traycer_post",
+        `Post in #run-4?\n\n${sends}`,
+      ),
+    ).toEqual({ question: "Post in #run-4?", sends });
+  });
+
+  it.each([
+    "mcp__traycer_a2a__traycer_post",
+    "traycer_a2a/traycer_post",
+    "traycer_a2a__traycer_post",
+    "mcp:traycer_a2a",
+  ])("reads the Traycer tool under %s", (toolName) => {
+    expect(askedPost(toolName, "Post in #run-4?\n\nDeployed.")).toEqual({
+      question: "Post in #run-4?",
+      sends: "Deployed.",
+    });
+  });
+
+  it.each<[string, string | null, string | null]>([
+    [
+      "another server's traycer_post",
+      "mcp__other__traycer_post",
+      "Post in #run-4?\n\nDeployed.",
+    ],
+    [
+      "another tool with such a description",
+      "mcp__traycer_a2a__traycer_watch",
+      "Post in #run-4?\n\nDeployed.",
+    ],
+    [
+      "a description that is no question",
+      "mcp__traycer_a2a__traycer_post",
+      "Post in #run-4.\n\nDeployed.",
+    ],
+    [
+      "a multi-line question before a blank line",
+      "mcp__traycer_a2a__traycer_post",
+      "Post in #run-4?\nextra\n\nDeployed.",
+    ],
+    ["a null description", "mcp__traycer_a2a__traycer_post", null],
+    ["a null tool name", null, "Post in #run-4?\n\nDeployed."],
+  ])("returns null for %s", (_name, toolName, description) => {
+    expect(askedPost(toolName, description)).toBeNull();
   });
 });

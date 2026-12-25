@@ -29,7 +29,7 @@ import {
 } from "@/components/courier/courier-reply-quote";
 import {
   useChatQuoteJump,
-  useReplyQuoteAnsweredBy,
+  useReplyQuoteSettlement,
   useReplyQuotePersonAuthor,
 } from "@/components/chat/chat-quote-jump";
 import {
@@ -54,6 +54,7 @@ import {
   type ChangeEvent,
   type ReactNode,
 } from "react";
+import type { WebhookRequestDrawing } from "@traycer/protocol/environment/connector-webhooks";
 import type { KeyboardEvent } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ExternalMessageNote } from "@traycer/protocol/persistence/epic/outside-conversation";
@@ -100,7 +101,14 @@ import { toast } from "sonner";
 import { ChatSendButton } from "@/components/chat/chat-send-button";
 import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
-import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
+import {
+  CourierOtherPersonContext,
+  useCourierOtherPerson,
+} from "@/components/courier/courier-other-person";
+import {
+  CourierPersonAvatar,
+  FACE_COLUMN,
+} from "@/components/courier/courier-row-author";
 import {
   BubbleActionButton,
   CourierBubbleActions,
@@ -126,11 +134,13 @@ import {
 } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
+import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
 import { SlackMark } from "@/components/icons/slack-mark";
 import {
   externalHeadDetail,
   externalNoteSentence,
   externalSenderName,
+  isOutsidePerson,
   isExternalNoteLine,
   omittedSlackFileNames,
   slackSenderName,
@@ -207,6 +217,13 @@ import {
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
 import { TraycerNotices } from "./segments/traycer-notices";
+import { TriggerProposalContext } from "./segments/trigger-proposal-context";
+import { WebhookRequest } from "./segments/webhook/webhook-request";
+import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
+import {
+  webhookRequestCopyText,
+  webhookRequestParts,
+} from "./segments/webhook/webhook-request-parts";
 import { outcomeLook } from "./segments/request-look";
 import { denialNote } from "./segments/request-card-text";
 import {
@@ -377,10 +394,15 @@ function ExternalMessageDisplayView(props: {
   const { message, external } = props;
   // A bot's conversation draws the time inside the bubble instead.
   const courierSkin = useCourierSkin();
+  if (external.webhook !== undefined) {
+    return (
+      <WebhookMessageDisplayView message={message} request={external.webhook} />
+    );
+  }
   const { note } = external;
   const senderUnitId = chatFindMessageSenderUnitId(message.id);
   const line = isExternalNoteLine(message);
-  return (
+  const row = (
     <div className="flex min-w-0 w-full flex-col gap-1.5">
       <div
         className={cn(
@@ -423,6 +445,34 @@ function ExternalMessageDisplayView(props: {
       )}
     </div>
   );
+  if (courierSkin || line || !isOutsidePerson(external.sender)) return row;
+  return <DetailedOutsideWriter message={message}>{row}</DetailedOutsideWriter>;
+}
+
+/**
+ * In the Detailed view, a message a person wrote outside Traycer: their
+ * picture, as a bot's conversation draws it, beside their name line and the
+ * message under it, all at the start. Only the reader's own messages and
+ * their teammates' stand at the end there.
+ */
+function DetailedOutsideWriter(props: {
+  readonly message: ChatMessageModel;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex w-full min-w-0 gap-2" data-outside-writer="">
+      <div className={FACE_COLUMN}>
+        <CourierPersonAvatar
+          message={props.message}
+          memberId={null}
+          named={false}
+        />
+      </div>
+      <CourierOtherPersonContext value>
+        {props.children}
+      </CourierOtherPersonContext>
+    </div>
+  );
 }
 
 function ExternalWriter(props: { readonly name: string }): ReactNode {
@@ -454,6 +504,92 @@ function ExternalNoteWords(props: {
       )}
       <span data-find-skip="">{words}</span>
     </>
+  );
+}
+
+/**
+ * A request a webhook received, in a box of its own at the start of the row.
+ * It draws the request alone: the text the agent gets also holds what the
+ * webhook is for. In a bot's conversation it has a message's actions on its
+ * edge and its thread below it.
+ */
+function WebhookMessageDisplayView(props: {
+  readonly message: ChatMessageModel;
+  readonly request: WebhookRequestDrawing;
+}): ReactNode {
+  const { message, request } = props;
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
+  const courierSkin = useCourierSkin();
+  const scoped = useCourierChatScope() !== null;
+  const touch = useCourierTouchLine();
+  const session = use(TriggerProposalContext);
+  const parts = useMemo(() => webhookRequestParts(request), [request]);
+  const boxed = useOutsideFoldBox() !== null;
+  const shownSentAt = userMessageShownSentAt(message);
+  const line: Omit<UserMessageCourierInput, "place"> = {
+    messageId: message.id,
+    at: message.sentAt ?? message.createdAt,
+    unstored: false,
+    steered: message.steerBadge?.status === "steered",
+    copyText: webhookRequestCopyText(parts),
+    structuredContent: null,
+    onEdit: null,
+    details: true,
+    author: parts.name,
+    shownSentAt,
+    bubble: box,
+    column,
+  };
+  return (
+    // It stands at the row's start in every chat, and so do its actions.
+    <CourierOtherPersonContext value>
+      <div
+        ref={setColumn}
+        className={userMessageColumnClass(courierSkin, true)}
+        data-user-message-display=""
+        data-courier-bubble-group=""
+      >
+        {session === null ? null : (
+          <WebhookRequestArrival bot={session.bot} receivedAt={shownSentAt} />
+        )}
+        <UserMessageSteerBadgeRow badge={visibleUserSteerBadge(message)} />
+        <div
+          ref={setBox}
+          data-courier-bubble-box=""
+          tabIndex={
+            courierSkin && scoped ? courierBubbleTabIndex(touch) : undefined
+          }
+          className={cn(
+            "relative w-full min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+            !boxed &&
+              "max-w-lg rounded-xl border border-input bg-foreground/3 px-3.5 py-3",
+          )}
+        >
+          <WebhookRequest
+            parts={parts}
+            time={
+              <ChatMessageTimestamp
+                timestamp={shownSentAt}
+                separated={false}
+                instanceId={message.id}
+              />
+            }
+            senderFindUnitId={chatFindMessageSenderUnitId(message.id)}
+            contentFindUnitId={chatFindMessageContentUnitId(message.id)}
+          />
+          <UserMessageCornerActions
+            confirmingDelete={false}
+            actions={null}
+            copyText={line.copyText}
+            structuredContent={null}
+          />
+          <UserMessageCourierLine place="edge" {...line} />
+        </div>
+        <CourierPersonMessageReaction messageId={message.id} />
+        <UserMessageCourierLine place="below" {...line} />
+      </div>
+    </CourierOtherPersonContext>
   );
 }
 
@@ -1062,8 +1198,8 @@ function useQuotedAnswerer(messageId: string | null): QuotedAnswerer {
   const marks = useCourierThreadMarks();
   const detailed = useInDetailedView();
   const people = useQuotedAnswerPeople();
-  const answeredBy = useReplyQuoteAnsweredBy(useChatQuoteJump(), messageId);
-  if (detailed) return quotedAnswererOf(answeredBy, people);
+  const settlement = useReplyQuoteSettlement(useChatQuoteJump(), messageId);
+  if (detailed) return quotedAnswererOf(settlement, people);
   if (
     messageId === null ||
     marks === null ||
@@ -1467,6 +1603,15 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
   );
 }
 
+/**
+ * How far down the corner actions stand: astride the bubble's bottom edge, or
+ * in an open fold's box, where the answer follows right under the message, on
+ * the line of its time.
+ */
+function useUserMessageCornerPlace(): string {
+  return useOutsideFoldBox() === null ? "top-full" : "top-2";
+}
+
 /** The name and tooltip of "Waiting", by the step a tap on it opens. */
 const WAITING_STEP_LABEL: Readonly<Record<WaitingSendOffer["action"], string>> =
   {
@@ -1706,10 +1851,12 @@ function UserMessageActionOverlay({
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
 }): ReactNode {
+  const place = useUserMessageCornerPlace();
   return (
     <div
       className={cn(
-        "absolute right-3 top-full z-10 flex -translate-y-1/2 items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5 shadow-sm transition-opacity",
+        "absolute right-3 z-10 flex -translate-y-1/2 items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5 shadow-sm transition-opacity",
+        place,
         // The group-focus-within reveal is fine-pointer-only: on coarse
         // pointers the touch "…" menu (UserMessageTouchMenu) replaces this
         // chip, and Radix returning focus to that trigger on menu close would
@@ -2606,6 +2753,7 @@ function UserMessageTouchMenu({
   readonly structuredContent: JsonContent | null;
 }): ReactNode {
   const { onCopy } = useUserMessageCopy(copyText, structuredContent, null);
+  const place = useUserMessageCornerPlace();
   const canModify = actions !== null && actions.enabled;
   const onEdit = canModify ? actions.onEdit : null;
   const onDeleteRequest = canModify ? actions.onDeleteRequest : null;
@@ -2624,7 +2772,12 @@ function UserMessageTouchMenu({
     // short or multi-line bubbles, and it reads as attached to the bubble
     // edge rather than floating beneath it. The confirming-delete chip takes
     // this same corner region while this trigger is unmounted.
-    <div className="absolute right-1 top-full z-10 hidden -translate-y-1/2 pointer-coarse:flex">
+    <div
+      className={cn(
+        "absolute right-1 z-10 hidden -translate-y-1/2 pointer-coarse:flex",
+        place,
+      )}
+    >
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button

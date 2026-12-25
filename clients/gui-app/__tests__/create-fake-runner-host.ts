@@ -317,6 +317,7 @@ export function createFakeRunnerHost(
     respondLinkLogin: () => Promise.resolve({ kind: "network-error" as const }),
     linkCodeScanner: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     deviceDescriber: null,
     updateHostVersionPolicy: () =>
       Promise.resolve({ kind: "network-error" as const }),

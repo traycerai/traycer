@@ -887,6 +887,29 @@ describe("focused-copies tool calls", () => {
     }
   });
 
+  it("copies a webhook card whole, as a new object", () => {
+    const webhook = {
+      kind: "added",
+      bindingId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+      name: "Deploys",
+      instruction: "Say what shipped.",
+      receiverChatId: "worker-1",
+      state: "waiting",
+      reason: null,
+      forkedWithoutAnswer: true,
+    };
+    const block = parseTool({
+      blockId: "t-webhook",
+      toolName: "traycer_webhook",
+      webhook,
+    });
+
+    const copy = toolCallCopy(block);
+
+    expect(copy.webhook).toEqual(webhook);
+    expect(copy.webhook).not.toBe(block.webhook);
+  });
+
   it("copies the exact sandbox card stamps without aliases or raw tool payloads", () => {
     const setup = parseTool({
       blockId: "t-setup-copy",

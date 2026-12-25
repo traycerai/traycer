@@ -144,6 +144,7 @@ describe("the bots view and conversations outside Traycer", () => {
         answers: [],
         note: null,
         byName: "Mia Chen",
+        byUserId: "user-mia",
       },
     };
     const body = bodyOf([

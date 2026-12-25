@@ -270,6 +270,7 @@ function SetPlaces(
       />
     );
   const rows = [...page.places, ...page.threads];
+  const locked = props.locked || page.canEdit === false;
   const everything = [
     counted(page.counts.places, "channel", "channels") ?? [],
     counted(page.counts.threads, "thread", "threads") ?? [],
@@ -278,6 +279,7 @@ function SetPlaces(
     <>
       <Places
         {...places}
+        locked={locked}
         label="What it hears"
         rows={rows}
         levels={page.levels}
@@ -331,6 +333,7 @@ function AllPlaces(props: PlacesProps): ReactNode {
       />
     );
   const { pages } = read.data;
+  const locked = props.locked || pages[0].canEdit === false;
   const text = search.trim().toLowerCase();
   const found = (row: ConnectorPlaceRow): boolean =>
     rowName(row).toLowerCase().includes(text) ||
@@ -377,6 +380,7 @@ function AllPlaces(props: PlacesProps): ReactNode {
           </h3>
           <Places
             {...props}
+            locked={locked}
             label={label}
             rows={rows}
             levels={pages[0].levels}

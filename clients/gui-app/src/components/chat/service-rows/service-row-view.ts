@@ -34,6 +34,12 @@ export interface ServiceRowView {
   } | null;
 }
 
+export interface ServiceRequestReaderProps {
+  readonly bot: ConnectorBotKey;
+  /** Takes who can connect the service, with the request to send them. */
+  readonly children: (standing: ReactNode) => ReactNode;
+}
+
 export interface ServiceRowProps {
   readonly bot: ServiceRowBot;
   /** False for somebody who only looks: the line, with nothing to press. */
