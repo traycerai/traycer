@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+import { foldOutsideExchanges } from "@/components/courier/courier-outside-folds";
 import {
   courierThreadMarks,
   type CourierThreadMarks,
@@ -12,6 +13,7 @@ import type {
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 const AT = new Date(2026, 11, 11, 9, 30).getTime();
+const REACTION = { kind: "reaction", emoji: "👍", removed: false } as const;
 
 function row(
   key: string,
@@ -58,6 +60,7 @@ function divider(eventId: string, open: boolean): OutsideFoldEdges {
       events: [eventId],
       label: "Priya Shah · #eng",
       count: 1,
+      written: true,
       open,
     },
     end: false,
@@ -103,16 +106,79 @@ describe("courierThreadMarks around an outside fold", () => {
   it("ends the bot's run at a note with nothing of the person's under it", () => {
     const marks = marksOf([
       row("before", bubble(1), null),
-      row(
-        "note",
-        outside(2, { kind: "reaction", emoji: "👍", removed: false }),
-        null,
-      ),
+      row("note", outside(2, REACTION), null),
       row("after", bubble(3), null),
     ]);
 
     expect([...marks.authorStart]).toEqual(["before", "after"]);
     expect([...marks.afterRunEnd]).toEqual(["note"]);
     expect(marks.personBubbleTime.size).toBe(0);
+  });
+});
+
+describe("courierThreadMarks, a private chat with a finished outside exchange", () => {
+  /** A finished message from Priya, or a note of what they did, as the app reads it. */
+  function finished(
+    index: number,
+    note: NonNullable<ChatMessage["externalMessage"]>["note"] | null,
+  ): TranscriptListRow {
+    const model = outside(index, note);
+    if (model.externalMessage === undefined) throw new Error("not external");
+    return row(
+      model.id,
+      {
+        ...model,
+        senderUserId: "outside:U-priya",
+        externalMessage: { ...model.externalMessage, ended: true },
+      },
+      null,
+    );
+  }
+
+  /** What the viewer's own chat draws of `rows`, with the folds of `open` opened. */
+  function drawn(
+    rows: ReadonlyArray<TranscriptListRow>,
+    turnEvents: ReadonlyMap<string, ReadonlyArray<string>>,
+    open: ReadonlyArray<string>,
+  ): { readonly rows: number; readonly group: boolean } {
+    const folded = foldOutsideExchanges({
+      rows,
+      turnEvents,
+      openEvents: new Set(open),
+    }).rows;
+    const marks = courierThreadMarks(folded, {
+      now: AT,
+      unseen: null,
+      greetedAt: null,
+      group: false,
+      authors: null,
+      viewerUserId: "u-1",
+      ownerUserId: "u-1",
+    });
+    return { rows: folded.length, group: marks.group };
+  }
+
+  const mine = row("mine", makeMessageAt(0, "user", AT), null);
+
+  it("is a group chat with a fold that begins with a note and holds a message, closed or open", () => {
+    const rows = [mine, finished(1, REACTION), finished(2, null)];
+
+    expect(drawn(rows, new Map(), [])).toEqual({ rows: 2, group: true });
+    expect(drawn(rows, new Map(), ["message-1"])).toEqual({
+      rows: 3,
+      group: true,
+    });
+  });
+
+  it("stays private with a fold of a note and what the bot did about it, closed or open", () => {
+    const answer = bubble(2);
+    const rows = [mine, finished(1, REACTION), row(answer.id, answer, null)];
+    const turnEvents = new Map([[answer.id, ["message-1"]]]);
+
+    expect(drawn(rows, turnEvents, [])).toEqual({ rows: 2, group: false });
+    expect(drawn(rows, turnEvents, ["message-1"])).toEqual({
+      rows: 3,
+      group: false,
+    });
   });
 });

@@ -21,6 +21,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   chatTranscriptJumpKey,
@@ -85,6 +86,7 @@ afterEach(() => {
   resetNegotiatedManifests();
   session.handle.dispose();
   mockSession.handle = null;
+  useAuthStore.setState({ profile: null });
   vi.useRealTimers();
 });
 
@@ -542,6 +544,34 @@ describe("RequestPermissionCard settled", () => {
       ).toEqual([chosenLabel]);
     },
   );
+
+  it("does not call a colleague's note the viewer's", () => {
+    useAuthStore.setState({
+      profile: {
+        userId: REQUEST_IDS.userId,
+        userName: "Priya",
+        email: "priya@example.com",
+      },
+    });
+    seatRequests(session, OWNER_ACCESS, []);
+    render(
+      card(
+        stampOf(
+          "settled",
+          null,
+          settlement({
+            outcome: "denied",
+            note: "too risky",
+            by: "owner",
+            byName: "Omar Farouk",
+            byUserId: "user-omar",
+          }),
+        ),
+      ),
+    );
+
+    expect(screen.getByText(markedLine("Note: too risky"))).toBeDefined();
+  });
 
   it("stays decided when the request closes before its settled row is read", () => {
     const request = open("closed-first", OWNER_ACCESS, {});
