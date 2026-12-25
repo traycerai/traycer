@@ -1,12 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A window that closes over Needs approval leaves the keyboard somewhere on the
 // page, never on the Settings window as a whole. The real `SkillsPage` is
 // mounted inside a modal window by the `skill-review-keyboard` fixture, over
 // three waiting changes, listed oldest first: `alpha`, `bravo` and
-// `imported-notes`.
+// `imported-notes`. A fourth skill, `runbook`, has nothing waiting: the keyboard
+// stays on its "Applies to" while a change of it is written.
 
 async function openNeedsApproval(page: Page): Promise<Locator> {
   await page.goto(fixture("skill-review-keyboard"));
@@ -87,3 +88,52 @@ test("is on the review itself once it steps to the next change, and on the Needs
     page.getByRole("tab", { name: /^Needs approval/ }),
   ).toBeFocused();
 });
+
+/** Opens `runbook` from the Skills tab; the "Applies to" button of its dialog. */
+async function openAppliesTo(page: Page): Promise<Locator> {
+  await page.goto(fixture("skill-review-keyboard"));
+  await page.getByRole("button", { name: /^runbook/ }).click();
+  return page
+    .getByRole("dialog", { name: "runbook" })
+    .getByRole("button", { name: /^Applies to/ });
+}
+
+for (const change of [
+  { way: "wider", box: "Everywhere", asks: false, says: "Everywhere" },
+  {
+    way: "narrower, through the question",
+    box: "Release bot",
+    asks: true,
+    says: "Only Release bot",
+  },
+]) {
+  test(`is on "Applies to" while it is set ${change.way}, and once that is written`, async ({
+    page,
+  }) => {
+    const appliesTo = await openAppliesTo(page);
+    await page.evaluate(() => window.dispatchEvent(new Event("hold-writes")));
+
+    await press(page, appliesTo);
+    const panel = page.getByRole("dialog", { name: "Applies to" });
+    await panel.getByRole("checkbox", { name: change.box }).focus();
+    await page.keyboard.press("Space");
+    await press(page, panel.getByRole("button", { name: "Apply" }));
+    if (change.asks) {
+      const question = page.getByRole("dialog", { name: "Narrow runbook?" });
+      await press(page, question.getByRole("button", { name: "Narrow" }));
+      await expect(question).toHaveCount(0);
+    }
+
+    await expect(panel).toHaveCount(0);
+    await expect(appliesTo).toBeDisabled();
+    // A browser takes the focus off a button that turns natively disabled.
+    await nextFrames(page, 2);
+    await expect(appliesTo).toBeFocused();
+
+    await page.evaluate(() => window.dispatchEvent(new Event("answer-writes")));
+
+    await expect(appliesTo).toBeEnabled();
+    await expect(appliesTo).toContainText(change.says);
+    await expect(appliesTo).toBeFocused();
+  });
+}
