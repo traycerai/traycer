@@ -588,6 +588,13 @@ export function createDesktopLandingHandoff(
     logLandingSendStop("confirm-refused", { pendingId: id, check });
     return false;
   };
+  const retireSource = (token: string): Promise<boolean> =>
+    port.retireSource({ kind: "retire-source", pendingId: id, token });
+  /** A source that can't be retired must not keep the message from going back. */
+  const retireConsumedSource = async (): Promise<void> => {
+    if (sourceToken === null) return;
+    await retireSource(sourceToken).catch(() => false);
+  };
   const confirmAccepted = (): Promise<boolean> => {
     if (confirmation !== null) return confirmation;
     confirmation = Promise.resolve().then(async () => {
@@ -604,11 +611,7 @@ export function createDesktopLandingHandoff(
         const token = sourceToken;
         if (
           token === null ||
-          !(await port.retireSource({
-            kind: "retire-source",
-            pendingId: id,
-            token,
-          })) ||
+          !(await retireSource(token)) ||
           finished ||
           sourceToken !== token
         )
@@ -651,16 +654,22 @@ export function createDesktopLandingHandoff(
       }
       // Never to be sent: held or not, this send goes back without a lookup.
       recordPendingSandboxLandingIssue(id, "never");
-      return returnUnissuedLandingSandboxSend({
-        id,
-        epicId,
-        accountId: source.accountId,
-        originalText: input.raw,
-        originalRevision: revision,
-        current: () => stable() && reservationCurrent(),
-      }).then((returned) =>
-        returned ? pendingSandboxRecoveryDraftId(id) : null,
-      );
+      // The message goes back in a draft of its own. The draft it was sent
+      // from would come back beside it from the computer that keeps its copy.
+      return retireConsumedSource()
+        .then(() =>
+          returnUnissuedLandingSandboxSend({
+            id,
+            epicId,
+            accountId: source.accountId,
+            originalText: input.raw,
+            originalRevision: revision,
+            current: () => stable() && reservationCurrent(),
+          }),
+        )
+        .then((returned) =>
+          returned ? pendingSandboxRecoveryDraftId(id) : null,
+        );
     },
     confirmAccepted,
     finishConfirmation: () => {

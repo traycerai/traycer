@@ -1386,7 +1386,10 @@ export class PerWindowState {
     );
   }
 
-  /** Called only with the original removal proof after create acceptance. */
+  /**
+   * Called only with the original removal proof, once the create was accepted
+   * or refused for good.
+   */
   async retireStagedLandingSource(
     windowId: string,
     accountId: string,
