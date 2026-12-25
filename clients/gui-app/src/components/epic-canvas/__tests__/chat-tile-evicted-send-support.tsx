@@ -24,6 +24,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -322,6 +323,35 @@ export function openStream(
   });
 }
 
+type SnapshotFrame = Parameters<ChatStreamCallbacks["onSnapshot"]>[0];
+
+/** `openStream` whose snapshot differs from the fixture's by `differs`. */
+export function openStreamWith(
+  stream: ChatStream,
+  differs: Partial<SnapshotFrame["snapshot"]>,
+  access: ChatAccessFixture,
+  ownerUserId: string,
+): void {
+  const { callbacks } = stream;
+  openStream(
+    {
+      ...stream,
+      callbacks: {
+        ...callbacks,
+        onSnapshot: (frame) => {
+          callbacks.onSnapshot({
+            ...frame,
+            snapshot: { ...frame.snapshot, ...differs },
+          });
+        },
+      },
+    },
+    access,
+    undefined,
+    ownerUserId,
+  );
+}
+
 /** `openStream` whose snapshot says a turn is streaming, or idle. */
 export function openStreamInTurn(
   stream: ChatStream,
@@ -563,6 +593,41 @@ function chatStarterRecord(
   };
 }
 
+export function cloudChatSummary(input: {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly ownerUserId: string;
+  readonly ownerHostId: string;
+  readonly creatorUserId: string | null | undefined;
+}): CloudChatSummary {
+  const summary = {
+    identity: {
+      taskId: input.taskId,
+      chatId: input.chatId,
+      ownerUserId: input.ownerUserId,
+    },
+    ownerHostId: input.ownerHostId,
+    createdAt: 1,
+    visibility:
+      input.ownerUserId === SAVED_CREATOR_USER_ID
+        ? ("private" as const)
+        : ("task" as const),
+    title: CHAT_ARTIFACT.name,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 1,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: input.ownerUserId === SAVED_CREATOR_USER_ID,
+  } satisfies Omit<CloudChatSummary, "creatorUserId">;
+  return input.creatorUserId === undefined
+    ? summary
+    : { ...summary, creatorUserId: input.creatorUserId };
+}
+
 const AT_REST: ChatServing = {
   ownerHostId: HOST_ID,
   state: "at-rest",
@@ -663,10 +728,9 @@ function unframed(tile: ReactNode): ReactNode {
  * `mountTaggedOnThePool` in a window started again, whose message box holds
  * the draft of this chat on this computer until the chat takes it. jsdom
  * measures that window's dock as tall as the pane, so the transcript draws no
- * rows. Answers the message box from before the chat's copy came.
+ * rows. Answers the message box; the chat's copy has not come yet.
  */
 export async function mountRestoredOnThePool(
-  access: ChatAccessFixture,
   source: ChatSourceFixture,
 ): Promise<HTMLElement> {
   mountListedTile({
@@ -689,7 +753,7 @@ export async function mountRestoredOnThePool(
     ),
   });
   const box = await screen.findByTestId("composer-editor");
-  await answerFirstStream(access, source);
+  await waitFor(() => expect(streams).toHaveLength(1));
   return box;
 }
 
@@ -890,8 +954,15 @@ export function clickSend(): void {
 
 /** The chat's host closes the session it opened after the hydrate, for good. */
 export function closeForGood(code: "CHAT_OPEN_FAILED" | "FORBIDDEN"): void {
+  closeStreamForGood(streams[1], code);
+}
+
+export function closeStreamForGood(
+  stream: ChatStream,
+  code: "CHAT_OPEN_FAILED" | "FORBIDDEN",
+): void {
   act(() => {
-    streams[1].callbacks.onConnectionStatus(
+    stream.callbacks.onConnectionStatus(
       "closed",
       {
         kind: "fatalError",

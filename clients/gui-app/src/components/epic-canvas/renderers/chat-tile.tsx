@@ -87,6 +87,7 @@ import {
   RestoredChatComposerSnapshot,
   ChatLowerDock,
   RestoredChatLiveVerdict,
+  type RestoredChatVerdict,
 } from "@/components/chat/composer/restored-chat-composer";
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
@@ -4268,12 +4269,12 @@ function useRestoredComposerForTile(input: {
   readonly view: {
     readonly handle: ChatSessionStoreHandle;
     readonly fatalClose: FatalErrorDetails | null;
+    readonly droppedChatBox: RestoredChatVerdict | null;
     readonly lower: {
       readonly runtime: ChatLowerRuntimeState;
       readonly access: {
         readonly isCopy: boolean;
         readonly messageInput: boolean;
-        readonly parksEvictedSend?: boolean;
       };
       readonly readOnlyReason: ChatReadOnlyReason | null;
     };
@@ -4291,9 +4292,7 @@ function useRestoredComposerForTile(input: {
   // A chat its host dropped has no session there until a message brings it
   // back, so its copy takes the draft.
   const draftHostId =
-    view.lower.access.parksEvictedSend === true
-      ? hostId
-      : view.handle.servingHostId;
+    view.droppedChatBox === null ? view.handle.servingHostId : hostId;
   const composerRuntime = useMemo(
     () =>
       composerRuntimeForTile({
@@ -4323,7 +4322,8 @@ function useRestoredComposerForTile(input: {
       <RestoredChatLiveVerdict
         tile={tile}
         hostId={restoredDraft.hostId}
-        parksSend={view.lower.access.parksEvictedSend === true}
+        draftHostId={draftHostId}
+        droppedChatBox={view.droppedChatBox}
         handle={view.handle}
         messageInput={view.lower.access.messageInput}
         isCopy={view.lower.access.isCopy}
@@ -4337,6 +4337,23 @@ function useRestoredComposerForTile(input: {
       restoredOwner !== null &&
       (restoredOwner.pending || restoredOwner.binding.hostId === draftHostId),
   };
+}
+
+/**
+ * What the message box over the copy of a chat its host dropped makes of a
+ * saved draft: it takes it, takes none, or stands once the reads of who may
+ * write have answered. `null` for a chat that nobody's message brings back.
+ */
+function droppedChatBoxOf(input: {
+  readonly parksSend: boolean;
+  readonly inputClosed: boolean;
+  readonly readsOnly: boolean;
+  readonly writersKnown: boolean;
+}): RestoredChatVerdict | null {
+  if (!input.parksSend) return null;
+  if (input.inputClosed) return "refused";
+  if (!input.readsOnly) return "writable";
+  return input.writersKnown ? "refused" : "pending";
 }
 
 function composerRuntimeForTile(input: {
@@ -8119,6 +8136,14 @@ function useChatTileSessionViewModel(
       transcript.snapshotLoaded &&
       (isCopy || chatHostId !== laneHostId || !viewPending),
     drawsOpening,
+    droppedChatBox: droppedChatBoxOf({
+      parksSend: evictedSend?.parks === true,
+      inputClosed,
+      readsOnly,
+      writersKnown:
+        atRestCloudChats.data !== undefined &&
+        teamEnvironments.data !== undefined,
+    }),
     /** Loaded, or drawn as loaded from a new task's first message. */
     drawnLoaded: state.snapshotLoaded || drawsOpening,
     /** The bot is working: its turn runs, or its first message is on its way. */
