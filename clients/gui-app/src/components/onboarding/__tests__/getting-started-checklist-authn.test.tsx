@@ -177,10 +177,11 @@ function mountChecklist(
 
 function GuideSecretCard(): ReactNode {
   const checklist = useGettingStartedChecklist();
-  const done = checklist.entries.find((entry) => entry.card.id === "secret")
-    ?.presentation.done;
+  const entry = checklist.entries.find(({ card }) => card.id === "secret");
   return (
-    <output data-testid="guide-secret-card">{String(done === true)}</output>
+    <output data-testid="guide-secret-card">
+      {entry === undefined ? "not shown" : String(entry.presentation.done)}
+    </output>
   );
 }
 
@@ -310,6 +311,24 @@ describe("the Guide's secret card through authn", () => {
       ),
     ).toBe(true);
     expect(hostSecrets).toEqual([]);
+  });
+
+  it("leaves the card out on a computer in no environment, and asks for no secrets", async () => {
+    mountChecklist(
+      {
+        "environment.status": () =>
+          environmentStatusFixture({ principal: null }),
+        "providers.list": () => ({ providers: [], native: null }),
+      },
+      true,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("guide-secret-card").textContent).toBe(
+        "not shown",
+      );
+    });
+    expect(authnRequestsFor("/secrets")).toEqual([]);
   });
 
   it("checks Personal's secret on the cloud with no computer, from the account's environment list", async () => {
