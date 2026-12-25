@@ -2,6 +2,7 @@ import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constan
 import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { mountFixturePage } from "./chat-tree-fixture-session";
 import { OutsideEventBot } from "./outside-event-bot";
+import { SENTRY_ISSUES } from "./outside-service";
 import { SavedConversation } from "./saved-conversation";
 import { savedToolCall, savedTurn } from "./saved-conversation-messages";
 
@@ -105,7 +106,12 @@ const messages = [
   savedTurn("turn-1", BOT_NAME, asks ? ASKED : told(sceneNamed(scene))),
 ];
 mountFixturePage(() => (
-  <OutsideEventBot bindingId={TRIGGER_ID} paused={false} added={!asks}>
+  <OutsideEventBot
+    service={SENTRY_ISSUES}
+    bindingId={TRIGGER_ID}
+    paused={false}
+    added={!asks}
+  >
     <SavedConversation
       botName={BOT_NAME}
       kind="bot"

@@ -131,6 +131,39 @@ describe("TriggerProposalCard", () => {
     expect(screen.getByText("checkout-web")).toBeTruthy();
   });
 
+  it.each([
+    ["gitlab", "merge_request.opened", "All connected projects"],
+    ["sentry", "issue.created", "All projects"],
+    ["github", "issue_opened", "All repositories"],
+  ])(
+    "names every place of %s, which the server calls all",
+    (catalogueId, eventKind, place) => {
+      const proposal: TriggerProposalStamp = {
+        ...PROPOSAL,
+        catalogueId,
+        eventKind,
+        scopeKey: "all",
+        scopeLabel: "all",
+        filters: {},
+      };
+      render(
+        <TriggerProposalCard
+          blockId="proposal-block"
+          proposal={proposal}
+          eventLabel="Event"
+          status={null}
+          disconnected={false}
+          actions={null}
+        />,
+      );
+
+      expect(screen.getByText(place)).toBeTruthy();
+      expect(proposalFindText({ triggerProposal: proposal }, true)).toContain(
+        place,
+      );
+    },
+  );
+
   it("formats Atlassian filter keys and unknown camelCase keys as words", () => {
     const proposal: TriggerProposalStamp = {
       catalogueId: "atlassian",
