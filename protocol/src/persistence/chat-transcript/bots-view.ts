@@ -1,5 +1,6 @@
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type { AssistantTurnRowPlan } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { RowSkeletonFocusedClass } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 
 /**
@@ -14,14 +15,22 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * A row's class:
  *
  * - `drawn`: the focused view draws something of it.
- * - `pending`: an open question the composer draws as a card, not a row.
+ * - `pending`: not drawn, but read while it is open: a question the composer
+ *   draws as a card, a worktree setup whose step the working line names.
  * - `decoration`: drawn under or beside another row, such as a reaction's
  *   mark.
+ * - `exchange`: drawn as a line only while the agent it was exchanged with is
+ *   one of the task's bots or threads. Which agents are is the task's live
+ *   state, which the app holds and no stored class can: the row is given with
+ *   the ids of those agents (`focusedRowClasses`), and the app decides.
  * - `none`: the focused view reads nothing of it.
- * - `full`: the rule could not decide from the records it had (a block or a
- *   record the row names is missing, a block id used twice, a steer whose
- *   author cannot be known). The focused view gets the row as the Detailed
- *   view does, so nothing visible is ever withheld.
+ * - `full`: only the whole row will do. The rule could not decide from the
+ *   records it had (a block or a record the row names is missing, a block id
+ *   used twice), the view reads what no copy carries (a recovery reply, a new
+ *   bot's greeting instruction, where a chat was imported from), or the row
+ *   is from before bots in tasks, which the view draws as the Detailed one.
+ *   The focused view gets the row as the Detailed view does, so nothing
+ *   visible is ever withheld.
  *
  * A turn's rows are classed over the renderer's own decisions on the
  * original turn (which slice a subagent's child is drawn in, which call
@@ -39,9 +48,9 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * canonical digest, byte count, metadata, address, fallback or code mapping,
  * including a change in a renderer rule the focused-turn model mirrors. A
  * wording change, a working-line label or a read-time decision over unchanged
- * stored inputs (the greeting, the old-history cut) needs no bump.
+ * stored inputs (the greeting) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 11;
+export const BOTS_VIEW_RULE_VERSION = 12;
 
 type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 type SandboxCardSource = Pick<
@@ -77,12 +86,8 @@ export function focusedSandboxCard(
   return "sandbox";
 }
 
-export type FocusedRowClass =
-  | "none"
-  | "decoration"
-  | "pending"
-  | "drawn"
-  | "full";
+/** One set of values with the index entry that carries it. */
+export type FocusedRowClass = RowSkeletonFocusedClass;
 
 /** What the id of the message carrying a person's answer to a request starts with. */
 export const REQUEST_ANSWER_MESSAGE_PREFIX = "request-answer:";
@@ -120,7 +125,9 @@ export function isRenderableSubAgentBlock(
  * A user or steer row's class, given who wrote it, in the bots view's order
  * (`projectRow`): a person's reaction is a decoration, whatever its id; then
  * a person's message and an answer to a request are drawn (an answer another
- * agent delivered too); another agent's message is not read.
+ * agent delivered too); another agent's message is an exchange, Traycer's own
+ * included: it is never drawn, but the first user row after a new bot's
+ * greeting ends that turn whoever sent it, so the row has to be listed.
  */
 export function focusedUserRowClass(input: {
   readonly rowId: string;
@@ -129,7 +136,7 @@ export function focusedUserRowClass(input: {
 }): FocusedRowClass {
   if (input.personReaction) return "decoration";
   if (isRequestAnswerMessageId(input.rowId)) return "drawn";
-  return input.sentByAgent ? "none" : "drawn";
+  return input.sentByAgent ? "exchange" : "drawn";
 }
 
 /**

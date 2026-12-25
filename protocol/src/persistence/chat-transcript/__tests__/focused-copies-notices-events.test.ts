@@ -621,6 +621,28 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
     ).toBeNull();
   });
 
+  it("keeps a queued preparation failure's message and metadata whole", () => {
+    const metadata = {
+      notificationAnchor: true,
+      code: "MISSING_ATTACHMENT_BYTES",
+      queueItemId: "q-1",
+      messageId: "m-1",
+      missingHashes: ["a".repeat(64)],
+    };
+    const copy = focusedEventCopy(
+      eventOf("send.failed", {
+        eventId: "e-sf-queued",
+        turnId: "t-queued",
+        message: "Attachments are missing",
+        metadata,
+      }),
+    );
+
+    expect(copy?.turnId).toBeNull();
+    expect(copy?.message).toBe("Attachments are missing");
+    expect(copy?.metadata).toEqual(metadata);
+  });
+
   it("matches notificationAnchorRowSource for send.failed events including null message and empty code", () => {
     const nullMessage = eventOf("send.failed", {
       eventId: "e-sf-null-msg",

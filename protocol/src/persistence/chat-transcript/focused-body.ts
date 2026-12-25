@@ -20,6 +20,15 @@ import {
   toolCallCopy,
   type FocusedTurnDetails,
 } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
+import {
+  transcriptRowBodies,
+  type TranscriptRowBody,
+} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
+import {
+  projectTranscriptRows,
+  type TranscriptRowDescriptor,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import {
   personMessageOf,
@@ -27,9 +36,12 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
 import type { FocusedSegment } from "@traycer/protocol/persistence/chat-transcript/focused-segments";
-import type {
-  FocusedSliceModel,
-  FocusedTurnSlice,
+import { blockStartedAt } from "@traycer/protocol/persistence/chat-transcript/focused-placement";
+import {
+  focusedTurnSlices,
+  sliceExchangeAgentIds,
+  type FocusedSliceModel,
+  type FocusedTurnSlice,
 } from "@traycer/protocol/persistence/chat-transcript/focused-turn";
 import {
   finishContentFingerprint,
@@ -54,10 +66,13 @@ import type {
  *   card lists (`foldedEditIds`), whole until served;
  * - the cards those blocks nest under, as stubs with a constant name, so the
  *   app nests and lifts as on the full turn;
- * - every steer: a person's with its text, Traycer's request answer with its
- *   identity; another agent's message is sent whole (`personRecordCopy`);
+ * - every steer, with the record it steered in: a person's and another
+ *   agent's with their text, Traycer's own with its identity
+ *   (`personRecordCopy`);
  * - an empty text block in place of each slice whose blocks were all left
  *   out, so every slice keeps its chunk index and row id;
+ * - a stub of each block a late artifact card was placed by, with its times,
+ *   so the app places the card where the full turn has it;
  * - the decorating events, copied by type.
  *
  * Each row's `partIds` are the ids it shows, in the renderer's display order
@@ -97,6 +112,8 @@ export interface FocusedSliceLayout {
   readonly focusedClass: FocusedRowClass;
   /** The ids the row shows, in display order. */
   readonly partIds: readonly string[];
+  /** The agents whose being the task's bots would draw the row (`sliceExchangeAgentIds`). */
+  readonly exchangeAgentIds: readonly string[] | null;
   readonly version: string;
 }
 
@@ -110,20 +127,23 @@ export interface FocusedSliceLayout {
  * - `folded-edits`: a slice holding two asking edits of one approval, whose
  *   other edits the app folds into one of them by a rule not mirrored here;
  * - `parent-cycle`: a folded edit whose chain of cards leads back to itself;
- * - `uncopyable-steer`: a steered record the body cannot copy
- *   (`personRecordCopy`: another agent's message), which a steer row draws;
+ * - `whole-row`: a slice only its whole row can draw (class `full`): the
+ *   turn's rows share their records, so one whole row is the whole turn;
  * - `nested-reaction`: the bot's reaction, or its clear, on a call nested
  *   under a card, which the app pairs as it does a top-level one;
+ * - `other-order`: the reduced turn would draw other parts than the full one,
+ *   or draw them in another order;
  * - `unkept-request`: a settled request raised by a block the body does not
  *   keep, which an answer bubble anywhere in the chat looks up.
  */
 export type FocusedTurnDeclineReason =
   | "missing-input"
   | "envelope"
-  | "uncopyable-steer"
+  | "whole-row"
   | "folded-edits"
   | "parent-cycle"
   | "nested-reaction"
+  | "other-order"
   | "unkept-request";
 
 export interface FocusedTurnDeclined {
@@ -167,13 +187,11 @@ export function focusedTurnBody(
   // What rides, and as what.
   const parts = new Map<string, OpenContentBlock>();
   const stubs = new Set<string>();
+  const anchors = new Set<string>();
   for (const model of input.models.values()) {
-    for (const id of [
-      ...model.drawnIds,
-      ...model.pendingInterviewIds,
-      ...model.pendingApprovalIds,
-      ...model.decorationIds,
-    ]) {
+    if (model.focusedClass === "full") return { declined: "whole-row" };
+    for (const id of model.cardAnchorIds) anchors.add(id);
+    for (const id of shownIds(model)) {
       const block = byId.get(id);
       if (block === undefined) return { declined: "missing-input" };
       parts.set(id, partCopy(block, model));
@@ -231,13 +249,16 @@ export function focusedTurnBody(
         if (block.type === "steer") {
           return [steerCopy(block, input.steeredUsers)];
         }
-        if (stubs.has(block.blockId)) return [cardStub(block, turnStart)];
+        if (stubs.has(block.blockId)) {
+          return [cardStub(block, blockStartedAt(block))];
+        }
         if (
           block.blockId === leadingResume &&
           block.type === "autonomous_resume"
         ) {
           return [autonomousResumeCopy(block)];
         }
+        if (anchors.has(block.blockId)) return [anchorStub(block)];
         if (emptied.has(block.blockId)) return [emptyStub(block, turnStart)];
         return [];
       }),
@@ -249,16 +270,8 @@ export function focusedTurnBody(
     record === null ? [] : [record],
   );
   if (records.length !== envelopes.length) return { declined: "envelope" };
-  const users: OpenMessage[] = [];
-  for (const record of input.steeredUsers.values()) {
-    const copy = personRecordCopy(record);
-    if (copy === null) return { declined: "uncopyable-steer" };
-    users.push(copy);
-  }
-  const events = input.events.flatMap((event) => {
-    const copy = focusedEventCopy(event);
-    return copy === null ? [] : [copy];
-  });
+  if (!drawsAlike(input, records)) return { declined: "other-order" };
+  const events = eventCopies(input.events);
 
   // What every slice of the turn shows alike, digested once: the reduced
   // records whole (each part, its card chain, its record, the turn's times
@@ -267,16 +280,16 @@ export function focusedTurnBody(
   const slices = new Map<number, FocusedSliceLayout>();
   for (const slice of input.slices) {
     const model = input.models.get(slice.chunkIndex);
-    // A row sent whole has no layout here, so none can be reused for it.
-    if (model === undefined || model.focusedClass === "full") continue;
+    if (model === undefined) continue;
     const partIds = displayOrder(model);
     slices.set(slice.chunkIndex, {
       focusedClass: model.focusedClass,
       partIds,
+      exchangeAgentIds: sliceExchangeAgentIds(model),
       version: versionOf([model.focusedClass, partIds, turnFacts]),
     });
   }
-  const reduced: OpenMessage[] = [...records, ...users];
+  const reduced = [...records, ...steeredCopies(input.steeredUsers.values())];
   return {
     turnKey: input.turnKey,
     records: reduced,
@@ -287,11 +300,147 @@ export function focusedTurnBody(
   };
 }
 
+/** Whether the reduced records draw each slice's parts as the full turn does. */
+function drawsAlike(
+  input: FocusedTurnInput,
+  records: readonly AssistantRecord[],
+): boolean {
+  const kept = new Map(
+    records
+      .flatMap((record) => record.blocks)
+      .map((block) => [block.blockId, block] as const),
+  );
+  const reduced = focusedTurnSlices({
+    slices: input.slices.map((slice) => ({
+      chunkIndex: slice.chunkIndex,
+      split: slice.split,
+      blockIds: slice.blockIds.filter((id) => kept.has(id)),
+    })),
+    blocksById: kept,
+    harnessId: input.records[0]?.sender.harnessId ?? null,
+    events: input.events,
+  });
+  if (reduced === "unknown") return false;
+  for (const [chunkIndex, model] of input.models) {
+    const other = reduced.get(chunkIndex);
+    if (other === undefined || other.focusedClass !== model.focusedClass) {
+      return false;
+    }
+    const drawn = displayOrder(model);
+    const drawnReduced = displayOrder(other);
+    if (
+      drawn.length !== drawnReduced.length ||
+      drawn.some((id, index) => id !== drawnReduced[index])
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The turn's steered records as the focused view is sent them. */
+function steeredCopies(steered: Iterable<UserRecord>): readonly OpenMessage[] {
+  return Array.from(steered, (record) => personRecordCopy(record) ?? record);
+}
+
+/** The turn's decorating events as the focused view is sent them. */
+function eventCopies(
+  events: readonly OpenChatEvent[],
+): readonly OpenChatEvent[] {
+  return events.flatMap((event) => {
+    const copy = focusedEventCopy(event);
+    return copy === null ? [] : [copy];
+  });
+}
+
+/** Blocks of one assistant record that a settled part of its turn was stored with. */
+export interface FocusedPartBlocks {
+  readonly messageId: string;
+  readonly blocks: readonly OpenContentBlock[];
+}
+
+export interface FocusedTurnPieces {
+  /** The stored copies of the turn's settled parts, in the turn's order. */
+  readonly parts: readonly (readonly FocusedPartBlocks[])[];
+  /**
+   * The turn's assistant records, in walk order, each with the blocks no
+   * stored part holds: none once the turn has ended, the open part's whole
+   * while it runs.
+   */
+  readonly envelopes: readonly AssistantRecord[];
+  /** The turn's steered records and its events, as stored. */
+  readonly steered: readonly UserRecord[];
+  readonly events: readonly OpenChatEvent[];
+}
+
+export interface FocusedTurnRecords {
+  /** Assistant records, then steered user records. */
+  readonly records: readonly OpenMessage[];
+  readonly events: readonly OpenChatEvent[];
+}
+
+/**
+ * A turn stored part by part, as the records to serve; `null` when a part
+ * names a record the envelopes do not hold, for which the turn is served whole.
+ */
+export function assembleFocusedTurn(
+  input: FocusedTurnPieces,
+): FocusedTurnRecords | null {
+  const stored = new Map<string, OpenContentBlock[]>(
+    input.envelopes.map((record) => [record.messageId, []]),
+  );
+  for (const { messageId, blocks } of input.parts.flat()) {
+    const held = stored.get(messageId);
+    if (held === undefined) return null;
+    held.push(...blocks);
+  }
+  return {
+    records: [
+      ...input.envelopes.map((record) => ({
+        ...record,
+        blocks: [...(stored.get(record.messageId) ?? []), ...record.blocks],
+      })),
+      ...steeredCopies(input.steered),
+    ],
+    events: eventCopies(input.events),
+  };
+}
+
+/**
+ * The digest and size of each of a turn's rows over the records served for
+ * them, by row id: what the app computes again from the serve, so an index
+ * entry has to carry these. `rows` are the whole turn's, whose context is
+ * served as it is. `null` when the served records do not project to those rows.
+ */
+export function focusedRowBodies(
+  rows: readonly TranscriptRowDescriptor[],
+  served: FocusedTurnRecords,
+): ReadonlyMap<string, TranscriptRowBody> | null {
+  const servedById = new Map(
+    projectTranscriptRows({
+      messages: served.records,
+      events: served.events,
+      activeTurnId: null,
+      chatId: "",
+    }).map((row) => [row.rowId, row.source]),
+  );
+  const drawn: TranscriptRowDescriptor[] = [];
+  for (const row of rows) {
+    const source = servedById.get(row.rowId);
+    if (source === undefined) return null;
+    drawn.push({ ...row, source });
+  }
+  return transcriptRowBodies(drawn, {
+    messages: served.records,
+    events: served.events,
+  });
+}
+
 /**
  * A shape of the turn the body does not reduce (`FocusedTurnDeclineReason`),
  * or `null`.
  */
-function declinedShape(
+export function declinedShape(
   blocks: readonly OpenContentBlock[],
   parts: ReadonlyMap<string, OpenContentBlock>,
 ): FocusedTurnDeclineReason | null {
@@ -357,7 +506,7 @@ function canonicalEmptied(
 }
 
 /** A block the turn model kept, copied by the card it draws. */
-function partCopy(
+export function partCopy(
   block: OpenContentBlock,
   model: FocusedSliceModel,
 ): OpenContentBlock {
@@ -401,7 +550,7 @@ function partCopy(
 }
 
 /** The cards a slice's lifted parts nest under, at any depth. */
-function cardAncestorIds(
+export function cardAncestorIds(
   segments: readonly FocusedSegment[],
   drawnIds: readonly string[],
 ): readonly string[] {
@@ -431,7 +580,7 @@ function fileEditApprovalPrefix(blockId: string): string | null {
  * `dedupeAndFoldRequestRows`); `"ambiguous"` when a slice holds two asking
  * edits of one approval.
  */
-function foldedSiblingIds(
+export function foldedSiblingIds(
   slices: readonly FocusedTurnSlice[],
   blocks: readonly OpenContentBlock[],
   parts: ReadonlyMap<string, OpenContentBlock>,
@@ -488,7 +637,7 @@ function foldedSiblingIds(
  * that keeps nothing: it becomes an empty text block, so the run still plans
  * as a slice.
  */
-function firstBlocksOfEmptiedRuns(
+export function firstBlocksOfEmptiedRuns(
   blocks: readonly OpenContentBlock[],
   parts: ReadonlyMap<string, OpenContentBlock>,
   stubs: ReadonlySet<string>,
@@ -518,7 +667,7 @@ function firstBlocksOfEmptiedRuns(
  * place the turn's lifecycle window and elapsed time, so it rides, without
  * what triggered it.
  */
-function leadingAutonomousResumeId(
+export function leadingAutonomousResumeId(
   blocks: readonly OpenContentBlock[],
 ): string | null {
   const first = blocks.find((block) => block.type !== "steer");
@@ -528,15 +677,15 @@ function leadingAutonomousResumeId(
 }
 
 /** A card a lifted part nests under: enough to nest and lift, nothing of the card. */
-function cardStub(
+export function cardStub(
   block: OpenContentBlock,
-  turnStart: number,
+  startedAt: number,
 ): OpenContentBlock {
   if (block.type === "tool_call") {
     return {
       ...neutralToolCallCopy(block),
       toolName: "card",
-      timestamp: turnStart,
+      timestamp: startedAt,
       status: "completed",
       startedAt: null,
       endedAt: null,
@@ -546,7 +695,7 @@ function cardStub(
     return {
       blockId: block.blockId,
       status: "completed",
-      timestamp: turnStart,
+      timestamp: startedAt,
       parentBlockId: block.parentBlockId,
       type: "subagent",
       name: "subagent",
@@ -555,16 +704,35 @@ function cardStub(
       task: "…",
       progressUpdates: [],
       result: null,
-      startedAt: turnStart,
+      startedAt,
       spawnToolCallId: null,
       stopped: false,
       workflowMeta: null,
     };
   }
-  return emptyStub(block, turnStart);
+  return emptyStub(block, startedAt);
 }
 
-function emptyStub(
+/**
+ * A left-out block a late artifact card was placed by: a text stays a text,
+ * which a card may go before; any other is a call, which every card may go
+ * after.
+ */
+function anchorStub(block: OpenContentBlock): OpenContentBlock {
+  if (block.type === "text") return emptyStub(block, block.timestamp);
+  return neutralToolCallCopy({
+    blockId: block.blockId,
+    status: "completed",
+    timestamp: block.timestamp,
+    parentBlockId: null,
+    toolName: "card",
+    startedAt: blockStartedAt(block),
+    endedAt: null,
+    stopped: false,
+  });
+}
+
+export function emptyStub(
   block: OpenContentBlock,
   timestamp: number,
 ): OpenContentBlock {
@@ -580,18 +748,28 @@ function emptyStub(
 }
 
 /**
- * A steer block, its text only when a person wrote it. Who wrote it comes
- * from its steered record when one survives, else from the block.
+ * A steer block. Who wrote it comes from its steered record when one
+ * survives, else from the block; a block from before it carried its sender
+ * names no one, and the app draws it as a person's. A person's carries its
+ * text whole, as their own message does. An agent's carries it when its row
+ * reads it here: one with a record reads it there, and one from Traycer is not
+ * drawn.
  */
-function steerCopy(
+export function steerCopy(
   block: SteerBlock,
   steeredUsers: ReadonlyMap<string, UserRecord>,
 ): SteerBlock {
   const steered = steeredUsers.get(block.messageId);
-  const byPerson =
-    steered !== undefined
-      ? steered.sender.type !== "agent"
-      : block.sender !== null && block.sender.type !== "agent";
+  const sender = steered?.sender ?? block.sender;
+  let content: SteerBlock["content"] = { type: "doc" };
+  if (sender?.type !== "agent") {
+    content = block.content;
+  } else if (
+    steered === undefined &&
+    sender.agentId !== TRAYCER_SYSTEM_SENDER_AGENT_ID
+  ) {
+    content = richTextCopy(block.content);
+  }
   return {
     blockId: block.blockId,
     status: block.status,
@@ -600,9 +778,9 @@ function steerCopy(
     type: "steer",
     queueItemId: block.queueItemId,
     messageId: block.messageId,
-    content: byPerson ? richTextCopy(block.content) : { type: "doc" },
+    content,
     mode: block.mode,
-    sender: steerSenderCopy(block.sender),
+    sender: steerSenderCopy(sender),
   };
 }
 
@@ -614,7 +792,7 @@ type AssistantProfile = NonNullable<AssistantRecord["turnProfile"]>;
  * draws a bubble the person can open details on. Its latest recorded cost
  * rides whether the turn runs or not, as the app shows it.
  */
-function turnDetails(
+export function turnDetails(
   input: FocusedTurnInput,
   byId: ReadonlyMap<string, OpenContentBlock>,
 ): FocusedTurnDetails | null {
@@ -670,18 +848,24 @@ export function isPersonBubble(block: OpenContentBlock): boolean {
   return personMessageOf(block) !== null;
 }
 
+/** The blocks a slice's row draws, waits on or reads as a mark. */
+export function shownIds(model: FocusedSliceModel): readonly string[] {
+  return [
+    ...model.drawnIds,
+    ...model.pendingInterviewIds,
+    ...model.pendingApprovalIds,
+    ...model.decorationIds,
+    ...model.exchangeIds,
+  ];
+}
+
 /**
  * A row's part ids in the renderer's display order: its segments' order (the
  * artifact cards already placed, `focused-placement.ts`), a card's lifted
  * parts at the card's place.
  */
-function displayOrder(model: FocusedSliceModel): readonly string[] {
-  const shown = new Set([
-    ...model.drawnIds,
-    ...model.pendingInterviewIds,
-    ...model.pendingApprovalIds,
-    ...model.decorationIds,
-  ]);
+export function displayOrder(model: FocusedSliceModel): readonly string[] {
+  const shown = new Set(shownIds(model));
   const out: string[] = [];
   const visit = (segment: FocusedSegment): void => {
     if (segment.kind === "card") {
