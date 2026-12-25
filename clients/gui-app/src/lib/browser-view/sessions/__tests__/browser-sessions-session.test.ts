@@ -48,7 +48,9 @@ function recordingCallbacks(): {
     readonly onTabReleased: (
       capability: BrowserViewNativeTabCapability,
     ) => void;
+    readonly onPlaceFreed: () => void;
   };
+  readonly placesFreed: { count: number };
 } {
   const statuses: Array<{
     lifecycle: BrowserSessionsLifecycle;
@@ -59,7 +61,9 @@ function recordingCallbacks(): {
   const frames: BrowserSessionsUxServerFrame[] = [];
   const bound: BrowserViewNativeTabCapability[] = [];
   const released: BrowserViewNativeTabCapability[] = [];
+  const placesFreed = { count: 0 };
   return {
+    placesFreed,
     statuses,
     frames,
     bound,
@@ -81,6 +85,9 @@ function recordingCallbacks(): {
       },
       onTabReleased: (capability) => {
         released.push(capability);
+      },
+      onPlaceFreed: () => {
+        placesFreed.count += 1;
       },
     },
   };
@@ -450,7 +457,7 @@ describe("openBrowserSessionsSession for another machine main turns away", () =>
     const bridge = new FakeBrowserViewBridge({});
     const fake = fakeHostStreamClient();
     let ownTransportClosed = false;
-    const { statuses, callbacks } = recordingCallbacks();
+    const { statuses, callbacks, placesFreed } = recordingCallbacks();
     const session = openBrowserSessionsSession({
       key: KEY,
       userId: "user-1",
@@ -485,10 +492,17 @@ describe("openBrowserSessionsSession for another machine main turns away", () =>
     // The refusal is main's own business: the tile does not hear it.
     expect(statuses).toEqual([]);
     expect(bridge.closeSessionsStreamCalls).toEqual([KEY]);
+    // But the place it gave back is told.
+    expect(placesFreed.count).toBe(1);
 
     fake.emitStatus("open", null, null);
     expect(statuses.map((status) => status.lifecycle)).toEqual(["live"]);
     expect(bridge.openSessionsStreamCalls).toEqual([KEY, KEY]);
+
+    // Refused again when asked again: nothing more to tell.
+    emitMain("failed", BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE);
+    expect(placesFreed.count).toBe(1);
+    session.askMainAgain();
 
     emitMain("connecting", null);
     expect(statuses.map((status) => status.lifecycle)).toEqual(["live"]);

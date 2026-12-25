@@ -1404,6 +1404,7 @@ function createBrowserSessionsCoordinator(args: {
         onTabReleased: (capability) => {
           removeOwnedElectronTabBinding(tabBindingOwner, capability);
         },
+        onPlaceFreed: retryCapRefusedCoordinators,
       },
     });
   };
@@ -1465,7 +1466,7 @@ function createBrowserSessionsCoordinator(args: {
     upsertConsumer: (consumerId, nextRuntime) => {
       runtimes.set(consumerId, nextRuntime);
       if (activeConsumerId !== consumerId) return;
-      const changed = runtimeChanged(runtime, nextRuntime);
+      const changed = runtimeChanged(runtime, nextRuntime, args.owner.hostId);
       runtime = nextRuntime;
       publishElectronCapability();
       if (changed) restart();
@@ -1480,7 +1481,7 @@ function createBrowserSessionsCoordinator(args: {
       }
       const [nextConsumerId, nextRuntime] = next;
       activeConsumerId = nextConsumerId;
-      const changed = runtimeChanged(runtime, nextRuntime);
+      const changed = runtimeChanged(runtime, nextRuntime, args.owner.hostId);
       runtime = nextRuntime;
       publishElectronCapability();
       if (changed) restart();
@@ -1505,9 +1506,15 @@ function createBrowserSessionsCoordinator(args: {
 function runtimeChanged(
   current: BrowserSessionsCoordinatorRuntime,
   next: BrowserSessionsCoordinatorRuntime,
+  hostId: string,
 ): boolean {
   return (
-    current.browserView !== next.browserView || current.userId !== next.userId
+    current.browserView !== next.browserView ||
+    current.userId !== next.userId ||
+    // Which stream a session opens turns on whether the host is this computer's
+    // own, which a cold start only learns later. Never the other way: a local
+    // host that is briefly unpublished keeps its session.
+    (current.localHostId !== hostId && next.localHostId === hostId)
   );
 }
 

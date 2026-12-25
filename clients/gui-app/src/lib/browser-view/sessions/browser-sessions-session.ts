@@ -16,6 +16,7 @@ import type {
 import {
   browserSessionsError,
   browserSessionsLifecycle,
+  BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE,
   isBrowserSessionsRefusedByMain,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
@@ -39,6 +40,11 @@ export interface BrowserSessionsSessionCallbacks {
   readonly onFrame: (frame: BrowserSessionsUxServerFrame) => void;
   readonly onTabBound: (capability: BrowserViewNativeTabCapability) => void;
   readonly onTabReleased: (capability: BrowserViewNativeTabCapability) => void;
+  /**
+   * Main freed a place in the window's allowance with a refusal this session
+   * keeps from {@link onStatus}.
+   */
+  readonly onPlaceFreed: () => void;
 }
 
 interface BrowserSessionsStream {
@@ -138,6 +144,12 @@ function openRemoteSession(
         }
         end();
         openOwn();
+        // Main admits a stream before it looks its machine up, so this refusal
+        // gives a place back. Only here: a refusal of the ask made again frees
+        // one too, and answering that would ask again without end.
+        if (status.errorMessage === BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE) {
+          args.callbacks.onPlaceFreed();
+        }
         return;
       }
       if (

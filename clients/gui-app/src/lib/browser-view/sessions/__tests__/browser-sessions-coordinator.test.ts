@@ -13,7 +13,10 @@ import {
   type FakeStreamSession,
 } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import type { StreamFrameEnvelope } from "@traycer-clients/shared/host-transport/i-stream-session";
-import { BROWSER_SESSIONS_WINDOW_CAP_MESSAGE } from "@traycer-clients/shared/platform/browser-view";
+import {
+  BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE,
+  BROWSER_SESSIONS_WINDOW_CAP_MESSAGE,
+} from "@traycer-clients/shared/platform/browser-view";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import {
   acquireBrowserSessionsCoordinator,
@@ -2135,6 +2138,114 @@ describe("remote desktop acceptance and openTabOnWindow", () => {
       release,
     };
   }
+
+  function acquireOwnOrRemote(args: {
+    readonly bridge: FakeBrowserViewBridge;
+    readonly epicId: string;
+    readonly hostId: string;
+    readonly localHostId: string | null;
+    readonly consumerId: symbol;
+    readonly openTransport: (hostId: string) => DurableStreamTransport;
+  }): { readonly key: string; readonly release: () => void } {
+    const scope = epicScope(args.epicId);
+    const identity = { hostId: args.hostId, identityKey: "identity-1" };
+    const key = coordinatorKey(scope, identity);
+    const release = acquireBrowserSessionsCoordinator({
+      key,
+      consumerId: args.consumerId,
+      scope,
+      owner: owner(identity),
+      runtime: {
+        browserView: args.bridge,
+        userId: "user-1",
+        localHostId: args.localHostId,
+        presentation: null,
+        navigateNested: () => null,
+        openTransport: args.openTransport,
+      },
+      createIfMissing: true,
+    });
+    return { key, release };
+  }
+
+  function emitFailed(
+    bridge: FakeBrowserViewBridge,
+    epicId: string,
+    hostId: string,
+    errorMessage: string,
+  ): void {
+    bridge.emitSessionsStreamEvent({
+      key: { scope: epicScope(epicId), hostId, identityKey: "identity-1" },
+      event: {
+        kind: "status",
+        lifecycle: "failed",
+        errorMessage,
+        continuity: null,
+        remoteDesktopPlacementPending: false,
+        supportsReopenTabHere: false,
+      },
+    });
+  }
+
+  it("opens the session again once a cold start learns the host is this computer's own", () => {
+    const bridge = new FakeBrowserViewBridge(undefined);
+    const shared = {
+      bridge,
+      epicId: "epic-1",
+      hostId: "host-1",
+      consumerId: Symbol("consumer"),
+      openTransport: createTransportHarness().openTransport,
+    };
+    const first = acquireOwnOrRemote({ ...shared, localHostId: null });
+    onTestFinished(first.release);
+    expect(bridge.openSessionsStreamCalls).toHaveLength(1);
+
+    acquireOwnOrRemote({ ...shared, localHostId: "host-1" });
+    expect(bridge.openSessionsStreamCalls).toHaveLength(2);
+
+    // Now its own host: main's refusal is what the tile hears.
+    emitFailed(bridge, "epic-1", "host-1", BROWSER_SESSIONS_WINDOW_CAP_MESSAGE);
+    expect(browserSessionsCoordinatorState(first.key)?.lifecycle).toBe(
+      "failed",
+    );
+  });
+
+  it("re-asks a cap-refused coordinator when another machine's refused lookup frees a place", () => {
+    const bridge = new FakeBrowserViewBridge(undefined);
+    const harness = createTransportHarness();
+    const capped = acquireOwnOrRemote({
+      bridge,
+      epicId: "epic-1",
+      hostId: "host-1",
+      localHostId: "host-1",
+      consumerId: Symbol("own"),
+      openTransport: harness.openTransport,
+    });
+    onTestFinished(capped.release);
+    emitFailed(bridge, "epic-1", "host-1", BROWSER_SESSIONS_WINDOW_CAP_MESSAGE);
+    const remote = acquireOwnOrRemote({
+      bridge,
+      epicId: "epic-2",
+      hostId: "host-2",
+      localHostId: "host-1",
+      consumerId: Symbol("remote"),
+      openTransport: harness.openTransport,
+    });
+    onTestFinished(remote.release);
+    const opensOfCapped = (): number =>
+      bridge.openSessionsStreamCalls.filter((call) => call.hostId === "host-1")
+        .length;
+    expect(opensOfCapped()).toBe(1);
+
+    emitFailed(
+      bridge,
+      "epic-2",
+      "host-2",
+      BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE,
+    );
+
+    expect(opensOfCapped()).toBe(2);
+  });
 
   it("projects remoteDesktopLifecycleAcceptance into canMaterializeElectron only when browserView is present", () => {
     const bridge = new FakeBrowserViewBridge(undefined);

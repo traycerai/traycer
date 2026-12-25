@@ -498,8 +498,6 @@ export interface RegistryHarness {
   unsentPartitionRemovalSites: readonly string[];
   /** What every transport answers for `isHostAttached`; false is the resume mask. */
   hostAttached: boolean;
-  /** The machines the directory's last read named; null before one. */
-  listedHostIds: ReadonlySet<string> | null;
   publishLocalHost: (hostId: string) => void;
   /**
    * What the directory answers for a host id. Replaceable so a suite can hold
@@ -583,7 +581,6 @@ export function createRegistryHarness(): RegistryHarness {
     userId: "user-1",
     unsentPartitionRemovalSites: [],
     hostAttached: true,
-    listedHostIds: null,
     resolveHost: () => Promise.resolve(LOCAL_HOST_ENTRY),
     directoryResets: { count: 0 },
     departedAccountCloses: { count: 0 },
@@ -603,7 +600,7 @@ export function createRegistryHarness(): RegistryHarness {
             directoryListeners.delete(listener);
           };
         },
-        listedHostIds: () => harness.listedHostIds,
+        listedHostIds: () => null,
         invalidate: (hostId) => {
           invalidated.push(hostId);
           directoryEntries.delete(hostId);
