@@ -176,8 +176,9 @@ function ReceivedRow(props: {
   readonly time: string;
   readonly onOpen: (chatId: string) => void;
 }): ReactNode {
-  const { title, kind, level, place, chatId } = props.event;
+  const { title, kind, missed, level, place, chatId } = props.event;
   const about = [
+    missed === undefined ? null : missedWords(missed),
     kind === undefined ? null : eventKindWord(kind),
     level === null ? null : capitalized(level),
     place,
@@ -218,6 +219,15 @@ function ReceivedRow(props: {
       )}
     </li>
   );
+}
+
+/** "Missed · 1 still open". One event alone says what it is in place of the count. */
+function missedWords({
+  count,
+  open,
+}: NonNullable<ConnectorReceivedEvent["missed"]>): string {
+  if (count === 1) return "Missed";
+  return `Missed · ${open === 0 ? "all resolved" : `${String(open)} still open`}`;
 }
 
 function capitalized(word: string): string {

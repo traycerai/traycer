@@ -698,6 +698,7 @@ for (const { surface, width, row } of [
       "Resolved · High · checkout-api",
       "Acknowledged · High · checkout-api",
       "Triggered · High · checkout-api",
+      "Missed · 1 still open",
       "Low · search",
     ]);
     for (const colorScheme of ["dark", "light"] as const) {

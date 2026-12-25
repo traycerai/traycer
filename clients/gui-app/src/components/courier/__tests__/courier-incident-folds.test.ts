@@ -4,6 +4,8 @@ import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-
 import {
   INCIDENT,
   incidentMessage,
+  listedIncident,
+  missedMessage,
 } from "@/components/chat/__tests__/incident-fixtures";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { joinIncidentsAcrossRows } from "@/components/courier/courier-incidents";
@@ -395,5 +397,39 @@ describe("the fold of a card of many incidents", () => {
     expect(shape([since(first, true, 35), ...others])).toEqual([
       "message-1 [4]",
     ]);
+  });
+});
+
+describe("the fold of missed incidents", () => {
+  const BEGAN = START - 90 * MINUTE;
+
+  function missed(open: boolean): ReadonlyArray<ChatMessage> {
+    const resolved = listedIncident(28, BEGAN, BEGAN + 20 * MINUTE);
+    const other = listedIncident(27, BEGAN, open ? null : BEGAN + 5 * MINUTE);
+    return [missedMessage(1, START, [other, resolved], 2), answer("t1", 1, 2)];
+  }
+
+  it("stays away while one of them is open", () => {
+    expect(shape(missed(true))).toEqual(["message-1", "assistant:t1"]);
+  });
+
+  it("closes over them once the last one is resolved", () => {
+    expect(
+      shape([...missed(true), told(2, 27, "resolved", 20), quiet("t2", 21)]),
+    ).toEqual(["message-1 [1]"]);
+  });
+
+  it("closes over them where all were resolved before the bot was told, and says how many", () => {
+    const { rows } = drawn([...missed(false), owner(3, 30)], {
+      before: null,
+      onScreen: false,
+    });
+
+    expect(shape(missed(false))).toEqual(["message-1 [1]"]);
+    expect(
+      rows.flatMap((row) =>
+        row.kind === "hydrated" ? (row.outsideFold?.head?.label ?? []) : [],
+      ),
+    ).toEqual(["PagerDuty · 2 incidents"]);
   });
 });

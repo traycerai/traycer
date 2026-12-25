@@ -239,7 +239,7 @@ const SCENES: Readonly<Record<string, () => void>> = {
         { bindingId: "binding-1", line: EVERY_INCIDENT, answers: null },
       ],
     };
-    // One incident, and an event that an older server sent.
+    // One incident, two that were missed, and an event that an older server sent.
     world.received = [
       ...["resolved", "acknowledged", "triggered"].map((happened, index) => ({
         deliveryId: `delivery-${String(2 - index)}`,
@@ -250,6 +250,15 @@ const SCENES: Readonly<Record<string, () => void>> = {
         place: "checkout-api",
         chatId: "chat-0",
       })),
+      {
+        deliveryId: "delivery-missed",
+        at: at(12),
+        title: "2 incidents",
+        missed: { count: 2, open: 1 },
+        level: null,
+        place: null,
+        chatId: "chat-0",
+      },
       {
         deliveryId: "delivery-older",
         at: at(2),

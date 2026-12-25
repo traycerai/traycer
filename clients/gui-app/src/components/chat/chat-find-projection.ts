@@ -55,6 +55,10 @@ import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-star
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
+  missedIncidentsOf,
+  type MissedIncidents,
+} from "@/components/chat/missed-incidents";
+import {
   drawnExternalEvent,
   drawnTriedEvent,
   externalBatchLine,
@@ -938,6 +942,36 @@ function eventCardText(message: ChatMessageModel): string | null {
   return [title, facts].join("\n");
 }
 
+/** The open incidents' titles, the line of the resolved ones, and theirs under it. */
+function missedIncidentsUnits(
+  messageId: string,
+  missed: MissedIncidents,
+  reading: ChatFindReading,
+): ReadonlyArray<ChatFindUnit> {
+  const titles = (incidents: MissedIncidents["open"]) =>
+    incidents.map(({ id, title }) => ({
+      unitId: pastEventFindUnitId(messageId, id),
+      text: searchableLine(title),
+    }));
+  return [
+    ...compactUnits([
+      ...titles(missed.open).map((title) =>
+        chatFindUnit({ ...title, owningChain: [] }),
+      ),
+      chatFindUnit({
+        unitId: chatFindMessageSenderUnitId(messageId),
+        text: missed.resolvedLine ?? "",
+        owningChain: [],
+      }),
+    ]),
+    ...foldingCardUnits(
+      { cardId: messageId, texts: titles(missed.resolved) },
+      reading,
+      [],
+    ),
+  ];
+}
+
 /** A message drawn by `UserMessageBody`: its content, and what stands around it. */
 function personMessageSearchUnits(
   message: ChatMessageModel,
@@ -972,6 +1006,9 @@ function personMessageSearchUnits(
       }),
     ]);
   }
+  const missed = missedIncidentsOf(message);
+  if (missed !== null)
+    return missedIncidentsUnits(message.id, missed, rendering);
   const batchLine = externalBatchLine(message);
   if (batchLine !== null) {
     return [

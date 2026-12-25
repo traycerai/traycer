@@ -60,6 +60,7 @@ import { appLogger } from "@/lib/logger";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { drawnExternalEvent } from "@/components/chat/external-sender-label";
+import { missedIncidentsOf } from "@/components/chat/missed-incidents";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { BotServiceLines } from "@/components/chat/bot-service-lines";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
@@ -1534,7 +1535,10 @@ function CourierFoldHead(props: {
 }): ReactNode {
   const { head, message, unread, lineRef } = props;
   // A person's message has its writer's line between the divider and its bubble.
-  const overCard = head.open && drawnExternalEvent(message) !== null;
+  const overCard =
+    head.open &&
+    (drawnExternalEvent(message) !== null ||
+      (missedIncidentsOf(message)?.open.length ?? 0) > 0);
   return (
     <div
       ref={lineRef}

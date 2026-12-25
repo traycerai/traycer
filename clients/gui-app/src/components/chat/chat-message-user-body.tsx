@@ -140,6 +140,11 @@ import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
+  missedIncidentsOf,
+  type MissedIncidents,
+} from "@/components/chat/missed-incidents";
+import { MissedIncidentsCard } from "@/components/chat/missed-incidents-view";
+import {
   ExternalEventCard,
   IncidentsCard,
   TriedEventCard,
@@ -443,6 +448,16 @@ function ExternalMessageView(props: ExternalMessageProps): ReactNode {
       />
     );
   }
+  const missed = missedIncidentsOf(message);
+  if (missed !== null) {
+    return (
+      <MissedIncidentsView
+        message={message}
+        provider={external.sender.provider}
+        missed={missed}
+      />
+    );
+  }
   const line = externalBatchLine(message);
   if (line === null) {
     return (
@@ -453,11 +468,55 @@ function ExternalMessageView(props: ExternalMessageProps): ReactNode {
     );
   }
   return (
-    <ExternalBatchDisplayView
-      message={message}
-      provider={external.sender.provider}
-      line={line}
-    />
+    <CourierOtherPersonContext value>
+      <ExternalBatchDisplayView
+        messageId={message.id}
+        provider={external.sender.provider}
+        line={line}
+      >
+        <UserMessageDisplayView message={message} actions={null} batch />
+      </ExternalBatchDisplayView>
+    </CourierOtherPersonContext>
+  );
+}
+
+/** Incidents nobody was told of in time: a card of the open ones over the line of the rest. */
+function MissedIncidentsView(props: {
+  readonly message: ChatMessageModel;
+  readonly provider: string;
+  readonly missed: MissedIncidents;
+}): ReactNode {
+  const { provider, missed } = props;
+  const messageId = props.message.id;
+  return (
+    <CourierOtherPersonContext value>
+      <div className="flex w-full min-w-0 flex-col gap-1.5">
+        {missed.open.length === 0 ? null : (
+          <MissedIncidentsCard
+            messageId={messageId}
+            provider={provider}
+            kind="open"
+            incidents={missed.open}
+            more={missed.openMore}
+          />
+        )}
+        {missed.resolvedLine === null ? null : (
+          <ExternalBatchDisplayView
+            messageId={messageId}
+            provider={provider}
+            line={missed.resolvedLine}
+          >
+            <MissedIncidentsCard
+              messageId={messageId}
+              provider={provider}
+              kind="resolved"
+              incidents={missed.resolved}
+              more={missed.resolvedMore}
+            />
+          </ExternalBatchDisplayView>
+        )}
+      </div>
+    </CourierOtherPersonContext>
   );
 }
 
@@ -472,32 +531,29 @@ function EventCardColumn(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-/** Several events told in one message: one quiet line that opens to its text. */
+/** Several events told in one message: one quiet line that opens to them. */
 function ExternalBatchDisplayView(props: {
-  readonly message: ChatMessageModel;
+  readonly messageId: string;
   readonly provider: string;
   readonly line: string;
+  readonly children: ReactNode;
 }): ReactNode {
-  const { message, provider, line } = props;
+  const { messageId, provider, line } = props;
   const [open, setOpen] = useOpenedByFind(
-    useCardFind(message.id),
+    useCardFind(messageId),
     useState(false),
   );
   return (
-    <CourierOtherPersonContext value>
-      <div className="flex w-full min-w-0 flex-col gap-1.5">
-        <CourierQuietLine
-          provider={provider}
-          text={line}
-          findUnitId={chatFindMessageSenderUnitId(message.id)}
-          onOpen={() => setOpen(!open)}
-          expanded={open}
-        />
-        {open ? (
-          <UserMessageDisplayView message={message} actions={null} batch />
-        ) : null}
-      </div>
-    </CourierOtherPersonContext>
+    <div className="flex w-full min-w-0 flex-col gap-1.5">
+      <CourierQuietLine
+        provider={provider}
+        text={line}
+        findUnitId={chatFindMessageSenderUnitId(messageId)}
+        onOpen={() => setOpen(!open)}
+        expanded={open}
+      />
+      {open ? props.children : null}
+    </div>
   );
 }
 

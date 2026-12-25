@@ -1,5 +1,6 @@
 import type {
   ConnectorLine,
+  ListedIncident,
   PastEvent,
   TriedEvent,
   WaitedEvent,
@@ -48,17 +49,37 @@ export function waitedEventLines(
   event: WaitedEvent,
   now: number,
 ): ExternalEventLines {
-  const { at, resolvedAt } = event;
+  const { resolvedAt: at } = event;
+  return listedIncidentLines(
+    { ...event, state: { resolved: at !== null, at } },
+    now,
+  );
+}
+
+/** The same of an incident nobody was told of in time. */
+export function listedIncidentLines(
+  incident: Pick<ListedIncident, "title" | "at" | "place" | "state">,
+  now: number,
+): ExternalEventLines {
+  const { at, state } = incident;
   return {
-    title: connectorHeaderLabel(event.title),
+    title: connectorHeaderLabel(incident.title),
     facts: factsLine([
       clockAndDay(at, now, now),
-      resolvedAt === null
-        ? "Still open"
-        : `Resolved at ${clockAndDay(resolvedAt, at, now)}`,
-      event.place ?? "",
+      incidentStateWords(state, at, now),
+      incident.place ?? "",
     ]),
   };
+}
+
+function incidentStateWords(
+  { resolved, at }: ListedIncident["state"],
+  began: number,
+  now: number,
+): string {
+  if (!resolved) return "Still open";
+  const when = at === null ? "" : clockAndDay(at, began, now);
+  return when === "" ? "Resolved" : `Resolved at ${when}`;
 }
 
 /** The clock, and the day too where it is another one than `known`'s. */

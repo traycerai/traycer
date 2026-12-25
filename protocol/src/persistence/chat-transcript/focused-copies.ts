@@ -612,6 +612,7 @@ type EventTrigger = ExternalMessageEvent["triggers"][number];
 type EventBatch = NonNullable<ExternalMessageEvent["batch"]>;
 type EventWait = NonNullable<ExternalMessageEvent["waited"]>;
 type EventState = NonNullable<ExternalMessageEvent["state"]>;
+type EventIncident = NonNullable<ExternalMessageEvent["incidents"]>[number];
 
 function messageEventCopy(
   event: ExternalMessageEvent,
@@ -644,6 +645,17 @@ function messageEventCopy(
     batch,
     waited,
     state,
+    incidents: event.incidents?.map((incident): Every<EventIncident> => ({
+      id: incident.id,
+      title: incident.title,
+      at: incident.at,
+      level: incident.level,
+      place: incident.place,
+      url: incident.url,
+      reference: incident.reference,
+      priority: incident.priority,
+      state: { resolved: incident.state.resolved, at: incident.state.at },
+    })),
   };
 }
 

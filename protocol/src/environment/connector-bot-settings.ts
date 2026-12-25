@@ -578,6 +578,14 @@ const connectorReceivedEventSchema = lazySchema(() =>
     /** What happened, as a trigger names it: "incident.resolved". Absent where
      * a service's events aren't told apart by it, and from an older server. */
     kind: identifier.optional(),
+    /** Set on a message about events their bot couldn't be told of in time: how
+     * many, and how many of them still need someone. Absent from an older server. */
+    missed: z
+      .object({
+        count: z.number().int().positive(),
+        open: z.number().int().nonnegative(),
+      })
+      .optional(),
     /** The service's own words: "high" and "checkout-api". */
     level: z.string().min(1).max(64).nullable(),
     place: z.string().min(1).max(255).nullable(),

@@ -1,5 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { triedEventContent } from "@traycer/protocol/host/courier/tried-event";
@@ -31,6 +37,9 @@ import {
 import {
   INCIDENT,
   incidentMessage,
+  listedIncident,
+  MISSED_TEXT,
+  missedMessage,
   recentIncidents,
 } from "./incident-fixtures";
 
@@ -486,5 +495,115 @@ describe("<UserMessageBody /> on one message about several events", () => {
     expect(batchButton().textContent).toBe(
       `4 issues · ${formatClockTime(FIRST_AT)}`,
     );
+  });
+});
+
+describe("<UserMessageBody /> on missed incidents", () => {
+  const today = (hour: number, minute: number) =>
+    new Date().setHours(hour, minute, 0, 0);
+  const BEGAN = today(7, 48);
+  const RESOLVED = listedIncident(28, today(4, 12), today(4, 40));
+
+  function openCard() {
+    return screen.queryByRole("group", {
+      name: "PagerDuty incidents still open",
+    });
+  }
+
+  function resolvedLine(): HTMLElement {
+    return screen.getByRole("button", { name: /^\d+ incidents?/ });
+  }
+
+  it("draws a card of the one still open, over one line of the rest", () => {
+    const open = listedIncident(27, BEGAN, null);
+    drawInBotChat(missedMessage(1, Date.now(), [open, RESOLVED], 2));
+
+    const card = within(screen.getByTestId("external-event"));
+    card.getByText("Incident 27");
+    card.getByText(`${courierClockLabel(BEGAN)} · Still open · payments`);
+    fireEvent.click(
+      card.getByRole("button", { name: "Open Incident 27 in PagerDuty" }),
+    );
+    expect(openLink.mock.calls[0]?.[0]).toBe(open.url);
+    expect(resolvedLine().textContent).toBe(
+      `1 incident · ${courierClockLabel(RESOLVED.at)}`,
+    );
+    expect(resolvedLine().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Incident 28")).toBeNull();
+    expect(screen.queryByText(MISSED_TEXT, { exact: false })).toBeNull();
+  });
+
+  it("opens the line to the resolved ones, not to what the bot was given", () => {
+    const unknown = listedIncident(29, today(5, 0), null);
+    drawInBotChat(
+      missedMessage(
+        1,
+        Date.now(),
+        [RESOLVED, { ...unknown, state: { resolved: true, at: null } }],
+        2,
+      ),
+    );
+
+    expect(openCard()).toBeNull();
+    expect(resolvedLine().textContent).toBe(
+      `2 incidents · ${courierClockLabel(RESOLVED.at)} to ${courierClockLabel(unknown.at)}`,
+    );
+    fireEvent.click(resolvedLine());
+
+    const card = within(
+      screen.getByRole("group", { name: "Resolved PagerDuty incidents" }),
+    );
+    card.getByText("Incident 28");
+    card.getByText(
+      `${courierClockLabel(RESOLVED.at)} · Resolved at ${courierClockLabel(today(4, 40))} · payments`,
+    );
+    card.getByText(`${courierClockLabel(unknown.at)} · Resolved · payments`);
+    expect(screen.queryByText(MISSED_TEXT, { exact: false })).toBeNull();
+  });
+
+  it("names three open ones and counts the others", () => {
+    const open = [0, 1, 2, 3, 4].map((minute) =>
+      listedIncident(30 + minute, today(14, 20 + minute), null),
+    );
+    drawInBotChat(missedMessage(1, Date.now(), open.toReversed(), 5));
+
+    const card = within(screen.getByTestId("external-event"));
+    expect(
+      card.getAllByText(/^Incident \d+$/).map(({ textContent }) => textContent),
+    ).toEqual(["Incident 30", "Incident 31", "Incident 32"]);
+    card.getByText(
+      `2 more incidents, ${courierClockLabel(today(14, 23))} to ${courierClockLabel(today(14, 24))}`,
+    );
+    expect(screen.queryByRole("button", { name: /^\d+ incident/ })).toBeNull();
+  });
+
+  it("counts the ones the message doesn't list", () => {
+    drawInBotChat(
+      missedMessage(1, Date.now(), [listedIncident(27, BEGAN, null)], 12),
+    );
+
+    within(screen.getByTestId("external-event")).getByText("11 more incidents");
+  });
+
+  it("lets Find search the incidents' titles and not what the bot was given", () => {
+    const [row] = buildChatFindRows(
+      [
+        missedMessage(
+          1,
+          Date.now(),
+          [listedIncident(27, BEGAN, null), RESOLVED],
+          2,
+        ),
+      ],
+      "missed-incidents-tile",
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    );
+
+    expect(row.units.map(({ text }) => text)).toEqual([
+      "Incident 27",
+      `1 incident · ${courierClockLabel(RESOLVED.at)}`,
+      "Incident 28",
+    ]);
   });
 });
