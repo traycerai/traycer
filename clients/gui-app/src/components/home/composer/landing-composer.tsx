@@ -522,6 +522,7 @@ function stagedChatLaunchToolbar(
 
 function useStagedLaunchAccount(input: {
   readonly launch: StagedChatLaunch | null;
+  readonly requestId: string | null;
   readonly ready: boolean;
   readonly hostId: string | null;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -532,6 +533,7 @@ function useStagedLaunchAccount(input: {
 }): { readonly profileId: string | null; readonly waiting: boolean } {
   const {
     launch,
+    requestId,
     ready,
     hostId,
     client,
@@ -545,6 +547,7 @@ function useStagedLaunchAccount(input: {
     subscribed: launch !== null,
   });
   const defaultAccount = useDeferredDefaultProfileId({
+    requestId,
     active: launch !== null && ready,
     hostId,
     harnessId: launch?.settings.harnessId ?? "traycer",
@@ -608,6 +611,7 @@ function useStagedLandingChatReadiness(input: {
         ).kind;
   const account = useStagedLaunchAccount({
     launch,
+    requestId,
     ready: baseReadiness === "ready",
     hostId,
     client,

@@ -378,7 +378,10 @@ export interface PendingSandboxSendInput {
   readonly sandboxSetupOrigin?: PendingSandboxSend["sandboxSetupOrigin"];
   readonly sandboxSetupStage?: PendingSandboxSend["sandboxSetupStage"];
   readonly text: string;
-  /** The person's pick, captured as it stands: never re-resolved on the sandbox. */
+  /**
+   * What the box showed, captured as it stands. Only the account is chosen
+   * again on the sandbox, and only with `accountFollowsDefault`.
+   */
   readonly settings: ChatRunSettings;
   /** As {@link PendingSandboxSend.accountFollowsDefault}. */
   readonly accountFollowsDefault?: PendingSandboxSend["accountFollowsDefault"];
@@ -3419,7 +3422,11 @@ async function stashPendingMessage(
       : boundMessageHostId(send),
   );
   const outcome = await buildUnrecordedPromptHandoff({
-    recovery: { draftId: recoveryId, settings: send.settings },
+    recovery: {
+      draftId: recoveryId,
+      settings: send.settings,
+      accountFollowsDefault: send.accountFollowsDefault,
+    },
     ...prompt,
     // `boundMessageReturnReason` is the app's own sentence.
     reasonIsRemovedProfile: false,

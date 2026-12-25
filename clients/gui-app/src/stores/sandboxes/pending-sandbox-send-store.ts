@@ -193,9 +193,9 @@ export interface PendingSandboxSend {
   readonly text: string;
   readonly settings: ChatRunSettings;
   /**
-   * No account was chosen in the message box at Send: delivery applies the
-   * box's default-account rule once the target computer's account list arrives,
-   * and a return keeps the draft following that rule.
+   * The person chose no account: `settings` has the one the box showed by
+   * itself. Delivery applies the box's default-account rule to the sandbox's
+   * own list, and a return keeps the draft following that rule.
    */
   readonly accountFollowsDefault?: true;
   readonly createdAt: number;

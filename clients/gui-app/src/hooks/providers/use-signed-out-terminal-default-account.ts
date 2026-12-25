@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type {
@@ -22,6 +22,7 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
+  type ProfilePinResolution,
   removedProfilesForProvider,
   resolveProfilePin,
 } from "@/components/providers/provider-profile-model";
@@ -34,13 +35,14 @@ import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-st
 
 export const ACCOUNTS_LOADING_HINT = "Loading accounts";
 
-/**
- * Maximum time a deferred first message waits for a computer's account list
- * and sign-ins to settle before sending without a picked profile.
- */
+/** The most a first message waits, in all, for a computer's accounts to arrive. */
 export const DEFAULT_ACCOUNT_SETTLE_WAIT_MS = 5_000;
 
+type ProviderRow = ProvidersListResponse["providers"][number];
+
 export interface DeferredDefaultProfileInput {
+  /** The message, which waits once; `null` while there is none. */
+  readonly requestId: string | null;
   readonly active: boolean;
   readonly hostId: string | null;
   readonly harnessId: GuiHarnessId;
@@ -229,20 +231,7 @@ export function useSignedOutTerminalDefaultAccount(
   const provider = shouldResolve
     ? data?.providers.find((entry) => entry.providerId === providerId)
     : undefined;
-  // Removed picks need the existing replacement prompt. A pending probe
-  // also gives us no reason to move a named account onto another login.
-  const pin =
-    seededProfileId !== null && provider !== undefined
-      ? resolveProfilePin(
-          provider.profiles,
-          removedProfilesForProvider(data, providerId),
-          seededProfileId,
-        )
-      : null;
-  const holdSeed =
-    pin?.kind === "removed" ||
-    (pin?.kind === "row" &&
-      !isDefinitiveProviderAuthStatus(pin.profile.auth.status));
+  const holdSeed = seedIsHeld(seededPin(data, provider, seededProfileId));
   const evidence: AccountCatalogEvidence = {
     harnesses: catalog.data?.harnesses,
     catalogUpdatedAt: catalog.dataUpdatedAt,
@@ -304,51 +293,105 @@ function defaultAccountForComposer(input: {
     : undefined;
 }
 
-function hasPendingRememberedProfile(
-  provider: ProvidersListResponse["providers"][number],
-  candidateId: string | null | undefined,
-): boolean {
-  if (candidateId === null || candidateId === undefined) return false;
-  return provider.profiles.some(
-    (profile) =>
-      profile.kind === "managed" &&
-      isProfileEnabled(profile) &&
-      (profile.profileId === candidateId ||
-        profile.aliases?.includes(candidateId) === true) &&
-      (profile.presence?.kind === "no-home" ||
-        !isDefinitiveProviderAuthStatus(profile.auth.status)),
-  );
+/** The account a box or a message carries, on the target computer's list. */
+function seededPin(
+  list: ProvidersListResponse | undefined,
+  provider: ProviderRow | undefined,
+  seededProfileId: string | null,
+): ProfilePinResolution | null {
+  return seededProfileId !== null && provider !== undefined
+    ? resolveProfilePin(
+        provider.profiles,
+        removedProfilesForProvider(list, provider.providerId),
+        seededProfileId,
+      )
+    : null;
 }
 
-function providerDefaultStillSettling(input: {
-  readonly provider: ProvidersListResponse["providers"][number];
-  readonly catalogSignedOut: boolean;
-  readonly local: string | null;
-  readonly explicit: string | null | undefined;
-}): boolean {
-  const { provider, catalogSignedOut, local, explicit } = input;
-  if (explicit === null && keepsExplicitLocalPin(provider)) return false;
-  if (provider.authPending) return true;
-  const signedOut =
-    isProviderAmbientSignedOut(provider) ||
-    (catalogSignedOut && provider.localSignIn?.status !== "disabled");
-  if (signedOut) return true;
+/**
+ * Removed picks need the existing replacement prompt. A pending probe also
+ * gives us no reason to move a named account onto another login.
+ */
+function seedIsHeld(pin: ProfilePinResolution | null): boolean {
   return (
-    hasPendingRememberedProfile(provider, explicit) ||
-    (explicit !== null && hasPendingRememberedProfile(provider, local))
+    pin?.kind === "removed" ||
+    (pin?.kind === "row" &&
+      !isDefinitiveProviderAuthStatus(pin.profile.auth.status))
   );
 }
 
 /**
- * Applies the composer's default-account rule once a computer's account list
- * arrives for a deferred first message that had no account chosen at Send.
- * Waits up to {@link DEFAULT_ACCOUNT_SETTLE_WAIT_MS} while the list or its
- * sign-ins are still arriving, then proceeds with `null`.
+ * An account whose folder is not on the computer yet, or whose first check is
+ * out. `authPending` covers every account of the provider, so a settled one is
+ * told apart by its own status, and a check that ended with no verdict is over.
+ */
+function accountStillArriving(
+  provider: ProviderRow,
+  profile: ProviderRow["profiles"][number],
+): boolean {
+  return (
+    isProfileEnabled(profile) &&
+    (profile.presence?.kind === "no-home" ||
+      (provider.authPending &&
+        !isDefinitiveProviderAuthStatus(profile.auth.status)))
+  );
+}
+
+function rememberedStillArriving(
+  provider: ProviderRow,
+  profileId: string | null | undefined,
+): boolean {
+  if (profileId === null || profileId === undefined) return false;
+  return provider.profiles.some(
+    (profile) =>
+      profile.kind === "managed" &&
+      (profile.profileId === profileId ||
+        profile.aliases?.includes(profileId) === true) &&
+      accountStillArriving(provider, profile),
+  );
+}
+
+/**
+ * Whether the rule may still choose another account than it does now. Nobody
+ * waits while the computer's own login can answer, unless the account the
+ * message carries is itself still arriving.
+ */
+function defaultStillSettling(input: {
+  readonly provider: ProviderRow;
+  readonly catalogSignedOut: boolean;
+  readonly pin: ProfilePinResolution | null;
+  readonly resolved: string | null;
+  readonly local: string | null;
+  readonly explicit: string | null | undefined;
+}): boolean {
+  const { provider, catalogSignedOut, pin, resolved, local, explicit } = input;
+  if (seedIsHeld(pin))
+    return pin?.kind === "row" && accountStillArriving(provider, pin.profile);
+  if (resolved !== null) return false;
+  if (explicit === null && keepsExplicitLocalPin(provider)) return false;
+  if (!catalogSignedOut && isProviderAmbientAuthenticated(provider))
+    return false;
+  return (
+    provider.authPending ||
+    isProviderAmbientSignedOut(provider) ||
+    (catalogSignedOut && provider.localSignIn?.status !== "disabled") ||
+    rememberedStillArriving(provider, explicit) ||
+    (explicit !== null && rememberedStillArriving(provider, local))
+  );
+}
+
+/**
+ * Applies the composer's default-account rule to a first message that had no
+ * account chosen at Send, once the list of the computer it goes to is there.
+ * The account the message carries came from another computer's list, so it is
+ * only the rule's seed. A message waits {@link DEFAULT_ACCOUNT_SETTLE_WAIT_MS}
+ * at most, pauses included; with no list by then it goes out as it was sent.
  */
 export function useDeferredDefaultProfileId(
   input: DeferredDefaultProfileInput,
 ): DeferredDefaultProfileResult {
   const {
+    requestId,
     active,
     hostId,
     harnessId,
@@ -361,25 +404,21 @@ export function useDeferredDefaultProfileId(
   } = input;
   const providerId = providerCliIdForHarness(harnessId);
   const needsDefault =
-    active &&
-    hostId !== null &&
-    profileId === null &&
-    accountFollowsDefault &&
-    providerId !== null;
-  const provider =
-    needsDefault && providers !== undefined
-      ? providers.providers.find((entry) => entry.providerId === providerId)
-      : undefined;
+    active && hostId !== null && accountFollowsDefault && providerId !== null;
+  const provider = needsDefault
+    ? providers?.providers.find((entry) => entry.providerId === providerId)
+    : undefined;
   const evidence: AccountCatalogEvidence = {
     harnesses,
     catalogUpdatedAt,
     providerUpdatedAt,
   };
+  const pin = seededPin(providers, provider, profileId);
   const resolved = useComposerDefaultProfileId(
     hostId,
     harnessId,
     { provider, evidence },
-    null,
+    profileId,
   );
   const { local, explicit } = useComposerHarnessMemoryStore(
     useShallow((state) => ({
@@ -387,35 +426,50 @@ export function useDeferredDefaultProfileId(
       explicit: state.lastExplicitProfileByHarness[harnessId],
     })),
   );
-  const needsWait =
+  const settling =
     needsDefault &&
-    resolved === null &&
     (providers === undefined ||
       (provider !== undefined &&
-        providerDefaultStillSettling({
+        defaultStillSettling({
           provider,
           catalogSignedOut: newerCatalogReportsLocalSignOut(
             evidence,
             harnessId,
           ),
+          pin,
+          resolved,
           local,
           explicit,
         })));
-  const activeKey = needsDefault ? `${hostId}\0${harnessId}` : null;
-  const [expiredKey, setExpiredKey] = useState<string | null>(null);
-  const waitingKey =
-    activeKey !== null && needsWait && expiredKey !== activeKey
-      ? activeKey
-      : null;
-  useEffect(() => {
-    if (waitingKey === null) return;
-    const timer = window.setTimeout(() => {
-      setExpiredKey(waitingKey);
-    }, DEFAULT_ACCOUNT_SETTLE_WAIT_MS);
-    return () => window.clearTimeout(timer);
-  }, [waitingKey]);
+  const waiting = useMessageWait(settling ? requestId : null);
   return {
-    profileId: needsDefault ? resolved : profileId,
-    waiting: waitingKey !== null,
+    profileId: provider === undefined || seedIsHeld(pin) ? profileId : resolved,
+    waiting,
   };
+}
+
+/** Whether `requestId` is still inside its one wait, which a pause does not extend. */
+function useMessageWait(requestId: string | null): boolean {
+  const deadline = useRef<{
+    readonly requestId: string;
+    readonly at: number;
+  } | null>(null);
+  const [expired, setExpired] = useState<string | null>(null);
+  const waitingFor = requestId === expired ? null : requestId;
+  useEffect(() => {
+    if (waitingFor === null) return;
+    if (deadline.current?.requestId !== waitingFor)
+      deadline.current = {
+        requestId: waitingFor,
+        at: Date.now() + DEFAULT_ACCOUNT_SETTLE_WAIT_MS,
+      };
+    const timer = window.setTimeout(
+      () => {
+        setExpired(waitingFor);
+      },
+      Math.max(0, deadline.current.at - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [waitingFor]);
+  return waitingFor !== null;
 }

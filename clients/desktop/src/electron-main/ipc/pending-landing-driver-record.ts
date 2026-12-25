@@ -168,8 +168,8 @@ function claimedDispatchShape(
 }
 
 /**
- * A claim sends the message's own settings. A message sent with no account
- * chosen gets one at delivery, so only its empty account may be filled in.
+ * A claim sends the message's own settings. Where the person chose no account,
+ * delivery chooses it from the sandbox's list, so only the account may differ.
  */
 function claimedSettingsMatch(
   sent: PreferenceFieldRecord,
@@ -179,9 +179,9 @@ function claimedSettingsMatch(
   if (jsonValuesEqual(sent, claimed)) return true;
   return (
     accountFollowsDefault &&
-    sent.profileId === null &&
-    typeof claimed.profileId === "string" &&
-    claimed.profileId.trim().length > 0 &&
+    (claimed.profileId === null ||
+      (typeof claimed.profileId === "string" &&
+        claimed.profileId.trim().length > 0)) &&
     jsonValuesEqual({ ...sent, profileId: claimed.profileId }, claimed)
   );
 }

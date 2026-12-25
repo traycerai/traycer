@@ -1915,6 +1915,7 @@ function useRequestedAgentOnHost(input: {
       )
     : null;
   const defaultAccount = useDeferredDefaultProfileId({
+    requestId: send.id,
     active: active && isNewChat && baseReadiness?.kind === "ready",
     hostId,
     harnessId,
