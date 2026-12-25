@@ -2,7 +2,8 @@ import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, vi, type Mock } from "vitest";
-import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
+import type { WaitingBot } from "@traycer/protocol/environment/connector-chat-services";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
@@ -34,7 +35,10 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { CONNECTOR_SERVICES_PATH } from "./environment-connectors-support";
+import {
+  CONNECTOR_SERVICES_PATH,
+  MCP_SERVERS_PATH,
+} from "./environment-connectors-support";
 import {
   LINEAR_ON,
   QUIET,
@@ -44,6 +48,7 @@ import {
 import {
   SLACK_INSTALL_KEY,
   SLACK_OWNERSHIP_GENERATION,
+  connectedOAuthAuthnServer,
   settled,
 } from "./environment-connectors-plain-row-support";
 import { connectorNamed } from "./connector-list-test-support";
@@ -79,6 +84,24 @@ const TASK_NAMES: Readonly<Record<string, string>> = {
   "task-a": "Release",
   "task-b": "Support queue",
 };
+
+/** A bot that waits for Slack's admins to let it in, the viewer's to end. */
+export function waitingBot(
+  taskId: string,
+  botChatId: string,
+  title: string,
+  waitsFor: WaitingBot["for"],
+): WaitingBot {
+  return {
+    taskId,
+    botOwnerKey: TEAM_TEST_VIEWER,
+    botChatId,
+    provider: "slack",
+    title,
+    for: waitsFor,
+    canEdit: true,
+  };
+}
 
 /** A bot of the open task, the viewer's own on this environment's computer. */
 export function openTaskBot(
@@ -122,12 +145,14 @@ export class SlackServer implements BotConnectorSettingsClient {
   /** The bots in Slack. Null: the read can't name them all. */
   slackBots: readonly ConnectorUsageBot[] | null = [];
   linearBots: readonly ConnectorUsageBot[] = [];
-  /** The open task's bots and what Slack says of each. */
-  waiting: ReadonlyArray<{
-    readonly botChatId: string;
-    readonly waiting: ChatService["waiting"];
-  }> = [];
+  /**
+   * The environment's bots that wait. Null: a server without the answer.
+   * "unread": the read fails.
+   */
+  waiting: readonly WaitingBot[] | null | "unread" = [];
   refuseWrites = false;
+  /** Bots whose write is refused at once, ahead of any held one. */
+  refusedAtOnce: readonly string[] = [];
   writes: Write[] = [];
   held: Promise<void> | null = null;
   private readonly signInValue: BotConnectorSignIn = {
@@ -149,21 +174,14 @@ export class SlackServer implements BotConnectorSettingsClient {
   ): Promise<BotConnectorSettingsResult> {
     if (request.op === "usage.list")
       return { kind: "ok", answer: { op: "usage.list", usage: this.usage() } };
-    if (request.op === "chat-services.task")
-      return {
-        kind: "ok",
-        answer: {
-          op: "chat-services.task",
-          bots: this.waiting.map(({ botChatId, waiting }) => ({
-            botOwnerKey: TEAM_TEST_VIEWER,
-            botChatId,
-            services: [{ ...SLACK_SERVICE, waiting }],
-          })),
-        },
-      };
+    if (request.op === "chat-services.waiting")
+      return this.waiting === "unread"
+        ? { kind: "not_found" }
+        : { kind: "ok", answer: { op: request.op, bots: this.waiting } };
     if (request.op !== "chat-services.update") return { kind: "not_found" };
     const { botChatId, provider, action } = request.write;
     this.writes.push({ botChatId, provider, action });
+    if (this.refusedAtOnce.includes(botChatId)) return { kind: "not_found" };
     await this.held;
     if (this.refuseWrites) return { kind: "not_found" };
     return {
@@ -208,12 +226,15 @@ export interface Setup {
   readonly slack: EnvironmentConnectorSummary;
   readonly read: SlackServiceResponse;
   readonly role: "editor" | "viewer";
+  /** The connected server that holds Slack's tools, when it has any. */
+  readonly tools: EnvironmentMcpServerDeclaration | null;
 }
 
 export const CONNECTED: Setup = {
   slack: slackOn(),
   read: QUIET,
   role: "editor",
+  tools: null,
 };
 
 interface Mounted {
@@ -239,7 +260,10 @@ export async function mountPage(
     isOverlayActive: () => true,
   });
   const harness = mountSignedInTeamPage(poolSource(setup.role), {
-    ...handlers({ servers: () => [], hostServers: [] }),
+    ...handlers({
+      servers: () => (setup.tools === null ? [] : [setup.tools]),
+      hostServers: [],
+    }),
     "epic.getTaskContexts": ({ taskIds }) =>
       taskContextsAt14(
         taskIds,
@@ -261,6 +285,13 @@ export async function mountPage(
     status: 200,
     text: JSON.stringify({ connectors: [setup.slack, LINEAR_ON] }),
   }));
+  if (setup.tools !== null) {
+    const servers = [connectedOAuthAuthnServer(setup.tools)];
+    harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({ servers }),
+    }));
+  }
   harness.cloudResponses.set(SLACK_READ, () => ({
     status: 200,
     text: JSON.stringify(setup.read),

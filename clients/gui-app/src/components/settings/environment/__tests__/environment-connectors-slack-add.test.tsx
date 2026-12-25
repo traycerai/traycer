@@ -15,6 +15,7 @@ import {
   ADD,
   usageBot,
   openTaskBot,
+  waitingBot,
   openTask,
   SlackServer,
   CONNECTED,
@@ -91,6 +92,31 @@ describe("Add a bot to Slack", () => {
       expect(screen.getByText("Launch")).toBeTruthy();
     },
   );
+
+  /** Slack is connected, and the bot waits for its admins all the same. */
+  const ASKED_BOT = waitingBot(OPEN_TASK, "chat-asked", "Asked", "first_bot");
+
+  it("leaves out a bot that waits for Slack's admins", async () => {
+    const server = new SlackServer();
+    server.waiting = [ASKED_BOT];
+    openTask("editor", [
+      openTaskBot("chat-asked", "Asked", {}),
+      openTaskBot("chat-new", "Newcomer", {}),
+    ]);
+    await mountPage(server, CONNECTED);
+
+    expect(await openPick()).toEqual(["Newcomer"]);
+  });
+
+  it("has no button and no entry when the only bot waits for Slack's admins", async () => {
+    const server = new SlackServer();
+    server.waiting = [ASKED_BOT];
+    openTask("editor", [openTaskBot("chat-asked", "Asked", {})]);
+    await mountPage(server, CONNECTED);
+
+    expect(button(slack(), ADD)).toBeNull();
+    expect(menuOf(slack())).toEqual(["Disconnect for Acme"]);
+  });
 
   it("offers the same list from the row's button", async () => {
     openTask("editor", [

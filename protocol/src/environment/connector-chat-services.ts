@@ -19,14 +19,16 @@ const label = lazySchema(() => z.string().min(1).max(512));
 const httpsUrl = lazySchema(() => z.url({ protocol: /^https$/ }).max(2_048));
 const count = lazySchema(() => z.number().int().nonnegative());
 
+/**
+ * What the admins decide about: Traycer in the workspace, this bot as the
+ * workspace's first ("Waiting for approval of @Reviewer"), or this bot where
+ * they approve every one ("Waiting for approval").
+ */
+const waitingFor = lazySchema(() => z.enum(["workspace", "first_bot", "bot"]));
+
 const chatServiceWaitingSchema = lazySchema(() =>
   z.strictObject({
-    /**
-     * What the admins decide about: Traycer in the workspace, this bot as the
-     * workspace's first ("Waiting for approval of @Reviewer"), or this bot
-     * where they approve every one ("Waiting for approval").
-     */
-    for: z.enum(["workspace", "first_bot", "bot"]),
+    for: waitingFor,
     /** A person said, or the service told us, that it was turned down. */
     turnedDown: z.boolean(),
     /**
@@ -137,6 +139,38 @@ export function chatServicesOf(
     )?.services ?? []
   );
 }
+
+const waitingBotSchema = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    provider: connectorProviderIdSchema,
+    title: z.string().min(1).max(1_000),
+    for: waitingFor,
+    /** Whether the person may end its wait. */
+    canEdit: z.boolean(),
+  }),
+);
+export type WaitingBot = z.infer<typeof waitingBotSchema>;
+
+/**
+ * The same route with `environmentId` alone: every bot of the environment that
+ * waits for a service's admins and that the person may see, for the service's
+ * row in Settings. One that was turned down no longer waits.
+ */
+export const waitingBotsResponseSchema = lazySchema(() =>
+  z.strictObject({ bots: z.array(waitingBotSchema) }),
+);
+
+/** Strips additive fields, and leaves out a bot this app cannot read. */
+export const waitingBotsResponseReaderSchema = lazySchema(() =>
+  z.object({
+    bots: z.array(z.unknown()).transform((bots) =>
+      bots.flatMap((bot) => {
+        const parsed = waitingBotSchema.strip().safeParse(bot);
+        return parsed.success ? [parsed.data] : [];
+      }),
+    ),
+  }),
+);
 
 /**
  * `PUT` on the same route: the row's own buttons that no other route has.

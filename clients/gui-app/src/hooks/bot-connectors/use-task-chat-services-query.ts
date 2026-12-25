@@ -18,26 +18,24 @@ import { botConnectorQueryKeys } from "@/lib/query-keys";
  * services say of each of its bots the person can see. Null: this server has
  * no such answer. A service changes these facts and nothing tells the app, so
  * it reads again when the person comes back to the window, and each minute
- * while a service holds messages back, to hear that it has stopped. Asks
- * nothing while no task is named.
+ * while a service holds messages back, to hear that it has stopped.
  */
 export function useTaskChatServicesQuery(
-  taskId: string | null,
+  taskId: string,
 ): UseQueryResult<ReadonlyArray<ChatServicesOfBot> | null> {
   const viewer = useBotConnectorViewer();
   return useQuery(
     queryOptions<ReadonlyArray<ChatServicesOfBot> | null>({
-      queryKey: botConnectorQueryKeys.taskChatServices(viewer, taskId ?? ""),
+      queryKey: botConnectorQueryKeys.taskChatServices(viewer, taskId),
       meta: signInReadMeta(viewer.userId, null),
-      queryFn: async () => {
-        if (taskId === null) throw new Error("No task");
-        const { bots } = await sendBotConnectorRead(viewer, {
-          op: "chat-services.task",
-          taskId,
-        });
-        return bots;
-      },
-      enabled: viewer.ready && taskId !== null,
+      queryFn: async () =>
+        (
+          await sendBotConnectorRead(viewer, {
+            op: "chat-services.task",
+            taskId,
+          })
+        ).bots,
+      enabled: viewer.ready,
       retry: retryBotConnectorRead,
       staleTime: 60 * 1_000,
       refetchOnWindowFocus: true,

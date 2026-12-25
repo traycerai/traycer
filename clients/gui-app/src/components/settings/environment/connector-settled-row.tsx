@@ -270,7 +270,9 @@ function SettledServer(
   if (removal !== null && !can.editable) setRemoval(null);
   const togglable = canToggleConnector(server, page.held);
   const enabled = server.item !== null;
-  const { ending } = can;
+  // Slack's bots go with its service, whatever its tools server is called.
+  const ending =
+    can.ending ?? (slackBots === null ? undefined : listing.service);
   const items = serverMenu(
     {
       ...can,

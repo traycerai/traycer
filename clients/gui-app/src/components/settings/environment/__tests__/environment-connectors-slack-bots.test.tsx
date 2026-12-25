@@ -7,16 +7,25 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import type { WaitingBot } from "@traycer/protocol/environment/connector-chat-services";
 import { type ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
-import { confirmDisconnect } from "./environment-connectors-support";
+import {
+  SELECTED_TOOLS_SERVER_ID,
+  confirmDisconnect,
+} from "./environment-connectors-support";
 import {
   ASKED,
   SLACK_OFF,
   WAITING,
 } from "./environment-connectors-slack-support";
-import { press, settled } from "./environment-connectors-plain-row-support";
+import {
+  catalogueEntryById,
+  press,
+  serverDeclaration,
+  settled,
+  slackServiceRow,
+} from "./environment-connectors-plain-row-support";
 import {
   connectorNamed,
   menuOf,
@@ -28,6 +37,7 @@ import {
   TRIAGE,
   HELPER,
   openTaskBot,
+  waitingBot,
   openTask,
   SlackServer,
   type Setup,
@@ -90,6 +100,7 @@ vi.mock(
 );
 
 const TURNED_DOWN = "It was turned down";
+const REFUSED = "Couldn't update Slack. Try again.";
 
 beforeEach(() => {
   navigation.refuse = false;
@@ -232,23 +243,21 @@ describe("Disconnect", () => {
     expect(await question("Slack", "Disconnect for Acme")).toContain(sentence);
   });
 
-  it("names a bot of the open task that waits for approval, not one turned down", async () => {
+  const ASKED_AWAY = waitingBot("task-away", "chat-asked", "Asked", "bot");
+
+  it.each<[string, WaitingBot]>([
+    ["a task that isn't open", ASKED_AWAY],
+    ["a person who can't end its wait", { ...ASKED_AWAY, canEdit: false }],
+  ])("names a waiting bot of %s", async (_case, bot) => {
     const server = new SlackServer();
     server.slackBots = [REVIEWER];
     server.waiting = [
+      bot,
       {
-        botChatId: "chat-asked",
-        waiting: { for: "bot", turnedDown: false, finishUrl: null },
-      },
-      {
-        botChatId: "chat-no",
-        waiting: { for: "bot", turnedDown: true, finishUrl: null },
+        ...waitingBot("task-away", "chat-teams", "Elsewhere", "bot"),
+        provider: "teams",
       },
     ];
-    openTask("editor", [
-      openTaskBot("chat-asked", "Asked", {}),
-      openTaskBot("chat-no", "Refused", {}),
-    ]);
     await mountPage(server, CONNECTED);
     await within(slack()).findByRole("button", { name: "1 bot" });
 
@@ -257,8 +266,28 @@ describe("Disconnect", () => {
     expect(text).toContain(
       "Reviewer and Asked leave Slack. Added again, they start with no channels.",
     );
-    expect(text).not.toContain("Refused");
+    expect(text).not.toContain("Elsewhere");
   });
+
+  it.each<[string, SlackServer["waiting"], string[]]>([
+    ["can't be read", "unread", ["Disconnect for Acme"]],
+    ["aren't known to the server", null, [ADD, "Disconnect for Acme"]],
+  ])(
+    "asks its general question when the waiting bots %s",
+    async (_case, waiting, entries) => {
+      const server = new SlackServer();
+      server.slackBots = [REVIEWER];
+      server.waiting = waiting;
+      openTask("editor", [openTaskBot("chat-new", "Newcomer", {})]);
+      await mountPage(server, CONNECTED);
+      await within(slack()).findByRole("button", { name: "1 bot" });
+      await waitForOffer(() => expect(menuOf(slack())).toEqual(entries));
+
+      expect(await question("Slack", "Disconnect for Acme")).toContain(
+        "Bots in Acme stop working with Slack.",
+      );
+    },
+  );
 
   it("asks its general question when the bots can't be read", async () => {
     const server = new SlackServer();
@@ -269,6 +298,33 @@ describe("Disconnect", () => {
     const text = await question("Slack", "Disconnect for Acme");
 
     expect(text).toContain("Bots in Acme stop working with Slack.");
+  });
+
+  it("names the bots when Slack's tools server was renamed", async () => {
+    const server = new SlackServer();
+    server.slackBots = [REVIEWER];
+    await mountPage(server, {
+      ...CONNECTED,
+      slack: {
+        ...CONNECTED.slack,
+        tools: { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
+        actionSnapshot: slackServiceRow(SELECTED_TOOLS_SERVER_ID, true)
+          .actionSnapshot,
+      },
+      tools: serverDeclaration(
+        SELECTED_TOOLS_SERVER_ID,
+        "acme-chat",
+        catalogueEntryById("slack").url,
+        { key: "acme-chat", revision: 1, toolToggles: {}, offFor: [] },
+      ),
+    });
+    await within(connectorNamed("acme-chat")).findByRole("button", {
+      name: "1 bot",
+    });
+
+    expect(await question("acme-chat", "Disconnect for Acme")).toContain(
+      "Reviewer leaves Slack. Added again, it starts with no channels.",
+    );
   });
 
   it("keeps its own sentence on another connector", async () => {
@@ -288,28 +344,22 @@ describe("Disconnect", () => {
 });
 
 describe("Slack's row while bots wait for the workspace", () => {
-  const WORKSPACE: ChatService["waiting"] = {
-    for: "workspace",
-    turnedDown: false,
-    finishUrl: null,
-  };
-  const ASKING: Setup = { slack: SLACK_OFF, read: ASKED, role: "editor" };
+  const ASKING: Setup = { ...CONNECTED, slack: SLACK_OFF, read: ASKED };
 
-  /** Two bots that wait for the workspace, one that waits for itself. */
-  function waitingTask(server: SlackServer): void {
+  /**
+   * Two bots that wait for the workspace, in tasks that aren't open; one that
+   * waits for itself, and one whose wait the person can't end.
+   */
+  function waitingBots(server: SlackServer): void {
     server.waiting = [
-      { botChatId: "chat-one", waiting: WORKSPACE },
-      { botChatId: "chat-two", waiting: WORKSPACE },
+      waitingBot("task-a", "chat-one", "One", "workspace"),
+      waitingBot("task-b", "chat-two", "Two", "workspace"),
+      waitingBot("task-a", "chat-other", "Other", "bot"),
       {
-        botChatId: "chat-other",
-        waiting: { for: "bot", turnedDown: false, finishUrl: null },
+        ...waitingBot("task-b", "chat-theirs", "Theirs", "workspace"),
+        canEdit: false,
       },
     ];
-    openTask("editor", [
-      openTaskBot("chat-one", "One", {}),
-      openTaskBot("chat-two", "Two", {}),
-      openTaskBot("chat-other", "Other", {}),
-    ]);
   }
 
   it.each([
@@ -319,7 +369,7 @@ describe("Slack's row while bots wait for the workspace", () => {
     "%s sends one write for each bot that waits, and reads Slack again",
     async (entry, action) => {
       const server = new SlackServer();
-      waitingTask(server);
+      waitingBots(server);
       const { harness } = await mountPage(server, ASKING);
       await slackSays(WAITING);
       await waitForOffer(() => expect(menuOf(slack())).toContain(entry));
@@ -359,15 +409,60 @@ describe("Slack's row while bots wait for the workspace", () => {
   it("says so when the write is refused", async () => {
     const server = new SlackServer();
     server.refuseWrites = true;
-    waitingTask(server);
+    waitingBots(server);
     await mountPage(server, ASKING);
     await slackSays(WAITING);
 
     await press("Slack", TURNED_DOWN);
 
-    expect(
-      await screen.findByText("Couldn't update Slack. Try again."),
-    ).toBeTruthy();
+    expect(await screen.findByText(REFUSED)).toBeTruthy();
+  });
+
+  it("takes the refusal back once a second press is accepted", async () => {
+    const server = new SlackServer();
+    server.refuseWrites = true;
+    waitingBots(server);
+    const { harness } = await mountPage(server, ASKING);
+    await slackSays(WAITING);
+    await press("Slack", TURNED_DOWN);
+    await screen.findByText(REFUSED);
+    await settled(harness);
+
+    server.refuseWrites = false;
+    await press("Slack", TURNED_DOWN);
+
+    await waitFor(() => expect(screen.queryByText(REFUSED)).toBeNull());
+    expect(server.writes).toHaveLength(4);
+  });
+
+  it("sends nothing more until every write of the last press has answered", async () => {
+    const server = new SlackServer();
+    server.refusedAtOnce = ["chat-one"];
+    const held = Promise.withResolvers<void>();
+    server.held = held.promise;
+    waitingBots(server);
+    const { harness } = await mountPage(server, ASKING);
+    await slackSays(WAITING);
+    await waitForOffer(() => expect(menuOf(slack())).toContain(TURNED_DOWN));
+    const more = () =>
+      within(slack()).getByRole("button", { name: "More for Slack" });
+    await press("Slack", TURNED_DOWN);
+    await waitFor(() => expect(server.writes).toHaveLength(2));
+    // A macrotask: past everything the refused write has left to do.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    await userEvent.click(more());
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(server.writes.map(({ botChatId }) => botChatId)).toEqual([
+      "chat-one",
+      "chat-two",
+    ]);
+    held.resolve();
+    await screen.findByText(REFUSED);
+    await settled(harness);
+    await press("Slack", TURNED_DOWN);
+    await waitFor(() => expect(server.writes).toHaveLength(4));
   });
 
   it("has no ⋯ where no waiting bot is known", async () => {
@@ -377,9 +472,32 @@ describe("Slack's row while bots wait for the workspace", () => {
     expect(button(slack(), "More for Slack")).toBeNull();
   });
 
+  it("has no ⋯ when the only waiting bot is one the person can't end", async () => {
+    const server = new SlackServer();
+    server.waiting = [
+      {
+        ...waitingBot("task-a", "chat-theirs", "Theirs", "workspace"),
+        canEdit: false,
+      },
+    ];
+    await mountPage(server, ASKING);
+    await slackSays(WAITING);
+
+    expect(button(slack(), "More for Slack")).toBeNull();
+  });
+
+  it("has no ⋯ on a server without the waiting read", async () => {
+    const server = new SlackServer();
+    server.waiting = null;
+    await mountPage(server, ASKING);
+    await slackSays(WAITING);
+
+    expect(button(slack(), "More for Slack")).toBeNull();
+  });
+
   it("has no ⋯ for a viewer", async () => {
     const server = new SlackServer();
-    waitingTask(server);
+    waitingBots(server);
     await mountPage(server, { ...ASKING, role: "viewer" });
     await slackSays(WAITING);
 

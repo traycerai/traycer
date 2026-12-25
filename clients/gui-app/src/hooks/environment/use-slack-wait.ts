@@ -26,7 +26,7 @@ async function endWaits(
   action: EndOfWait,
   { queryClient, viewer, bots }: PressedWait,
 ): Promise<void> {
-  await Promise.all(
+  const writes = await Promise.allSettled(
     bots.map((bot) =>
       writeChatService(
         { provider: "slack", action },
@@ -34,6 +34,8 @@ async function endWaits(
       ),
     ),
   );
+  if (writes.some(({ status }) => status === "rejected"))
+    throw new Error("A bot still waits");
 }
 
 export interface SlackWait {
@@ -43,12 +45,13 @@ export interface SlackWait {
 
 /**
  * Ends the wait of `bots` for Slack's admins, or says that they turned it down.
- * The server keeps one wait for each bot.
+ * The server keeps one wait for each bot. `onEnded` hears whether each of them
+ * was ended.
  */
 export function useSlackWait(
   environmentId: string,
   bots: readonly ConnectorBotKey[],
-  onFailed: () => void,
+  onEnded: (all: boolean) => void,
 ): SlackWait {
   const queryClient = useQueryClient();
   const viewer = useBotConnectorViewer();
@@ -72,7 +75,12 @@ export function useSlackWait(
     end: (action) => {
       const release = slot.take("wait");
       if (release === null) return;
-      void mutateAsync(action).catch(onFailed).finally(release);
+      void mutateAsync(action)
+        .then(
+          () => onEnded(true),
+          () => onEnded(false),
+        )
+        .finally(release);
     },
   };
 }

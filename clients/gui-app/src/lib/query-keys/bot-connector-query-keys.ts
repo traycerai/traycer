@@ -138,6 +138,11 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     taskId,
   ],
+  /** Under the key of the service whose admins they wait for. */
+  waitingBots: (
+    serviceKey: readonly unknown[],
+    scope: BotConnectorReadScope,
+  ): readonly unknown[] => [...serviceKey, "waiting", ...scopeParts(scope)],
   slackApp: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,

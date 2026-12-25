@@ -49,6 +49,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { setPausedServices } from "@/stores/task-bots/paused-services-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -851,6 +852,10 @@ if (SURFACE !== null) {
   });
 }
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
+
+/** `?paused`: Slack holds back the idle bot's messages. */
+if (PARAMS.has("paused"))
+  setPausedServices(EPIC_ID, new Map([[IDLE_BOT_ID, "Slack"]]));
 
 /**
  * `?settings-dialog` also mounts the bot settings dialog the menu's Edit bot

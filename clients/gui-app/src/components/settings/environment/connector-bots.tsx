@@ -14,6 +14,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useHostClient } from "@/lib/host";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
@@ -33,17 +34,32 @@ export function ConnectorBotsCount(props: {
   readonly opens: boolean;
 }): ReactNode {
   const { bots, opens } = props;
+  const insets = useSafeAreaCollisionPadding();
   if (bots === "unread") return "Bots unknown";
   const count = bots.length === 1 ? "1 bot" : `${bots.length} bots`;
   if (!opens) return count;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="underlined" size="inline-xs">
+        <Button
+          type="button"
+          variant="underlined"
+          size="inline-xs"
+          // A finger's 44px: over the row's name, and short of what is below.
+          className="pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:-inset-x-2 pointer-coarse:before:-top-5 pointer-coarse:before:-bottom-2"
+        >
           {count}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className="w-max min-w-58">
+      <DropdownMenuContent
+        // On a phone the list would end at the window's side.
+        collisionPadding={{
+          ...insets,
+          left: Math.max(insets.left, 8),
+          right: Math.max(insets.right, 8),
+        }}
+        className="w-max min-w-58"
+      >
         <BotItems bots={bots} />
       </DropdownMenuContent>
     </DropdownMenu>

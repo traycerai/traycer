@@ -3,7 +3,9 @@ import {
   chatServiceAnswerReaderSchema,
   chatServicesOf,
   chatServicesResponseReaderSchema,
+  waitingBotsResponseReaderSchema,
   type ChatService,
+  type WaitingBot,
 } from "@traycer/protocol/environment/connector-chat-services";
 
 const SERVICE: ChatService = {
@@ -100,6 +102,28 @@ describe("reading a bot's chat services", () => {
     };
 
     expect(chatServiceAnswerReaderSchema.safeParse(answer).success).toBe(false);
+  });
+});
+
+describe("reading an environment's waiting bots", () => {
+  const WAITING: WaitingBot = {
+    ...BOT,
+    taskId: "task-1",
+    provider: "slack",
+    title: "Reviewer",
+    for: "workspace",
+    canEdit: true,
+  };
+
+  it("drops the fields it does not know, and only the bots it cannot read", () => {
+    const unreadable = { ...WAITING, for: "organisation" };
+
+    expect(
+      waitingBotsResponseReaderSchema.parse({
+        later: 1,
+        bots: [unreadable, { ...WAITING, later: 1 }],
+      }),
+    ).toEqual({ bots: [WAITING] });
   });
 });
 
