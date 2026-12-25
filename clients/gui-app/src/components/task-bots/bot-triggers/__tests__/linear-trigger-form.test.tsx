@@ -108,7 +108,7 @@ describe("the statuses of a Linear trigger", () => {
 
     expect(await sentTriggers(server, "bindings.create")).toStrictEqual([
       {
-        kind: "issue_status_changed",
+        kind: "issue.status_changed",
         parameters: { statusNames: ["In Review", "Done"] },
       },
     ]);
@@ -134,7 +134,7 @@ describe("the statuses of a Linear trigger", () => {
     await user.click(saveButton());
 
     expect(await sentTriggers(server, "bindings.update")).toStrictEqual([
-      { kind: "issue_status_changed", parameters: {} },
+      { kind: "issue.status_changed", parameters: {} },
     ]);
   });
 
@@ -283,7 +283,7 @@ describe("the statuses of a Linear trigger", () => {
 
     expect(await sentTriggers(server, "bindings.update")).toStrictEqual([
       {
-        kind: "issue_status_changed",
+        kind: "issue.status_changed",
         parameters: { statusNames: ["Todo", "Doing", "Active"] },
       },
     ]);
@@ -314,7 +314,7 @@ describe("the statuses of a Linear trigger", () => {
     await user.click(saveButton());
 
     expect(await sentTriggers(server, "bindings.update")).toStrictEqual([
-      { kind: "issue_status_changed", parameters: { statusNames: ["Next"] } },
+      { kind: "issue.status_changed", parameters: { statusNames: ["Next"] } },
     ]);
   });
 
@@ -359,7 +359,7 @@ describe("the statuses of a Linear trigger", () => {
     await user.click(saveButton());
 
     expect(await sentTriggers(server, "bindings.update")).toStrictEqual([
-      { kind: "issue_status_changed", parameters: typed },
+      { kind: "issue.status_changed", parameters: typed },
       { kind: "issue_created", parameters: {} },
     ]);
   });
