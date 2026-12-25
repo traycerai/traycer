@@ -525,7 +525,7 @@ function BotSettingsSurface(props: {
         onFocusReturnComplete={completeFocusReturn}
         returnFocusTo={props.opener}
         layout="padded"
-        className="max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] min-h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)] overflow-visible sm:max-w-xl"
+        className="max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] min-h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)] overflow-visible sm:max-w-154"
         onPointerDownOutside={(event) => {
           // A backdrop press dismisses just the visible submenu.
           if (surface.current?.querySelector("[data-channel-submenu]"))
@@ -635,6 +635,16 @@ function webhookTyping(connectors: BotConnectorForms | null): WebhookTyping {
   return { held: draft !== null, asking: question !== null, leave };
 }
 
+/** Whether the bot can be messaged through an app of its own. */
+function ownAppInService({ slackApp, teamsApp }: BotChannelsForm): boolean {
+  const teams = teamsApp.query.data?.teamsApp;
+  return (
+    (slackApp.own && slackApp.query.data?.state === "connected") ||
+    // Connected in no team yet, nobody there can reach the bot.
+    (teams?.state === "connected" && teams.teams.length > 0)
+  );
+}
+
 /**
  * The tab of a window opened on no tab in particular: Channels while the bot
  * is in no chat service. Null until the reads answer.
@@ -643,15 +653,24 @@ function openingTab(
   connectors: BotConnectorForms,
 ): "profile" | "channels" | null {
   const { mentions, sandboxRemoved } = connectors;
-  const { channels, slackApp } = connectors.channels;
-  const reads = slackApp.own ? [channels, slackApp.query] : [channels];
+  const { channels, slackApp, teamsApp } = connectors.channels;
+  const reads = [
+    channels,
+    ...(slackApp.own ? [slackApp.query] : []),
+    ...(teamsApp.own ? [teamsApp.query] : []),
+  ];
   if (sandboxRemoved || mentions.failed || reads.some((read) => read.isError))
     return "profile";
-  if (!channels.isSuccess || mentions.pending || slackApp.query.isLoading)
+  if (
+    !channels.isSuccess ||
+    mentions.pending ||
+    reads.some((read) => read.isLoading)
+  )
     return null;
-  const offered = slackApp.own || channels.data.length > 0;
-  const inSlack = slackApp.own && slackApp.query.data?.state === "connected";
-  return !offered || inSlack || inChatService(channels.data, mentions)
+  const offered = slackApp.own || teamsApp.own || channels.data.length > 0;
+  return !offered ||
+    ownAppInService(connectors.channels) ||
+    inChatService(channels.data, mentions)
     ? "profile"
     : "channels";
 }
@@ -736,6 +755,7 @@ function ConnectorSections(props: {
   /** A write of this window is under way, so nothing else may start. */
   readonly busy: boolean;
   readonly name: string;
+  readonly onRename: () => void;
   readonly visit: EditorVisit | null;
   /** Runs `close` now, or once nothing unsaved is lost by it. */
   readonly leaveFor: LeaveSettings;
@@ -761,6 +781,7 @@ function ConnectorSections(props: {
           sandboxRemoved={sandboxRemoved}
           form={channels}
           disabled={props.busy}
+          onRename={props.onRename}
           onConnect={connect}
         />
       </TabsContent>
@@ -852,6 +873,7 @@ function BotSettingsFormWithConnectors(
     mentionOpen: mentions.active !== null,
     bot,
     botName: props.chat.title,
+    botDescription: props.chat.description ?? null,
     saved: {
       appearance,
       look: chatMascot(props.chat.id, appearance),
@@ -1533,6 +1555,11 @@ function useProfileSave(input: {
         }),
       );
       if (changed.name) await connectors?.mentions.refreshNames();
+      const profileLanded =
+        (changed.name && !failed.includes(NAME_FIELD)) ||
+        (writesLook && !failed.includes(MASCOT_FIELD)) ||
+        (changed.description && !failed.includes(DESCRIPTION_FIELD));
+      if (profileLanded) await connectors?.channels.teamsApp.refresh();
       // The first save of a generated look is no change the person made.
       return failed.filter((field) => field !== MASCOT_FIELD || changed.mascot);
     },
@@ -1820,12 +1847,12 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     else closing.request(closeWindow, null);
   };
   const showTask = use(ShowBotTaskContext);
-  const leaveForTask = (then: () => void): void =>
+  const leaveForTask = (then: () => void, opener: HTMLElement | null): void =>
     closing.request(() => {
       closeWindow();
       showTask();
       then();
-    }, null);
+    }, opener);
   // What a webhook leads to is a chat of the task, and `close` opens it.
   const leaveForChat: LeaveSettings = (close, opener) =>
     closing.request(() => {
@@ -1891,6 +1918,10 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
               connectors={connectors}
               slack={slack}
               busy={busy}
+              onRename={() => {
+                nameWanted.current = true;
+                showTab("profile");
+              }}
               visit={visit}
               leaveFor={leaveForChat}
               connect={connect}

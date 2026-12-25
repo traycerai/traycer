@@ -91,6 +91,7 @@ export const JIRA_ROW_TONE: Readonly<
   busy: "waiting",
   waiting: "asked",
   asked: "asked",
+  attention: "attention",
   plain: "plain",
   failed: "failed",
 };

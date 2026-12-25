@@ -64,6 +64,8 @@ import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { useJiraBotsMenu } from "./use-jira-bots-menu";
 import { useRowBots } from "./use-row-bots";
+import { onlySharedTeams } from "./teams-connection-model";
+import type { TeamsListing } from "./use-teams-listing";
 import { AddBotToSlackButton, SlackPickItems } from "./slack-bot-pick";
 import { focusConnectorMenu } from "./use-connector-focus";
 import { connectorApprovalLine } from "./use-connector-approval";
@@ -115,6 +117,8 @@ export interface ConnectorListPage extends ConnectorRowPage {
     listing: ConnectorListing,
     opener: HTMLElement,
   ) => void;
+  /** Bots' own apps in Teams. Null where Teams is the shared app's. */
+  readonly teams: TeamsListing | null;
 }
 
 interface ListingProps {
@@ -427,6 +431,15 @@ function hasWideButton(
   );
 }
 
+function connectVariant(
+  listing: ConnectorListing,
+  addToTeam: string | undefined,
+): "default" | "outline" {
+  return addToTeam === undefined && listing.standing !== "connected"
+    ? "default"
+    : "outline";
+}
+
 function SettledRow(
   props: SettledRowProps & {
     readonly toolsServer: ConfigurationConnectorServer | null;
@@ -515,7 +528,7 @@ function SettledRow(
               held={held}
               // Adding a team doesn't repair a lapsed Microsoft sign-in, which
               // reads the same as no team yet.
-              variant={addToTeam === undefined ? "default" : "outline"}
+              variant={connectVariant(listing, addToTeam)}
               wait={slackBots?.wait ?? null}
             />
             <ConnectorMenu
@@ -665,7 +678,11 @@ function rowExtras(
         ? page.differences.get(server.serverId)
         : undefined,
     addToTeam:
-      page.canEdit && service !== undefined && "teamsAddUrl" in service
+      page.canEdit &&
+      // No team gets the shared app where a bot can have its own.
+      page.teams === null &&
+      service !== undefined &&
+      "teamsAddUrl" in service
         ? service.teamsAddUrl
         : undefined,
   };
@@ -793,6 +810,7 @@ function ConnectButton(
       <>
         <CopyMessageButton
           look="row"
+          label={COPY.copyMessage}
           message={slack.request}
           describedBy={undefined}
         />
@@ -814,8 +832,10 @@ function ConnectButton(
     service !== undefined &&
     standing !== "unsure" &&
     (slack.connectAgain || connectorApprovalEnded(service));
-  if (!live && !offersConnect(listing)) return null;
-  const reconnects = standing === "unfinished" || standing === "lost" || live;
+  const shared = onlySharedTeams(page.teams, listing);
+  if (!live && !shared && !offersConnect(listing)) return null;
+  const reconnects =
+    standing === "unfinished" || standing === "lost" || live || shared;
   return (
     <Button
       type="button"

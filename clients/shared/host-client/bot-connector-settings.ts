@@ -3,7 +3,9 @@
 // nothing here throws, logs or answers with any part of the server's body.
 import { z } from "zod";
 import {
+  CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY,
   CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+  CONNECTOR_USAGE_MORE_CAPABILITY,
   CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
   CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
   connectorUsageResponseSchema,
@@ -111,6 +113,14 @@ import {
   slackAppResponseReaderSchema,
   type SlackAppState,
 } from "@traycer/protocol/environment/connector-slack-app";
+import {
+  teamsAppChoicesResponseReaderSchema,
+  teamsAppDisconnectSchema,
+  teamsAppResponseReaderSchema,
+  teamsAppTeamsWriteSchema,
+  type TeamsAppChoices,
+  type TeamsAppResponse,
+} from "@traycer/protocol/environment/connector-teams-app";
 import {
   connectorTriggerDescriptorsResponseReaderSchema,
   type ConnectorTriggerDescriptors,
@@ -275,6 +285,26 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("jira-apps.list"),
     environmentId: z.string().min(1),
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.choices"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.teams"),
+    write: teamsAppTeamsWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.submit"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.disconnect"),
+    write: teamsAppDisconnectSchema,
   }),
   z.strictObject({
     op: z.literal("chat-services.list"),
@@ -495,6 +525,8 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "channels.list";
       readonly channels: ReadonlyArray<BotChannel>;
+      /** Absent from a server that doesn't say; only a refused write does then. */
+      readonly mayChange?: boolean | undefined;
     }
   | {
       readonly op: "channels.update";
@@ -516,6 +548,11 @@ export type BotConnectorSettingsAnswer =
       readonly op: "slack-app.disconnect";
       readonly slackApp: SlackAppState;
     }
+  | ({ readonly op: "teams-app.get" } & TeamsAppResponse)
+  | { readonly op: "teams-app.choices"; readonly choices: TeamsAppChoices }
+  | ({ readonly op: "teams-app.teams" } & TeamsAppResponse)
+  | ({ readonly op: "teams-app.submit" } & TeamsAppResponse)
+  | ({ readonly op: "teams-app.disconnect" } & TeamsAppResponse)
   | {
       readonly op: "jira-app.get";
       readonly jiraApp: JiraAppState;
@@ -952,6 +989,46 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "teams-app.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/teams-app",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "teams-app.choices":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/teams-app/teams",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "teams-app.teams":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/teams-app/teams",
+        query: null,
+        body: request.write,
+      };
+    case "teams-app.submit":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/teams-app/submit",
+        query: null,
+        body: request.bot,
+      };
+    case "teams-app.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/teams-app/disconnect",
+        query: null,
+        body: request.write,
+      };
     case "chat-services.list":
       return {
         root: "connector-bindings",
@@ -1294,9 +1371,7 @@ function answerOf(
       return { op: request.op };
     case "channels.list": {
       const parsed = botChannelsResponseReaderSchema.safeParse(body);
-      return parsed.success
-        ? { op: request.op, channels: parsed.data.channels }
-        : null;
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
     }
     case "channels.update": {
       const parsed = botChannelAnswerReaderSchema.safeParse(body);
@@ -1331,6 +1406,17 @@ function answerOf(
     case "jira-apps.list": {
       const parsed = jiraAppBotsResponseReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, ...parsed.data } : null;
+    }
+    case "teams-app.get":
+    case "teams-app.teams":
+    case "teams-app.submit":
+    case "teams-app.disconnect": {
+      const parsed = teamsAppResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
+    }
+    case "teams-app.choices": {
+      const parsed = teamsAppChoicesResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, choices: parsed.data } : null;
     }
     case "chat-services.list": {
       const parsed = chatServicesResponseReaderSchema.safeParse(body);
@@ -1646,6 +1732,13 @@ function notOfferedAnswer(
       return { op: request.op, slackApp: { state: "unavailable" } };
     case "jira-app.get":
       return { op: request.op, jiraApp: { state: "unavailable" } };
+    case "teams-app.get":
+      return {
+        op: request.op,
+        teamsApp: { state: "unavailable" },
+        environmentId: null,
+        botAddress: null,
+      };
     case "chat-services.list":
       return { op: request.op, services: null };
     case "chat-services.task":
@@ -1677,6 +1770,23 @@ function urlOf(serverBaseUrl: string, call: RouteCall): string {
   return url.toString();
 }
 
+/** What a read names so that the server answers fields older apps refuse. */
+function capabilityOf(op: BotConnectorSettingsRequest["op"]): string | null {
+  switch (op) {
+    case "usage.list":
+      return [
+        CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+        CONNECTOR_USAGE_MORE_CAPABILITY,
+        CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
+        CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
+      ].join(",");
+    case "channels.list":
+      return CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY;
+    default:
+      return null;
+  }
+}
+
 /**
  * One call to traycer-server's bot settings routes under the person's
  * session. The request is checked against the wire before anything is sent,
@@ -1703,12 +1813,8 @@ export async function botConnectorSettingsViaHttp(
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
-  if (checked.data.op === "usage.list")
-    headers[CAPABILITIES_HEADER] = [
-      CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
-      CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
-      CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
-    ].join(",");
+  const capability = capabilityOf(checked.data.op);
+  if (capability !== null) headers[CAPABILITIES_HEADER] = capability;
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };
   try {

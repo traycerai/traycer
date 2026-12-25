@@ -366,12 +366,12 @@ const ALL_PROJECTS = `${JIRA_APP_COPY.allProjects.charAt(0).toUpperCase()}${JIRA
 /** The line for a choice that couldn't be read; null where nothing failed. */
 function whereUnread(reads: {
   readonly failed: boolean;
-  /** Refused as not there, which is no failure: there is nothing to choose. */
-  readonly notFound: boolean;
+  /** Refused, which is no failure: there is nothing to choose. */
+  readonly refusal: "forbidden" | "not_found" | null;
   readonly pending: boolean;
   readonly retry: () => void;
 }): ReactNode {
-  if (!reads.failed || reads.notFound) return null;
+  if (!reads.failed || reads.refusal !== null) return null;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <Unread

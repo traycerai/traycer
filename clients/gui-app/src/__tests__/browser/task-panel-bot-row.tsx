@@ -1552,6 +1552,55 @@ function connectorChannels(): BotChannel[] {
     : [SLACK_CONNECTED, TEAMS_DISABLED];
 }
 
+function connectorAppAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult | null {
+  switch (request.op) {
+    // A server without the picture routes.
+    case "picture.get":
+      return { kind: "not_found" };
+    case "slack-app.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
+      };
+    case "teams-app.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          teamsApp: { state: "unavailable" },
+          environmentId: null,
+          botAddress: null,
+        },
+      };
+    case "jira-app.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          jiraApp: jiraAppOf(SETTINGS_JIRA_APP, "Relay Check"),
+        },
+      };
+    default:
+      return null;
+  }
+}
+
+function connectorListeningAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult | null {
+  switch (request.op) {
+    case "places.list":
+      return connectorPlacesAnswer(request.query.view, request.query.provider);
+    case "service-audience.get":
+    case "people.list":
+      return connectorPeopleAnswer(request.op);
+    default:
+      return null;
+  }
+}
+
 function connectorBindings(): ConnectorBindingDetails[] {
   return SETTINGS_CHANNELS === null ? [] : [...slackBindings, ...JIRA_BINDINGS];
 }
@@ -1559,6 +1608,9 @@ function connectorBindings(): ConnectorBindingDetails[] {
 function connectorBindingAnswer(
   request: BotConnectorSettingsRequest,
 ): BotConnectorSettingsResult {
+  const answer =
+    connectorAppAnswer(request) ?? connectorListeningAnswer(request);
+  if (answer !== null) return answer;
   switch (request.op) {
     case "bindings.list":
       return {
@@ -1618,27 +1670,6 @@ function connectorAnswer(
           channels: connectorChannels(),
         },
       };
-    // A server without the picture routes.
-    case "picture.get":
-      return { kind: "not_found" };
-    case "slack-app.get":
-      return {
-        kind: "ok",
-        answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
-      };
-    case "jira-app.get":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          jiraApp: jiraAppOf(SETTINGS_JIRA_APP, "Relay Check"),
-        },
-      };
-    case "places.list":
-      return connectorPlacesAnswer(request.query.view, request.query.provider);
-    case "service-audience.get":
-    case "people.list":
-      return connectorPeopleAnswer(request.op);
     case "descriptors.list":
       return connectorDescriptorAnswer(request);
     case "mentions.list":

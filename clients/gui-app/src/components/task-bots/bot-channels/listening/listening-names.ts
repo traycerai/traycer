@@ -28,6 +28,20 @@ export function rowName({ thread, name, kind }: ConnectorPlaceRow): string {
   return name === "" ? "a thread" : name;
 }
 
+/** What the service lists a place under, as a channel's team. */
+export function placeGroup({
+  thread,
+  group,
+}: ConnectorPlaceRow): string | null {
+  return thread === null && group ? group : null;
+}
+
+/** A row's name with its group's before it, for where no heading has that. */
+export function fullRowName(row: ConnectorPlaceRow): string {
+  const group = placeGroup(row);
+  return group === null ? rowName(row) : `${group} › ${rowName(row)}`;
+}
+
 /** A row's own first line. */
 export function rowTitle(row: ConnectorPlaceRow): string {
   const name = rowName(row);

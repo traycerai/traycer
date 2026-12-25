@@ -11,7 +11,8 @@ import { ChannelSubmenu } from "@/components/task-bots/bot-channels/channel-subm
 import { JiraListening } from "@/components/task-bots/bot-channels/jira-listening";
 import { ListeningLevelSelect } from "@/components/task-bots/bot-channels/listening/listening-level-select";
 import {
-  rowName,
+  fullRowName,
+  placeGroup,
   threadPlace,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
 import { ListeningRow } from "@/components/task-bots/bot-channels/listening/listening-row";
@@ -34,6 +35,8 @@ import { cn } from "@/lib/utils";
 export interface BotListeningPanelProps {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  /** How many teams the bot is in. Null for a service without teams. */
+  readonly teams: number | null;
   /** The row it hangs from; a phone's sheet needs none. */
   readonly anchor: HTMLElement | null;
   readonly locked: boolean;
@@ -50,7 +53,7 @@ function focusOnMount(node: HTMLElement | null): void {
  * somebody set, then every place and thread behind the count under them.
  */
 export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
-  const { bot, provider, anchor, locked, onClose } = props;
+  const { bot, provider, teams, anchor, locked, onClose } = props;
   const phone = useBotEditorSheet();
   const [view, setView] = useState<"opened" | "all" | "returned">("opened");
   // Jira's boards title the panel by the service and draw a body of their own.
@@ -96,6 +99,7 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
       <SetPlaces
         bot={bot}
         provider={provider}
+        teams={teams}
         locked={locked}
         returned={view === "returned"}
         onAll={() => setView("all")}
@@ -263,11 +267,12 @@ function counted(count: number, one: string, many: string): string | null {
 
 function SetPlaces(
   props: PlacesProps & {
+    readonly teams: number | null;
     readonly returned: boolean;
     readonly onAll: () => void;
   },
 ): ReactNode {
-  const { bot, provider } = props;
+  const { bot, provider, teams } = props;
   const read = useBotSetPlacesQuery(bot, provider, true);
   useRefetchOnWindowFocus(read.refetch);
   const page = read.data;
@@ -280,10 +285,12 @@ function SetPlaces(
       />
     );
   const rows = [...page.places, ...page.threads];
+  const { counts } = page;
   const locked = props.locked || page.canEdit === false;
   const everything = [
-    counted(page.counts.places, "channel", "channels") ?? [],
-    counted(page.counts.threads, "thread", "threads") ?? [],
+    (counts.places === 0 ? null : counted(teams ?? 0, "team", "teams")) ?? [],
+    counted(counts.places, "channel", "channels") ?? [],
+    counted(counts.threads, "thread", "threads") ?? [],
   ].flat();
   return (
     <>
@@ -328,6 +335,33 @@ function SetPlaces(
   );
 }
 
+interface PlacesSection {
+  readonly key: string;
+  readonly label: string;
+  readonly rows: readonly ConnectorPlaceRow[];
+}
+
+/**
+ * Places under the name the service lists them under, as a team's channels,
+ * by that name. Those it lists under nothing are the channels.
+ */
+function placeSections(
+  places: readonly ConnectorPlaceRow[],
+): readonly PlacesSection[] {
+  const groups = new Set(places.map(placeGroup));
+  return [
+    ...[...groups]
+      .filter((group) => group !== null)
+      .toSorted((a, b) => a.localeCompare(b))
+      .map((group) => ({ key: `group:${group}`, label: group, group })),
+    { key: "places", label: "Channels", group: null },
+  ].map(({ key, label, group }) => ({
+    key,
+    label,
+    rows: places.filter((row) => placeGroup(row) === group),
+  }));
+}
+
 function AllPlaces(props: PlacesProps): ReactNode {
   const { bot, provider } = props;
   const [search, setSearch] = useState("");
@@ -345,18 +379,18 @@ function AllPlaces(props: PlacesProps): ReactNode {
   const locked = props.locked || pages[0].canEdit === false;
   const text = search.trim().toLowerCase();
   const found = (row: ConnectorPlaceRow): boolean =>
-    rowName(row).toLowerCase().includes(text) ||
+    fullRowName(row).toLowerCase().includes(text) ||
     threadPlace(row)?.toLowerCase().includes(text) === true;
-  const groups = [
+  const sections = [
+    ...placeSections(
+      withoutRepeats(pages.flatMap((page) => page.places)).filter(found),
+    ),
     {
-      label: "Channels",
-      rows: withoutRepeats(pages.flatMap((page) => page.places)).filter(found),
-    },
-    {
+      key: "threads",
       label: "Threads",
       rows: withoutRepeats(pages.flatMap((page) => page.threads)).filter(found),
     },
-  ].filter((group) => group.rows.length > 0);
+  ].filter((section) => section.rows.length > 0);
   return (
     <>
       <div className="relative mt-2 min-w-0">
@@ -376,15 +410,15 @@ function AllPlaces(props: PlacesProps): ReactNode {
           onChange={(event) => setSearch(event.target.value)}
         />
       </div>
-      {groups.map(({ label, rows }, index) => (
+      {sections.map(({ key, label, rows }, index) => (
         <div
-          key={label}
+          key={key}
           className={cn(
             "flex min-w-0 flex-col pt-2.5",
             index > 0 && "border-t border-border/60",
           )}
         >
-          <h3 className="text-ui-xs font-semibold text-muted-foreground">
+          <h3 className="truncate text-ui-xs font-semibold text-muted-foreground">
             {label}
           </h3>
           <Places
@@ -400,7 +434,7 @@ function AllPlaces(props: PlacesProps): ReactNode {
           </Places>
         </div>
       ))}
-      {groups.length === 0 && !read.hasNextPage ? (
+      {sections.length === 0 && !read.hasNextPage ? (
         <p role="status" className="py-2.5 text-ui-xs text-muted-foreground">
           No matches
         </p>

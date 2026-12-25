@@ -10,7 +10,7 @@ import type {
   ConnectorScopeCounts,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
-  isBotConnectorNotFound,
+  botConnectorRefusal,
   retryBotConnectorRead,
   sendBotConnectorRead,
   useBotConnectorViewer,
@@ -48,7 +48,7 @@ export function connectorCountsQueryOptions(
         });
         return counts;
       } catch (error) {
-        if (isBotConnectorNotFound(error)) return [];
+        if (botConnectorRefusal(error) === "not_found") return [];
         throw error;
       }
     },

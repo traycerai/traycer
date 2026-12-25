@@ -18,9 +18,10 @@ import {
 const NONE_PAUSED: PausedServices = new Map();
 
 /**
- * Reads which bots of the task on screen a chat service keeps out: removed
- * there, or without the permissions it needs. The server says so, also while
- * a bot's computer is off, so no notification does. The same answer says whose
+ * Reads which bots of the task on screen a chat service keeps out until a
+ * person goes on: removed there, without the permissions it needs, or approved
+ * or turned down by an administrator. The server says so, also while a bot's
+ * computer is off, so no notification does. The same answer says whose
  * messages a service holds back, which is forgotten once the task leaves the
  * screen: nothing would read there that the pause has ended.
  */
@@ -71,8 +72,11 @@ function needOf(service: ChatService): BotServiceNeed["reason"] | null {
   if (service.removed) return "removed";
   // Nobody is asked for what the server would refuse them.
   if (service.canEdit === false) return null;
-  return service.permissions === "refused" ||
+  if (
+    service.permissions === "refused" ||
     service.permissions === "needs_request"
-    ? "permissions"
-    : null;
+  )
+    return "permissions";
+  if (service.waiting?.turnedDown === true) return "turned_down";
+  return (service.approved ?? null) === null ? null : "approved";
 }

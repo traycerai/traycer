@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import { CircleAlert } from "lucide-react";
-import { connectRequestMessage } from "@traycer/protocol/environment/connector-list";
+import {
+  CONNECTOR_LIST_COPY,
+  connectRequestMessage,
+} from "@traycer/protocol/environment/connector-list";
 import { CopyMessageButton } from "@/components/settings/environment/connector-attempt";
 import { ServiceCardActions } from "./service-card";
 
@@ -27,6 +30,7 @@ export function ConnectorProposalViewer(props: {
         <CopyMessageButton
           look="card"
           message={message}
+          label={CONNECTOR_LIST_COPY.copyMessage}
           describedBy={undefined}
         />
       </ServiceCardActions>

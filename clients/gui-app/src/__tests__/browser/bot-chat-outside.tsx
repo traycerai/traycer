@@ -56,7 +56,11 @@ import type {
 } from "@/stores/composer/chat-store";
 import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
-import { setBotServiceNeeds } from "@/stores/task-bots/bot-service-needs-store";
+import {
+  setBotServiceNeeds,
+  type BotServiceNeed,
+} from "@/stores/task-bots/bot-service-needs-store";
+import { TEAMS_PAGE_STATES } from "./bot-teams-app-states";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import { jiraAppOf } from "./jira-app-world";
 import {
@@ -74,7 +78,8 @@ import "@/index.css";
  * A BOT'S CONVERSATION WITH PEOPLE IN SLACK, in real Chrome: the real
  * `ChatMessages` under the bubble view's skin. `?view=` picks what it shows:
  * `rows`, `fold`, `ask-<state>` (`asked`, `waiting`, `approval`, `failed`,
- * `cant`, `added`, `dismissed`), `lines`, `lines-permissions` and `raise`.
+ * `cant`, `added`, `dismissed`), `lines`, `lines-permissions`,
+ * `lines-teams-<state>` (a key of `TEAMS_NEEDS`) and `raise`.
  * `&long=1` gives the channel a 60-letter name and the writer a 40-letter one.
  */
 const { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID } = REQUEST_IDS;
@@ -319,6 +324,25 @@ function askTranscript(state: string): ChatMessage[] {
   ];
 }
 
+/** Why the bot needs somebody in each state its row in Teams is drawn in. */
+const TEAMS_NEEDS: Readonly<Record<string, BotServiceNeed["reason"]>> = {
+  removed: "removed",
+  pick: "approved",
+  approved: "approved",
+  "each-approved": "approved",
+  declined: "turned_down",
+  "submitted-refused": "turned_down",
+};
+const TEAMS_STATE = VIEW.startsWith("lines-teams-")
+  ? VIEW.slice("lines-teams-".length)
+  : null;
+
+/** The service the bot says it will answer in. */
+function answeredIn(): string {
+  if (JIRA) return "Jira";
+  return TEAMS_STATE === null ? "Slack" : "Teams";
+}
+
 function linesTranscript(): ChatMessage[] {
   return [
     { ...makeMessageAt(0, "user", START), content: "Are you there?" },
@@ -326,7 +350,7 @@ function linesTranscript(): ChatMessage[] {
       {
         id: "here",
         kind: "text",
-        markdown: `Yes. Some things need you before I can answer in ${JIRA ? "Jira" : "Slack"}.`,
+        markdown: `Yes. Some things need you before I can answer in ${answeredIn()}.`,
         isStreaming: false,
       },
     ]),
@@ -511,6 +535,18 @@ function answer(
         kind: "ok",
         answer: { op: request.op, slackApp: slackApp() },
       };
+    case "teams-app.get":
+      return TEAMS_STATE === null
+        ? { kind: "unavailable" }
+        : {
+            kind: "ok",
+            answer: {
+              op: request.op,
+              teamsApp: TEAMS_PAGE_STATES[TEAMS_STATE].app,
+              environmentId: "env-1",
+              botAddress: "bot-address-1",
+            },
+          };
     default:
       return { kind: "unavailable" };
   }
@@ -614,7 +650,16 @@ if (VIEW === "lines") {
     summary: { unreadCount: 2, attentionCount: 0 },
   });
 }
-if (VIEW.startsWith("lines")) {
+if (TEAMS_STATE !== null) {
+  setBotServiceNeeds(EPIC_ID, [
+    {
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      provider: "teams",
+      reason: TEAMS_NEEDS[TEAMS_STATE],
+    },
+  ]);
+} else if (VIEW.startsWith("lines")) {
   setBotServiceNeeds(EPIC_ID, [
     {
       epicId: EPIC_ID,

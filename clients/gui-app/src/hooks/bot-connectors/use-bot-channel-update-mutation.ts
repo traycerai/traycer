@@ -9,6 +9,7 @@ import type {
   ConnectedBotChannel,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import type { BotChannelsRead } from "@/hooks/bot-connectors/use-bot-channels-query";
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
@@ -38,10 +39,9 @@ export type BotChannelUpdate = WithoutBot<BotChannelWrite>;
 
 /** The list with `channel` in its platform's place; other platforms keep theirs. */
 export function withChannel(
-  channels: ReadonlyArray<BotChannel> | undefined,
+  channels: ReadonlyArray<BotChannel>,
   channel: ConnectedBotChannel,
 ): ReadonlyArray<BotChannel> {
-  if (channels === undefined) return [channel];
   return channels.map((current) =>
     current.provider === channel.provider ? channel : current,
   );
@@ -124,8 +124,10 @@ async function sendChannelUpdate(
       { op: "channels.update", write: channelWriteOf(bot, update) },
       origin,
     );
-    queryClient.setQueryData<ReadonlyArray<BotChannel>>(key, (current) =>
-      withChannel(current, channel),
+    queryClient.setQueryData<BotChannelsRead>(key, (current) =>
+      current === undefined
+        ? { channels: [channel], mayChange: true }
+        : { ...current, channels: withChannel(current.channels, channel) },
     );
     await refreshEveryRead();
     return channel;

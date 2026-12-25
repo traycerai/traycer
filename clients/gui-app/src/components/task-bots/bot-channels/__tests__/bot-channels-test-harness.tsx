@@ -56,6 +56,7 @@ function Harness(props: HarnessOptions): ReactNode {
     removalsOnly: removed,
     bot: props.bot,
     botName: props.botName,
+    botDescription: props.botDescription,
     saved: BLUE_SAVED,
     mentionOpen: mentions.active !== null,
     canEdit: props.canEdit,
@@ -88,6 +89,7 @@ function Harness(props: HarnessOptions): ReactNode {
         profile={props.botName}
         disabled={props.saving}
         sandboxRemoved={removed}
+        onRename={props.onRename}
         onConnect={(provider, success) => {
           connectRequests.push(provider);
           if (props.onConnect !== undefined) {

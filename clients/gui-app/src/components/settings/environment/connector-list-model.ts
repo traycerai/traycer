@@ -25,6 +25,7 @@ import {
   connectorAddress,
   connectorFailureLine,
   jiraSiteName,
+  connectorFullName,
   type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
@@ -669,6 +670,7 @@ export function connectorListings(input: {
             ),
           words: [
             name,
+            connectorFullName(id) ?? "",
             category ?? "",
             ...accountWords(standing, service),
             ...serverWords(unfinished),
@@ -797,6 +799,11 @@ export function attemptFailure(
   );
 }
 
+/** `more`: they follow bots that are named. */
+export function botCount(count: number, more: boolean): string {
+  return `${count} ${more ? "more " : ""}${count === 1 ? "bot" : "bots"}`;
+}
+
 /** What the usage read says of a connected service. */
 export interface ConnectorUse {
   readonly environmentId: string;
@@ -807,6 +814,8 @@ export interface ConnectorUse {
   readonly bots: readonly ConnectorUsageBot[];
   /** Those set up on Channels whatever the service, by `usageBotKey`. */
   readonly inChannels?: ReadonlySet<string>;
+  /** Bots that `bots` doesn't name. They are counted, and can't be opened. */
+  readonly more: number;
 }
 
 /** "unread" when the bots couldn't be read. Null where there is none to say. */
@@ -866,6 +875,7 @@ function connectorUse(
     installKey: only?.installKey ?? null,
     connectedBy: only?.connectedBy ?? null,
     bots,
+    more: 0,
   };
 }
 
@@ -893,12 +903,15 @@ export function withJiraBots(
     connectedBy: shared?.connectedBy ?? null,
     bots: [...bots.values()],
     inChannels,
+    more: shared?.more ?? 0,
   };
 }
 
 /** The bots to list under a row. */
 export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
-  return usedBy === null || usedBy === "unread" || usedBy.bots.length === 0
+  return usedBy === null ||
+    usedBy === "unread" ||
+    usedBy.bots.length + usedBy.more === 0
     ? null
     : usedBy;
 }
@@ -914,6 +927,7 @@ export function addToBotTitle(catalogueId: string | null): string | null {
 
 const NEW_BOT_MESSAGES: ReadonlyMap<string | null, string> = new Map([
   ["sentry", "Look into every new Sentry issue"],
+  ["teams", "Answer questions in Microsoft Teams"],
 ]);
 
 /** The first message written for the person when making a bot for a connector. */

@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TeamsAppState } from "@traycer/protocol/environment/connector-teams-app";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
@@ -40,6 +41,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TEAMS_PAGE_STATES } from "@/__tests__/browser/bot-teams-app-states";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import {
@@ -660,6 +662,7 @@ describe("a request to add the bot to Slack", () => {
       workspace: null,
       approvedPlace: null,
       asksForEvents: true,
+      teamsApproval: null,
     };
     const server = new SlackChatServer({
       state: "waiting",
@@ -816,35 +819,44 @@ describe("a request to add the bot to Slack", () => {
     expectFoundOnce(segment);
   });
 
-  it("tells somebody who reads a teammate's bot who can connect Slack, with the request to copy", async () => {
-    const user = userEvent.setup();
-    const server = new SlackChatServer(NONE);
-    server.service = {
-      ...server.service,
-      whoCanConnect: "Dana Reed",
-      requestText: "Please connect Slack to our team.",
-    };
-    const segment = proposal("slack", ASKED, false);
-    mount(server, segment, READER);
+  it.each<{ readonly provider: "slack" | "teams"; readonly name: string }>([
+    { provider: "slack", name: "Slack" },
+    { provider: "teams", name: "Teams" },
+  ])(
+    "tells somebody who reads a teammate's bot who can connect $name, with the request to copy",
+    async ({ provider, name }) => {
+      const user = userEvent.setup();
+      const server = new SlackChatServer(NONE);
+      server.service = {
+        ...server.service,
+        provider,
+        canEdit: false,
+        account: null,
+        whoCanConnect: "Dana Reed",
+        requestText: `Please connect ${name} to our team.`,
+      };
+      const segment = proposal(provider, ASKED, false);
+      mount(server, segment, READER);
 
-    await screen.findByText("Dana Reed can connect Slack");
-    expect(server.serviceRequests).toEqual([
-      {
-        op: "chat-services.list",
-        bot: { taskId: EPIC_ID, botOwnerKey: TEAMMATE, botChatId: BOT_ID },
-      },
-    ]);
-    expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
-    await user.click(button("Copy request"));
+      await screen.findByText(`Dana Reed can connect ${name}`);
+      expect(server.serviceRequests).toEqual([
+        {
+          op: "chat-services.list",
+          bot: { taskId: EPIC_ID, botOwnerKey: TEAMMATE, botChatId: BOT_ID },
+        },
+      ]);
+      expect(sentence(`Add @Reviewer to ${name}`)).not.toBeNull();
+      await user.click(button("Copy request"));
 
-    await screen.findByRole("button", { name: "Copied" });
-    expect(await navigator.clipboard.readText()).toBe(
-      "Please connect Slack to our team.",
-    );
-    expect(screen.getAllByRole("button")).toHaveLength(1);
-    expect(server.base.requests).toEqual([]);
-    expectFoundOnce(segment);
-  });
+      await screen.findByRole("button", { name: "Copied" });
+      expect(await navigator.clipboard.readText()).toBe(
+        `Please connect ${name} to our team.`,
+      );
+      expect(screen.getAllByRole("button")).toHaveLength(1);
+      expect(server.base.requests).toEqual([]);
+      expectFoundOnce(segment);
+    },
+  );
 
   it("opens the bot's Channels for a service with no row of its own", () => {
     const segment = proposal("telegram", ASKED, false);
@@ -885,5 +897,115 @@ describe("a request to add the bot to Jira", () => {
 
     await screen.findByText("Press Get app and Install on Atlassian's page");
     expect(asked).toBe(1);
+  });
+});
+
+describe("a request to add the bot to Teams", () => {
+  it.each<{ readonly page: string; readonly openUrl: string | null }>([
+    { page: "with its link", openUrl: "https://teams.microsoft.com/l/a" },
+    { page: "with no link where the app has no page", openUrl: null },
+  ])("closes as added by the server, $page", async ({ openUrl }) => {
+    const app = TEAMS_PAGE_STATES.on.app;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    const server = new SlackChatServer(NONE);
+    server.base.state.teamsApp = { ...app, openUrl };
+    mount(server, proposal("teams", ASKED, false), CONVERSATION);
+
+    await screen.findByText("Added to Teams");
+    expect(screen.getByText("@Reviewer")).not.toBeNull();
+    const open = screen.queryByRole("button", { name: "Open in Teams" });
+    if (openUrl === null) {
+      expect(open).toBeNull();
+    } else {
+      fireEvent.click(button("Open in Teams"));
+      expect(openLink.mock.calls).toEqual([
+        [openUrl, "auth", expect.anything()],
+      ]);
+    }
+  });
+
+  it("opens the bot's Channels where the server has no app for single bots", async () => {
+    const server = new SlackChatServer(NONE);
+    mount(server, proposal("teams", ASKED, false), CONVERSATION);
+    await waitFor(() => expect(button("Add to Teams").disabled).toBe(false));
+
+    fireEvent.click(button("Add to Teams"));
+
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      taskId: EPIC_ID,
+      botChatId: BOT_ID,
+      initialTab: "channels",
+    });
+    expect(useBotSettingsDialogStore.getState().target?.pickTeams).toBe(
+      undefined,
+    );
+  });
+});
+
+describe("a request for somebody the server lets change nothing", () => {
+  /** The card once the server has said it takes no change from this person. */
+  async function mountUnchangeable(
+    catalogueId: "slack" | "teams",
+    server: SlackChatServer,
+  ): Promise<void> {
+    server.base.state.mayChange = false;
+    mount(server, proposal(catalogueId, ASKED, false), CONVERSATION);
+    await waitFor(() => {
+      expect(server.base.requests.map(({ op }) => op)).toEqual(
+        expect.arrayContaining(["channels.list", `${catalogueId}-app.get`]),
+      );
+      expect(queryClient.isFetching()).toBe(0);
+    });
+  }
+
+  it.each<{
+    readonly service: "Slack" | "Teams";
+    readonly catalogueId: "slack" | "teams";
+    readonly teamsApp: TeamsAppState;
+  }>([
+    {
+      service: "Slack",
+      catalogueId: "slack",
+      teamsApp: { state: "unavailable" },
+    },
+    {
+      service: "Teams",
+      catalogueId: "teams",
+      teamsApp: {
+        state: "none",
+        access: "full",
+        refusal: null,
+        refusalName: null,
+        request: null,
+      },
+    },
+  ])(
+    "has Add to $service off where there is nobody to ask",
+    async ({ service, catalogueId, teamsApp }) => {
+      const server = new SlackChatServer(NONE);
+      server.service = { ...server.service, whoCanConnect: null };
+      server.base.state.teamsApp = teamsApp;
+
+      await mountUnchangeable(catalogueId, server);
+
+      expect(button(`Add to ${service}`).disabled).toBe(true);
+      expect(button("Dismiss").disabled).toBe(false);
+    },
+  );
+
+  it("says who can connect Teams on a press, and writes nothing", async () => {
+    const server = new SlackChatServer(NONE);
+    server.base.state.teamsApp = TEAMS_PAGE_STATES.teammate.app;
+    await mountUnchangeable("teams", server);
+
+    fireEvent.click(button("Add to Teams"));
+
+    await screen.findByText("Priya Shah can connect Teams");
+    expect(button("Copy request")).not.toBeNull();
+    expect(
+      server.base.requests
+        .map(({ op }) => op)
+        .filter((op) => /^teams-app\.(teams|submit|disconnect)$/.test(op)),
+    ).toEqual([]);
   });
 });

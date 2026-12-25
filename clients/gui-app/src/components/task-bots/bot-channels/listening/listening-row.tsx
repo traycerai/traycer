@@ -3,7 +3,10 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
 import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
-import type { ListeningWords } from "@/components/task-bots/bot-channels/listening/listening-names";
+import {
+  placeGroup,
+  type ListeningWords,
+} from "@/components/task-bots/bot-channels/listening/listening-names";
 import {
   ResolvedTaskChatMarkIcon,
   TaskChatMark,
@@ -80,6 +83,26 @@ export function Receiver(props: {
 }
 
 /**
+ * A row's first line. A group's name is cut before the place's own, so two
+ * channels of one long-named team still differ.
+ */
+function Title(props: {
+  readonly title: string;
+  readonly group: string | null;
+}): ReactNode {
+  const { title, group } = props;
+  if (group === null)
+    return <div className="truncate text-ui-sm text-foreground">{title}</div>;
+  return (
+    <div className="flex min-w-0 text-ui-sm text-foreground">
+      <span className="min-w-0 truncate">{group}</span>
+      <span className="shrink-0 whitespace-pre"> › </span>
+      <span className="max-w-[calc(100%-4rem)] shrink-0 truncate">{title}</span>
+    </div>
+  );
+}
+
+/**
  * A receiver the viewer didn't start, by the name the task's shared chats
  * have. A worker the bot made for an outside message is nobody's own chat.
  */
@@ -141,7 +164,7 @@ function ReceiverLink(props: {
         // receiver, which leaves room for its mark alone.
         props.thread && "max-w-[calc(100%-1.25rem)] shrink-0",
       )}
-      onClick={() => leaveSettings(props.onOpen)}
+      onClick={(event) => leaveSettings(props.onOpen, event.currentTarget)}
     >
       {props.children}
     </button>
@@ -156,7 +179,7 @@ function ReceiverLink(props: {
 export function ListeningRow(props: {
   readonly bot: ConnectorBotKey;
   readonly row: ConnectorPlaceRow;
-  /** Closer to its neighbours, in a long list. */
+  /** Closer to its neighbours, in a long list under its group's heading. */
   readonly dense: boolean;
   readonly words: ListeningWords;
   readonly children: ReactNode;
@@ -175,9 +198,10 @@ export function ListeningRow(props: {
       )}
     >
       <div className="min-w-0 flex-1">
-        <div className="truncate text-ui-sm text-foreground">
-          {props.words.title(row)}
-        </div>
+        <Title
+          title={props.words.title(row)}
+          group={props.dense ? null : placeGroup(row)}
+        />
         {untouched ? null : (
           <Receiver
             bot={bot}

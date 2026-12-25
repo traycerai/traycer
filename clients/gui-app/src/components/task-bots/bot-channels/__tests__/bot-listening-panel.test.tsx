@@ -303,6 +303,22 @@ describe("what a row says", () => {
     ).toBeNull();
   });
 
+  it("names a set channel after its team", async () => {
+    const alerts = placeRow({
+      place: "T1:alerts",
+      name: "Alerts",
+      group: "Engineering",
+      level: "everything",
+    });
+    const user = userEvent.setup();
+    mount(slackServer([alerts]), EDITABLE);
+    const panel = await loadedPanel(user);
+
+    const list = within(panel).getByRole("list", { name: "What it hears" });
+    expect(rowsOf(list)[0]).toMatch(/^Engineering › Alerts/);
+    expect(levelOf("Engineering › Alerts")).not.toBeNull();
+  });
+
   it.each([
     {
       places: 5,
@@ -756,6 +772,125 @@ describe("every channel and thread", () => {
       rowsOf(within(panel).getByRole("list", { name: "Threads" })),
     ).toEqual(["A threadAnother chat · in a private channelMentions"]);
   });
+
+  function inTeam(
+    group: string | null,
+    place: string,
+    name: string,
+  ): ConnectorPlaceRow {
+    return placeRow({ place, name, group });
+  }
+
+  /** The list of everything, over `places` and one thread. */
+  async function showPlaces(
+    user: UserEvent,
+    places: readonly ConnectorPlaceRow[],
+  ): Promise<HTMLElement> {
+    const server = slackServer([ENG]);
+    server.state.allPlaces = {
+      root: placesPage({ places: [...places], threads: [DEPLOY] }),
+    };
+    mount(server, EDITABLE);
+    const panel = await loadedPanel(user);
+    await user.click(
+      within(panel).getByRole("button", { name: "5 channels, 12 threads" }),
+    );
+    await within(panel).findByRole("textbox", {
+      name: "Search channels and threads",
+    });
+    await within(panel).findAllByRole("heading", { level: 3 });
+    return panel;
+  }
+
+  const TEAM_PLACES = [
+    inTeam("Marketing", "M:launches", "Launches"),
+    inTeam("Engineering", "E:general", "General"),
+    inTeam("Marketing", "M:general", "General"),
+    inTeam(null, "C4", "#random"),
+    inTeam("Engineering", "E:alerts", "Alerts"),
+  ];
+
+  function headings(panel: HTMLElement): readonly string[] {
+    return within(panel)
+      .queryAllByRole("heading", { level: 3 })
+      .map((heading) => heading.textContent);
+  }
+
+  it("lists a team's channels under its name, the teams by name", async () => {
+    const user = userEvent.setup();
+    const panel = await showPlaces(user, TEAM_PLACES);
+
+    expect(headings(panel)).toEqual([
+      "Engineering",
+      "Marketing",
+      "Channels",
+      "Threads",
+    ]);
+    expect(names(panel, "Engineering")).toEqual([
+      "Engineering › General",
+      "Engineering › Alerts",
+    ]);
+    expect(names(panel, "Marketing")).toEqual([
+      "Marketing › Launches",
+      "Marketing › General",
+    ]);
+    expect(names(panel, "Channels")).toEqual(["#random"]);
+    expect(names(panel, "Threads")).toEqual(["Deploy failed"]);
+    // Under its team's heading a row is the channel's name alone.
+    expect(
+      rowsOf(within(panel).getByRole("list", { name: "Engineering" })),
+    ).toEqual(["GeneralMentions", "AlertsMentions"]);
+  });
+
+  it("keeps a team called Threads apart from the threads", async () => {
+    const user = userEvent.setup();
+    const panel = await showPlaces(user, [
+      inTeam("Threads", "T:general", "General"),
+    ]);
+
+    expect(headings(panel)).toEqual(["Threads", "Threads"]);
+    expect(
+      within(panel)
+        .getAllByRole("list", { name: "Threads" })
+        .map((list) =>
+          within(list)
+            .getAllByRole("combobox")
+            .map((level) => level.getAttribute("aria-label")),
+        ),
+    ).toEqual([
+      ["What it hears in Threads › General"],
+      ["What it hears in Deploy failed"],
+    ]);
+  });
+
+  it.each([
+    {
+      text: "marketing",
+      shown: ["Marketing"],
+      channels: ["Marketing › Launches", "Marketing › General"],
+    },
+    {
+      text: "alerts",
+      shown: ["Engineering"],
+      channels: ["Engineering › Alerts"],
+    },
+  ])(
+    "searches a team's name and a channel's for $text",
+    async ({ text, shown, channels }) => {
+      const user = userEvent.setup();
+      const panel = await showPlaces(user, TEAM_PLACES);
+
+      fireEvent.change(
+        within(panel).getByRole("textbox", {
+          name: "Search channels and threads",
+        }),
+        { target: { value: text } },
+      );
+
+      expect(headings(panel)).toEqual(shown);
+      expect(names(panel, shown[0])).toEqual(channels);
+    },
+  );
 
   async function showOlder(user: UserEvent, panel: HTMLElement): Promise<void> {
     await user.click(within(panel).getByRole("button", { name: "Show older" }));
