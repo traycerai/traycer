@@ -161,7 +161,11 @@ function DiscordStanding(props: {
         />
       )}
       {suggestedName === null ? null : (
-        <ServiceRowButton quiet={false} onClick={onName}>
+        <ServiceRowButton
+          quiet={false}
+          disabled={locked || row.busy}
+          onClick={onName}
+        >
           Name in Discord
         </ServiceRowButton>
       )}
