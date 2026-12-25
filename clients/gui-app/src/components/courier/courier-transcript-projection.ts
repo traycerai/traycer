@@ -42,6 +42,12 @@ import {
   markCourierDocuments,
   withDocumentChanges,
 } from "@/components/courier/courier-documents";
+import {
+  courierConnectorLineOf,
+  drawnConnectorLine,
+  markCourierConnectorLine,
+  type DrawnConnectorLine,
+} from "@/components/courier/courier-connector-lines";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
 import {
   courierSkillChangesOf,
@@ -109,6 +115,12 @@ export interface CourierTranscriptInput {
  *   segment (a copy, timed by that change, marked with every change:
  *   `courierSkillChangesOf`); across turns, and what draws nothing, as the
  *   documents line;
+ * - a call the host stamped with a line about one of the bot's services (a
+ *   change it made without asking, what it listens to, who gets its events),
+ *   as that line (a copy of its segment marked with it:
+ *   `courierConnectorLineOf`), one each; a change that asked first draws its
+ *   line in the question's card, and the last two stand under the message that
+ *   tells of them ({@link triggerLinesUnderMessages});
  * - the settled routing card (its error and the notice it absorbs), the error
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
@@ -841,11 +853,13 @@ function projectRow(
         );
   }
   if (row.role === "system") return isUnsettledSetupLine(row) ? row : null;
-  const segments = joinedExchangeLines(
-    skillLines(
-      documentLines(
-        row.segments.flatMap((segment) =>
-          projectSegment(segment, row, decision.exchangePeers),
+  const segments = triggerLinesUnderMessages(
+    joinedExchangeLines(
+      skillLines(
+        documentLines(
+          row.segments.flatMap((segment) =>
+            projectSegment(segment, row, decision.exchangePeers),
+          ),
         ),
       ),
     ),
@@ -1024,6 +1038,39 @@ function projectSegment(
 }
 
 /**
+ * A line about what the bot listens to stands under the message that tells of
+ * it, the next one the turn sends the person: the bot sets a trigger first and
+ * writes after it. With no such message it stays where its call is.
+ */
+function triggerLinesUnderMessages(
+  segments: ReadonlyArray<MessageSegment>,
+): ReadonlyArray<MessageSegment> {
+  const lastMessage = segments.findLastIndex(({ kind }) => kind === "text");
+  if (!segments.slice(0, Math.max(lastMessage, 0)).some(isTriggerLine)) {
+    return segments;
+  }
+  const placed: MessageSegment[] = [];
+  let waiting: MessageSegment[] = [];
+  segments.forEach((segment, index) => {
+    if (index < lastMessage && isTriggerLine(segment)) {
+      waiting.push(segment);
+      return;
+    }
+    placed.push(segment);
+    if (segment.kind === "text") {
+      placed.push(...waiting);
+      waiting = [];
+    }
+  });
+  return placed;
+}
+
+function isTriggerLine(segment: MessageSegment): boolean {
+  const kind = courierConnectorLineOf(segment)?.kind;
+  return kind === "watching" || kind === "receiver";
+}
+
+/**
  * The host's shell-gate warning that a command ran unchecked
  * (`shellGateUncheckedNotice`, block id `shell-gate-unchecked:<callId>`). A
  * safety warning, so it stays in the bot layout like a request card.
@@ -1118,10 +1165,8 @@ function projectToolSegment(
         ]
       : [];
   }
-  if (segment.skillChange !== undefined) {
-    return [skillLine(segment, segment.skillChange)];
-  }
-  return projectToolCard(segment, false);
+  const line = stampedLine(segment);
+  return line === null ? projectToolCard(segment, false) : [line];
 }
 
 function projectToolCard(
@@ -1147,6 +1192,15 @@ function projectToolCard(
   return [nested ? segment : timed(segment, segment.startedAt)];
 }
 
+/** The line a call draws for what the host stamped it changed, or `null`. */
+function stampedLine(segment: ToolSegment): ToolSegment | null {
+  if (segment.skillChange !== undefined) {
+    return skillLine(segment, segment.skillChange);
+  }
+  const line = drawnConnectorLine(segment.connectorLine);
+  return line === null ? null : connectorLine(segment, line);
+}
+
 /**
  * A copy of a skill card's segment, marked to draw as a line, at its call's
  * start. The line does not say which worker made a change, so neither does it.
@@ -1159,6 +1213,17 @@ function skillLine(
     markCourierSkillChanges({ ...segment, skillChangeBy: undefined }, [
       { ...agentSkillChange(segment, change, null), blockId: segment.id },
     ]),
+    segment.startedAt,
+  );
+}
+
+/** A copy of a call's segment, marked to draw as its line, at its start. */
+function connectorLine(
+  segment: ToolSegment,
+  line: DrawnConnectorLine,
+): ToolSegment {
+  return timed(
+    markCourierConnectorLine({ ...segment }, line),
     segment.startedAt,
   );
 }
@@ -1309,6 +1374,7 @@ const KEPT_BESIDE_SEGMENT: ReadonlyArray<(segment: MessageSegment) => unknown> =
     courierExchangeOf,
     courierDocumentsOf,
     courierSkillChangesOf,
+    courierConnectorLineOf,
   ];
 
 /**
@@ -1344,7 +1410,7 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 
 /**
  * A subagent's artifact calls, proposals, dashboard previews, sandbox cards,
- * skill cards and clean sends to the person, at any depth, in block order, each send as
+ * skill cards, lines about a service and clean sends to the person, at any depth, in block order, each send as
  * the text the person reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.
@@ -1363,10 +1429,8 @@ function nestedKeptCalls(
       for (const send of sends) liftedSendCards.set(send, cardId);
       return sends;
     }
-    if (child.skillChange !== undefined) {
-      return [skillLine(child, child.skillChange)];
-    }
-    return projectToolCard(child, true);
+    const line = stampedLine(child);
+    return line === null ? projectToolCard(child, true) : [line];
   });
 }
 

@@ -539,7 +539,12 @@ describe("the tab the window opens on", () => {
   it("is the one asked for", async () => {
     const server = createServer({ channels: [DISABLED_SLACK] });
     openWindowWith(server, OWNER_ID, () =>
-      openBotTriggers(EPIC_ID, KEY.botChatId, document.createElement("button")),
+      openBotTriggers(
+        EPIC_ID,
+        KEY.botChatId,
+        document.createElement("button"),
+        null,
+      ),
     );
     await readsAnswered(server);
 

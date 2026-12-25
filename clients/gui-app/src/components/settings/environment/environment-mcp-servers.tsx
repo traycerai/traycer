@@ -104,6 +104,7 @@ import {
   useConfigurationIsPersonal,
   useConfigurationSource,
 } from "./configuration-source";
+import { BotOverSettings } from "./bot-over-settings";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { StoppingBots } from "./connector-bots";
@@ -134,6 +135,7 @@ import {
   type ListedConnectorModel,
   type RenderedConnectorRows,
 } from "./connector-list-model";
+import { subscribeConnectorReveal } from "@/stores/settings/connectors-page-store";
 import { CONNECT_FAILED, connectRefusalLine } from "./connector-refusal";
 import type { ConnectorRowPage } from "./connector-settled-row";
 import {
@@ -215,11 +217,17 @@ export function EnvironmentMcpServersPage(props: {
     );
   }
   return (
-    <EnvironmentMcpServers
-      key={`${configurationKey}:${services.viewKey}`}
-      services={services}
-      visit={props.visit}
-    />
+    <>
+      <EnvironmentMcpServers
+        key={`${configurationKey}:${services.viewKey}`}
+        services={services}
+        visit={props.visit}
+      />
+      {/* Beside the list, which is drawn anew when the sign-in is renewed: what
+          the person has typed in a bot's window must outlive that. A page the
+          window opens itself is a visit. */}
+      {props.visit === undefined ? <BotOverSettings /> : null}
+    </>
   );
 }
 
@@ -837,6 +845,7 @@ function EnvironmentMcpServers({
     useState<ExistingTokenConnector | null>(null);
   const disconnectSlot = useWriteSlot<"disconnect">();
   const [search, setSearch] = useState("");
+  useEffect(() => subscribeConnectorReveal(() => setSearch("")), []);
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const [connectRefusal, setConnectRefusal] =
     useState<SavedConnectRefusal | null>(null);

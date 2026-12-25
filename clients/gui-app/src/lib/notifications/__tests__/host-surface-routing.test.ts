@@ -53,7 +53,9 @@ import {
   setupProposalSentRow,
 } from "@/lib/notifications/__tests__/setup-notification-rows";
 import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
+import { useConnectorsPageStore } from "@/stores/settings/connectors-page-store";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 /** A wide window opens the Settings modal on `section` over the current page. */
 function expectSettingsModal(navigate: Mock, section: string): void {
@@ -88,6 +90,8 @@ describe("host surface notification routing", () => {
     });
     useSettingsHostScopeStore.getState().reset();
     useSandboxesPageStore.setState({ requestedConfiguration: null });
+    useConnectorsPageStore.setState({ requested: null });
+    useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
     standControllerOnAPage();
     publishModalApi();
   });
@@ -599,5 +603,115 @@ describe("host surface notification routing", () => {
     expect(
       useChatTranscriptJumpStore.getState().requestsByChatId[hostBKey],
     ).toBeDefined();
+  });
+
+  it("opens Settings → Connectors and requests that service in its environment", () => {
+    const route = {
+      kind: "connectors" as const,
+      environmentId: "env-1",
+      catalogueId: "sentry",
+    };
+    expect(isNotificationPayloadRoutable(route)).toBe(true);
+    const navigate = vi.fn();
+
+    const routed = routeNotificationForHost(navigate, route, 1_000, {
+      originHostId: null,
+      effectiveHostId: "host-this-window",
+    });
+
+    expect(routed).toBe(true);
+    expectSettingsModal(navigate, "mcp-servers");
+    expect(useConnectorsPageStore.getState().requested).toEqual({
+      environmentId: "env-1",
+      catalogueId: "sentry",
+      act: 1,
+    });
+  });
+
+  it.each([
+    ["missing", { kind: "connectors", environmentId: "env-1" }],
+    ["empty", { kind: "connectors", environmentId: "env-1", catalogueId: "" }],
+    [
+      "non-string",
+      { kind: "connectors", environmentId: "env-1", catalogueId: 9 },
+    ],
+  ])("rejects a connectors payload whose catalogueId is %s", (_label, raw) => {
+    expect(parseNotificationPayload(raw)).toBeNull();
+  });
+
+  it.each([
+    {
+      label: "an approved connector",
+      route: {
+        kind: "connectors" as const,
+        environmentId: "env-1",
+        catalogueId: "sentry",
+      },
+    },
+    {
+      label: "a told answer with a block",
+      route: {
+        kind: "chat" as const,
+        epicId: "epic-1",
+        chatId: "bot-1",
+        hostId: "host-a",
+        messageId: "answer-1",
+        told: { blockId: "block-7" },
+      },
+    },
+    {
+      label: "a told answer without a block",
+      route: {
+        kind: "chat" as const,
+        epicId: "epic-1",
+        chatId: "bot-1",
+        hostId: "host-a",
+        messageId: "answer-1",
+        told: {},
+      },
+    },
+  ])("round-trips $label through an activation envelope", ({ route }) => {
+    const envelope = buildNotificationActivationEnvelope({
+      route,
+      feed: { source: "cloud", id: "notice-1" },
+      chimeEventType: "done",
+      originHostId: null,
+      sender: null,
+    });
+
+    expect(
+      parseNotificationActivationPayload(JSON.parse(JSON.stringify(envelope))),
+    ).toEqual({ kind: "v1", envelope });
+  });
+
+  it.each([
+    {
+      label: "its block when it names one",
+      told: { blockId: "block-7" },
+      target: { kind: "block", blockId: "block-7" },
+    },
+    {
+      label: "its message otherwise",
+      told: {},
+      target: { kind: "message", messageId: "answer-1" },
+    },
+  ])("routes a told answer to $label", ({ told, target }) => {
+    const payload = parseNotificationPayload({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "bot-1",
+      hostId: "host-a",
+      messageId: "answer-1",
+      told,
+    });
+    if (payload === null) throw new Error("missing told route");
+
+    routeNotification(vi.fn(), payload, 1_000);
+
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", "bot-1")
+      ]?.target,
+    ).toEqual(target);
   });
 });
