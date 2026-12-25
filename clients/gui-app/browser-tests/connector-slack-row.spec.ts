@@ -206,6 +206,10 @@ for (const size of SIZES) {
     test("fail-rows: the person who connected Slack left", async ({ page }) => {
       await open(page, "left");
       await expect(status(page)).toContainText("Acme · 3 bots");
+      const line = await status(page).evaluate(
+        (node) => node.getBoundingClientRect().height,
+      );
+      expect(line).toBeLessThan(24);
       await expect(
         slack(page).getByRole("button", {
           name: "Connect Slack again",

@@ -358,6 +358,21 @@ function menuHeld(page: ConnectorListPage, turnOn: TurnOn | null): boolean {
   return page.canEdit && (page.held || turnOn?.pending === true);
 }
 
+/** Whether a button of the row is too wide to share a phone's line with its words. */
+function hasWideButton(
+  listing: ConnectorListing,
+  page: ConnectorListPage,
+  firstBot: SlackRowBots["pick"],
+): boolean {
+  const { difference, addToTeam } = rowExtras(listing, page);
+  return (
+    difference !== undefined ||
+    addToTeam !== undefined ||
+    firstBot !== null ||
+    slackStanding(listing, page.slack).connectAgain
+  );
+}
+
 function SettledRow(
   props: SettledRowProps & {
     readonly toolsServer: ConfigurationConnectorServer | null;
@@ -379,11 +394,7 @@ function SettledRow(
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
-        wraps={
-          difference !== undefined ||
-          addToTeam !== undefined ||
-          firstBot !== null
-        }
+        wraps={hasWideButton(listing, page, firstBot)}
         status={<Standing listing={listing} page={page} />}
         actions={
           <>
