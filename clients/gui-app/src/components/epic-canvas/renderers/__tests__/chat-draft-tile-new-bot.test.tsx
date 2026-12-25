@@ -1204,34 +1204,28 @@ describe("ChatDraftTile New bot draft", () => {
     ]);
   });
 
-  it("asks the latest conversation's own computer for its run settings after the draft moves to one with none", async () => {
+  it("asks the latest conversation's own computer for its run settings when the draft starts on one with none", async () => {
     const { messenger } = await mountDraftTileRig({
       thread: null,
       remoteHosts: [remoteHost(HOST_B)],
       rows: [
         chatProjection("chat-a", { hostId: HOST, userId: USER, createdAt: 1 }),
       ],
-      prepareDraft: () => {
-        useComposerRunSettingsStore
-          .getState()
-          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
-        return Promise.resolve();
+      prepareDraft: async (created) => {
+        await setChatDraftHost(
+          { userId: USER, id: created.id },
+          HOST_B,
+          "person",
+        );
       },
       handlers: {
-        ...claudeCatalog(
-          [CATALOG_DEFAULT_MODEL, "model-a", "latest-model"],
-          [],
-        ),
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "latest-model"], []),
         "worktree.getBinding": () => NO_BINDING,
         "epic.getChatRunSettings": () => ({
           settings: settingsFor("latest-model"),
         }),
       },
     });
-    await untilClockless(() => runSettings().model === "model-a");
-    expect(runSettingsReads(messenger)).toEqual([]);
-
-    switchComputer(HOST_B);
     await untilClockless(() => runSettings().model === "latest-model");
 
     expect(runSettingsReads(messenger)).toEqual([
