@@ -1046,6 +1046,10 @@ removes the three keys for them. The other keys sit on objects those lines'
 readers already strip unknown keys from, so nothing is frozen or removed for
 them. A key whose value a reader does not know reads as absent.
 
+An approval block may carry `connectorLine` too, for a change whose request
+was settled before the change was made. Its leaf is frozen through 1.70, the
+projection removes the key, and `connector_line.stamped` is not sent below 1.71.
+
 No new reader floor: an older chat-sync reader keeps the raw block, and an
 external message keeps the floor of 1.22. The deferred trigger proposal, which
 is closed, is unchanged.
