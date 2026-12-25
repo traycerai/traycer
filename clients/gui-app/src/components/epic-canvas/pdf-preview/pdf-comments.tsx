@@ -469,6 +469,7 @@ export function PdfComments({
         artifactId={artifactId}
         tileId={tileId}
         hostClient={client}
+        isOnPage={(target) => containerRef.current?.contains(target) === true}
         onCreated={activate}
         onClosed={() => setRequested(true)}
         anchorElement={draftElement?.isConnected ? draftElement : undefined}

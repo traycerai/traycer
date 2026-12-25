@@ -251,7 +251,7 @@ const RELAY_GRANT_BODY = JSON.stringify({
 
 /** `answer` is by 1-based mint call; without `recovers` there is no sign-in refresh, as on desktop main's relay. */
 function signInRelayHarness(
-  answer: (call: number) => Response,
+  answer: (call: number) => Response | Promise<Response>,
   recovers: boolean,
   opensReleasedWay: () => boolean,
 ) {
@@ -522,6 +522,36 @@ describe("relay door sign-in refusal", () => {
       expect(test.transport.session.terminalFatal()).toBeNull();
       expect(test.states).toEqual([]);
       expect(test.peer.openCount).toBe(0);
+    } finally {
+      test.transport.session.close();
+      retireAllRemoteSessions();
+    }
+  });
+
+  it("raises nothing when an attach mint fails after another ask has stored a pass", async () => {
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    const test = signInRelayHarness(
+      (call) => (call === 1 ? first.promise : second.promise),
+      true,
+      () => false,
+    );
+
+    try {
+      test.transport.session.start();
+      await vi.waitFor(() => expect(test.sentSignIns).toHaveLength(1), WAIT);
+      await test.hostTokens.adopt(
+        USER_ID,
+        test.entry.hostId,
+        { token: "another-pass", expiresAtMs: Date.now() + 600_000 },
+        test.hostTokens.era(USER_ID),
+        () => true,
+      );
+      first.resolve(new Response("", { status: 503 }));
+      // The next dial's mint: the failed one has been acted on by then.
+      await vi.waitFor(() => expect(test.sentSignIns).toHaveLength(2), WAIT);
+
+      expect(test.states).toEqual([]);
     } finally {
       test.transport.session.close();
       retireAllRemoteSessions();

@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -507,6 +509,13 @@ test("a refused create brings the draft back with its text and a Retry that send
 const TASK_SURFACE_DEV_PATH = "/src/components/epic-tabs/epic-surface.tsx";
 /** The bundled build writes every non-spec chunk here (`entryFileNames`). */
 const BUNDLED_SCRIPT_PATH = /\/assets\/[^/]+\.js$/;
+/** The folder the preview server serves (`vite.browser-tests.config.ts`). */
+const BUNDLE_DIR = fileURLToPath(
+  new URL(
+    `../node_modules/.vite/browser-tests-${process.env.BROWSER_TESTS_PORT ?? "4178"}-dist`,
+    import.meta.url,
+  ),
+);
 /**
  * Both are JSX props of the task surface's root element, so they sit in the
  * chunk that holds `EpicSurface` and are not in the selector strings other
@@ -532,13 +541,19 @@ async function holdTaskSurfaceCode(page: Page, held: Promise<void>) {
         await route.continue();
         return;
       }
-      const response = await route.fetch();
-      const body = await response.text();
+      // Every script of the page passes here, so it is read from the build and
+      // not asked of the preview server. Asking took longer than the wait for
+      // the task surface allows on a busy machine, and a request that took a
+      // connection the server was closing failed with "socket hang up".
+      const body = await readFile(
+        `${BUNDLE_DIR}${new URL(route.request().url()).pathname}`,
+        "utf8",
+      );
       if (TASK_SURFACE_CODE_MARKERS.every((marker) => marker.test(body))) {
         requested = true;
         await held;
       }
-      await route.fulfill({ response, body });
+      await route.fulfill({ contentType: "text/javascript", body });
     },
   );
   return () => requested;

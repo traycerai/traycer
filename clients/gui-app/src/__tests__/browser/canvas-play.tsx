@@ -1100,7 +1100,11 @@ function RailCommentsSidebar(): ReactNode {
   );
 }
 
-function CanvasTile(): ReactNode {
+function CanvasTile({
+  draftOwner,
+}: {
+  readonly draftOwner: string;
+}): ReactNode {
   // The surface shows the store's artifact, so a rewritten file reaches it.
   const shown = useStore(
     epicHandle.store,
@@ -1108,7 +1112,7 @@ function CanvasTile(): ReactNode {
   );
   return (
     <CanvasSelectionProvider
-      draftOwner="play-tile"
+      draftOwner={draftOwner}
       epicId={EPIC_ID}
       artifactId={ARTIFACT_ID}
       artifactTitle={artifact.title}
@@ -1126,7 +1130,9 @@ function CanvasTile(): ReactNode {
 }
 
 function CanvasOrEmptyPane(props: SplitPaneComponentProps): ReactNode {
-  return props.pane.id === canvasPaneId ? <CanvasTile /> : null;
+  return props.pane.id === canvasPaneId ? (
+    <CanvasTile draftOwner="play-tile" />
+  ) : null;
 }
 
 /** The canvas tile, in the task's split view when `?inPane` seeded one. */
@@ -1134,7 +1140,7 @@ function CanvasStage(): ReactNode {
   const canvas = useEpicCanvasStore(
     (state) => state.canvasByTabId[VIEW_TAB_ID],
   );
-  if (canvas === undefined) return <CanvasTile />;
+  if (canvas === undefined) return <CanvasTile draftOwner="play-tile" />;
   return (
     <SplitContainer
       root={canvas.root}
@@ -1149,9 +1155,15 @@ export function CanvasPlayFixture(): ReactNode {
   return (
     <div style={{ width: "100vw", height: "100vh", display: "flex" }}>
       <RailCommentsSidebar />
-      <div style={{ flex: 1, minWidth: 0 }}>
+      <div data-fixture-pane style={{ flex: 1, minWidth: 0 }}>
         <CanvasStage />
       </div>
+      {/* `?twoPanes` shows the canvas twice, side by side, as a split task does. */}
+      {query.has("twoPanes") ? (
+        <div data-fixture-pane style={{ flex: 1, minWidth: 0 }}>
+          <CanvasTile draftOwner="play-tile-second" />
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -25,7 +25,7 @@ const MAX_LINK_TEXT_LENGTH = 4_096;
 const TOUCH_SELECTION_FRAME_MS = 16;
 const OPEN_LINK_AIMS = 2;
 export const LONG_PRESS_DELAY_MS = 500;
-const LONG_PRESS_SLOP_DIP = 12;
+export const LONG_PRESS_SLOP_DIP = 12;
 /** The viewer lets a held finger go this far before it counts as moving. */
 const HELD_TEXT_SLOP_DIP = 8;
 /** How far beside the box of the marked text its finger can have landed. */

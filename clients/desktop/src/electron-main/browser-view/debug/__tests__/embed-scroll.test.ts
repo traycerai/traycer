@@ -672,11 +672,26 @@ function boxWithTouchAction(touchAction: string): FakeElement {
   return element;
 }
 
+/** What the script finds in a page of the fakes above. */
+const fakeDom = () => ({
+  Element: FakeElement,
+  ShadowRoot: FakeShadowRoot,
+  getComputedStyle: (node: FakeElement) => node,
+  document: {},
+});
+
 /** A document with `frames` frames in it, which ran the script `runs` times. */
 function embeddedPage(frames: number, runs: number) {
+  return pageOver(fakeDom(), frames, runs);
+}
+
+function pageOver<Dom extends { readonly document: object }>(
+  dom: Dom,
+  frames: number,
+  runs: number,
+) {
   const reports: string[] = [];
   const window = new Listeners();
-  const document = {};
   const turns: Array<() => void> = [];
   class FakeMessageChannel {
     readonly port1 = { onmessage: (): void => undefined };
@@ -694,10 +709,7 @@ function embeddedPage(frames: number, runs: number) {
     performance: { timeOrigin: 1000 },
     [BINDING]: (payload: string) => reports.push(payload),
     addEventListener: window.addEventListener,
-    Element: FakeElement,
-    getComputedStyle: (node: FakeElement) => node,
-    ShadowRoot: FakeShadowRoot,
-    document,
+    ...dom,
     length: frames,
     scrollX: 100,
     scrollY: 100,
@@ -755,8 +767,9 @@ function embeddedPage(frames: number, runs: number) {
     Reflect.apply(hear, undefined, [under, closedRoots]);
   };
   return {
+    context,
     reports,
-    document,
+    document: dom.document,
     emit,
     turn,
     finger,
@@ -1272,113 +1285,108 @@ describe("the script of an embedded page", () => {
   );
 });
 
-/** A finger's node, and what becomes of the page once it was looked up. */
-interface Looked {
-  readonly under: Node;
-  readonly listed: () => void;
-}
+/** An element of this document, or of one in a frame of it. */
+const isElement = (value: unknown): value is Element =>
+  typeof value === "object" &&
+  value !== null &&
+  "nodeType" in value &&
+  value.nodeType === 1;
 
-/** A shadow root no script is shown, of which the debugger tells. */
-interface HiddenRoot {
-  readonly type: "closed" | "user-agent";
-  readonly root: object;
-}
+type PageDebugger = (
+  method: string,
+  params: Record<string, unknown>,
+) => Promise<unknown>;
 
 /**
- * The debugger of a page, which runs the app's page scripts for real. It tells
- * of the shadow roots of `hidden`, by their host, and notes in `handed` what the
- * embedded page's script is given.
+ * The debugger of a page, which runs the app's page scripts for real among
+ * `globals`. It tells of the shadow roots of `hidden`, by their host, which no
+ * script is shown.
  */
 function pageDebugger(
-  looked: Looked,
-  hidden: ReadonlyMap<object, HiddenRoot>,
-  handed: unknown[][],
-) {
+  under: Node,
+  hidden: ReadonlyMap<Node, ShadowRoot>,
+  globals: object,
+): PageDebugger {
   const objects: unknown[] = [];
   const keep = (value: unknown) => ({
     objectId: String(objects.push(value) - 1),
   });
-  const object = (id: unknown): unknown => objects[Number(id)];
   /** The finger's node is 1, and the roots follow. */
-  const roots = () => [...hidden.values()].map(({ root }) => root);
-  const traycerEmbedScroll = (
-    _under: unknown,
-    closedRoots: readonly unknown[],
-  ): void => {
-    handed.push([...closedRoots]);
+  const nodes: readonly Node[] = [under, ...hidden.values()];
+  /** What Chromium answers for a value of a list serialized one level deep. */
+  const serialized = (value: unknown) => {
+    if (typeof value === "string") return { type: "string", value };
+    if (!isElement(value)) throw new Error("expected an element");
+    const root = hidden.get(value);
+    return {
+      type: "node",
+      value: {
+        backendNodeId: 100,
+        nodeType: 1,
+        localName: value.localName,
+        shadowRoot:
+          root === undefined
+            ? null
+            : {
+                type: "node",
+                value: {
+                  backendNodeId: nodes.indexOf(root) + 1,
+                  mode: "closed",
+                  nodeType: 11,
+                },
+              },
+      },
+    };
+  };
+  const call = (params: Record<string, unknown>): readonly unknown[] => {
+    const run: unknown = runInNewContext(
+      `(${String(params["functionDeclaration"])})`,
+      globals,
+    );
+    const args = params["arguments"] ?? [];
+    if (typeof run !== "function" || !Array.isArray(args))
+      throw new Error("expected a function and its arguments");
+    const value: unknown = Reflect.apply(
+      run,
+      objects[Number(params["objectId"])],
+      args.map(
+        ({ objectId }: { readonly objectId: string }) =>
+          objects[Number(objectId)],
+      ),
+    );
+    if (!Array.isArray(value)) throw new Error("expected a list");
+    return value;
   };
   const answer = (method: string, params: Record<string, unknown>): unknown => {
     switch (method) {
       case "Page.createIsolatedWorld":
         return { executionContextId: 3 };
-      case "DOM.resolveNode": {
-        const id = Number(params["backendNodeId"]);
-        return { object: keep(id === 1 ? looked.under : roots()[id - 2]) };
-      }
-      case "Runtime.callFunctionOn": {
-        const run: unknown = runInNewContext(
-          `(${String(params["functionDeclaration"])})`,
-          { traycerEmbedScroll },
-        );
-        if (typeof run !== "function") throw new Error("expected a function");
-        const args = params["arguments"];
-        if (!Array.isArray(args))
-          return { result: keep(Reflect.apply(run, looked.under, [])) };
-        const values = args.map(
-          (argument: {
-            readonly value: unknown;
-            readonly objectId: string | undefined;
-          }) =>
-            argument.objectId === undefined
-              ? argument.value
-              : object(argument.objectId),
-        );
-        const value: unknown = Reflect.apply(run, looked.under, values);
-        return { result: { value } };
-      }
-      case "Runtime.getProperties": {
-        const hosts = object(params["objectId"]);
-        if (!Array.isArray(hosts)) throw new Error("expected a list");
-        looked.listed();
+      case "DOM.resolveNode":
+        return { object: keep(nodes[Number(params["backendNodeId"]) - 1]) };
+      case "Runtime.callFunctionOn":
         return {
-          result: hosts.map((host: unknown, index) => ({
-            name: String(index),
-            value: keep(host),
-          })),
-        };
-      }
-      case "DOM.describeNode": {
-        const element = object(params["objectId"]);
-        const shadowRoots = [...hidden].flatMap(([host, { type }], index) =>
-          host === element
-            ? [{ backendNodeId: index + 2, shadowRootType: type }]
-            : [],
-        );
-        // Of a root element the debugger also names the frame.
-        return {
-          node: {
-            ...(shadowRoots.length === 0 ? {} : { shadowRoots }),
-            ...(element === document.documentElement
-              ? { frameId: "sub-frame" }
-              : {}),
+          result: {
+            type: "object",
+            deepSerializedValue: {
+              type: "array",
+              value: call(params).map(serialized),
+            },
           },
         };
-      }
       default:
         return {};
     }
   };
-  return (method: string, params: Record<string, unknown>) =>
-    Promise.resolve(answer(method, params));
+  return (method, params) => Promise.resolve(answer(method, params));
 }
 
-/** A finger lands on the looked up node, and the app learns the ways there. */
-async function landedOver(
-  looked: Looked,
-  hidden: ReadonlyMap<object, HiddenRoot>,
-  handed: unknown[][],
-): Promise<EmbedScroll> {
-  const scroll = new EmbedScroll(pageDebugger(looked, hidden, handed), "linux");
+/** The script of an embedded page, run over the test's own document. */
+const realPage = () =>
+  pageOver({ Element, ShadowRoot, getComputedStyle, document }, 0, 1);
+
+/** A finger lands on the debugger's node 1, and the app learns the ways there. */
+async function landedOver(ask: PageDebugger): Promise<EmbedScroll> {
+  const scroll = new EmbedScroll(ask, "linux");
   scroll.begin(PAGE, { backendNodeId: 1, frameId: "frame" });
   scroll.tell("touchStart", [at(0, 100, 200)], 1, 2);
   report(scroll, ["landed 1000 0"]);
@@ -1387,9 +1395,7 @@ async function landedOver(
 }
 
 /** The ways on which the app sends a finger's place ahead over that node. */
-async function openWaysOver(
-  arrange: (hidden: Map<object, HiddenRoot>) => Looked,
-): Promise<string[]> {
+async function openWaysOver(arrange: () => Node): Promise<string[]> {
   const open: string[] = [];
   for (const [way, x, y] of [
     ["up", 0, -30],
@@ -1398,8 +1404,9 @@ async function openWaysOver(
     ["right", 30, 0],
   ] as const) {
     document.body.innerHTML = "";
-    const hidden = new Map<object, HiddenRoot>();
-    const scroll = await landedOver(arrange(hidden), hidden, []);
+    const scroll = await landedOver(
+      pageDebugger(arrange(), new Map(), realPage().context),
+    );
     if (scroll.shareAhead(x, y, 30, 0) !== null) open.push(way);
   }
   return open;
@@ -1412,7 +1419,7 @@ function scroller(parent: Element, style: string, scrolledTo: number): Element {
   Object.defineProperties(element, {
     clientHeight: { value: 100 },
     scrollHeight: { value: 500 },
-    scrollTop: { value: scrolledTo },
+    scrollTop: { value: scrolledTo, writable: true },
     clientWidth: { value: 100 },
     scrollWidth: { configurable: true, value: 100 },
     scrollLeft: { value: 0 },
@@ -1422,9 +1429,6 @@ function scroller(parent: Element, style: string, scrolledTo: number): Element {
 
 const child = (parent: Element): Element =>
   parent.appendChild(document.createElement("div"));
-
-/** The finger's node, in a page that stays as it is. */
-const still = (under: Node): Looked => ({ under, listed: () => undefined });
 
 describe("the ways an embedded page is asked about", () => {
   beforeEach(() => {
@@ -1440,29 +1444,27 @@ describe("the ways an embedded page is asked about", () => {
     {
       where: "a list in its middle",
       open: ["up", "down"],
-      arrange: () => still(child(scroller(document.body, "", 100))),
+      arrange: () => child(scroller(document.body, "", 100)),
     },
     {
       where: "a list at its start",
       open: ["up"],
-      arrange: () => still(child(scroller(document.body, "", 0))),
+      arrange: () => child(scroller(document.body, "", 0)),
     },
     {
       where: "a list at its end",
       open: ["down"],
-      arrange: () => still(child(scroller(document.body, "", 400))),
+      arrange: () => child(scroller(document.body, "", 400)),
     },
     {
       where: "a contained list at its end, in a list with room",
       open: ["down"],
       arrange: () =>
-        still(
-          child(
-            scroller(
-              scroller(document.body, "", 100),
-              "overscroll-behavior-y: contain",
-              400,
-            ),
+        child(
+          scroller(
+            scroller(document.body, "", 100),
+            "overscroll-behavior-y: contain",
+            400,
           ),
         ),
     },
@@ -1470,7 +1472,7 @@ describe("the ways an embedded page is asked about", () => {
       where: "a list turned by 180 degrees",
       open: [],
       arrange: () =>
-        still(child(scroller(document.body, `transform: ${HALF_TURN}`, 100))),
+        child(scroller(document.body, `transform: ${HALF_TURN}`, 100)),
     },
     {
       where: "a list in a turned box",
@@ -1478,28 +1480,15 @@ describe("the ways an embedded page is asked about", () => {
       arrange: () => {
         const turned = child(document.body);
         turned.setAttribute("style", `transform: ${HALF_TURN}`);
-        return still(child(scroller(turned, "", 100)));
-      },
-    },
-    {
-      where: "text slotted into a closed root in a list",
-      open: [],
-      arrange: (hidden: Map<object, HiddenRoot>) => {
-        const host = child(scroller(document.body, "", 100));
-        const root = host.attachShadow({ mode: "closed" });
-        root.appendChild(document.createElement("slot"));
-        hidden.set(host, { type: "closed", root });
-        return still(host.appendChild(document.createTextNode("words")));
+        return child(scroller(turned, "", 100));
       },
     },
     {
       where: "an `<iframe>` in a list",
       open: [],
       arrange: () =>
-        still(
-          scroller(document.body, "", 100).appendChild(
-            document.createElement("iframe"),
-          ),
+        scroller(document.body, "", 100).appendChild(
+          document.createElement("iframe"),
         ),
     },
     {
@@ -1510,7 +1499,7 @@ describe("the ways an embedded page is asked about", () => {
           document.createElement("input"),
         );
         slider.type = "range";
-        return still(slider);
+        return slider;
       },
     },
     {
@@ -1519,16 +1508,7 @@ describe("the ways an embedded page is asked about", () => {
       arrange: () => {
         const sideways = child(scroller(document.body, "", 100));
         sideways.setAttribute("style", "touch-action: pan-x");
-        return still(sideways);
-      },
-    },
-    {
-      where: "a list, once a box was put on the way after it was looked up",
-      open: [],
-      arrange: () => {
-        const list = scroller(document.body, "", 100);
-        const under = child(list);
-        return { under, listed: () => child(list).appendChild(under) };
+        return sideways;
       },
     },
     {
@@ -1541,7 +1521,7 @@ describe("the ways an embedded page is asked about", () => {
           100,
         );
         Object.defineProperty(list, "scrollWidth", { value: 500 });
-        return still(child(list));
+        return child(list);
       },
     },
     {
@@ -1554,28 +1534,353 @@ describe("the ways an embedded page is asked about", () => {
           document.createElement("iframe"),
         ).contentDocument;
         if (inner === null) throw new Error("expected a frame page");
-        return still(child(scroller(inner.body, "", 100)));
+        return child(scroller(inner.body, "", 100));
       },
     },
   ])("are $open over $where", async ({ arrange, open }) => {
     await expect(openWaysOver(arrange)).resolves.toEqual(open);
   });
 
+  /** A closed root on `host`, with a list in its middle around what it holds. */
+  function listInClosedRoot(host: Element) {
+    const root = host.attachShadow({ mode: "closed" });
+    const list = scroller(document.body, "", 100);
+    root.appendChild(list);
+    return { root, list };
+  }
+
+  const words = () => document.createTextNode("words");
+  const slot = () => document.createElement("slot");
+
+  /**
+   * A finger goes up on `host`, the only one its events name, and the app looks
+   * its node up. Then `list` scrolls.
+   */
+  async function scrolledIn(
+    host: Element,
+    list: Element,
+    under: Node,
+    hidden: ReadonlyMap<Node, ShadowRoot>,
+  ) {
+    const page = realPage();
+    page.swipe([host, document.body, document], UP);
+    const ask = vi.fn(pageDebugger(under, hidden, page.context));
+    const scroll = await landedOver(ask);
+    list.scrollTop += ON.y;
+    list.dispatchEvent(new Event("scroll"));
+    return {
+      reports: page.reports,
+      isOpen: scroll.shareAhead(0, -30, 30, 0) !== null,
+      calls: ask.mock.calls.filter(
+        ([method]) => method === "Runtime.callFunctionOn",
+      ).length,
+    };
+  }
+
+  it("finds the ways of a list inside a closed root, and hears it, by one call for a finger inside too", async () => {
+    const host = child(document.body);
+    const { list } = listInClosedRoot(host);
+
+    await expect(
+      scrolledIn(host, list, child(list), new Map()),
+    ).resolves.toEqual({ reports: [LANDED, SCROLL], isOpen: true, calls: 1 });
+  });
+
+  it("finds the ways of a list inside a closed root, and hears it, by a second call for text slotted into it", async () => {
+    const host = child(document.body);
+    const { root, list } = listInClosedRoot(host);
+    list.appendChild(slot());
+    const under = host.appendChild(words());
+
+    await expect(
+      scrolledIn(host, list, under, new Map([[host, root]])),
+    ).resolves.toEqual({ reports: [LANDED, SCROLL], isOpen: true, calls: 2 });
+  });
+
+  it("finds the ways of a list around text in an element with a root of Chromium's own", async () => {
+    const host = child(scroller(document.body, "", 100));
+    // A stand-in: no script can make such a root, and Chromium calls it closed too.
+    Object.defineProperty(host, "localName", { value: "marquee" });
+    const root = host.attachShadow({ mode: "closed" });
+    root.appendChild(document.createElement("div")).appendChild(slot());
+    const under = host.appendChild(words());
+
+    const scroll = await landedOver(
+      pageDebugger(under, new Map([[host, root]]), realPage().context),
+    );
+
+    expect(scroll.shareAhead(0, -30, 30, 0)).not.toBeNull();
+  });
+
+  it("finds the ways of a list inside a closed root by a third call when another closed root hands its slot on to it", async () => {
+    const outer = child(document.body);
+    const outerRoot = outer.attachShadow({ mode: "closed" });
+    const inner = child(document.body);
+    outerRoot.appendChild(inner).appendChild(slot());
+    const { root: innerRoot, list } = listInClosedRoot(inner);
+    list.appendChild(slot());
+    const under = outer.appendChild(words());
+
+    await expect(
+      scrolledIn(
+        outer,
+        list,
+        under,
+        new Map([
+          [outer, outerRoot],
+          [inner, innerRoot],
+        ]),
+      ),
+    ).resolves.toEqual({ reports: [LANDED, SCROLL], isOpen: true, calls: 3 });
+  });
+
   it.each([
-    { type: "closed", isHanded: true },
-    { type: "user-agent", isHanded: false },
-  ] as const)(
-    "hands the page's script a $type root around the finger: $isHanded",
-    async ({ type, isHanded }) => {
-      const host = child(document.body);
-      // A stand-in: no script can make a root of Chromium's own.
+    {
+      what: "has no slot for the finger's node",
+      hasSlot: false,
+      isGone: false,
+    },
+    { what: "can't be looked up", hasSlot: true, isGone: true },
+  ])(
+    "gives no ways over a list around a closed root that $what",
+    async ({ hasSlot, isGone }) => {
+      const host = child(scroller(document.body, "", 100));
       const root = host.attachShadow({ mode: "closed" });
-      const under = host.appendChild(document.createTextNode("words"));
-      const handed: unknown[][] = [];
+      if (hasSlot) root.appendChild(slot());
+      const under = host.appendChild(words());
+      const ask = pageDebugger(
+        under,
+        new Map([[host, root]]),
+        realPage().context,
+      );
 
-      await landedOver(still(under), new Map([[host, { type, root }]]), handed);
+      const scroll = await landedOver((method, params) =>
+        isGone && method === "DOM.resolveNode" && params["backendNodeId"] !== 1
+          ? Promise.reject(new Error("No node with given id found"))
+          : ask(method, params),
+      );
 
-      expect(handed).toEqual([isHanded ? [root] : []]);
+      expect(scroll.shareAhead(0, -30, 30, 0)).toBeNull();
+    },
+  );
+
+  it("lets a step past the slop wait for Chromium where the page tells its ways before the landing", async () => {
+    const under = child(scroller(document.body, "", 100));
+    const scroll = new EmbedScroll(
+      pageDebugger(under, new Map(), realPage().context),
+      "linux",
+    );
+    scroll.begin(PAGE, { backendNodeId: 1, frameId: "frame" });
+    scroll.tell("touchStart", [at(0, 100, 200)], 1, 2);
+    await vi.advanceTimersByTimeAsync(0);
+    const askedAt = performance.now();
+
+    expect(scroll.shareAhead(0, -30, 30, 0)).not.toBeNull();
+    const waited = scroll
+      .whenAnswered()
+      .then(() => performance.now() - askedAt);
+    // A busy page reports the finger only with its next frame.
+    await vi.advanceTimersByTimeAsync(35);
+    report(scroll, ["landed 1000 0", "taken 1000 0"]);
+
+    await expect(waited).resolves.toBe(35);
+    expect(scroll.tell("touchMove", [at(0, 100, 170)], 1.02, 2).points).toEqual(
+      [at(0, 100, 185)],
+    );
+  });
+
+  it("knows the ways over a plain list after three answers in a row, on which a step past the slop waits", async () => {
+    const FRAME_MS = 35;
+    const under = child(scroller(document.body, "", 400));
+    const ask = pageDebugger(under, new Map(), realPage().context);
+    // A busy page answers once a frame.
+    const scroll = new EmbedScroll(async (method, params) => {
+      const answer = await ask(method, params);
+      await new Promise((resolve) => setTimeout(resolve, FRAME_MS));
+      return answer;
+    }, "linux");
+    scroll.begin(PAGE, { backendNodeId: 1, frameId: "frame" });
+    const askedAt = performance.now();
+
+    // The list is at its end, so the step goes as soon as that is known.
+    expect(scroll.shareAhead(0, -30, 30, 0)).not.toBeNull();
+    const waited = scroll
+      .whenAnswered()
+      .then(() => performance.now() - askedAt);
+    await vi.advanceTimersByTimeAsync(150);
+
+    await expect(waited).resolves.toBe(3 * FRAME_MS);
+  });
+
+  const CREATED = "Runtime.executionContextCreated";
+  const DESTROYED = "Runtime.executionContextDestroyed";
+  const CLEARED = "Runtime.executionContextsCleared";
+  /** What Chromium says of a new world. */
+  const world = (id: number, name: string, frameId: string) => ({
+    context: { id, name, auxData: { frameId, isDefault: name === "" } },
+  });
+  const scripts = (id: number) => world(id, "traycerEmbedScroll", "frame");
+
+  /** A page whose script's worlds the app hears of, and what it is asked. */
+  function toldPage(
+    under: Node,
+    hidden: ReadonlyMap<Node, ShadowRoot>,
+    during: (method: string, count: number, scroll: EmbedScroll) => void,
+  ) {
+    const asked: string[] = [];
+    const ask = pageDebugger(under, hidden, realPage().context);
+    const scroll: EmbedScroll = new EmbedScroll(async (method, params) => {
+      const on = params["executionContextId"];
+      if (method !== "Runtime.releaseObjectGroup")
+        asked.push(typeof on === "number" ? `${method} ${on}` : method);
+      const answer = await ask(method, params);
+      during(method, asked.length, scroll);
+      return answer;
+    }, "linux");
+    const land = async () => {
+      asked.length = 0;
+      scroll.begin(PAGE, { backendNodeId: 1, frameId: "frame" });
+      scroll.tell("touchStart", [at(0, 100, 200)], 1, 2);
+      report(scroll, ["landed 1000 0"]);
+      await vi.advanceTimersByTimeAsync(0);
+      return scroll.shareAhead(0, -30, 30, 0) !== null;
+    };
+    return { scroll, asked, land };
+  }
+  const nothing = () => undefined;
+  const ASKS = [
+    "Page.createIsolatedWorld",
+    "DOM.resolveNode 3",
+    "Runtime.callFunctionOn",
+  ];
+  const knows = (id: number) => [
+    `DOM.resolveNode ${id}`,
+    "Runtime.callFunctionOn",
+  ];
+
+  it.each([
+    { heard: "nothing", events: [], asked: ASKS },
+    {
+      heard: "that the script's world is there",
+      events: [[CREATED, scripts(7)]],
+      asked: knows(7),
+    },
+    {
+      heard: "that it went away",
+      events: [
+        [CREATED, scripts(7)],
+        [DESTROYED, { executionContextId: 7 }],
+      ],
+      asked: ASKS,
+    },
+    {
+      heard: "that another world went away",
+      events: [
+        [CREATED, scripts(7)],
+        [DESTROYED, { executionContextId: 6 }],
+      ],
+      asked: knows(7),
+    },
+    {
+      heard: "of a new document in the frame",
+      events: [
+        [CREATED, scripts(7)],
+        [DESTROYED, { executionContextId: 7 }],
+        [CREATED, scripts(8)],
+      ],
+      asked: knows(8),
+    },
+    {
+      heard: "that the page moved to another process",
+      events: [
+        [CREATED, scripts(7)],
+        [CLEARED, {}],
+        [CREATED, world(7, "", "frame")],
+      ],
+      asked: ASKS,
+    },
+    {
+      heard: "of the script's world in another frame",
+      events: [[CREATED, world(7, "traycerEmbedScroll", "other")]],
+      asked: ASKS,
+    },
+  ] as const)(
+    "are looked up in the script's own world once the app has heard $heard",
+    async ({ events, asked }) => {
+      const page = toldPage(
+        child(scroller(document.body, "", 100)),
+        new Map(),
+        nothing,
+      );
+      for (const [method, params] of events)
+        page.scroll.noteWorld(method, PAGE, params);
+
+      await expect(page.land()).resolves.toBe(true);
+
+      expect(page.asked).toEqual(asked);
+    },
+  );
+
+  it.each([
+    { left: "the page", leave: (scroll: EmbedScroll) => scroll.forget(PAGE) },
+    { left: "every page", leave: (scroll: EmbedScroll) => scroll.forgetAll() },
+  ])("are asked for anew once the debugger left $left", async ({ leave }) => {
+    const page = toldPage(
+      child(scroller(document.body, "", 100)),
+      new Map(),
+      nothing,
+    );
+    page.scroll.noteWorld(CREATED, PAGE, scripts(7));
+    leave(page.scroll);
+
+    await page.land();
+
+    expect(page.asked).toEqual(ASKS);
+  });
+
+  it("asks for the world where it hears of it only after the landing, and not at the next one", async () => {
+    const page = toldPage(
+      child(scroller(document.body, "", 100)),
+      new Map(),
+      (method, _count, scroll) => {
+        if (method === "Page.createIsolatedWorld")
+          scroll.noteWorld(CREATED, PAGE, scripts(3));
+      },
+    );
+    await expect(page.land()).resolves.toBe(true);
+    expect(page.asked).toEqual(ASKS);
+
+    await expect(page.land()).resolves.toBe(true);
+
+    expect(page.asked).toEqual(knows(3));
+  });
+
+  it.each([
+    { leaves: 1, asked: ["DOM.resolveNode 7"] },
+    { leaves: 2, asked: knows(7) },
+    { leaves: 3, asked: [...knows(7), "DOM.resolveNode 7"] },
+    {
+      leaves: 4,
+      asked: [...knows(7), "DOM.resolveNode 7", "Runtime.callFunctionOn"],
+    },
+  ])(
+    "are unsure, and no closed root is handed on, when the world leaves at answer $leaves",
+    async ({ leaves, asked }) => {
+      const host = child(scroller(document.body, "", 100));
+      const root = host.attachShadow({ mode: "closed" });
+      root.appendChild(slot());
+      const page = toldPage(
+        host.appendChild(words()),
+        new Map([[host, root]]),
+        (_method, count, scroll) => {
+          if (count === leaves) scroll.noteWorld(CLEARED, PAGE, {});
+        },
+      );
+      page.scroll.noteWorld(CREATED, PAGE, scripts(7));
+
+      await expect(page.land()).resolves.toBe(false);
+
+      expect(page.asked).toEqual(asked);
     },
   );
 });

@@ -6,10 +6,26 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  POOL_HOST_ID,
+  poolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { buildManifestFromRegistry } from "@traycer/protocol/framework/rpc-manifest";
 import type { FactoryDashboardTab } from "@traycer/protocol/host/factory-dashboard";
+import {
+  DASHBOARD_EPIC_ID,
+  DASHBOARD_NOW,
+  DASHBOARD_TASK_TITLE,
+} from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import {
   BUILT_IN_TABS,
   builtInTab,
+  createDashboardHost,
+  DASHBOARD_METHODS,
   ownTab,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import {
@@ -18,6 +34,11 @@ import {
   resetTaskDashboard,
   type RenderedTaskDashboard,
 } from "@/components/factory-dashboard/__tests__/render-task-dashboard";
+import { TaskDashboardDialog } from "@/components/factory-dashboard/task-dashboard-dialog";
+import { computerLocalHomeRow } from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 afterEach(resetTaskDashboard);
 
@@ -381,4 +402,86 @@ describe("Reset all tabs", () => {
       screen.queryByRole("dialog", { name: /^Reset all tabs/ }),
     ).toBeNull();
   });
+});
+
+it("a task made today has no daily bars yet, also when its session does not say when it was made", async () => {
+  const cloudEntry = poolHostDirectoryEntry("wss://pool.test/rpc");
+  if (cloudEntry === null) throw new Error("no cloud entry");
+  const cloud = createDashboardHost({
+    tabs: BUILT_IN_TABS,
+    overrides: {
+      "epic.getTaskContexts": () => ({
+        tasks: {
+          [DASHBOARD_EPIC_ID]: {
+            status: "found",
+            task: computerLocalHomeRow({
+              id: DASHBOARD_EPIC_ID,
+              title: DASHBOARD_TASK_TITLE,
+              recentAt: DASHBOARD_NOW,
+              pinned: false,
+              userId: "dashboard-viewer",
+              createdAt: DASHBOARD_NOW,
+              updatedAt: DASHBOARD_NOW,
+            }),
+          },
+        },
+      }),
+    },
+  });
+  const cloudSpine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (id) => (id === POOL_HOST_ID ? cloudEntry : null),
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "cloud-dashboard",
+      handlers: cloud.handlers,
+    }),
+  });
+  cloudSpine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+  );
+  const newest = buildManifestFromRegistry(hostRpcRegistry);
+  const cloudMethods = [...DASHBOARD_METHODS, "epic.getTaskContexts"] as const;
+  recordNegotiatedHostManifest(
+    POOL_HOST_ID,
+    Object.fromEntries(cloudMethods.map((method) => [method, newest[method]])),
+  );
+
+  // The app's own computer is different and does not know this task's record.
+  await renderTaskDashboard({
+    ...DASHBOARD_DEFAULTS,
+    tabs: BUILT_IN_TABS,
+    methods: DASHBOARD_METHODS,
+    surface: {
+      kind: "elements",
+      elements: (
+        <TaskDashboardDialog
+          epicId={DASHBOARD_EPIC_ID}
+          viewTabId="tab-1"
+          hostId={POOL_HOST_ID}
+          client={cloudSpine.createRequester(cloudEntry)}
+          open
+          onOpenChange={() => undefined}
+          initialTabId={null}
+          sandboxId={null}
+          onSandboxBack={() => undefined}
+        />
+      ),
+    },
+  });
+  const summary = await screen.findByTestId("factory-widget-workSummary");
+  await within(summary).findByRole("slider");
+
+  act(() =>
+    __getOpenEpicRegistryForTests()
+      .peek(DASHBOARD_EPIC_ID)
+      ?.store.setState({ snapshotMeta: null }),
+  );
+
+  expect(
+    await within(summary).findByText("Daily bars start tomorrow."),
+  ).toBeDefined();
+  expect(within(summary).queryByRole("slider")).toBeNull();
 });

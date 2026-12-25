@@ -67,6 +67,7 @@ import {
   hasForeignFrame,
 } from "./guest-embed-question";
 import { isViewerWheel } from "./viewer-wheel";
+import { RefusedTap, type RefusedTapClick } from "./refused-tap";
 import { windowTouchOf } from "./window-touch";
 import { UnansweredInput } from "./unanswered-input";
 import { FileChooserInterception } from "./file-chooser-interception";
@@ -201,6 +202,7 @@ export class BrowserDebugSession {
   /** The person's own, apart from the pages an agent presses in. */
   private readonly personFrames: BrowserPointerFrames;
   private readonly touchFrames: DesktopTouchFrames;
+  private readonly refusedTap = new RefusedTap();
   private readonly touchZoom: DesktopTouchZoom;
   private readonly touchGestures: DesktopTouchGestures;
   private readonly zoomedDrag: DesktopZoomedDrag;
@@ -468,6 +470,7 @@ export class BrowserDebugSession {
   /** The tab shows another document, and none of its embedded pages is left. */
   notifyDocumentCommitted(): void {
     this.touchGestures.documentCommitted();
+    this.refusedTap.forget();
     for (const sessionId of Array.from(this.documentEnds.keys()))
       this.endDocument(sessionId);
     void this.touchFrames.cancelActiveTouch();
@@ -1243,7 +1246,14 @@ export class BrowserDebugSession {
       if (target.kind === "root" && command.kind === "cdpDispatchTouchEvent") {
         let outcome: DesktopTouchDispatchOutcome = {};
         await dispatchCuratedCdp(async (method, params) => {
-          const isStart = await this.awaitTouchStart(command);
+          const held = this.refusedTap.take(command, command.timestamp);
+          if (held === "refused") {
+            this.touchFrames.noteRefused(command.touchPoints);
+            throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+          }
+          if (held === "kept") return {};
+          const start = await this.awaitTouchStart(command, issuedAt);
+          if (start === "held") return {};
           try {
             outcome = await this.touchFrames.inTurn(
               command.type,
@@ -1264,7 +1274,7 @@ export class BrowserDebugSession {
             this.touchGestures.touchFailed(command);
             throw error;
           } finally {
-            if (isStart) this.touchFrames.setStarting(false);
+            if (start === "first") this.touchFrames.setStarting(false);
           }
           return {};
         }, command);
@@ -1375,16 +1385,23 @@ export class BrowserDebugSession {
     }
   }
 
+  /** A tap that {@link awaitTouchStart} held and has since lifted, to click. */
+  takeRefusedTap(): RefusedTapClick | null {
+    return this.refusedTap.takeClick();
+  }
+
   /**
-   * Waits until a first finger may go to the page. False for any other step.
-   * One that another tab keeps out for too long is refused as if its page had
-   * gone: the host then drops the whole press, and nothing else.
+   * Waits until a first finger may go to the page: "other" for any other step.
+   * One that another tab keeps out for too long is "held" when it is alone, for
+   * {@link RefusedTap}. Any other is refused as if its page had gone: the host
+   * then drops the whole press, and nothing else.
    */
   private async awaitTouchStart(
-    command: Pick<DesktopTouchInput, "type" | "touchPoints">,
-  ): Promise<boolean> {
+    command: DispatchTouchCommand,
+    issuedAt: number,
+  ): Promise<"first" | "held" | "other"> {
     if (command.type !== "touchStart" || this.touchFrames.hasFinger())
-      return false;
+      return "other";
     if (this.touchFrames.isRefusedAddition(command.touchPoints)) {
       this.touchFrames.noteRefused(command.touchPoints);
       throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
@@ -1394,10 +1411,7 @@ export class BrowserDebugSession {
     const end = performance.now() + OTHER_TAB_WAIT_MS;
     while (!this.touchFrames.takeWindow()) {
       const remaining = end - performance.now();
-      if (remaining <= 0) {
-        this.touchFrames.noteRefused(command.touchPoints);
-        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
-      }
+      if (remaining <= 0) return this.holdRefusedStart(command, issuedAt);
       const stop = AbortSignal.any([
         this.attachmentEnd.signal,
         this.sessionEnd.signal,
@@ -1406,15 +1420,22 @@ export class BrowserDebugSession {
         windowTouchOf(this.webContents).whenLeft(remaining, stop),
         "Browser debugger detached during command",
       );
-      if (!hasLeft) {
-        this.touchFrames.noteRefused(command.touchPoints);
-        throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
-      }
+      if (!hasLeft) return this.holdRefusedStart(command, issuedAt);
       await this.touchStartHeld();
     }
     if (this.touchFrames.hasLeft()) void this.settleTouch();
     this.touchFrames.setStarting(true);
-    return true;
+    return "first";
+  }
+
+  private holdRefusedStart(
+    command: DispatchTouchCommand,
+    issuedAt: number,
+  ): "held" {
+    if (this.refusedTap.hold(command, command.timestamp, issuedAt))
+      return "held";
+    this.touchFrames.noteRefused(command.touchPoints);
+    throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
   }
 
   private async touchStartHeld(): Promise<void> {
@@ -1476,7 +1497,8 @@ export class BrowserDebugSession {
         timestamp: ahead.seconds,
       };
       // Not waited for: a busy page takes its time to answer the step itself.
-      void this.dispatchAimedTouch(
+      let isAheadAnswered = false;
+      const aheadAnswer = this.dispatchAimedTouch(
         route,
         aheadCommand,
         method,
@@ -1484,25 +1506,45 @@ export class BrowserDebugSession {
         issuedAt,
         around,
         refusal,
-      )
-        .catch(() => undefined)
-        .finally(() => this.touchFrames.noteWent(aheadCommand));
+      ).finally(() => {
+        isAheadAnswered = true;
+        this.touchFrames.noteWent(aheadCommand);
+      });
+      void aheadAnswer.catch(() => undefined);
       const goesOn = await this.touchFrames.whenEmbedAnswered();
-      try {
-        ensureSendable();
-        if (!goesOn) throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
-        return await this.dispatchAimedTouch(
-          route,
-          command,
-          method,
-          params,
-          issuedAt,
-          around,
-          refusal,
-        );
-      } finally {
-        this.touchFrames.noteWent(rawTouchInput);
-      }
+      const sendHeld = async (): Promise<DesktopTouchDispatchOutcome> => {
+        try {
+          ensureSendable();
+          if (!goesOn) throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+          return await this.dispatchAimedTouch(
+            route,
+            command,
+            method,
+            params,
+            issuedAt,
+            around,
+            refusal,
+          );
+        } finally {
+          this.touchFrames.noteWent(rawTouchInput);
+        }
+      };
+      if (isAheadAnswered) return sendHeld();
+      // The host sends what waits behind this step once it is answered. After
+      // the second answer a page around can scroll already, and of steps that
+      // come then all but the last are left out: a flick would not glide on.
+      const heldWent = this.touchFrames.whenHeldStepWent();
+      const heldAnswer = sendHeld();
+      return Promise.race([
+        heldAnswer,
+        Promise.all([aheadAnswer, heldWent]).then(
+          ([outcome]) => {
+            this.touchFrames.noteUnanswered(heldAnswer);
+            return outcome;
+          },
+          () => heldAnswer,
+        ),
+      ]);
     }
     // Not before `stepAhead`: it has to hear of this finger's lift too.
     if (this.touchGestures.hasTakenFinger(command)) {
@@ -2800,6 +2842,8 @@ export class BrowserDebugSession {
     } else if (event.method === "Page.frameDetached") {
       this.frameRoutes.handleFrameDetached(event.params, event.sessionId);
     }
+    if (event.sessionId !== undefined)
+      this.touchFrames.noteWorld(event.method, event.sessionId, event.params);
     if (event.method === "Runtime.bindingCalled") {
       if (event.sessionId !== undefined)
         this.touchFrames.noteBindingCalled(event.sessionId, event.params);

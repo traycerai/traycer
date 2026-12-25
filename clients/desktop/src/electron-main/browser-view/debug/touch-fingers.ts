@@ -241,12 +241,14 @@ export class TouchFingers {
       points.some(({ id }) => id === kept)
     )
       this.stale = new Map(this.stale).set(this.page, kept);
-    // Without names, Chromium lifts them where it was told that they are.
+    // Without names, Chromium lifts them where it was told that they are; with
+    // two or more, it places higher ones by the lowest unless told nearer.
     const isMisplaced =
       type === "touchEnd" &&
       points.length === 0 &&
       scale !== 1 &&
-      fingers.some(({ place, told }) => !isNear(place, told));
+      (fingers.length > 1 ||
+        fingers.some(({ place, told }) => !isNear(place, told)));
     const places = fingers.map(({ place }) => place);
     let lifted = isMisplaced ? places : points;
     // Chromium places those that stay by the finger that leaves, as far from it as
