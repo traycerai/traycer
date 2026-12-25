@@ -165,6 +165,7 @@ function usedBy(
     installKey: "install-sentry",
     connectedBy: null,
     bots,
+    more: 0,
   };
 }
 

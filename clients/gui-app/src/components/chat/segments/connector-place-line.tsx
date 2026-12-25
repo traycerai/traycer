@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
-import { heardPlaceFirst } from "@/components/chat/external-sender-label";
+import {
+  heardPlace,
+  heardPlaceFirst,
+} from "@/components/chat/external-sender-label";
 import { useOutsideBot } from "@/components/chat/outside-bot";
 import type { CourierPlace } from "@/components/courier/courier-places";
 import { openBotListening } from "@/components/task-bots/bot-settings-dialog-store";
@@ -10,8 +13,9 @@ import { Button } from "@/components/ui/button";
 import { displayTitle } from "@/lib/display-title";
 
 /**
- * Where a bot gave a place outside to a worker or a thread: one quiet row,
- * "#sentry-alerts → Sentry triage", which opens what the bot hears there.
+ * Where a bot gave a place outside to a worker or a thread, "#sentry-alerts →
+ * Sentry triage", or what it hears there itself, "Mentions, all of #alerts":
+ * one quiet row, which opens what the bot hears in that service.
  */
 export function ConnectorPlaceLine(props: {
   readonly line: CourierPlace;
@@ -19,17 +23,20 @@ export function ConnectorPlaceLine(props: {
   const { line } = props;
   const bot = useOutsideBot();
   const { data: provider } = connectorProviderIdSchema.safeParse(line.provider);
+  const { receiver, thread, threadTitle } = line;
+  const place = { ...line.place, thread, threadTitle };
   const words = (
     <>
       <ExternalProviderMark provider={line.provider} />
       <span className="min-w-0 truncate">
-        {heardPlaceFirst({
-          ...line.place,
-          thread: line.thread,
-          threadTitle: line.threadTitle,
-        })}{" "}
-        <span aria-label="to">→</span>{" "}
-        {displayTitle(line.receiver?.name ?? "", "agent")}
+        {receiver === null ? (
+          <>Mentions, all of {heardPlace(place)}</>
+        ) : (
+          <>
+            {heardPlaceFirst(place)} <span aria-label="to">→</span>{" "}
+            {displayTitle(receiver.name, "agent")}
+          </>
+        )}
       </span>
     </>
   );

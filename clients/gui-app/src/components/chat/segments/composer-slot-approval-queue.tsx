@@ -6,7 +6,9 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { RequestAsker } from "@/components/chat/segments/request-asker";
 import { RequestCommand } from "@/components/chat/segments/request-shell";
+import { useRunningTurnMessage } from "@/components/chat/segments/use-request-session";
 import { ToolInputPanel } from "@/components/chat/segments/tool-input-panel";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -286,6 +288,7 @@ function ApprovalRow(props: ApprovalRowProps) {
   const input = deriveToolInputDetail(approval.toolName, approval.input);
   const post = askedPost(approval.toolName, approval.description);
   const reviewing = approval.reviewing;
+  const askedIn = useRunningTurnMessage(approval.approvalId);
   // The stage line this row shows itself: none while the card's header is
   // already showing it, and none once the judge has handed the row over.
   const rowStage = props.stageInHeader ? null : reviewing;
@@ -332,6 +335,7 @@ function ApprovalRow(props: ApprovalRowProps) {
       approval.displayFacts.length > 0 ? (
         <ApprovalDisplayFacts facts={approval.displayFacts} />
       ) : null}
+      <RequestAsker messageId={askedIn} />
       {props.leftOutOfApproveAll ? (
         <p
           className="m-0 text-ui-xs text-muted-foreground"

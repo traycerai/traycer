@@ -47,22 +47,42 @@ async function readPlaces(
     .page;
 }
 
+/** An older server refuses the field, so it is left out where it says nothing. */
+function sourceOf(
+  provider: PlacesProvider,
+  installKey: string | null,
+): Pick<ConnectorPlacesQuery, "provider" | "installKey"> {
+  return installKey === null ? { provider } : { provider, installKey };
+}
+
 /**
  * The places and threads of one service whose level somebody set or asked
  * for. Null: this server has no such list. The bot changes levels too, and
- * nothing tells the app, so every opening reads again.
+ * nothing tells the app, so every opening reads again. `installKey` narrows
+ * them to one of the Discord servers a bot is in.
  */
 export function useBotSetPlacesQuery(
   bot: ConnectorBotKey,
   provider: PlacesProvider,
+  installKey: string | null,
   enabled: boolean,
 ): UseQueryResult<ConnectorPlacesResponse | null> {
   const viewer = useBotConnectorViewer();
   return useQuery(
     queryOptions<ConnectorPlacesResponse | null>({
-      queryKey: botConnectorQueryKeys.places(viewer, bot, provider, "set"),
+      queryKey: botConnectorQueryKeys.places(
+        viewer,
+        bot,
+        { provider, installKey },
+        "set",
+      ),
       meta: signInReadMeta(viewer.userId, null),
-      queryFn: () => readPlaces(viewer, { ...bot, provider, view: "set" }),
+      queryFn: () =>
+        readPlaces(viewer, {
+          ...bot,
+          ...sourceOf(provider, installKey),
+          view: "set",
+        }),
       enabled: enabled && viewer.ready,
       retry: retryBotConnectorRead,
       staleTime: 0,
@@ -74,6 +94,7 @@ export function useBotSetPlacesQuery(
 export function useBotAllPlacesQuery(
   bot: ConnectorBotKey,
   provider: PlacesProvider,
+  installKey: string | null,
 ): UseInfiniteQueryResult<BotPlacesPages> {
   const viewer = useBotConnectorViewer();
   return useInfiniteQuery(
@@ -84,12 +105,17 @@ export function useBotAllPlacesQuery(
       readonly unknown[],
       string | null
     >({
-      queryKey: botConnectorQueryKeys.places(viewer, bot, provider, "all"),
+      queryKey: botConnectorQueryKeys.places(
+        viewer,
+        bot,
+        { provider, installKey },
+        "all",
+      ),
       meta: signInReadMeta(viewer.userId, null),
       queryFn: async ({ pageParam }) => {
         const page = await readPlaces(viewer, {
           ...bot,
-          provider,
+          ...sourceOf(provider, installKey),
           view: "all",
           ...(pageParam === null ? {} : { cursor: pageParam }),
         });
@@ -111,6 +137,7 @@ interface PressedLevel {
   readonly viewer: BotConnectorViewer;
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  readonly installKey: string | null;
   readonly row: ConnectorPlaceRow;
 }
 
@@ -129,7 +156,7 @@ function withRow(
 
 async function saveLevel(
   level: ListeningLevel,
-  { queryClient, viewer, bot, provider, row }: PressedLevel,
+  { queryClient, viewer, bot, provider, installKey, row }: PressedLevel,
 ): Promise<ConnectorPlaceRow> {
   try {
     const { place: saved } = await sendBotConnectorRead(viewer, {
@@ -144,11 +171,21 @@ async function saveLevel(
       },
     });
     queryClient.setQueryData<ConnectorPlacesResponse | null>(
-      botConnectorQueryKeys.places(viewer, bot, provider, "set"),
+      botConnectorQueryKeys.places(
+        viewer,
+        bot,
+        { provider, installKey },
+        "set",
+      ),
       (page) => (page ? withRow(page, saved) : page),
     );
     queryClient.setQueryData<BotPlacesPages>(
-      botConnectorQueryKeys.places(viewer, bot, provider, "all"),
+      botConnectorQueryKeys.places(
+        viewer,
+        bot,
+        { provider, installKey },
+        "all",
+      ),
       (all) =>
         all && {
           ...all,
@@ -170,6 +207,7 @@ async function saveLevel(
 export function useBotPlaceLevelSave(
   bot: ConnectorBotKey,
   provider: PlacesProvider,
+  installKey: string | null,
   row: ConnectorPlaceRow,
 ): UseMutationResult<ConnectorPlaceRow, Error, ListeningLevel> {
   const viewer = useBotConnectorViewer();
@@ -179,7 +217,7 @@ export function useBotPlaceLevelSave(
     Error,
     ListeningLevel,
     PressedLevel
-  >(() => ({ queryClient, viewer, bot, provider, row }), {
+  >(() => ({ queryClient, viewer, bot, provider, installKey, row }), {
     mutationKey: botConnectorMutationKeys.savePlaceLevel(
       viewer,
       bot,

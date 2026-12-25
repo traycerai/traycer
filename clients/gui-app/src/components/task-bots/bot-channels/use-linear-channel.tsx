@@ -56,7 +56,7 @@ export function useLinearChannel(
   return {
     provider: "linear",
     disabled:
-      (choice === null || toAsk !== null ? args.addLocked : args.locked) ||
+      (choice === null || toAsk !== null ? args.connectLocked : args.locked) ||
       mentions.pending ||
       mentions.names.opening,
     onPress: () => {

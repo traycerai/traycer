@@ -51,6 +51,11 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
 const UNNAMED_BOT = "unnamed-bot";
+const discordPrefix = ["bot-connector-settings", "discord"] as const;
+const discordServersPrefix = [
+  "bot-connector-settings",
+  "discord-servers",
+] as const;
 const taskChatServicesPrefix = [
   "bot-connector-settings",
   "task-chat-services",
@@ -202,6 +207,25 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  teamsApp: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "teams-app",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  /** The teams its picker offers, which moves with none of its writes. */
+  teamsAppChoices: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "teams-app-choices",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   chatServices: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -211,18 +235,40 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
-  /** `set`: what somebody set or asked for. `all`: every place and thread. */
+  /** An environment's Discord servers, with every bot in them. */
+  discordServers: (
+    scope: BotConnectorReadScope,
+    environmentId: string | null,
+  ): readonly unknown[] => [
+    ...discordServersPrefix,
+    ...scopeParts(scope),
+    environmentId,
+  ],
+  /** The Discord servers of the bot's environment, and the bot in them. */
+  discord: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    ...discordPrefix,
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  /**
+   * `set`: what somebody set or asked for. `all`: every place and thread.
+   * `installKey` names one of several connections, null all of the service.
+   */
   places: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
-    provider: string,
+    source: { readonly provider: string; readonly installKey: string | null },
     view: "set" | "all",
   ): readonly unknown[] => [
     "bot-connector-settings",
     "places",
     ...scopeParts(scope),
     ...botParts(bot),
-    provider,
+    source.provider,
+    source.installKey,
     view,
   ],
   /** Every service's audience, which an older server answers as one. */
@@ -328,13 +374,21 @@ export function isUnnamedBotRead(queryKey: readonly unknown[]): boolean {
   );
 }
 
+/** Whether a bot connector read is of Discord's servers. */
+export function isDiscordServersRead(queryKey: readonly unknown[]): boolean {
+  return (
+    queryKey[1] === discordPrefix[1] || queryKey[1] === discordServersPrefix[1]
+  );
+}
+
 /** What a read of `kind` that shows `bot` names after its kind. */
 function readOwner(
   kind: unknown,
   scope: BotConnectorReadScope,
   bot: ConnectorBotKey,
 ): readonly unknown[] {
-  if (kind === usagePrefix[1]) return scopeParts(scope);
+  if (kind === usagePrefix[1] || kind === discordServersPrefix[1])
+    return scopeParts(scope);
   if (kind === taskChatServicesPrefix[1]) {
     return [...scopeParts(scope), bot.taskId];
   }
@@ -395,10 +449,23 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.slackApp",
       hashAppQueryKey(botConnectorQueryKeys.slackApp(scope, bot)),
     ] as const,
+  writeTeamsApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.teamsApp",
+      hashAppQueryKey(botConnectorQueryKeys.teamsApp(scope, bot)),
+    ] as const,
   writeChatService: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
       "bot-connector-settings.writeChatService",
       hashAppQueryKey(botConnectorQueryKeys.chatServices(scope, bot)),
+    ] as const,
+  /** Any bot of an environment: the environment's servers are one list. */
+  writeDiscord: (scope: BotConnectorReadScope, environmentId: string | null) =>
+    [
+      "bot-connector-settings.writeDiscord",
+      hashAppQueryKey(
+        botConnectorQueryKeys.discordServers(scope, environmentId),
+      ),
     ] as const,
   endSlackWait: (scope: BotConnectorReadScope, environmentId: string) =>
     [
@@ -454,7 +521,12 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.savePlaceLevel",
       hashAppQueryKey(
-        botConnectorQueryKeys.places(scope, bot, provider, "all"),
+        botConnectorQueryKeys.places(
+          scope,
+          bot,
+          { provider, installKey: null },
+          "all",
+        ),
       ),
       at.place,
       at.thread,

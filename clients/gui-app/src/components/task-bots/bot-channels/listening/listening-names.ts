@@ -23,12 +23,30 @@ export function placeName(
 }
 
 /** What a sentence calls a row, which is a place or a thread of one. */
-export function rowName(
+function rowName(
   { thread, name, kind }: ConnectorPlaceRow,
   words: ListeningWords,
 ): string {
   if (thread === null) return placeName(name, kind);
   return name === "" ? words.unnamedThread : name;
+}
+
+/** What the service lists a place under, as a channel's team. */
+export function placeGroup({
+  thread,
+  group,
+}: ConnectorPlaceRow): string | null {
+  return thread === null && group ? group : null;
+}
+
+/** A row's name with its group's before it, for where no heading has that. */
+export function fullRowName(
+  row: ConnectorPlaceRow,
+  words: ListeningWords,
+): string {
+  const group = placeGroup(row);
+  const name = rowName(row, words);
+  return group === null ? name : `${group} › ${name}`;
 }
 
 /** A row's own first line. */

@@ -78,35 +78,41 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("@/hooks/environment/use-host-own-environment", () => ({
   useHostOwnEnvironment: () => ({ environmentId: "env-a", resolved: true }),
 }));
-vi.mock("@/hooks/environment/use-connector-services", () => ({
-  useConnectorServices: () => ({
-    isViewAllowed: () => workspace.allowed,
-    data: workspace.read
-      ? {
-          connectors: [
-            {
-              ...linearService(
-                {
-                  environmentId: "env-a",
-                  tools: {
-                    serverId: "server-1",
-                    updatedAt: "2026-12-12T08:30:00.000Z",
+vi.mock(
+  "@/hooks/environment/use-connector-services",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-connector-services")
+    >()),
+    useConnectorServices: () => ({
+      isViewAllowed: () => workspace.allowed,
+      data: workspace.read
+        ? {
+            connectors: [
+              {
+                ...linearService(
+                  {
+                    environmentId: "env-a",
+                    tools: {
+                      serverId: "server-1",
+                      updatedAt: "2026-12-12T08:30:00.000Z",
+                    },
+                    install: {
+                      installKey: "linear-install-1",
+                      ownershipGeneration: "generation-1",
+                      credentialRevision: 1,
+                    },
                   },
-                  install: {
-                    installKey: "linear-install-1",
-                    ownershipGeneration: "generation-1",
-                    credentialRevision: 1,
-                  },
-                },
-                LINEAR_CONNECTED,
-              ),
-              linear: { workspaceUrlKey: workspace.key, adminWait: null },
-            },
-          ],
-        }
-      : undefined,
+                  LINEAR_CONNECTED,
+                ),
+                linear: { workspaceUrlKey: workspace.key, adminWait: null },
+              },
+            ],
+          }
+        : undefined,
+    }),
   }),
-}));
+);
 
 setupBotChannelsHooks();
 

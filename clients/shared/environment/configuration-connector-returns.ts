@@ -74,6 +74,10 @@ export interface ConnectorReturnAdmission {
   readonly provider: ConnectorReturnProvider;
   /** The server can collect this service's tools and events approvals in one trip. */
   readonly continuesToEvents: boolean;
+  /** The service connects one Discord server beside another, for a named bot. */
+  readonly discordBots: boolean;
+  /** A Teams trip can connect bots' own apps. */
+  readonly teamsOwnApps: boolean;
 }
 
 function checked<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -189,6 +193,8 @@ export async function requireConnectorReturnCapability(
       capabilities.continuesToEvents === true &&
       eventsProvider !== null &&
       capabilities.providers.includes(eventsProvider),
+    discordBots: capabilities.discordBots === true,
+    teamsOwnApps: provider === "teams" && capabilities.teamsOwnApps === true,
   };
 }
 
@@ -260,6 +266,8 @@ async function readEnvelope(
         (provider === "mcp" && result.actionSnapshot.tools === null) ||
         (provider !== "mcp" &&
           provider !== "github" &&
+          // Bots' own Teams apps connect without the shared app's install.
+          provider !== "teams" &&
           result.actionSnapshot.install === null)))
   )
     throw new EnvironmentCloudError("unavailable", CLOUD_UNAVAILABLE_MESSAGE);

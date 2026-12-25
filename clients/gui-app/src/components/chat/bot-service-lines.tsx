@@ -247,6 +247,7 @@ function KeptServiceLines(props: {
       canEdit={canEdit}
       locked={locked}
       look="line"
+      server={null}
     >
       {({ standing, leave }) => (
         <KeptServiceLineBody

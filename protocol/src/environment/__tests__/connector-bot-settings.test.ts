@@ -88,6 +88,15 @@ describe("bot channels response", () => {
     });
   });
 
+  it.each([{}, { mayChange: true }, { mayChange: false }])(
+    "keeps whether the person may change them, for writer and reader: %o",
+    (told) => {
+      const answer = { channels: [NOT_CONNECTED], ...told };
+      expect(botChannelsResponseSchema.parse(answer)).toEqual(answer);
+      expect(botChannelsResponseReaderSchema.parse(answer)).toEqual(answer);
+    },
+  );
+
   it("accepts a not_connected entry that has exactly its two keys", () => {
     expect(
       botChannelsResponseSchema.parse({ channels: [NOT_CONNECTED] }),

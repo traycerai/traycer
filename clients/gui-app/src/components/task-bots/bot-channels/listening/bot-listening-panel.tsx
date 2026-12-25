@@ -10,7 +10,8 @@ import { ConnectorMarkImage } from "@/components/settings/environment/connector-
 import { ChannelSubmenu } from "@/components/task-bots/bot-channels/channel-submenu";
 import { ListeningLevelSelect } from "@/components/task-bots/bot-channels/listening/listening-level-select";
 import {
-  rowName,
+  fullRowName,
+  placeGroup,
   threadPlace,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
 import {
@@ -36,12 +37,21 @@ import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { cn } from "@/lib/utils";
 
-export interface BotListeningPanelProps {
+interface PlacesProps {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  /** One of the Discord servers the bot is in. Null: all of the service. */
+  readonly installKey: string | null;
+  /** Discord keeps messages that mention no bot from Traycer. */
+  readonly mentionsOnly: boolean;
+  readonly locked: boolean;
+}
+
+export interface BotListeningPanelProps extends PlacesProps {
+  /** How many teams the bot is in. Null for a service without teams. */
+  readonly teams: number | null;
   /** The row it hangs from; a phone's sheet needs none. */
   readonly anchor: HTMLElement | null;
-  readonly locked: boolean;
   /**
    * The service's own settings, between what the bot hears and who can message
    * it. A service without any leads with the people.
@@ -60,7 +70,8 @@ function focusOnMount(node: HTMLElement | null): void {
  * somebody set, then every place and thread behind the count under them.
  */
 export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
-  const { bot, provider, anchor, locked, settings, onClose } = props;
+  const { teams, anchor, settings, onClose, ...places } = props;
+  const { bot, provider } = places;
   const words = listeningWords(provider);
   const phone = useBotEditorSheet();
   const [view, setView] = useState<"opened" | "all" | "returned">("opened");
@@ -105,14 +116,13 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
     />
   );
   const body = all ? (
-    <AllPlaces bot={bot} provider={provider} locked={locked} />
+    <AllPlaces {...places} />
   ) : (
     <>
       {settings === undefined ? people : null}
       <SetPlaces
-        bot={bot}
-        provider={provider}
-        locked={locked}
+        {...places}
+        teams={teams}
         returned={view === "returned"}
         onAll={() => setView("all")}
       />
@@ -173,12 +183,6 @@ function WhoCanMessage(props: {
   );
 }
 
-interface PlacesProps {
-  readonly bot: ConnectorBotKey;
-  readonly provider: PlacesProvider;
-  readonly locked: boolean;
-}
-
 function rowKey({ place, thread }: ConnectorPlaceRow): string {
   return JSON.stringify([place, thread]);
 }
@@ -205,8 +209,8 @@ function Places(
     readonly children: ReactNode;
   },
 ): ReactNode {
-  const { bot, provider, locked, levels, dense } = props;
-  const words = listeningWords(provider);
+  const { bot, levels, dense } = props;
+  const words = listeningWords(props.provider);
   return (
     <ul
       aria-label={props.label}
@@ -225,10 +229,12 @@ function Places(
         >
           <ListeningLevelSelect
             bot={bot}
-            provider={provider}
+            provider={props.provider}
+            installKey={props.installKey}
+            mentionsOnly={props.mentionsOnly}
             row={row}
             offered={row.thread === null ? levels.place : levels.thread}
-            locked={locked}
+            locked={props.locked}
           />
         </ListeningRow>
       ))}
@@ -285,31 +291,30 @@ function counted(count: number, one: string, many: string): string | null {
 function Elsewhere(props: {
   readonly bot: ConnectorBotKey;
   readonly words: ListeningWords;
+  readonly heard: string;
   /** No place is listed over it. */
   readonly alone: boolean;
 }): ReactNode {
-  const { bot, words, alone } = props;
+  const { bot, words, heard, alone } = props;
   if (!words.elsewhereNamesBot)
     return (
       <li className="py-2.5">
         <div className="text-ui-sm text-foreground">
           {alone ? "Everywhere" : "Everywhere else"}
         </div>
-        <div className="mt-0.5 text-ui-xs text-muted-foreground">
-          {words.elsewhere}
-        </div>
+        <div className="mt-0.5 text-ui-xs text-muted-foreground">{heard}</div>
       </li>
     );
   return (
     <li className="py-2.5">
       <div className="text-ui-sm text-foreground">
-        {alone ? words.elsewhere : "Everywhere else"}
+        {alone ? heard : "Everywhere else"}
       </div>
       <ListeningReceiver
         bot={bot}
         receiverChatId={null}
         words={words}
-        beside={alone ? null : words.elsewhere}
+        beside={alone ? null : heard}
         thread={false}
       />
     </li>
@@ -327,12 +332,14 @@ const NOTHING_SET: ConnectorPlacesResponse = {
 
 function SetPlaces(
   props: PlacesProps & {
+    readonly teams: number | null;
     readonly returned: boolean;
     readonly onAll: () => void;
   },
 ): ReactNode {
-  const { bot, provider } = props;
-  const read = useBotSetPlacesQuery(bot, provider, true);
+  const { returned, onAll, teams, ...places } = props;
+  const { bot, provider, installKey } = places;
+  const read = useBotSetPlacesQuery(bot, provider, installKey, true);
   useRefetchOnWindowFocus(read.refetch);
   const words = listeningWords(provider);
   const page = read.data === null ? NOTHING_SET : read.data;
@@ -345,23 +352,31 @@ function SetPlaces(
       />
     );
   const rows = [...page.places, ...page.threads];
+  const { counts } = page;
   const locked = props.locked || page.canEdit === false;
   const everything = [
-    counted(page.counts.places, "channel", "channels") ?? [],
-    counted(page.counts.threads, "thread", "threads") ?? [],
+    (counts.places === 0 ? null : counted(teams ?? 0, "team", "teams")) ?? [],
+    counted(counts.places, "channel", "channels") ?? [],
+    counted(counts.threads, "thread", "threads") ?? [],
   ].flat();
   return (
     <>
       <Places
-        bot={bot}
-        provider={provider}
+        {...places}
         locked={locked}
         label="What it hears"
         rows={rows}
         levels={page.levels}
         dense={false}
       >
-        <Elsewhere bot={bot} words={words} alone={rows.length === 0} />
+        <Elsewhere
+          bot={bot}
+          words={words}
+          heard={
+            props.mentionsOnly ? "Mentions, direct messages" : words.elsewhere
+          }
+          alone={rows.length === 0}
+        />
       </Places>
       {words.countsAll ? (
         <div className="flex min-w-0 flex-col border-t border-border/60 pt-1">
@@ -371,12 +386,12 @@ function SetPlaces(
             </p>
           ) : (
             <Button
-              ref={props.returned ? focusOnMount : undefined}
+              ref={returned ? focusOnMount : undefined}
               type="button"
               variant="muted"
               size="xs"
               className="-mx-[calc(0.5rem+1px)] justify-between pointer-coarse:min-h-11"
-              onClick={props.onAll}
+              onClick={onAll}
             >
               {everything.join(", ")}
               <ChevronRight aria-hidden />
@@ -388,10 +403,37 @@ function SetPlaces(
   );
 }
 
+interface PlacesSection {
+  readonly key: string;
+  readonly label: string;
+  readonly rows: readonly ConnectorPlaceRow[];
+}
+
+/**
+ * Places under the name the service lists them under, as a team's channels,
+ * by that name. Those it lists under nothing are the channels.
+ */
+function placeSections(
+  places: readonly ConnectorPlaceRow[],
+): readonly PlacesSection[] {
+  const groups = new Set(places.map(placeGroup));
+  return [
+    ...[...groups]
+      .filter((group) => group !== null)
+      .toSorted((a, b) => a.localeCompare(b))
+      .map((group) => ({ key: `group:${group}`, label: group, group })),
+    { key: "places", label: "Channels", group: null },
+  ].map(({ key, label, group }) => ({
+    key,
+    label,
+    rows: places.filter((row) => placeGroup(row) === group),
+  }));
+}
+
 function AllPlaces(props: PlacesProps): ReactNode {
-  const { bot, provider } = props;
+  const { bot, provider, installKey } = props;
   const [search, setSearch] = useState("");
-  const read = useBotAllPlacesQuery(bot, provider);
+  const read = useBotAllPlacesQuery(bot, provider, installKey);
   useRefetchOnWindowFocus(read.refetch);
   if (read.data === undefined)
     return (
@@ -406,18 +448,18 @@ function AllPlaces(props: PlacesProps): ReactNode {
   const locked = props.locked || pages[0].canEdit === false;
   const text = search.trim().toLowerCase();
   const found = (row: ConnectorPlaceRow): boolean =>
-    rowName(row, words).toLowerCase().includes(text) ||
+    fullRowName(row, words).toLowerCase().includes(text) ||
     threadPlace(row)?.toLowerCase().includes(text) === true;
-  const groups = [
+  const sections = [
+    ...placeSections(
+      withoutRepeats(pages.flatMap((page) => page.places)).filter(found),
+    ),
     {
-      label: "Channels",
-      rows: withoutRepeats(pages.flatMap((page) => page.places)).filter(found),
-    },
-    {
+      key: "threads",
       label: "Threads",
       rows: withoutRepeats(pages.flatMap((page) => page.threads)).filter(found),
     },
-  ].filter((group) => group.rows.length > 0);
+  ].filter((section) => section.rows.length > 0);
   return (
     <>
       <div className="relative mt-2 min-w-0">
@@ -437,20 +479,19 @@ function AllPlaces(props: PlacesProps): ReactNode {
           onChange={(event) => setSearch(event.target.value)}
         />
       </div>
-      {groups.map(({ label, rows }, index) => (
+      {sections.map(({ key, label, rows }, index) => (
         <div
-          key={label}
+          key={key}
           className={cn(
             "flex min-w-0 flex-col pt-2.5",
             index > 0 && "border-t border-border/60",
           )}
         >
-          <h3 className="text-ui-xs font-semibold text-muted-foreground">
+          <h3 className="truncate text-ui-xs font-semibold text-muted-foreground">
             {label}
           </h3>
           <Places
-            bot={bot}
-            provider={provider}
+            {...props}
             locked={locked}
             label={label}
             rows={rows}
@@ -461,7 +502,7 @@ function AllPlaces(props: PlacesProps): ReactNode {
           </Places>
         </div>
       ))}
-      {groups.length === 0 && !read.hasNextPage ? (
+      {sections.length === 0 && !read.hasNextPage ? (
         <p role="status" className="py-2.5 text-ui-xs text-muted-foreground">
           No matches
         </p>

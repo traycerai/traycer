@@ -19,7 +19,7 @@ import {
 } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import {
   BotConnectorSettingsError,
-  isBotConnectorNotFound,
+  botConnectorRefusal,
   isBotConnectorOutage,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
@@ -97,7 +97,10 @@ export function useWebhookActions(
       },
       (error: unknown) => {
         // Someone else removed it first.
-        if (request.op === "webhooks.remove" && isBotConnectorNotFound(error)) {
+        if (
+          request.op === "webhooks.remove" &&
+          botConnectorRefusal(error) === "not_found"
+        ) {
           return "done";
         }
         const outcome = webhookOutcomeOf(error);

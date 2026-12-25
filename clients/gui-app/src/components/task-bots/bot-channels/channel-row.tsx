@@ -123,11 +123,8 @@ export function ChannelSwitch(props: {
   );
 }
 
-/** What a person types to reach the bot. `copy` is the part a paste can use. */
-export function TypedText(props: {
-  readonly text: string;
-  readonly copy: string;
-}): ReactNode {
+/** What a person types to reach the bot. */
+export function TypedText(props: { readonly text: string }): ReactNode {
   const phone = useBotEditorSheet();
   const clipboard = useClipboardCopy({
     resetMs: 2000,
@@ -142,8 +139,8 @@ export function TypedText(props: {
           type="button"
           variant="ghost"
           size={phone ? "icon-sm-touch" : "icon-xs"}
-          aria-label={clipboard.copied ? "Copied" : `Copy ${props.copy}`}
-          onClick={() => clipboard.copy(props.copy)}
+          aria-label={clipboard.copied ? "Copied" : `Copy ${props.text}`}
+          onClick={() => clipboard.copy(props.text)}
         >
           {clipboard.copied ? <Check aria-hidden /> : <Copy aria-hidden />}
         </Button>
