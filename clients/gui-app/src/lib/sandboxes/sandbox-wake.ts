@@ -626,12 +626,16 @@ function catchUpHostLists(input: {
         await sleep(pauseMs);
         if (ended() || hostListsCaughtUp(directory, hostId)) return;
       }
-      while (Date.now() < until) {
-        if (refreshDirectoryPaced(directory, Date.now()))
-          invalidateRegisteredHosts(client);
+      while (Date.now() < until && !ended()) {
+        if (hostListsCaughtUp(directory, hostId)) break;
+        // Nothing here reads its row, so only the directory says it rests.
+        if (isSandboxAsleep(listedHostState(directory, hostId))) break;
+        refreshDirectoryPaced(directory, Date.now());
         await sleep(DIRECTORY_REFRESH_PACE_MS);
-        if (ended() || hostListsCaughtUp(directory, hostId)) return;
       }
+      // Once, not with each read: it also cancels a sandbox list read under
+      // way, which a start of another sandbox waits for.
+      invalidateRegisteredHosts(client);
     },
     onSettled: () => {
       if (hostListCatchUps.get(key) === owner) hostListCatchUps.delete(key);

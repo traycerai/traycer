@@ -4,6 +4,7 @@ import type { FakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-bin
 import type { HostDirectoryService } from "@/lib/host";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import { sandboxMutationKeys } from "@/lib/query-keys";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import { sandboxWithLateRelay } from "./sandbox-listing-fixture";
 
@@ -30,22 +31,27 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("has a woken sandbox reachable within 2 s of its relay, not at the directory's next poll", async () => {
+it("has a woken sandbox reachable within 2 s of its relay, not at the directory's next poll, and then stops reading", async () => {
   const world = await sandboxWithLateRelay(HOST_ID, RELAY_MS);
   const { directory } = world.listing;
   mocks.binding = { auth: world.auth, directory };
 
-  void startSandboxWake(
-    new QueryClient(),
-    getHostBindingSnapshot(),
-    HOST_ID,
-    null,
-  );
+  const client = new QueryClient();
+  const catchUps = () =>
+    client.isMutating({
+      mutationKey: sandboxMutationKeys.wakeCatchUp(HOST_ID),
+    });
+
+  void startSandboxWake(client, getHostBindingSnapshot(), HOST_ID, null);
   await vi.advanceTimersByTimeAsync(0);
   expect(world.awakeAt()).not.toBeNull();
   await vi.advanceTimersByTimeAsync(RELAY_MS - 1);
   expect(dialableHostEndpoint(directory.findById(HOST_ID))).toBeNull();
+  expect(catchUps()).toBe(1);
   await vi.advanceTimersByTimeAsync(2_001);
 
   expect(dialableHostEndpoint(directory.findById(HOST_ID))).not.toBeNull();
+  // The pause after the read that found it.
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(catchUps()).toBe(0);
 });
