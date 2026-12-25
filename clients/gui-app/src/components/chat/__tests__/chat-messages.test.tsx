@@ -12458,8 +12458,8 @@ describe("ChatMessages scroll policy", () => {
     // Root cause (ticket fix-top-level-task-tab-scroll-restoration):
     // `TopLevelTabHost` keeps a background top-level pane mounted and hides
     // it with `display:none` (top-level-tab-host.tsx's `surfaceClassName`).
-    // The CURRENT hosted-chat plane (`StableTileSurfaceHost`,
-    // `STABLE_TILE_SURFACE_HOST_ENABLED=true`) does not itself use
+    // The CURRENT hosted-chat plane (`StableTileSurfaceHost`) does not itself
+    // use
     // `display:none` - its record is `visibility:hidden` so its own box
     // survives - but `tile-surface-geometry-coordinator.ts`'s shared
     // ResizeObserver reacts to the placeholder SLOT (still living in the
