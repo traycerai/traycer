@@ -52,6 +52,7 @@ import type { HostWorkspaceControlsHostScope } from "@/components/home/host-work
 import { ActiveHostWorkspaceControls } from "@/components/home/host-workspace-selector/host-workspace-selector";
 import { useComposerDictation } from "@/hooks/composer/use-composer-dictation";
 import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
+import { useKeptRunSettings } from "@/hooks/composer/use-kept-run-settings";
 import {
   mentionRootsFromWorktreeIntent,
   useWorkspaceMentionRoots,
@@ -1794,8 +1795,9 @@ function useCarriedBotSettingsSeed(input: {
       globalLastRunSettings: selectGlobalLastRunSettings(state, activeHostId),
     })),
   );
-  const storedRunSeed =
-    runSettingsSeed.epicRunSettings ?? runSettingsSeed.globalLastRunSettings;
+  const storedRunSeed = useKeptRunSettings(
+    runSettingsSeed.epicRunSettings ?? runSettingsSeed.globalLastRunSettings,
+  );
   const latestSettings = useLatestConversationSettingsSeed({
     epicId,
     activeHostId,

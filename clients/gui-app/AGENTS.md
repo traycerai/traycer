@@ -324,6 +324,9 @@ drops the write), and every `WorktreeStagingKey` carries the host its slot
 stages for. A new read/write of any of these must pass the composer's target
 host — never the flat pre-bucket shape.
 
+A New bot box moved to a host with no last-used settings keeps those it had
+(`useKeptRunSettings`) and writes nothing to that host until a pick or a Send.
+
 Anything keyed by a bare **local path** belongs in this set: the same string
 names a different directory on two machines, so an unbucketed map silently
 merges them. Do not reason that a key is "already host-bound" because its id

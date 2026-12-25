@@ -134,6 +134,7 @@ import {
   useComposerHashPaste,
 } from "@/hooks/composer/use-composer-paste";
 import { useStagedTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
+import { useKeptRunSettings } from "@/hooks/composer/use-kept-run-settings";
 import {
   containsPendingFileAttachment,
   settleFileNodeInContent,
@@ -3513,8 +3514,9 @@ function useNewConversationModalSeed(
   const globalWorkspace = useGlobalWorkspaceSnapshot(hostId);
   // Carry forward the last settings used on this epic ON THIS HOST (the
   // chat-tile composer writes `setEpicRunSettings` on send), then the same
-  // host's cross-epic last-run, then the projected latest-conversation
-  // settings as a final fallback.
+  // host's cross-epic last-run, then those of the host the dialog was on
+  // before, then the projected latest-conversation settings as a final
+  // fallback.
   const runSettingsSeed = useComposerRunSettingsStore(
     useShallow((state) => ({
       epicRunSettings:
@@ -3522,16 +3524,16 @@ function useNewConversationModalSeed(
       globalLastRunSettings: selectGlobalLastRunSettings(state, hostId),
     })),
   );
+  const keptRunSettings = useKeptRunSettings(
+    runSettingsSeed.epicRunSettings ?? runSettingsSeed.globalLastRunSettings,
+  );
   return useMemo(
     () => ({
       content: createEmptyNewConversationContent(),
-      settings:
-        runSettingsSeed.epicRunSettings ??
-        runSettingsSeed.globalLastRunSettings ??
-        latestSettingsSeed,
+      settings: keptRunSettings ?? latestSettingsSeed,
       workspace: latestWorkspaceSeed?.workspace ?? globalWorkspace,
     }),
-    [globalWorkspace, latestSettingsSeed, latestWorkspaceSeed, runSettingsSeed],
+    [globalWorkspace, keptRunSettings, latestSettingsSeed, latestWorkspaceSeed],
   );
 }
 
