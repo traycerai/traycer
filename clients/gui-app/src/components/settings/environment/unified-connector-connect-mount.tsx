@@ -14,7 +14,7 @@ import {
   configurationReadMatches,
   invalidateConfigurationReads,
 } from "@/hooks/environment/environment-host-list-key";
-import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
+import { startBotConnectorReread } from "@/hooks/environment/use-direct-connector-action";
 import {
   connectorServicesScopeKey,
   connectorServicesViewerFilter,
@@ -120,7 +120,10 @@ export function UnifiedConnectorConnectMount(): null {
             ),
           );
         }
-        if (connected) await invalidateBotConnectorSettings(client);
+        // Who uses a connector can take seconds to read, so its row says it is
+        // connected before that. The read has to be on its way by then, or the
+        // answer from before the connection would pass for one about it.
+        if (connected) await startBotConnectorReread(client);
         // The page hears of an answer in a later turn. A new connection's row
         // must be there before its attempt ends, or a tile takes its place.
         await new Promise<void>((heard) => notifyManager.schedule(heard));

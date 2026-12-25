@@ -51,6 +51,7 @@ import {
   matchesSearch,
   repairedBots,
   slackStanding,
+  usageForRow,
   type ConnectorListing,
   type SlackStanding,
 } from "./connector-list-model";
@@ -681,7 +682,13 @@ function listingEntry(
       attempt: null,
       awaitsAdmin: false,
       connected,
-      content: <SettledConnector listing={listing} page={page} />,
+      content: (
+        <SettledConnector
+          listing={listing}
+          page={page}
+          usage={usageForRow(listing.service, page.usage, now.usage)}
+        />
+      ),
     },
   };
 }

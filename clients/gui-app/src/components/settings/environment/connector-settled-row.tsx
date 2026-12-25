@@ -35,6 +35,7 @@ import {
   ConnectorBotsButton,
 } from "./connector-bots";
 import {
+  awaitsBots,
   botsStopping,
   canToggleConnector,
   connectorBots,
@@ -121,7 +122,12 @@ interface ListingProps {
   readonly page: ConnectorListPage;
 }
 
-interface SettledRowProps extends ListingProps {
+interface SettledProps extends ListingProps {
+  /** Who uses this one, as far as that is known. */
+  readonly usage: ConnectorUsageRead;
+}
+
+interface SettledRowProps extends SettledProps {
   /** Null on every row but Slack's. */
   readonly slackBots: SlackRowBots | null;
 }
@@ -193,7 +199,7 @@ function standingLine(
 }
 
 /** A connector's row while nothing is being connected in it. */
-export function SettledConnector(props: ListingProps): ReactNode {
+export function SettledConnector(props: SettledProps): ReactNode {
   return props.listing.catalogueId === "slack" ? (
     <SettledSlack {...props} />
   ) : (
@@ -201,7 +207,7 @@ export function SettledConnector(props: ListingProps): ReactNode {
   );
 }
 
-function SettledSlack(props: ListingProps): ReactNode {
+function SettledSlack(props: SettledProps): ReactNode {
   const slackBots = useSlackRowBots(props.listing, props.page);
   return <SettledListing {...props} slackBots={slackBots} />;
 }
@@ -437,12 +443,14 @@ function webhookTurnOn(
 /** The same short tint as a connector's that was just connected, for its new bot. */
 function AddedRow(props: {
   readonly added: AddingBots["added"];
+  readonly awaitsBots: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { added } = props;
   const [shown, setShown] = useState<AddingBots["added"]>(null);
   return (
     <div
+      data-awaits-bots={props.awaitsBots ? "" : undefined}
       className={
         added === null || added === shown
           ? undefined
@@ -491,7 +499,8 @@ function SettledRow(
 ): ReactNode {
   const { listing, page, toolsServer, slackBots } = props;
   const { service, catalogueId, name } = listing;
-  const usedBy = connectorBots(service, useLastUsage(page.usage));
+  const usage = useLastUsage(props.usage);
+  const usedBy = connectorBots(service, usage);
   const [open, setOpen] = useRowPanel(usedBy);
   const adding = useAddedBot(usedBy, () => setOpen("bots"));
   const { difference, addToTeam } = rowExtras(listing, page);
@@ -503,7 +512,7 @@ function SettledRow(
   });
   const firstPick = firstBotPick(usedBy, slackBots);
   return (
-    <AddedRow added={adding.added}>
+    <AddedRow added={adding.added} awaitsBots={awaitsBots(service, usage)}>
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
