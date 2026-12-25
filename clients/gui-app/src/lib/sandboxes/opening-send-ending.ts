@@ -15,6 +15,7 @@ import { contentHasInput } from "@/lib/composer/composer-content";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
 import { draftOwnerLifetimeCurrent } from "@/lib/persist/draft-owner";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { afterPhoneDraftSave } from "@/lib/persist/phone-draft-commits";
 import {
   desktopLandingSends,
   useLandingDraftRetirements,
@@ -29,6 +30,10 @@ import {
   type OpeningTilePlace,
 } from "@/lib/sandboxes/opening-tile-place";
 import { returnedNewChatDraftId } from "@/lib/sandboxes/pending-sandbox-send";
+import {
+  dropTypedCopy,
+  saveTypedCopy,
+} from "@/lib/sandboxes/opening-typed-copy";
 import {
   readReturnedStartPageDraft,
   RETURNED_DRAFT_WAIT_MS,
@@ -49,7 +54,7 @@ import {
 } from "@/stores/epics/new-conversation-modal-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
-  emptyLandingDraftWorkspaceSnapshot,
+  draftHasWorkInFlight,
   flushLandingDraftProjection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -67,6 +72,7 @@ import {
   showOpeningNewBot,
   useOpeningSendStore,
   type OpeningChoice,
+  typedInSend,
   type OpeningSend,
 } from "@/stores/sandboxes/opening-send-store";
 import {
@@ -93,7 +99,8 @@ type TypedPlace = "new-bot" | "start-page" | "refused";
  * - to a Start-page draft, for a task that was never confirmed or is deleted,
  *   and for a message with a setup log to fix: the tile goes at once, before
  *   its caller drops a task's unused tab, which must look as it was opened;
- * - nowhere, when another draft or send has its text: the tile goes, and what
+ * - nowhere, when another draft or send has its text, or when `last` is null
+ *   because it ended while this window did not look: the tile goes, and what
  *   was typed gets a Start-page draft of its own.
  *
  * A clear or another account drops the record too, and a tile with no record
@@ -105,24 +112,25 @@ export function endOpeningSend(
 ): void {
   const opening = readOpeningSend(chatId);
   if (opening === null || opening.ended !== null) return;
+  const owner = last === null ? opening.drafts?.owner : last.userId;
   const current = (): boolean =>
     readOpeningSend(chatId) !== null &&
-    opening.drafts?.owner === last?.userId &&
+    opening.drafts?.owner === owner &&
     draftOwnerLifetimeCurrent(opening.drafts);
   if (last === null || opening.leavesTask === "text-elsewhere")
     leaveTask(opening);
-  if (last === null || !current()) {
+  if (!current()) {
     dropOpeningSend(chatId);
     return;
   }
-  const inTask = returnsToOpeningTask(last);
+  const inTask = last !== null && returnsToOpeningTask(last);
   markOpeningReturning(chatId);
   if (inTask) {
     void showMessageInNewBot(chatId, last, current);
     return;
   }
   leaveTask(opening);
-  void typedToStartPage(chatId, last.id, current);
+  void typedToStartPage(chatId, last, current);
 }
 
 function leaveTask(opening: OpeningSend): void {
@@ -151,6 +159,7 @@ async function showMessageInNewBot(
         return;
       }
       const typed = typedBlocks(opening);
+      if (typed.length === 0) dropTypedCopy(opening);
       const typedPlace =
         typed.length === 0
           ? null
@@ -293,20 +302,24 @@ function newBotTextArrives(
  */
 async function typedToStartPage(
   chatId: string,
-  sendId: string,
+  last: PendingSandboxSend | null,
   current: () => boolean,
 ): Promise<void> {
   const opening = readOpeningSend(chatId);
-  const typed = opening === null ? [] : typedBlocks(opening);
-  if (opening !== null && typed.length > 0) {
-    if (opening.leavesTask !== "text-elsewhere")
-      await onceReturned(chatId, sendId, current, () =>
-        returnedStartPageDraft(sendId),
+  if (opening !== null && typedBlocks(opening).length > 0) {
+    if (last !== null && opening.leavesTask !== "text-elsewhere")
+      await onceReturned(chatId, last.id, current, () =>
+        returnedStartPageDraft(last.id),
       );
-    while (current() && !addToStartPageDraft(opening, typed))
+    while (current() && !keptOnStartPage(chatId))
       await draftAdmissionMoves(chatId);
-  }
+  } else if (opening !== null) dropTypedCopy(opening);
   dropOpeningSend(chatId);
+}
+
+function keptOnStartPage(chatId: string): boolean {
+  const opening = readOpeningSend(chatId);
+  return opening === null || addToStartPageDraft(opening, typedBlocks(opening));
 }
 
 function typedBlocks(opening: OpeningSend): ReadonlyArray<JsonContent> {
@@ -328,7 +341,20 @@ function keepTyped(
     (place === "neither" &&
       !isNewConversationDraftOccupied(draftPatchesByEpicId[epicId], userId))
   ) {
-    appendBlocksToNewConversationDraft(epicId, typed);
+    try {
+      appendBlocksToNewConversationDraft(epicId, typed);
+    } catch (error: unknown) {
+      // Storage refused the row, which stays in memory and in the box: the
+      // draft's own notice offers a Retry.
+      appLogger.warn("[opening-send] typed text is not saved yet", {
+        error: describeLogError(error),
+      });
+    }
+    const draftId =
+      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
+        ?.draftId ?? null;
+    if (draftId !== null)
+      afterPhoneDraftSave(draftId, () => dropTypedCopy(opening));
     return "new-bot";
   }
   return addToStartPageDraft(opening, typed) ? "start-page" : "refused";
@@ -336,51 +362,35 @@ function keepTyped(
 
 /**
  * Below the message in its Start-page draft, or in a draft of its own where
- * that is gone. `false` while main cannot say whether that one may be made.
+ * that is gone or being sent again. `false` while main cannot say whether that one may be made.
  */
 function addToStartPageDraft(
-  { sendId, settings }: OpeningSend,
+  opening: OpeningSend,
   blocks: ReadonlyArray<JsonContent>,
 ): boolean {
-  const returned = readReturnedStartPageDraft(sendId);
-  // From the send, so that no second look makes a second draft.
-  const id = returned?.id ?? pendingSandboxRecoveryDraftId(`${sendId}:typed`);
-  const content = appendBlocks(
-    returned?.content ?? { type: "doc", content: [] },
-    blocks,
-  );
-  const store = useLandingDraftStore.getState();
+  const returned = readReturnedStartPageDraft(opening.sendId);
+  if (returned === null || draftHasWorkInFlight(returned))
+    return saveTypedCopy(typedInSend(opening));
+  const { id } = returned;
+  const content = appendBlocks(returned.content, blocks);
   try {
-    if (returned !== null) store.setDraftContent(id, content, null);
-    else
-      store.installLandingDraft({
-        id,
-        content,
-        selection: null,
-        lastTouchedAt: Date.now(),
-        settings,
-        workspace: emptyLandingDraftWorkspaceSnapshot(),
-        closed: true,
-        returnedSandbox: null,
-        namedHostId: null,
-        durability: "in-memory",
-      });
+    useLandingDraftStore.getState().setDraftContent(id, content, null);
   } catch (error: unknown) {
     // Storage refused the row, which stays in memory: the next change of a
     // draft writes it again.
     appLogger.warn("[opening-send] typed text is not saved yet", {
       error: describeLogError(error),
     });
-  }
-  // An editor that has the draft open does not follow the store.
-  if (returned !== null)
+    return true;
+  } finally {
+    // An editor that has the draft open does not follow the store.
     draftRuntimeRegistry.applyHostDocument(id, content, null, true);
-  void flushLandingDraftProjection().catch(() => undefined);
-  // Retired: an earlier look made it, and it was sent or deleted since.
-  return (
-    useLandingDraftStore.getState().drafts.some((draft) => draft.id === id) ||
-    landingDraftIsRetired(id)
+  }
+  void flushLandingDraftProjection().then(
+    () => dropTypedCopy(opening),
+    () => undefined,
   );
+  return true;
 }
 
 function newBotPlace(
