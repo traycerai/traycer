@@ -197,9 +197,9 @@ function inSlack(
     permissions === "needs_request"
       ? "Request new permissions"
       : "Allow new permissions";
-  const outdated =
-    canEdit && (permissions === "refused" || permissions === "needs_request");
-  const buttons = outdated ? [button("permissions", ask, "next")] : [OPEN];
+  const outdated = permissions === "refused" || permissions === "needs_request";
+  let buttons: readonly SlackRowButton[] = [OPEN];
+  if (outdated) buttons = canEdit ? [button("permissions", ask, "next")] : [];
   if (write === "disconnect")
     return state(failed("Couldn't remove it. Try again."), buttons);
   if (pressFailed && outdated)

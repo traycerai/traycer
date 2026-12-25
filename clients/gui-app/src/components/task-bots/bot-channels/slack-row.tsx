@@ -78,6 +78,7 @@ export function SlackRowButtons(
       <CopyRequestButton
         key={press}
         text={slack.service?.requestText ?? ""}
+        next={next}
         size={phone ? "touch" : "sm"}
       />
     ) : (

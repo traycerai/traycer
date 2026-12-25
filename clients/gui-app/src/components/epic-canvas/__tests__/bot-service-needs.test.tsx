@@ -155,7 +155,12 @@ describe("BotServiceNeeds", () => {
     await answered();
 
     expect(needs()).toEqual([
-      { epicId: BOT.taskId, chatId: BOT.botChatId, reason: row.reason },
+      {
+        epicId: BOT.taskId,
+        chatId: BOT.botChatId,
+        provider: "slack",
+        reason: row.reason,
+      },
     ]);
     expect(result.current.get(BOT.taskId)).toBe("approval");
   });

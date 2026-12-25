@@ -540,7 +540,7 @@ function ConnectButton(
   if (slack.request !== null)
     return (
       <>
-        <CopyRequestButton text={slack.request} size="default" />
+        <CopyRequestButton text={slack.request} next size="default" />
         <Button
           type="button"
           variant="outline"

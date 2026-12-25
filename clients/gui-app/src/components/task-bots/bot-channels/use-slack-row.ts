@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
@@ -38,6 +38,8 @@ export interface SlackRow {
   readonly press: (press: Exclude<SlackRowPress, "copy_request">) => void;
   /** ✕: ends a wait, or clears a line. */
   readonly leave: () => void;
+  /** Ends any open trip and any server wait or refusal, telling whether both are gone. */
+  readonly leaveAll: () => Promise<boolean>;
   /** False while Slack makes the app and has not named it yet. */
   readonly canLeave: boolean;
   readonly turnedDown: () => void;
@@ -66,7 +68,7 @@ function pageOf(
 
 function knownToServer(
   service: ChatService | null,
-  { refusal }: BotSlackApp,
+  refusal: BotSlackApp["refusal"],
 ): boolean {
   return (
     service !== null &&
@@ -116,16 +118,43 @@ export function useSlackRow(args: {
   const asks = asked && needsConnection(service) !== null;
   const reading =
     app !== undefined && app.state !== "connected" && services.isLoading;
+  const latest = useRef({ app, refusal: slackApp.refusal, service });
+  useLayoutEffect(() => {
+    latest.current = { app, refusal: slackApp.refusal, service };
+  });
 
   /** Ends the wait on the server too, where it holds one. */
-  const clear = (): void => {
+  const clearAfterAttempt = async (hadAttempt: boolean): Promise<boolean> => {
     setNoPage(false);
-    slackApp.dismiss();
     chat.reset();
-    if (app !== undefined && "installKey" in app && app.state !== "connected")
-      void slackApp.disconnect(app.installKey);
-    else if (knownToServer(service, slackApp))
-      chat.mutate({ provider: "slack", action: "dismiss" });
+    const { app: currentApp, refusal, service: latestService } = latest.current;
+    if (
+      currentApp !== undefined &&
+      "installKey" in currentApp &&
+      currentApp.state !== "connected"
+    ) {
+      slackApp.dismiss();
+      return slackApp.disconnect(currentApp.installKey);
+    }
+    let currentService = latestService;
+    if (hadAttempt && currentService?.waiting?.for === "workspace") {
+      const refreshed = await services.refetch();
+      if (refreshed.data !== undefined)
+        currentService =
+          refreshed.data?.find(({ provider }) => provider === "slack") ?? null;
+    }
+    if (knownToServer(currentService, refusal)) {
+      const ok = await chat
+        .mutateAsync({ provider: "slack", action: "dismiss" })
+        .then(
+          () => true,
+          () => false,
+        );
+      if (ok) slackApp.dismiss();
+      return ok;
+    }
+    slackApp.dismiss();
+    return true;
   };
 
   const openPage = (
@@ -282,7 +311,22 @@ export function useSlackRow(args: {
         setNoPage(false);
         return;
       }
-      clear();
+      void clearAfterAttempt(false);
+    },
+    leaveAll: async () => {
+      adding.current += 1;
+      slackApp.endTrip();
+      const hadOpenAttempt =
+        attempt !== null && attemptPhase(attempt) !== "failed";
+      if (hadOpenAttempt) {
+        if (!(await page.cancel(attempt))) return false;
+      } else if (attempt !== null) {
+        dismissFailedReturn(attempt);
+      }
+      setTrip(false);
+      setAsked(false);
+      if (latest.current.app?.state === "connected") return false;
+      return clearAfterAttempt(hadOpenAttempt);
     },
     canLeave: canLeaveRow(slackApp, app),
     turnedDown: () => chat.mutate({ provider: "slack", action: "turned_down" }),

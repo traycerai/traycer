@@ -164,9 +164,17 @@ describe("slackRowState", () => {
       {
         app: IN_SLACK,
         canEdit: false,
-        service: service({ permissions: "refused" }),
       },
       "@Triage Bot | Open in Slack |  | ",
+    ],
+    [
+      "permissions refused, for a person who only looks",
+      {
+        app: IN_SLACK,
+        canEdit: false,
+        service: service({ permissions: "refused" }),
+      },
+      "Needs new permissions in Slack |  |  | ",
     ],
     ["being added", { app: CREATING }, "Adding @Reviewer |  | Cancel | "],
     ["a Connect out", { holder: "connect" }, "Adding @Reviewer |  | Cancel | "],
