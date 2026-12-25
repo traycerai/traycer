@@ -46,6 +46,7 @@ const DAN: ConnectorBotPeopleResponse["people"][number] = {
   username: "dan",
   answer: "yes",
   answeredAt: STAMP,
+  version: "version-dan",
 };
 const LEE: ConnectorBotPeopleResponse["people"][number] = {
   person: "person-lee",
@@ -53,6 +54,7 @@ const LEE: ConnectorBotPeopleResponse["people"][number] = {
   username: null,
   answer: "no",
   answeredAt: null,
+  version: "version-lee",
 };
 
 /** Both parts as a service's panel places them, in the bot's open task. */
@@ -278,7 +280,12 @@ describe("the people the bot's team answered about", () => {
     expect(opsOf(server, "people.remove")).toEqual([
       {
         op: "people.remove",
-        query: { ...BOT, provider: "gitlab", person: "person-dan" },
+        query: {
+          ...BOT,
+          provider: "gitlab",
+          person: "person-dan",
+          version: "version-dan",
+        },
       },
     ]);
 

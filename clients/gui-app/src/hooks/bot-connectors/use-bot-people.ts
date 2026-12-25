@@ -56,7 +56,7 @@ export function useBotPeopleQuery(
 export function useBotPersonRemove(
   bot: ConnectorBotKey,
   provider: Provider,
-  person: string,
+  { person, version }: Pick<BotPerson, "person" | "version">,
 ): UseMutationResult<void, Error, void> {
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
@@ -72,7 +72,7 @@ export function useBotPersonRemove(
         try {
           await sendBotConnectorRead(viewer, {
             op: "people.remove",
-            query: { ...bot, provider, person },
+            query: { ...bot, provider, person, version },
           });
           queryClient.setQueryData<BotPeople>(queryKey, (people) =>
             people?.filter((entry) => entry.person !== person),
