@@ -2502,6 +2502,14 @@ function projectToolCallStampsFrame(
   if (stampsTheLineLacks.length === 0) return frame;
   if (frame.kind === "blockDelta") {
     if (!isRecord(frame.event)) return frame;
+    if (
+      frame.event.type === "connector_line.stamped" &&
+      stampsTheLineLacks.includes("connectorLine")
+    ) {
+      throw new Error(
+        `connector_line.stamped requires chat.subscribe@1.${CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR} or newer`,
+      );
+    }
     const event = withoutKeys(frame.event, stampsTheLineLacks);
     return event === frame.event ? frame : { ...frame, event };
   }

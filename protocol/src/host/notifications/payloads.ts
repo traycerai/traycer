@@ -1612,6 +1612,52 @@ export type HostNotificationSetupProposalSentPayload = z.infer<
   typeof hostNotificationSetupProposalSentPayloadSchema
 >;
 
+/**
+ * `bot.told` payload: the answer a bot thought worth telling, which the row
+ * opens. `title` is the bot's name and its own few words ("Incident triage
+ * found a cause"), `message` the start of the answer. Both are plain text: a
+ * reader shows them as they come, so the writer takes the Markdown out.
+ */
+export const hostNotificationBotToldPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("bot_told"),
+      epicId: idSchema,
+      chatId: idSchema,
+      messageId: idSchema,
+      /** The block of that message with the answer. */
+      blockId: idSchema.optional(),
+      title: z.string().min(1),
+      message: z.string().min(1),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationBotToldPayload = z.infer<
+  typeof hostNotificationBotToldPayloadSchema
+>;
+
+/**
+ * `connector.approved` payload: the environment and the service the reader can
+ * now connect. `title` says who approved what ("A Sentry admin approved
+ * Acme"), `message` is the service's name. No account id rides.
+ */
+export const hostNotificationConnectorApprovedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("connector_approved"),
+      environmentId: idSchema,
+      catalogueId: idSchema,
+      title: z.string().min(1),
+      message: z.string().min(1),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationConnectorApprovedPayload = z.infer<
+  typeof hostNotificationConnectorApprovedPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1661,6 +1707,8 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationTaskMoveEndedPayloadSchema,
     hostNotificationSetupImageFailedPayloadSchema,
     hostNotificationSetupProposalSentPayloadSchema,
+    hostNotificationBotToldPayloadSchema,
+    hostNotificationConnectorApprovedPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1800,5 +1848,9 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "setup_image_failed";
     case "setup.proposal.sent":
       return payloadKind === "setup_proposal_sent";
+    case "bot.told":
+      return payloadKind === "bot_told";
+    case "connector.approved":
+      return payloadKind === "connector_approved";
   }
 }

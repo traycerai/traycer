@@ -7,6 +7,8 @@ import {
   connectorTileParts,
   gitlabAccountsStay,
   gitlabBotsStop,
+  connectRequestMessage,
+  sentryAdminMessage,
   shownCommandLine,
   type ConnectorFailure,
   type ConnectorFailureLine,
@@ -50,6 +52,8 @@ const CUSTOM: Connector = {
   name: "wiki",
   environment: null,
 };
+
+const SENTRY_URL = "https://sentry.io/settings/acme/approve/";
 
 const retriable = (line: string): ConnectorFailureLine => ({
   line,
@@ -303,7 +307,7 @@ const CASES: ReadonlyArray<
       SLACK,
       {
         ...final("You can't change connectors in Acme"),
-        message: "Can you connect Slack in Traycer for Acme?",
+        message: "Can you connect Slack to Acme in Traycer?",
       },
     ] as const,
     [
@@ -356,6 +360,37 @@ const CASES: ReadonlyArray<
     SLACK,
     retriable("Slack isn't responding"),
   ],
+  [
+    {
+      ...failure("sentry_admin_required", {}),
+      workspaceLabel: "Acme Labs",
+      approvalUrl: SENTRY_URL,
+    },
+    SENTRY,
+    {
+      ...retriable("Your Sentry role can't add apps"),
+      message: `Can you approve Traycer for Acme Labs in Sentry? It takes an owner or manager there.\n${SENTRY_URL}`,
+    },
+  ],
+  [
+    failure("sentry_admin_required", {}),
+    SENTRY,
+    {
+      ...retriable("Your Sentry role can't add apps"),
+      message:
+        "Can you approve Traycer for our organization in Sentry? It takes an owner or manager there.",
+    },
+  ],
+  [
+    { ...failure("sentry_not_member", {}), workspaceLabel: "Acme Labs" },
+    SENTRY,
+    retriable("This Sentry account isn't in Acme Labs"),
+  ],
+  [
+    failure("sentry_not_member", {}),
+    SENTRY,
+    retriable("This Sentry account isn't in that organization"),
+  ],
   // A code or reason this build doesn't know blames nobody else.
   [failure("broker_unavailable", {}), SLACK, retriable(UNKNOWN)],
   [failure("a_code_added_later", {}), SLACK, retriable(UNKNOWN)],
@@ -367,6 +402,32 @@ describe("the line of a connector whose access ended", () => {
     [null, "GitLab ended the access"],
   ])("names the service, with the place %s", (place, line) => {
     expect(CONNECTOR_LIST_COPY.accessEnded("GitLab", place)).toBe(line);
+  });
+});
+
+describe("the message for someone who can connect", () => {
+  it("names the environment when it is known", () => {
+    expect(connectRequestMessage("Slack", "Acme")).toBe(
+      "Can you connect Slack to Acme in Traycer?",
+    );
+    expect(connectRequestMessage("Slack", null)).toBe(
+      "Can you connect Slack in Traycer?",
+    );
+  });
+
+  it.each([
+    [
+      "Acme Labs",
+      SENTRY_URL,
+      `Can you approve Traycer for Acme Labs in Sentry? It takes an owner or manager there.\n${SENTRY_URL}`,
+    ],
+    [
+      null,
+      null,
+      "Can you approve Traycer for our organization in Sentry? It takes an owner or manager there.",
+    ],
+  ])("asks a Sentry admin, for %j with %j", (organization, url, message) => {
+    expect(sentryAdminMessage(organization, url)).toBe(message);
   });
 });
 

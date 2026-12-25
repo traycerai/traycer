@@ -15,13 +15,13 @@ import {
 import {
   assistantRow,
   rangeFrame,
-  snapshotFrame,
   toolCallBlock,
   transcripts,
 } from "./chat-subscribe-frame-fixtures";
 import {
   EXTERNAL_MESSAGE,
   externalRow,
+  liveSnapshot,
   PLACE,
   STAMPS,
 } from "./outside-conversations-fixtures";
@@ -44,24 +44,6 @@ function completion(
       agentMessageSend: null,
       imageResults: [],
       ...stamps,
-    },
-  };
-}
-
-// A snapshot as the live line requires it.
-function liveSnapshot(
-  message: Record<string, unknown>,
-): ProjectedChatSubscribeServerFrame {
-  const base = snapshotFrame(message);
-  return {
-    ...base,
-    snapshot: {
-      ...z.record(z.string(), z.unknown()).parse(base.snapshot),
-      chatRole: { kind: "bot" },
-      accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
-      history: { value: { version: 1, state: "new" }, revision: 0 },
-      codexGoal: null,
     },
   };
 }

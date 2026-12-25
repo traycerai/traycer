@@ -1554,4 +1554,29 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
       "repositories",
     ],
   },
+  bot_told: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "bot_told" },
+      epicId: { type: "string", minLength: 1 },
+      chatId: { type: "string", minLength: 1 },
+      messageId: { type: "string", minLength: 1 },
+      blockId: { type: "string", minLength: 1 },
+      title: { type: "string", minLength: 1 },
+      message: { type: "string", minLength: 1 },
+      sender: {},
+    },
+    required: ["kind", "epicId", "chatId", "messageId", "title", "message"],
+  },
+  connector_approved: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "connector_approved" },
+      environmentId: { type: "string", minLength: 1 },
+      catalogueId: { type: "string", minLength: 1 },
+      title: { type: "string", minLength: 1 },
+      message: { type: "string", minLength: 1 },
+    },
+    required: ["kind", "environmentId", "catalogueId", "title", "message"],
+  },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;
