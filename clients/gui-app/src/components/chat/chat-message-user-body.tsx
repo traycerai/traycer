@@ -519,6 +519,7 @@ function ExternalEventDisplayView(props: {
             messageId={message.id}
             sender={sender}
             event={event}
+            sentAt={courierLine.shownSentAt}
           />
           <UserMessageCornerActions
             confirmingDelete={false}

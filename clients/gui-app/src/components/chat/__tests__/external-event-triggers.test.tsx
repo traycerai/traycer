@@ -1,5 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
@@ -83,6 +84,7 @@ function draw(drawing: Drawing): QueryClient {
                 <TooltipProvider>
                   <ExternalEventCard
                     messageId="message-1"
+                    sentAt={0}
                     sender={{ displayName: null, provider: "sentry" }}
                     event={{
                       title: "TypeError in checkout",
@@ -178,7 +180,8 @@ describe("the triggers on an event's card", () => {
     ]);
   });
 
-  it("takes no second press while the answer is held", async () => {
+  it("keeps the focus on a busy button while the answer is held, and sends one write", async () => {
+    const user = userEvent.setup();
     const server = createServer({ bindings: [MAIN_ONLY] });
     const answer = deferred();
     const writes: string[] = [];
@@ -192,16 +195,19 @@ describe("the triggers on an event's card", () => {
       return server.client.send(request, origin);
     });
     draw({ ...ownChat(server, [MAIN_TRIGGER]), client: holding });
-    const button = await screen.findByRole<HTMLButtonElement>("button", {
-      name: "Pause",
-    });
+    const button = await screen.findByRole("button", { name: "Pause" });
+    button.focus();
 
-    fireEvent.click(button);
-    await waitFor(() => expect(button.disabled).toBe(true));
-    fireEvent.click(button);
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(button.getAttribute("aria-busy")).toBe("true"));
+    expect(document.activeElement).toBe(button);
+    await user.keyboard("{Enter}");
     answer.resolve();
 
-    await screen.findByRole("button", { name: "Resume" });
+    expect(await screen.findByRole("button", { name: "Resume" })).toBe(button);
+    await waitFor(() => expect(button.getAttribute("aria-busy")).toBe("false"));
+    expect(document.activeElement).toBe(button);
     expect(writes).toEqual([MAIN_ONLY.id]);
   });
 
@@ -214,7 +220,9 @@ describe("the triggers on an event's card", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
 
-    await screen.findByText("Couldn’t save");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't save",
+    );
     screen.getByText(`Trigger · ${MAIN_LINE}`);
     screen.getByRole("button", { name: "Pause" });
   });

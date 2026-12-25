@@ -5,6 +5,7 @@ import {
   useCanEditProposals,
 } from "@/components/chat/segments/trigger-proposal-context";
 import type { ExternalEvent } from "@/components/chat/external-sender-label";
+import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { Button } from "@/components/ui/button";
 import {
   useBotConnectorBindings,
@@ -76,16 +77,14 @@ function PauseTriggers(props: {
   return (
     <>
       {bindingIds.some((id) => failed.has(id)) ? (
-        <span role="status" className="text-ui-xs text-muted-foreground">
-          Couldn’t save
-        </span>
+        <FailedLine text="Couldn't save" className={undefined} />
       ) : null}
       <Button
         type="button"
         size="sm"
         variant="outline"
         className="ml-auto @max-md:min-h-11"
-        disabled={bindingIds.some((id) => pending.has(id))}
+        aria-busy={bindingIds.some((id) => pending.has(id))}
         onClick={() => void applyTriggerChange({ op, bindingIds })}
       >
         {op === "pause" ? "Pause" : "Resume"}

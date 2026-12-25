@@ -4,11 +4,27 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExternalEvent } from "@/components/chat/external-sender-label";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
+import {
+  buildChatFindRows,
+  chatFindMessageContentUnitId,
+} from "@/components/chat/chat-find-projection";
+import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
+import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
+import { PLAIN_FIND_RENDERING } from "./chat-find-rendering-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { CourierThreadContext } from "@/components/courier/courier-thread-context";
+import { LayoutOverrideContext } from "@/lib/layout-overrides";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { formatAbsoluteDateTime, formatClockTime } from "@/lib/relative-time";
 import type { OpenLink } from "@/lib/links/open-link";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
-import { plainUserMessage, render } from "./chat-message-user-body-fixtures";
+import {
+  MARKS,
+  plainUserMessage,
+  render,
+  SENT_AT,
+} from "./chat-message-user-body-fixtures";
 
 const openLink = vi.hoisted(() => vi.fn<OpenLink>(() => Promise.resolve()));
 
@@ -91,6 +107,39 @@ function draw(message: ChatMessageModel): void {
   );
 }
 
+/** Draws `message` as a chat with times on or hidden in Layout settings. */
+function drawStamped(
+  message: ChatMessageModel,
+  view: { readonly bubbles: boolean; readonly hidden: boolean },
+): void {
+  render(
+    <TooltipProvider>
+      <LayoutOverrideContext
+        value={
+          view.hidden ? { values: { timestamps: { shown: "hidden" } } } : {}
+        }
+      >
+        {/* Only a bot's conversation has marks. */}
+        <CourierThreadContext value={view.bubbles ? MARKS : null}>
+          <CourierSkinContext value={view.bubbles}>
+            <UserMessageBody actions={null} message={message} />
+          </CourierSkinContext>
+        </CourierThreadContext>
+      </LayoutOverrideContext>
+    </TooltipProvider>,
+  );
+}
+
+/** The part of the card whose words Find counts. */
+function countedPart(message: ChatMessageModel): HTMLElement {
+  const part = queryMountedChatFindUnit(
+    document.body,
+    chatFindMessageContentUnitId(message.id),
+  );
+  if (part === null) throw new Error("The card has no part that Find counts");
+  return part;
+}
+
 afterEach(() => {
   cleanup();
   openLink.mockClear();
@@ -146,6 +195,59 @@ describe("<UserMessageBody /> on an event a trigger brought", () => {
     expect(screen.queryByTestId("external-event")).toBeNull();
   });
 
+  it("ends the facts line with its time in the Detailed view and a worker's chat, outside Find's words", () => {
+    const message = { ...eventMessage(EVENT), createdAt: SENT_AT };
+    drawStamped(message, { bubbles: false, hidden: false });
+
+    const time = screen.getByTestId("chat-message-timestamp");
+    expect(time.getAttribute("datetime")).toBe(new Date(SENT_AT).toISOString());
+    const facts = "Issue created · Error · checkout-web";
+    expect(screen.getByText(facts).parentElement?.lastElementChild).toBe(
+      time.closest("[data-find-skip]"),
+    );
+    const counted = countedPart(message);
+    for (const words of [EVENT.title, facts]) {
+      expect(drawnTextMatches(counted, words, false)).toHaveLength(1);
+    }
+    expect(drawnTextMatches(counted, time.textContent, false)).toEqual([]);
+    const [row] = buildChatFindRows(
+      [message],
+      "external-event-tile",
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    );
+    expect(
+      row.units.find(
+        (unit) => unit.unitId === chatFindMessageContentUnitId(message.id),
+      )?.text,
+    ).toBe(`${EVENT.title}\n${facts}`);
+    expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+  });
+
+  it("gives its time in the card's corner in a bot's conversation", () => {
+    const message = eventMessage(EVENT);
+    drawStamped(message, { bubbles: true, hidden: false });
+
+    const stamp = screen.getByTestId("courier-bubble-stamp");
+    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    expect(screen.getByTestId("external-event").contains(stamp)).toBe(true);
+    expect(countedPart(message).contains(stamp)).toBe(false);
+    expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();
+  });
+
+  it.each([
+    { view: "the Detailed view", bubbles: false },
+    { view: "a bot's conversation", bubbles: true },
+  ])("gives no time in $view where Layout hides times", ({ bubbles }) => {
+    drawStamped(eventMessage(EVENT), { bubbles, hidden: true });
+
+    expect(
+      screen.getByTestId("external-event").querySelector("time"),
+    ).toBeNull();
+    expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();
+    expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+  });
+
   it("copies the message's whole text from the card's Copy button", async () => {
     const user = userEvent.setup();
     draw(eventMessage(EVENT));
@@ -184,6 +286,20 @@ describe("<UserMessageBody /> on one message about several events", () => {
       screen.queryByText("Payment was refused", { exact: false }),
     ).toBeNull();
     expect(screen.queryByTestId("external-event")).toBeNull();
+  });
+
+  it.each([
+    { view: "the Detailed view", bubbles: false },
+    { view: "a bot's conversation", bubbles: true },
+  ])("adds no other time to the line in $view", ({ bubbles }) => {
+    drawStamped(batchMessage(FIRST_AT, LATER, LINES), {
+      bubbles,
+      hidden: false,
+    });
+
+    batchButton();
+    expect(document.querySelector("time")).toBeNull();
+    expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
   });
 
   it("opens to a paragraph for each line on a press, and closes on the next", () => {
