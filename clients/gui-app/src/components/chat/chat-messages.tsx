@@ -1420,15 +1420,38 @@ function restoreDestinationCanBeProven(
   );
 }
 
+/**
+ * The last row the view does not hide, or `-1`. A hidden row after it may have
+ * no body to load, so no read can prove it. A row the index has yet to name
+ * counts as drawn.
+ */
+function restoreDestinationOrdinal(
+  window: TranscriptWindow,
+  hidesIndexedRow: ((entry: RowSkeletonEntry) => boolean) | undefined,
+): number {
+  for (let ordinal = window.rowCount - 1; ordinal >= 0; ordinal -= 1) {
+    const entry = window.skeleton[ordinal];
+    if (entry === undefined || hidesIndexedRow?.(entry) !== true)
+      return ordinal;
+  }
+  return -1;
+}
+
 /** A destination body or an exact current absence must account for the tail. */
 function currentRestoreDestination(
   window: TranscriptWindow,
   rows: readonly TranscriptListRow[],
+  hidesIndexedRow: ((entry: RowSkeletonEntry) => boolean) | undefined,
 ): boolean {
-  const ordinal = window.rowCount - 1;
+  const ordinal = restoreDestinationOrdinal(window, hidesIndexedRow);
   const entry = window.skeleton[ordinal];
   if (entry === undefined) return false;
-  const row = { key: entry.rowId, ordinal, model: { id: entry.rowId } };
+  const row = {
+    key: entry.rowId,
+    ordinal,
+    model: { id: entry.rowId },
+    hidesIndexedRow,
+  };
   if (
     !currentWindowCanProveRow(window, window, row) &&
     !currentWindowCanProveUnavailable(window, window, row)
@@ -1437,9 +1460,15 @@ function currentRestoreDestination(
   const displayed = rows.at(-1);
   if (displayed === undefined) return false;
   if (displayed.kind === "hydrated")
-    return currentWindowCanProveRow(window, window, displayed);
+    return currentWindowCanProveRow(window, window, {
+      ...displayed,
+      hidesIndexedRow,
+    });
   if (displayed.kind === "placeholder" && displayed.provenance === "index")
-    return currentWindowCanProveUnavailable(window, window, displayed);
+    return currentWindowCanProveUnavailable(window, window, {
+      ...displayed,
+      hidesIndexedRow,
+    });
   return false;
 }
 
@@ -8645,6 +8674,21 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       .getState()
       .requestPassiveFollowBodyProof(ordinal, `${instanceId}:parked-restore`);
   });
+  const restoreDestinationIsCurrent = useEffectEvent(
+    (window: TranscriptWindow): boolean =>
+      currentRestoreDestination(
+        window,
+        chatRowsRef.current,
+        rowView?.hidesIndexedRow,
+      ),
+  );
+  const requestDestinationProof = useEffectEvent(
+    (window: TranscriptWindow): void => {
+      requestRestoreProof(
+        restoreDestinationOrdinal(window, rowView?.hidesIndexedRow),
+      );
+    },
+  );
   const settleMissingPart = useEffectEvent(
     (row: Extract<TranscriptListRow, { readonly kind: "hydrated" }>): void => {
       const store = readerSession?.store;
@@ -8665,7 +8709,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           state.transcriptWindow === window &&
           hasCurrentFollowBaseline(state, baselineEpoch) &&
           currentRestoreOwner(window, row) &&
-          currentRestoreDestination(window, chatRowsRef.current)
+          restoreDestinationIsCurrent(window)
         );
       };
       const state = store.getState();
@@ -8675,8 +8719,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         !currentRestoreOwner(window, row)
       )
         return;
-      if (!currentRestoreDestination(window, chatRowsRef.current)) {
-        requestRestoreProof(window.rowCount - 1);
+      if (!restoreDestinationIsCurrent(window)) {
+        requestDestinationProof(window);
         return;
       }
       retireGoneAnchor(true, current);
@@ -8702,15 +8746,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         );
       };
       if (!ownerIsCurrent()) return;
-      if (!currentRestoreDestination(window, chatRowsRef.current)) {
-        requestRestoreProof(window.rowCount - 1);
+      if (!restoreDestinationIsCurrent(window)) {
+        requestDestinationProof(window);
         return;
       }
       retireGoneAnchor(
         true,
-        () =>
-          ownerIsCurrent() &&
-          currentRestoreDestination(window, chatRowsRef.current),
+        () => ownerIsCurrent() && restoreDestinationIsCurrent(window),
       );
     },
   );
@@ -8743,15 +8785,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       );
     };
     if (!authorityIsCurrent()) return;
-    if (!currentRestoreDestination(window, chatRowsRef.current)) {
-      requestRestoreProof(window.rowCount - 1);
+    if (!restoreDestinationIsCurrent(window)) {
+      requestDestinationProof(window);
       return;
     }
     retireGoneAnchor(
       true,
-      () =>
-        authorityIsCurrent() &&
-        currentRestoreDestination(window, chatRowsRef.current),
+      () => authorityIsCurrent() && restoreDestinationIsCurrent(window),
     );
   });
   const finishUnavailableRestore = useEffectEvent(

@@ -65,7 +65,12 @@ export function TeammateBotRow(props: {
       testId="task-panel-teammate-bot-row"
       nodeId={null}
       lead={
-        <BotMascot chatId={chat.identity.chatId} appearance={null} size="sm" />
+        <BotMascot
+          chatId={chat.identity.chatId}
+          appearance={null}
+          taskId={props.epicId}
+          size="sm"
+        />
       }
       title={title}
       bold={false}

@@ -39,6 +39,7 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ArtifactAttachmentScopeContext } from "@/lib/attachments/artifact-attachment-scope-context";
 import { ArtifactImageRetryProvider } from "@/lib/attachments/artifact-image-retry-provider";
 import { useArtifactAttachmentScopeValue } from "@/lib/attachments/use-artifact-attachment-scope-value";
+import { CLOUD_LINK_GRACE_MS } from "@/components/epic-canvas/panels/use-cloud-link-grace";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
@@ -63,6 +64,7 @@ import {
   useEpicArtifactBodyAvailability,
   useEpicArtifactBodySubscribeAnswered,
   useEpicArtifactBodySyncing,
+  useEpicArtifactBodyUnsaved,
   useEpicArtifactBodyAwareness,
   useEpicArtifactFragment,
   useEpicCommentsHaveNoUsableRoom,
@@ -87,6 +89,7 @@ import {
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { observeArtifactBodyEditorMount } from "@/lib/registries/epic-session-body-carry";
+import { useHasWaitingHeldEdits } from "@/lib/registries/epic-session-registry";
 import { cn } from "@/lib/utils";
 import {
   useArrangementValue,
@@ -1409,7 +1412,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
       <MobileDrawerVisibleTilePaintReporter ready={editor !== null} />
       <CollabTileBodySyncStrip
         artifactId={node.id}
-        reconnecting={heldSource !== undefined}
+        heldSource={heldSource}
         testId={testId}
       />
       <ArtifactHeadingMinimapMount
@@ -1552,14 +1555,18 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
  * is paused (a credential the host is waiting to see rotated) would otherwise
  * animate for as long as the tile is open.
  *
- * The bar is the whole visible signal; the words are for assistive tech only.
- * A visible caption had nowhere to go: the tile's top-right corner belongs to
- * the version-history button, which covered it on every artifact kind, and a
- * moving bar at the tile edge already says what the word said.
+ * For a sync the bar is the whole visible signal; the words are for assistive
+ * tech only. A visible caption had nowhere to go: the tile's top-right corner
+ * belongs to the version-history button, which covered it on every artifact
+ * kind, and a moving bar at the tile edge already says what the word said.
+ *
+ * Words typed during a long drop are different: the bar does not say that they
+ * aren't saved. One line does, for everyone to read, under the bar and in line
+ * with the text. It stands in place of the sync's words, never beside them.
  */
 function CollabTileBodySyncStrip(props: {
   readonly artifactId: string;
-  readonly reconnecting: boolean;
+  readonly heldSource: OpenEpicStoreHandle | undefined;
   readonly testId: string;
 }) {
   const peerSyncing = useEpicArtifactBodySyncing(props.artifactId);
@@ -1567,12 +1574,18 @@ function CollabTileBodySyncStrip(props: {
   const attachmentReconnecting = useStore(handle.store, (state) =>
     state.isArtifactBodyReconnecting(props.artifactId),
   );
-  const reconnecting = props.reconnecting || attachmentReconnecting;
-  const syncing = reconnecting || peerSyncing;
+  const reconnecting = props.heldSource !== undefined || attachmentReconnecting;
+  const unsaved = useUnsavedSinceDrop(
+    props.artifactId,
+    props.heldSource,
+    reconnecting,
+  );
+  const syncing = reconnecting || peerSyncing || unsaved;
   const escalated = useLoadDeadline(
     syncing ? props.artifactId : null,
     LINK_DOWN_ESCALATION_MS,
   );
+  const readingWidth = useReadingWidthStyle();
   if (!syncing) return null;
   return (
     <div
@@ -1586,16 +1599,63 @@ function CollabTileBodySyncStrip(props: {
         testId={`${props.testId}-body-syncing-bar`}
         className={undefined}
       />
-      <span
-        data-testid={`${props.testId}-body-syncing-label`}
-        className="sr-only"
-      >
-        {reconnecting
-          ? collabTileNotice("retrying", false, true, true)
-          : streamSyncingLabel(escalated)}
-      </span>
+      {unsaved ? (
+        <div className="px-6">
+          <div
+            className={cn("mx-auto w-full pt-1 pr-8", readingWidth.className)}
+            style={{ maxWidth: readingWidth.maxWidth }}
+          >
+            <span className="inline-block bg-canvas text-ui-sm text-muted-foreground">
+              Your latest changes aren&apos;t saved yet.
+            </span>
+          </div>
+        </div>
+      ) : (
+        <span
+          data-testid={`${props.testId}-body-syncing-label`}
+          className="sr-only"
+        >
+          {reconnecting
+            ? collabTileNotice("retrying", false, true, true)
+            : streamSyncingLabel(escalated)}
+        </span>
+      )}
     </div>
   );
+}
+
+/**
+ * Edits kept from an earlier run are normally back in the page as it opens.
+ * Only those that take longer are worth a line.
+ */
+const HELD_EDITS_LINE_DELAY_MS = 1_000;
+
+/**
+ * Whether to say that typed words aren't saved: once a drop has lasted
+ * `CLOUD_LINK_GRACE_MS`, or while edits kept on the device wait to be put back
+ * in the page, and then until the server has confirmed the words, also when
+ * the connection is back or the edits are in the page before that.
+ */
+function useUnsavedSinceDrop(
+  artifactId: string,
+  heldSource: OpenEpicStoreHandle | undefined,
+  reconnecting: boolean,
+): boolean {
+  const unsaved = useEpicArtifactBodyUnsaved(artifactId, heldSource);
+  const longDrop = useLoadDeadline(
+    reconnecting ? artifactId : null,
+    CLOUD_LINK_GRACE_MS,
+  );
+  const heldEditsWait = useHasWaitingHeldEdits(useOpenEpicId(), artifactId);
+  const longWait = useLoadDeadline(
+    heldEditsWait ? artifactId : null,
+    HELD_EDITS_LINE_DELAY_MS,
+  );
+  const [saidFor, setSaidFor] = useState<string | null>(null);
+  const say = longWait || (unsaved && (longDrop || saidFor === artifactId));
+  const next = say ? artifactId : null;
+  if (next !== saidFor) setSaidFor(next);
+  return say;
 }
 
 /**

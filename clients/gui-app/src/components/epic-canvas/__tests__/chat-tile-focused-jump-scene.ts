@@ -22,6 +22,7 @@ import {
 import { CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
 import {
   advanceLegendListFrames,
+  ITEM_HEIGHT_PX,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
@@ -129,6 +130,18 @@ export function rowOf(rowId: string): HTMLElement {
 
 export function scrollTop(): number {
   return screen.getByTestId("chat-messages-scroll").scrollTop;
+}
+
+export type ViewPlace = "the end" | "in place" | "elsewhere";
+
+/**
+ * Where a view that stood at `before` is once `rows` more are listed below: one
+ * at the end is sent down by just their height, and any other stays in place.
+ */
+export function placeAfterRows(before: number, rows: number): ViewPlace {
+  const moved = scrollTop() - before;
+  if (moved === rows * ITEM_HEIGHT_PX) return "the end";
+  return moved === 0 ? "in place" : "elsewhere";
 }
 
 /** The rows and cards a landing has marked. */

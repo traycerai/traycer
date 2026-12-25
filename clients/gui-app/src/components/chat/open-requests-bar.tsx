@@ -424,6 +424,7 @@ function ChildRequestCard(props: {
       chatId: chat.id,
       hostId: chat.hostId,
       hostVersion: null,
+      imageWaitsFor: null,
       client: null,
     };
   }, [chat.hostId, chat.id, scope]);

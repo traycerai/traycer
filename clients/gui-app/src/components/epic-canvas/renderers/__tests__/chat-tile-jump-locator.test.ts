@@ -1048,6 +1048,7 @@ describe("a `message` jump in a window of the Focused index", () => {
     readonly messageId: string;
     readonly located: ChatLocateRowAnswer;
     readonly landed: LocatedRow | null;
+    readonly locateGivenUp: boolean;
   }): string | null {
     return messageJumpRowId({ messages: HELD, ...input });
   }
@@ -1059,6 +1060,7 @@ describe("a `message` jump in a window of the Focused index", () => {
         messageId: RECORD_ID,
         located: { status: "hidden", row: LAST_ROW, lastListedOrdinal: 0 },
         landed: LAST_ROW,
+        locateGivenUp: false,
       }),
     ).toBe(LAST_ROW.rowId);
   });
@@ -1070,8 +1072,42 @@ describe("a `message` jump in a window of the Focused index", () => {
         messageId: RECORD_ID,
         located: { status: "waiting" },
         landed: null,
+        locateGivenUp: false,
       }),
     ).toBeNull();
+  });
+
+  it.each<{ name: string; located: ChatLocateRowAnswer }>([
+    { name: "does not answer", located: { status: "waiting" } },
+    {
+      name: "names a row that does not load",
+      located: { status: "found", ordinal: 1, row: LAST_ROW },
+    },
+  ])(
+    "falls back to the held rows when the host $name in time",
+    ({ located }) => {
+      expect(
+        jumpRow({
+          transcriptWindow: focusedWindowNaming([EARLIER_ROW_ID]),
+          messageId: RECORD_ID,
+          located,
+          landed: null,
+          locateGivenUp: true,
+        }),
+      ).toBe(EARLIER_ROW_ID);
+    },
+  );
+
+  it("lands on the host's row though the wait for it is over", () => {
+    expect(
+      jumpRow({
+        transcriptWindow: focusedWindowNaming([EARLIER_ROW_ID]),
+        messageId: RECORD_ID,
+        located: { status: "hidden", row: LAST_ROW, lastListedOrdinal: 0 },
+        landed: LAST_ROW,
+        locateGivenUp: true,
+      }),
+    ).toBe(LAST_ROW.rowId);
   });
 
   it("falls back to the held rows when the host has no such row", () => {
@@ -1081,6 +1117,7 @@ describe("a `message` jump in a window of the Focused index", () => {
         messageId: RECORD_ID,
         located: { status: "missing", cause: "absent" },
         landed: null,
+        locateGivenUp: false,
       }),
     ).toBe(EARLIER_ROW_ID);
   });
@@ -1092,6 +1129,7 @@ describe("a `message` jump in a window of the Focused index", () => {
         messageId: EARLIER_ROW_ID,
         located: { status: "waiting" },
         landed: null,
+        locateGivenUp: false,
       }),
     ).toBe(EARLIER_ROW_ID);
   });
@@ -1103,6 +1141,7 @@ describe("a `message` jump in a window of the Focused index", () => {
         messageId: RECORD_ID,
         located: { status: "waiting" },
         landed: null,
+        locateGivenUp: false,
       }),
     ).toBe(messageIdForTranscriptTarget(HELD, RECORD_ID));
   });

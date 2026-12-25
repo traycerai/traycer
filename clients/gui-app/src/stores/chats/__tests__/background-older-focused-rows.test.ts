@@ -44,6 +44,7 @@ import {
 import {
   CHAT_ID,
   EPIC_ID,
+  hostAnswer,
   indexChanged,
   OWNER_ID,
   runningActiveTurn,
@@ -623,6 +624,63 @@ describe("the stream of Detailed behind the person", () => {
     rest(0);
     expect(harness.beside.opened).toHaveLength(2);
   });
+
+  const READERS = [
+    { reader: "a jump", ask: "requestTranscriptOrdinal" },
+    { reader: "find", ask: "requestFindReadOrdinal" },
+  ] as const;
+
+  it.each(READERS)(
+    "is opened anew once $reader to a row a running turn just added is given up",
+    ({ ask }) => {
+      const { harness, stream, focused, behind, grow } =
+        openedBehind("running");
+      grow();
+      grow();
+      expect(stream.ranges).toHaveLength(2);
+      // The newest row comes in, and the one before it is still being written.
+      const both = askAt(stream, 1);
+      const frame = hostAnswer(grown, both, both.epoch);
+      stream.callbacks.onRange({
+        ...frame,
+        range: { ...frame.range, incompleteRowIds: [frame.range.rowIds[0]] },
+      });
+      focused.getState()[ask](ROWS);
+      expect(behind.closed).toBe(true);
+      rest(10_000);
+      expect(harness.beside.opened).toHaveLength(1);
+
+      focused.getState()[ask](null);
+      rest(2_000);
+      rest(0);
+      expect(harness.beside.opened).toHaveLength(2);
+    },
+  );
+
+  it.each(READERS)(
+    "still waits for the row of $reader above a running turn once that is given up",
+    ({ ask }) => {
+      // More than the limit, so the oldest rows are not loaded.
+      const transcript = chatWithLongTexts(80, () => 100_000);
+      const { harness, stream } = focusedOnScreen(transcript, 75);
+      turnIs(stream, true);
+      rest(2_000);
+      answerPages(stream, transcript);
+      rest(0);
+      const focused = viewsOf(harness).storeOf("focused");
+      focused.getState()[ask](2);
+      expect(askAt(stream, -1).toOrdinal).toBe(2);
+
+      focused.getState()[ask](null);
+      rest(10_000);
+      expect(harness.beside.opened).toHaveLength(1);
+
+      answerLastAsk(stream, transcript);
+      rest(2_000);
+      rest(0);
+      expect(harness.beside.opened).toHaveLength(2);
+    },
+  );
 
   it("waits for the read that takes over from ones never answered", () => {
     const { harness, stream, behind, grow } = openedBehind("ended");

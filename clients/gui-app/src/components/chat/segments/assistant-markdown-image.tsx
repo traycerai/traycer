@@ -431,7 +431,7 @@ function resolutionFailureReason(
     return "Couldn't display this image.";
   }
   if (state === "oversized") return "This image is too large to show here.";
-  return "This image is no longer available.";
+  return "Image unavailable";
 }
 
 function dataMediaType(src: string): string | null {

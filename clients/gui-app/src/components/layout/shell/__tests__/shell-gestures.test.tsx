@@ -215,6 +215,16 @@ function mountPull(options: {
   return activations;
 }
 
+/** A finger put down on `target` and lifted where it was. */
+function tap(target: Element): void {
+  dispatchTouch("touchstart", {
+    touches: [{ clientX: 100, clientY: 100 }],
+    target,
+    timeStamp: 0,
+  });
+  dispatchTouchEnd("touchend", 10);
+}
+
 function mountKeyboardDismiss(): void {
   const { unmount } = renderHook(() => useDragToDismissKeyboard());
   activeUnmounts.push(unmount);
@@ -815,24 +825,71 @@ describe("useNavDrawerClosePull - what it refuses", () => {
 });
 
 describe("useDragToDismissKeyboard", () => {
-  it("blurs on a tap outside the focused field", () => {
+  // A tap's keyboard waits for its click, so a case about taps runs past the
+  // wait before it claims the field kept the focus.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("blurs on a tap outside the focused field that sends no click, after waiting for one", () => {
     setMobileApp(true);
     const input = focusInput();
     mountKeyboardDismiss();
     const outside = document.createElement("div");
     document.body.appendChild(outside);
 
-    dispatchTouch("touchstart", {
-      touches: [{ clientX: 100, clientY: 100 }],
-      target: outside,
-      timeStamp: 0,
-    });
-    dispatchTouchEnd("touchend", 10);
+    tap(outside);
+    expect(document.activeElement).toBe(input);
+    vi.runAllTimers();
 
     expect(document.activeElement).not.toBe(input);
   });
 
-  it("has no text marked by the time a tap outside takes the focus", () => {
+  it("blurs as a tap's click arrives, before the click's own handlers", () => {
+    setMobileApp(true);
+    const input = focusInput();
+    mountKeyboardDismiss();
+    const button = document.createElement("button");
+    document.body.appendChild(button);
+    let focusedForHandler: Element | null = null;
+    button.addEventListener("click", () => {
+      focusedForHandler = document.activeElement;
+      input.focus();
+    });
+
+    tap(button);
+    // A click on an iPhone comes up to about this long after its tap, and the
+    // field still has the focus then.
+    vi.advanceTimersByTime(100);
+    expect(document.activeElement).toBe(input);
+    fireEvent.click(button);
+    vi.runAllTimers();
+
+    expect(focusedForHandler).toBe(document.body);
+    // The click ended the wait, so a handler that puts the caret back keeps it.
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("leaves the keyboard to a tap back into the field made while the last tap waits", () => {
+    setMobileApp(true);
+    const input = focusInput();
+    mountKeyboardDismiss();
+    const outside = document.createElement("div");
+    document.body.appendChild(outside);
+
+    tap(outside);
+    tap(input);
+    fireEvent.click(input);
+    vi.runAllTimers();
+
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("has no text marked once a tap outside ends, so the browser's own blur finds none", () => {
     setMobileApp(true);
     const input = focusInput();
     input.value = "Release plan";
@@ -846,12 +903,10 @@ describe("useDragToDismissKeyboard", () => {
     const outside = document.createElement("div");
     document.body.appendChild(outside);
 
-    dispatchTouch("touchstart", {
-      touches: [{ clientX: 100, clientY: 100 }],
-      target: outside,
-      timeStamp: 0,
-    });
-    dispatchTouchEnd("touchend", 10);
+    tap(outside);
+    // Android takes the focus itself at `mousedown`, ahead of the click and of
+    // the wait for it.
+    input.blur();
 
     expect(markedAtBlur).toHaveBeenCalledExactlyOnceWith("");
   });
@@ -867,6 +922,8 @@ describe("useDragToDismissKeyboard", () => {
       timeStamp: 0,
     });
     dispatchTouchEnd("touchend", 10);
+
+    vi.runAllTimers();
 
     expect(document.activeElement).toBe(input);
   });
@@ -899,6 +956,8 @@ describe("useDragToDismissKeyboard", () => {
     });
     dispatchTouchEnd("touchend", 10);
 
+    vi.runAllTimers();
+
     expect(document.activeElement).toBe(editor);
   });
 
@@ -923,6 +982,8 @@ describe("useDragToDismissKeyboard", () => {
       timeStamp: 50,
     });
     dispatchTouchEnd("touchend", 60);
+
+    vi.runAllTimers();
 
     expect(document.activeElement).toBe(input);
   });
@@ -1188,6 +1249,8 @@ describe("useDragToDismissKeyboard", () => {
     const fieldB = focusInput();
     dispatchTouchEnd("touchend", 10);
 
+    vi.runAllTimers();
+
     expect(document.activeElement).toBe(fieldB);
   });
 
@@ -1234,6 +1297,8 @@ describe("useDragToDismissKeyboard", () => {
       timeStamp: 0,
     });
     dispatchTouchEnd("touchend", 10);
+
+    vi.runAllTimers();
 
     expect(document.activeElement).toBe(input);
   });

@@ -1498,7 +1498,10 @@ export class BrowserDebugSession {
       }
     }
     // Not before `stepAhead`: it has to hear of this finger's lift too.
-    if (this.touchGestures.hasTakenFinger(command)) return {};
+    if (this.touchGestures.hasTakenFinger(command)) {
+      this.touchGestures.takenFingerMoved(command);
+      return {};
+    }
     const caughtUp = await this.touchZoom.catchUpBefore(
       rawTouchInput.type,
       ensureSendable,
@@ -1521,6 +1524,7 @@ export class BrowserDebugSession {
     const gesturePre = await this.touchGestures.beforeTouchDispatch(
       rawTouchInput,
       initialPlan,
+      command.timestamp,
     );
     const dragStep = await this.zoomedDrag.beforeTouchDispatch(
       gesturePre.effectiveInput,
@@ -2199,17 +2203,22 @@ export class BrowserDebugSession {
     } else {
       this.touchFrames.reset();
     }
-    if (this.isAttached()) {
-      await this.raceWithAttachmentEnd(
-        this.webContents.debugger.sendCommand(
-          "Emulation.setPageScaleFactor",
-          { pageScaleFactor: 1 },
-          undefined,
-        ),
-        "Browser debugger detached during command",
-      ).catch(() => undefined);
-    }
+    await this.resetPageScale();
     await this.setTouchEmulation(false);
+  }
+
+  /** Takes off the zoom that the fingers left on the page. */
+  async resetPageScale(): Promise<void> {
+    if (this.renewalWait !== null) await this.renewalWait;
+    if (!this.isAttached()) return;
+    await this.raceWithAttachmentEnd(
+      this.webContents.debugger.sendCommand(
+        "Emulation.setPageScaleFactor",
+        { pageScaleFactor: 1 },
+        undefined,
+      ),
+      "Browser debugger detached during command",
+    ).catch(() => undefined);
   }
 
   /** Touch belongs to an existing lease; it never attaches a debugger. */

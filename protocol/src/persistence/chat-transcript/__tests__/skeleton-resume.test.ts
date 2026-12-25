@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { rowSkeletonEntriesForLine } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
   rowSkeletonEntrySchema,
-  rowSkeletonEntrySchemaV171,
+  rowSkeletonEntrySchemaV172,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -289,7 +289,7 @@ describe("cross-connection digests fail safe", () => {
       // only when present.
       costEstimated: { ...usage, costEstimated: true },
     };
-    expect(Object.keys(rowSkeletonEntrySchemaV171.shape).sort()).toEqual(
+    expect(Object.keys(rowSkeletonEntrySchemaV172.shape).sort()).toEqual(
       Object.keys(entryVariants).sort(),
     );
     expect(Object.keys(tokenUsageSchema.shape).sort()).toEqual(
@@ -379,7 +379,7 @@ describe("cross-connection digests fail safe", () => {
     );
   });
 
-  it("a block of Focused entries digests, projected for a 1.70 line, as the same rows without a Focused index", () => {
+  it("a block of Focused entries digests, projected for a 1.71 line, as the same rows without a Focused index", () => {
     const plain = skeleton(BLOCK);
     const focused = plain.map((value) => ({
       ...value,
@@ -389,10 +389,10 @@ describe("cross-connection digests fail safe", () => {
 
     expect(
       skeletonResumeBlockDigest(
-        rowSkeletonEntriesForLine(focused, { major: 1, minor: 70 }),
+        rowSkeletonEntriesForLine(focused, { major: 1, minor: 71 }),
       ),
     ).toBe(skeletonResumeBlockDigest(plain));
-    expect(rowSkeletonEntriesForLine(focused, { major: 1, minor: 71 })).toBe(
+    expect(rowSkeletonEntriesForLine(focused, { major: 1, minor: 72 })).toBe(
       focused,
     );
   });

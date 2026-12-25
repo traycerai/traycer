@@ -1,10 +1,16 @@
 /**
- * A list answer that lacks a chat does not say the chat is gone: only a
- * removal of its row does.
+ * A list answer that lacks a chat does not say the chat is gone, and a chat
+ * with no record left is still drawn as what it was last said to be.
  */
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -129,53 +135,73 @@ describe("a chat list answer without the open chat", () => {
     expect(focusedRows()).toBeGreaterThan(0);
   });
 
-  it("takes the eye away when the chat's row is removed", async () => {
+  it.each([
+    [
+      "its row is removed",
+      () => {
+        act(() => {
+          epicStore()
+            .getState()
+            .applyChatRecordDeltas([
+              {
+                kind: "remove",
+                epicId: EPIC_ID,
+                chatId: CHAT_ARTIFACT.id,
+                ownerUserId: "owner-1",
+                originHostId: laneHostId(),
+                ownerEpoch: 0,
+                reason: "deleted",
+              },
+            ]);
+        });
+        return Promise.resolve();
+      },
+    ],
+    [
+      "its session closed",
+      async () => {
+        await answerWithoutTheChat();
+        act(() => {
+          chatHarness.callbacks().onConnectionStatus(
+            "closed",
+            {
+              kind: "fatalError",
+              signInVerdict: null,
+              details: {
+                code: "CHAT_NOT_VISIBLE",
+                reason: "Chat is not visible",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            },
+            null,
+            null,
+          );
+        });
+      },
+    ],
+  ])("keeps the eye once %s", async (_name, lose) => {
     await mountBot();
 
-    act(() => {
-      epicStore()
-        .getState()
-        .applyChatRecordDeltas([
-          {
-            kind: "remove",
-            epicId: EPIC_ID,
-            chatId: CHAT_ARTIFACT.id,
-            ownerUserId: "owner-1",
-            originHostId: laneHostId(),
-            ownerEpoch: 0,
-            reason: "deleted",
-          },
-        ]);
-    });
+    await lose();
     await settleLegendList();
 
-    expect(screen.queryByTestId(EYE)).toBeNull();
-  });
-
-  it("takes the eye away once the chat's session closed", async () => {
-    await mountBot();
-    await answerWithoutTheChat();
-
-    act(() => {
-      chatHarness.callbacks().onConnectionStatus(
-        "closed",
-        {
-          kind: "fatalError",
-          signInVerdict: null,
-          details: {
-            code: "CHAT_NOT_VISIBLE",
-            reason: "Chat is not visible",
-            incompatibleMethods: null,
-            upgradeGuidance: null,
-          },
-        },
-        null,
-        null,
-      );
-    });
+    expect(epicStore().getState().chats.byId[CHAT_ARTIFACT.id]).toBeUndefined();
+    expect(screen.getByText("Host chat content")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Detailed view", pressed: false }),
+    );
     await settleLegendList();
-
-    expect(screen.queryByTestId(EYE)).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Leave detailed view",
+        pressed: true,
+      }),
+    );
+    await settleLegendList();
+    expect(
+      screen.getByRole("button", { name: "Detailed view", pressed: false }),
+    ).toBe(screen.getByTestId(EYE));
   });
 
   it("shows no eye for a chat the list never held", async () => {

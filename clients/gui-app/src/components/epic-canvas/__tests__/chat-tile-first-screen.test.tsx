@@ -36,7 +36,11 @@ import {
   type PagedStream,
   wheelTo,
 } from "./chat-tile-focused-jump-scene";
-import { publishBot } from "./chat-tile-old-history-harness";
+import { publishBot, publishChats } from "./chat-tile-old-history-harness";
+import {
+  agentMessage,
+  SIBLING,
+} from "@/components/courier/__tests__/support/focused-turn-fixtures";
 import {
   CHAT_ARTIFACT,
   cleanUpQueueEditTileTest,
@@ -399,5 +403,68 @@ describe("a view loaded behind the one on screen", () => {
     expect(rowsOnScreen()).toContain(rowId(NEWEST));
     expect(placeholdersOnScreen()).toBe(0);
     expect(behind.rangeRequests).toEqual([]);
+  });
+});
+
+describe("a reader who left off at another bot's message", () => {
+  const FROM_SIBLING = 5;
+
+  it.each([
+    { what: "with no other row noted", noted: [] },
+    { what: "with the rows below noted", noted: [6, 7, 8] },
+  ])("opens there with that row loaded: $what", async ({ noted }) => {
+    saveChatTabState({
+      identity: {
+        tileInstanceId: `courier:${CHAT_ARTIFACT.instanceId}`,
+        epicId: EPIC_ID,
+        chatId: `courier:${CHAT_ARTIFACT.id}`,
+        hostId: CHAT_ARTIFACT.hostId,
+      },
+      mode: "free-scrolling",
+      anchorMessageId: rowId(FROM_SIBLING),
+      anchorRowKey: rowId(FROM_SIBLING),
+      anchorIndex: FROM_SIBLING,
+      offset: 0,
+      ...(noted.length === 0
+        ? {}
+        : {
+            readerAnchorFallbacks: noted.map((ordinal, at) => ({
+              key: rowId(ordinal),
+              offset: (at + 1) * 90,
+            })),
+          }),
+    });
+    const plain = botChat(true);
+    const messages = plain.messages.map((message, at) =>
+      at === FROM_SIBLING
+        ? agentMessage(rowId(at), SIBLING, "From the sibling", 100 + at)
+        : message,
+    );
+    const chat: PagedChat = {
+      ...plain,
+      messages,
+      skeleton: skeletonOf(messages).map((entry) => ({
+        ...entry,
+        focusedClass: "drawn" as const,
+      })),
+    };
+    const stream = await openOnNewestRow(chat);
+    // The sibling is a bot of the task too, so the view draws its message.
+    publishChats(
+      [
+        { oldHistory: { version: 1, state: "new" } },
+        { chatId: SIBLING, title: "Sibling" },
+      ],
+      3,
+    );
+
+    const answered = answerWhileLoading(stream, chat);
+    expect(answered).toContain(FROM_SIBLING);
+    expect(rowsOnScreen()).toContain(rowId(FROM_SIBLING));
+    await answerAll(stream, chat);
+    expect(rowsOnScreen()).toContain(rowId(FROM_SIBLING));
+    expect(mountedRow(rowId(FROM_SIBLING))?.getBoundingClientRect().top).toBe(
+      0,
+    );
   });
 });

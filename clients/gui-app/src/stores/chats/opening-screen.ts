@@ -152,8 +152,14 @@ function openingRow(input: OpeningScreenInput): OpeningRow | null {
       (entry) =>
         entry !== undefined && savedPlaceNamesRow(savedPlace, entry.rowId),
     );
-    if (named !== -1) return at(named);
-    return skeletonComplete ? atTheEnd : null;
+    if (named === -1) return skeletonComplete ? atTheEnd : null;
+    // The screen can start at another row the place names, above the one it is
+    // anchored in.
+    const anchor = skeleton.findIndex(
+      (entry) =>
+        entry !== undefined && savedAnchorIsInRow(savedPlace, entry.rowId),
+    );
+    return { ...at(named), needed: anchor === -1 ? named : anchor };
   }
   const isDrawn = (entry: RowSkeletonEntry | undefined): boolean =>
     entry !== undefined &&

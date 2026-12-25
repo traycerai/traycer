@@ -319,6 +319,88 @@ describe("an edit Detailed cannot answer for", () => {
   });
 });
 
+describe("an edit while Detailed's stream is behind", () => {
+  /** What Detailed held when its stream ended: no file changed below. */
+  const STALE: ChatScript = { ...FILES_CHANGED, events: [] };
+  const stale = detailedLoadOf(STALE, null).loaded;
+  const current = detailedLoadOf(FILES_CHANGED, null).loaded;
+
+  /** An edit opened on either view over a Detailed window that is behind. */
+  const ON_SCREEN: ReadonlyArray<readonly [string, TranscriptWindow, Screen]> =
+    [
+      [
+        "Focused",
+        current,
+        { window: focusedWindowOf(STALE), editedMessageId: "edited" },
+      ],
+      ["Detailed", current, { window: stale, editedMessageId: "edited" }],
+    ];
+
+  function editBehind(screen: Screen) {
+    show(stale);
+    act(() => detailed.fallBehind());
+    return watch(STALE, screen);
+  }
+
+  it.each(ON_SCREEN)(
+    "waits for the next snapshot and answers from it, with %s on screen",
+    (name, next, screen) => {
+      const view = editBehind(screen);
+      expect(view.result.current.loading).toBe(true);
+
+      act(() => detailed.catchUp(next));
+      // Detailed on screen draws the snapshot it got.
+      if (name === "Detailed") view.rerender({ ...screen, window: next });
+
+      expect(answersOf(view.result.current, FILES_CHANGED)).toMatchObject({
+        asks: true,
+        artifacts: 1,
+        loading: false,
+      });
+    },
+  );
+
+  it.each(ON_SCREEN)(
+    "asks with no number once the wait runs out, with %s on screen",
+    (_name, _next, screen) => {
+      vi.useFakeTimers();
+      const view = editBehind(screen);
+
+      act(() => {
+        vi.advanceTimersByTime(DETAILED_ROWS_WAIT_MS - 1);
+      });
+      expect(view.result.current.loading).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+
+      expectAsksWithoutNumber(view.result.current);
+    },
+  );
+
+  it("holds no rows of a window whose connection came back, until its snapshot", () => {
+    vi.useFakeTimers();
+    show(stale);
+    act(() => detailed.reconnect());
+    const view = watch(STALE, {
+      window: focusedWindowOf(STALE),
+      editedMessageId: "edited",
+    });
+    expect(view.result.current.loading).toBe(true);
+
+    act(() => {
+      vi.advanceTimersByTime(DETAILED_ROWS_WAIT_MS);
+    });
+    expectAsksWithoutNumber(view.result.current);
+
+    show(current);
+    expect(answersOf(view.result.current, FILES_CHANGED)).toMatchObject({
+      asks: true,
+      artifacts: 1,
+    });
+  });
+});
+
 describe("the rows an open edit reads from Detailed", () => {
   const load = detailedLoadOf(FILES_CHANGED, null);
   const focused = focusedWindowOf(FILES_CHANGED);

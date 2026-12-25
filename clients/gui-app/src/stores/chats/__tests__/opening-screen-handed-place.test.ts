@@ -17,7 +17,7 @@ import {
   windowFrom,
 } from "@/stores/chats/__tests__/background-transcript-fixtures";
 
-/** The rows a view opens on for a reader who comes from the chat's other view. */
+/** The rows a view opens on for a saved place. */
 
 const ROWS = Array.from({ length: 200 }, (_unused, at) => ({
   ...makeMessageAt(at, "user", at),
@@ -187,5 +187,35 @@ describe("openingScreenOrdinals for a place the other view handed over", () => {
       ...rowsFrom(119, 124),
       ...rowsFrom(126, 130),
     ]);
+  });
+});
+
+describe("openingScreenOrdinals for a reader who left off at an agent's message", () => {
+  /** The message, with the row above it noted too, as the reader saw both. */
+  const place: SavedChatTabScrollState = {
+    mode: "free-scrolling",
+    anchorMessageId: "row-120",
+    anchorRowKey: "row-120",
+    anchorIndex: 120,
+    offset: 0,
+    readerAnchorFallbacks: [{ key: "row-119", offset: -80 }],
+  };
+  const fromAgent = (focusedClass: "drawn" | "none"): TranscriptWindow =>
+    focused(
+      withRows(DETAILED, (entry, ordinal) =>
+        ordinal === 120
+          ? { ...entry, role: "user", sentByAgent: true, focusedClass }
+          : entry,
+      ),
+    );
+
+  it("waits for the message, which Focused draws only once it is loaded", () => {
+    expect(opensOn(fromAgent("drawn"), "focused", place)).toEqual(
+      rowsFrom(119, 128),
+    );
+  });
+
+  it("does not wait for a message Focused leaves out", () => {
+    expect(opensOn(fromAgent("none"), "focused", place)).not.toContain(120);
   });
 });

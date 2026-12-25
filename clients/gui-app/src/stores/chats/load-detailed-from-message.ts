@@ -1,3 +1,5 @@
+import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import type { ChatTranscriptViews } from "@/stores/chats/chat-transcript-views";
 import {
   holdsEveryRecordFrom,
@@ -17,6 +19,30 @@ function fitsInWindow(window: TranscriptWindow, rows: OrdinalRange): boolean {
     bytes += window.skeleton[at]?.byteLength ?? 0;
   }
   return bytes <= TRANSCRIPT_WINDOW_MAX_BYTES;
+}
+
+/**
+ * Whether the chat may have moved on from the rows `detailed` holds: the view
+ * is behind, or it is the window beside the session's and its connection came
+ * back with no snapshot yet. A session keeps its baseline through a reconnect.
+ */
+export function detailedRowsAreOld(
+  views: ChatTranscriptViews,
+  detailed: ChatSessionState,
+): boolean {
+  return (
+    views.behind("detailed") ||
+    (detailed.snapshotLoaded &&
+      detailed.transcriptBaselineEpoch === NO_TRANSCRIPT_BASELINE)
+  );
+}
+
+/**
+ * Whether the window's index names the chat's rows as they are: not while it is
+ * still arriving, once the host has moved past it, or when its rows are old.
+ */
+function indexNamesRows(window: TranscriptWindow, old: boolean): boolean {
+  return !old && window.skeletonComplete && !window.invalidated;
 }
 
 /**
@@ -42,6 +68,7 @@ export function loadDetailedFromMessage(
     readonly found: OrdinalRange | null;
   } | null = null;
   let read: TranscriptWindow | null = null;
+  let readOld = false;
   let gaveUp = false;
   let timer: number | null = null;
 
@@ -54,6 +81,11 @@ export function loadDetailedFromMessage(
     if (gaveUp) return;
     gaveUp = true;
     onUnanswerable();
+  };
+  const waitUnless = (held: boolean): void => {
+    if (held) stopWaiting();
+    else if (!gaveUp)
+      timer ??= window.setTimeout(giveUp, DETAILED_ROWS_WAIT_MS);
   };
   const putBackViewport = (): void => {
     if (asked === null) return;
@@ -68,18 +100,16 @@ export function loadDetailedFromMessage(
   const load = (): void => {
     const detailed = store.getState();
     const { transcriptWindow } = detailed;
-    if (transcriptWindow === read) return;
+    // The snapshot that brings old rows up to date can leave the window as it
+    // was.
+    const old = detailedRowsAreOld(views, detailed);
+    if (transcriptWindow === read && old === readOld) return;
     read = transcriptWindow;
-    const held = holdsEveryRecordFrom(transcriptWindow, messageId);
-    if (held) stopWaiting();
-    else if (!gaveUp)
-      timer ??= window.setTimeout(giveUp, DETAILED_ROWS_WAIT_MS);
+    readOld = old;
+    const held = !old && holdsEveryRecordFrom(transcriptWindow, messageId);
+    waitUnless(held);
 
-    // An index still arriving, or one the host has moved past, names the wrong
-    // rows.
-    if (!transcriptWindow.skeletonComplete || transcriptWindow.invalidated) {
-      return;
-    }
+    if (!indexNamesRows(transcriptWindow, old)) return;
     const fromOrdinal = skeletonOrdinalByRowId(transcriptWindow.skeleton).get(
       messageId,
     );

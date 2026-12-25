@@ -963,6 +963,17 @@ export interface EpicCanvasStore {
     publishedInstanceId: string,
     liveRef: EpicCanvasTileRef,
   ) => void;
+  /**
+   * Swap an open artifact tile (for example a file taken over by a page) in
+   * place for its live successor without stealing focus from another active
+   * tab and without recording the superseded tile in closed-tab recovery.
+   */
+  replaceArtifactTileInTab: (
+    tabId: string,
+    paneId: string,
+    instanceId: string,
+    replacementRef: EpicCanvasTileRef,
+  ) => void;
   /** Retarget an open top-level chat-draft tile's host in place without remounting. */
   updateChatDraftTileHost: (
     epicId: string,
@@ -2067,14 +2078,13 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
       ): Omit<PlacedFocusTarget, "target"> => {
         const { node, authority } = input;
         const before = canvasForExistingTab(get(), tabId);
-        // When the target pane's
-        // parent group runs perpendicular to `position` (or the target is
-        // the bare root pane), inserting beside it WRAPS the target instead
-        // of a flat insertion (`insertPaneAtEdge`) - the target's own
-        // painted chat remounts even though this call never touches its
-        // content. Flushing its active tab's viewport unconditionally is
-        // cheap and correct either way (a flat, non-wrapping insertion
-        // leaves it mounted, and the flush is simply harmless there).
+        // When the target pane's parent group runs perpendicular to
+        // `position`, inserting beside it WRAPS the target instead of a flat
+        // insertion (`insertPaneAtEdge`) - the target's own painted chat
+        // remounts even though this call never touches its content. Flushing
+        // its active tab's viewport unconditionally is cheap and correct
+        // either way (a flat insertion and a split of the bare root pane
+        // leave it mounted, and the flush is simply harmless there).
         //
         // Separately: `splitPaneAtEdge` (actions.ts) resolves a `node`
         // source whose content is ALREADY OPEN somewhere into a `tab`-kind
@@ -3726,6 +3736,20 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               closedTilePayloadsByTabId: state.closedTilePayloadsByTabId,
             };
           });
+        },
+
+        replaceArtifactTileInTab: (
+          tabId,
+          paneId,
+          instanceId,
+          replacementRef,
+        ) => {
+          get().replacePublishedChatTileInTab(
+            tabId,
+            paneId,
+            instanceId,
+            replacementRef,
+          );
         },
 
         updateChatDraftTileHost: (epicId, draftId, hostId) => {

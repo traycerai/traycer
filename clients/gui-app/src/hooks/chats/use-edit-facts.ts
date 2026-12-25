@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { useViewBehind } from "@/hooks/chats/use-view-behind";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
   resolveRevertScope,
@@ -23,7 +24,11 @@ import {
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 import type { ChatTranscriptViews } from "@/stores/chats/chat-transcript-views";
-import { loadDetailedFromMessage } from "@/stores/chats/load-detailed-from-message";
+import {
+  DETAILED_ROWS_WAIT_MS,
+  detailedRowsAreOld,
+  loadDetailedFromMessage,
+} from "@/stores/chats/load-detailed-from-message";
 import {
   emptyTranscriptWindow,
   skeletonOrdinalByRowId,
@@ -87,7 +92,10 @@ function detailedRecordsOf(state: ChatSessionState | null): TranscriptRecords {
   };
 }
 
-/** The Detailed window's records, followed while `views` is not `null`. */
+/**
+ * The Detailed window's records, followed while `views` is not `null`. None
+ * while they are old.
+ */
 function useDetailedRecords(
   views: ChatTranscriptViews | null,
 ): TranscriptRecords {
@@ -108,9 +116,17 @@ function useDetailedRecords(
     [views],
   );
   const select = useShallow(detailedRecordsOf);
-  return useSyncExternalStore(subscribe, () =>
-    select(views?.storeOf("detailed").getState() ?? null),
-  );
+  return useSyncExternalStore(subscribe, () => {
+    if (views === null) return select(null);
+    const state = views.storeOf("detailed").getState();
+    return select(detailedRowsAreOld(views, state) ? null : state);
+  });
+}
+
+/** The wait alone, for rows their own view is bringing back. */
+function waitForDetailedRows(onUnanswerable: () => void): () => void {
+  const timer = window.setTimeout(onUnanswerable, DETAILED_ROWS_WAIT_MS);
+  return () => window.clearTimeout(timer);
 }
 
 /** The records in the order an edit clears them. */
@@ -159,14 +175,20 @@ function messageFollowsUnderFocused(
  * an edit clears unseen are not in it. While it is on screen the answers come
  * from the Detailed window, whose rows from the edited message down are loaded
  * for as long as the edit is open.
+ *
+ * A Detailed window that is behind answers nothing, on screen or not, until its
+ * next snapshot is in or the wait for it runs out; off screen, so does one
+ * whose connection came back with no snapshot yet.
  */
 export function useEditFacts(input: EditFactsInput): EditFacts {
   const { editedMessageId, events, messages, transcriptWindow, transcripts } =
     input;
   const focusedOnScreen =
     transcriptWindow !== null && transcriptWindow.focused !== null;
-  const views =
-    focusedOnScreen && editedMessageId !== null ? (transcripts ?? null) : null;
+  const editViews = editedMessageId !== null ? (transcripts ?? null) : null;
+  const detailedBehind = useViewBehind(editViews, "detailed");
+  const answersFromDetailed = focusedOnScreen || detailedBehind;
+  const views = answersFromDetailed ? editViews : null;
   const detailed = useDetailedRecords(views);
 
   const [unanswerable, setUnanswerable] = useState(false);
@@ -174,20 +196,22 @@ export function useEditFacts(input: EditFactsInput): EditFacts {
   // mounting in the same commit then reports its own.
   useLayoutEffect(() => {
     if (views === null || editedMessageId === null) return;
-    const stop = loadDetailedFromMessage(views, editedMessageId, () =>
-      setUnanswerable(true),
-    );
+    const onUnanswerable = (): void => setUnanswerable(true);
+    // Detailed on screen asks for its own rows.
+    const stop = focusedOnScreen
+      ? loadDetailedFromMessage(views, editedMessageId, onUnanswerable)
+      : waitForDetailedRows(onUnanswerable);
     return () => {
       stop();
       setUnanswerable(false);
     };
-  }, [editedMessageId, views]);
+  }, [editedMessageId, focusedOnScreen, views]);
 
   const onScreen = useMemo<TranscriptRecords>(
     () => ({ messages, events, transcriptWindow }),
     [events, messages, transcriptWindow],
   );
-  const answering = focusedOnScreen ? detailed : onScreen;
+  const answering = answersFromDetailed ? detailed : onScreen;
   const revertScope = useMemo<RevertScope | null>(
     () =>
       editedMessageId === null

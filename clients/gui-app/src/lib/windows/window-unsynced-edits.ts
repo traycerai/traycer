@@ -17,7 +17,7 @@ let lastRead: UnsyncedEdits = [];
 /**
  * What a reload of this window, its close or a quit would lose: the tasks'
  * unsynced edits, and the text typed for a chat that still waits for its
- * computer. One row for each task. Equal rows are the same array.
+ * computer until a draft has it. One row for each task. Equal rows are the same array.
  */
 export function readWindowUnsyncedEdits(): UnsyncedEdits {
   const rows = withTypedText(getOpenEpicRegistry().getUnsyncedEdits());
@@ -68,7 +68,7 @@ function withTypedText(unsynced: UnsyncedEdits): UnsyncedEdits {
       queueSize: 0,
       isDirty: true,
     };
-    // No sync takes this text: only the start of its chat does.
+    // No sync takes this text, and its own draft has not taken it yet.
     byId.set(id, { ...entry, unsyncable: true });
   }
   return [...byId.values()];

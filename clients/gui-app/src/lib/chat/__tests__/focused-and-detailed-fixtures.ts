@@ -7,6 +7,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { ChatTranscriptDerived } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
 import type { ChatTranscriptViews } from "@/stores/chats/chat-transcript-views";
 import {
   createChatSessionStore,
@@ -281,6 +282,12 @@ export interface DetailedBeside {
   readonly reported: ReadonlyArray<OrdinalRange | null>;
   readonly opened: ReadonlyArray<string>;
   readonly show: (window: TranscriptWindow) => void;
+  /** Ends Detailed's stream: the window keeps its rows and is behind. */
+  readonly fallBehind: () => void;
+  /** Detailed's next snapshot is in, and shows `window`. */
+  readonly catchUp: (window: TranscriptWindow) => void;
+  /** Detailed's connection is back, and its snapshot is not in. */
+  readonly reconnect: () => void;
   readonly dispose: () => void;
 }
 
@@ -309,6 +316,22 @@ export function detailedBeside(): DetailedBeside {
   const reported: Array<OrdinalRange | null> = [];
   const opened: string[] = [];
   const listeners = new Set<() => void>();
+  let behind = false;
+  const tell = (): void => {
+    for (const listener of [...listeners]) listener();
+  };
+  const show = (window: TranscriptWindow): void => {
+    const records = hydratedRecords(window);
+    handle.store.setState({
+      snapshotLoaded: true,
+      transcriptBaselineEpoch: handle.store.getState().connectionEpoch,
+      transcriptWindow: window,
+      transcriptDerived: WINDOWED,
+      messages: records.messages,
+      events: records.events,
+    });
+    tell();
+  };
   handle.store.setState({
     reportVisibleTranscriptRange: (range) => {
       reported.push(range);
@@ -326,7 +349,7 @@ export function detailedBeside(): DetailedBeside {
       rest: () => undefined,
       openAgain: () => undefined,
       resting: () => false,
-      behind: () => false,
+      behind: (index) => index === "detailed" && behind,
       ready: () => handle.store.getState().snapshotLoaded,
       subscribe: (listener) => {
         listeners.add(listener);
@@ -335,16 +358,20 @@ export function detailedBeside(): DetailedBeside {
     },
     reported,
     opened,
-    show: (window) => {
-      const records = hydratedRecords(window);
+    show,
+    fallBehind: () => {
+      behind = true;
+      tell();
+    },
+    catchUp: (window) => {
+      behind = false;
+      show(window);
+    },
+    reconnect: () => {
       handle.store.setState({
-        snapshotLoaded: true,
-        transcriptWindow: window,
-        transcriptDerived: WINDOWED,
-        messages: records.messages,
-        events: records.events,
+        transcriptBaselineEpoch: NO_TRANSCRIPT_BASELINE,
       });
-      for (const listener of [...listeners]) listener();
+      tell();
     },
     dispose: handle.dispose,
   };

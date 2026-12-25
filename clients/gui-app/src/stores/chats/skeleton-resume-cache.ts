@@ -1,4 +1,4 @@
-import { rowSkeletonEntrySchemaV171 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { rowSkeletonEntrySchemaV172 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   buildSkeletonResumeOffer,
@@ -247,7 +247,7 @@ function readIndex(
           // pre-1.53 entry would strip a cached `personReaction` and make the
           // rebuilt digests differ from the claim the host already matched.
           const entries: RowSkeletonEntry[] = raw.map((entry) =>
-            rowSkeletonEntrySchemaV171.parse(entry),
+            rowSkeletonEntrySchemaV172.parse(entry),
           );
           const rebuilt = buildSkeletonResumeOffer(entries, entries.length);
           if (

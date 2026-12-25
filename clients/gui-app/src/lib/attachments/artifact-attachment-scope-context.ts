@@ -72,6 +72,8 @@ export interface ArtifactAttachmentScopeValue {
    * instead of staying degraded for the session.
    */
   readonly hostVersion: string | null;
+  /** What an image says while this computer is offline, else null. */
+  readonly imageWaitsFor: string | null;
   /** Routed to `hostId`; `null` until the directory resolves it. */
   readonly client: ArtifactAttachmentReadClient | null;
 }

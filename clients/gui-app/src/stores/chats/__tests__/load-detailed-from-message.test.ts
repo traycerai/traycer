@@ -131,6 +131,7 @@ function answerInParts(chat: ViewportHarness, rowCount: number): void {
 /** Detailed as `serving` answers it, with `changed` telling the load. */
 function detailedViews(serving: () => ViewportHarness) {
   const listeners = new Set<() => void>();
+  let behind = false;
   const views: ChatTranscriptViews = {
     storeOf: () => serving().handle.store,
     open: () => undefined,
@@ -139,7 +140,7 @@ function detailedViews(serving: () => ViewportHarness) {
     rest: () => undefined,
     openAgain: () => undefined,
     resting: () => false,
-    behind: () => false,
+    behind: () => behind,
     ready: () => true,
     subscribe: (listener) => {
       listeners.add(listener);
@@ -149,7 +150,11 @@ function detailedViews(serving: () => ViewportHarness) {
   const changed = (): void => {
     for (const listener of [...listeners]) listener();
   };
-  return { views, changed };
+  const setBehind = (next: boolean): void => {
+    behind = next;
+    changed();
+  };
+  return { views, changed, setBehind };
 }
 
 function load(views: ChatTranscriptViews) {
@@ -297,5 +302,47 @@ describe("loading Detailed's rows from an edited message", () => {
     expect(harness.handle.store.getState().transcriptWindow.epoch).toBe(2);
     expect(holdsEverything(harness)).toBe(true);
     expect(onUnanswerable).not.toHaveBeenCalled();
+  });
+
+  it("waits for the next snapshot of a stream that was ended, holding every row", () => {
+    loadHarness();
+    answerInParts(harness, 80);
+    stop();
+    const { views, setBehind } = detailedViews(() => harness);
+    setBehind(true);
+    const onUnanswerable = load(views);
+    vi.advanceTimersByTime(DETAILED_ROWS_WAIT_MS - 1);
+
+    // The snapshot leaves the window as it was.
+    setBehind(false);
+    vi.advanceTimersByTime(DETAILED_ROWS_WAIT_MS);
+
+    expect(onUnanswerable).not.toHaveBeenCalled();
+  });
+
+  it("gives up on a stream that does not come back, though every row is held", () => {
+    loadHarness();
+    answerInParts(harness, 80);
+    stop();
+    const { views, setBehind } = detailedViews(() => harness);
+    setBehind(true);
+    const onUnanswerable = load(views);
+
+    vi.advanceTimersByTime(DETAILED_ROWS_WAIT_MS);
+
+    expect(onUnanswerable).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks nothing by the old index of an ended stream", () => {
+    const { views, setBehind } = detailedViews(() => harness);
+    setBehind(true);
+    const onUnanswerable = vi.fn<() => void>();
+    // Sent while the stream was ended, so the old index has no such row.
+    stop = loadDetailedFromMessage(views, "m-80", onUnanswerable);
+
+    expect(onUnanswerable).not.toHaveBeenCalled();
+    expect(visibleRange(harness)).toBeNull();
+    vi.advanceTimersByTime(DETAILED_ROWS_WAIT_MS);
+    expect(onUnanswerable).toHaveBeenCalledTimes(1);
   });
 });

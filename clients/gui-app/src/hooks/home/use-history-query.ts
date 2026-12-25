@@ -99,8 +99,13 @@ export interface UseHistoryQueryParams {
 export interface UseHistoryQueryResult {
   data: HistoryFetchResult | undefined;
   isPending: boolean;
+  /**
+   * A read the person is waiting for is in flight: this list's first answer,
+   * or the refresh they asked for. A re-read the list makes of itself is not
+   * one, so nothing on screen changes for it.
+   */
   isFetching: boolean;
-  /** A typed query is being answered; see {@link isSearchRunning}. */
+  /** A typed query is being answered; see {@link isAnswerRunning}. */
   readonly isSearching: boolean;
   /** The current search's count is provisional, unlike a same-query refresh. */
   readonly isCountPending: boolean;
@@ -122,6 +127,8 @@ export interface UseHistoryQueryResult {
    * backfill), never an authorization to spend the cloud capability.
    */
   readonly currentUserId: string | null;
+  /** `pageIdentity` of the task page these rows are built on. */
+  readonly pageIdentity: string;
   /** Stable identity for local worktree/PR matches captured by bulk fetches. */
   readonly localContextMatchKey: string;
   /** Canonical request identity for scoped activity reconciliation. */
@@ -132,6 +139,11 @@ export interface UseHistoryQueryResult {
    * the pages loaded with "Show more"; see `refetchKeepingPages`.
    */
   refetchTasks: (notBefore: number) => Promise<unknown>;
+  /**
+   * The read a list on screen makes of itself; see `refetchOnScreen` in
+   * `useCloudEpicTasksQuery`.
+   */
+  readonly refetchOnScreen: (minAgeMs: number) => Promise<unknown>;
   fetchNextPage: () => void;
   fetchAllItems: (
     signal: AbortSignal,
@@ -221,24 +233,25 @@ function resolveHistoryQueryError(input: {
 }
 
 /**
- * Whether the search the person typed is still being answered. A re-read of a
- * page this query already answered, or of the list with no query, is not one.
+ * Whether this list is still getting its first answer. A re-read of a page
+ * this request already answered is not one.
  */
-function isSearchRunning(input: {
-  readonly query: string;
+function isAnswerRunning(input: {
   readonly isQueryDebouncing: boolean;
   readonly isHydratingSearchMatches: boolean;
   readonly tasksQuery: Pick<
     CloudEpicTasksFirstPageQuery,
-    "data" | "isFetching" | "isPlaceholderData"
+    "isLoading" | "isPlaceholderData"
   >;
 }): boolean {
-  const { data, isFetching, isPlaceholderData } = input.tasksQuery;
-  if (input.query.length === 0) return false;
+  const { tasksQuery } = input;
+  // Another request's page stands in only while this one's first read runs.
+  // Not `isFetching`: read once, it wakes this list for every later re-read.
   return (
     input.isQueryDebouncing ||
     input.isHydratingSearchMatches ||
-    (isFetching && (data === undefined || isPlaceholderData))
+    tasksQuery.isPlaceholderData ||
+    tasksQuery.isLoading
   );
 }
 
@@ -315,6 +328,7 @@ export function useHistoryQuery(
   const {
     hostId,
     currentUserId,
+    pageIdentity,
     tasks,
     query: tasksQuery,
     firstPage,
@@ -335,7 +349,9 @@ export function useHistoryQuery(
     // request it then never sent. The hook's callback re-reads the verdict at
     // dispatch and resolves without touching the list when it refuses.
     refetch: refetchCloudTasks,
+    isRefreshing,
     refetchKeepingPages: refetchCloudTasksKeepingPages,
+    refetchOnScreen,
     isCloudPagePending,
     completeness: unionCompleteness,
     initialLegRefused,
@@ -670,6 +686,11 @@ export function useHistoryQuery(
   const isHydratingSearchMatches =
     (isPullRequestNumberQuery && activityIndex.isFetching) ||
     taskContexts.isFetching;
+  const answerRunning = isAnswerRunning({
+    isQueryDebouncing,
+    isHydratingSearchMatches,
+    tasksQuery,
+  });
   const fetchAllItems = useCallback(
     async (signal: AbortSignal) => {
       if (
@@ -723,14 +744,8 @@ export function useHistoryQuery(
         isHydratingSearchMatches,
         (effectiveSearch.environmentIds?.length ?? 0) > 0 && !directoryLoaded,
       ].some(Boolean),
-    isFetching:
-      tasksQuery.isFetching || isQueryDebouncing || isHydratingSearchMatches,
-    isSearching: isSearchRunning({
-      query: trimmedQuery,
-      isQueryDebouncing,
-      isHydratingSearchMatches,
-      tasksQuery,
-    }),
+    isFetching: isRefreshing || answerRunning,
+    isSearching: trimmedQuery.length > 0 && answerRunning,
     error: resolveHistoryQueryError({
       filterUnsupported,
       firstPageError,
@@ -743,10 +758,12 @@ export function useHistoryQuery(
     sort: effectiveSearch.sort,
     createdSortAvailable,
     currentUserId,
+    pageIdentity,
     localContextMatchKey: JSON.stringify(localTaskIds),
     activityRefreshScope,
     refetch,
     refetchTasks: refetchCloudTasksKeepingPages,
+    refetchOnScreen,
     fetchNextPage,
     fetchAllItems,
     hasUnloadedItems,

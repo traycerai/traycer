@@ -11068,6 +11068,23 @@ function buildChatSessionStore(
 
     const requestPlannedHydration = (): void => {
       if (!readsResting) sendPlannedHydration();
+      publishReadsSettled();
+    };
+
+    // A reader that lets go of a row asks for no read, but what is still on
+    // its way may now be no one's to wait for.
+    const replanAfterRelease = (): void => {
+      const { heldReadOrdinals, readerHeldOrdinals } = get();
+      if (
+        heldReadOrdinals.length > 0 ||
+        readerHeldOrdinals.length > 0 ||
+        hasPendingPassiveFollowDemand()
+      )
+        requestPlannedHydration();
+      else publishReadsSettled();
+    };
+
+    const publishReadsSettled = (): void => {
       const transcriptReadsSettled = readsSettled();
       if (get().transcriptReadsSettled !== transcriptReadsSettled)
         set({ transcriptReadsSettled });
@@ -18123,13 +18140,8 @@ function buildChatSessionStore(
       requestTranscriptOrdinal: (ordinal: number | null) => {
         if (get().jumpTargetOrdinal === ordinal) return;
         set({ jumpTargetOrdinal: ordinal });
-        if (
-          ordinal !== null ||
-          get().heldReadOrdinals.length > 0 ||
-          get().readerHeldOrdinals.length > 0 ||
-          hasPendingPassiveFollowDemand()
-        )
-          requestPlannedHydration();
+        if (ordinal === null) replanAfterRelease();
+        else requestPlannedHydration();
       },
 
       /**
@@ -18143,13 +18155,8 @@ function buildChatSessionStore(
       requestFindReadOrdinal: (ordinal: number | null) => {
         if (get().findReadOrdinal === ordinal) return;
         set({ findReadOrdinal: ordinal });
-        if (
-          ordinal !== null ||
-          get().heldReadOrdinals.length > 0 ||
-          get().readerHeldOrdinals.length > 0 ||
-          hasPendingPassiveFollowDemand()
-        )
-          requestPlannedHydration();
+        if (ordinal === null) replanAfterRelease();
+        else requestPlannedHydration();
       },
 
       requestPassiveFollowBodyProof: (fromOrdinal, readerId) => {
@@ -18196,12 +18203,7 @@ function buildChatSessionStore(
             if (at !== -1) held.splice(at, 1);
           }
           set({ heldReadOrdinals: held });
-          if (
-            get().heldReadOrdinals.length > 0 ||
-            get().readerHeldOrdinals.length > 0 ||
-            hasPendingPassiveFollowDemand()
-          )
-            requestPlannedHydration();
+          replanAfterRelease();
         };
       },
       /**
@@ -18228,12 +18230,7 @@ function buildChatSessionStore(
           set({
             readerHeldOrdinals: [...held.slice(0, at), ...held.slice(at + 1)],
           });
-          if (
-            get().heldReadOrdinals.length > 0 ||
-            get().readerHeldOrdinals.length > 0 ||
-            hasPendingPassiveFollowDemand()
-          )
-            requestPlannedHydration();
+          replanAfterRelease();
         };
       },
       wake: () => {

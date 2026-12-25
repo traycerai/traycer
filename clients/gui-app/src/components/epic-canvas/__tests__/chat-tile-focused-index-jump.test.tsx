@@ -86,6 +86,7 @@ import {
   openedReads,
   personMessage,
   personTurns,
+  placeAfterRows,
   pressHelper,
   readBlock,
   rowOf,
@@ -101,6 +102,7 @@ import {
   wheelTo,
   type PagedChat,
   type PagedStream,
+  type ViewPlace,
 } from "./chat-tile-focused-jump-scene";
 
 const FOCUSED_EPOCH = 7;
@@ -277,8 +279,8 @@ async function openDense(scene: Scene): Promise<Opened> {
   return { focused, session };
 }
 
-/** Whether the view moves when rows arrive below, as one following the end does. */
-async function followsNewRows(session: PagedStream): Promise<boolean> {
+/** Where the view is once rows have arrived below. */
+async function afterNewRows(session: PagedStream): Promise<ViewPlace> {
   const before = scrollTop();
   setLegendListScrollContainerScrollHeightOverride(4_000);
   act(() => {
@@ -293,7 +295,7 @@ async function followsNewRows(session: PagedStream): Promise<boolean> {
     }
   });
   await settleLegendList();
-  return scrollTop() !== before;
+  return placeAfterRows(before, 3);
 }
 
 function expectAskedInFocused(): void {
@@ -321,6 +323,20 @@ afterEach(() => {
   cleanUpQueueEditTileTest();
 });
 
+/** The host, answering when it is told to. */
+function heldAnswer(): (response: ChatLocateRowResponse) => void {
+  const waiting: ((response: ChatLocateRowResponse) => void)[] = [];
+  locate = () =>
+    new Promise((resolve) => {
+      waiting.push(resolve);
+    });
+  return (response) => {
+    waiting.forEach((resolve) => {
+      resolve(response);
+    });
+  };
+}
+
 describe("a jump in the Focused view over the Focused index", () => {
   it("lands a loaded message of the person's and stops following the end", async () => {
     const messages = personTurns();
@@ -331,7 +347,7 @@ describe("a jump in the Focused view over the Focused index", () => {
 
     expectLandedOn("message-person");
     expect(highlighted()).toBe(1);
-    expect(await followsNewRows(session)).toBe(false);
+    expect(await afterNewRows(session)).toBe("in place");
     expect(locateRequests).toEqual([]);
   });
 
@@ -392,7 +408,7 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(mountedRow("assistant:turn-message-silent")).toBeNull();
     expect(scrollTop()).toBe(before);
     expect(highlighted()).toBe(0);
-    expect(await followsNewRows(session)).toBe(true);
+    expect(await afterNewRows(session)).toBe("the end");
 
     await showDetailed();
     expectLandedOn("assistant:turn-message-silent");
@@ -423,11 +439,54 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(session.rangeRequests).toEqual([]);
     expect(scrollTop()).toBe(before);
     expect(highlighted()).toBe(0);
-    expect(await followsNewRows(session)).toBe(true);
+    expect(await afterNewRows(session)).toBe("the end");
 
     await showDetailed();
     expectLandedOn("assistant:turn-message-steered:part:1");
     expect(highlighted()).toBe(1);
+  });
+
+  const STEERED_ROW = "assistant:turn-message-steered:part:0";
+
+  it("lands a message on its loaded row when the host stays silent, and a late answer moves nothing", async () => {
+    const { focused } = await openDense(allLoaded(around(steeredTurn())));
+    const answer = heldAnswer();
+    const before = scrollTop();
+    jumpTo({ kind: "message", messageId: "message-steered" });
+    await settleLegendList();
+    expectAskedInFocused();
+    expect(scrollTop()).toBe(before);
+
+    await advanceLegendListTime(HELD_ROW_WAIT_MS);
+    await settleLegendList();
+    expectLandedOn(STEERED_ROW);
+
+    const landedAt = scrollTop();
+    answer({
+      found: false,
+      hiddenInFocused: {
+        epoch: FOCUSED_EPOCH,
+        rowId: "assistant:turn-message-steered:part:1",
+        blockId: null,
+        lastListedOrdinal: ordinalIn(focused, STEERED_ROW),
+      },
+    });
+    await settleLegendList();
+    expect(scrollTop()).toBe(landedAt);
+  });
+
+  it("lands a message on its loaded row at once while its computer is reconnecting", async () => {
+    const { session } = await openDense(allLoaded(around(steeredTurn())));
+    heldAnswer();
+    act(() => {
+      session.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    await settleLegendList();
+
+    jumpTo({ kind: "message", messageId: "message-steered" });
+    await settleLegendList();
+
+    expectLandedOn(STEERED_ROW);
   });
 
   const running = (title: string, blockId: string): BackgroundItem => ({
@@ -1070,20 +1129,6 @@ describe("a press on a running helper that later turns hold again", () => {
       ...allLoaded(helperChat("hidden")),
       runningMessageId: LAST_COPY_MESSAGE,
     });
-
-  /** The host, answering when it is told to. */
-  function heldAnswer(): (response: ChatLocateRowResponse) => void {
-    const waiting: ((response: ChatLocateRowResponse) => void)[] = [];
-    locate = () =>
-      new Promise((resolve) => {
-        waiting.push(resolve);
-      });
-    return (response) => {
-      waiting.forEach((resolve) => {
-        resolve(response);
-      });
-    };
-  }
 
   it.each([
     {

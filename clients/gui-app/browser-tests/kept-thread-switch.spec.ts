@@ -49,6 +49,7 @@ declare global {
       readonly shown: () => ThreadName;
       readonly view: () => ThreadView | null;
       readonly rowTop: (rowKey: string) => number | null;
+      readonly lastRow: (name: ThreadName) => HTMLElement;
       readonly appendTurn: (
         name: ThreadName,
         marker: string,
@@ -570,12 +571,8 @@ async function putLateContent(
   kind: "pair" | "page",
 ): Promise<void> {
   await page.evaluate((content) => {
-    const rowKey = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        '[data-thread="long"] [data-row-key]',
-      ),
-    ).at(-1)?.dataset.rowKey;
-    if (rowKey === undefined) throw new Error("the long thread has no row");
+    const { rowKey } = window.__switchProbe.lastRow("long").dataset;
+    if (rowKey === undefined) throw new Error("the row has no key");
     window.__switchProbe.putLateContent("long", rowKey, content);
   }, kind);
 }
@@ -586,14 +583,10 @@ test("nothing in a hidden thread takes the focus or a click", async ({
   await open(page, false);
   await switchTo(page, "long");
   await page.evaluate(() => {
-    const row = Array.from(
-      document.querySelectorAll('[data-thread="long"] [data-row-key]'),
-    ).at(-1);
-    if (row === undefined) throw new Error("the long thread has no row");
     const button = document.createElement("button");
     button.dataset.testid = "covering-button";
     button.style.cssText = "position:absolute;inset:0;z-index:50";
-    row.append(button);
+    window.__switchProbe.lastRow("long").append(button);
   });
   const { x, y } = await centreOf(page.getByTestId("covering-button"));
   const taken = (): Promise<{ focus: boolean; click: boolean }> =>
@@ -621,10 +614,6 @@ test("nothing in a hidden thread takes the focus or a click", async ({
  */
 async function putOutOfTheRule(page: Page, name: ThreadName): Promise<void> {
   await page.evaluate((thread) => {
-    const row = Array.from(
-      document.querySelectorAll(`[data-thread="${thread}"] [data-row-key]`),
-    ).at(-1);
-    if (row === undefined) throw new Error("the thread has no row");
     const code = document.createElement("pre");
     code.dataset.testid = `wide-code-${thread}`;
     code.style.cssText = "width:200px;overflow-x:auto";
@@ -633,7 +622,7 @@ async function putOutOfTheRule(page: Page, name: ThreadName): Promise<void> {
     island.dataset.testid = `island-${thread}`;
     island.attachShadow({ mode: "open" }).innerHTML =
       "<p>words in a shadow root</p><button>Press</button>";
-    row.append(code, island);
+    window.__switchProbe.lastRow(thread).append(code, island);
   }, name);
   await nextFrames(page, 2);
 }

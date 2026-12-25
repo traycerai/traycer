@@ -42,6 +42,7 @@ import {
   mountedRow,
   openedReads,
   personTurns,
+  placeAfterRows,
   pressHelper,
   rowOf,
   scrollTop,
@@ -53,6 +54,7 @@ import {
   steeredTurn,
   type PagedChat,
   type PagedStream,
+  type ViewPlace,
 } from "./chat-tile-focused-jump-scene";
 
 beforeEach(() => {
@@ -73,15 +75,15 @@ async function openFocused(messages: ReadonlyArray<Message>): Promise<void> {
   setLegendListScrollContainerScrollHeightOverride(3_000);
 }
 
-/** Whether the view moves when messages arrive below, as one following the end does. */
-async function followsNewMessages(
+/** Where the view is once messages have arrived below. */
+async function afterNewMessages(
   messages: ReadonlyArray<Message>,
-): Promise<boolean> {
+): Promise<ViewPlace> {
   const before = scrollTop();
   setLegendListScrollContainerScrollHeightOverride(4_000);
   emitMessages([...messages, ...sends(90, 3)]);
   await settleLegendList();
-  return scrollTop() !== before;
+  return placeAfterRows(before, 3);
 }
 
 describe("a jump in the Focused view", () => {
@@ -94,7 +96,7 @@ describe("a jump in the Focused view", () => {
 
     expectLandedOn("message-person");
     expect(highlighted()).toBe(1);
-    expect(await followsNewMessages(messages)).toBe(false);
+    expect(await afterNewMessages(messages)).toBe("in place");
   });
 
   it("asks for a message that is not loaded and lands it when its row arrives", async () => {
@@ -143,7 +145,7 @@ describe("a jump in the Focused view", () => {
     expect(mountedRow("assistant:turn-message-silent")).toBeNull();
     expect(scrollTop()).toBe(before);
     expect(highlighted()).toBe(0);
-    expect(await followsNewMessages(messages)).toBe(true);
+    expect(await afterNewMessages(messages)).toBe("the end");
 
     await showDetailed();
     expectLandedOn("assistant:turn-message-silent");
@@ -160,7 +162,7 @@ describe("a jump in the Focused view", () => {
 
     expect(scrollTop()).toBe(before);
     expect(highlighted()).toBe(0);
-    expect(await followsNewMessages(messages)).toBe(true);
+    expect(await afterNewMessages(messages)).toBe("the end");
 
     // The Detailed view lands it on the record's last row, not the earlier one.
     await showDetailed();

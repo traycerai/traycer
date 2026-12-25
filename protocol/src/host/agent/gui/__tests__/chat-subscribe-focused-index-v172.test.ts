@@ -4,8 +4,8 @@ import {
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/index";
 import {
-  chatSubscribeV170,
   chatSubscribeV171,
+  chatSubscribeV172,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -19,14 +19,14 @@ import {
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 
 /**
- * `chat.subscribe@1.71` and `chat.locateRow@1.1`: Focused view's own index.
- * `1.70` and below never see `snapshot.focusedIndex`, an entry's Focused
+ * `chat.subscribe@1.72` and `chat.locateRow@1.1`: Focused view's own index.
+ * `1.71` and below never see `snapshot.focusedIndex`, an entry's Focused
  * fields or `derived` on an index change.
  */
 
 const line = hostStreamRpcRegistry["chat.subscribe"][1];
-const V170 = { major: 1, minor: 70 } as const;
 const V171 = { major: 1, minor: 71 } as const;
+const V172 = { major: 1, minor: 72 } as const;
 
 const plainEntry = {
   rowId: "t:turn-1:0",
@@ -77,17 +77,17 @@ function snapshotFrame(extra: Record<string, unknown>) {
   } as const;
 }
 
-describe("chat.subscribe@1.71", () => {
-  it("is the newest line, with 1.70's client frames", () => {
-    expect(CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR).toBe(71);
-    expect(line.latestMinor).toBe(71);
-    expect(line.versions[71].contract).toBe(chatSubscribeV171);
-    expect(chatSubscribeV171.clientFrameSchema).toBe(
-      chatSubscribeV170.clientFrameSchema,
+describe("chat.subscribe@1.72", () => {
+  it("is the newest line, with 1.71's client frames", () => {
+    expect(CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR).toBe(72);
+    expect(line.latestMinor).toBe(72);
+    expect(line.versions[72].contract).toBe(chatSubscribeV172);
+    expect(chatSubscribeV172.clientFrameSchema).toBe(
+      chatSubscribeV171.clientFrameSchema,
     );
   });
 
-  it("an open may ask for a Focused index, and 1.70's open has no field for it", () => {
+  it("an open may ask for a Focused index, and 1.71's open has no field for it", () => {
     const open = {
       epicId: "epic-1",
       chatId: "chat-1",
@@ -96,13 +96,13 @@ describe("chat.subscribe@1.71", () => {
     };
     const asked = { ...open, focused: { ruleVersion: 12 } };
 
-    expect(chatSubscribeV171.openRequestSchema.parse(asked)).toEqual(asked);
-    expect(chatSubscribeV171.openRequestSchema.parse(open)).toEqual(open);
-    expect(chatSubscribeV170.openRequestSchema.parse(asked)).toEqual(open);
+    expect(chatSubscribeV172.openRequestSchema.parse(asked)).toEqual(asked);
+    expect(chatSubscribeV172.openRequestSchema.parse(open)).toEqual(open);
+    expect(chatSubscribeV171.openRequestSchema.parse(asked)).toEqual(open);
   });
 
   it.each([
-    ["1.71", chatSubscribeV171.serverFrameSchema],
+    ["1.72", chatSubscribeV172.serverFrameSchema],
     ["live open", openChatSubscribeWindowedServerFrameSchema],
     ["live windowed", chatSubscribeWindowedServerFrameSchema],
   ])("%s skeleton frames keep an entry's Focused fields", (_, schema) => {
@@ -117,12 +117,12 @@ describe("chat.subscribe@1.71", () => {
     );
   });
 
-  it("1.70's own schema has no field for them", () => {
+  it("1.71's own schema has no field for them", () => {
     expect(
-      chatSubscribeV170.serverFrameSchema.parse(chunkFrame(focusedEntry)),
+      chatSubscribeV171.serverFrameSchema.parse(chunkFrame(focusedEntry)),
     ).toEqual(chunkFrame(plainEntry));
     expect(
-      chatSubscribeV170.serverFrameSchema.parse(
+      chatSubscribeV171.serverFrameSchema.parse(
         indexChangedFrame(focusedEntry),
       ),
     ).toEqual(indexChangedFrame(plainEntry));
@@ -130,7 +130,7 @@ describe("chat.subscribe@1.71", () => {
 
   it("refuses a class the rule does not have", () => {
     expect(
-      chatSubscribeV171.serverFrameSchema.safeParse(
+      chatSubscribeV172.serverFrameSchema.safeParse(
         chunkFrame({ ...plainEntry, focusedClass: "shown" }),
       ).success,
     ).toBe(false);
@@ -140,28 +140,28 @@ describe("chat.subscribe@1.71", () => {
 describe("projectChatServerFrameForVersion", () => {
   const focusedIndex = { ruleVersion: 12 };
 
-  it("sends the snapshot's Focused index from 1.71", () => {
+  it("sends the snapshot's Focused index from 1.72", () => {
     const frame = snapshotFrame({ focusedIndex });
-    expect(projectChatServerFrameForVersion(frame, V171).snapshot).toEqual(
+    expect(projectChatServerFrameForVersion(frame, V172).snapshot).toEqual(
       frame.snapshot,
     );
   });
 
-  it("strips it for 1.70", () => {
+  it("strips it for 1.71", () => {
     expect(
-      projectChatServerFrameForVersion(snapshotFrame({ focusedIndex }), V170)
+      projectChatServerFrameForVersion(snapshotFrame({ focusedIndex }), V171)
         .snapshot,
     ).toEqual(snapshotFrame({}).snapshot);
   });
 
-  it("sends an index change's derived values from 1.71 and strips them for 1.70", () => {
+  it("sends an index change's derived values from 1.72 and strips them for 1.71", () => {
     const plain = indexChangedFrame(plainEntry);
     const withDerived = { ...plain, derived: { pinnedTodo: null } };
 
-    expect(projectChatServerFrameForVersion(withDerived, V171)).toEqual(
+    expect(projectChatServerFrameForVersion(withDerived, V172)).toEqual(
       withDerived,
     );
-    expect(projectChatServerFrameForVersion(withDerived, V170)).toEqual(plain);
+    expect(projectChatServerFrameForVersion(withDerived, V171)).toEqual(plain);
   });
 });
 

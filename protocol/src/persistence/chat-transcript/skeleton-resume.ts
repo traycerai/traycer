@@ -175,7 +175,7 @@ function canonicalEntry(entry: RowSkeletonEntry): string {
       personReaction: OMITTED_FROM_DIGEST,
       usage: entry.usage === undefined ? null : canonicalUsage(entry.usage),
       // The same rule as `personReaction`, after it: an entry of a stream
-      // without a Focused index digests exactly as it did before 1.71.
+      // without a Focused index digests exactly as it did before 1.72.
       focusedClass: OMITTED_FROM_DIGEST,
       focusedExchangeAgentIds: OMITTED_FROM_DIGEST,
     };

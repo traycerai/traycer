@@ -164,8 +164,9 @@ export function messageIdForTranscriptTarget(
 /**
  * The row a `message` jump lands on. The rows of a Focused window leave out the
  * ones Focused hides, so an assistant record's last row THERE need not be its
- * last row: only the host can say, and a record it does not know is resolved
- * among the held rows, as in every other window.
+ * last row: only the host can say. A record it does not know, or whose row it
+ * does not bring in time, is resolved among the held rows, as in every other
+ * window.
  */
 export function messageJumpRowId(input: {
   readonly messages: ReadonlyArray<ChatMessageModel>;
@@ -173,13 +174,15 @@ export function messageJumpRowId(input: {
   readonly transcriptWindow: TranscriptWindow | null;
   readonly located: ChatLocateRowAnswer;
   readonly landed: LocatedRow | null;
+  readonly locateGivenUp: boolean;
 }): string | null {
   const { landed, located, messageId, messages, transcriptWindow } = input;
   if (
     transcriptWindow === null ||
     transcriptWindow.focused === null ||
     located.status === "missing" ||
-    messages.some((message) => message.id === messageId)
+    messages.some((message) => message.id === messageId) ||
+    (landed === null && input.locateGivenUp)
   ) {
     return messageIdForTranscriptTarget(messages, messageId);
   }
