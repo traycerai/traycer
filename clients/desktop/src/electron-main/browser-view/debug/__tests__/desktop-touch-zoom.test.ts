@@ -896,8 +896,6 @@ describe("DesktopTouchZoom", () => {
       // The finger the debugger counted twice, evened out.
       "touchEnd",
       "touchMove",
-      // The nudge before a cancel of two fingers.
-      "touchMove",
       "touchCancel",
     ]);
     expect(harness.scrollToCalls).toContainEqual({ left: 100, top: 200 });
@@ -926,7 +924,6 @@ describe("DesktopTouchZoom", () => {
       "touchStart",
       "touchStart",
       "touchEnd",
-      "touchMove",
       "touchMove",
       "touchCancel",
     ]);
@@ -1664,8 +1661,6 @@ describe("DesktopTouchZoom", () => {
         // The finger the debugger counted twice, evened out.
         "touchEnd",
         "touchMove",
-        "touchMove",
-        // The nudge before two fingers lift at once.
         "touchMove",
         "touchEnd",
       ]);

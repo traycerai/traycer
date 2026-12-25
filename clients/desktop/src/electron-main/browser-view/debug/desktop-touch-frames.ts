@@ -156,9 +156,6 @@ export function wheelScaleOf(guestScale: number): number {
     : 1;
 }
 
-/** Chromium's highest finger number, more than a hand's fingers ever get. */
-export const UNUSED_TOUCH_ID = 31;
-
 /**
  * How long after the page answered a lift its tap can still follow: Chromium
  * waits 300 ms for a second tap where one would zoom.
@@ -236,6 +233,7 @@ export class DesktopTouchFrames {
   /** A script in the embedded page of `sessionId` reports. */
   noteBindingCalled(sessionId: string, params: Record<string, unknown>): void {
     this.embedScroll.bindingCalled(sessionId, params);
+    if (this.embedScroll.hasTaken()) this.fingers.noteTaken();
   }
 
   pinnedRecipient(): DesktopTouchRecipient | null {
@@ -384,19 +382,14 @@ export class DesktopTouchFrames {
     type: "touchCancel" | "touchEnd",
     timestamp: number | null,
   ): Promise<void> {
-    await Promise.all(
-      this.fingers
-        .take(type, [])
-        .map((step) =>
-          this.port
-            .send(
-              "Input.dispatchTouchEvent",
-              timestamp === null ? { ...step } : { ...step, timestamp },
-              sessionId,
-            )
-            .catch(() => undefined),
-        ),
-    );
+    const step = this.fingers.take(type, []);
+    await this.port
+      .send(
+        "Input.dispatchTouchEvent",
+        timestamp === null ? { ...step } : { ...step, timestamp },
+        sessionId,
+      )
+      .catch(() => undefined);
   }
 
   /**
@@ -436,6 +429,7 @@ export class DesktopTouchFrames {
     numbers: DesktopTouchPlan["numbers"],
     seconds: number | null,
     density: number,
+    drawnAt: number,
   ): readonly DesktopTouchStep[] {
     const numbered = points.map((point) => ({
       ...point,
@@ -448,10 +442,13 @@ export class DesktopTouchFrames {
       this.embedScroll.hasTaken();
     if (isAnew) this.embedScroll.landAnew();
     const told = this.embedScroll.tell(type, numbered, seconds, density);
+    this.fingers.drawnAt(drawnAt);
+    const before =
+      type === "touchEnd" ? this.fingers.beforeLift(told.points) : null;
     const steps = isAnew
       ? this.fingers.landAnew(told.points)
-      : this.fingers.take(type, told.points);
-    return steps.map((step) =>
+      : [this.fingers.take(type, told.points)];
+    return [...(before === null ? [] : [before]), ...steps].map((step) =>
       told.seconds === null ? step : { ...step, timestamp: told.seconds },
     );
   }
@@ -582,7 +579,7 @@ export class DesktopTouchFrames {
         id,
         numbers.size === 0
           ? this.fingers.first(hops.at(-1)?.frameId)
-          : lowestFree(new Set(numbers.values())),
+          : this.fingers.another(new Set(numbers.values())),
       );
     }
     const next = fingersAfter(numbers, input);
@@ -1065,12 +1062,6 @@ function fingersAfter(
   if (type === "touchCancel" || touchPoints.length === 0) return new Map();
   const lifted = new Set(touchPoints.map(({ id }) => id));
   return new Map([...fingers].filter(([id]) => !lifted.has(id)));
-}
-
-function lowestFree(taken: ReadonlySet<number>): number {
-  let number = 0;
-  while (taken.has(number)) number += 1;
-  return number;
 }
 
 function finiteOr(value: unknown, fallback: number): number {

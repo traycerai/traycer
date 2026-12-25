@@ -42,13 +42,13 @@ import {
 import {
   DesktopTouchFrames,
   mapTouchPointsForDispatch,
-  UNUSED_TOUCH_ID,
   wheelScaleOf,
   type DesktopTouchEmbed,
   type DesktopTouchInput,
   type DesktopTouchPlan,
   type DesktopTouchPoint,
 } from "./desktop-touch-frames";
+import { UNUSED_TOUCH_ID } from "./touch-fingers";
 import {
   DesktopTouchZoom,
   type DesktopTouchDispatchOutcome,
@@ -1283,6 +1283,9 @@ export class BrowserDebugSession {
                 plan.numbers,
                 command.timestamp,
                 this.viewportDensityOverride?.scale ?? 1,
+                // Until the app takes their pinch, two fingers scroll an
+                // embedded page, and by their true places farther.
+                plan.sessionId === undefined ? guestScale : 1,
               )
               .map((step) =>
                 this.webContents.debugger.sendCommand(
