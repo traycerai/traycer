@@ -1,4 +1,4 @@
-import { use, useContext } from "react";
+import { use, useContext, useDeferredValue } from "react";
 import {
   ListsAskedApartContext,
   SurfaceActivityContext,
@@ -18,4 +18,14 @@ export function useSurfaceActivity(): boolean {
 export function useListActivity(active: boolean): QueryActivityOptions {
   const askedApart = use(ListsAskedApartContext);
   return { enabled: active && !askedApart, subscribed: active };
+}
+
+/**
+ * `active`, but it turns on at a lower priority than the switch that shows the
+ * surface. It turns off in the very draw that hides the surface, so a provider
+ * or folder that changes at that moment is not asked for behind the screen.
+ */
+export function useDeferredStart(active: boolean): boolean {
+  const started = useDeferredValue(active);
+  return active && started;
 }

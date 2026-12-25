@@ -35,6 +35,7 @@ import {
   type ReasoningLevelOption,
 } from "@/components/home/data/landing-options";
 import {
+  useDeferredStart,
   useListActivity,
   useSurfaceActivity,
 } from "@/components/home/composer/surface-activity-hooks";
@@ -81,7 +82,6 @@ import type { VirtuosoHandle } from "react-virtuoso";
 import {
   use,
   useCallback,
-  useDeferredValue,
   useEffect,
   useId,
   useImperativeHandle,
@@ -1873,7 +1873,7 @@ function HarnessModelPickerListReads(props: HarnessModelPickerProps) {
   const { store, runTargetHostId } = props;
   const activityEnabled = useSurfaceActivity();
   const visible = usePaneVisible();
-  const active = useDeferredValue(activityEnabled && visible);
+  const active = useDeferredStart(activityEnabled && visible);
   const lists = { enabled: active, subscribed: active };
   const runTargetClient = useHostClientForHostId(runTargetHostId);
   const selection = useStore(store, (s) => s.selection);

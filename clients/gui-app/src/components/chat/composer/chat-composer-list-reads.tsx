@@ -1,9 +1,12 @@
-import { use, useDeferredValue, type ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { useStore } from "zustand";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ListsAskedApartContext } from "@/components/home/composer/surface-activity-context-internal";
-import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
+import {
+  useDeferredStart,
+  useSurfaceActivity,
+} from "@/components/home/composer/surface-activity-hooks";
 import { useModelRouteRequest } from "@/components/chat/composer/use-profile-routed-models";
 import {
   useGuiHarnessCommandsQuery,
@@ -38,10 +41,10 @@ interface ChatComposerListReadsProps {
 /**
  * Asks the hosts for the lists a chat's message box shows, while the chat is
  * on screen. The box itself only follows them (`useListActivity`), so it is
- * not drawn when its task leaves or returns; this draws nothing, and follows
- * the switch at a lower priority. Every list the box follows is asked for
- * here, by the same client and key, except the model picker's, which brings
- * its own (`HarnessModelPicker`).
+ * not drawn when its task leaves or returns; this draws nothing, and starts
+ * at a lower priority than the switch (`useDeferredStart`). Every list the box
+ * follows is asked for here, by the same client and key, except the model
+ * picker's, which brings its own (`HarnessModelPicker`).
  *
  * Drawn after the box: a read the box starts itself must be under way when
  * this one asks, which then joins it. The other way round it would be
@@ -60,8 +63,8 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
   const commandsClient = settingsPending ? null : hostClient;
   const runClient = resting ? null : commandsClient;
   const visible = usePaneVisible();
-  const toolbarAsks = useDeferredValue(useSurfaceActivity() && visible);
-  const boxAsks = useDeferredValue(props.focused && visible);
+  const toolbarAsks = useDeferredStart(useSurfaceActivity() && visible);
+  const boxAsks = useDeferredStart(props.focused && visible);
   const toolbar = { enabled: toolbarAsks, subscribed: toolbarAsks };
   const box = { enabled: boxAsks, subscribed: boxAsks };
   const selection = useStore(toolbarStore, (state) => state.selection);

@@ -339,6 +339,25 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     ]);
   });
 
+  it("does not start the provider it is moved to as it leaves", async () => {
+    const chats = renderKeptChats([FIRST, SECOND], FIRST);
+    await chatsSettled();
+    chats.show(SECOND);
+    await chatsSettled();
+    chats.show(FIRST);
+    await chatsSettled();
+    keptChatsHost.takeReads();
+
+    act(() => {
+      chats.show(SECOND);
+      chats.saveProvider(FIRST, "codex");
+    });
+    await chatsSettled();
+    expect(sorted(keptChatsHost.takeReads())).toEqual([
+      "providers.readModelRoutes /second",
+    ]);
+  });
+
   it("leaves a reconnected computer to the chat on screen", async () => {
     const chats = renderKeptChats([FIRST, SECOND, THIRD], FIRST);
     await chatsSettled();
