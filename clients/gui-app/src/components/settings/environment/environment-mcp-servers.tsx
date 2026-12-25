@@ -27,6 +27,7 @@ import { useConfigurationKey } from "@/components/settings/environment/use-confi
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -168,6 +169,8 @@ import { DISCONNECT_FAILED } from "./use-server-writes";
 interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
+  /** True once per visit, however often its page is drawn or read again. */
+  readonly claimStart: () => boolean;
   readonly onReturn: (connected: boolean) => void;
   readonly onConnected?: (
     eventsInstallKey: string | null,
@@ -1501,6 +1504,7 @@ function EnvironmentMcpServers({
           listed={genericServers}
           canEdit={canEdit}
           pending={actionsHeld}
+          listReading={query.isFetching}
           onRetry={() => {
             void query.refetch();
             void refetchConnectorServices();
@@ -1686,6 +1690,7 @@ function VisitTarget(props: {
   readonly listed: readonly ConfigurationConnectorServer[];
   readonly canEdit: boolean;
   readonly pending: boolean;
+  readonly listReading: boolean;
   readonly onRetry: () => void;
   readonly pageCurrent: () => boolean;
   readonly runService: (
@@ -1705,6 +1710,7 @@ function VisitTarget(props: {
     services,
     props.environmentId === visit.environmentId,
   );
+  const settled = ready && !props.listReading;
   const service = rows.find((item) => item.catalogueId === visit.catalogueId);
   const server = listed.find(
     (item) => item.serverId === service?.tools?.serverId,
@@ -1728,6 +1734,7 @@ function VisitTarget(props: {
       name={props.name}
       service={service}
       ready={ready}
+      settled={settled}
       disabled={!props.canEdit || unavailable}
       pending={props.pending}
       onRetry={props.onRetry}
@@ -1792,13 +1799,15 @@ function ConnectorVisitStep(props: {
   readonly name: string;
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly ready: boolean;
+  /** Ready, and the list of servers `disabled` also reads isn't on its way. */
+  readonly settled: boolean;
   readonly disabled: boolean;
   readonly pending: boolean;
   readonly onPress: () => void;
   readonly onRetry: () => void;
   readonly onAddToTeam: () => void;
 }): ReactNode {
-  const { visit, ready, service, pending } = props;
+  const { visit, ready, settled, service, pending } = props;
   const connection = useConnectorReturn(
     visit.environmentId,
     visit.catalogueId,
@@ -1844,12 +1853,26 @@ function ConnectorVisitStep(props: {
     if (!ready) return;
     button.current?.focus();
   }, [complete, ready, queries]);
+  const awaitingApproval = service?.events?.status === "awaiting_approval";
+  const press = () => {
+    if (held.current) return;
+    held.current = true;
+    props.onPress();
+  };
+  // The person already pressed the service, so its page opens without another
+  // press. Whatever stops that first start leaves the rest to the button.
+  const startVisit = useEffectEvent(() => {
+    if (!visit.claimStart()) return;
+    if (state.active || state.continueDisabled || awaitingApproval) return;
+    press();
+  });
+  useEffect(() => {
+    if (settled) startVisit();
+  }, [settled]);
   // Connect stays beside it: a lapsed Microsoft sign-in reads the same as no
   // team yet, and only Connect repairs that.
   const addToTeam =
-    service !== undefined &&
-    "teamsAddUrl" in service &&
-    service.events?.status === "awaiting_approval"
+    awaitingApproval && "teamsAddUrl" in service
       ? service.teamsAddUrl
       : undefined;
   return (
@@ -1902,11 +1925,7 @@ function ConnectorVisitStep(props: {
             variant={addToTeam === undefined ? "default" : "outline"}
             ref={button}
             disabled={state.continueDisabled}
-            onClick={() => {
-              if (held.current) return;
-              held.current = true;
-              props.onPress();
-            }}
+            onClick={press}
           >
             Continue in browser{pending ? <MutedAgentSpinner /> : null}
           </Button>

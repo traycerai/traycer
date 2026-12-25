@@ -104,6 +104,7 @@ function renderGithubVisit(harness: TeamPageHarness) {
       visit={{
         environmentId: "env-a",
         catalogueId: "github",
+        claimStart: () => false,
         onReturn: vi.fn<(connected: boolean) => void>(),
         onConnected,
       }}

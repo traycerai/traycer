@@ -506,6 +506,7 @@ function shownPage(): ReactNode {
         visit={{
           catalogueId: "github",
           environmentId: ENVIRONMENT_ID,
+          claimStart: () => false,
           onReturn: () => undefined,
         }}
       />
