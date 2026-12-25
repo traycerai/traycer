@@ -25,6 +25,22 @@ function line(url: string | null) {
   );
 }
 
+function note(url: string | null) {
+  return (
+    <CourierChangeLine
+      change={{
+        kind: "changed",
+        provider: "pagerduty",
+        outcome: "done",
+        line: "Added a note on the incident",
+        url,
+        always: null,
+      }}
+      findUnitId="line-unit"
+    />
+  );
+}
+
 afterEach(() => {
   cleanup();
   openLink.mockClear();
@@ -49,5 +65,23 @@ describe("CourierChangeLine", () => {
 
     expect(screen.getByText(WORDS)).toBeDefined();
     expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says in words where a PagerDuty note's row leads, only when it leads there", () => {
+    const { container, rerender } = render(
+      note("https://acme.pagerduty.com/1"),
+    );
+
+    const name = "Added a note on the incident · Open in PagerDuty";
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(openLink).toHaveBeenCalledExactlyOnceWith(
+      "https://acme.pagerduty.com/1",
+      "markdown",
+      expect.anything(),
+    );
+    expect(container.textContent).toContain("· Open in PagerDuty");
+
+    rerender(note(null));
+    expect(container.textContent).toBe("Added a note on the incident");
   });
 });
