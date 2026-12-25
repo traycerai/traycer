@@ -237,7 +237,7 @@ export function ReturnCodeEntry(props: {
           <Input
             id={inputId}
             ref={input}
-            className="flex-1 basis-36"
+            className="flex-1 basis-36 max-sm:basis-full"
             placeholder="XXXX-XXXX"
             autoComplete="off"
             autoCorrect="off"
