@@ -92,6 +92,7 @@ import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type {
   ChatSessionState,
+  ChatSessionStoreHandle,
   ChatStreamClientHandle,
 } from "@/stores/chats/chat-session-store";
 
@@ -1338,6 +1339,7 @@ const PROBE_NAMES = [
   "queuedSteerRestartConfirmationSupported",
   "queuedWorktreeIntentProtocolSupported",
   "accessPublicationProtocolSupported",
+  "focusedIndexProtocolSupported",
 ] as const satisfies readonly HandleProbe[];
 
 // A `...Supported` member the handle gains and this list lacks resolves the
@@ -1349,10 +1351,10 @@ type EveryHandleProbe<T extends readonly HandleProbe[]> = [
   : never;
 const FORWARDED_PROBES: EveryHandleProbe<typeof PROBE_NAMES> = PROBE_NAMES;
 
-/** What the store derives from each probe once the connection opens. */
+/** What the session derives from each probe once the connection opens. */
 const STORE_READS: Record<
   (typeof FORWARDED_PROBES)[number],
-  (state: ChatSessionState) => unknown
+  (state: ChatSessionState, handle: ChatSessionStoreHandle) => unknown
 > = {
   sameTurnSteeringProtocolSupported: (s) => s.steerProtocolSupported,
   draftBlobBridgeSupported: (s) => s.draftBlobBridgeSupported,
@@ -1372,6 +1374,9 @@ const STORE_READS: Record<
     s.queuedWorktreeIntentProtocolSupported,
   accessPublicationProtocolSupported: (s) =>
     s.publication?.kind === "unavailable",
+  // A full window alone would answer for the Focused view on a line without it.
+  focusedIndexProtocolSupported: (s, handle) =>
+    s.snapshotLoaded && handle.transcripts?.ready("focused") === false,
 };
 
 describe("the production chat stream client factory forwards every probe", () => {
@@ -1642,7 +1647,7 @@ describe("the production chat stream client factory forwards every probe", () =>
           null,
         );
       });
-      expect(STORE_READS[probe](handle.store.getState())).toBe(true);
+      expect(STORE_READS[probe](handle.store.getState(), handle)).toBe(true);
       expect(spy).toHaveBeenCalled();
     },
   );

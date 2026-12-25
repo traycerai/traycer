@@ -683,6 +683,11 @@ import {
   useSurfaceViewStore,
   type SurfaceReveal,
 } from "@/stores/chats/surface-view-store";
+import {
+  TranscriptOnScreenContext,
+  useTranscriptOnScreen,
+  type ChatTranscriptReader,
+} from "@/stores/chats/use-transcript-on-screen";
 import { displayChatStore } from "@/lib/perf/open-timing";
 import { useChatTileRevealPaintHold } from "./chat-tile-reveal-paint-hold";
 import {
@@ -2803,23 +2808,33 @@ function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
 // retry this small owner before it starts the session body.
 function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
   const visible = useTileBodyVisible();
-  const transcriptSession = props.handle.store;
+  const { index, session: transcriptSession } = useTranscriptOnScreen(
+    props.handle,
+    useCourierChatSkin(props.node.id) ? "focused" : "detailed",
+  );
   const { store, reveal } = useSurfaceViewStore(
     transcriptSession,
     visible,
     TRANSCRIPT_VIEW_POLICY,
   );
   return (
-    <ChatTileSessionViewBody
-      {...props}
-      transcriptSession={transcriptSession}
-      transcriptStore={store}
-      transcriptReveal={reveal}
-    />
+    <TranscriptOnScreenContext
+      value={props.handle.transcripts === undefined ? null : transcriptSession}
+    >
+      <ChatTileSessionViewBody
+        {...props}
+        courierSkin={index === "focused"}
+        transcriptSession={transcriptSession}
+        transcriptStore={store}
+        transcriptReveal={reveal}
+      />
+    </TranscriptOnScreenContext>
   );
 }
 
 interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
+  /** Whether the transcript on screen is drawn as a conversation. */
+  readonly courierSkin: boolean;
   /**
    * The chat's session with the transcript window of the view on screen, live
    * even while the tile is hidden. An ordinal, the epoch it was read under and
@@ -2898,7 +2913,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     composerHighlightBlockId,
     composerHighlightGeneration,
   );
-  const courierSkin = useCourierChatSkin(view.node.id);
+  const { courierSkin } = props;
   const quoteView = botChatView(courierSkin);
   // The line above the message box says what the bot is doing in both views.
   const { courierChat } = view;
@@ -2922,6 +2937,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     [viewHandle],
   );
   const { transcriptSession } = props;
+  const readerSession = useMemo(
+    () => ({ store: transcriptSession }),
+    [transcriptSession],
+  );
   const onVisibleOrdinalRangeChange = useCallback(
     (range: OrdinalRange | null): void => {
       transcriptSession.getState().reportVisibleTranscriptRange(range);
@@ -3207,9 +3226,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     (s) => s.consumeJump,
   );
   // Reached through the session rather than the `view` projection: this is an
-  // ACTION, stable for the life of the window it belongs to, so routing it through the
-  // reactive selection would put a new identity in the effect's deps on every
-  // frame.
+  // ACTION, stable for the life of the window it belongs to, so routing it
+  // through the reactive selection would put a new identity in the effect's
+  // deps on every frame.
   const requestTranscriptOrdinal = useStore(
     transcriptSession,
     (s) => s.requestTranscriptOrdinal,
@@ -3758,7 +3777,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                                 <HeldSendContext value={view.heldSends}>
                                   <WaitingSendContext value={view.waitingSend}>
                                     <ChatSessionMessagesSurface
-                                      readerSession={view.handle}
+                                      readerSession={readerSession}
                                       oldHistory={oldHistory}
                                       snapshotLoaded={view.transcriptLoaded}
                                       opening={view.drawsOpening}
@@ -5933,7 +5952,7 @@ function useChatTileSessionViewModel(
   // Live, hidden or not: an accepted edit has to end here, or the park veto
   // below keeps the epic resident for an edit that already landed.
   const activeInlineEdit = useStore(
-    handle.store,
+    props.transcriptSession,
     useShallow((session) =>
       normalizeInlineEditForSession(uiState.inlineEdit, session),
     ),
@@ -7825,7 +7844,7 @@ function useChatTileSessionViewModel(
 }
 
 export interface ChatSessionMessagesSurfaceProps {
-  readonly readerSession?: ChatSessionStoreHandle | null;
+  readonly readerSession?: ChatTranscriptReader | null;
   readonly snapshotLoaded: boolean;
   /**
    * A new task's first message draws the transcript before the snapshot

@@ -11,6 +11,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { useTranscriptAround } from "@/stores/chats/use-transcript-on-screen";
 import {
   existingRequestActionId,
   isChatRunInProgress,
@@ -61,9 +62,12 @@ export function useRecordedRequest(requestId: string): RecordedRequest | null {
     scope?.chatId ?? "",
     scope?.hostId ?? null,
   );
-  const store = handle === null ? noSessionSlice : handle.store;
+  const transcript = useTranscriptAround(
+    scope,
+    handle === null ? noSessionSlice : handle.store,
+  );
   return useStore(
-    store,
+    transcript,
     useShallow((state) => {
       for (const message of state.messages) {
         if (message.role !== "assistant") continue;
@@ -319,7 +323,8 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
     (state) => state.interruptRequestNow,
   );
   const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
-  const toldAt = useStore(store, (state) => {
+  const transcript = useTranscriptAround(scope, store);
+  const toldAt = useStore(transcript, (state) => {
     const id = requestAnswerMessageId(requestId);
     const told = state.messages.find(
       (message) => message.role === "user" && message.messageId === id,

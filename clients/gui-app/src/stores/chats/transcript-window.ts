@@ -281,13 +281,23 @@ interface RetainedAssistantSiblings {
 /** Which of a chat's two row indexes a window counts its ordinals in. */
 export type TranscriptIndex = "detailed" | "focused";
 
+export interface FocusedIndexIdentity {
+  readonly ruleVersion: number;
+}
+
+export function transcriptIndexOf(
+  window: Pick<TranscriptWindow, "focused">,
+): TranscriptIndex {
+  return window.focused === null ? "detailed" : "focused";
+}
+
 export interface TranscriptWindow {
   /**
    * The rule the host built this window's index by when it is the Focused
    * index: only the rows Focused lists, with reduced bodies. `null` for the
    * index of every row, which is also what a host without one serves.
    */
-  readonly focused: { readonly ruleVersion: number } | null;
+  readonly focused: FocusedIndexIdentity | null;
   readonly epoch: number;
   readonly rowCount: number;
   /**
@@ -3413,6 +3423,23 @@ function lastClockBeforeEpoch(window: TranscriptWindow, epoch: number): number {
   return epoch === window.epoch ? window.epochStartedAfter : window.clock;
 }
 
+/** The epoch of a window nothing can be compared with: no host counts below 0. */
+const NO_EPOCH = -1;
+
+/**
+ * `window` as a snapshot of the index `focused` names is to find it. The two
+ * indexes count different rows under epochs of their own, so a snapshot of the
+ * other one is a rebase whatever its epoch says: it is never older than the
+ * window, and its ordinals never are the window's.
+ */
+export function windowInIndex(
+  window: TranscriptWindow,
+  focused: FocusedIndexIdentity | undefined,
+): TranscriptWindow {
+  if (window.focused?.ruleVersion === focused?.ruleVersion) return window;
+  return { ...window, focused: focused ?? null, epoch: NO_EPOCH };
+}
+
 /**
  * Seat a windowed snapshot.
  *
@@ -3574,6 +3601,7 @@ export function applyWindowedSnapshot(
     rebased || missedDeltas
       ? {
           ...emptyTranscriptWindow(),
+          focused: window.focused,
           // A settling turn is frozen into an unplaced live record before the
           // host assigns its durable row an ordinal. That stand-in is not tied
           // to the old coordinate space, so carry it across a rebase. This is
@@ -6354,6 +6382,7 @@ function voidedTranscriptWindow(
   const records = retainLedgerForSpans(window.records, carriedStaleSpans);
   return {
     ...emptyTranscriptWindow(),
+    focused: window.focused,
     epoch: input.epoch,
     rowCount: input.rowCount,
     indexRevision: input.indexRevision,

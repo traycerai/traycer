@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import type { ChatHistoryFact } from "@traycer/protocol/host/epic/chat-records";
 import { useResolvedChatHistoryFact } from "@/components/courier/chat-history-fact";
 import {
   basePersistOptions,
@@ -289,6 +290,21 @@ export function useCourierDetailedView(chatId: string): boolean {
   if (choice !== null) return choice === "detailed";
   if (history?.state === "pending") return false;
   return byDefault;
+}
+
+/**
+ * {@link useCourierDetailedView} read once, for a chat whose history as the
+ * task's row states it is `history`.
+ */
+export function readCourierDetailedView(
+  chatId: string,
+  history: ChatHistoryFact["state"] | null,
+): boolean {
+  if (history === "unavailable") return false;
+  const choice = viewChoiceOf(useCourierDetailedViewStore.getState(), chatId);
+  if (choice !== null) return choice === "detailed";
+  if (history === "pending") return false;
+  return useDefaultViewStore.getState().detailed;
 }
 
 /** The view the person chose for this chat on this device, or `null` for none. */

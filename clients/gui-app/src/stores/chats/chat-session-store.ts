@@ -136,6 +136,7 @@ import {
   type RuntimeEnvironment,
 } from "@traycer-clients/shared/replica-runtime";
 import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-transcript/row-context";
 import {
@@ -231,12 +232,14 @@ import {
   skeletonOrdinalByRowId,
   streamWindowMessage,
   touchTranscriptRange,
+  transcriptIndexOf,
   transcriptHydrationGaps,
   turnsReachedBy,
   updateWindowMessage,
   withholdOvertakenUnavailableProof,
   updatedPositionalBodyOrdinals,
   withholdUnavailableProofForTurn,
+  windowInIndex,
   TRANSCRIPT_WINDOW_MAX_BYTES,
   type InterviewSeatAuthority,
   type SnapshotInterviewSeatAuthority,
@@ -244,8 +247,16 @@ import {
   type RangeBodyAuthority,
   type RecordLedger,
   type RewrittenRows,
+  type TranscriptIndex,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import {
+  createChatTranscriptViews,
+  type ChatTranscriptViews,
+  type OwnedChatTranscriptViews,
+  type TranscriptWindowStore,
+} from "@/stores/chats/chat-transcript-views";
+import { transcriptWindowCallbacks } from "@/stores/chats/transcript-window-callbacks";
 import {
   RANGE_RECORD_CACHE_MAX_BYTES,
   createRangeRecordCache,
@@ -264,6 +275,7 @@ import {
   rememberSkeletonForResume,
   type SkeletonResumeCacheKey,
 } from "@/stores/chats/skeleton-resume-cache";
+import type { BudgetHolderId } from "@traycer-clients/shared/replica-runtime";
 import { ensureProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import {
   createChatOwnedStateAccount,
@@ -578,6 +590,7 @@ export type ChatStreamClientHandle = Pick<
       | "historyFactProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
       | "accessPublicationProtocolSupported"
+      | "focusedIndexProtocolSupported"
     >
   >;
 
@@ -3238,6 +3251,17 @@ export interface ChatSessionStoreOptions {
   readonly openedByAddress?: boolean;
   /** This attempt starts as a probe until a live view takes over its open stream. */
   readonly backgroundRecovery?: boolean;
+  /**
+   * What lets this session hold the chat's Focused index and its full one at
+   * once (`chat-transcript-views.ts`). OPTIONAL: absent, the session has the
+   * one window it opens with and asks for the full index.
+   */
+  readonly transcriptViews?: {
+    /** The index the session's own stream asks for. */
+    readonly opensIn: TranscriptIndex;
+    /** Builds the stream of the window opened beside it. */
+    readonly streamClientFactory: ChatStreamClientFactory;
+  };
   readonly poolRead?: {
     readonly expectedOwnerUserId: string | null;
     readonly requiredHandshake?: PoolChatStreamHandshake;
@@ -3288,6 +3312,8 @@ interface StreamNotificationAttempt {
 
 export interface ChatSessionStoreHandle {
   readonly waitingTriggers?: WaitingTriggers;
+  /** The windows of the chat's two views. Absent on a published copy. */
+  readonly transcripts?: ChatTranscriptViews | undefined;
   readonly epicId: string;
   readonly chatId: string;
   readonly servingHostId?: string;
@@ -4633,9 +4659,69 @@ export function createChatSessionStoreWithNotificationDependencies(
   options: ChatSessionStoreOptions,
   notificationDependencies: ChatSessionNotificationDependencies,
 ): ChatSessionStoreHandle {
+  return buildChatSessionStore(options, notificationDependencies, "session")
+    .handle;
+}
+
+/**
+ * What a store built here is for. `session` is the chat: it owns the queue, the
+ * approvals, the sends and everything told to the person. `window` only keeps a
+ * second transcript window of a chat whose session exists, so it answers for
+ * nothing outside its transcript.
+ */
+type ChatStoreRole = "session" | "window";
+
+interface BuiltChatSessionStore {
+  readonly handle: ChatSessionStoreHandle;
+  /** Seats a message the chat's session was told the host accepted. */
+  readonly seatAcceptedMessage: ChatStreamCallbacks["onMessageAccepted"];
+}
+
+/** What a store may answer for, and the names it holds its memory under. */
+function chatStoreStanding(
+  options: ChatSessionStoreOptions,
+  role: ChatStoreRole,
+): {
+  readonly servingHostId: string;
+  /** Whether the serving host is the chat's own, whose refusals this records. */
+  readonly namedOwner: boolean;
+  /** Whose drafts and notifications this keeps; `null` keeps none. */
+  readonly ownerUserId: string | null;
+  readonly holderId: BudgetHolderId;
+  /** Whether its opening is the one a person waits for, and so is timed. */
+  readonly timesOpen: boolean;
+} {
   const servingHostId = options.servingHostId ?? options.hostId;
-  const namedOwner =
-    servingHostId === options.hostId && servingHostId !== POOL_HOST_ID;
+  if (role === "window") {
+    return {
+      servingHostId,
+      namedOwner: false,
+      ownerUserId: null,
+      holderId: chatHolderId(
+        options.hostId,
+        options.epicId,
+        `${options.chatId}#window`,
+      ),
+      timesOpen: false,
+    };
+  }
+  return {
+    servingHostId,
+    namedOwner:
+      servingHostId === options.hostId && servingHostId !== POOL_HOST_ID,
+    ownerUserId: options.userId,
+    holderId: chatHolderId(options.hostId, options.epicId, options.chatId),
+    timesOpen: true,
+  };
+}
+
+function buildChatSessionStore(
+  options: ChatSessionStoreOptions,
+  notificationDependencies: ChatSessionNotificationDependencies,
+  role: ChatStoreRole,
+): BuiltChatSessionStore {
+  const { servingHostId, namedOwner, ownerUserId, holderId, timesOpen } =
+    chatStoreStanding(options, role);
   const refusalAddress = { hostId: servingHostId, epicId: options.epicId };
   const readServingHostVersion =
     options.readServingHostVersion ??
@@ -4696,10 +4782,10 @@ export function createChatSessionStoreWithNotificationDependencies(
     sendTimingEnabled,
   );
   const chatDraftScope =
-    options.userId === null
+    ownerUserId === null
       ? null
       : {
-          accountId: options.userId,
+          accountId: ownerUserId,
           hostId: options.hostId,
           epicId: options.epicId,
           chatId: options.chatId,
@@ -4769,9 +4855,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     observeDesktopQueueEditDrafts(chatDraftScope, proofs);
   };
   let unsubscribeSendTimings: (() => void) | null = null;
-  const notificationUserId = options.userId;
+  const notificationUserId = ownerUserId;
   const memory = ensureProcessMemoryRuntime(options.environment);
-  const holderId = chatHolderId(options.hostId, options.epicId, options.chatId);
   const ownedStateAccount = createChatOwnedStateAccount();
   const lineBreakNotices = new WeakSet<ChatErrorNotice>();
   let settleOwnedStateBudget = (): void => undefined;
@@ -5027,6 +5112,10 @@ export function createChatSessionStoreWithNotificationDependencies(
     });
   };
   const surfaceVisibility = new Map<string, boolean>();
+  // The windows of the chat's two views, once this store is built.
+  let transcripts: OwnedChatTranscriptViews | null = null;
+  let seatAcceptedMessage: ChatStreamCallbacks["onMessageAccepted"] = () =>
+    undefined;
 
   const pushSurfaceVisibility = (): void => {
     if (flushLease === null) return;
@@ -5034,6 +5123,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       surfaceVisibility.size === 0 ||
       Array.from(surfaceVisibility.values()).some((value) => value);
     flushLease.setVisible(visible);
+    transcripts?.setVisible(visible);
   };
 
   // This chat's staging slot, and the question both reconcile passes have to
@@ -11529,8 +11619,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       // How the rows got here, when that is something a consumer has to know.
       // `null` for the ordinary frames, which say nothing beyond "this is what
       // the window holds now"; a range response passes its counter bump so the
-      // rows and their provenance land in ONE `set`.
-      provenance: Pick<ChatSessionState, "transcriptHydrationSequence"> | null,
+      // rows and their provenance land in ONE `set`. An index change that moved
+      // a waiting question passes the facts that place it for the same reason.
+      provenance: Partial<
+        Pick<
+          ChatSessionState,
+          "transcriptHydrationSequence" | "transcriptDerived"
+        >
+      > | null,
     ): void => {
       const previousWindow = get().transcriptWindow;
       pruneFencedInterviewProgress(window);
@@ -12137,6 +12233,18 @@ export function createChatSessionStoreWithNotificationDependencies(
           transferredInterviews: [],
         },
       };
+    };
+
+    /**
+     * Empties the record cache when a snapshot of the other index arrives. A
+     * record held whole must not vouch for a reduced one, nor the other way
+     * round.
+     */
+    const forgetRecordsOfOtherIndex = (
+      focusedIndex: ChatWindowedSnapshotFrame["snapshot"]["focusedIndex"],
+    ): void => {
+      const held = get().transcriptWindow;
+      if (windowInIndex(held, focusedIndex) !== held) rangeRecordCache.clear();
     };
 
     const seatWindowedSnapshot = (
@@ -13958,6 +14066,13 @@ export function createChatSessionStoreWithNotificationDependencies(
       return cancelRestoration;
     };
 
+    // The index the next subscribe asks for. A window keeps the index it holds
+    // for as long as the session lives, so a reconnect never moves a reader.
+    const indexToAsk = (): TranscriptIndex =>
+      storeReady && windowedLine
+        ? transcriptIndexOf(get().transcriptWindow)
+        : (options.transcriptViews?.opensIn ?? "detailed");
+
     // What this chat offered the host on its latest subscribe, and the rewrite
     // of the host's resumed answer back into a whole stream. See
     // `skeleton-resume-offer.ts`.
@@ -14235,9 +14350,14 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
+        const { focusedIndex } = frame.snapshot;
+        const heldEpoch = windowInIndex(
+          get().transcriptWindow,
+          focusedIndex,
+        ).epoch;
         if (
           isStaleSnapshotEpoch(
-            get().transcriptWindow.epoch,
+            heldEpoch,
             frame.snapshot.transcriptEpoch,
             frame.snapshot.indexRevision,
           )
@@ -14245,6 +14365,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           return;
         }
         if (!acceptPoolSnapshot(frame.snapshot)) return;
+        forgetRecordsOfOtherIndex(focusedIndex);
         finishOpen("snapshot");
         noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
         windowedLine = true;
@@ -14257,7 +14378,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // the BULK lane arrive untracked and be rejected as stale. Repeated aux
         // snapshots could therefore discard every slow response in turn and
         // leave the visible gap unhydrated indefinitely.
-        const epochBeforeSnapshot = get().transcriptWindow.epoch;
+        const epochBeforeSnapshot = heldEpoch;
         // The resnapshot entry deliberately does NOT close here. The answer
         // that obligation is waiting for is authority movement - a rebuild
         // announcement, a rebase, or a void - and the boundary block after
@@ -14278,7 +14399,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // unbudgeted means a reader who hydrated scrollback and then stopped
         // asking for ranges accumulates every completed turn's tail without
         // the budget ever running.
-        const windowBeforeSnapshot = get().transcriptWindow;
+        const windowBeforeSnapshot = windowInIndex(
+          get().transcriptWindow,
+          focusedIndex,
+        );
         const seated = seatWindowedSnapshot(
           windowBeforeSnapshot,
           frame.snapshot,
@@ -14644,7 +14768,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
         }
         setObservedInterviewEpoch(window.epoch);
-        publishWindowedTranscript(window, null);
+        const derived = window === beforeFold ? undefined : frame.derived;
+        publishWindowedTranscript(
+          window,
+          derived === undefined ? null : { transcriptDerived: derived },
+        );
         seatHeldAnswers();
         // Covers the `reindexed` case too: `requestPlannedHydration` sends a
         // `resnapshot` rather than a range when the window is invalidated.
@@ -14787,6 +14915,10 @@ export function createChatSessionStoreWithNotificationDependencies(
               ? readSkeletonForResume(skeletonCacheKey)
               : null,
         ),
+      readFocusedIndex: () =>
+        indexToAsk() === "focused"
+          ? { ruleVersion: BOTS_VIEW_RULE_VERSION }
+          : null,
       onAccumulatedChanges: (frame) => {
         // Same downgrade guard as `onSkeletonChunk`, and it is not symmetry
         // for its own sake: `onSnapshot` clears the summaries when it falls
@@ -16659,8 +16791,15 @@ export function createChatSessionStoreWithNotificationDependencies(
           streamGuard.isCurrent(streamGeneration)
             ? callbacks.readSkeletonResume()
             : null,
+        readFocusedIndex: () =>
+          streamGuard.isCurrent(streamGeneration)
+            ? (callbacks.readFocusedIndex?.() ?? null)
+            : null,
         onActionAck: guarded(callbacks.onActionAck),
-        onMessageAccepted: guarded(callbacks.onMessageAccepted),
+        onMessageAccepted: guarded((frame) => {
+          transcripts?.acceptMessage(frame);
+          callbacks.onMessageAccepted(frame);
+        }),
         onQueueChanged: guarded(callbacks.onQueueChanged),
         onMessageDeliveryChanged: guarded(callbacks.onMessageDeliveryChanged),
         onTurnStateChanged: (frame) => {
@@ -16740,6 +16879,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       };
     };
 
+    seatAcceptedMessage = callbacks.onMessageAccepted;
+
     const createStreamClient = (
       requiredHandshake: PoolChatStreamHandshake | undefined,
       refusedHandshake: PoolChatStreamHandshake | undefined,
@@ -16754,7 +16895,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         mayNotify: !background,
       };
       // Zustand hands this same getState function to each consuming tile.
-      openTiming = timeOpenStream?.(options.epicId, options.chatId, get);
+      openTiming = timesOpen
+        ? timeOpenStream?.(options.epicId, options.chatId, get)
+        : undefined;
       const client = options.streamClientFactory(
         options.epicId,
         options.chatId,
@@ -19118,6 +19261,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // outgoing account rather than written where the next one would find
         // it.
         if (!identityTeardownInProgress) handOffUnrecordedPromptToStash();
+        transcripts?.dispose();
         clearSuppressedNotices();
         unsubscribeSweptObserver();
         stickySweptByAction.clear();
@@ -19305,10 +19449,18 @@ export function createChatSessionStoreWithNotificationDependencies(
     }
   });
 
-  liveChatSessionStores.add(store);
-
-  chatSessionsBuilt += 1;
-  return {
+  if (role === "session") {
+    liveChatSessionStores.add(store);
+    chatSessionsBuilt += 1;
+    transcripts = openTranscriptViews(
+      options,
+      store,
+      () => streamClient?.focusedIndexProtocolSupported?.() === true,
+      notificationDependencies,
+    );
+  }
+  const handle: ChatSessionStoreHandle = {
+    transcripts: transcripts?.views,
     epicId: options.epicId,
     chatId: options.chatId,
     ...(options.servingHostId === undefined
@@ -19353,6 +19505,71 @@ export function createChatSessionStoreWithNotificationDependencies(
       pushSurfaceVisibility();
     },
     dispose: () => store.getState().dispose(),
+  };
+  return { handle, seatAcceptedMessage };
+}
+
+/** The windows of a session's two views; `null` for one that keeps to its own. */
+function openTranscriptViews(
+  options: ChatSessionStoreOptions,
+  session: StoreApi<ChatSessionState>,
+  focusedIndexSupported: () => boolean,
+  notificationDependencies: ChatSessionNotificationDependencies,
+): OwnedChatTranscriptViews | null {
+  const { transcriptViews } = options;
+  if (transcriptViews === undefined) return null;
+  return createChatTranscriptViews({
+    session,
+    opensIn: transcriptViews.opensIn,
+    focusedIndexSupported,
+    openWindow: (index) =>
+      openTranscriptWindow(
+        options,
+        transcriptViews,
+        index,
+        notificationDependencies,
+      ),
+    onOpenFailed: (cause) => {
+      appLogger.error(
+        "Chat transcript window did not open",
+        { chatId: options.chatId },
+        cause,
+      );
+    },
+  });
+}
+
+/** The store and stream of the view the chat's session does not serve. */
+function openTranscriptWindow(
+  options: ChatSessionStoreOptions,
+  transcriptViews: NonNullable<ChatSessionStoreOptions["transcriptViews"]>,
+  index: TranscriptIndex,
+  notificationDependencies: ChatSessionNotificationDependencies,
+): TranscriptWindowStore {
+  const { handle, seatAcceptedMessage } = buildChatSessionStore(
+    {
+      ...options,
+      transcriptViews: { ...transcriptViews, opensIn: index },
+      streamClientFactory: (epicId, chatId, callbacks) =>
+        transcriptViews.streamClientFactory(
+          epicId,
+          chatId,
+          transcriptWindowCallbacks(callbacks),
+        ),
+      onAuthError: null,
+      onProviderAuthError: null,
+      fatalCloseNotification: "silent",
+      openedByAddress: false,
+      backgroundRecovery: false,
+    },
+    notificationDependencies,
+    "window",
+  );
+  return {
+    store: handle.store,
+    acceptMessage: seatAcceptedMessage,
+    setVisible: (visible) => handle.setSurfaceVisibility("session", visible),
+    dispose: handle.dispose,
   };
 }
 

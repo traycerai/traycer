@@ -279,6 +279,7 @@ import {
 } from "@/components/chat/fallback/fallback-identity";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import type { ChatTranscriptReader } from "@/stores/chats/use-transcript-on-screen";
 import type {
   ChatSessionState,
   ChatSessionStoreHandle,
@@ -365,7 +366,7 @@ interface ChatMessagesProps {
   /** Host this chat tab is bound to for its full lifetime. */
   hostId: string | null;
   /** The tile's selected reader, including an instance-keyed pool session. */
-  readerSession?: ChatSessionStoreHandle | null;
+  readerSession?: ChatTranscriptReader | null;
   payerHostId: string | null;
   /** The full derived, pinned-todo-stripped row history to hand to LegendList. */
   messages: ReadonlyArray<ChatMessageModel>;
