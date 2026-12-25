@@ -6,6 +6,7 @@ const RULES_HINT =
   "Start with a letter or number. Use only letters, numbers, dots, underscores and hyphens.";
 import { describe, expect, it, vi } from "vitest";
 import {
+  addTile,
   isChecked,
   BOT,
   DISABLED_SLACK,
@@ -29,7 +30,7 @@ const BOT_B = { ...BOT, botChatId: "chat-2" };
 setupBotChannelsHooks();
 
 async function createTelegramBot(user: UserEvent): Promise<void> {
-  await user.click(buttonNamed("Connect Telegram"));
+  await user.click(await addTile(user, "Telegram"));
   await user.click(await screen.findByRole("button", { name: "Create bot" }));
 }
 
@@ -73,7 +74,7 @@ describe("Channels section visibility", () => {
 
     const region = await sectionLoaded();
     expect(
-      within(region).getByRole("button", { name: "Connect Slack" }),
+      within(region).getByRole("button", { name: "Add to Slack" }),
     ).not.toBeNull();
     expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
   });
@@ -84,9 +85,8 @@ describe("Channels section visibility", () => {
     mount(server, EDITABLE);
 
     const region = await sectionLoaded();
-    expect(within(region).getByText("Slack")).not.toBeNull();
     await user.click(
-      within(region).getByRole("button", { name: "Connect Slack" }),
+      within(region).getByRole("button", { name: "Add to Slack" }),
     );
 
     expect(connectRequests).toEqual(["slack"]);

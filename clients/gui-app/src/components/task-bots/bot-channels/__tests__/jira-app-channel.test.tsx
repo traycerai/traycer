@@ -131,7 +131,7 @@ function menuLabels(menu: HTMLElement): (string | null)[] {
 }
 
 async function pressConnectJira(): Promise<void> {
-  const connect = await screen.findByRole("button", { name: "Connect Jira" });
+  const connect = await screen.findByRole("button", { name: "Add to Jira" });
   act(() => {
     fireEvent.click(connect);
   });
@@ -212,7 +212,7 @@ describe("a server that can't put bots in Jira", () => {
 
       await screen.findByText("Couldn't load Channels.");
       expect(buttonNamed("Retry")).not.toBeNull();
-      expect(screen.queryByRole("button", { name: "Connect Jira" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Add to Jira" })).toBeNull();
       expect(screen.queryByRole("switch", { name: "Jira" })).toBeNull();
       expect(connectRequests).toEqual([]);
 
@@ -228,7 +228,7 @@ describe("a server that can't put bots in Jira", () => {
     },
   );
 
-  it("holds off Connect Jira while the first jira-app.get is pending, then uses jira-app.connect", async () => {
+  it("holds off Add to Jira while the first jira-app.get is pending, then uses jira-app.connect", async () => {
     const world = worldAt("none");
     const gate = Promise.withResolvers<void>();
     const server = createServer({
@@ -243,8 +243,9 @@ describe("a server that can't put bots in Jira", () => {
     mount(server, EDITABLE);
 
     await screen.findByText("Jira");
+    await screen.findByText("Loading");
     await waitFor(() => expect(reads(server)).toBe(1));
-    expect(screen.queryByRole("button", { name: "Connect Jira" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to Jira" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "Jira" })).toBeNull();
     expect(connectRequests).toEqual([]);
 
@@ -252,6 +253,7 @@ describe("a server that can't put bots in Jira", () => {
     await pressConnectJira();
 
     await screen.findByText(INSTALL);
+    expect(screen.queryByText("Loading")).toBeNull();
     expect(opsOf(server, "jira-app.connect")).toEqual([
       { op: "jira-app.connect", bot: BOT },
     ]);
@@ -272,7 +274,7 @@ describe("adding a bot to Jira", () => {
       },
     });
     const view = mount(server, EDITABLE);
-    const connect = await screen.findByRole("button", { name: "Connect Jira" });
+    const connect = await screen.findByRole("button", { name: "Add to Jira" });
 
     act(() => {
       fireEvent.click(connect);
@@ -347,7 +349,7 @@ describe("adding a bot to Jira", () => {
     await openMenu(user);
     await user.click(screen.getByRole("menuitem", { name: "Cancel" }));
 
-    await screen.findByRole("button", { name: "Connect Jira" });
+    await screen.findByRole("button", { name: "Add to Jira" });
     expect(opsOf(server, "jira-app.disconnect")).toEqual([DISCONNECT]);
   });
 
@@ -372,7 +374,7 @@ describe("adding a bot to Jira", () => {
     await waitFor(() => expect(cancel.disabled).toBe(false));
 
     await user.click(cancel);
-    await screen.findByRole("button", { name: "Connect Jira" });
+    await screen.findByRole("button", { name: "Add to Jira" });
     await act(async () => {
       late.resolve({
         kind: "ok",
@@ -387,7 +389,7 @@ describe("adding a bot to Jira", () => {
     await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
     expect(opsOf(server, "jira-app.disconnect")).toEqual([DISCONNECT]);
     expect(screen.queryByText(INSTALL)).toBeNull();
-    expect(buttonNamed("Connect Jira")).not.toBeNull();
+    expect(buttonNamed("Add to Jira")).not.toBeNull();
   });
 
   it("does not open Atlassian's page if Edit Bot unmounts while Connect is held", async () => {
@@ -660,7 +662,7 @@ describe("a bot in Jira", () => {
     expect(opsOf(server, "jira-app.disconnect")).toEqual([]);
     await user.click(within(asked).getByRole("button", { name: "Remove" }));
 
-    await screen.findByRole("button", { name: "Connect Jira" });
+    await screen.findByRole("button", { name: "Add to Jira" });
     expect(opsOf(server, "jira-app.disconnect")).toEqual([DISCONNECT]);
   });
 
@@ -709,7 +711,7 @@ describe("a bot in Jira", () => {
     });
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await screen.findByRole("button", { name: "Connect Jira" });
+    await screen.findByRole("button", { name: "Add to Jira" });
     await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
     expect(opsOf(server, "jira-app.disconnect")).toEqual([DISCONNECT]);
   });
@@ -799,7 +801,7 @@ describe("a bot Jira would not take", () => {
     expect(offered).toEqual(again === null ? [] : [again]);
     await user.click(buttonNamed("Dismiss"));
 
-    await screen.findByRole("button", { name: "Connect Jira" });
+    await screen.findByRole("button", { name: "Add to Jira" });
     expect(screen.queryByText(line)).toBeNull();
   });
 });

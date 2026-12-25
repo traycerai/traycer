@@ -38,7 +38,13 @@ import {
 
 const ROW_TONE: Readonly<
   Record<JiraAppStanding["tone"], ServiceRowStatus["tone"]>
-> = { busy: "waiting", waiting: "asked", plain: "plain", failed: "failed" };
+> = {
+  busy: "waiting",
+  waiting: "asked",
+  asked: "asked",
+  plain: "plain",
+  failed: "failed",
+};
 
 function canDismiss(jiraApp: BotJiraApp, may: JiraAppRights): boolean {
   if (may.add && jiraAppRefused(jiraApp)) return true;

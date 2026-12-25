@@ -1,7 +1,9 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
+import { vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
 import { useBotMentions } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import {
   connectRequests,
@@ -16,6 +18,13 @@ import {
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+
+// The row's way to Slack's own page needs the host runtime, which this tree
+// does not mount.
+vi.mock(
+  "@/hooks/bot-connectors/use-slack-page",
+  () => import("./slack-page-mock"),
+);
 
 /** Runs each write in order; answers what landed, as `Field:true,Other:false`. */
 async function saveAll(
@@ -41,15 +50,24 @@ function readOf(form: BotChannelsForm): string {
 /** What the bot settings dialog does around the section: Save runs the writes. */
 function Harness(props: HarnessOptions): ReactNode {
   const [saved, setSaved] = useState("");
-  const sandboxRemoved = props.sandboxRemoved === true;
-  const mentions = useBotMentions(props.bot, props.canEdit, sandboxRemoved);
+  const removed = props.sandboxRemoved === true;
+  const mentions = useBotMentions(props.bot, props.canEdit, removed);
   const form = useBotChannelsForm({
-    removalsOnly: sandboxRemoved,
+    removalsOnly: removed,
     bot: props.bot,
     botName: props.botName,
     saved: BLUE_SAVED,
     mentionOpen: mentions.active !== null,
     canEdit: props.canEdit,
+  });
+  const slack = useSlackRow({
+    bot: form.bot,
+    botName: props.botName,
+    hostId: props.hostId,
+    slackApp: form.slackApp,
+    canEdit: form.canEdit,
+    onRename: () => undefined,
+    onHandle: () => form.setPanel("slack"),
   });
   const allWrites = [...form.writes, ...mentions.writes];
   const read = readOf(form);
@@ -64,15 +82,16 @@ function Harness(props: HarnessOptions): ReactNode {
     <>
       <BotChannelsSection
         hostId={props.hostId}
+        slack={slack}
         form={form}
         mentions={mentions}
         profile={props.botName}
-        sandboxRemoved={sandboxRemoved}
         disabled={props.saving}
-        onConnect={(provider, success, options) => {
+        sandboxRemoved={removed}
+        onConnect={(provider, success) => {
           connectRequests.push(provider);
           if (props.onConnect !== undefined) {
-            props.onConnect(provider, success, options);
+            props.onConnect(provider, success);
             return;
           }
           success();

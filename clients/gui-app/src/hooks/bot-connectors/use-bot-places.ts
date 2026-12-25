@@ -1,0 +1,191 @@
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+  type UseInfiniteQueryResult,
+  type UseMutationResult,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorPlaceRow,
+  ConnectorPlacesQuery,
+  ConnectorPlacesResponse,
+} from "@traycer/protocol/environment/connector-places";
+import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import {
+  BotConnectorSettingsError,
+  botConnectorReadsOf,
+  refreshBotConnectorReads,
+  retryBotConnectorRead,
+  sendBotConnectorRead,
+  useBotConnectorViewer,
+  type BotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import {
+  botConnectorMutationKeys,
+  botConnectorQueryKeys,
+} from "@/lib/query-keys";
+
+export type PlacesProvider = ConnectorPlacesQuery["provider"];
+export type BotPlacesPages = InfiniteData<
+  ConnectorPlacesResponse,
+  string | null
+>;
+
+async function readPlaces(
+  viewer: BotConnectorViewer,
+  query: ConnectorPlacesQuery,
+): Promise<ConnectorPlacesResponse | null> {
+  return (await sendBotConnectorRead(viewer, { op: "places.list", query }))
+    .page;
+}
+
+/**
+ * The places and threads of one service whose level somebody set or asked
+ * for. Null: this server has no such list. The bot changes levels too, and
+ * nothing tells the app, so every opening reads again.
+ */
+export function useBotSetPlacesQuery(
+  bot: ConnectorBotKey,
+  provider: PlacesProvider,
+  enabled: boolean,
+): UseQueryResult<ConnectorPlacesResponse | null> {
+  const viewer = useBotConnectorViewer();
+  return useQuery(
+    queryOptions<ConnectorPlacesResponse | null>({
+      queryKey: botConnectorQueryKeys.places(viewer, bot, provider, "set"),
+      meta: signInReadMeta(viewer.userId, null),
+      queryFn: () => readPlaces(viewer, { ...bot, provider, view: "set" }),
+      enabled: enabled && viewer.ready,
+      retry: retryBotConnectorRead,
+      staleTime: 0,
+    }),
+  );
+}
+
+/** Every place the bot is in, on the first page, and its threads by page. */
+export function useBotAllPlacesQuery(
+  bot: ConnectorBotKey,
+  provider: PlacesProvider,
+): UseInfiniteQueryResult<BotPlacesPages> {
+  const viewer = useBotConnectorViewer();
+  return useInfiniteQuery(
+    infiniteQueryOptions<
+      ConnectorPlacesResponse,
+      Error,
+      BotPlacesPages,
+      readonly unknown[],
+      string | null
+    >({
+      queryKey: botConnectorQueryKeys.places(viewer, bot, provider, "all"),
+      meta: signInReadMeta(viewer.userId, null),
+      queryFn: async ({ pageParam }) => {
+        const page = await readPlaces(viewer, {
+          ...bot,
+          provider,
+          view: "all",
+          ...(pageParam === null ? {} : { cursor: pageParam }),
+        });
+        if (page === null)
+          throw new BotConnectorSettingsError({ kind: "not_found" });
+        return page;
+      },
+      initialPageParam: null,
+      getNextPageParam: (page) => page.nextCursor,
+      enabled: viewer.ready,
+      retry: retryBotConnectorRead,
+      staleTime: 0,
+    }),
+  );
+}
+
+interface PressedLevel {
+  readonly queryClient: QueryClient;
+  readonly viewer: BotConnectorViewer;
+  readonly bot: ConnectorBotKey;
+  readonly provider: PlacesProvider;
+  readonly row: ConnectorPlaceRow;
+}
+
+function withRow(
+  page: ConnectorPlacesResponse,
+  saved: ConnectorPlaceRow,
+): ConnectorPlacesResponse {
+  const put = (row: ConnectorPlaceRow): ConnectorPlaceRow =>
+    row.place === saved.place && row.thread === saved.thread ? saved : row;
+  return {
+    ...page,
+    places: page.places.map(put),
+    threads: page.threads.map(put),
+  };
+}
+
+async function saveLevel(
+  level: ListeningLevel,
+  { queryClient, viewer, bot, provider, row }: PressedLevel,
+): Promise<ConnectorPlaceRow> {
+  try {
+    const { place: saved } = await sendBotConnectorRead(viewer, {
+      op: "places.update",
+      write: {
+        ...bot,
+        provider,
+        place: row.place,
+        thread: row.thread,
+        level,
+        updatedAt: row.updatedAt,
+      },
+    });
+    queryClient.setQueryData<ConnectorPlacesResponse | null>(
+      botConnectorQueryKeys.places(viewer, bot, provider, "set"),
+      (page) => (page ? withRow(page, saved) : page),
+    );
+    queryClient.setQueryData<BotPlacesPages>(
+      botConnectorQueryKeys.places(viewer, bot, provider, "all"),
+      (all) =>
+        all && {
+          ...all,
+          pages: all.pages.map((page) => withRow(page, saved)),
+        },
+    );
+    return saved;
+  } finally {
+    // The service's own row names the places the bot hears everything in, and
+    // a save that was refused or lost its answer may have left another level.
+    void refreshBotConnectorReads(
+      queryClient,
+      botConnectorReadsOf(viewer, bot),
+    );
+  }
+}
+
+/** `PUT /api/connector-bindings/places`: what the bot hears in `row`. */
+export function useBotPlaceLevelSave(
+  bot: ConnectorBotKey,
+  provider: PlacesProvider,
+  row: ConnectorPlaceRow,
+): UseMutationResult<ConnectorPlaceRow, Error, ListeningLevel> {
+  const viewer = useBotConnectorViewer();
+  const queryClient = useQueryClient();
+  return usePressCapturedMutation<
+    ConnectorPlaceRow,
+    Error,
+    ListeningLevel,
+    PressedLevel
+  >(() => ({ queryClient, viewer, bot, provider, row }), {
+    mutationKey: botConnectorMutationKeys.savePlaceLevel(
+      viewer,
+      bot,
+      provider,
+      row,
+    ),
+    mutationFn: saveLevel,
+  });
+}

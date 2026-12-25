@@ -54,6 +54,7 @@ import {
 } from "@traycer/protocol/environment/connector-list";
 import type {
   ConnectorReturnEnvelope,
+  ConnectorReturnPurpose,
   ConnectorReturnResult,
   ConnectorReturnSelection,
 } from "@traycer/protocol/environment/connector-returns";
@@ -112,6 +113,9 @@ interface GithubTarget {
   readonly connected: ((choice: GithubChoice) => void) | null;
 }
 
+/** How an attempt ended that no line explains. */
+export type ReturnEnd = "connected" | "cancelled" | "awaiting_approval";
+
 export interface ConnectorPress {
   readonly environmentId: string;
   readonly cloud: EnvironmentCloud;
@@ -130,8 +134,14 @@ export interface ConnectorPress {
         kind: "service";
         row: EnvironmentConnectorSummary;
         reconnect?: boolean;
+        /** Only says who the person is in the workspace that is connected. */
+        person?: boolean;
+        /** The bot whose wait ends if the person cancels on Slack's page. */
+        waitingBot?: string;
       }
     | { kind: "custom"; serverId: string; updatedAt: string };
+  /** Told once, while the page that pressed is still there. */
+  readonly ended?: (end: ReturnEnd) => void;
 }
 
 /** What a connection was started for, so it can start again from a fresh read. */
@@ -140,6 +150,7 @@ type Origin =
       readonly kind: "service";
       readonly catalogueId: string;
       readonly reconnect: boolean;
+      readonly person: boolean;
     }
   | { readonly kind: "custom"; readonly serverId: string }
   | {
@@ -158,6 +169,7 @@ function pressedOrigin(target: ConnectorPress["target"]): Origin {
         kind: "service",
         catalogueId: target.row.catalogueId,
         reconnect: target.reconnect === true,
+        person: target.person === true,
       };
   }
 }
@@ -346,7 +358,7 @@ async function restoreRecord(
   // An app before this one could link the person's own GitHub account. Such an
   // attempt still finishes, apart from GitHub's row, which has no place for it.
   const key =
-    selection.part === "person"
+    selection.part === "person" && selection.catalogueId === "github"
       ? JSON.stringify([environmentId, "github", "person"])
       : connectorKey(environmentId, selection.catalogueId, selection.serverId);
   // An owner that is only rereading for its refusal line gives way to a saved attempt.
@@ -399,7 +411,9 @@ function savedOrigin(selection: Attempt["selection"]): Origin {
     : {
         kind: "service",
         catalogueId,
-        reconnect: part !== "tools" && offer.events === "connected",
+        reconnect:
+          part !== "tools" && part !== "person" && offer.events === "connected",
+        person: part === "person",
       };
 }
 
@@ -628,7 +642,15 @@ async function selectStart(
     row = await createToolsRow({ cloud, environmentId, row, current });
     if (!current()) throw new SetupRefusal("revision_conflict", null);
   }
-  const selection = selectedPart(row, tools);
+  const selection: ConnectorReturnSelection =
+    target.person === true
+      ? { ...selectedPart(row, false), part: "person" }
+      : {
+          ...selectedPart(row, tools),
+          ...(target.waitingBot === undefined
+            ? {}
+            : { botChatId: target.waitingBot }),
+        };
   return admission.continuesToEvents
     ? continuingToEvents(row, selection)
     : selection;
@@ -680,9 +702,12 @@ async function freshTarget(input: {
   );
   if (row === undefined) throw new SetupRefusal("revision_conflict", null);
   if (origin.kind === "service") {
-    return !origin.reconnect && connectorServiceConnection(row) === "connected"
+    const { person, reconnect } = origin;
+    return !reconnect &&
+      !person &&
+      connectorServiceConnection(row) === "connected"
       ? null
-      : { kind: "service", row, reconnect: origin.reconnect };
+      : { kind: "service", row, reconnect, person };
   }
   if (!("github" in row))
     throw new SetupRefusal("connector_return_unavailable", null);
@@ -828,12 +853,24 @@ function nonFinalReturnResult(result: ConnectorReturnResult): boolean {
   );
 }
 
+const PURPOSES = {
+  tools: "tools",
+  events: "install",
+  combined: "install",
+  person: "person-link",
+} as const satisfies Record<
+  ConnectorReturnSelection["part"],
+  ConnectorReturnPurpose
+>;
+
 /** The connector an attempt is for, and what it was started from. */
 interface ConnectionSubject {
   readonly key: string;
   readonly github: Pick<GithubTarget, "connected"> | null;
   readonly origin: Origin;
 }
+
+type Follower = Pick<ConnectorPress, "ended" | "lifetime">;
 
 class Connection {
   view: ReturnView;
@@ -872,6 +909,9 @@ class Connection {
   private againOnceEnded = false;
   private browserFailed = false;
   private second = false;
+  private cancellingRun: Promise<boolean> | null = null;
+  /** Presses made elsewhere while this attempt was already open. */
+  private readonly followers: Follower[] = [];
   private readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
 
@@ -1044,26 +1084,25 @@ class Connection {
     const { app, cloud, press } = this;
     const session = () => app.stillCurrent(cloud);
     const live = press.lifetime();
-    void beginOwner(
-      new Connection(
-        {
-          ...this.subject,
-          github: this.github && !live ? { connected: null } : this.github,
-        },
-        live
-          ? press
-          : {
-              ...press,
-              current: session,
-              lifetime: session,
-              read: null,
-              refused: () => {},
-            },
-        app,
-      ),
+    const next = new Connection(
+      {
+        ...this.subject,
+        github: this.github && !live ? { connected: null } : this.github,
+      },
+      live
+        ? press
+        : {
+            ...press,
+            current: session,
+            lifetime: session,
+            read: null,
+            refused: () => {},
+            ended: undefined,
+          },
       app,
-      (owner) => owner.startFresh(),
     );
+    this.followers.forEach((follower) => next.follow(follower));
+    void beginOwner(next, app, (owner) => owner.startFresh());
   }
 
   again(): void {
@@ -1118,11 +1157,22 @@ class Connection {
     }
     if (!this.live() || epoch !== this.epoch) return;
     if (target === null) {
-      this.remove();
+      this.end("connected");
       await this.app.refresh(environmentId, true, this.github !== null, false);
       return;
     }
     await this.start(target, false);
+  }
+  follow(press: Follower): void {
+    this.followers.push(press);
+  }
+  /** Over, with nothing for its row to say: only its presses are told. */
+  private end(how: ReturnEnd): void {
+    // Whoever cancelled doesn't go on, even where the approval came first.
+    const told = this.cancelling ? "cancelled" : how;
+    this.remove();
+    for (const press of [this.press, ...this.followers])
+      if (press.lifetime()) press.ended?.(told);
   }
   remove(): void {
     if (owners.get(this.key) !== this) return;
@@ -1228,10 +1278,11 @@ class Connection {
     const row = target.kind === "service" ? target.row : null;
     const step = targetConnectStep(
       row,
-      target.kind === "service" && target.reconnect === true,
+      target.kind === "service" &&
+        (target.reconnect === true || target.person === true),
     );
     if (step?.kind === "done") {
-      this.remove();
+      this.end("connected");
       return null;
     }
     if (step?.kind === "unavailable")
@@ -1265,7 +1316,12 @@ class Connection {
     const challenge = await deriveCodeChallenge(verifier);
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     // Older apps refuse their whole saved list over a field they don't know.
-    const { continueTo, githubLinkId: _bound, ...saved } = selection;
+    const {
+      continueTo,
+      githubLinkId: _bound,
+      botChatId: _waiting,
+      ...saved
+    } = selection;
     this.askedForEvents =
       continueTo !== undefined || selection.part === "events";
     const attempt: Attempt = {
@@ -1288,7 +1344,7 @@ class Connection {
         attemptId,
         challenge,
         scheme: this.app.scheme,
-        purpose: selection.part === "tools" ? "tools" : "install",
+        purpose: PURPOSES[selection.part],
         selection: asked,
       });
     const draft = await prepare(selection).catch((error: unknown) => {
@@ -1577,7 +1633,7 @@ class Connection {
         return;
       }
     }
-    this.remove();
+    this.end("connected");
   }
 
   private recoverCancellation(
@@ -1737,8 +1793,13 @@ class Connection {
       return;
     }
     if (result.kind === "linked" && attempt.selection.part === "person") {
-      this.remove();
-      await this.app.refresh(this.environmentId, true, true, false);
+      this.end("connected");
+      await this.app.refresh(
+        this.environmentId,
+        true,
+        attempt.provider === "github",
+        false,
+      );
       return;
     }
     if (result.kind === "cancelled" && this.withdrawn !== null) {
@@ -1773,11 +1834,11 @@ class Connection {
       case "cancelled":
         this.rememberEnded(attempt, envelope.expiresAtMs);
         if (this.gaveWay()) return;
-        this.remove();
+        this.end("cancelled");
         await this.app.refresh(this.environmentId, false, false, false);
         return;
       case "awaiting_approval":
-        this.remove();
+        this.end("awaiting_approval");
         await this.app.refresh(this.environmentId, false, false, false);
         return;
       case "choose-site":
@@ -1865,8 +1926,16 @@ class Connection {
   }
 
   cancel(): void {
-    if (!this.live() || this.cancelling || this.view.state.kind === "rereading")
-      return;
+    void this.cancelAndWait();
+  }
+
+  cancelAndWait(): Promise<boolean> {
+    if (!this.live() || this.view.state.kind === "rereading")
+      return Promise.resolve(false);
+    if (this.cancelling)
+      return (
+        this.cancellingRun ?? Promise.resolve(owners.get(this.key) !== this)
+      );
     const attempt = this.attempt;
     this.withdrawn = null;
     this.againOnceEnded = false;
@@ -1877,11 +1946,11 @@ class Connection {
     this.epoch++;
     this.queuedReceipt = null;
     if (!attempt || !this.prepared) {
-      this.remove();
-      return;
+      this.end("cancelled");
+      return Promise.resolve(true);
     }
     this.update({ kind: "pending" }, "cancelling", null);
-    void runConnectorOperation(this.app.client, async () => {
+    const run = runConnectorOperation(this.app.client, async () => {
       if (!this.live() || this.attempt !== attempt) return;
       try {
         const answer = await cancelConnectorReturn(this.cloud, attempt, {
@@ -1891,7 +1960,13 @@ class Connection {
       } catch {
         await this.reconcile(attempt);
       }
-    });
+    })
+      .then(() => owners.get(this.key) !== this)
+      .finally(() => {
+        if (this.cancellingRun === run) this.cancellingRun = null;
+      });
+    this.cancellingRun = run;
+    return run;
   }
 
   /** Cancels on the server, then says why. A closed page or card is told nothing. */
@@ -2250,6 +2325,12 @@ export function returnActions(view: ReturnView) {
   };
   return {
     cancel: () => current()?.cancel(),
+    cancelAndWait: (): Promise<boolean> => {
+      const owner = current();
+      return owner === null
+        ? Promise.resolve(returnView(view.key) === null)
+        : owner.cancelAndWait();
+    },
     restart: () => current()?.restart(),
     /** Starts the same connector again once this attempt has failed. */
     again: () => current()?.again(),
@@ -2283,6 +2364,7 @@ export async function beginConnector(
   );
   const prior = activeOwner(key);
   if (prior) {
+    prior.follow(press);
     prior.refresh();
     return;
   }
