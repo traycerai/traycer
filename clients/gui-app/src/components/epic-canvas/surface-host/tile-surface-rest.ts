@@ -41,10 +41,12 @@ function restingRecordOf(target: EventTarget | null): HTMLElement | null {
 }
 
 function handFocusBack(event: FocusEvent): void {
+  // The window's own `focus`, as it comes to the front, moves no focus in it.
+  if (!(event.target instanceof Node)) return;
   leftIn = restingRecordOf(event.target);
   if (leftIn === null) return;
-  // Whoever hears of a focus in a pane takes it for the person's, and makes
-  // the pane the active one.
+  // Whoever hears of a focus takes it for the person's: a pane becomes the
+  // active one, a caret on its way to the message box is given up.
   event.stopImmediatePropagation();
   const { relatedTarget } = event;
   if (
@@ -106,8 +108,11 @@ function closeSelected(): void {
 function listen(): () => void {
   const stopped = new AbortController();
   const { signal } = stopped;
-  // Before every other listener: see `handFocusBack`.
-  window.addEventListener("focusin", handFocusBack, { capture: true, signal });
+  // Before every other listener. `focus` comes first, and once it is handed
+  // back there, no `focusin` follows.
+  for (const type of ["focus", "focusin"] as const) {
+    window.addEventListener(type, handFocusBack, { capture: true, signal });
+  }
   document.addEventListener("focusout", noteFocusLeft, { signal });
   document.addEventListener("pointerdown", forgetFocusLeft, {
     capture: true,

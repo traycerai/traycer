@@ -107,17 +107,22 @@ it("hands the focus back when code moves it into a record at rest", () => {
 });
 
 it("tells no other listener of a focus in a record at rest", () => {
-  const seen = vi.fn();
-  document.addEventListener("focusin", seen, { capture: true });
-  onTestFinished(() => {
-    document.removeEventListener("focusin", seen, { capture: true });
-  });
+  const seen: string[] = [];
+  const note = (event: Event): void => {
+    seen.push(event.type);
+  };
+  for (const type of ["focus", "focusin"]) {
+    document.addEventListener(type, note, { capture: true });
+    onTestFinished(() => {
+      document.removeEventListener(type, note, { capture: true });
+    });
+  }
   rest(record);
   part(record, "button").focus();
   part(island(record), "button").focus();
-  expect(seen).not.toHaveBeenCalled();
+  expect(seen).toEqual([]);
   part(front, "button").focus();
-  expect(seen).toHaveBeenCalledTimes(1);
+  expect(seen.sort()).toEqual(["focus", "focusin"]);
 });
 
 it("leaves the focus nowhere when nothing had it, or something in a shadow root", () => {
@@ -146,6 +151,8 @@ it.each([
     button.focus();
     rest(record);
     button.blur();
+    // The window comes to the front again. Its own event moves no focus.
+    window.dispatchEvent(new FocusEvent("focus"));
     const places = document.body.childElementCount;
     expect(startOfTab({ shiftKey })).toBe(start);
     await vi.runAllTimersAsync();
