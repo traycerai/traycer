@@ -2,11 +2,6 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  EnvironmentCloud,
-  EnvironmentTransportAnswer,
-  EnvironmentTransportRequest,
-} from "@traycer-clients/shared/environment/environment-cloud";
 import type { TelegramChannelResponse } from "@traycer/protocol/environment/connector-telegram";
 import {
   BOT,
@@ -21,41 +16,39 @@ import {
   telegramRead,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import { placesPage } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import {
+  PLACE_STAMP,
+  placeRow,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import {
+  chooseOption,
+  openCombobox,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import {
+  PERSON_LINK,
+  personLinkCloud,
+  resetPersonLinkCloud,
+} from "./person-link-cloud-mock";
 import {
   DESKTOP_EDITOR,
+  answerWith,
   mountTelegram,
   type TelegramMounted,
   type TelegramOptions,
 } from "@/components/task-bots/bot-channels/__tests__/telegram-test-mount";
 
-const cloud = vi.hoisted(() => ({
-  requests: [] as EnvironmentTransportRequest[],
-  answer: { status: 200, text: "" } as EnvironmentTransportAnswer,
-  /** Holds each person-link answer until it settles. */
-  gate: null as Promise<void> | null,
-}));
-
-vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
-  const source = (): EnvironmentCloud => ({
-    authnBaseUrl: "https://authn.example.test",
-    bearer: { kind: "cloud", getBearerToken: () => "token" },
-    transport: async (request) => {
-      cloud.requests.push(request);
-      if (cloud.gate !== null) await cloud.gate;
-      return cloud.answer;
-    },
-    onOriginSignIn: () => true,
-  });
-  return {
+vi.mock(
+  "@/hooks/environment/use-environment-cloud",
+  async (importOriginal) => ({
     ...(await importOriginal<
       typeof import("@/hooks/environment/use-environment-cloud")
     >()),
-    useEnvironmentCloud: () => source,
-  };
-});
+    useEnvironmentCloud: (await import("./person-link-cloud-mock"))
+      .useEnvironmentCloud,
+  }),
+);
 
-const PERSON_LINK = "https://t.me/triage_bot?start=me";
 const SCAN = "Scan to open it on your phone";
 const DESKTOP_WIDTH = window.innerWidth;
 
@@ -68,9 +61,7 @@ function setWidth(width: number): void {
 }
 
 beforeEach(() => {
-  cloud.requests.length = 0;
-  cloud.gate = null;
-  cloud.answer = { status: 200, text: JSON.stringify({ url: PERSON_LINK }) };
+  resetPersonLinkCloud();
   signIn("user-1");
 });
 
@@ -101,7 +92,7 @@ function mountConnected(
   telegram: TelegramChannelResponse,
   options: Partial<TelegramOptions>,
 ): Connected {
-  const server = createServer({ telegram });
+  const server = createServer({ telegram, places: placesPage({}) });
   const user = userEvent.setup();
   const view = mountTelegram(server, { ...DESKTOP_EDITOR, ...options });
   return { server, user, ...view };
@@ -227,10 +218,39 @@ describe("a connected bot's row", () => {
       expect(await menuItems(view.user)).toEqual(items);
     },
   );
+});
 
-  it("opens what the bot answers, and whom, from its name", async () => {
+describe("listening in Telegram", () => {
+  const PANEL = "Listening in Telegram";
+  const LAUNCH = placeRow({ place: "-100", name: "Launch", kind: "private" });
+  const DEPLOY = placeRow({
+    place: "-100",
+    thread: "7",
+    name: "Deploys",
+    inPlace: "Launch",
+    level: "replies",
+  });
+
+  function openedPanel(): HTMLElement | null {
+    return screen.queryByRole("dialog", { name: PANEL });
+  }
+
+  async function openListening(view: Connected): Promise<HTMLElement> {
+    await drawn(view);
+    await view.user.click(
+      screen.getByRole("button", { name: "Telegram settings" }),
+    );
+    const panel = await screen.findByRole("dialog", { name: PANEL });
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+    return panel;
+  }
+
+  it("opens from the name with the places, who can message and whom the team answered about", async () => {
     const view = mountConnected(CONNECTED, {});
-    view.server.state.places = placesPage({});
+    view.server.state.places = placesPage({
+      places: [LAUNCH],
+      threads: [DEPLOY],
+    });
     view.server.state.people = [
       {
         person: "p1",
@@ -241,16 +261,71 @@ describe("a connected bot's row", () => {
         version: "1",
       },
     ];
+
+    const panel = await openListening(view);
+
+    const levels = within(panel)
+      .getAllByRole("combobox")
+      .map((level) => [level.getAttribute("aria-label"), level.textContent]);
+    expect(levels).toEqual([
+      ["What it hears in Launch", "Mentions"],
+      ["What it hears in Deploys", "People’s replies"],
+    ]);
+    expect(within(panel).getByText("Everywhere else")).not.toBeNull();
+    expect(within(panel).getByText("Who can message")).not.toBeNull();
+    expect(within(panel).getByText("Dana Reyes")).not.toBeNull();
+  });
+
+  it("saves a level as Telegram's", async () => {
+    const view = mountConnected(CONNECTED, {});
+    view.server.state.places = placesPage({ places: [LAUNCH] });
+    await openListening(view);
+
+    openCombobox("What it hears in Launch");
+    chooseOption("Everything");
+
+    await waitFor(() =>
+      expect(opsOf(view.server, "places.update").map((r) => r.write)).toEqual([
+        {
+          ...BOT,
+          provider: "telegram",
+          place: "-100",
+          thread: null,
+          level: "everything",
+          updatedAt: PLACE_STAMP,
+        },
+      ]),
+    );
+    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+  });
+
+  it("opens nothing from the name on a server without the list", async () => {
+    const view = mountConnected(CONNECTED, {});
+    view.server.state.places = null;
     await drawn(view);
 
-    await view.user.click(
-      screen.getByRole("button", { name: "Telegram settings" }),
-    );
+    expect(opsOf(view.server, "places.list")).toHaveLength(1);
+    expect(
+      screen.queryByRole("button", { name: "Telegram settings" }),
+    ).toBeNull();
+  });
 
-    const panel = screen.getByRole("dialog", { name: "Listening in Telegram" });
-    expect(await within(panel).findByText("Everywhere")).not.toBeNull();
-    expect(within(panel).getByText("Who can message")).not.toBeNull();
-    expect(await within(panel).findByText("Dana Reyes")).not.toBeNull();
+  it.each([
+    ["was removed and connected again", telegramRead({ kind: "none" })],
+    ["was switched off and on again", OFF],
+    ["had something to fix", CANNOT_READ],
+  ])("stays closed once the bot %s", async (_name, meanwhile) => {
+    const view = mountConnected(CONNECTED, {});
+    await openListening(view);
+
+    await answerWith(view, view.server, meanwhile);
+    await waitFor(() => expect(openedPanel()).toBeNull());
+    await answerWith(view, view.server, CONNECTED);
+
+    expect(
+      await screen.findByRole("button", { name: "Telegram settings" }),
+    ).not.toBeNull();
+    expect(openedPanel()).toBeNull();
   });
 });
 
@@ -270,7 +345,7 @@ describe("getting into Telegram", () => {
     );
     await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
     expect(view.runnerHost.openedExternalLinks).toEqual([PERSON_LINK]);
-    expect(cloud.requests.map((request) => request.body)).toEqual([
+    expect(personLinkCloud.requests.map((request) => request.body)).toEqual([
       { installKey: TELEGRAM_INSTALL_KEY },
     ]);
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -278,14 +353,14 @@ describe("getting into Telegram", () => {
 
   it("opens no link when the row unmounts before person-link/start answers", async () => {
     const gate = Promise.withResolvers<void>();
-    cloud.gate = gate.promise;
+    personLinkCloud.gate = gate.promise;
     const view = mountConnected(CONNECTED, { installed: true });
     await drawn(view);
 
     await view.user.click(
       screen.getByRole("button", { name: "Open in Telegram" }),
     );
-    await waitFor(() => expect(cloud.requests).toHaveLength(1));
+    await waitFor(() => expect(personLinkCloud.requests).toHaveLength(1));
 
     cleanup();
     await release(gate);
@@ -303,12 +378,12 @@ describe("getting into Telegram", () => {
     );
 
     expect(await screen.findByRole("img", { name: SCAN })).not.toBeNull();
-    expect(cloud.requests).toHaveLength(1);
+    expect(personLinkCloud.requests).toHaveLength(1);
     expect(view.runnerHost.openedExternalLinks).toEqual([]);
   });
 
   it("closes the panel and says so when the link is refused", async () => {
-    cloud.answer = { status: 500, text: "{}" };
+    personLinkCloud.answer = { status: 500, text: "{}" };
     const error = vi.spyOn(toast, "error");
     const view = mountConnected(CONNECTED, {});
     await drawn(view);
@@ -325,7 +400,7 @@ describe("getting into Telegram", () => {
 
   async function askForHeldLink(view: Connected): Promise<() => Promise<void>> {
     const gate = Promise.withResolvers<void>();
-    cloud.gate = gate.promise;
+    personLinkCloud.gate = gate.promise;
     await drawn(view);
     await view.user.click(
       screen.getByRole("button", { name: "Open in Telegram" }),
@@ -381,7 +456,7 @@ describe("getting into Telegram", () => {
     );
     expect(await navigator.clipboard.readText()).toBe("@triage_bot");
 
-    expect(cloud.requests).toEqual([]);
+    expect(personLinkCloud.requests).toEqual([]);
   });
 
   async function addToGroup(view: Connected) {
@@ -576,18 +651,17 @@ describe("Remove while the switch is still out", () => {
 
   it("names the connection the person saw, and leaves the one that replaced it", async () => {
     const { view, gate } = await confirmRemoveDuringSwitch(null);
-    view.server.state.telegram = telegramRead(
-      telegramConnected({
-        connectionId: "66666666-6666-4666-8666-666666666666",
-        username: "other_bot",
-      }),
+    // The replacement is read before the switch answers.
+    await answerWith(
+      view,
+      view.server,
+      telegramRead(
+        telegramConnected({
+          connectionId: "66666666-6666-4666-8666-666666666666",
+          username: "other_bot",
+        }),
+      ),
     );
-    // A read of the replacement reaches the window before the switch answers.
-    await act(async () => {
-      await view.queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "telegram"],
-      });
-    });
     await screen.findByText("@other_bot");
 
     await release(gate);
@@ -611,6 +685,24 @@ describe("Remove while the switch is still out", () => {
     await waitFor(() =>
       expect(opsOf(view.server, "telegram.remove")).toHaveLength(1),
     );
+  });
+
+  it("is still sent after its question was closed, which stays closed", async () => {
+    const { view, gate } = await confirmRemoveDuringSwitch(null);
+    const question = () =>
+      screen.queryByRole("dialog", {
+        name: "Remove Telegram from Triage Bot?",
+      });
+
+    await view.user.click(screen.getByRole("button", { name: "Close" }));
+    expect(question()).toBeNull();
+    expect(opsOf(view.server, "telegram.remove")).toEqual([]);
+    await release(gate);
+
+    await waitFor(() =>
+      expect(opsOf(view.server, "telegram.remove")).toHaveLength(1),
+    );
+    expect(question()).toBeNull();
   });
 
   it("keeps the confirmation dialog open and pending while setEnabled is out, then closes once Remove starts", async () => {

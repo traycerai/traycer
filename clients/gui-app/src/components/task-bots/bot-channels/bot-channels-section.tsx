@@ -527,16 +527,27 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     form.bot,
     !props.disabled && mentions.installed.length > 0 && !mentions.pending,
   );
-  // Slack draws from the channels read, which also says whether Telegram is
-  // offered, and the rest from reads of their own: none hides another by
-  // failing.
+  const { sandboxRemoved } = channelLocks(props);
+  const telegram = useTelegramChannel({
+    bot: form.bot,
+    botName: props.profile ?? "",
+    canEdit: form.canEdit,
+    locked: props.disabled,
+    removalsOnly: sandboxRemoved,
+    leave: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
+  // Slack draws from the channels read, and the rest from reads of their own:
+  // none hides another by failing.
   const chats = channels.isError ? null : (channels.data ?? null);
-  const mentionPart =
-    mentions.services.length > 0 ||
-    mentions.unavailable ||
-    mentions.failed ||
-    mentions.pending;
-  if (!mentionPart && (chats === null || offersNothing(form)))
+  if (
+    !mentionsDraw(mentions, sandboxRemoved, form.canEdit) &&
+    !telegramDraws(telegram) &&
+    (chats === null || offersNothing(form))
+  )
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
         {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
@@ -548,31 +559,61 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
       </div>
     );
   return (
-    <ChannelList {...props} channels={chats ?? []} chatsRead={chats !== null} />
+    <ChannelList
+      {...props}
+      telegram={telegram}
+      channels={chats ?? []}
+      chatsRead={chats !== null}
+    />
   );
 }
 
-/** A mentions read that failed and can be tried again. */
+function telegramDraws({ row, tile, unread }: TelegramChannel): boolean {
+  return row !== null || tile !== null || unread !== null;
+}
+
+/**
+ * A mentions read that failed and can be tried again. Someone who can't edit
+ * the bot is answered not found, whatever it is connected to.
+ */
 function mentionsUnread(
   mentions: BotMentionsForm,
   sandboxRemoved: boolean,
+  canEdit: boolean,
 ): boolean {
-  return mentions.failed && !(sandboxRemoved && mentions.notFound);
+  return (
+    mentions.failed && !(mentions.notFound && (sandboxRemoved || !canEdit))
+  );
+}
+
+function mentionsDraw(
+  mentions: BotMentionsForm,
+  sandboxRemoved: boolean,
+  canEdit: boolean,
+): boolean {
+  return (
+    mentions.services.length > 0 ||
+    mentions.unavailable ||
+    mentionsUnread(mentions, sandboxRemoved, canEdit) ||
+    mentions.pending
+  );
 }
 
 function MentionStatus({
   mentions,
+  unread,
   locked,
   sandboxRemoved,
 }: {
   mentions: BotMentionsForm;
+  unread: boolean;
   locked: boolean;
   sandboxRemoved: boolean;
 }) {
   return (
     <>
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {mentionsUnread(mentions, sandboxRemoved) ? (
+      {unread ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
       {mentions.pending && mentions.services.length === 0 ? (
@@ -624,16 +665,16 @@ interface ListedService {
 }
 
 type ChannelListProps = ChannelSectionProps & {
+  readonly telegram: TelegramChannel;
   readonly channels: readonly BotChannel[];
-  /** The channels read has a usable answer; without one only mentions draw. */
+  /** The channels read has a usable answer; without one the rest still draws. */
   readonly chatsRead: boolean;
 };
 
 /** Whether the bot is in any chat service, by an account of its own or not. */
 function inAnyChat(
-  { channels, mentions }: ChannelListProps,
+  { channels, mentions, telegram }: ChannelListProps,
   slack: ListedService | AddableService | null,
-  telegram: TelegramChannel,
 ): boolean {
   return (
     telegram.connected ||
@@ -643,7 +684,7 @@ function inAnyChat(
 }
 
 function ChannelList(props: ChannelListProps): ReactNode {
-  const { form, slack, channels, mentions, chatsRead } = props;
+  const { form, slack, telegram, channels, mentions, chatsRead } = props;
   const { panel } = form;
   useSlackAppArrivalRefresh(form.slackApp);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -661,19 +702,6 @@ function ChannelList(props: ChannelListProps): ReactNode {
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => form.setPanel(next));
   }
-  const telegram = useTelegramChannel({
-    bot: form.bot,
-    botName: props.profile ?? "",
-    offered: channels.some((entry) => entry.provider === "telegram"),
-    canEdit: form.canEdit,
-    locked: props.disabled,
-    removalsOnly: sandboxRemoved,
-    leave: (then) =>
-      mentions.leave(() => {
-        form.setPanel(null);
-        then();
-      }),
-  });
   const slackState = form.slackApp.query.data?.state;
   const listening = useBotListening({
     bot: form.bot,
@@ -802,6 +830,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
     };
   }
   const own = ownSlack();
+  const unread = mentionsUnread(mentions, sandboxRemoved, form.canEdit);
   const services = [
     own,
     telegram.row === null
@@ -825,12 +854,12 @@ function ChannelList(props: ChannelListProps): ReactNode {
       {chatsRead ? null : <ChannelsReadStatus channels={form.channels} />}
       <MentionStatus
         mentions={mentions}
+        unread={unread}
         locked={removeLocked}
         sandboxRemoved={sandboxRemoved}
       />
       {/* While the mentions failed too, their Retry reads Telegram again. */}
-      {telegram.unread === null ||
-      mentionsUnread(mentions, sandboxRemoved) ? null : (
+      {telegram.unread === null || unread ? null : (
         <LoadFailed
           fetching={telegram.unread.fetching}
           onRetry={telegram.unread.retry}
@@ -838,7 +867,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
       )}
       <AddServices
         services={services.filter((service) => "onPress" in service)}
-        inChatService={inAnyChat(props, own, telegram)}
+        inChatService={inAnyChat(props, own)}
       >
         {rows.map(({ provider, row }) => (
           <Fragment key={provider}>{row}</Fragment>

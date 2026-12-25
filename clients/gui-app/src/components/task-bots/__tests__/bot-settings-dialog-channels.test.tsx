@@ -27,6 +27,7 @@ import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connec
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
+  ENABLED_TELEGRAM,
   NOT_CONNECTED_SLACK,
   binding,
   buttonOf,
@@ -68,14 +69,6 @@ vi.mock("sonner", () => ({
 beforeEach(() => {
   vi.mocked(toast.error).mockClear();
 });
-
-const TELEGRAM = {
-  provider: "telegram",
-  state: "connected",
-  installKey: "TG1",
-  enabled: true,
-  handle: "triage_bot",
-} as const;
 
 /** GitHub with mentions that can be narrowed to a repository. */
 const MENTIONED_GITHUB = {
@@ -243,7 +236,7 @@ describe("the bot settings dialog's Channels section", () => {
   });
 
   it("sends a Telegram setting as it is changed", async () => {
-    const server = createServer({ channels: [TELEGRAM] });
+    const server = createServer({ channels: [ENABLED_TELEGRAM] });
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "channels");
 
@@ -269,7 +262,9 @@ describe("the bot settings dialog's Channels section", () => {
 
   it("holds Channels' controls off while a change is sent, so the next one waits for it", async () => {
     const gate = Promise.withResolvers<void>();
-    const server = createServer({ channels: [ENABLED_SLACK, TELEGRAM] });
+    const server = createServer({
+      channels: [ENABLED_SLACK, ENABLED_TELEGRAM],
+    });
     server.state.channelUpdateGate = gate.promise;
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "channels");
@@ -1057,6 +1052,27 @@ describe("the bot settings dialog's Channels section", () => {
     expect(
       screen.queryByRole("img", { name: "Scan to create your Telegram bot" }),
     ).toBeNull();
+  });
+  it("shows someone else's bot in Telegram, with only Open in Telegram", async () => {
+    dialogState.ownedByViewer = false;
+    const server = createServer({
+      channelsFailure: { kind: "not_found" },
+      descriptorsFailure: { kind: "not_found" },
+      mentionsFailure: { kind: "not_found" },
+      telegram: { ...telegramRead(telegramConnected({})), canEdit: false },
+    });
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+
+    const channels = await within(dialog).findByRole("region", {
+      name: "Channels",
+    });
+    expect(within(channels).getByText("@triage_bot")).not.toBeNull();
+    expect(within(channels).getAllByRole("button")).toEqual([
+      within(channels).getByRole("button", { name: "Open in Telegram" }),
+    ]);
+    expect(within(channels).queryByRole("switch")).toBeNull();
+    expect(within(dialog).queryByText("Couldn't load Channels.")).toBeNull();
   });
   it("draws no Channels and asks the server for nothing when the bot's record names no owner, and Name still edits", async () => {
     const server = createServer({

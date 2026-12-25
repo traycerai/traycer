@@ -22,7 +22,6 @@ export interface TelegramChannel {
 export function useTelegramChannel(args: {
   readonly bot: ConnectorBotKey;
   readonly botName: string;
-  readonly offered: boolean;
   readonly canEdit: boolean;
   /** Something else about the bot is being saved. */
   readonly locked: boolean;
@@ -32,7 +31,13 @@ export function useTelegramChannel(args: {
   readonly leave: (then: () => void) => void;
 }): TelegramChannel {
   const { leave, locked, removalsOnly } = args;
-  const telegram = useBotTelegram(args);
+  // Its own read says whether the server offers it: the channels list has no
+  // answer for a teammate who can't edit the bot.
+  const telegram = useBotTelegram({
+    bot: args.bot,
+    offered: true,
+    canEdit: args.canEdit,
+  });
   const press = useTelegramCodePress(telegram);
   const { standing, unread } = telegram;
   const connected = standing?.kind === "connected";

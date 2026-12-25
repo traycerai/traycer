@@ -144,6 +144,13 @@ export const ENABLED_SLACK: SlackConnectedChannel = {
   handle: "triage-bot",
   groupId: "S1",
 };
+export const ENABLED_TELEGRAM = {
+  provider: "telegram",
+  state: "connected",
+  installKey: "TG1",
+  enabled: true,
+  handle: "triage_bot",
+} as const satisfies BotChannel;
 export const NOT_CONNECTED_SLACK: BotChannel = {
   provider: "slack",
   state: "not_connected",
@@ -250,6 +257,8 @@ interface ServerState extends PlacesState {
   > | null;
   /** What the claim dialog reads for a ticket; fails as the Telegram read does. */
   telegramTicket: TelegramTicketResponse;
+  /** Whether the server offers Telegram; without it the read is not found. */
+  telegramOffered: boolean;
   /** What the Telegram read answers; a claim and the writes move it. */
   telegram: TelegramChannelResponse;
   telegramReadFailure: BotConnectorSettingsFailure | null;
@@ -476,6 +485,14 @@ export function telegramRead(state: TelegramState): TelegramChannelResponse {
   return { canEdit: true, state, notices: [] };
 }
 
+/** Offered when the test names it, by its state or in the channel list. */
+function offersTelegram(init: Partial<ServerState>): boolean {
+  return (
+    init.telegram !== undefined ||
+    init.channels?.some((channel) => channel.provider === "telegram") === true
+  );
+}
+
 /** Telegram as the channel list has it, where a test names only the list. */
 function telegramStateOf(
   channels: readonly BotChannel[] | undefined,
@@ -506,9 +523,11 @@ function answerTelegramRead(
   op: "telegram.get" | "telegram.ticket",
 ): BotConnectorSettingsResult {
   if (state.telegramReadFailure !== null) return state.telegramReadFailure;
-  return op === "telegram.get"
+  if (op === "telegram.ticket")
+    return { kind: "ok", answer: { op, choice: state.telegramTicket } };
+  return state.telegramOffered
     ? { kind: "ok", answer: { op, telegram: state.telegram } }
-    : { kind: "ok", answer: { op, choice: state.telegramTicket } };
+    : { kind: "not_found" };
 }
 
 /** Takes out the connection the request names, and no other. */
@@ -1447,6 +1466,7 @@ export function createServer(init: Partial<ServerState>): Server {
     optionsSelectedScopeKeyByCursor: null,
     optionsFailureByCursor: null,
     telegramTicket: { username: "my_triage_bot", choices: [], chosen: null },
+    telegramOffered: offersTelegram(init),
     telegram: telegramRead(telegramStateOf(init.channels)),
     telegramReadFailure: null,
     telegramClaimFailure: null,
@@ -1577,6 +1597,11 @@ export function createServer(init: Partial<ServerState>): Server {
       });
     },
   };
+}
+
+/** A server that offers Telegram, for a bot that isn't there yet. */
+export function createTelegramServer(init: Partial<ServerState>): Server {
+  return createServer({ telegram: telegramRead({ kind: "none" }), ...init });
 }
 
 function telegramGateFor(

@@ -23,7 +23,7 @@ import {
   BOT,
   TELEGRAM_INSTALL_KEY,
   TELEGRAM_SETUP_ID,
-  createServer,
+  createTelegramServer,
   opsOf,
   telegramConnected,
   telegramRead,
@@ -197,7 +197,7 @@ const DISMISSAL: ChatConnectorProposalRequest = {
 };
 
 function serverWith(telegram: TelegramChannelResponse): Server {
-  return createServer({ telegram });
+  return createTelegramServer({ telegram });
 }
 
 function card(): HTMLElement {
@@ -218,7 +218,7 @@ async function addButton(): Promise<HTMLElement> {
 
 describe("a bot's request to be added to Telegram", () => {
   it("asks for one code on Add, waits, and offers Add again after Cancel", async () => {
-    const server = createServer({});
+    const server = createTelegramServer({});
     renderCard(server, BOTS_OWN);
 
     const add = await addButton();
@@ -255,7 +255,9 @@ describe("a bot's request to be added to Telegram", () => {
 
   it("disables Add to Telegram while Cancel is in flight and enables it once settled", async () => {
     const cancelGate = Promise.withResolvers<void>();
-    const server = createServer({ telegramWriteGate: cancelGate.promise });
+    const server = createTelegramServer({
+      telegramWriteGate: cancelGate.promise,
+    });
     const queryClient = renderCard(server, BOTS_OWN);
 
     fireEvent.click(await addButton());
@@ -282,7 +284,7 @@ describe("a bot's request to be added to Telegram", () => {
   });
 
   it("keeps its transcript row drawn only while the code is open", async () => {
-    renderCard(createServer({}), BOTS_OWN);
+    renderCard(createTelegramServer({}), BOTS_OWN);
     const add = await addButton();
     expect(heldRows()).toBe("");
 
@@ -299,7 +301,7 @@ describe("a bot's request to be added to Telegram", () => {
 
   it("says Telegram isn't on the phone, and Cancel leaves the request open", async () => {
     setMobileApp(true);
-    const server = createServer({});
+    const server = createTelegramServer({});
     const queryClient = renderCard(server, BOTS_OWN);
     const add = await addButton();
     await settled(queryClient);
@@ -322,7 +324,7 @@ describe("a bot's request to be added to Telegram", () => {
     ["the server is unavailable", "unavailable", 3],
     ["the server answers 404", "not_found", 1],
   ] as const)("offers only Dismiss when %s", async (_name, kind, reads) => {
-    const server = createServer({ telegramReadFailure: { kind } });
+    const server = createTelegramServer({ telegramReadFailure: { kind } });
     const queryClient = renderCard(server, BOTS_OWN);
 
     await waitFor(() =>
@@ -402,7 +404,7 @@ describe("a bot's request to be added to Telegram", () => {
   ] as const)(
     "ends the request alone on one Dismiss when %s",
     async (_name, failure, says) => {
-      const server = createServer({ telegramClaimFailure: failure });
+      const server = createTelegramServer({ telegramClaimFailure: failure });
       const queryClient = renderCard(server, BOTS_OWN);
       fireEvent.click(await addButton());
       await screen.findByText(says);
@@ -459,7 +461,7 @@ describe("a bot's request to be added to Telegram", () => {
   );
 
   it("sends the dismissal of this block to the chat's computer", async () => {
-    renderCard(createServer({}), BOTS_OWN);
+    renderCard(createTelegramServer({}), BOTS_OWN);
     await addButton();
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
@@ -468,7 +470,7 @@ describe("a bot's request to be added to Telegram", () => {
   });
 
   it("keeps one line of a dismissed request in a bot's conversation", () => {
-    const server = createServer({});
+    const server = createTelegramServer({});
     renderCard(server, { ...BOTS_OWN, dismissed: true, focused: true });
 
     expect(card().textContent).toBe("Telegram");
@@ -480,7 +482,7 @@ describe("a bot's request to be added to Telegram", () => {
   });
 
   it("draws nothing for a dismissed request outside a bot's conversation", () => {
-    const server = createServer({});
+    const server = createTelegramServer({});
     renderCard(server, { ...BOTS_OWN, dismissed: true });
 
     expect(screen.queryByTestId("connector-proposal")).toBeNull();
@@ -494,7 +496,7 @@ describe("a bot's request to be added to Telegram", () => {
   ])(
     "shows only the service for an open request in a chat without a bot, %s",
     (_name, focused) => {
-      const server = createServer({});
+      const server = createTelegramServer({});
       renderCard(server, { ...BOTS_OWN, bot: undefined, focused });
 
       expect(card().textContent).toBe("Telegram");
@@ -612,12 +614,14 @@ describe("a bot's request to be added to a Telegram group", () => {
   it.each<[string, () => Server, number]>([
     [
       "the server is unavailable",
-      () => createServer({ telegramReadFailure: { kind: "unavailable" } }),
+      () =>
+        createTelegramServer({ telegramReadFailure: { kind: "unavailable" } }),
       3,
     ],
     [
       "the server answers 404",
-      () => createServer({ telegramReadFailure: { kind: "not_found" } }),
+      () =>
+        createTelegramServer({ telegramReadFailure: { kind: "not_found" } }),
       1,
     ],
     [

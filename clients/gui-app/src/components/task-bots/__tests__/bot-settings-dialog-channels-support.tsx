@@ -202,6 +202,8 @@ export const dialogState: {
   queryClient: QueryClient;
   /** The appearance the bot's record holds when the dialog opens; null: none saved. */
   storedAppearance: ChatAppearance | null;
+  /** Whether the bot is the person's own; its key names its owner either way. */
+  ownedByViewer: boolean;
   /** Whether the task holds a second bot, so this one may be archived. */
   secondBot: boolean;
   /** What the person may do in the task; null: only look. */
@@ -209,6 +211,7 @@ export const dialogState: {
 } = {
   queryClient: new QueryClient(),
   storedAppearance: null,
+  ownedByViewer: true,
   secondBot: false,
   role: "owner",
 };
@@ -218,6 +221,7 @@ function warmTask(ownerId: string | null): void {
     chatProjection(BOT_ID, {
       title: "Triage Bot",
       userId: ownerId,
+      ownedByViewer: dialogState.ownedByViewer,
       hostId: HOST_ID,
       chatKind: "bot",
       appearance: dialogState.storedAppearance ?? undefined,
@@ -364,6 +368,7 @@ export function setupDialogChannelsHooks(): void {
     host.appearanceAnswerLost = false;
     host.appearanceGate = null;
     dialogState.storedAppearance = null;
+    dialogState.ownedByViewer = true;
     dialogState.secondBot = false;
     host.archived = [];
     host.renames = [];

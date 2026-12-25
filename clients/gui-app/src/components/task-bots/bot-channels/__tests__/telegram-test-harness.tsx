@@ -17,7 +17,6 @@ function Channel(props: {
   const channel = useTelegramChannel({
     bot: props.bot,
     botName: "Triage Bot",
-    offered: true,
     canEdit: props.canEdit,
     locked: props.locked,
     removalsOnly: props.removalsOnly,

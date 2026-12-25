@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   ConnectorChatMention,
@@ -18,6 +18,7 @@ import {
   createServer,
   EDITABLE,
   ENABLED_SLACK,
+  ENABLED_TELEGRAM,
   GITLAB_DESCRIPTOR,
   GITLAB_INSTALL,
   isChecked,
@@ -28,14 +29,36 @@ import {
   buttonOf,
   telegramConnected,
   telegramRead,
+  TELEGRAM_INSTALL_KEY,
   TELEGRAM_SETUP_ID,
   sectionLoaded,
   UNCONNECTED_GITHUB,
+  type HarnessOptions,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { placesPage } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { setupBotChannelsHooks } from "./bot-channels-support";
+import {
+  PERSON_LINK,
+  personLinkCloud,
+  resetPersonLinkCloud,
+} from "./person-link-cloud-mock";
+
+vi.mock(
+  "@/hooks/environment/use-environment-cloud",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >()),
+    useEnvironmentCloud: (await import("./person-link-cloud-mock"))
+      .useEnvironmentCloud,
+  }),
+);
 
 setupBotChannelsHooks();
+
+beforeEach(resetPersonLinkCloud);
 
 const GITHUB_INSTALL = "account-a";
 const GITHUB_DESCRIPTOR: ConnectorTriggerDescriptor = {
@@ -46,13 +69,6 @@ const GITHUB_CHOICE: ConnectorMentionChoice = {
   provider: "github",
   state: "everywhere",
   scopes: [],
-};
-const TELEGRAM: BotChannel = {
-  provider: "telegram",
-  state: "connected",
-  installKey: "TG1",
-  enabled: true,
-  handle: "triage_bot",
 };
 
 /** Discord connected, with a name that can be read for editing. */
@@ -104,7 +120,7 @@ describe("the channel list", () => {
   it("draws the services the bot is in as rows in one order, and the rest as tiles to add", async () => {
     const server = createServer({
       channels: [
-        TELEGRAM,
+        ENABLED_TELEGRAM,
         connectedChat("teams"),
         { provider: "discord", state: "not_connected" },
         NOT_CONNECTED_SLACK,
@@ -262,22 +278,29 @@ describe("the channel list", () => {
     expect(switchNamed("Discord").hasAttribute("disabled")).toBe(false);
   });
 
-  it("keeps Slack and Telegram when the mentions read fails", async () => {
-    const server = createServer({
-      channels: [ENABLED_SLACK, TELEGRAM],
-      descriptors: [UNCONNECTED_GITHUB],
-      mentionsFailure: { kind: "unavailable" },
-    });
-    mount(server, EDITABLE);
-    await sectionLoaded();
-    await screen.findByText("Couldn't load Channels.");
+  it.each([
+    ["fails", { kind: "unavailable" }],
+    ["is not found", { kind: "not_found" }],
+  ] as const)(
+    "keeps Slack and Telegram, with Retry, when the mentions read %s",
+    async (_name, failure) => {
+      const server = createServer({
+        channels: [ENABLED_SLACK, ENABLED_TELEGRAM],
+        descriptors: [UNCONNECTED_GITHUB],
+        mentionsFailure: failure,
+      });
+      mount(server, EDITABLE);
+      await sectionLoaded();
+      await screen.findByText("Couldn't load Channels.");
 
-    expect(switchNamed("Slack")).toBeTruthy();
-    expect(
-      await screen.findByRole("switch", { name: "Telegram" }),
-    ).toBeTruthy();
-    expect(screen.queryByText("GitHub")).toBeNull();
-  });
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(switchNamed("Slack")).toBeTruthy();
+      expect(
+        await screen.findByRole("switch", { name: "Telegram" }),
+      ).toBeTruthy();
+      expect(screen.queryByText("GitHub")).toBeNull();
+    },
+  );
 
   it("keeps Discord, Teams and GitHub when the channels read fails", async () => {
     const server = createServer({
@@ -963,6 +986,104 @@ describe("Telegram's first read failing", () => {
     await idle(queryClient);
 
     expect(screen.getAllByText(FAILED)).toHaveLength(1);
+  });
+});
+
+describe("a teammate who can't edit the bot", () => {
+  const NOT_FOUND = { kind: "not_found" } as const;
+  const TEAMMATE: HarnessOptions = { ...EDITABLE, canEdit: false };
+
+  /** Refuses them the channel list and the mention reads, as for any bot. */
+  function teammateServer(telegram: Partial<Server["state"]>): Server {
+    return createServer({
+      channelsFailure: NOT_FOUND,
+      descriptorsFailure: NOT_FOUND,
+      mentionsFailure: NOT_FOUND,
+      ...telegram,
+    });
+  }
+
+  const IN_TELEGRAM = {
+    telegram: { ...telegramRead(telegramConnected({})), canEdit: false },
+    places: placesPage({}),
+  };
+
+  it("sees the bot's Telegram with Open in Telegram, and nothing to change", async () => {
+    const server = teammateServer(IN_TELEGRAM);
+    const { queryClient } = mount(server, TEAMMATE);
+    await screen.findByText("@triage_bot");
+    await idle(queryClient);
+
+    const section = within(screen.getByRole("region", { name: "Channels" }));
+    expect(section.getAllByRole("button")).toEqual([
+      section.getByRole("button", { name: "Open in Telegram" }),
+    ]);
+    expect(section.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+    expect(opsOf(server, "places.list")).toEqual([]);
+  });
+
+  it("opens their own link into the bot's Telegram", async () => {
+    const installed = vi
+      .spyOn(MockRunnerHost.prototype, "getRegisteredUrlSchemes")
+      .mockResolvedValue(["tg"]);
+    onTestFinished(() => {
+      installed.mockRestore();
+    });
+    const user = userEvent.setup();
+    const { queryClient, runnerHost } = mount(
+      teammateServer(IN_TELEGRAM),
+      TEAMMATE,
+    );
+    const open = await screen.findByRole("button", {
+      name: "Open in Telegram",
+    });
+    await idle(queryClient);
+
+    await user.click(open);
+
+    await waitFor(() =>
+      expect(runnerHost.openedExternalLinks).toEqual([PERSON_LINK]),
+    );
+    expect(personLinkCloud.requests.map((request) => request.body)).toEqual([
+      { installKey: TELEGRAM_INSTALL_KEY },
+    ]);
+  });
+
+  it("sees nothing where Telegram answers not found too", async () => {
+    const server = teammateServer({});
+    const { queryClient } = mount(server, TEAMMATE);
+    await screen.findByText("channels failed");
+    await waitFor(() => expect(opsOf(server, "telegram.get")).not.toEqual([]));
+    await idle(queryClient);
+
+    expect(screen.queryByRole("region", { name: "Channels" })).toBeNull();
+    expect(telegramTile()).toBeNull();
+    expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+  });
+});
+
+describe("Telegram while the channel list can't be read", () => {
+  it.each([
+    [
+      "row",
+      telegramRead(telegramConnected({})),
+      { role: "switch", name: "Telegram" },
+    ],
+    [
+      "tile",
+      telegramRead({ kind: "none" }),
+      { role: "button", name: "Add to Telegram" },
+    ],
+  ])("keeps its %s for an editor", async (_name, telegram, { role, name }) => {
+    mount(
+      createServer({ channelsFailure: { kind: "unavailable" }, telegram }),
+      EDITABLE,
+    );
+    await screen.findByText("channels failed");
+
+    expect(await screen.findByRole(role, { name })).not.toBeNull();
+    expect(screen.getByText("Couldn't load Channels.")).not.toBeNull();
   });
 });
 

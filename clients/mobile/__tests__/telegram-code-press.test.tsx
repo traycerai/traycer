@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  createServer,
+  createTelegramServer,
   opsOf,
   signIn,
   signOut,
@@ -113,7 +113,7 @@ afterEach(() => {
 /** Presses Telegram's tile once the phone has said whether Telegram is on it. */
 async function pressTile(hasTelegram: boolean) {
   nativeMocks.canOpenUrl.mockResolvedValue({ value: hasTelegram });
-  const server = createServer({});
+  const server = createTelegramServer({});
   const { queryClient } = renderTelegramOn(
     server,
     new MobileRunnerHost(runnerOptions),

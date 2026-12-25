@@ -1,8 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { render, type RenderResult } from "@testing-library/react";
+import { act, render, type RenderResult } from "@testing-library/react";
 import { createElement, type ReactElement } from "react";
 import { vi } from "vitest";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { TelegramChannelResponse } from "@traycer/protocol/environment/connector-telegram";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import {
@@ -89,4 +90,18 @@ export function mountTelegram(
   const tree = telegramTree(server, runnerHost, queryClient, options);
   const view = render(tree(BOT));
   return { queryClient, runnerHost, show: (bot) => view.rerender(tree(bot)) };
+}
+
+/** The server says `next` from here on, and the window reads it. */
+export async function answerWith(
+  view: TelegramMounted,
+  server: Server,
+  next: TelegramChannelResponse,
+): Promise<void> {
+  server.state.telegram = next;
+  await act(async () => {
+    await view.queryClient.invalidateQueries({
+      queryKey: ["bot-connector-settings", "telegram"],
+    });
+  });
 }

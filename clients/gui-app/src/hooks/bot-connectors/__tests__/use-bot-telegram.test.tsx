@@ -6,16 +6,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { TelegramChannelResponse } from "@traycer/protocol/environment/connector-telegram";
 import type { BotConnectorSettingsRequest } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   BOT,
   TELEGRAM_CONNECTION_ID,
   TELEGRAM_INSTALL_KEY,
   TELEGRAM_SETUP_ID,
   createServer,
+  createTelegramServer,
   opsOf,
   signIn,
   signOut,
+  storedPicture,
   telegramCodeUrl,
   telegramConnected,
   telegramRead,
@@ -26,9 +34,11 @@ import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-que
 import {
   useBotTelegram,
   type BotTelegram,
+  type TelegramCode,
   type TelegramStanding,
 } from "@/hooks/bot-connectors/use-bot-telegram";
 import { createAppQueryClient } from "@/lib/query-client";
+import { savedChatAppearance } from "@/lib/task-bots/mascot-mark";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
 const OTHER_BOT: ConnectorBotKey = { ...BOT, botChatId: "chat-2" };
@@ -77,6 +87,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   queryClient.clear();
+  coolAllEpics();
   signOut();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -147,7 +158,7 @@ async function idle(): Promise<void> {
 
 describe("reading a bot's Telegram", () => {
   it("asks nothing where Telegram isn't offered", async () => {
-    const server = createServer({ telegram: CONNECTED });
+    const server = createTelegramServer({ telegram: CONNECTED });
     const { result } = mountHook(server, { ...EDITOR, offered: false });
     await idle();
 
@@ -156,9 +167,7 @@ describe("reading a bot's Telegram", () => {
   });
 
   it("stands as nothing when the server has no such read", async () => {
-    const server = createServer({
-      telegramReadFailure: { kind: "not_found" },
-    });
+    const server = createServer({});
     const { result } = mountHook(server, EDITOR);
     await waitFor(() =>
       expect(opsOf(server, "telegram.get").length).toBeGreaterThan(0),
@@ -170,7 +179,7 @@ describe("reading a bot's Telegram", () => {
 
   it("reads every three seconds while it waits, stops once connected and refreshes the bot's other reads", async () => {
     vi.useFakeTimers();
-    const server = createServer({ telegram: WAITING });
+    const server = createTelegramServer({ telegram: WAITING });
     const { result } = mountHook(server, EDITOR);
     await advance(1);
     expect(opsOf(server, "telegram.get")).toHaveLength(1);
@@ -192,7 +201,7 @@ describe("reading a bot's Telegram", () => {
   });
 
   it("reads again on focus and on an unlocked resume, and not once unmounted", async () => {
-    const server = createServer({});
+    const server = createTelegramServer({});
     const { unmount } = await mountRead(server, EDITOR);
     const reads = () => opsOf(server, "telegram.get").length;
     await idle();
@@ -231,7 +240,7 @@ describe("reading a bot's Telegram", () => {
 describe("codes", () => {
   it("stands as waiting before the server answers, then holds the code and reuses it", async () => {
     const gate = Promise.withResolvers<void>();
-    const server = createServer({ telegramClaimGate: gate.promise });
+    const server = createTelegramServer({ telegramClaimGate: gate.promise });
     const { result } = await mountRead(server, EDITOR);
 
     act(() => {
@@ -255,7 +264,7 @@ describe("codes", () => {
   });
 
   it("sends one claim for two presses at once", async () => {
-    const server = createServer({});
+    const server = createTelegramServer({});
     const { result } = await mountRead(server, EDITOR);
 
     await act(async () => {
@@ -267,7 +276,7 @@ describe("codes", () => {
   });
 
   it("says how many bots there are at the limit, and tries past it", async () => {
-    const server = createServer({
+    const server = createTelegramServer({
       telegramClaimFailure: { kind: "telegram_limit", count: 20 },
     });
     const { result } = await mountRead(server, EDITOR);
@@ -287,7 +296,7 @@ describe("codes", () => {
   });
 
   it("shows the connected bot, and no message, for a claim refused as already connected", async () => {
-    const server = createServer({
+    const server = createTelegramServer({
       telegramClaimFailure: { kind: "telegram_connected" },
     });
     const { result } = await mountRead(server, EDITOR);
@@ -305,7 +314,7 @@ describe("codes", () => {
   });
 
   it("says no code came for any other refusal", async () => {
-    const server = createServer({
+    const server = createTelegramServer({
       telegramClaimFailure: { kind: "unavailable" },
     });
     const { result } = await mountRead(server, EDITOR);
@@ -318,7 +327,7 @@ describe("codes", () => {
   });
 
   it("keeps the code on screen until the renewed one is there", async () => {
-    const server = createServer({});
+    const server = createTelegramServer({});
     const { result } = await mountRead(server, EDITOR);
     await act(async () => {
       await result.current.openCode();
@@ -340,7 +349,7 @@ describe("codes", () => {
 
   it("drops the row at once on a cancel before the code, then ends the claim's setup", async () => {
     const gate = Promise.withResolvers<void>();
-    const server = createServer({ telegramClaimGate: gate.promise });
+    const server = createTelegramServer({ telegramClaimGate: gate.promise });
     const { result } = await mountRead(server, EDITOR);
     act(() => {
       void result.current.openCode();
@@ -370,7 +379,7 @@ describe("codes", () => {
   it("claims again only after the cancel of the cancelled claim is over", async () => {
     const claimGate = Promise.withResolvers<void>();
     const cancelGate = Promise.withResolvers<void>();
-    const server = createServer({
+    const server = createTelegramServer({
       telegramClaimGate: claimGate.promise,
       telegramWriteGate: cancelGate.promise,
     });
@@ -405,7 +414,7 @@ describe("codes", () => {
   });
 
   it("cancels the setup of the code it holds", async () => {
-    const server = createServer({});
+    const server = createTelegramServer({});
     const { result } = await mountRead(server, EDITOR);
     await act(async () => {
       await result.current.openCode();
@@ -426,7 +435,7 @@ describe("codes", () => {
 
   it("drops a code whose setup a later read no longer waits for", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const server = createServer({});
+    const server = createTelegramServer({});
     const { result } = await mountRead(server, EDITOR);
     await act(async () => {
       await result.current.openCode();
@@ -446,7 +455,7 @@ describe("codes", () => {
 
   it("keeps a code while the only read is from before its claim", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const server = createServer({});
+    const server = createTelegramServer({});
     const { result } = await mountRead(server, EDITOR);
     await idle();
     await advance(10);
@@ -463,7 +472,7 @@ describe("codes", () => {
   });
 
   it("starts clean for another bot", async () => {
-    const server = createServer({});
+    const server = createTelegramServer({});
     const view = await mountRead(server, EDITOR);
     await act(async () => {
       await view.result.current.openCode();
@@ -480,7 +489,7 @@ describe("codes", () => {
 
   it("claims a fresh code after claimedAt + 10m even when endsAt is 50m in the future", async () => {
     vi.useFakeTimers();
-    const server = createServer({
+    const server = createTelegramServer({
       telegramCodeLifeMs: 50 * 60_000,
       telegramSetupLifeMs: 120 * 60_000,
     });
@@ -505,6 +514,153 @@ describe("codes", () => {
       expect((await result.current.openCode())?.url).toBe(telegramCodeUrl(2));
     });
     expect(opsOf(server, "telegram.claim")).toHaveLength(2);
+  });
+});
+
+describe("a renewal that is still out when the code ends", () => {
+  const MINUTE = 60_000;
+
+  /** Ten minutes after the claim, the renewal sent at nine has no answer yet. */
+  async function endedWhileRenewed() {
+    vi.useFakeTimers();
+    const server = createTelegramServer({});
+    const view = mountHook(server, EDITOR);
+    await advance(1);
+    await act(async () => {
+      await view.result.current.openCode();
+    });
+    await advance(9 * MINUTE);
+    const gate = Promise.withResolvers<void>();
+    server.state.telegramClaimGate = gate.promise;
+    act(() => view.result.current.renewCode());
+    await advance(MINUTE);
+    expect(view.result.current.code).toBeNull();
+    expect(opsOf(server, "telegram.claim")).toHaveLength(2);
+    return { server, gate, view };
+  }
+
+  /** Presses for a new code, which shows as asked for before any answer. */
+  function pressAgain(result: {
+    readonly current: BotTelegram;
+  }): Promise<TelegramCode | null> {
+    const pressed = Promise.withResolvers<TelegramCode | null>();
+    act(() => {
+      pressed.resolve(result.current.openCode());
+    });
+    expect(result.current.claiming).toBe(true);
+    return pressed.promise;
+  }
+
+  it("is what the next press waits for, with no second claim", async () => {
+    const { server, gate, view } = await endedWhileRenewed();
+
+    const pressed = pressAgain(view.result);
+    await release(gate);
+
+    expect((await pressed)?.url).toBe(telegramCodeUrl(2));
+    await advance(1);
+    expect(view.result.current.code?.url).toBe(telegramCodeUrl(2));
+    expect(opsOf(server, "telegram.claim")).toHaveLength(2);
+  });
+
+  it("says no code came when it fails after that press", async () => {
+    const { server, gate, view } = await endedWhileRenewed();
+    server.state.telegramClaimFailure = { kind: "unavailable" };
+
+    const pressed = pressAgain(view.result);
+    await release(gate);
+
+    expect(await pressed).toBeNull();
+    await advance(1);
+    expect(view.result.current.standing).toEqual({ kind: "no_code" });
+  });
+
+  it("does not hold back another bot's own claim", async () => {
+    const { server, gate, view } = await endedWhileRenewed();
+    view.rerender({ ...EDITOR, bot: OTHER_BOT });
+    await advance(1);
+
+    const pressed = pressAgain(view.result);
+    await advance(1);
+
+    expect(
+      opsOf(server, "telegram.claim").map(({ write }) => write.botChatId),
+    ).toEqual([BOT.botChatId, BOT.botChatId, OTHER_BOT.botChatId]);
+    await release(gate);
+    expect((await pressed)?.url).toBe(telegramCodeUrl(3));
+  });
+});
+
+describe("the picture a code's Telegram bot is made with", () => {
+  const LOOK = savedChatAppearance(BOT.botChatId, null);
+
+  /** The bot's task is open, and its record shows `LOOK`. */
+  function openTask(): void {
+    warmEpic(BOT.taskId, [chatProjection(BOT.botChatId, { appearance: LOOK })]);
+  }
+
+  /** The claims and the picture requests, in the order they were sent. */
+  function setupOps(server: Server): string[] {
+    return server.requests
+      .map((request) => request.op)
+      .filter((op) => op === "telegram.claim" || op.startsWith("picture."));
+  }
+
+  it("is not sent again when the stored one shows the look, nor for a renewal", async () => {
+    openTask();
+    const server = createTelegramServer({
+      picture: storedPicture(await botPictureSourceOf(LOOK)),
+    });
+    const { result } = await mountRead(server, EDITOR);
+
+    await act(async () => {
+      await result.current.openCode();
+    });
+    expect(setupOps(server)).toEqual(["picture.get", "telegram.claim"]);
+
+    act(() => result.current.renewCode());
+    await waitFor(() =>
+      expect(result.current.code?.url).toBe(telegramCodeUrl(2)),
+    );
+    expect(setupOps(server)).toEqual([
+      "picture.get",
+      "telegram.claim",
+      "telegram.claim",
+    ]);
+  });
+
+  it("is not sent, and the code still comes, while the bot's task is not open", async () => {
+    const server = createTelegramServer({});
+    const { result } = await mountRead(server, EDITOR);
+
+    await act(async () => {
+      await result.current.openCode();
+    });
+
+    expect(setupOps(server)).toEqual(["telegram.claim"]);
+    expect(result.current.code?.url).toBe(telegramCodeUrl(1));
+  });
+
+  it("sends no claim once Cancel was pressed while it was on its way", async () => {
+    openTask();
+    const gate = Promise.withResolvers<void>();
+    const server = createTelegramServer({ pictureStageGate: gate.promise });
+    const { result } = await mountRead(server, EDITOR);
+    const pressed = Promise.withResolvers<TelegramCode | null>();
+    act(() => {
+      pressed.resolve(result.current.openCode());
+    });
+    await waitFor(() => expect(opsOf(server, "picture.stage")).toHaveLength(1));
+
+    act(() => result.current.cancel());
+    expect(result.current.standing).toEqual({ kind: "none" });
+    await release(gate);
+
+    await act(async () => {
+      expect(await pressed.promise).toBeNull();
+    });
+    expect(setupOps(server)).toEqual(["picture.get", "picture.stage"]);
+    expect(result.current.standing).toEqual({ kind: "none" });
   });
 });
 
@@ -596,7 +752,7 @@ describe("writes", () => {
     "shows $name before the answer, and puts it back with a toast when it fails",
     async (row) => {
       const gate = Promise.withResolvers<void>();
-      const server = createServer({
+      const server = createTelegramServer({
         telegram: row.before,
         telegramWriteGate: gate.promise,
         telegramWriteFailure: { kind: "unavailable" },
@@ -622,7 +778,7 @@ describe("writes", () => {
   );
 
   it("reads Telegram again after a Finish that was refused", async () => {
-    const server = createServer({
+    const server = createTelegramServer({
       telegram: UNFINISHED,
       telegramWriteFailure: { kind: "unavailable" },
     });
@@ -638,7 +794,7 @@ describe("writes", () => {
   });
 
   it("leaves a connection that replaced the one Remove named, and informs the user", async () => {
-    const server = createServer({ telegram: CONNECTED });
+    const server = createTelegramServer({ telegram: CONNECTED });
     const info = vi.spyOn(toast, "info");
     const error = vi.spyOn(toast, "error");
     const { result } = await mountRead(server, EDITOR);
@@ -666,7 +822,7 @@ describe("writes", () => {
   it("marks Remove pending while queued behind setEnabled and skips telegram.get before Remove runs", async () => {
     const switchGate = Promise.withResolvers<void>();
     const removeGate = Promise.withResolvers<void>();
-    const server = createServer({
+    const server = createTelegramServer({
       telegram: CONNECTED,
       channelUpdateGate: switchGate.promise,
       telegramWriteGate: removeGate.promise,
@@ -704,7 +860,7 @@ describe("writes", () => {
 
   it("captures the bot at confirm time when switched to another bot while Remove waits behind setEnabled", async () => {
     const switchGate = Promise.withResolvers<void>();
-    const server = createServer({
+    const server = createTelegramServer({
       telegram: CONNECTED,
       channelUpdateGate: switchGate.promise,
     });
@@ -739,7 +895,7 @@ describe("writes", () => {
   ] as const)(
     "dismisses this window's own %s without a request",
     async (kind, failure) => {
-      const server = createServer({ telegramClaimFailure: failure });
+      const server = createTelegramServer({ telegramClaimFailure: failure });
       const { result } = await mountRead(server, EDITOR);
       await act(async () => {
         if (kind === "no_app") result.current.needApp();
@@ -760,7 +916,7 @@ describe("writes", () => {
     ["an unfinished one", UNFINISHED],
     ["one that waits", WAITING],
   ])("sends nothing without edit access for %s", async (_name, telegram) => {
-    const server = createServer({ telegram });
+    const server = createTelegramServer({ telegram });
     const { result } = await mountRead(server, {
       ...EDITOR,
       canEdit: false,
