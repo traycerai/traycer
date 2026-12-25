@@ -5,6 +5,7 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import type { JiraAppState } from "@traycer/protocol/environment/connector-jira-app";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type {
@@ -57,6 +58,7 @@ import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-ro
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { setBotServiceNeeds } from "@/stores/task-bots/bot-service-needs-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
+import { jiraAppOf } from "./jira-app-world";
 import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
@@ -85,10 +87,18 @@ const SLACK_PAGE = "https://slack.com/app_redirect?app=A1&team=T1";
 const PARAMS = new URLSearchParams(window.location.search);
 const VIEW = PARAMS.get("view") ?? "rows";
 const LONG = PARAMS.get("long") === "1";
-const CHANNEL = LONG
+/** `&provider=jira`: the same conversation with people on a Jira issue. */
+const JIRA = PARAMS.get("provider") === "jira";
+const PROVIDER = JIRA ? "jira" : "slack";
+const PLACE_KIND = JIRA ? "issue" : "public";
+const SLACK_CHANNEL = LONG
   ? "#eng-platform-reliability-and-incident-response-follow-ups-q4"
   : "#eng";
-const WRITER = LONG ? "Priyadarshini Venkataraghavan-Shah Iyer" : "Priya Shah";
+const CHANNEL = JIRA ? "KAN-12" : SLACK_CHANNEL;
+const SLACK_WRITER = LONG
+  ? "Priyadarshini Venkataraghavan-Shah Iyer"
+  : "Priya Shah";
+const WRITER = JIRA ? "Dana Lee" : SLACK_WRITER;
 const START = new Date().setHours(10, 2, 0, 0);
 const MINUTE = 60_000;
 
@@ -127,7 +137,7 @@ function place(message: string): ExternalMessagePlace {
   return {
     id: "C-eng",
     name: CHANNEL,
-    kind: "public",
+    kind: PLACE_KIND,
     shared: false,
     thread: null,
     threadTitle: null,
@@ -154,7 +164,7 @@ function outside(index: number, said: Said): ChatMessage {
     senderUserId: `outside:${said.writer}`,
     persistentMessageId: `message-${String(index)}`,
     externalMessage: {
-      sender: { displayName: said.writer, provider: "slack" },
+      sender: { displayName: said.writer, provider: PROVIDER },
       replyable: true,
       late: false,
       place: place(`vendor-${String(index)}`),
@@ -188,8 +198,8 @@ function post(
     ...toolSegment(id, "traycer_slack_post"),
     connectorPost: {
       sendId: `send-${id}`,
-      provider: "slack",
-      place: { id: "C-eng", name: CHANNEL, kind: "public" },
+      provider: PROVIDER,
+      place: { id: "C-eng", name: CHANNEL, kind: PLACE_KIND },
       thread: null,
       text,
       files: [],
@@ -240,7 +250,7 @@ function rowsTranscript(): ChatMessage[] {
         ...toolSegment("given", "traycer_listen"),
         connectorLine: {
           kind: "place",
-          provider: "slack",
+          provider: PROVIDER,
           place: { id: "C-alerts", name: "#sentry-alerts", kind: "public" },
           thread: null,
           threadTitle: null,
@@ -289,13 +299,13 @@ function askTranscript(state: string): ChatMessage[] {
   return [
     {
       ...makeMessageAt(0, "user", START),
-      content: "Can you answer the team in Slack?",
+      content: `Can you answer the team in ${JIRA ? "Jira" : "Slack"}?`,
     },
     turn(1, [
       {
         ...toolSegment("ask", "traycer_propose_connector"),
         connectorProposal: {
-          catalogueId: "slack",
+          catalogueId: JIRA ? "atlassian" : "slack",
           reason: "Answer the team there.",
           dismissed: state === "dismissed",
           channel,
@@ -312,7 +322,7 @@ function linesTranscript(): ChatMessage[] {
       {
         id: "here",
         kind: "text",
-        markdown: "Yes. Some things need you before I can answer in Slack.",
+        markdown: `Yes. Some things need you before I can answer in ${JIRA ? "Jira" : "Slack"}.`,
         isStreaming: false,
       },
     ]),
@@ -321,7 +331,7 @@ function linesTranscript(): ChatMessage[] {
 
 function listening(): ChatRequestListening {
   return {
-    provider: "slack",
+    provider: PROVIDER,
     place: { id: "C-eng", name: CHANNEL, kind: "public" },
     thread: null,
     threadTitle: null,
@@ -399,8 +409,18 @@ function slackApp(): SlackAppState {
   };
 }
 
+function jiraApp(): JiraAppState {
+  if (VIEW === "lines") return jiraAppOf("removed_in_jira", "Reviewer");
+  if (ASK_STATE === "added") return jiraAppOf("connected", "Reviewer");
+  return jiraAppOf(ASK_STATE === "waiting" ? "install" : "none", "Reviewer");
+}
+
 function service(): ChatService {
-  const base: ChatService = { ...SLACK_SERVICE, channels: 0 };
+  const base: ChatService = {
+    ...SLACK_SERVICE,
+    provider: PROVIDER,
+    channels: 0,
+  };
   if (ASK_STATE === "approval") {
     return {
       ...base,
@@ -468,6 +488,11 @@ function answer(
             },
           ],
         },
+      };
+    case "jira-app.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, jiraApp: jiraApp() },
       };
     case "slack-app.get":
       return {
@@ -582,7 +607,7 @@ if (VIEW.startsWith("lines")) {
     {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
-      provider: "slack",
+      provider: JIRA ? "atlassian" : "slack",
       reason: VIEW === "lines" ? "removed" : "permissions",
     },
   ]);

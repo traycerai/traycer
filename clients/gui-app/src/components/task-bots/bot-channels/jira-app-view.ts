@@ -14,7 +14,7 @@ import type {
 import { DISCONNECT_FAILED } from "@/hooks/environment/use-direct-connector-action";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
-import type { ServiceRowAction } from "./service-row";
+import type { ServiceRowAction, ServiceRowStatus } from "./service-row";
 
 /** What a person may do about a bot in Jira. */
 export interface JiraAppRights {
@@ -84,6 +84,16 @@ export interface JiraAppStanding {
   readonly tone: Exclude<ConnectorTone, "done">;
   readonly line: string;
 }
+
+export const JIRA_ROW_TONE: Readonly<
+  Record<JiraAppStanding["tone"], ServiceRowStatus["tone"]>
+> = {
+  busy: "waiting",
+  waiting: "asked",
+  asked: "asked",
+  plain: "plain",
+  failed: "failed",
+};
 
 function whichJira(siteUrls: readonly string[]): string {
   return siteUrls.length === 1

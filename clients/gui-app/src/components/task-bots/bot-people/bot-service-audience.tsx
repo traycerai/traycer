@@ -5,6 +5,13 @@ import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy
 import { ReadFailed } from "@/components/task-bots/bot-people/read-failed";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotServiceAudienceQuery,
@@ -90,6 +97,43 @@ export function BotServiceAudience(props: {
       .catch(() => undefined)
       .finally(release);
   }
+  const failed =
+    save.isError &&
+    saving === null &&
+    save.variables.choice !== audience.choice;
+  // Jira's panel names the choice on one line and picks from a list.
+  if (provider === "jira")
+    return (
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <span className="text-ui-sm text-foreground">
+            {BOT_CONNECTION_COPY.audience}
+          </span>
+          <Select value={saving ?? audience.choice} onValueChange={pick}>
+            <SelectTrigger
+              size="sm"
+              aria-label={BOT_CONNECTION_COPY.audience}
+              aria-busy={saving !== null}
+              className="max-w-full"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              {choices.map(([choice, label]) => (
+                <SelectItem key={choice} value={choice}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {failed ? (
+          <p role="alert" className="text-ui-xs text-destructive">
+            Couldn’t save. Try again.
+          </p>
+        ) : null}
+      </div>
+    );
   return (
     <div className="flex min-w-0 flex-col">
       <RadioGroup
@@ -118,9 +162,7 @@ export function BotServiceAudience(props: {
           ))}
         </div>
       </RadioGroup>
-      {save.isError &&
-      saving === null &&
-      save.variables.choice !== audience.choice ? (
+      {failed ? (
         <p role="alert" className="px-3.5 pb-2.5 text-ui-xs text-destructive">
           Couldn’t save. Try again.
         </p>

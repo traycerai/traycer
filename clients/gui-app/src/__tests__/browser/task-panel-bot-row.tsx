@@ -874,6 +874,11 @@ const SETTINGS_SLACK_APP = PARAMS.get("settings-slack-app");
 const SETTINGS_JIRA_APP = PARAMS.get("settings-jira-app");
 const JIRA_TRIGGER_COUNT = Number(PARAMS.get("settings-jira-triggers") ?? "0");
 /**
+ * `&settings-jira-panel=<full|yes|personal>` is what the panel under the Jira
+ * row holds, for a bot that is in Jira by its own name.
+ */
+const SETTINGS_JIRA_PANEL = PARAMS.get("settings-jira-panel");
+/**
  * `&settings-listening=<set|long|none>` answers what the bot hears in Slack:
  * a channel with a worker and a thread, the same with long names, or nothing
  * set. Without it the server has no such list.
@@ -1100,9 +1105,32 @@ function placesOf(view: "set" | "all"): ConnectorPlacesResponse {
     ],
   };
 }
+/** An issue with a thread of the bot's own, unless nothing has come in. */
+function jiraPlaces(): ConnectorPlacesResponse {
+  const issue = placeRow({
+    place: "10000",
+    thread: "KAN-12",
+    name: "KAN-12 Export fails for files over 2 GB",
+    kind: "issue",
+    inPlace: "KAN",
+    level: "everything",
+    receiverChatId: "bot-row-idle-thread",
+    updatedAt: CONNECTOR_STAMP,
+  });
+  return {
+    places: [],
+    threads: SETTINGS_JIRA_PANEL === "personal" ? [] : [issue],
+    counts: { places: 0, threads: 1 },
+    levels: { place: ["mentions"], thread: ["mentions"] },
+    nextCursor: null,
+  };
+}
 function connectorPlacesAnswer(
   view: "set" | "all",
+  provider: string,
 ): BotConnectorSettingsResult {
+  if (provider === "jira" && SETTINGS_JIRA_PANEL !== null)
+    return { kind: "ok", answer: { op: "places.list", page: jiraPlaces() } };
   const page = SETTINGS_LISTENING === null ? null : placesOf(view);
   return { kind: "ok", answer: { op: "places.list", page } };
 }
@@ -1115,6 +1143,35 @@ function connectorPeopleAnswer(
 ): BotConnectorSettingsResult {
   if (SETTINGS_LISTENING === "refused") return { kind: "not_found" };
   const long = SETTINGS_LISTENING === "long";
+  if (SETTINGS_JIRA_PANEL === "yes" || SETTINGS_JIRA_PANEL === "personal") {
+    if (op === "service-audience.get")
+      return {
+        kind: "ok",
+        answer: {
+          op,
+          audience: { audience: "approved", updatedAt: null },
+        },
+      };
+    return {
+      kind: "ok",
+      answer: {
+        op,
+        people:
+          SETTINGS_JIRA_PANEL === "yes"
+            ? [
+                {
+                  person: "J1",
+                  displayName: "Dan Kim",
+                  username: null,
+                  answer: "yes",
+                  answeredAt: CONNECTOR_STAMP,
+                  version: "v1",
+                },
+              ]
+            : [],
+      },
+    };
+  }
   if (op === "service-audience.get")
     return {
       kind: "ok",
@@ -1267,7 +1324,10 @@ const JIRA_BINDINGS: ConnectorBindingDetails[] = [
     scopeKey: "project:10001",
     triggers: [{ kind, parameters: {} }],
   }));
-const JIRA_PROJECT_OPTIONS = [{ key: "project:10001", label: "SUP Support" }];
+const JIRA_PROJECT_OPTIONS = [
+  { key: "project:10000", label: "KAN Web app" },
+  { key: "project:10001", label: "SUP Support" },
+];
 const connectorOperations: string[] = [];
 /** The Slack rules as the server holds them: the dialog sends each change. */
 let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
@@ -1476,7 +1536,7 @@ function connectorAnswer(
         },
       };
     case "places.list":
-      return connectorPlacesAnswer(request.query.view);
+      return connectorPlacesAnswer(request.query.view, request.query.provider);
     case "service-audience.get":
     case "people.list":
       return connectorPeopleAnswer(request.op);

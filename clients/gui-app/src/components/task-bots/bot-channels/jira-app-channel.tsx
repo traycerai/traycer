@@ -18,7 +18,9 @@ import {
 } from "@/hooks/bot-connectors/use-jira-app-bots-query";
 import { useJiraAppTriggers } from "@/hooks/bot-connectors/use-jira-app-triggers";
 import { useOpenLink } from "@/lib/links/open-link";
+import type { ChannelRowMenu } from "./channel-row";
 import {
+  JIRA_ROW_TONE,
   jiraAppCancel,
   jiraAppNext,
   jiraAppRefused,
@@ -27,24 +29,8 @@ import {
   useJiraAppActions,
   type ConnectedJiraApp,
   type JiraAppRights,
-  type JiraAppStanding,
 } from "./jira-app-view";
-import {
-  ServiceRow,
-  ServiceRowActions,
-  ServiceRowButton,
-  type ServiceRowStatus,
-} from "./service-row";
-
-const ROW_TONE: Readonly<
-  Record<JiraAppStanding["tone"], ServiceRowStatus["tone"]>
-> = {
-  busy: "waiting",
-  waiting: "asked",
-  asked: "asked",
-  plain: "plain",
-  failed: "failed",
-};
+import { ServiceRow, ServiceRowActions, ServiceRowButton } from "./service-row";
 
 function canDismiss(jiraApp: BotJiraApp, may: JiraAppRights): boolean {
   if (may.add && jiraAppRefused(jiraApp)) return true;
@@ -61,6 +47,8 @@ export function JiraAppChannel(props: {
   readonly hostId: string;
   readonly jiraApp: BotJiraApp;
   readonly may: JiraAppRights;
+  /** Opens what the bot listens to there. */
+  readonly menu: ChannelRowMenu | null;
 }): ReactNode {
   const { jiraApp, may } = props;
   const { data } = jiraApp.query;
@@ -76,25 +64,15 @@ export function JiraAppChannel(props: {
   const connected = data?.state === "connected";
   const siteShown = useSeveralJiras(props.hostId, connected);
   const { tone, line } = jiraAppStanding(jiraApp, may, siteShown);
-  const next = may.add ? jiraAppNext(jiraApp) : null;
   const making = data?.state === "creating" || jiraApp.writing === "connect";
   return (
     <div className="min-w-0">
       <ServiceRow
         provider="jira"
-        status={{ text: line, tone: ROW_TONE[tone] }}
-        menu={null}
+        status={{ text: line, tone: JIRA_ROW_TONE[tone] }}
+        menu={props.menu}
       >
-        {next === null ? null : (
-          <ServiceRowButton
-            quiet={false}
-            disabled={next.disabled}
-            onClick={next.onPress}
-          >
-            {next.label}
-            {next.pending ? <MutedAgentSpinner /> : null}
-          </ServiceRowButton>
-        )}
+        {may.add ? <JiraAppStandingButtons jiraApp={jiraApp} /> : null}
         {canDismiss(jiraApp, may) ? (
           <ServiceRowButton quiet onClick={jiraApp.dismiss}>
             {COPY.dismiss}
@@ -121,6 +99,23 @@ export function JiraAppChannel(props: {
         />
       ) : null}
     </div>
+  );
+}
+
+/** The one thing to press next, for someone who may add the bot. */
+export function JiraAppStandingButtons(props: {
+  readonly jiraApp: BotJiraApp;
+}): ReactNode {
+  const next = jiraAppNext(props.jiraApp);
+  return next === null ? null : (
+    <ServiceRowButton
+      quiet={false}
+      disabled={next.disabled}
+      onClick={next.onPress}
+    >
+      {next.label}
+      {next.pending ? <MutedAgentSpinner /> : null}
+    </ServiceRowButton>
   );
 }
 

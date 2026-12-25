@@ -347,6 +347,21 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.jiraApp",
       hashAppQueryKey(botConnectorQueryKeys.jiraApp(scope, bot)),
     ] as const,
+  pauseJiraTrigger: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    bindingId: string,
+  ) =>
+    [
+      "bot-connector-settings.pauseJiraTrigger",
+      hashAppQueryKey(botConnectorQueryKeys.bindings(scope, bot)),
+      bindingId,
+    ] as const,
+  saveJiraWhere: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.saveJiraWhere",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
+    ] as const,
   savePlaceLevel: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,

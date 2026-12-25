@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
+import { jiraAppOf } from "@/__tests__/browser/jira-app-world";
 import { BotServiceLines } from "@/components/chat/bot-service-lines";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
@@ -310,6 +311,35 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
   }
 
   const REMOVED = "Removed in Slack · comes back with no channels";
+
+  it("says a bot removed in Jira is out, with the way back in", async () => {
+    const server = new SlackChatServer(NONE);
+    server.base.state.jiraApp = (request) =>
+      request.op === "jira-app.get"
+        ? Promise.resolve({
+            kind: "ok",
+            answer: {
+              op: request.op,
+              jiraApp: jiraAppOf("removed_in_jira", "Reviewer"),
+            },
+          })
+        : null;
+    act(() => {
+      setBotServiceNeeds(EPIC_ID, [
+        {
+          epicId: EPIC_ID,
+          chatId: BOT,
+          provider: "atlassian",
+          reason: "removed",
+        },
+      ]);
+    });
+    mountBotLines(server, {});
+
+    await screen.findByText("Removed in Jira");
+    expect(screen.getByRole("button", { name: "Add again" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeDefined();
+  });
 
   it("keeps a removed bot's line through Add again until it is in Slack", async () => {
     const gate = Promise.withResolvers<void>();

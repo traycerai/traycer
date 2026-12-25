@@ -11,12 +11,11 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JiraAppRefusal } from "@traycer/protocol/environment/connector-jira-app";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
-import { jiraAppOf, JiraAppWorld } from "@/__tests__/browser/jira-app-world";
+import { JIRA_APP_KEY, jiraAppOf } from "@/__tests__/browser/jira-app-world";
 import {
   BOT,
   EDITABLE,
   GITLAB_DESCRIPTOR,
-  binding,
   buttonNamed,
   buttonOf,
   connectRequests,
@@ -29,6 +28,14 @@ import {
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
+import {
+  NAME,
+  SHARED_INSTALL,
+  jiraTrigger,
+  serverFor,
+  sharedConnection,
+  worldAt,
+} from "@/components/task-bots/bot-channels/__tests__/jira-app-fixtures";
 import { ALL_SCOPE } from "@/hooks/bot-triggers/bot-trigger-model";
 import { setMobileApp } from "@/lib/mobile-app";
 import { setupBotChannelsHooks } from "./bot-channels-support";
@@ -48,9 +55,6 @@ vi.mock("@/hooks/environment/use-host-own-environment", () => ({
 setupBotChannelsHooks();
 afterEach(() => setMobileApp(false));
 
-/** The bot `BOT` names, in the world's own list. */
-const NAME = "Triage";
-const INSTALL_KEY = "66666666-6666-4666-8666-666666666666";
 const SITE = "https://acme.atlassian.net";
 const SECOND_SITE = "https://acme-labs.atlassian.net";
 const CREATING = "Getting Atlassian's page ready";
@@ -58,60 +62,10 @@ const INSTALL = "Press Get app and Install on Atlassian's page";
 const CONNECTED = `@${NAME}`;
 const DISCONNECT = {
   op: "jira-app.disconnect",
-  write: { ...BOT, installKey: INSTALL_KEY },
+  write: { ...BOT, installKey: JIRA_APP_KEY },
 } as const;
 
 type Answer = NonNullable<Parameters<typeof createServer>[0]["jiraApp"]>;
-
-function worldAt(state: string): JiraAppWorld {
-  const world = new JiraAppWorld();
-  world.move(NAME, state);
-  return world;
-}
-
-function serverFor(world: JiraAppWorld): Server {
-  return createServer({
-    channels: [],
-    jiraApp: (request) => world.answer(request),
-  });
-}
-
-/** Today's Jira connection, which the bot answers through. */
-function sharedConnection(server: Server, answering: boolean): void {
-  server.state.descriptors = [
-    {
-      ...GITLAB_DESCRIPTOR,
-      provider: "jira",
-      installs: [{ installKey: "J1", accountDisplayName: "Acme" }],
-    },
-  ];
-  server.state.mentions = [
-    {
-      provider: "jira",
-      state: answering ? "everywhere" : "removed",
-      scopes: [],
-    },
-  ];
-}
-
-/** A trigger of the bot, on its own app in Jira unless `over` says other. */
-function jiraTrigger(
-  id: string,
-  scopeKey: string,
-  kinds: readonly string[],
-  over: Partial<{ paused: boolean; installKey: string }>,
-) {
-  return {
-    ...binding(
-      id,
-      scopeKey,
-      kinds.map((kind) => ({ kind, parameters: {} })),
-    ),
-    provider: "jira" as const,
-    installKey: INSTALL_KEY,
-    ...over,
-  };
-}
 
 function windowFocused(): void {
   act(() => {
@@ -485,7 +439,7 @@ describe("saying which Jira is theirs", () => {
     expect(opsOf(server, "jira-app.confirm")).toEqual([
       {
         op: "jira-app.confirm",
-        write: { ...BOT, installKey: INSTALL_KEY, siteUrl: SITE },
+        write: { ...BOT, installKey: JIRA_APP_KEY, siteUrl: SITE },
       },
     ]);
   });
@@ -613,7 +567,7 @@ describe("a bot in Jira", () => {
           paused: true,
         }),
         jiraTrigger("elsewhere", "project:2", ["issue.transitioned"], {
-          installKey: "J1",
+          installKey: SHARED_INSTALL,
         }),
       ],
     },

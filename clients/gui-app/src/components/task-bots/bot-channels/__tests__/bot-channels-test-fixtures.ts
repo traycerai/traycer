@@ -174,6 +174,25 @@ export const BUSY = binding("b2", "channel:C9", [
   { kind: "future_kind", parameters: { depth: 3 } },
 ]);
 
+/** Whom the bot's team said yes to. */
+export const DAN: ConnectorBotPeopleResponse["people"][number] = {
+  person: "person-dan",
+  displayName: "Dan Kim",
+  username: "dan",
+  answer: "yes",
+  answeredAt: STAMP,
+  version: "version-dan",
+};
+/** Whom it said no to, with nothing to call them by. */
+export const LEE: ConnectorBotPeopleResponse["people"][number] = {
+  person: "person-lee",
+  displayName: null,
+  username: null,
+  answer: "no",
+  answeredAt: null,
+  version: "version-lee",
+};
+
 /** A picture the bot's settings already name, drawn from the saved look `source` names. */
 export function storedPicture(
   source: string | null,

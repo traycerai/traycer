@@ -4,6 +4,7 @@ import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { LEVEL_LABELS } from "@/components/task-bots/bot-channels/listening/listening-levels";
 import { ListeningRow } from "@/components/task-bots/bot-channels/listening/listening-row";
+import { LISTENING_WORDS } from "@/components/task-bots/bot-channels/listening/listening-names";
 import { ServiceTitle } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import type { PlacesProvider } from "@/hooks/bot-connectors/use-bot-places";
 
@@ -29,6 +30,7 @@ export function ListeningTriggers(props: {
       <ul className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60 px-3">
         {rows.map((row) => (
           <ListeningRow
+            words={LISTENING_WORDS}
             key={JSON.stringify([row.place, row.thread])}
             bot={bot}
             row={row}

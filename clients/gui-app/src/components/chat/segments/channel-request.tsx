@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import { ArrowUpRight, X } from "lucide-react";
-import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  connectorCatalogueName,
+  connectorCatalogueProvider,
+} from "@traycer/protocol/environment/connector-catalogue";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
@@ -41,7 +44,11 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   const bot = useOutsideBot();
   const rowBot = useServiceRowBot();
   const canEdit = useCanEditProposals();
-  const service = connectorCatalogueName(catalogueId);
+  // The catalogue's entry holds Jira and Confluence; a bot is added to Jira.
+  const service =
+    connectorCatalogueProvider(catalogueId) === "jira"
+      ? "Jira"
+      : connectorCatalogueName(catalogueId);
   if (service === null) return null;
   const name = bot === null ? outsideBotName(bot) : `@${bot.name}`;
   const card = { ...props, name, service };

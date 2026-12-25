@@ -1,33 +1,22 @@
 import { use, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
-import { postsIn24h } from "@/components/chat/external-sender-label";
 import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
 import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
-import {
-  rowTitle,
-  threadPlace,
-} from "@/components/task-bots/bot-channels/listening/listening-names";
+import type { ListeningWords } from "@/components/task-bots/bot-channels/listening/listening-names";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 
-/** What `row` shows after its receiver: what came in, or where a thread is. */
-function besideReceiver(row: ConnectorPlaceRow): string | null {
-  const { posts } = row;
-  const inPlace = threadPlace(row);
-  if (inPlace !== null) return `in ${inPlace}`;
-  return posts === null ? null : postsIn24h(posts);
-}
-
 /** Who gets the messages, by the name the task's own chat list has. */
 function Receiver(props: {
   readonly bot: ConnectorBotKey;
   readonly row: ConnectorPlaceRow;
+  readonly words: ListeningWords;
 }): ReactNode {
-  const { bot, row } = props;
+  const { bot, row, words } = props;
   const leaveSettings = use(LeaveBotSettingsContext);
   const chatId = row.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
@@ -35,7 +24,7 @@ function Receiver(props: {
     (state) => chatRow(state.chats.byId, chatId)?.title ?? "",
     "",
   );
-  const beside = besideReceiver(row);
+  const beside = words.beside(row);
   const thread = row.thread !== null;
   return (
     <div className="mt-0.5 flex min-w-0 items-center text-ui-xs text-muted-foreground">
@@ -61,7 +50,7 @@ function Receiver(props: {
           }
         >
           {role === "thread"
-            ? "A Traycer thread"
+            ? words.thread
             : displayTitle(title, role === "bot" ? "bot" : "agent")}
         </button>
       )}
@@ -89,6 +78,7 @@ export function ListeningRow(props: {
   readonly row: ConnectorPlaceRow;
   /** Closer to its neighbours, in a long list. */
   readonly dense: boolean;
+  readonly words: ListeningWords;
   readonly children: ReactNode;
 }): ReactNode {
   const { bot, row } = props;
@@ -106,9 +96,11 @@ export function ListeningRow(props: {
     >
       <div className="min-w-0 flex-1">
         <div className="truncate text-ui-sm text-foreground">
-          {rowTitle(row)}
+          {props.words.title(row)}
         </div>
-        {untouched ? null : <Receiver bot={bot} row={row} />}
+        {untouched ? null : (
+          <Receiver bot={bot} row={row} words={props.words} />
+        )}
         {row.setBy === null ? null : (
           <div className="mt-0.5 truncate text-ui-xs text-muted-foreground">
             {`${row.setBy.how === "set" ? "Set by" : "Asked by"} ${row.setBy.name}`}

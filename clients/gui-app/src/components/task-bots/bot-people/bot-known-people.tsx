@@ -111,13 +111,15 @@ export function BotKnownPeople(props: {
     ) : null;
   }
   if (people.length === 0) return null;
+  // Jira's panel says "said yes to", which a list holding a No can't.
+  const heading =
+    provider === "jira" && people.every(({ answer }) => answer !== "no")
+      ? "People you said yes to"
+      : "People you answered about";
   return (
-    <section
-      aria-label="People you answered about"
-      className="flex min-w-0 flex-col border-t"
-    >
+    <section aria-label={heading} className="flex min-w-0 flex-col border-t">
       <h3 className="px-3.5 pt-2.5 pb-1 text-ui-xs font-semibold text-muted-foreground">
-        People you answered about
+        {heading}
       </h3>
       <ul className="flex min-w-0 flex-col divide-y divide-border">
         {people.map((person) => (

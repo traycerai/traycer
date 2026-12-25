@@ -1,0 +1,420 @@
+/**
+ * The panel under the Jira row in a bot's Channels, for a bot in Jira by its
+ * own name: who can message it, what it hears and in which projects. Over the
+ * fake connector server.
+ */
+import { screen, waitFor, within } from "@testing-library/react";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
+import type { ConnectorPlacesResponse } from "@traycer/protocol/environment/connector-places";
+import { JIRA_APP_KEY } from "@/__tests__/browser/jira-app-world";
+import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import {
+  BOT,
+  DAN,
+  EDITABLE,
+  LATER,
+  LEE,
+  STAMP,
+  isChecked,
+  mount,
+  mountInTask,
+  opsOf,
+  sectionLoaded,
+  type Server,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  placeRow,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import {
+  NAME,
+  SHARED_INSTALL,
+  jiraTrigger,
+  listJira,
+  serverFor,
+  sharedConnection,
+  worldAt,
+} from "@/components/task-bots/bot-channels/__tests__/jira-app-fixtures";
+import {
+  chooseOption,
+  openCombobox,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { ALL_SCOPE } from "@/hooks/bot-triggers/bot-trigger-model";
+import { setupBotChannelsHooks } from "./bot-channels-support";
+
+// The harness has no host runtime: the bot's computer is in one environment.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/hooks/environment/use-host-own-environment", () => ({
+  useHostOwnEnvironment: (
+    _client: null,
+    _hostId: string,
+    enabled: boolean,
+  ) => ({ environmentId: enabled ? "env-a" : null }),
+}));
+
+setupBotChannelsHooks();
+afterEach(coolAllEpics);
+
+type Choice = Pick<ConnectorMentionChoice, "state" | "scopes">;
+const EVERYWHERE: Choice = { state: "everywhere", scopes: [] };
+const ONLY_SUPPORT: Choice = {
+  state: "narrowed",
+  scopes: [{ installKey: JIRA_APP_KEY, scopeKey: "project:1" }],
+};
+
+/** A bot in Jira by its own name, which the reads of its mentions list too. */
+function ownAppServer(choice: Choice): Server {
+  const server = serverFor(worldAt("connected"));
+  listJira(server, JIRA_APP_KEY, choice);
+  server.state.optionsByScopeKind = {
+    project: [
+      { key: ALL_SCOPE, label: "Every project" },
+      { key: "project:1", label: "Support" },
+      { key: "project:2", label: "Sales" },
+    ],
+  };
+  return server;
+}
+
+/** Mounts the section in the bot's open task and opens the panel. */
+async function openPanel(
+  server: Server,
+  user: UserEvent,
+): Promise<HTMLElement> {
+  const task = warmTask(BOT.taskId, [
+    chatProjection(BOT.botChatId, { title: NAME, chatKind: "bot" }),
+    chatProjection("thread-1", {
+      title: "Login fix",
+      chatKind: "thread",
+      threadOf: BOT.botChatId,
+    }),
+    chatProjection("agent-1", {
+      title: "Release fixer",
+      chatKind: "agent",
+      parentId: BOT.botChatId,
+    }),
+  ]);
+  mountInTask(server, EDITABLE, task);
+  await sectionLoaded();
+  await user.click(
+    await screen.findByRole("button", { name: "Jira settings" }),
+  );
+  return screen.findByRole("dialog", { name: "Jira" });
+}
+
+/** What the bot hears, a line each. */
+function heard(panel: HTMLElement): readonly string[] {
+  const list = within(panel).getByRole("list", { name: "What it hears" });
+  return within(list)
+    .getAllByRole("listitem")
+    .map((row) => row.textContent);
+}
+
+describe("the Jira row", () => {
+  it("is the only one of a bot in Jira by its own name", async () => {
+    const server = ownAppServer(EVERYWHERE);
+    const view = mount(server, EDITABLE);
+    await screen.findByText(`@${NAME}`);
+    await waitFor(() => {
+      expect(opsOf(server, "mentions.list")).not.toHaveLength(0);
+      expect(view.queryClient.isFetching()).toBe(0);
+    });
+
+    expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+    expect(screen.getAllByText("Jira")).toHaveLength(1);
+    expect(screen.queryByRole("switch", { name: "Jira" })).toBeNull();
+  });
+
+  it("stays the shared connection's, with its own menu, for a bot on that", async () => {
+    const server = serverFor(worldAt("none"));
+    sharedConnection(server, true);
+    const view = mount(server, EDITABLE);
+    const shared = await screen.findByRole("switch", { name: "Jira" });
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+
+    expect(isChecked(shared)).toBe(true);
+    expect(screen.getAllByText("Jira")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Jira" })).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Jira settings" })).toBeNull();
+    expect(opsOf(server, "places.list")).toEqual([]);
+  });
+
+  it.each<{
+    readonly on: string;
+    readonly places: ConnectorPlacesResponse | null;
+  }>([
+    { on: "a server with the list", places: placesPage({}) },
+    { on: "a server without the list", places: null },
+  ])("opens and closes a panel titled Jira on $on", async ({ places }) => {
+    const server = ownAppServer(EVERYWHERE);
+    server.state.places = places;
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user);
+
+    await waitFor(() =>
+      expect(opsOf(server, "places.list")).not.toHaveLength(0),
+    );
+    expect(heard(panel)).toEqual([`Issues where it’s called${NAME}`]);
+
+    await user.click(screen.getByRole("button", { name: "Jira settings" }));
+    expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
+  });
+});
+
+describe("who can message", () => {
+  it("is a list that saves the choice picked", async () => {
+    const server = ownAppServer(EVERYWHERE);
+    const panel = await openPanel(server, userEvent.setup());
+    const select = await within(panel).findByRole("combobox", {
+      name: "Who can message",
+    });
+    expect(select.textContent).toBe("Anyone, the bot decides");
+    expect(within(panel).queryByRole("radiogroup")).toBeNull();
+
+    openCombobox("Who can message");
+    chooseOption("Only people you said yes to");
+
+    await waitFor(() => {
+      expect(server.state.serviceAudience?.audience).toBe("approved");
+      expect(select.getAttribute("aria-busy")).toBe("false");
+    });
+    expect(select.textContent).toBe("Only people you said yes to");
+    expect(
+      opsOf(server, "service-audience.update").map(({ write }) => write),
+    ).toEqual([
+      { ...BOT, provider: "jira", audience: "approved", updatedAt: null },
+    ]);
+  });
+
+  it.each([
+    { people: [DAN], heading: "People you said yes to" },
+    { people: [DAN, LEE], heading: "People you answered about" },
+  ])("calls a list of $people.length “$heading”", async (row) => {
+    const server = ownAppServer(EVERYWHERE);
+    server.state.people = row.people;
+    const panel = await openPanel(server, userEvent.setup());
+
+    const section = await within(panel).findByRole("region", {
+      name: /^People you/u,
+    });
+
+    expect(within(section).getByRole("heading").textContent).toBe(row.heading);
+    expect(within(section).getAllByRole("listitem")).toHaveLength(
+      row.people.length,
+    );
+  });
+});
+
+describe("the bot's triggers", () => {
+  const SUPPORT = "New issues in Support";
+
+  function triggerServer(): Server {
+    const server = ownAppServer(EVERYWHERE);
+    server.state.bindings = [
+      jiraTrigger("own", "project:1", ["issue.created"], {}),
+      jiraTrigger("elsewhere", "project:2", ["issue.assigned"], {
+        installKey: SHARED_INSTALL,
+      }),
+    ];
+    return server;
+  }
+
+  it("lists its own app's, and turns one off and on at the version it read", async () => {
+    const server = triggerServer();
+    const panel = await openPanel(server, userEvent.setup());
+    const state = await within(panel).findByRole("combobox", { name: SUPPORT });
+    expect(heard(panel)).toEqual([
+      `${SUPPORT}${NAME}On`,
+      `Everywhere else${NAME} · Issues where it’s called`,
+    ]);
+
+    openCombobox(SUPPORT);
+    chooseOption("Off");
+    await waitFor(() => {
+      expect(state.hasAttribute("disabled")).toBe(false);
+      expect(state.textContent).toBe("Off");
+    });
+    openCombobox(SUPPORT);
+    chooseOption("On");
+    await waitFor(() => {
+      expect(state.hasAttribute("disabled")).toBe(false);
+      expect(state.textContent).toBe("On");
+    });
+
+    expect(opsOf(server, "bindings.state").map(({ write }) => write)).toEqual([
+      { ...BOT, bindingId: "own", paused: true, updatedAt: STAMP },
+      { ...BOT, bindingId: "own", paused: false, updatedAt: LATER },
+    ]);
+    expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+
+  it("says On with nothing to press where the server can't turn one off", async () => {
+    const server = triggerServer();
+    server.state.supportsPause = false;
+    const panel = await openPanel(server, userEvent.setup());
+    await within(panel).findByText(SUPPORT);
+
+    expect(heard(panel)[0]).toBe(`${SUPPORT}${NAME}On`);
+    const list = within(panel).getByRole("list", { name: "What it hears" });
+    expect(within(list).queryByRole("combobox")).toBeNull();
+  });
+});
+
+describe("the issues with somewhere of their own to go", () => {
+  it("are listed with who gets them, no level, and the rest after them", async () => {
+    const server = ownAppServer(EVERYWHERE);
+    server.state.places = placesPage({
+      places: [
+        placeRow({
+          place: "10001",
+          kind: "issue",
+          name: "SUP-7 Slow search",
+          receiverChatId: "agent-1",
+        }),
+        placeRow({
+          place: "10002",
+          kind: "issue",
+          name: "SUP-8 Typo",
+          setBy: { how: "set", name: "Ana" },
+        }),
+      ],
+      threads: [
+        placeRow({
+          place: "10003",
+          thread: "T1",
+          kind: "issue",
+          name: "SUP-9 Login broken",
+          inPlace: "Support",
+          receiverChatId: "thread-1",
+        }),
+      ],
+    });
+    const panel = await openPanel(server, userEvent.setup());
+    await within(panel).findByText("SUP-7 Slow search");
+
+    const [placeLine, threadLine, ...rest] = heard(panel);
+    expect(placeLine).toMatch(/^SUP-7 Slow search.*Release fixer$/u);
+    expect(threadLine).toMatch(/^SUP-9 Login broken.*Its own thread$/u);
+    expect(rest).toEqual([`Everywhere else${NAME} · Issues where it’s called`]);
+    const list = within(panel).getByRole("list", { name: "What it hears" });
+    expect(within(list).queryByRole("combobox")).toBeNull();
+  });
+});
+
+describe("where it answers", () => {
+  /** Opens the menu of "Where" once it reads `label` and no save holds it. */
+  async function openWhere(
+    panel: HTMLElement,
+    user: UserEvent,
+    label: string,
+  ): Promise<HTMLElement> {
+    const where = await within(panel).findByRole("button", {
+      name: `Where: ${label}`,
+    });
+    await waitFor(() => expect(where.hasAttribute("disabled")).toBe(false));
+    await user.click(where);
+    return screen.findByRole("menu");
+  }
+
+  async function press(
+    menu: HTMLElement,
+    user: UserEvent,
+    project: string,
+  ): Promise<void> {
+    await user.click(
+      await within(menu).findByRole("menuitemcheckbox", { name: project }),
+    );
+  }
+
+  function savedScopes(server: Server) {
+    return opsOf(server, "mentions.update").map(({ write }) => write);
+  }
+
+  function scopes(scopeKeys: readonly string[]) {
+    return { ...BOT, provider: "jira", installKey: JIRA_APP_KEY, scopeKeys };
+  }
+
+  it("is every project until some are ticked", async () => {
+    const server = ownAppServer(EVERYWHERE);
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user);
+
+    const menu = await openWhere(panel, user, "All projects");
+    await within(menu).findByRole("menuitemcheckbox", { name: "Support" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitemcheckbox")
+        .map((item) => [item.textContent, isChecked(item)]),
+    ).toEqual([
+      ["All projects", true],
+      ["Support", false],
+      ["Sales", false],
+    ]);
+    await press(menu, user, "Support");
+    await press(await openWhere(panel, user, "Support"), user, "Sales");
+
+    await within(panel).findByRole("button", {
+      name: "Where: Support, Sales",
+    });
+    expect(savedScopes(server)).toEqual([
+      scopes(["project:1"]),
+      scopes(["project:1", "project:2"]),
+    ]);
+  });
+
+  it.each([
+    { how: "the last one is unticked", item: "Support" },
+    { how: "“All projects” is pressed", item: "All projects" },
+  ])("is every project again when $how", async ({ item }) => {
+    const server = ownAppServer(ONLY_SUPPORT);
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user);
+
+    await press(await openWhere(panel, user, "Support"), user, item);
+
+    await waitFor(() => {
+      expect(server.state.mentions).toEqual([
+        { provider: "jira", ...EVERYWHERE },
+      ]);
+    });
+    await within(panel).findByRole("button", { name: "Where: All projects" });
+    expect(savedScopes(server)).toEqual([scopes(["all"])]);
+  });
+
+  it("asks for the projects past the first page and keeps the menu open", async () => {
+    const server = ownAppServer(EVERYWHERE);
+    server.state.optionsByScopeKind = null;
+    server.state.options = [{ key: "project:1", label: "Support" }];
+    server.state.moreOptions = [{ key: "project:2", label: "Sales" }];
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user);
+
+    const menu = await openWhere(panel, user, "All projects");
+    await user.click(
+      await within(menu).findByRole("menuitem", { name: "Show more" }),
+    );
+
+    await within(menu).findByRole("menuitemcheckbox", { name: "Sales" });
+  });
+
+  it("says so when the projects can't be read", async () => {
+    const server = ownAppServer(ONLY_SUPPORT);
+    server.state.optionsClosed = [JIRA_APP_KEY];
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user);
+
+    const menu = await openWhere(panel, user, "A project");
+
+    expect((await within(menu).findByRole("alert")).textContent).toBe(
+      "Couldn’t load projects.",
+    );
+  });
+});

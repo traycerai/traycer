@@ -95,7 +95,8 @@ function withoutRetiredNames(
   }));
 }
 
-function useMentionReads(bot: ConnectorBotKey) {
+/** What the server says about the bot's mentions, as stored. */
+export function useMentionReads(bot: ConnectorBotKey) {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
   const descriptors = useBotTriggerDescriptorsQuery(bot, true);

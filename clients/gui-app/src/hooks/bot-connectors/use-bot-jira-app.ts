@@ -91,7 +91,7 @@ export interface BotJiraApp {
   /** Says which of the Jira sites it was installed in is the person's. */
   readonly confirm: (installKey: string, siteUrl: string) => void;
   /** Ends it, or cancels. Null when another write already holds the row. */
-  readonly disconnect: (installKey: string) => Promise<void> | null;
+  readonly disconnect: (installKey: string) => Promise<boolean> | null;
   readonly openPage: (url: string) => void;
   /** Forgets the trouble in this app. The server keeps its own. */
   readonly dismiss: () => void;
@@ -174,6 +174,16 @@ function botJiraAppQueryOptions(
     retry: retryBotConnectorRead,
     staleTime: ({ state }) => (waits(state.data) ? 0 : JIRA_APP_STALE_MS),
   });
+}
+
+/**
+ * The installation of the bot's own app in Jira, under the row's read. Null
+ * while that loads, and for a bot that has none.
+ */
+export function useJiraAppInstallKey(bot: ConnectorBotKey): string | null {
+  const viewer = useBotConnectorViewer();
+  const { data } = useQuery(botJiraAppQueryOptions(viewer, bot));
+  return data?.state === "connected" ? data.installKey : null;
 }
 
 /**
@@ -429,13 +439,14 @@ export function useBotJiraApp(args: {
       const state = data?.state;
       setFailed(null);
       return mutateAsync({ op: "disconnect", installKey }).then(
-        () => undefined,
+        () => true,
         () => {
           if (mounted() && liveBot.current === botKey && state !== undefined)
             setFailed({
               op: "disconnect",
               snapshot: writeSnapshot(botKey, state, installKey),
             });
+          return false;
         },
       );
     },

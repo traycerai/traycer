@@ -8,12 +8,14 @@ import type {
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { ChannelSubmenu } from "@/components/task-bots/bot-channels/channel-submenu";
+import { JiraListening } from "@/components/task-bots/bot-channels/jira-listening";
 import { ListeningLevelSelect } from "@/components/task-bots/bot-channels/listening/listening-level-select";
 import {
   rowName,
   threadPlace,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
 import { ListeningRow } from "@/components/task-bots/bot-channels/listening/listening-row";
+import { LISTENING_WORDS } from "@/components/task-bots/bot-channels/listening/listening-names";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import { BotEditorOverlay } from "@/components/task-bots/bot-editor-overlay";
 import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
@@ -52,7 +54,10 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   const { bot, provider, anchor, locked, onClose } = props;
   const phone = useBotEditorSheet();
   const [view, setView] = useState<"opened" | "all" | "returned">("opened");
-  const name = `Listening in ${connectorProviderLabel(provider)}`;
+  // Jira's boards title the panel by the service and draw a body of their own.
+  const jira = provider === "jira";
+  const service = connectorProviderLabel(provider);
+  const name = jira ? service : `Listening in ${service}`;
   const all = view === "all";
   const back = all ? (
     // A finger's target, without making the header taller or its title start
@@ -84,7 +89,7 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
       <span className="truncate">{name}</span>
     </span>
   );
-  const body = all ? (
+  const places = all ? (
     <AllPlaces bot={bot} provider={provider} locked={locked} />
   ) : (
     <>
@@ -98,6 +103,7 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
       />
     </>
   );
+  const body = jira ? <JiraListening bot={bot} locked={locked} /> : places;
   if (phone)
     return (
       <BotEditorOverlay leading={back} title={title} onClose={onClose}>
@@ -189,7 +195,13 @@ function Places(
       )}
     >
       {props.rows.map((row) => (
-        <ListeningRow key={rowKey(row)} bot={bot} row={row} dense={dense}>
+        <ListeningRow
+          key={rowKey(row)}
+          bot={bot}
+          row={row}
+          dense={dense}
+          words={LISTENING_WORDS}
+        >
           <ListeningLevelSelect
             bot={bot}
             provider={provider}

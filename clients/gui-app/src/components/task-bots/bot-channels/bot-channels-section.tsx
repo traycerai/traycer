@@ -533,6 +533,23 @@ function jiraAppOutage({ query }: BotChannelsForm["jiraApp"]): boolean {
   return query.data === undefined && query.isError && isOutage(query.error);
 }
 
+/** Stands beside the shared connection's switch. */
+function OwnNameButton(props: {
+  readonly jiraApp: BotChannelsForm["jiraApp"];
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      className="relative"
+      onClick={props.jiraApp.connect}
+    >
+      {JIRA_APP_COPY.ownName}
+    </Button>
+  );
+}
+
 function jiraUnreadRow(
   jiraApp: BotChannelsForm["jiraApp"],
   service: MentionService | undefined,
@@ -709,6 +726,21 @@ function ChannelList(
         then();
       }),
   });
+  const jiraListening = useBotListening({
+    bot: form.bot,
+    provider: "jira",
+    connected:
+      form.jiraApp.query.data === undefined
+        ? null
+        : form.jiraApp.query.data.state === "connected",
+    disabled: props.disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
     return {
@@ -852,6 +884,15 @@ function ChannelList(
       ),
     };
   }
+  /**
+   * The shared connection's row. A bot in Jira by its own name has one row
+   * there, so it draws none.
+   */
+  function sharedJiraRow(service: MentionService, offer: ReactNode): ReactNode {
+    if (form.jiraApp.query.data?.state === "connected") return null;
+    const shared = mentionRow(service, offer);
+    return shared !== null && "row" in shared ? shared.row : null;
+  }
   /** Its own name in Jira, and today's connection until that has succeeded. */
   function jiraRow(): ListedService | AddableService | null {
     const { jiraApp } = form;
@@ -868,29 +909,19 @@ function ChannelList(
       ? "installKey" in data
       : jiraAppStands(jiraApp) || !(form.canEdit || answers);
     if (!stands && !answers) return addable("jira", locked, jiraApp.connect);
-    const offer =
-      stands || locked ? null : (
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          className="relative"
-          onClick={jiraApp.connect}
-        >
-          {JIRA_APP_COPY.ownName}
-        </Button>
-      );
-    const shared = answers ? mentionRow(service, offer) : null;
+    const offer = stands || locked ? null : <OwnNameButton jiraApp={jiraApp} />;
+    const shared = answers ? sharedJiraRow(service, offer) : null;
     return {
       provider: "jira",
       row: (
         <>
-          {shared !== null && "row" in shared ? shared.row : null}
+          {shared}
           {stands ? (
             <JiraAppChannel
               hostId={props.hostId}
               jiraApp={jiraApp}
               may={{ add: !locked, remove: !removeLocked }}
+              menu={jiraListening.menu}
             />
           ) : null}
         </>
@@ -948,6 +979,9 @@ function ChannelList(
       ) : null}
       {listening.panel === null ? null : (
         <BotListeningPanel {...listening.panel} />
+      )}
+      {jiraListening.panel === null ? null : (
+        <BotListeningPanel {...jiraListening.panel} />
       )}
       {active === undefined ? null : (
         <ChannelSheet
