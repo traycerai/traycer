@@ -1,3 +1,5 @@
+import type { DiscordAdminLinkCreate } from "@traycer/protocol/environment/connector-discord-pages";
+
 export const environmentQueryKeys = {
   gitlabProjectChoices: (environmentId: string, viewerId: string) =>
     ["environment", "gitlab-project-choices", environmentId, viewerId] as const,
@@ -11,6 +13,16 @@ export const environmentQueryKeys = {
       environmentId,
       userId,
       viewerId,
+    ] as const,
+  /** What to send to a Discord server's admin, for one bot that waits. */
+  discordAdminMessage: (viewerId: string, waiting: DiscordAdminLinkCreate) =>
+    [
+      "environment",
+      "discord-admin-message",
+      viewerId,
+      waiting.environmentId,
+      waiting.waitingId,
+      waiting.botName,
     ] as const,
   /** The person's own GitHub link, which belongs to no environment. */
   githubPersonLink: (viewerId: string) =>

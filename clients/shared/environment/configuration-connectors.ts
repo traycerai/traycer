@@ -1,4 +1,9 @@
 import {
+  DISCORD_ADMIN_LINK_USER_PATH,
+  discordAdminLinkSchema,
+  type DiscordAdminLinkCreate,
+} from "@traycer/protocol/environment/connector-discord-pages";
+import {
   connectorInstallListResponseReaderSchema,
   connectorInstallProvidersResponseReaderSchema,
   connectorInstallStartBodySchema,
@@ -280,6 +285,23 @@ export async function unlinkGithubPerson(
     "unlink",
   );
   parseSettings(answer, githubPersonLinkDeleteResponseReaderSchema);
+}
+
+/**
+ * What a person sends to a Discord server's admin, for a bot that waits there.
+ * It has a link in it that works for days, so it belongs in no log.
+ */
+export async function readDiscordAdminMessage(
+  cloud: EnvironmentCloud,
+  waiting: DiscordAdminLinkCreate,
+): Promise<string> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    DISCORD_ADMIN_LINK_USER_PATH,
+    waiting,
+  );
+  return parseSettings(answer, discordAdminLinkSchema.strip()).message;
 }
 
 /**
