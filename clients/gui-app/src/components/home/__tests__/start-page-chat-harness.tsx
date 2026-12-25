@@ -141,6 +141,8 @@ export interface StartPageHost {
   readonly traycerProfiles: () => ProviderCliState["profiles"];
   /** Whether it has answered with its models; a send waits for them. */
   readonly listsModels: () => boolean;
+  /** Whether the person chose the account the draft's settings run on. */
+  readonly accountChosen: boolean;
 }
 
 export const ACCEPTING_HOST: StartPageHost = {
@@ -149,6 +151,7 @@ export const ACCEPTING_HOST: StartPageHost = {
   beside: null,
   traycerProfiles: () => [],
   listsModels: () => true,
+  accountChosen: true,
 };
 
 export interface StartPageHarness {
@@ -383,6 +386,7 @@ export async function mountStartPage(
       harnessId: "traycer",
       model: MODEL.slug,
     },
+    ...(host.accountChosen ? {} : { accountFollowsDefault: true as const }),
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: false,
     returnedSandbox: null,

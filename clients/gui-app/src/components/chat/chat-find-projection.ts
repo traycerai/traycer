@@ -1,4 +1,4 @@
-import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import {
@@ -102,6 +102,7 @@ import { isCourierLine } from "@/components/courier/courier-lines";
 import type { CourierNames } from "@/components/courier/use-courier-names";
 import type { ThreadOpening } from "@/components/courier/use-thread-opening";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
+import { rowsNamedOn } from "@/components/courier/courier-transcript-projection";
 import {
   questionBodyFindUnitId,
   questionLabelFindUnitId,
@@ -142,8 +143,9 @@ export interface ChatFindRow {
   /**
    * The persisted records this row renders - the row id for a user row; for
    * an assistant slice every record its turn folds (`turnMessageIds`), or
-   * the one `persistentMessageId`. What an index hit names, so it is how a
-   * hydrated hit finds its rows.
+   * the one `persistentMessageId`, with those of the rows whose names its
+   * first line took in. What an index hit names, so it is how a hydrated hit
+   * finds its rows.
    */
   readonly recordIds: ReadonlyArray<string>;
   readonly units: ReadonlyArray<ChatFindUnit>;
@@ -244,9 +246,9 @@ export function buildChatFindRows(
       : chatFindUnitsForMessage(message, promotedToolBlockIds, reading);
     return {
       messageId: message.id,
-      recordIds: message.turnMessageIds ?? [
-        message.persistentMessageId ?? message.id,
-      ],
+      recordIds: [message, ...rowsNamedOn(message)].flatMap(
+        (row) => row.turnMessageIds ?? [row.persistentMessageId ?? row.id],
+      ),
       units,
     };
   });
@@ -434,6 +436,10 @@ export function buildSubagentChatFindRows(
       ],
     },
   ];
+}
+
+export function chatFindGoalUnitId(blockId: string): string {
+  return `goal:${blockId}`;
 }
 
 export function chatFindA2ASendBodyUnitId(segmentId: string): string {
@@ -1121,6 +1127,9 @@ function segmentSearchUnits(
   if (segment.kind === "interview") {
     return interviewSearchUnits(segment, reading);
   }
+  if (segment.kind === "autonomous_resume") {
+    return goalUnits(segment, parentChain);
+  }
   if (segment.kind === "subagent") {
     const renderId = segment.id;
     return subagentSegmentSearchUnits({
@@ -1177,6 +1186,22 @@ function segmentSearchUnits(
     }),
     segment.kind === "text" ? nextStepsSearchUnit(segment, parentChain) : null,
   ]);
+}
+
+/** The goals a turn was started for, which the person wrote. */
+function goalUnits(
+  segment: Extract<MessageSegment, { kind: "autonomous_resume" }>,
+  owningChain: ReadonlyArray<ChatCollapsibleKey>,
+): ReadonlyArray<ChatFindUnit> {
+  return compactUnits(
+    segment.triggers.map(({ blockId, codexGoal }) =>
+      chatFindUnit({
+        unitId: chatFindGoalUnitId(blockId),
+        text: searchableLine(codexGoal?.objective ?? ""),
+        owningChain,
+      }),
+    ),
+  );
 }
 
 /** A decided approval's line, and the reason under it, which a match opens. */
@@ -1371,7 +1396,7 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   )
     return [];
   // So does a dashboard preview: what it says is read live.
-  if (dashboardPreviewRequestId(segment) !== null) return [];
+  if (dashboardPreviewCall(segment) !== null) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];

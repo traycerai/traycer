@@ -2,6 +2,7 @@
  * Typed fakes for CLI task placement and sandbox tests. No live cloud,
  * credentials, or transport.
  */
+import { vi } from "vitest";
 import type { TraycerTeamSubscription } from "@traycer/protocol/auth";
 import type {
   SandboxCatalogue,
@@ -13,6 +14,7 @@ import {
   AUTHENTICATED_USER_FIXTURE_ID,
   createAuthenticatedUserFixture,
 } from "../../../../shared/test-fixtures/authenticated-user";
+import type { Output } from "../../runner/output";
 import { checkedTaskBearer, type TaskCloud } from "../task-placement";
 
 const FIXTURE_AT = new Date("2024-01-01T00:00:00Z");
@@ -64,6 +66,16 @@ export function sandboxCatalogue(): SandboxCatalogue {
         ],
       },
     ],
+  };
+}
+
+export function recordingOutput(): Output {
+  return {
+    progress: vi.fn(),
+    human: vi.fn(),
+    humanRequired: vi.fn(),
+    emitResult: vi.fn(),
+    emitError: vi.fn(),
   };
 }
 

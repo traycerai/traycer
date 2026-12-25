@@ -23,6 +23,7 @@ import {
   type AppLogValue,
 } from "@/lib/logger";
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
+import { UnaskedFirstPageReadError } from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
 import { UnsupportedHistoryFilterError } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
@@ -124,6 +125,100 @@ class AppQueryClient extends QueryClient {
   }
 }
 
+const QUERY_ERROR_LOG_WINDOW_MS = 60_000;
+const MAX_QUERY_ERROR_LOG_QUERIES = 512;
+const MAX_QUERY_ERROR_CODES_PER_QUERY = 8;
+
+interface QueryErrorLogEntry {
+  lastLoggedAt: number;
+  suppressedCount: number;
+}
+
+function errorLogCode(error: unknown): string {
+  if (error instanceof HostRpcError) return error.code;
+  if (error instanceof Error) {
+    const code = "code" in error ? error.code : undefined;
+    if (typeof code === "string" && /^[A-Za-z0-9_.:-]+$/.test(code)) {
+      return code;
+    }
+    return error.name;
+  }
+  return typeof error;
+}
+
+/**
+ * Suppresses repeated `[query] request failed` warnings for the same
+ * `(queryHash, code)` within {@link QUERY_ERROR_LOG_WINDOW_MS}. The first
+ * failure logs immediately in full; repeats report their `suppressedCount`
+ * when the window elapses or when the query recovers. Keys stay internal and
+ * are never logged because some query keys carry account identities.
+ */
+function createQueryErrorLogSuppressor() {
+  const byQuery = new Map<string, Map<string, QueryErrorLogEntry>>();
+
+  function touchQuery(queryHash: string): Map<string, QueryErrorLogEntry> {
+    let byCode = byQuery.get(queryHash);
+    if (byCode !== undefined) {
+      byQuery.delete(queryHash);
+      byQuery.set(queryHash, byCode);
+      return byCode;
+    }
+    if (byQuery.size >= MAX_QUERY_ERROR_LOG_QUERIES) {
+      const oldest = byQuery.keys().next().value;
+      if (oldest !== undefined) byQuery.delete(oldest);
+    }
+    byCode = new Map<string, QueryErrorLogEntry>();
+    byQuery.set(queryHash, byCode);
+    return byCode;
+  }
+
+  return {
+    recordError(
+      queryHash: string,
+      code: string,
+      nowMs: number,
+    ): { readonly shouldLog: boolean; readonly suppressedCount: number } {
+      const byCode = touchQuery(queryHash);
+      const existing = byCode.get(code);
+      if (existing === undefined) {
+        if (byCode.size >= MAX_QUERY_ERROR_CODES_PER_QUERY) {
+          const oldestCode = byCode.keys().next().value;
+          if (oldestCode !== undefined) byCode.delete(oldestCode);
+        }
+        byCode.set(code, { lastLoggedAt: nowMs, suppressedCount: 0 });
+        return { shouldLog: true, suppressedCount: 0 };
+      }
+      if (nowMs - existing.lastLoggedAt < QUERY_ERROR_LOG_WINDOW_MS) {
+        existing.suppressedCount += 1;
+        return { shouldLog: false, suppressedCount: existing.suppressedCount };
+      }
+      const suppressedCount = existing.suppressedCount;
+      existing.lastLoggedAt = nowMs;
+      existing.suppressedCount = 0;
+      return { shouldLog: true, suppressedCount };
+    },
+
+    clearQuery(queryHash: string): ReadonlyArray<{
+      readonly code: string;
+      readonly suppressedCount: number;
+    }> {
+      const byCode = byQuery.get(queryHash);
+      if (byCode === undefined) return [];
+      byQuery.delete(queryHash);
+      const suppressed: Array<{
+        readonly code: string;
+        readonly suppressedCount: number;
+      }> = [];
+      for (const [code, entry] of byCode) {
+        if (entry.suppressedCount > 0) {
+          suppressed.push({ code, suppressedCount: entry.suppressedCount });
+        }
+      }
+      return suppressed;
+    },
+  };
+}
+
 /**
  * Builds a `QueryClient` with the app's production configuration. Exported
  * (rather than only the singleton below) so integration tests can run against
@@ -133,16 +228,36 @@ class AppQueryClient extends QueryClient {
  * different behavior than production.
  */
 export function createAppQueryClient(): QueryClient {
+  const errorLogSuppressor = createQueryErrorLogSuppressor();
   const client = new AppQueryClient({
     queryCache: new AppQueryCache({
       onError: (error, query) => {
+        const decision = errorLogSuppressor.recordError(
+          query.queryHash,
+          errorLogCode(error),
+          Date.now(),
+        );
+        if (!decision.shouldLog) return;
         appLogger.warn("[query] request failed", {
           queryKey: summarizeQueryKey(query.queryKey),
           failureCount: query.state.fetchFailureCount,
           fetchStatus: query.state.fetchStatus,
           status: query.state.status,
           error: describeRequestError(error),
+          ...(decision.suppressedCount > 0
+            ? { suppressedCount: decision.suppressedCount }
+            : {}),
         });
+      },
+      onSuccess: (_data, query) => {
+        const suppressed = errorLogSuppressor.clearQuery(query.queryHash);
+        for (const entry of suppressed) {
+          appLogger.info("[query] request recovered", {
+            queryKey: summarizeQueryKey(query.queryKey),
+            errorCode: entry.code,
+            suppressedCount: entry.suppressedCount,
+          });
+        }
       },
     }),
     mutationCache: new AppMutationCache({
@@ -166,7 +281,8 @@ export function createAppQueryClient(): QueryClient {
         // The History fetcher's two admission refusals are terminal for the
         // same reason as each other: a retry would start another full
         // request-context wait, or re-ask a store that will refuse the
-        // withdrawn verdict again. A lasting refusal (signed out, no access, a
+        // withdrawn verdict again. A list read nobody asked for has its reader's
+        // next read for a retry. A lasting refusal (signed out, no access, a
         // host that cannot serve the call) answers the same at once, so it
         // surfaces on its first answer too.
         retry: (failureCount, error) =>
@@ -174,6 +290,7 @@ export function createAppQueryClient(): QueryClient {
           !(error instanceof RetryableTransportError) &&
           !(error instanceof CloudEpicTasksRequestContextTimeoutError) &&
           !(error instanceof CloudEpicTasksVerdictWithdrawnError) &&
+          !(error instanceof UnaskedFirstPageReadError) &&
           !(error instanceof UnsupportedHistoryFilterError) &&
           failureCount < 1,
         refetchOnWindowFocus: false,

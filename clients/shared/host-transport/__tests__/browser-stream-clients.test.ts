@@ -30,6 +30,7 @@ import type {
 } from "../ws-stream-factory";
 import { BrowserScreencastStreamClient } from "../browser-screencast-stream-client";
 import { BrowserSessionsStreamClient } from "../browser-sessions-stream-client";
+import { FakeStreamClient } from "../__testing__/fake-stream-client";
 import type {
   StreamCloseReason,
   StreamConnectionStatus,
@@ -100,11 +101,13 @@ const PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL: Extract<
   issuedAt: 1_000,
   removalId: "primary-removal-1",
   removalsOnly: false,
+  justUsed: false,
 };
 /** The same delta as a line that answers no removal takes it: unnamed. */
 const {
   removalId: _removalId,
   removalsOnly: _removalsOnly,
+  justUsed: _justUsedOnLatest,
   ...PRIMARY_DELTA_UNNAMED
 } = PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL;
 
@@ -341,6 +344,29 @@ describe("BrowserSessionsStreamClient", () => {
     stream.close();
     stream.sendClientFrame(CLOSE_TAB_FRAME);
     expect(sockets[0].textSent).toHaveLength(beforeClose + 1);
+  });
+
+  it("reports sendsFingerPairs only from browser.sessions 2.13, and not before a version is negotiated", () => {
+    const wsStreamClient = new FakeStreamClient(false);
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient,
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    const session = wsStreamClient.sessions[0];
+    if (session === undefined) throw new Error("expected a subscribed session");
+
+    expect(stream.sendsFingerPairs()).toBe(false);
+
+    session.negotiatedSchemaVersion = { major: 2, minor: 12 };
+    expect(stream.sendsFingerPairs()).toBe(false);
+
+    session.negotiatedSchemaVersion = { major: 2, minor: 13 };
+    expect(stream.sendsFingerPairs()).toBe(true);
+    stream.close();
   });
 });
 
@@ -893,7 +919,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 12 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 14 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -1089,7 +1115,7 @@ describe("browser.sessions epic scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 12 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 14 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -1636,11 +1662,16 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
       hasBinaryPayload: false,
       ...snapshotPayload,
     };
-    const deltaFrame: BrowserSessionsClientFrame = {
+    const deltaFrame: Extract<
+      BrowserSessionsClientFrame,
+      { kind: "remotePartitionCookiesDelta" }
+    > = {
       kind: "remotePartitionCookiesDelta",
       hasBinaryPayload: false,
       ...deltaPayload,
+      justUsed: false,
     };
+    const { justUsed: _justUsed, ...deltaFrameBefore214 } = deltaFrame;
     const forgetFrame: BrowserSessionsClientFrame = {
       kind: "forgetRemotePartitionCookies",
       hasBinaryPayload: false,
@@ -1727,7 +1758,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(stream25.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
       false,
     );
-    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload, false)).toBe(
+      false,
+    );
     expect(stream25.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
       false,
     );
@@ -1748,7 +1781,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(stream25.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
       false,
     );
-    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream25.sendRemotePartitionCookiesDelta(deltaPayload, false)).toBe(
+      false,
+    );
     expect(stream25.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
       false,
     );
@@ -1808,7 +1843,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(stream26.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
       true,
     );
-    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(true);
+    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload, false)).toBe(
+      true,
+    );
     expect(stream26.sendForgetRemotePartitionCookies(forgetPayload)).toBe(true);
     expect(stream26.sendRemotePartitionReleaseFlushed(releasePayload)).toBe(
       true,
@@ -1857,7 +1894,9 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     expect(stream26.sendRemotePartitionCookiesSnapshot(snapshotPayload)).toBe(
       false,
     );
-    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(false);
+    expect(stream26.sendRemotePartitionCookiesDelta(deltaPayload, false)).toBe(
+      false,
+    );
     expect(stream26.sendForgetRemotePartitionCookies(forgetPayload)).toBe(
       false,
     );
@@ -1879,10 +1918,12 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     });
     completeHandshakeAtBrowserSessionsMinor(sockets27[0], 7);
     const sentBefore27 = sockets27[0].textSent.length;
-    expect(stream27.sendRemotePartitionCookiesDelta(deltaPayload)).toBe(true);
+    expect(stream27.sendRemotePartitionCookiesDelta(deltaPayload, false)).toBe(
+      true,
+    );
     expect(stream27.sendForgetRemotePartitionCookies(forgetPayload)).toBe(true);
     expect(sockets27[0].textSent.slice(sentBefore27).map(parseSent)).toEqual([
-      deltaFrame,
+      deltaFrameBefore214,
       forgetFrame,
     ]);
     stream27.close();
@@ -1913,8 +1954,92 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
         removedKeys: [{ domain: "example.com", name: "later", path: "/" }],
       },
     ]);
-    expect(sentAtMinor(7)).toEqual([PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL]);
+    const { justUsed: _justUsed, ...primaryDeltaBefore214 } =
+      PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL;
+    expect(sentAtMinor(7)).toEqual([primaryDeltaBefore214]);
   });
+});
+
+describe("browser.sessions@2.14 field gate", () => {
+  const frames: ReadonlyArray<{
+    readonly frame: BrowserSessionsClientFrame;
+    readonly field: string;
+  }> = [
+    {
+      field: "inUse",
+      frame: {
+        kind: "electronTabState",
+        hasBinaryPayload: false,
+        registrationId: "reg-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        url: "https://example.com/",
+        title: null,
+        status: "ready",
+        viewed: true,
+        userActivated: false,
+        inUse: true,
+      },
+    },
+    { field: "justUsed", frame: PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL },
+    {
+      field: "justUsed",
+      frame: {
+        kind: "remotePartitionCookiesDelta",
+        hasBinaryPayload: false,
+        domain: "example.com",
+        cookies: [],
+        removedKeys: [],
+        capturedAt: 1_000,
+        removalId: null,
+        justUsed: true,
+      },
+    },
+    {
+      field: "importedSites",
+      frame: {
+        kind: "primaryProfileCaptured",
+        hasBinaryPayload: false,
+        requestId: "capture-1",
+        storageState: null,
+        status: "unavailable",
+        reason: null,
+        importedSites: ["example.com"],
+      },
+    },
+  ];
+
+  function sentAtMinor(
+    minor: number,
+    frame: BrowserSessionsClientFrame,
+  ): Record<string, unknown> {
+    const { factory, sockets } = makeFactory();
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame(frame);
+    const sent = sockets[0].textSent.slice(sentBefore).map(parseSent);
+    stream.close();
+    expect(sent).toHaveLength(1);
+    return sent[0];
+  }
+
+  it.each(frames)(
+    "sends $field on $frame.kind to a 2.14 home and not to a 2.13 one",
+    ({ frame, field }) => {
+      expect(sentAtMinor(14, frame)).toHaveProperty(field);
+      const older = sentAtMinor(13, frame);
+      expect(older).toMatchObject({ kind: frame.kind });
+      expect(older).not.toHaveProperty(field);
+    },
+  );
 });
 
 describe("a host offering the browser streams only at @1", () => {

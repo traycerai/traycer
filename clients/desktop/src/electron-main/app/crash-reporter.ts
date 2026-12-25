@@ -1,7 +1,7 @@
 import { app, BrowserWindow, crashReporter } from "electron";
 import * as SentryElectron from "@sentry/electron/main";
 import { config } from "../../config";
-import { log } from "./logger";
+import { log, stopPrintingToClosedOutputs } from "./logger";
 import { isSentryEnabled, markSentryEnabled } from "./crash-reporter-state";
 import { desktopSentryBeforeSend } from "./crash-reporter-guest-scope";
 import { reduceConsoleBreadcrumbInPlace } from "@traycer-clients/shared/platform/console-breadcrumb";
@@ -325,6 +325,7 @@ function recoverCrashedRenderer(
  * before any window or menu can dispatch.
  */
 export function installGlobalErrorHandlers(): void {
+  stopPrintingToClosedOutputs();
   process.on("uncaughtException", (err, origin) => {
     log.error("[crash-reporter] uncaughtException", { origin, err });
     if (isSentryEnabled()) {

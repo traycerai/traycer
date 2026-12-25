@@ -108,6 +108,7 @@ import {
   reconcileSnapshotChange,
   reconcileTurnSettled,
   PERSON_REACTION_NOT_SENT_MESSAGE,
+  type LostSends,
   type ReturnedDraftSend,
   sweepStalePendingActions,
   SEND_RESTORED_NOTICE_CODE,
@@ -137,6 +138,7 @@ import {
   type RuntimeEnvironment,
 } from "@traycer-clients/shared/replica-runtime";
 import { NO_TRANSCRIPT_BASELINE } from "@/stores/chats/chat-announcements";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-transcript/row-context";
 import {
@@ -209,6 +211,7 @@ import {
   hydratedRecords,
   holdsActiveTurnAssistantMessage,
   hydratedRowContext,
+  historyPageStart,
   isOrdinalSeated,
   isStaleSnapshotEpoch,
   isTailHydrated,
@@ -228,30 +231,51 @@ import {
   refreshSeatedRows,
   restreamBodyObservations,
   retireRows,
+  rowsContinueTurn,
+  rowsTakingPlace,
+  takesNoPlace,
   refreshDeferredTurn,
   skeletonOrdinalByRowId,
   streamWindowMessage,
   touchTranscriptRange,
+  transcriptIndexOf,
   transcriptHydrationGaps,
+  transcriptTailEnd,
   turnsReachedBy,
   updateWindowMessage,
   withholdOvertakenUnavailableProof,
   updatedPositionalBodyOrdinals,
   withholdUnavailableProofForTurn,
+  windowInIndex,
+  withNewestRowToAskFor,
+  withoutClassedOnlyRows,
   TRANSCRIPT_WINDOW_MAX_BYTES,
+  type ExchangePeerIds,
   type InterviewSeatAuthority,
   type SnapshotInterviewSeatAuthority,
   type OrdinalRange,
   type RangeBodyAuthority,
   type RecordLedger,
   type RewrittenRows,
+  type TranscriptIndex,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import {
+  createChatTranscriptViews,
+  type ChatTranscriptViews,
+  type OwnedChatTranscriptViews,
+  type TranscriptWindowStore,
+} from "@/stores/chats/chat-transcript-views";
+import { transcriptWindowCallbacks } from "@/stores/chats/transcript-window-callbacks";
 import {
   RANGE_RECORD_CACHE_MAX_BYTES,
   createRangeRecordCache,
   type RangeDeclaration,
 } from "@/stores/chats/range-record-cache";
+import {
+  missingFocusedRows,
+  olderFocusedPage,
+} from "@/stores/chats/older-focused-rows";
 import { validateRangeAnswer } from "@/stores/chats/range-answer-validation";
 import {
   createRetiredRangeReads,
@@ -265,6 +289,7 @@ import {
   rememberSkeletonForResume,
   type SkeletonResumeCacheKey,
 } from "@/stores/chats/skeleton-resume-cache";
+import type { BudgetHolderId } from "@traycer-clients/shared/replica-runtime";
 import { ensureProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import {
   createChatOwnedStateAccount,
@@ -380,6 +405,13 @@ import {
   type JsonContent,
 } from "@traycer/protocol/common/registry";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import {
+  dropUnsentMessages,
+  keepUnsentMessage,
+  readUnsentMessage,
+  unsentFolders,
+  type UnsentMessage,
+} from "@/stores/chats/unsent-message-store";
 import type { Attachment } from "@/lib/composer/types";
 import type { SendableContent } from "@/lib/composer/message-files";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
@@ -391,6 +423,7 @@ import {
   registerContentRootSource,
   registerExtraImageRootSource,
 } from "@/lib/composer/landing-image-budget";
+import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { addWithFifoEviction } from "@/lib/bounded-set";
 import type { RuntimeApprovalDecision } from "@traycer/protocol/host/agent/gui/agent-runtime";
@@ -517,7 +550,12 @@ import {
   EVICTED_SEND_FAILED_MESSAGE,
   isEvictedChatRefusal,
 } from "@/lib/chats/evicted-chat-refusal";
-import { create, type StoreApi, type UseBoundStore } from "zustand";
+import {
+  create,
+  createStore,
+  type StoreApi,
+  type UseBoundStore,
+} from "zustand";
 
 import type {
   OpenChat,
@@ -584,6 +622,7 @@ export type ChatStreamClientHandle = Pick<
       | "historyFactProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
       | "accessPublicationProtocolSupported"
+      | "focusedIndexProtocolSupported"
     >
   >;
 
@@ -1304,6 +1343,12 @@ export interface PendingChatAction {
   readonly action: ChatOwnerActionFrame["kind"];
   readonly resumedDraftTake?: true;
   /**
+   * A send that has gone out before, by the reconnect's one resend or the
+   * person's Retry. Losing it, or a refusal, leaves the message in the chat
+   * as "Not sent" (`unsent-message-store`).
+   */
+  readonly resent?: true;
+  /**
    * Queue row targeted by a queue mutation - edit, cancel, reorder, steer,
    * abort-steer, settings update - and `null` for every other action. The
    * row's own in-flight state is derived from it (`queueItemsInFlight`), which
@@ -1803,6 +1848,9 @@ function countPreSnapshotRetry(
     reason: details?.reason ?? previous?.reason ?? null,
   };
 }
+
+/** What came of asking for a page: `"waiting"` sent nothing, and may later. */
+export type OlderFocusedRowsRead = "asked" | "waiting" | "done";
 
 export interface ChatSessionState {
   readonly sendWouldQueue?: boolean;
@@ -2758,6 +2806,8 @@ export interface ChatSessionState {
   completePassiveFollowBodyProof: (readerId: string) => void;
   /** See the implementation - holds a row hydrated for a surface that shows it. */
   holdTranscriptOrdinal: (ordinal: number) => () => void;
+  /** The same for a screen of rows, which are read together and let go together. */
+  holdTranscriptOrdinals: (ordinals: readonly number[]) => () => void;
   /** See the implementation - holds the scrolling reader's anchor row hydrated. */
   holdReaderTranscriptOrdinal: (ordinal: number) => () => void;
   /**
@@ -2807,9 +2857,44 @@ export interface ChatSessionState {
    * re-sent while the one in flight is unanswered.
    */
   reportVisibleTranscriptRange: (range: OrdinalRange | null) => void;
+  /**
+   * Asks once more for the rows this transcript waits for, its newest above
+   * all, without waiting out the answer that is overdue. That one still counts
+   * if it comes. A newest row the host called incomplete is asked for again too.
+   */
+  askAgainForMissingRows: () => void;
+  /**
+   * Asks for the next page of older rows of a Focused index ahead of the person,
+   * while the loaded rows take less than `limitBytes`. It sends nothing while
+   * another read is on its way, and no other read waits for its answer.
+   *
+   * `continues` says that the caller has asked for a page before. The next one
+   * is above that. A page that loaded none of its rows is asked for once more,
+   * and then the read is done, as it is once the app had to let loaded rows go:
+   * what does not come, or does not stay, would be asked for without end.
+   */
+  readOlderFocusedRows: (
+    limitBytes: number,
+    continues: boolean,
+  ) => OlderFocusedRowsRead;
+  /**
+   * Whether this transcript has all its reader waits for: the rows in view, the
+   * rows a jump, Find or an open question needs, and the page above the first
+   * view of a Focused index. The reads a running turn causes at the tail do not
+   * count, nor do the pages of {@link readOlderFocusedRows}. What loads behind
+   * the view on screen waits for this. Always `true` where the host serves no
+   * Focused index, as nothing loads behind then.
+   */
+  transcriptReadsSettled: boolean;
   sendMessage: (
     input: SendChatSessionMessageInput,
   ) => SentChatMessageAction | null;
+  /**
+   * Sends a "Not sent" message again as it first went out, with `content` its
+   * document and image bytes. It stays saved until the host has it. Answers
+   * whether it went out.
+   */
+  retryUnsentMessage: (messageId: string, content: SendableContent) => boolean;
   /**
    * Gives a seeded message that is not to be sent back to the composer, the way
    * a refused send comes back.
@@ -3268,6 +3353,17 @@ export interface ChatSessionStoreOptions {
   readonly openedByAddress?: boolean;
   /** This attempt starts as a probe until a live view takes over its open stream. */
   readonly backgroundRecovery?: boolean;
+  /**
+   * What lets this session hold the chat's Focused index and its full one at
+   * once (`chat-transcript-views.ts`). OPTIONAL: absent, the session has the
+   * one window it opens with and asks for the full index.
+   */
+  readonly transcriptViews?: {
+    /** The index the session's own stream asks for. */
+    readonly opensIn: TranscriptIndex;
+    /** Builds the stream of the window opened beside it. */
+    readonly streamClientFactory: ChatStreamClientFactory;
+  };
   readonly poolRead?: {
     readonly expectedOwnerUserId: string | null;
     readonly requiredHandshake?: PoolChatStreamHandshake;
@@ -3319,6 +3415,14 @@ interface StreamNotificationAttempt {
 export interface ChatSessionStoreHandle {
   readonly waitingTriggers?: WaitingTriggers;
   readonly savedSecrets?: SavedSecrets;
+  /** The windows of the chat's two views. Absent on a published copy. */
+  readonly transcripts?: ChatTranscriptViews | undefined;
+  /**
+   * Names the task's bots and threads to the chat's windows: a Focused index
+   * lists rows that only a message from one of them would make drawn. Absent on
+   * a published copy, which has no such index.
+   */
+  readonly setExchangePeers?: (peers: ExchangePeerIds) => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly servingHostId?: string;
@@ -3928,10 +4032,17 @@ function rejectionSurfaces(input: {
     readonly clientActionId: string;
   };
   readonly account: DeadSendAccount | null;
+  /** The message stays in the chat, and its row says why. */
+  readonly keptUnsent: boolean;
 }): Pick<
   ChatSessionState,
   "failedSendRestoration" | "errorNotices" | "lastCopyPrompts"
 > {
+  if (input.keptUnsent) {
+    const { failedSendRestoration, errorNotices, lastCopyPrompts } =
+      input.state;
+    return { failedSendRestoration, errorNotices, lastCopyPrompts };
+  }
   return refusedReactionSurfaces(input) ?? actionRejectionSurfaces(input);
 }
 
@@ -4112,6 +4223,70 @@ export function messageDeliveryIsFrom(
   const senderUserId = state.messageDelivery?.senderUserId;
   if (senderUserId !== undefined) return senderUserId === userId;
   return state.access?.role === "owner" && state.access.ownerUserId === userId;
+}
+
+/**
+ * Whether a refusal or loss leaves this send in the chat as "Not sent". Not
+ * one the host's delivery view names: that view hands its message back.
+ */
+function staysUnsent(
+  pending: PendingChatAction,
+  delivery: ChatMessageDeliveryV169 | null,
+): boolean {
+  return (
+    pending.resent === true &&
+    !messageDeliveryNames(delivery, pending.messageId)
+  );
+}
+
+/**
+ * Whether a refused send that owns the composer's folder slot puts its pick
+ * back there. An unsent message keeps its pick, but one refused for missing
+ * image bytes goes out again with them, which needs the pick back in the slot.
+ */
+function rejectionReturnsPick(
+  frame: ChatActionAckFrame,
+  pending: PendingChatAction,
+  state: Pick<ChatSessionState, "failedSendRestoration" | "messageDelivery">,
+): boolean {
+  return (
+    (frame.code === MISSING_ATTACHMENT_BYTES_CODE ||
+      !staysUnsent(pending, state.messageDelivery)) &&
+    !restorationSlotHeldByOther(
+      state.failedSendRestoration,
+      pending.clientActionId,
+    )
+  );
+}
+
+/**
+ * What a send needs to go out again as it first did, or `null` for one that
+ * has no composer copy or whose sign-in has ended.
+ */
+function resendableContent(send: PendingChatAction) {
+  const { messageId, restore, wireContent, sender, settings, accountContext } =
+    send;
+  if (
+    messageId === null ||
+    restore === null ||
+    wireContent === null ||
+    sender === null ||
+    settings === null ||
+    accountContext === null ||
+    send.worktreeWriteLifetime === undefined ||
+    !draftWriteStillCurrent(send.worktreeWriteLifetime)
+  )
+    return null;
+  return {
+    messageId,
+    restore,
+    wireContent,
+    sender,
+    settings,
+    accountContext,
+    sentFromHostId: send.sentFromHostId,
+    deliveryPolicy: send.deliveryPolicy ?? "auto",
+  };
 }
 
 /**
@@ -4660,9 +4835,144 @@ export function createChatSessionStoreWithNotificationDependencies(
   options: ChatSessionStoreOptions,
   notificationDependencies: ChatSessionNotificationDependencies,
 ): ChatSessionStoreHandle {
+  const shared: ChatStoreShared = {
+    notificationDependencies,
+    exchangePeers: createStore(() => ({
+      peers: emptyTranscriptWindow().exchangePeers,
+    })),
+  };
+  return buildChatSessionStore(options, shared, "session").handle;
+}
+
+/** What the session of a chat and the window beside it have in common. */
+interface ChatStoreShared {
+  readonly notificationDependencies: ChatSessionNotificationDependencies;
+  /** The task's bots and threads, as the chat's tile last named them. */
+  readonly exchangePeers: StoreApi<{ readonly peers: ExchangePeerIds }>;
+}
+
+/**
+ * What a store built here is for. `session` is the chat: it owns the queue, the
+ * approvals, the sends and everything told to the person. `window` only keeps a
+ * second transcript window of a chat whose session exists, so it answers for
+ * nothing outside its transcript.
+ */
+type ChatStoreRole = "session" | "window";
+
+interface BuiltChatSessionStore {
+  readonly handle: ChatSessionStoreHandle;
+  /** Seats a message the chat's session was told the host accepted. */
+  readonly seatAcceptedMessage: ChatStreamCallbacks["onMessageAccepted"];
+  /** Ends the stream and keeps the transcript, until a retry opens another. */
+  readonly closeStream: () => void;
+  /** Whether it asks for no rows, whatever its transcript lacks. */
+  readonly setReadsResting: (resting: boolean) => void;
+}
+
+/** Ends the answers a person drafted to questions that are open no more. */
+interface InterviewDraftSettlement {
+  /** Every draft of the chat but those of `openBlockIds`. */
+  readonly keepOnly: (openBlockIds: ReadonlySet<string>) => void;
+  readonly settle: (blockId: string) => void;
+}
+
+function interviewDraftSettlement(
+  options: ChatSessionStoreOptions,
+  servingHostId: string,
+): InterviewDraftSettlement {
+  const address = { epicId: options.epicId, chatId: options.chatId };
+  const target =
+    options.userId === null
+      ? null
+      : { hostId: options.hostId, accountId: options.userId };
+  const noteClosed = (
+    closed: (blockId: string) => boolean,
+    listedOnly: boolean,
+  ): void => {
+    notifyDraftTargetsGone({
+      hostId: options.hostId,
+      includes: ({ epicId, chatId, blockId }, computer) =>
+        epicId === options.epicId &&
+        chatId === options.chatId &&
+        blockId !== null &&
+        closed(blockId) &&
+        (computer === null || computer === options.hostId),
+      ...(listedOnly ? { listedOnly: true } : {}),
+    });
+  };
+  return {
+    keepOnly: (openBlockIds) => {
+      // One that the pool serves lists no question, whether or not one is open.
+      if (servingHostId === POOL_HOST_ID) return;
+      noteClosed((blockId) => !openBlockIds.has(blockId), true);
+      useInterviewDraftStore
+        .getState()
+        .pruneChatDrafts(address, openBlockIds, target);
+    },
+    settle: (blockId) => {
+      noteClosed((closed) => closed === blockId, false);
+      settleInterviewDraft(address, blockId, target);
+    },
+  };
+}
+
+/** What a store may answer for, and the names it holds its memory under. */
+function chatStoreStanding(
+  options: ChatSessionStoreOptions,
+  role: ChatStoreRole,
+): {
+  readonly servingHostId: string;
+  /** Whether the serving host is the chat's own, whose refusals this records. */
+  readonly namedOwner: boolean;
+  /** Whose drafts and notifications this keeps; `null` keeps none. */
+  readonly ownerUserId: string | null;
+  readonly interviewDrafts: InterviewDraftSettlement;
+  readonly holderId: BudgetHolderId;
+  /** Whether its opening is the one a person waits for, and so is timed. */
+  readonly timesOpen: boolean;
+} {
   const servingHostId = options.servingHostId ?? options.hostId;
-  const namedOwner =
-    servingHostId === options.hostId && servingHostId !== POOL_HOST_ID;
+  if (role === "window") {
+    return {
+      servingHostId,
+      namedOwner: false,
+      ownerUserId: null,
+      // Its stream can be behind the session's, where the question may be open
+      // and half answered.
+      interviewDrafts: { keepOnly: () => undefined, settle: () => undefined },
+      holderId: chatHolderId(
+        options.hostId,
+        options.epicId,
+        `${options.chatId}#window`,
+      ),
+      timesOpen: false,
+    };
+  }
+  return {
+    servingHostId,
+    namedOwner:
+      servingHostId === options.hostId && servingHostId !== POOL_HOST_ID,
+    ownerUserId: options.userId,
+    interviewDrafts: interviewDraftSettlement(options, servingHostId),
+    holderId: chatHolderId(options.hostId, options.epicId, options.chatId),
+    timesOpen: true,
+  };
+}
+
+function buildChatSessionStore(
+  options: ChatSessionStoreOptions,
+  shared: ChatStoreShared,
+  role: ChatStoreRole,
+): BuiltChatSessionStore {
+  const { notificationDependencies, exchangePeers } = shared;
+  const {
+    servingHostId,
+    namedOwner,
+    ownerUserId,
+    interviewDrafts,
+    holderId,
+    timesOpen,
+  } = chatStoreStanding(options, role);
   const refusalAddress = { hostId: servingHostId, epicId: options.epicId };
   const readServingHostVersion =
     options.readServingHostVersion ??
@@ -4723,10 +5033,10 @@ export function createChatSessionStoreWithNotificationDependencies(
     sendTimingEnabled,
   );
   const chatDraftScope =
-    options.userId === null
+    ownerUserId === null
       ? null
       : {
-          accountId: options.userId,
+          accountId: ownerUserId,
           hostId: options.hostId,
           epicId: options.epicId,
           chatId: options.chatId,
@@ -4748,6 +5058,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (action?.action !== "send") return;
     const messageId = action.messageId;
     if (messageId === null) return;
+    if (status === "accepted") dropUnsentMessages([messageId]);
     sendTimings.mark(
       messageId,
       status === "accepted" ? "ack_accepted" : "ack_rejected",
@@ -4757,12 +5068,14 @@ export function createChatSessionStoreWithNotificationDependencies(
     messages: readonly { readonly messageId: string }[],
     queue: OpenChatQueueState,
   ): void => {
-    observeDesktopChatDraftSends(chatDraftScope, [
+    const shown = [
       ...messages.map(({ messageId }) => messageId),
       ...queue.items.flatMap((item) =>
         item.kind === "prompt" ? [item.messageId] : [],
       ),
-    ]);
+    ];
+    observeDesktopChatDraftSends(chatDraftScope, shown);
+    dropUnsentMessages(shown);
     if (!sendTimings.enabled) return;
     for (const message of messages)
       sendTimings.mark(message.messageId, "transcript_received");
@@ -4796,9 +5109,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     observeDesktopQueueEditDrafts(chatDraftScope, proofs);
   };
   let unsubscribeSendTimings: (() => void) | null = null;
-  const notificationUserId = options.userId;
+  const notificationUserId = ownerUserId;
   const memory = ensureProcessMemoryRuntime(options.environment);
-  const holderId = chatHolderId(options.hostId, options.epicId, options.chatId);
   const ownedStateAccount = createChatOwnedStateAccount();
   const lineBreakNotices = new WeakSet<ChatErrorNotice>();
   let settleOwnedStateBudget = (): void => undefined;
@@ -5084,6 +5396,11 @@ export function createChatSessionStoreWithNotificationDependencies(
     });
   };
   const surfaceVisibility = new Map<string, boolean>();
+  // The windows of the chat's two views, once this store is built.
+  let transcripts: OwnedChatTranscriptViews | null = null;
+  let setReadsResting: (resting: boolean) => void = () => undefined;
+  let seatAcceptedMessage: ChatStreamCallbacks["onMessageAccepted"] = () =>
+    undefined;
 
   const pushSurfaceVisibility = (): void => {
     if (flushLease === null) return;
@@ -5091,6 +5408,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       surfaceVisibility.size === 0 ||
       Array.from(surfaceVisibility.values()).some((value) => value);
     flushLease.setVisible(visible);
+    transcripts?.setVisible(visible);
   };
 
   // This chat's staging slot, and the question both reconcile passes have to
@@ -5326,6 +5644,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (!submissionIsCurrent()) return null;
     if (input.frame.kind === "send") {
       if (
+        // A message sent again from its saved copy has no draft to hold.
+        input.pending.resent !== true &&
         !trackDesktopChatDraftSend(
           chatDraftScope,
           input.frame.messageId,
@@ -6475,8 +6795,8 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     const drainBufferedDeltasBeforeWindowedSnapshot = (
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      currentWindow: TranscriptWindow,
     ): void => {
-      const currentWindow = get().transcriptWindow;
       if (
         snapshot.transcriptEpoch === currentWindow.epoch &&
         snapshot.indexRevision !== null &&
@@ -7115,6 +7435,274 @@ export function createChatSessionStoreWithNotificationDependencies(
       return true;
     };
 
+    interface MessageDispatch extends SendChatSessionMessageInput {
+      readonly clientActionId: string;
+      readonly messageId: string;
+      readonly accountContext: AccountContext;
+      readonly sentFromHostId: string | null;
+      readonly worktreeIntent: WorktreeIntent | null;
+      /** Sent again from its "Not sent" copy. */
+      readonly resent: boolean;
+    }
+
+    /** Puts a person's message on the wire and draws it where it will land. */
+    const dispatchMessage = (
+      input: MessageDispatch,
+    ): SentChatMessageAction | null => {
+      const { clientActionId, messageId, worktreeIntent } = input;
+      const browserAnnotations = input.attachments.filter(
+        (attachment): attachment is BrowserAnnotationRecord =>
+          attachment.kind === "browser-annotation",
+      );
+      const frame: ChatOwnerActionFrame = {
+        kind: "send",
+        hasBinaryPayload: false,
+        epicId: options.epicId,
+        chatId: options.chatId,
+        clientActionId,
+        messageId,
+        content: input.content,
+        sender: input.sender,
+        settings: input.settings,
+        accountContext: input.accountContext,
+        sentFromHostId: input.sentFromHostId,
+        deliveryPolicy: input.deliveryPolicy,
+        worktreeIntent,
+        browserAnnotations,
+      };
+      const placementState = get();
+      const snapshotCurrent =
+        placementState.transcriptBaselineEpoch ===
+        placementState.connectionEpoch;
+      const placement = snapshotCurrent
+        ? sendPlacement(placementState)
+        : "transcript";
+      const sentAt = Date.now();
+      const rendersAsPendingUserMessage = placement === "transcript";
+      if (!snapshotCurrent) {
+        set({
+          unplacedSendIds: new Set([
+            ...(placementState.unplacedSendIds ?? []),
+            messageId,
+          ]),
+        });
+      }
+      const sentClientActionId = sendAction({
+        set,
+        get,
+        frame,
+        pending: {
+          clientActionId,
+          action: "send",
+          queueItemId: null,
+          checkpointId: null,
+          revertArtifacts: null,
+          interviewBlockId: null,
+          interviewDeliveryRetry: null,
+          messageId,
+          restore: input.restore,
+          sender: input.sender,
+          settings: input.settings,
+          accountContext: frame.accountContext,
+          sentFromHostId: frame.sentFromHostId,
+          sentContentHashes: null,
+          restoreWorktreeIntent: worktreeIntent,
+          displayWorktreeIntent: worktreeIntent,
+          messageConfirmedByHost: false,
+          deliveryPolicy: frame.deliveryPolicy,
+          // A message sent again goes out with its image bytes.
+          hashOnlyRetry: input.resent,
+          ...(input.resent ? { resent: true } : {}),
+          // The document that actually went on the wire, which is NOT
+          // `restore.content`: the composer appends annotation crop atoms
+          // and converts slash commands AFTER capturing the restore
+          // document. A retry rebuilt from the restore document delivered
+          // the prompt with the annotation screenshot silently missing.
+          wireContent: frame.content,
+          createdAt: sentAt,
+        },
+        // Echo the user message optimistically so it paints INSTANTLY on send -
+        // including a worktree-creating send. The host announces the setup
+        // card before the slow `git worktree add` and persists the message only
+        // AFTER it, so without an echo the message would visibly lag the card by
+        // the worktree-add latency. The earlier jump (card flipping from below
+        // to above the message) is gone because the setup card now anchors to
+        // this message by id (`triggeringMessageId`), not by timestamp - see
+        // rendered-messages.ts. The persisted message later replaces this echo
+        // by shared `messageId` (the `dedupedPending` guard), and the card stays
+        // pinned immediately above it throughout.
+        pendingUserMessage: rendersAsPendingUserMessage
+          ? {
+              clientActionId,
+              messageId,
+              content: input.content,
+              attachments: input.attachments,
+              sender: input.sender,
+              settings: input.settings,
+              timestamp: sentAt,
+              restore: input.restore,
+              accountContext: frame.accountContext,
+              deliveryPolicy: frame.deliveryPolicy,
+              restoreWorktreeIntent: worktreeIntent,
+              hostAcknowledged: false,
+            }
+          : null,
+      });
+      if (sentClientActionId === null) return null;
+      const optimisticQueuedItem = optimisticQueuedItemForSend({
+        placement,
+        clientActionId,
+        messageId,
+        content: input.content,
+        sender: input.sender,
+        settings: input.settings,
+        browserAnnotations,
+        deliveryPolicy: frame.deliveryPolicy,
+        accountContext: frame.accountContext,
+        sentFromHostId: frame.sentFromHostId,
+        sentAt,
+      });
+      if (optimisticQueuedItem !== null) {
+        set((state) => ({
+          queue: appendOptimisticQueuedItem(state.queue, optimisticQueuedItem),
+        }));
+        commitWholeSetSliceBudget();
+        sendTimings.mark(messageId, "optimistic_queue_published");
+      } else if (!rendersAsPendingUserMessage) {
+        sendTimings.mark(messageId, "optimistic_not_published");
+      }
+      return { clientActionId: sentClientActionId, messageId };
+    };
+
+    const retryUnsent = (
+      messageId: string,
+      content: SendableContent,
+    ): boolean => {
+      const message = readUnsentMessage(messageId);
+      if (
+        message === null ||
+        !canSendAction(get) ||
+        Object.values(get().pendingActions).some(
+          (action) => action.messageId === messageId,
+        )
+      )
+        return false;
+      const sent = dispatchMessage({
+        clientActionId: uuidv4(),
+        messageId,
+        content,
+        attachments: [
+          ...buildAttachmentsFromJSONContent(content),
+          ...message.browserAnnotations,
+        ],
+        sender: message.sender,
+        settings: message.settings,
+        deliveryPolicy: message.deliveryPolicy,
+        restore: {
+          content: message.restoreContent,
+          browserAnnotations: message.browserAnnotations,
+        },
+        accountContext: message.accountContext,
+        sentFromHostId: message.sentFromHostId,
+        worktreeIntent: unsentFolders(message, options.hostId),
+        resent: true,
+      });
+      return sent !== null;
+    };
+
+    /**
+     * Leaves a message in the chat as "Not sent". Main lets go of the draft it
+     * holds for the send only once this copy is saved.
+     */
+    const keepUnsent = (
+      send: Omit<UnsentMessage, "userId" | "hostId" | "epicId" | "chatId">,
+    ): void => {
+      const saved = keepUnsentMessage({
+        ...send,
+        userId: options.userId,
+        hostId: options.hostId,
+        epicId: options.epicId,
+        chatId: options.chatId,
+      });
+      if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
+    };
+
+    const keepUnsentSend = (
+      send: PendingChatAction,
+      reason: string | null,
+    ): void => {
+      const content = resendableContent(send);
+      if (content === null) return;
+      const { restore, wireContent, ...sentWith } = content;
+      keepUnsent({
+        ...sentWith,
+        content: wireContent,
+        restoreContent: restore.content,
+        browserAnnotations: restore.browserAnnotations,
+        worktreeIntent: send.restoreWorktreeIntent,
+        sentAt: send.createdAt,
+        reason,
+      });
+    };
+
+    /** The same for a resent message whose image recovery was given up. */
+    const keepUnsentRecovery = (
+      recovery: HashOnlyRecoveryState,
+      reason: string,
+    ): boolean => {
+      if (
+        recovery.resent !== true ||
+        !draftWriteStillCurrent(recovery.lifetime)
+      )
+        return false;
+      keepUnsent({
+        messageId: recovery.messageId,
+        content: recovery.wireContent,
+        restoreContent: recovery.restore.content,
+        browserAnnotations: recovery.restore.browserAnnotations,
+        sender: recovery.sender,
+        settings: recovery.settings,
+        accountContext: recovery.accountContext,
+        sentFromHostId: recovery.sentFromHostId,
+        deliveryPolicy: recovery.deliveryPolicy,
+        worktreeIntent: recovery.worktreeIntent,
+        sentAt: recovery.sentAt,
+        reason,
+      });
+      return true;
+    };
+
+    /**
+     * Keeps what was lost twice, and sends the rest again, under the same action and
+     * message ids: the host answers one it already settled from its record and
+     * runs one it never saw. The action is already pending on this connection,
+     * so this goes through the client's raw send.
+     */
+    const settleLostSends = (lost: LostSends | undefined): void => {
+      if (lost === undefined) return;
+      for (const send of lost.unsent) {
+        retireSweptEvidence(send.clientActionId);
+        keepUnsentSend(send, null);
+      }
+      for (const send of lost.resent) {
+        const content = resendableContent(send);
+        if (streamClient === null || content === null) continue;
+        const { restore, wireContent, ...sentWith } = content;
+        streamClient.sendAction({
+          ...sentWith,
+          kind: "send",
+          hasBinaryPayload: false,
+          epicId: options.epicId,
+          chatId: options.chatId,
+          clientActionId: send.clientActionId,
+          content: wireContent,
+          worktreeIntent: send.restoreWorktreeIntent,
+          browserAnnotations: [...restore.browserAnnotations],
+        });
+        armUnconfirmedSendDeadline({ set, get }, send.clientActionId);
+      }
+    };
+
     const returnReconciledDraftSends = (
       sends: readonly ReturnedDraftSend[],
     ): void => {
@@ -7455,12 +8043,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       authFailureTurnKey: string | null,
       evidence: {
         readonly proof: SnapshotProof | null;
+        /** Its own transcript was taken: the open questions it lists are current. */
+        readonly accepted: boolean;
         /** See `ReconcileSnapshotInput.tailMessageIds`. */
         readonly tailMessageIds: ReadonlySet<string> | null;
         readonly flushPendingDeltas: "before" | "after";
       },
     ): void => {
-      const { proof, tailMessageIds, flushPendingDeltas } = evidence;
+      const { proof, accepted, tailMessageIds, flushPendingDeltas } = evidence;
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
@@ -7496,6 +8086,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       let restoredWorktreeIntentForSnapshot: StagedWorktreeIntentSource | null =
         null;
       let returnedDraftSends: readonly ReturnedDraftSend[] = [];
+      let lostSends: LostSends | undefined;
       // A cancel whose ack died with the old connection: the sweep above has
       // just declared it unanswerable, so this snapshot's queue decides it
       // instead. Computed (and its memo retracted) here rather than in the
@@ -7631,6 +8222,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         );
         restoredWorktreeIntentForSnapshot =
           settled.restoredWorktreeIntent ?? pending.restoredWorktreeIntent;
+        lostSends = pending.lostSends;
         returnedDraftSends = [
           ...(pending.returnedDraftSends ?? []),
           ...(settled.returnedDraftSends ?? []),
@@ -7988,6 +8580,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (opening) restorePendingDraftTakes();
       reviewResumedDraftTakes();
       returnReconciledDraftSends(returnedDraftSends);
+      settleLostSends(lostSends);
       returnReconciledQueueEdits(queueEditSettlement.settlements);
       // The retransmit itself, after the records are re-stamped. The same
       // frame the action first went out as - same client action id, so the
@@ -8055,21 +8648,18 @@ export function createChatSessionStoreWithNotificationDependencies(
       // This snapshot is authoritative for which interviews are still
       // pending, so any stored draft whose block has left the set is an
       // orphan (its interview resolved, possibly while this window was
-      // offline). Prune those keys; currently-pending drafts survive. Runs on
-      // every snapshot, so cold start and reconnect both reap orphans.
-      useInterviewDraftStore
-        .getState()
-        .pruneChatDrafts(
-          { epicId: options.epicId, chatId: options.chatId },
+      // offline). Prune those keys; currently-pending drafts survive. Runs
+      // on every accepted snapshot, so cold start and reconnect both reap
+      // orphans. One whose transcript was refused is older than what is held.
+      if (accepted) {
+        interviewDrafts.keepOnly(
           new Set(
             frame.snapshot.pendingInterviews.map(
               (interview) => interview.blockId,
             ),
           ),
-          options.userId === null
-            ? null
-            : { hostId: options.hostId, accountId: options.userId },
         );
+      }
     };
 
     let provenOwnerUserId: string | null = null;
@@ -8127,6 +8717,8 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     let deferredWindowedSnapshot: ChatWindowedSnapshotFrame | null = null;
     let deferredWindowedSnapshotProof: SnapshotProof | null = null;
+    /** False for a straggler, which only borrows the proof held before it. */
+    let deferredWindowedSnapshotAccepted = false;
 
     /**
      * The held snapshot's AUX state, advanced by every frame that arrives while
@@ -8170,6 +8762,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const forgetDeferredWindowedSnapshot = (): void => {
       deferredWindowedSnapshot = null;
       deferredWindowedSnapshotProof = null;
+      deferredWindowedSnapshotAccepted = false;
       deferredWindowedSnapshotAux = null;
     };
 
@@ -8244,6 +8837,18 @@ export function createChatSessionStoreWithNotificationDependencies(
     let visibleTranscriptRange: OrdinalRange | null = null;
     let suppressViewportReadAhead = false;
     let olderReadRows = 0;
+    // Whether the page above the first view of a Focused index is still to be
+    // read. A jump to the top finds it loaded only if no scroll had to ask.
+    let pageAheadOwed = true;
+    // The newest page read ahead of the person, the rows it was to load, how
+    // many pages in a row before it loaded none of theirs, and whether the app
+    // has let rows of this chat go since.
+    let olderPage: {
+      readonly request: HydrationRequest;
+      readonly missingRows: number;
+      readonly failures: number;
+      rowsEvicted: boolean;
+    } | null = null;
 
     /**
      * The summary re-stream this client is currently assembling.
@@ -8441,6 +9046,11 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly sentAt: number;
       readonly connectionEpoch: number;
       readonly viewportRead: boolean;
+      /**
+       * Whether a running turn caused this read. Told when it is sent: the turn
+       * can add rows, or end, while the answer is on its way.
+       */
+      readonly followsRunningTurn: boolean;
       readonly write: number;
       readonly body: number;
       readonly completeIndex: boolean;
@@ -9037,6 +9647,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // Even an overtaken read occupies its slot until its reply arrives.
         // Reserve space for a jump and a tail read during a burst of writes.
         pending += 1;
+        if (id === olderPage?.request.requestId) continue;
         if (mark.viewportRead) {
           latestViewportSentAt =
             latestViewportSentAt === null
@@ -9142,7 +9753,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       gap: OrdinalRange,
       visible: OrdinalRange,
     ): OrdinalRange | null => {
-      const tailStart = transcript.rowCount - EAGER_TAIL_ROW_COUNT;
+      const tailStart = transcriptTailEnd(transcript) - EAGER_TAIL_ROW_COUNT;
       if (gap.toOrdinal !== visible.toOrdinal || gap.toOrdinal >= tailStart)
         return null;
       const run = transcriptHydrationGaps(transcript, {
@@ -9219,12 +9830,65 @@ export function createChatSessionStoreWithNotificationDependencies(
         suppressViewportReadAhead = true;
     };
 
+    // A held screen is one read, however many messages it shows. A row that
+    // is held and asked for alone would bring its whole turn along each time.
+    const withHeldRowsBelow = (
+      state: ChatSessionState,
+      planned: OrdinalRange | null,
+    ): OrdinalRange | null => {
+      if (planned === null || planned.toOrdinal - planned.fromOrdinal !== 1)
+        return planned;
+      const { transcriptWindow: transcript, heldReadOrdinals } = state;
+      let toOrdinal = planned.fromOrdinal;
+      while (
+        heldReadOrdinals.includes(toOrdinal) ||
+        (toOrdinal > planned.fromOrdinal &&
+          toOrdinal < transcript.rowCount &&
+          takesNoPlace(transcript, toOrdinal))
+      )
+        toOrdinal += 1;
+      const run = transcriptHydrationGaps(transcript, {
+        fromOrdinal: planned.fromOrdinal,
+        toOrdinal,
+      }).at(0);
+      return run?.fromOrdinal === planned.fromOrdinal ? run : planned;
+    };
+
+    // The full index opened beside the session's opens on one screen, and one
+    // row of it can be a whole long turn. So where that screen is named, its
+    // first read is that and nothing above it. It waits for the index, which
+    // says which rows it is: an answer from before that is thrown away.
+    const opensOnOneScreen = (transcript: TranscriptWindow): boolean =>
+      role === "window" &&
+      transcript.focused === null &&
+      transcript.spans.length === 0 &&
+      transcript.staleSpans.length === 0;
+
+    const planFirstScreen = (state: ChatSessionState): OrdinalRange | null => {
+      const { transcriptWindow: transcript, heldReadOrdinals } = state;
+      const tailEnd = transcriptTailEnd(transcript);
+      if (!transcript.skeletonComplete || tailEnd === 0) return null;
+      const visible = visibleTranscriptRange;
+      if (visible === null && heldReadOrdinals.length === 0)
+        return planTranscriptHydration(transcript, null, []);
+      const shows = (ordinal: number): boolean =>
+        heldReadOrdinals.includes(ordinal) ||
+        (visible !== null &&
+          ordinal >= visible.fromOrdinal &&
+          ordinal < visible.toOrdinal);
+      let fromOrdinal = tailEnd - 1;
+      while (fromOrdinal > 0 && shows(fromOrdinal - 1)) fromOrdinal -= 1;
+      return (
+        transcriptHydrationGaps(transcript, {
+          fromOrdinal,
+          toOrdinal: tailEnd,
+        }).at(-1) ?? null
+      );
+    };
+
     const planOrdinaryHydration = (
       state: ChatSessionState,
-      required: {
-        readonly blocking: readonly number[];
-        readonly all: readonly number[];
-      },
+      required: RequiredOrdinals,
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
       const { blocking, all } = required;
@@ -9237,28 +9901,39 @@ export function createChatSessionStoreWithNotificationDependencies(
           : null;
       return (
         priority ??
-        planViewportRead(state, all) ??
+        withHeldRowsBelow(state, planViewportRead(state, all)) ??
         (viewportSettleTimer === null && state.readerHeldOrdinals.length > 0
           ? planTranscriptHydration(transcript, null, state.readerHeldOrdinals)
           : null)
       );
     };
 
+    // Rows the host has incomplete are not asked for again, and all of the
+    // first screen can be such. What a reader needs elsewhere is then read
+    // without it, since nothing says when that screen will come.
+    const planFirstScreenOrNeeded = (
+      state: ChatSessionState,
+      required: RequiredOrdinals,
+    ): OrdinalRange | null =>
+      planFirstScreen(state) ??
+      (state.transcriptWindow.skeletonComplete
+        ? planOrdinaryHydration(state, required)
+        : null);
+
     const nextHydrationRange = (
       state: ChatSessionState,
-      required: {
-        readonly blocking: readonly number[];
-        readonly all: readonly number[];
-      },
+      required: RequiredOrdinals,
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
       const { all } = required;
-      const planned = planOrdinaryHydration(state, required);
+      const planned = opensOnOneScreen(transcript)
+        ? planFirstScreenOrNeeded(state, required)
+        : planOrdinaryHydration(state, required);
       if (servedPrefix === null) return planned;
       if (
         servedPrefix.epoch !== transcript.epoch ||
         servedPrefix.rowCount !== transcript.rowCount ||
-        planned?.toOrdinal !== transcript.rowCount
+        planned?.toOrdinal !== transcriptTailEnd(transcript)
       ) {
         servedPrefix = null;
         return planned;
@@ -9286,6 +9961,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       viewportDemandAt = 0;
       clearUpcomingRead();
       olderReadRows = 0;
+      pageAheadOwed = true;
+      olderPage = null;
       suppressViewportReadAhead = false;
       clearInFlightHydration();
       pendingTail = null;
@@ -9371,6 +10048,17 @@ export function createChatSessionStoreWithNotificationDependencies(
       passiveRetryTimers.set(requestId, timer);
     };
 
+    /** Ends the wait for an answer. It can still seat its rows via the ledger. */
+    const endHydrationWait = (request: HydrationRequest): void => {
+      if (inFlightHydrationRequest === request) clearInFlightHydration();
+      if (pendingTail === request) pendingTail = null;
+      const entry = recovery.range(request.requestId);
+      if (hydrationWaitWasSuperseded(request)) reconsiderPassiveRead(entry);
+      else resumeLaterPassiveRetries(entry);
+      const mark = hydrationRequestMarks.get(request.requestId);
+      if (mark !== undefined) mark.wait = null;
+    };
+
     const awaitHydration = (request: HydrationRequest): void => {
       const displaced = inFlightHydrationRequest;
       if (displaced !== null && displaced !== request) {
@@ -9384,19 +10072,23 @@ export function createChatSessionStoreWithNotificationDependencies(
       hydrationRequestTimer = window.setTimeout(
         () => {
           if (disposed || inFlightHydrationRequest !== request) return;
-          hydrationRequestTimer = null;
-          inFlightHydrationRequest = null;
-          if (pendingTail === request) pendingTail = null;
-          const entry = recovery.range(request.requestId);
-          if (hydrationWaitWasSuperseded(request)) reconsiderPassiveRead(entry);
-          else resumeLaterPassiveRetries(entry);
-          const mark = hydrationRequestMarks.get(request.requestId);
-          if (mark !== undefined) mark.wait = null;
-          // Release the wait, but a late answer can still seat via the ledger.
+          endHydrationWait(request);
           requestPlannedHydration();
         },
         Math.max(0, request.deadline - performance.now()),
       );
+    };
+
+    const askAgainForMissingRows = (): void => {
+      if (disposed || !windowedLine) return;
+      for (const request of new Set([pendingTail, inFlightHydrationRequest])) {
+        // Whoever reads ahead of the person has a time limit of its own.
+        if (request !== null && !request.speculative) endHydrationWait(request);
+      }
+      const { transcriptWindow } = get();
+      const toAskFor = withNewestRowToAskFor(transcriptWindow);
+      if (toAskFor !== transcriptWindow) set({ transcriptWindow: toAskFor });
+      requestPlannedHydration();
     };
 
     const resumeMatchingRead = (
@@ -9492,7 +10184,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     ): boolean => {
       if (
         !transcript.skeletonComplete ||
-        range.toOrdinal >= transcript.rowCount ||
+        range.toOrdinal >= transcriptTailEnd(transcript) ||
         writingTurnId() !== null
       )
         return false;
@@ -9524,14 +10216,22 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (
         tail === null ||
         tail.epoch !== transcript.epoch ||
-        range.toOrdinal !== transcript.rowCount ||
-        tail.range.toOrdinal !== range.toOrdinal ||
+        range.toOrdinal !== transcriptTailEnd(transcript) ||
+        tail.range.toOrdinal > range.toOrdinal ||
+        !rowsContinueTurn(
+          transcript,
+          tail.range.toOrdinal - 1,
+          range.toOrdinal - 1,
+          writingTurnId() !== null,
+        ) ||
         tail.deadline <= now ||
         hydrationWaitWasSuperseded(tail)
       )
         return false;
       // The start may have moved as spans were seated or evicted. A live
-      // request through the same end still owns that tail until it answers.
+      // request through the same end still owns that tail until it answers,
+      // and so does one for a turn that has grown since: the rows it grew by
+      // are asked for together after that answer.
       if (tail !== inFlightHydrationRequest) awaitHydration(tail);
       return true;
     };
@@ -10070,14 +10770,19 @@ export function createChatSessionStoreWithNotificationDependencies(
       // writes already made when it was asked for, never by what the window
       // happens to hold when it lands.
       markedWriter = null;
+      const { transcriptWindow } = get();
       const requestMark = {
         seq: ++mintedRangeSeq,
         sentAt: performance.now(),
         connectionEpoch,
         viewportRead,
+        followsRunningTurn:
+          writingTurnId() !== null &&
+          next.toOrdinal === transcriptTailEnd(transcriptWindow) &&
+          !opensOnOneScreen(transcriptWindow),
         write: activeTurnWriteMark,
         body: bodyWriteMark,
-        completeIndex: get().transcriptWindow.skeletonComplete,
+        completeIndex: transcriptWindow.skeletonComplete,
         writtenTurns: null,
         partialRewrites: null,
         joinedRewrites: null,
@@ -10111,9 +10816,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         // evict at the cap, and none of it is visible to the ledger's own byte
         // accounting because these entries sit outside it.
         let evictedViewportRead = false;
+        let evictedFollowTurn = true;
         for (const entry of capEvicted) {
-          if (hydrationRequestMarks.get(entry.requestId)?.viewportRead === true)
-            evictedViewportRead = true;
+          const evicted = hydrationRequestMarks.get(entry.requestId);
+          if (evicted?.viewportRead === true) evictedViewportRead = true;
+          if (evicted?.followsRunningTurn !== true) evictedFollowTurn = false;
           retireRangeRead(entry.requestId, "evicted", entry.declaration);
           hydrationRequestMarks.delete(entry.requestId);
           clearPassiveRetry(entry.requestId);
@@ -10145,6 +10852,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ...requestMark,
           seq: ++mintedRangeSeq,
           viewportRead: evictedViewportRead,
+          followsRunningTurn: evictedFollowTurn,
           sentAt: performance.now(),
           chargedTurnRounds: null,
           wait: null,
@@ -10202,24 +10910,44 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
-    const olderHistoryBounds = (
-      transcript: TranscriptWindow,
-      toOrdinal: number,
-      rows: number,
-    ): OrdinalRange => {
-      const floor = Math.max(0, toOrdinal - rows);
-      let fromOrdinal = toOrdinal;
-      let bytes = 0;
-      while (fromOrdinal > floor) {
-        const nextBytes =
-          bytes + (transcript.skeleton[fromOrdinal - 1]?.byteLength ?? 0);
-        if (fromOrdinal < toOrdinal && nextBytes >= TRANSCRIPT_RANGE_MAX_BYTES)
-          break;
-        fromOrdinal -= 1;
-        bytes = nextBytes;
-        if (bytes >= TRANSCRIPT_RANGE_MAX_BYTES) break;
+    const owesPageAhead = (transcript: TranscriptWindow): boolean =>
+      pageAheadOwed && transcript.focused !== null;
+
+    // A jump, Find or a question can come to need a row already on its way.
+    const readerNeedsRowOf = (range: OrdinalRange): boolean =>
+      requiredHydrationOrdinalsOf(get()).blocking.some(
+        (ordinal) => ordinal >= range.fromOrdinal && ordinal < range.toOrdinal,
+      );
+
+    const readsSettled = (): boolean => {
+      if (streamClient?.focusedIndexProtocolSupported?.() !== true) return true;
+      const transcript = get().transcriptWindow;
+      if (visibleTranscriptRange !== null && owesPageAhead(transcript))
+        return false;
+      const now = performance.now();
+      for (const [id, mark] of hydrationRequestMarks) {
+        const read = liveHydrationEntry(id, mark, now);
+        if (
+          read !== undefined &&
+          id !== olderPage?.request.requestId &&
+          read.passiveRead === undefined &&
+          (!mark.followsRunningTurn || readerNeedsRowOf(read.range))
+        )
+          return false;
       }
-      return { fromOrdinal, toOrdinal };
+      return true;
+    };
+
+    /** How many loaded rows above the view are too few to leave it at. */
+    const olderHistoryWatermark = (
+      transcript: TranscriptWindow,
+      rows: number,
+    ): number => {
+      // A jump to the top finds what stands there loaded only if it was read
+      // before the reader moved, and a Focused index is mostly that short.
+      if (transcript.focused !== null)
+        return Math.max(rows, EAGER_TAIL_ROW_COUNT);
+      return rows === EAGER_TAIL_ROW_COUNT ? EAGER_TAIL_ROW_COUNT / 2 : rows;
     };
 
     // The host can truncate at a byte boundary. Keep a speculative page
@@ -10227,35 +10955,142 @@ export function createChatSessionStoreWithNotificationDependencies(
     const planOlderHistory = (
       transcript: TranscriptWindow,
     ): OrdinalRange | null => {
+      const rows =
+        olderReadRows === 0 && owesPageAhead(transcript)
+          ? EAGER_TAIL_ROW_COUNT
+          : olderReadRows;
       if (
-        olderReadRows === 0 ||
+        rows === 0 ||
         visibleTranscriptRange === null ||
         viewportSettleTimer !== null ||
         !transcript.skeletonComplete ||
         hasLiveHydrationRequests(performance.now())
       )
         return null;
-      const rows = olderReadRows;
       olderReadRows = 0;
+      pageAheadOwed = false;
       const start = visibleTranscriptRange.fromOrdinal;
       if (start <= 0 || start >= transcript.rowCount) return null;
-      const watermark =
-        rows === EAGER_TAIL_ROW_COUNT ? EAGER_TAIL_ROW_COUNT / 2 : rows;
+      const watermark = olderHistoryWatermark(transcript, rows);
       const trigger = transcriptHydrationGaps(transcript, {
-        fromOrdinal: Math.max(0, start - watermark - 1),
+        fromOrdinal: 0,
         toOrdinal: start,
       }).at(-1);
-      if (trigger === undefined || start - trigger.toOrdinal > watermark)
+      if (
+        trigger === undefined ||
+        rowsTakingPlace(transcript, {
+          fromOrdinal: trigger.toOrdinal,
+          toOrdinal: start,
+        }) > watermark
+      )
         return null;
       return (
-        transcriptHydrationGaps(
-          transcript,
-          olderHistoryBounds(transcript, trigger.toOrdinal, rows),
-        ).at(-1) ?? null
+        transcriptHydrationGaps(transcript, {
+          fromOrdinal: historyPageStart(
+            transcript,
+            trigger.toOrdinal,
+            rows,
+            TRANSCRIPT_RANGE_MAX_BYTES,
+          ),
+          toOrdinal: trigger.toOrdinal,
+        }).at(-1) ?? null
       );
     };
 
+    let readsResting = false;
+    setReadsResting = (resting) => {
+      if (readsResting === resting) return;
+      readsResting = resting;
+      if (!resting && windowedLine && !disposed) requestPlannedHydration();
+    };
+
+    const mayReadOlderRows = (transcript: TranscriptWindow): boolean =>
+      viewportSettleTimer === null &&
+      !transcript.invalidated &&
+      transcript.skeletonComplete &&
+      isTailHydrated(transcript) &&
+      !hasLiveHydrationRequests(performance.now());
+
+    const planOlderPage = (
+      transcript: TranscriptWindow,
+      limitBytes: number,
+      continues: boolean,
+    ): { readonly range: OrdinalRange; readonly failures: number } | null => {
+      const last = continues ? olderPage : null;
+      const failures =
+        last !== null &&
+        missingFocusedRows(transcript, last.request.range) >= last.missingRows
+          ? last.failures + 1
+          : 0;
+      if (failures > 1 || last?.rowsEvicted === true) return null;
+      const range = olderFocusedPage(
+        transcript,
+        last?.request.range.toOrdinal ?? transcriptTailEnd(transcript),
+        limitBytes,
+      );
+      return range === null ? null : { range, failures };
+    };
+
+    const readOlderFocusedRows = (
+      limitBytes: number,
+      continues: boolean,
+    ): OlderFocusedRowsRead => {
+      const client = streamClient;
+      if (disposed || !windowedLine || readsResting || client === null)
+        return "done";
+      const { transcriptWindow } = get();
+      if (!mayReadOlderRows(transcriptWindow)) return "waiting";
+      if (transcriptWindow.focused === null) return "done";
+      const page = planOlderPage(transcriptWindow, limitBytes, continues);
+      if (page === null) return "done";
+      const request: HydrationRequest = {
+        requestId: uuidv4(),
+        epoch: transcriptWindow.epoch,
+        range: page.range,
+        deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+        speculative: true,
+      };
+      olderPage = {
+        request,
+        missingRows: missingFocusedRows(transcriptWindow, page.range),
+        failures: page.failures,
+        rowsEvicted: false,
+      };
+      awaitHydration(request);
+      sendHydrationRequest(client, request, null, false);
+      return "asked";
+    };
+
+    // Whoever reads the older rows learns of a refused page only here.
+    const tellRefusedOlderPage = (requestId: string): void => {
+      if (requestId === olderPage?.request.requestId) set({});
+    };
+
     const requestPlannedHydration = (): void => {
+      if (!readsResting) sendPlannedHydration();
+      publishReadsSettled();
+    };
+
+    // A reader that lets go of a row asks for no read, but what is still on
+    // its way may now be no one's to wait for.
+    const replanAfterRelease = (): void => {
+      const { heldReadOrdinals, readerHeldOrdinals } = get();
+      if (
+        heldReadOrdinals.length > 0 ||
+        readerHeldOrdinals.length > 0 ||
+        hasPendingPassiveFollowDemand()
+      )
+        requestPlannedHydration();
+      else publishReadsSettled();
+    };
+
+    const publishReadsSettled = (): void => {
+      const transcriptReadsSettled = readsSettled();
+      if (get().transcriptReadsSettled !== transcriptReadsSettled)
+        set({ transcriptReadsSettled });
+    };
+
+    const sendPlannedHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
       // A reply or an elapsed pressure window can release the latest demand.
@@ -10290,7 +11125,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       clearUpcomingRead();
       const requestId = uuidv4();
       const now = performance.now();
-      const isTail = next.toOrdinal === transcriptWindow.rowCount;
+      const isTail = next.toOrdinal === transcriptTailEnd(transcriptWindow);
       const request: HydrationRequest = {
         requestId,
         epoch: transcriptWindow.epoch,
@@ -11374,7 +12209,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const olderHistoryReadRows = (
       previous: OrdinalRange | null,
       next: OrdinalRange | null,
-      rowCount: number,
+      transcript: TranscriptWindow,
     ): number => {
       if (
         next === null ||
@@ -11388,7 +12223,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       // lower edge. Keep that first buffer small until both edges move,
       // and skip it while a turn is writing at the live tail.
       if (next.toOrdinal === previous.toOrdinal) {
-        return writingTurnId() !== null && next.toOrdinal >= rowCount
+        return writingTurnId() !== null &&
+          next.toOrdinal >= transcriptTailEnd(transcript)
           ? 0
           : EAGER_TAIL_ROW_COUNT;
       }
@@ -11396,7 +12232,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         MAX_HISTORY_READ_ROWS,
         Math.max(
           MIN_MOVING_HISTORY_READ_ROWS,
-          (previous.fromOrdinal - next.fromOrdinal) * HISTORY_READ_STEPS,
+          rowsTakingPlace(transcript, {
+            fromOrdinal: next.fromOrdinal,
+            toOrdinal: previous.fromOrdinal,
+          }) * HISTORY_READ_STEPS,
         ),
       );
     };
@@ -11428,7 +12267,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       olderReadRows = olderHistoryReadRows(
         visibleTranscriptRange,
         range,
-        transcript.rowCount,
+        transcript,
       );
       visibleTranscriptRange = range;
       // Off the windowed line the value is recorded (the line can be
@@ -11588,8 +12427,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       // How the rows got here, when that is something a consumer has to know.
       // `null` for the ordinary frames, which say nothing beyond "this is what
       // the window holds now"; a range response passes its counter bump so the
-      // rows and their provenance land in ONE `set`.
-      provenance: Pick<ChatSessionState, "transcriptHydrationSequence"> | null,
+      // rows and their provenance land in ONE `set`. An index change that moved
+      // a waiting question passes the facts that place it for the same reason.
+      provenance: Partial<
+        Pick<
+          ChatSessionState,
+          "transcriptHydrationSequence" | "transcriptDerived"
+        >
+      > | null,
     ): void => {
       const previousWindow = get().transcriptWindow;
       pruneFencedInterviewProgress(window);
@@ -11665,6 +12510,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           requiredHydrationOrdinalsOf(state).protectedOrdinals,
         );
         if (window !== state.transcriptWindow) {
+          if (olderPage !== null) olderPage.rowsEvicted = true;
           publishWindowedTranscript(window, null);
         }
         memory.chatWindows.settle(
@@ -12198,6 +13044,29 @@ export function createChatSessionStoreWithNotificationDependencies(
       };
     };
 
+    /**
+     * Empties the record cache when a snapshot of the other index arrives. A
+     * record held whole must not vouch for a reduced one, nor the other way
+     * round.
+     */
+    const forgetRecordsOfOtherIndex = (
+      focusedIndex: ChatWindowedSnapshotFrame["snapshot"]["focusedIndex"],
+    ): void => {
+      const held = get().transcriptWindow;
+      if (windowInIndex(held, focusedIndex) !== held) rangeRecordCache.clear();
+    };
+
+    /** The held window as a snapshot of the index `focusedIndex` is to find it. */
+    const heldWindowIn = (
+      focusedIndex: ChatWindowedSnapshotFrame["snapshot"]["focusedIndex"],
+    ): TranscriptWindow => {
+      const window = windowInIndex(get().transcriptWindow, focusedIndex);
+      const { peers } = exchangePeers.getState();
+      return window.focused === null || window.exchangePeers === peers
+        ? window
+        : { ...window, exchangePeers: peers };
+    };
+
     const seatWindowedSnapshot = (
       before: TranscriptWindow,
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
@@ -12419,6 +13288,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           deferredWindowedSnapshot = frame;
           deferredWindowedSnapshotProof =
             proof ?? deferredWindowedSnapshotProof;
+          deferredWindowedSnapshotAccepted = proof !== null;
           deferredWindowedSnapshotAux = seatedAux;
         }
         return;
@@ -12426,6 +13296,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       const superseded =
         frame === deferredWindowedSnapshot ? deferredWindowedSnapshotAux : null;
       const baselineProof = proof ?? deferredWindowedSnapshotProof;
+      const accepted =
+        frame === deferredWindowedSnapshot
+          ? deferredWindowedSnapshotAccepted
+          : proof !== null;
       forgetDeferredWindowedSnapshot();
       // The adapted snapshot's records ARE `hydratedRecords(window)`, so its
       // context has to ride the same apply. Left out, a snapshot would seat
@@ -12447,6 +13321,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         frame.snapshot.derived.latestAssistantAuthFailureTurnKey,
         {
           proof: baselineProof,
+          accepted,
           // The records are the hydrated subset; the tail is the stretch that
           // reaches the newest row.
           tailMessageIds: new Set(
@@ -12573,6 +13448,42 @@ export function createChatSessionStoreWithNotificationDependencies(
         keepServedRecords(answer.range);
       }
     };
+
+    /**
+     * Publishes a window whose index or peers say which rows take a place. That
+     * can move the tail's end up to a row already seated, which is all a held
+     * snapshot waits for. A void index names no tail, also when it counts no
+     * rows, so the snapshot it asks for replaces the held one instead.
+     */
+    const publishPlacedRows = (
+      window: TranscriptWindow,
+      provenance: Pick<ChatSessionState, "transcriptDerived"> | null,
+    ): void => {
+      const deferred = deferredWindowedSnapshot;
+      if (deferred === null || window.invalidated || !isTailHydrated(window)) {
+        publishWindowedTranscript(window, provenance);
+        return;
+      }
+      applyOrDeferWindowedSnapshot(
+        deferred,
+        window,
+        deferredWindowedSnapshotProof,
+        { transcriptWindow: window, ...(provenance ?? {}) },
+      );
+      commitChatWindowBudget(window);
+    };
+
+    const seatExchangePeers = (peers: ExchangePeerIds): void => {
+      const window = get().transcriptWindow;
+      // The index of every row says nothing of them, and a snapshot of the
+      // Focused one takes them as they are then.
+      if (disposed || window.focused === null) return;
+      publishPlacedRows({ ...window, exchangePeers: peers }, null);
+      requestPlannedHydration();
+    };
+    const stopExchangePeers = exchangePeers.subscribe(({ peers }) => {
+      seatExchangePeers(peers);
+    });
 
     /**
      * Runs wherever the index can become complete, so an answer seats the same
@@ -12707,7 +13618,12 @@ export function createChatSessionStoreWithNotificationDependencies(
             codexGoal: frame.snapshot.codexGoal ?? null,
           },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-          { proof, tailMessageIds: null, flushPendingDeltas: "before" },
+          {
+            proof,
+            accepted: true,
+            tailMessageIds: null,
+            flushPendingDeltas: "before",
+          },
         );
         commitLegacyTranscriptBudget();
         return;
@@ -12782,7 +13698,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A downgrade frame is a LEGACY snapshot - full records - so the
         // scan is again the whole-transcript answer.
         latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-        { proof, tailMessageIds: null, flushPendingDeltas: "before" },
+        {
+          proof,
+          accepted: true,
+          tailMessageIds: null,
+          flushPendingDeltas: "before",
+        },
       );
       commitLegacyTranscriptBudget();
     };
@@ -12997,7 +13918,11 @@ export function createChatSessionStoreWithNotificationDependencies(
             !(
               desktopLandingSends() &&
               action.restore?.draftDeliveries !== undefined
-            ) && !messageDeliveryNames(delivery, action.messageId),
+            ) &&
+            !messageDeliveryNames(delivery, action.messageId) &&
+            // A pressed Retry: the chat still holds its "Not sent" copy.
+            (action.messageId === null ||
+              readUnsentMessage(action.messageId) === null),
         ),
         // No `deliveredLastCopyActionIds` filter here, and it would now be
         // actively wrong. Delivery deletes the entry for a TEXT-ONLY prompt,
@@ -13057,6 +13982,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         const recovery = {
           draftId: chatRecoveryDraftId(source.clientActionId),
           settings: null,
+          workspace: null,
           ...(source.mainDisplaced !== true || chatDraftScope === null
             ? {}
             : {
@@ -13399,10 +14325,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       const state = get();
       if (!Object.hasOwn(state.hashOnlyRecoveries, recovery.clientActionId))
         return;
-      const alreadyRecorded = messageDeliveryNames(
-        state.messageDelivery,
-        recovery.messageId,
-      );
+      const alreadyRecorded =
+        messageDeliveryNames(state.messageDelivery, recovery.messageId) ||
+        keepUnsentRecovery(recovery, reason);
       const mainDisplaced =
         !alreadyRecorded &&
         recovery.restore.draftDeliveries !== undefined &&
@@ -13461,7 +14386,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ),
         };
         // The host's delivery view names this message, so the host has it and
-        // the view is its one restorer: handing it back here or stating it
+        // the view is its one restorer, or the chat keeps it as "Not sent": handing it back here or stating it
         // would be a second copy. Only the recovery's own presentation goes.
         if (
           alreadyRecorded ||
@@ -13680,6 +14605,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // The marker that makes this the LAST attempt: a second refusal of
           // this record surfaces instead of retrying again.
           hashOnlyRetry: true,
+          ...(recovery.resent === true ? { resent: true } : {}),
           wireContent: content,
           createdAt: recovery.sentAt,
         },
@@ -13905,6 +14831,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         ) ?? null;
       const recovery: HashOnlyRecoveryState = {
         ...retry,
+        ...(rejectedPending.resent === true ? { resent: true } : {}),
         pendingUserMessage: echo,
         hadOptimisticQueueRow: get().queue.items.some(
           (item) =>
@@ -13944,9 +14871,32 @@ export function createChatSessionStoreWithNotificationDependencies(
     const recoverOrRefuseTakenSend = (
       frame: ChatActionAckFrame,
       pending: PendingChatAction | null,
-    ): "retrying" | "displaced" | "ordinary" => {
+    ): "retrying" | "displaced" | "unsent" | "ordinary" => {
       if (pending === null) return "ordinary";
       if (beginHashOnlyRecovery(frame, pending)) return "retrying";
+      if (
+        pending.messageId !== null &&
+        messageDeliveryNames(get().messageDelivery, pending.messageId)
+      )
+        dropUnsentMessages([pending.messageId]);
+      if (staysUnsent(pending, get().messageDelivery)) {
+        keepUnsentSend(
+          pending,
+          rejectionReasonText(
+            frame.code,
+            isEvictedChatRefusal(frame.code)
+              ? EVICTED_SEND_FAILED_MESSAGE
+              : (frame.reason ?? null),
+            "The message was not accepted.",
+          ),
+        );
+        // The message keeps its folders; the composer's next one must not run
+        // in them.
+        releaseStagingRevisionFor(frame.clientActionId);
+        // The row says it; the host's own notice for it would say it again.
+        suppressNoticeAfterDispatch(frame.clientActionId);
+        return "unsent";
+      }
       if (
         pending.action === "send" &&
         pending.messageId !== null &&
@@ -14046,6 +14996,13 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       return cancelRestoration;
     };
+
+    // The index the next subscribe asks for. A window keeps the index it holds
+    // for as long as the session lives, so a reconnect never moves a reader.
+    const indexToAsk = (): TranscriptIndex =>
+      storeReady && windowedLine
+        ? transcriptIndexOf(get().transcriptWindow)
+        : (options.transcriptViews?.opensIn ?? "detailed");
 
     // What this chat offered the host on its latest subscribe, and the rewrite
     // of the host's resumed answer back into a whole stream. See
@@ -14324,9 +15281,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
+        const { focusedIndex } = frame.snapshot;
+        const heldEpoch = heldWindowIn(focusedIndex).epoch;
         if (
           isStaleSnapshotEpoch(
-            get().transcriptWindow.epoch,
+            heldEpoch,
             frame.snapshot.transcriptEpoch,
             frame.snapshot.indexRevision,
           )
@@ -14334,6 +15293,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           return;
         }
         if (!acceptPoolSnapshot(frame.snapshot)) return;
+        forgetRecordsOfOtherIndex(focusedIndex);
         finishOpen("snapshot");
         noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
         windowedLine = true;
@@ -14346,7 +15306,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // the BULK lane arrive untracked and be rejected as stale. Repeated aux
         // snapshots could therefore discard every slow response in turn and
         // leave the visible gap unhydrated indefinitely.
-        const epochBeforeSnapshot = get().transcriptWindow.epoch;
+        const epochBeforeSnapshot = heldEpoch;
         // The resnapshot entry deliberately does NOT close here. The answer
         // that obligation is waiting for is authority movement - a rebuild
         // announcement, a rebase, or a void - and the boundary block after
@@ -14360,14 +15320,17 @@ export function createChatSessionStoreWithNotificationDependencies(
         // not replay covered deltas, and deferred writes for another turn never
         // mutate an older published turn. Skip a same-epoch straggler whose
         // transcript tail `seatWindowedSnapshot` will refuse.
-        drainBufferedDeltasBeforeWindowedSnapshot(frame.snapshot);
+        drainBufferedDeltasBeforeWindowedSnapshot(
+          frame.snapshot,
+          heldWindowIn(focusedIndex),
+        );
         // Budgeted here as well as in `onRange`, because seating a tail is the
         // OTHER way this window grows: `insertSpan` has exactly two callers
         // (`applyWindowedSnapshot` and `applyRangeResponse`) and leaving one
         // unbudgeted means a reader who hydrated scrollback and then stopped
         // asking for ranges accumulates every completed turn's tail without
         // the budget ever running.
-        const windowBeforeSnapshot = get().transcriptWindow;
+        const windowBeforeSnapshot = heldWindowIn(focusedIndex);
         const seated = seatWindowedSnapshot(
           windowBeforeSnapshot,
           frame.snapshot,
@@ -14613,7 +15576,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
         }
-        publishWindowedTranscript(window, null);
+        publishPlacedRows(window, null);
         if (window.skeletonComplete && !window.invalidated) {
           if (expectedPoolOwner === null)
             rememberSkeletonForResume(skeletonCacheKey, window);
@@ -14697,7 +15660,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         const rewritten =
           bodyInvalidatingOrdinals(frame.changes) === "all"
             ? null
-            : classifyRewrittenRows(window, frame.changes, activeTurnId);
+            : classifyRewrittenRows(
+                window,
+                withoutClassedOnlyRows(beforeFold, frame.changes),
+                activeTurnId,
+              );
         if (window !== beforeFold)
           supersedeRewrittenRows(frame.epoch, rewritten, window);
         if (
@@ -14733,7 +15700,11 @@ export function createChatSessionStoreWithNotificationDependencies(
           }
         }
         setObservedInterviewEpoch(window.epoch);
-        publishWindowedTranscript(window, null);
+        const derived = window === beforeFold ? undefined : frame.derived;
+        publishPlacedRows(
+          window,
+          derived === undefined ? null : { transcriptDerived: derived },
+        );
         seatHeldAnswers();
         // Covers the `reindexed` case too: `requestPlannedHydration` sends a
         // `resnapshot` rather than a range when the window is invalidated.
@@ -14800,6 +15771,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               sendToAnswerMs,
             });
             requestPlannedHydration();
+            tellRefusedOlderPage(frame.range.requestId);
             return;
           }
           const beforeClock = get().transcriptWindow.clock;
@@ -14873,9 +15845,13 @@ export function createChatSessionStoreWithNotificationDependencies(
           storeReady && !disposed ? get().transcriptWindow : null,
           () =>
             expectedPoolOwner === null
-              ? readSkeletonForResume(skeletonCacheKey)
+              ? readSkeletonForResume(skeletonCacheKey, indexToAsk())
               : null,
         ),
+      readFocusedIndex: () =>
+        indexToAsk() === "focused"
+          ? { ruleVersion: BOTS_VIEW_RULE_VERSION }
+          : null,
       onAccumulatedChanges: (frame) => {
         // Same downgrade guard as `onSkeletonChunk`, and it is not symmetry
         // for its own sake: `onSnapshot` clears the summaries when it falls
@@ -15137,10 +16113,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (
           rejectedPending !== null &&
           rejectionOwnsSlot &&
-          !restorationSlotHeldByOther(
-            get().failedSendRestoration,
-            rejectedPending.clientActionId,
-          )
+          rejectionReturnsPick(frame, rejectedPending, get())
         ) {
           // Third re-stage site. Same rule as the two reconcile paths: capture
           // only what the hand-back actually left, so a later displacement can
@@ -15387,6 +16360,7 @@ export function createChatSessionStoreWithNotificationDependencies(
                 ),
                 frame,
                 account: rejectionAccountForFrame,
+                keptUnsent: refusal === "unsent",
               }),
               lineBreakNotices,
             ),
@@ -15420,6 +16394,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           frame.message.messageId,
           true,
         );
+        dropUnsentMessages([frame.message.messageId]);
         flushBlockDeltas();
         set((state) => {
           const pendingUserMessages = state.pendingUserMessages.filter(
@@ -16118,15 +17093,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
           ],
         }));
-        if (resolvedPendingOwner) {
-          settleInterviewDraft(
-            { epicId: options.epicId, chatId: options.chatId },
-            frame.blockId,
-            options.userId === null
-              ? null
-              : { hostId: options.hostId, accountId: options.userId },
-          );
-        }
+        if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
       },
       onInterviewErrored: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -16185,15 +17152,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
           ],
         }));
-        if (resolvedPendingOwner) {
-          settleInterviewDraft(
-            { epicId: options.epicId, chatId: options.chatId },
-            frame.blockId,
-            options.userId === null
-              ? null
-              : { hostId: options.hostId, accountId: options.userId },
-          );
-        }
+        if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
       },
       onEventAppended: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -16748,8 +17707,15 @@ export function createChatSessionStoreWithNotificationDependencies(
           streamGuard.isCurrent(streamGeneration)
             ? callbacks.readSkeletonResume()
             : null,
+        readFocusedIndex: () =>
+          streamGuard.isCurrent(streamGeneration)
+            ? (callbacks.readFocusedIndex?.() ?? null)
+            : null,
         onActionAck: guarded(callbacks.onActionAck),
-        onMessageAccepted: guarded(callbacks.onMessageAccepted),
+        onMessageAccepted: guarded((frame) => {
+          transcripts?.acceptMessage(frame);
+          callbacks.onMessageAccepted(frame);
+        }),
         onQueueChanged: guarded(callbacks.onQueueChanged),
         onMessageDeliveryChanged: guarded(callbacks.onMessageDeliveryChanged),
         onTurnStateChanged: (frame) => {
@@ -16829,6 +17795,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       };
     };
 
+    seatAcceptedMessage = callbacks.onMessageAccepted;
+
     const createStreamClient = (
       requiredHandshake: PoolChatStreamHandshake | undefined,
       refusedHandshake: PoolChatStreamHandshake | undefined,
@@ -16843,7 +17811,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         mayNotify: !background,
       };
       // Zustand hands this same getState function to each consuming tile.
-      openTiming = timeOpenStream?.(options.epicId, options.chatId, get);
+      openTiming = timesOpen
+        ? timeOpenStream?.(options.epicId, options.chatId, get)
+        : undefined;
       const client = options.streamClientFactory(
         options.epicId,
         options.chatId,
@@ -16949,6 +17919,9 @@ export function createChatSessionStoreWithNotificationDependencies(
       // otherwise the coordinator keeps invoking this store's flush/hasPending
       // callbacks for the lifetime of the process.
       lease.unregister();
+      // The chat's session outlives a window that failed to open, and goes on
+      // telling its listeners of the peers.
+      stopExchangePeers();
       // The budget holder is attached before the factory runs, and the same
       // reasoning applies to it: no handle is returned, so `dispose()` - which
       // holds this exact pair - is unreachable for this id.
@@ -17133,6 +18106,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed) return;
         applyVisibleTranscriptRange(range);
       },
+      askAgainForMissingRows,
+      readOlderFocusedRows,
+      transcriptReadsSettled: true,
 
       retryHistoryBackfill: () => {
         if (
@@ -17164,13 +18140,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       requestTranscriptOrdinal: (ordinal: number | null) => {
         if (get().jumpTargetOrdinal === ordinal) return;
         set({ jumpTargetOrdinal: ordinal });
-        if (
-          ordinal !== null ||
-          get().heldReadOrdinals.length > 0 ||
-          get().readerHeldOrdinals.length > 0 ||
-          hasPendingPassiveFollowDemand()
-        )
-          requestPlannedHydration();
+        if (ordinal === null) replanAfterRelease();
+        else requestPlannedHydration();
       },
 
       /**
@@ -17184,13 +18155,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       requestFindReadOrdinal: (ordinal: number | null) => {
         if (get().findReadOrdinal === ordinal) return;
         set({ findReadOrdinal: ordinal });
-        if (
-          ordinal !== null ||
-          get().heldReadOrdinals.length > 0 ||
-          get().readerHeldOrdinals.length > 0 ||
-          hasPendingPassiveFollowDemand()
-        )
-          requestPlannedHydration();
+        if (ordinal === null) replanAfterRelease();
+        else requestPlannedHydration();
       },
 
       requestPassiveFollowBodyProof: (fromOrdinal, readerId) => {
@@ -17222,25 +18188,22 @@ export function createChatSessionStoreWithNotificationDependencies(
        * viewport, so this is what fetches the row; held, not one-shot, so the
        * row stays while the surface shows it.
        */
-      holdTranscriptOrdinal: (ordinal: number) => {
-        set({ heldReadOrdinals: [...get().heldReadOrdinals, ordinal] });
+      holdTranscriptOrdinal: (ordinal: number) =>
+        get().holdTranscriptOrdinals([ordinal]),
+      holdTranscriptOrdinals: (ordinals: readonly number[]) => {
+        set({ heldReadOrdinals: [...get().heldReadOrdinals, ...ordinals] });
         requestPlannedHydration();
         let released = false;
         return () => {
           if (released || disposed) return;
           released = true;
-          const held = get().heldReadOrdinals;
-          const at = held.indexOf(ordinal);
-          if (at === -1) return;
-          set({
-            heldReadOrdinals: [...held.slice(0, at), ...held.slice(at + 1)],
-          });
-          if (
-            get().heldReadOrdinals.length > 0 ||
-            get().readerHeldOrdinals.length > 0 ||
-            hasPendingPassiveFollowDemand()
-          )
-            requestPlannedHydration();
+          const held = [...get().heldReadOrdinals];
+          for (const ordinal of ordinals) {
+            const at = held.indexOf(ordinal);
+            if (at !== -1) held.splice(at, 1);
+          }
+          set({ heldReadOrdinals: held });
+          replanAfterRelease();
         };
       },
       /**
@@ -17267,12 +18230,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           set({
             readerHeldOrdinals: [...held.slice(0, at), ...held.slice(at + 1)],
           });
-          if (
-            get().heldReadOrdinals.length > 0 ||
-            get().readerHeldOrdinals.length > 0 ||
-            hasPendingPassiveFollowDemand()
-          )
-            requestPlannedHydration();
+          replanAfterRelease();
         };
       },
       wake: () => {
@@ -17344,135 +18302,23 @@ export function createChatSessionStoreWithNotificationDependencies(
         });
         if (staging.suspended) return null;
         const worktreeIntent = staging.intent;
-        const browserAnnotations = input.attachments.filter(
-          (attachment): attachment is BrowserAnnotationRecord =>
-            attachment.kind === "browser-annotation",
-        );
-        const frame: ChatOwnerActionFrame = {
-          kind: "send",
-          hasBinaryPayload: false,
-          epicId: options.epicId,
-          chatId: options.chatId,
-          clientActionId,
-          messageId,
-          content: input.content,
-          sender: input.sender,
-          settings: input.settings,
-          accountContext: useAccountContextStore.getState().accountContext,
-          sentFromHostId: sentFromHostIdSnapshot(),
-          deliveryPolicy: input.deliveryPolicy,
-          worktreeIntent,
-          browserAnnotations,
-        };
         // Consume before dispatch so the pending action captures precisely the
         // revision it may later restore. A synchronous action rejection cannot
         // race ahead of this transition.
         const putBackStaging = staging.consume(clientActionId);
-        const placementState = get();
-        const snapshotCurrent =
-          placementState.transcriptBaselineEpoch ===
-          placementState.connectionEpoch;
-        const placement = snapshotCurrent
-          ? sendPlacement(placementState)
-          : "transcript";
-        const sentAt = Date.now();
-        const rendersAsPendingUserMessage = placement === "transcript";
-        if (!snapshotCurrent) {
-          set({
-            unplacedSendIds: new Set([
-              ...(placementState.unplacedSendIds ?? []),
-              messageId,
-            ]),
-          });
-        }
-        const sentClientActionId = sendAction({
-          set,
-          get,
-          frame,
-          pending: {
-            clientActionId,
-            action: "send",
-            queueItemId: null,
-            checkpointId: null,
-            revertArtifacts: null,
-            interviewBlockId: null,
-            interviewDeliveryRetry: null,
-            messageId,
-            restore: input.restore,
-            sender: input.sender,
-            settings: input.settings,
-            accountContext: frame.accountContext,
-            sentFromHostId: frame.sentFromHostId,
-            sentContentHashes: null,
-            restoreWorktreeIntent: worktreeIntent,
-            displayWorktreeIntent: worktreeIntent,
-            messageConfirmedByHost: false,
-            deliveryPolicy: frame.deliveryPolicy,
-            hashOnlyRetry: false,
-            // The document that actually went on the wire, which is NOT
-            // `restore.content`: the composer appends annotation crop atoms
-            // and converts slash commands AFTER capturing the restore
-            // document. A retry rebuilt from the restore document delivered
-            // the prompt with the annotation screenshot silently missing.
-            wireContent: frame.content,
-            createdAt: sentAt,
-          },
-          // Echo the user message optimistically so it paints INSTANTLY on send -
-          // including a worktree-creating send. The host announces the setup
-          // card before the slow `git worktree add` and persists the message only
-          // AFTER it, so without an echo the message would visibly lag the card by
-          // the worktree-add latency. The earlier jump (card flipping from below
-          // to above the message) is gone because the setup card now anchors to
-          // this message by id (`triggeringMessageId`), not by timestamp - see
-          // rendered-messages.ts. The persisted message later replaces this echo
-          // by shared `messageId` (the `dedupedPending` guard), and the card stays
-          // pinned immediately above it throughout.
-          pendingUserMessage: rendersAsPendingUserMessage
-            ? {
-                clientActionId,
-                messageId,
-                content: input.content,
-                attachments: input.attachments,
-                sender: input.sender,
-                settings: input.settings,
-                timestamp: sentAt,
-                restore: input.restore,
-                accountContext: frame.accountContext,
-                deliveryPolicy: frame.deliveryPolicy,
-                restoreWorktreeIntent: worktreeIntent,
-                hostAcknowledged: false,
-              }
-            : null,
+        const sent = dispatchMessage({
+          ...input,
+          clientActionId,
+          messageId,
+          accountContext: useAccountContextStore.getState().accountContext,
+          sentFromHostId: sentFromHostIdSnapshot(),
+          worktreeIntent,
+          resent: false,
         });
-        if (sentClientActionId === null) {
+        if (sent === null) {
           // This send never reached the wire, so the slot goes back.
           putBackStaging();
           return null;
-        }
-        const optimisticQueuedItem = optimisticQueuedItemForSend({
-          placement,
-          clientActionId,
-          messageId,
-          content: input.content,
-          sender: input.sender,
-          settings: input.settings,
-          browserAnnotations,
-          deliveryPolicy: frame.deliveryPolicy,
-          accountContext: frame.accountContext,
-          sentFromHostId: frame.sentFromHostId,
-          sentAt,
-        });
-        if (optimisticQueuedItem !== null) {
-          set((state) => ({
-            queue: appendOptimisticQueuedItem(
-              state.queue,
-              optimisticQueuedItem,
-            ),
-          }));
-          commitWholeSetSliceBudget();
-          sendTimings.mark(messageId, "optimistic_queue_published");
-        } else if (!rendersAsPendingUserMessage) {
-          sendTimings.mark(messageId, "optimistic_not_published");
         }
         // Consume the staged worktree once it's on the wire so a later send
         // doesn't re-create it (the frame carries it across transport retries).
@@ -17488,9 +18334,10 @@ export function createChatSessionStoreWithNotificationDependencies(
             );
           get().refreshMissingWorktreePaths([]);
         }
-        return { clientActionId: sentClientActionId, messageId };
+        return sent;
       },
 
+      retryUnsentMessage: retryUnsent,
       setCurrentComposerSettings: (settings) => {
         set((state) => {
           if (
@@ -19202,6 +20049,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       },
       dispose: () => {
         if (disposed) return;
+        stopExchangePeers();
         stopDisplacedRecovery?.();
         stopResumedHandBackReview();
         if (resumedDraftDeadlineTimer !== null)
@@ -19242,6 +20090,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // outgoing account rather than written where the next one would find
         // it.
         if (!identityTeardownInProgress) handOffUnrecordedPromptToStash();
+        transcripts?.dispose();
         clearSuppressedNotices();
         unsubscribeSweptObserver();
         stickySweptByAction.clear();
@@ -19430,10 +20279,22 @@ export function createChatSessionStoreWithNotificationDependencies(
     }
   });
 
-  liveChatSessionStores.add(store);
-
-  chatSessionsBuilt += 1;
-  return {
+  if (role === "session") {
+    liveChatSessionStores.add(store);
+    chatSessionsBuilt += 1;
+    transcripts = openTranscriptViews(
+      options,
+      store,
+      () => streamClient?.focusedIndexProtocolSupported?.() === true,
+      shared,
+    );
+  }
+  const handle: ChatSessionStoreHandle = {
+    transcripts: transcripts?.views,
+    setExchangePeers: (peers) => {
+      if (exchangePeers.getState().peers !== peers)
+        exchangePeers.setState({ peers });
+    },
     epicId: options.epicId,
     chatId: options.chatId,
     ...(options.servingHostId === undefined
@@ -19479,6 +20340,77 @@ export function createChatSessionStoreWithNotificationDependencies(
       pushSurfaceVisibility();
     },
     dispose: () => store.getState().dispose(),
+  };
+  return {
+    handle,
+    seatAcceptedMessage,
+    setReadsResting: (resting) => setReadsResting(resting),
+    closeStream: () => {
+      closeStreamClient();
+      store.setState({ connectionStatus: "closed" });
+    },
+  };
+}
+
+/** The windows of a session's two views; `null` for one that keeps to its own. */
+function openTranscriptViews(
+  options: ChatSessionStoreOptions,
+  session: StoreApi<ChatSessionState>,
+  focusedIndexSupported: () => boolean,
+  shared: ChatStoreShared,
+): OwnedChatTranscriptViews | null {
+  const { transcriptViews } = options;
+  if (transcriptViews === undefined) return null;
+  return createChatTranscriptViews({
+    session,
+    opensIn: transcriptViews.opensIn,
+    focusedIndexSupported,
+    openWindow: (index) =>
+      openTranscriptWindow(options, transcriptViews, index, shared),
+    onOpenFailed: (cause) => {
+      appLogger.error(
+        "Chat transcript window did not open",
+        { chatId: options.chatId },
+        cause,
+      );
+    },
+  });
+}
+
+/** The store and stream of the view the chat's session does not serve. */
+function openTranscriptWindow(
+  options: ChatSessionStoreOptions,
+  transcriptViews: NonNullable<ChatSessionStoreOptions["transcriptViews"]>,
+  index: TranscriptIndex,
+  shared: ChatStoreShared,
+): TranscriptWindowStore {
+  const built = buildChatSessionStore(
+    {
+      ...options,
+      transcriptViews: { ...transcriptViews, opensIn: index },
+      streamClientFactory: (epicId, chatId, callbacks) =>
+        transcriptViews.streamClientFactory(
+          epicId,
+          chatId,
+          transcriptWindowCallbacks(callbacks),
+        ),
+      onAuthError: null,
+      onProviderAuthError: null,
+      fatalCloseNotification: "silent",
+      openedByAddress: false,
+      backgroundRecovery: false,
+    },
+    shared,
+    "window",
+  );
+  const { handle } = built;
+  return {
+    store: handle.store,
+    acceptMessage: built.seatAcceptedMessage,
+    closeStream: built.closeStream,
+    setReadsResting: built.setReadsResting,
+    setVisible: (visible) => handle.setSurfaceVisibility("session", visible),
+    dispose: handle.dispose,
   };
 }
 
@@ -21138,6 +22070,8 @@ function draftWriteStillCurrent(lifetime: AccountWriteLifetime): boolean {
 }
 
 interface HashOnlyRecoveryState {
+  /** `PendingChatAction.resent` of the refused send, kept by its retry. */
+  readonly resent?: true;
   readonly sentAt: number;
   readonly lifetime: AccountWriteLifetime;
   /** The settled action this replaces, still owning its queue row until dispatch. */
@@ -22556,6 +23490,13 @@ function appendDistinctOrdinals(
   return out.length === base.length ? base : out;
 }
 
+/** The rows a reader needs loaded, whatever the viewport shows. */
+interface RequiredOrdinals {
+  /** Questions, jumps and find results: read before any held row. */
+  readonly blocking: readonly number[];
+  readonly all: readonly number[];
+}
+
 /**
  * The ordinals hydration must reach beyond the viewport, as the STORE currently
  * holds them.
@@ -22573,11 +23514,9 @@ function appendDistinctOrdinals(
  * The find read is the same circle with no scroll at all at the end of it: it
  * never moves the viewport, so nothing but this list will ever fetch its row.
  */
-function requiredHydrationOrdinalsOf(state: ChatSessionState): {
-  readonly blocking: readonly number[];
-  readonly all: readonly number[];
-  readonly protectedOrdinals: readonly number[];
-} {
+function requiredHydrationOrdinalsOf(
+  state: ChatSessionState,
+): RequiredOrdinals & { readonly protectedOrdinals: readonly number[] } {
   let blocking = pendingInterviewOrdinals(
     state.transcriptDerived?.interviewAnswerability ?? null,
     state.pendingInterviews,

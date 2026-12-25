@@ -6,9 +6,11 @@ import {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -18,9 +20,11 @@ export {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -1976,17 +1980,18 @@ export function rowSkeletonEntriesForLine(
   entries: readonly RowSkeletonEntry[],
   negotiated: SchemaVersion | null,
 ): readonly RowSkeletonEntry[] {
-  if (chatSubscribeSupportsPersonReaction(negotiated)) return entries;
+  const withoutFocused = rowSkeletonEntriesWithoutFocused(entries, negotiated);
+  if (chatSubscribeSupportsPersonReaction(negotiated)) return withoutFocused;
   if (
-    !entries.some(
+    !withoutFocused.some(
       (entry) =>
         entry.personReaction !== undefined ||
         entry.usage?.costEstimated !== undefined,
     )
   ) {
-    return entries;
+    return withoutFocused;
   }
-  return entries.map((entry) => {
+  return withoutFocused.map((entry) => {
     const { personReaction: _personReaction, ...rest } = entry;
     if (entry.usage?.costEstimated === undefined) {
       return rest;
@@ -1994,6 +1999,50 @@ export function rowSkeletonEntriesForLine(
     const { costEstimated: _costEstimated, ...usage } = entry.usage;
     return { ...rest, usage };
   });
+}
+
+/**
+ * Below 1.72 an entry carries neither `focusedClass` nor
+ * `focusedExchangeAgentIds`. A host only stamps them on a subscription that
+ * asked for a Focused index, which a line below 1.72 cannot, so this is the
+ * guard and not the usual path.
+ */
+function rowSkeletonEntriesWithoutFocused(
+  entries: readonly RowSkeletonEntry[],
+  negotiated: SchemaVersion | null,
+): readonly RowSkeletonEntry[] {
+  if (chatSubscribeSupportsFocusedIndex(negotiated)) return entries;
+  if (
+    !entries.some(
+      (entry) =>
+        entry.focusedClass !== undefined ||
+        entry.focusedExchangeAgentIds !== undefined,
+    )
+  ) {
+    return entries;
+  }
+  return entries.map(
+    ({
+      focusedClass: _focusedClass,
+      focusedExchangeAgentIds: _focusedExchangeAgentIds,
+      ...rest
+    }) => rest,
+  );
+}
+
+/**
+ * Whether the negotiated line carries Focused view's own index
+ * (`CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR`): a client opens with `focused` only
+ * then, and a host answers `snapshot.focusedIndex` only then.
+ */
+export function chatSubscribeSupportsFocusedIndex(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR
+  );
 }
 
 /**
@@ -2218,6 +2267,17 @@ export function projectChatClientFrameForVersion(
     projected = rest;
   }
   if (
+    projected.kind === "send" &&
+    "spoken" in projected &&
+    !(
+      negotiated?.major === 1 &&
+      negotiated.minor >= CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR
+    )
+  ) {
+    const { spoken: _spoken, ...rest } = projected;
+    projected = rest;
+  }
+  if (
     negotiated === null ||
     negotiated.major !== 1 ||
     negotiated.minor < CHAT_SUBSCRIBE_PROVIDER_SELECTION_MINOR
@@ -2419,30 +2479,40 @@ function carriesQueuedWorktreeIntent(
   );
 }
 
-function omitQueuedWorktreeIntent(queue: unknown): unknown {
+/**
+ * Keys of a queued prompt item and the first minor that carries each. A peer
+ * below it receives the item without the key.
+ */
+const QUEUED_PROMPT_KEY_MINORS = [
+  ["worktreeIntent", CHAT_SUBSCRIBE_QUEUED_WORKTREE_INTENT_MINOR],
+  ["spoken", CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR],
+] as const;
+
+function omitQueuedItemKeys(queue: unknown, keys: readonly string[]): unknown {
   if (!isRecord(queue) || !Array.isArray(queue.items)) return queue;
   const original: unknown[] = queue.items;
-  const items = original.map((item) => {
-    if (!isRecord(item) || !("worktreeIntent" in item)) return item;
-    const { worktreeIntent: _worktreeIntent, ...rest } = item;
-    return rest;
-  });
+  const items = original.map((item) =>
+    isRecord(item) ? withoutKeys(item, keys) : item,
+  );
   return items.every((item, index) => item === original[index])
     ? queue
     : { ...queue, items };
 }
 
-function projectQueuedWorktreeIntentFrame(
+function projectQueuedPromptKeysFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  if (carriesQueuedWorktreeIntent(negotiated)) return frame;
+  const keysTheLineLacks = QUEUED_PROMPT_KEY_MINORS.filter(
+    ([, minor]) => !(negotiated?.major === 1 && negotiated.minor >= minor),
+  ).map(([key]) => key);
+  if (keysTheLineLacks.length === 0) return frame;
   if (frame.kind === "queueChanged") {
-    const queue = omitQueuedWorktreeIntent(frame.queue);
+    const queue = omitQueuedItemKeys(frame.queue, keysTheLineLacks);
     return queue === frame.queue ? frame : { ...frame, queue };
   }
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
-  const queue = omitQueuedWorktreeIntent(frame.snapshot.queue);
+  const queue = omitQueuedItemKeys(frame.snapshot.queue, keysTheLineLacks);
   return queue === frame.snapshot.queue
     ? frame
     : { ...frame, snapshot: { ...frame.snapshot, queue } };
@@ -2517,6 +2587,27 @@ function projectToolCallStampsFrame(
   });
 }
 
+/** Below 1.72 a snapshot never says it is numbered in a Focused index. */
+function projectFocusedIndexFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (chatSubscribeSupportsFocusedIndex(negotiated)) return frame;
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "focusedIndex" in frame.snapshot
+  ) {
+    const { focusedIndex: _focusedIndex, ...snapshot } = frame.snapshot;
+    return { ...frame, snapshot };
+  }
+  if (frame.kind === "indexChanged" && "derived" in frame) {
+    const { derived: _derived, ...rest } = frame;
+    return rest;
+  }
+  return frame;
+}
+
 function projectCodexGoalFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2577,7 +2668,7 @@ export function projectChatServerFrameForVersion(
     projectMessageDeliveryFrame(
       projectFeedbackDraftFrame(
         projectProviderSelectionFrame(
-          projectQueuedWorktreeIntentFrame(
+          projectQueuedPromptKeysFrame(
             projectSandboxSetupProposalFrame(
               projectSandboxFrame(
                 projectRemoteShellsFrame(
@@ -2586,7 +2677,10 @@ export function projectChatServerFrameForVersion(
                       projectHeldRecordsFrame(
                         projectHistoryFactFrame(
                           projectCodexGoalFrame(
-                            projectEnvironmentSecretsFrame(frame, negotiated),
+                            projectEnvironmentSecretsFrame(
+                              projectFocusedIndexFrame(frame, negotiated),
+                              negotiated,
+                            ),
                             negotiated,
                           ),
                           negotiated,

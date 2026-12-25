@@ -292,11 +292,10 @@ it("reload with no composer showing the slot: the person is given the prompt to 
   expect(reloaded.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
 });
 
-it("reconnect of the same store while the setup failure is deferred: the take settles once, the driver's later ask restores nothing more", async () => {
+it("reconnect of the same store while the setup failure is deferred: the send goes out again, and its refusal leaves the message in the chat", async () => {
   const { main, renderer } = await start();
-  const { messageId } = await sentWithTake(renderer);
+  const { messageId, clientActionId } = await sentWithTake(renderer);
   await main.flush();
-  const leasedId = await leasedDraftId(main);
   const { act } = await import("@testing-library/react");
   const driver = await mountSetupDriver(renderer);
   act(() => appendSetupFailed(renderer, messageId));
@@ -313,14 +312,22 @@ it("reconnect of the same store while the setup failure is deferred: the take se
       pendingReturn: undefined,
     }),
   );
+  expect(
+    renderer.session.sent.filter((frame) => frame.kind === "send"),
+  ).toHaveLength(2);
+  act(() => rejectedAck(renderer, clientActionId));
   await main.flush();
   driver.rerender();
   await main.flush();
 
-  expect(renderer.composer.readComposerDraftSnapshot(address)).toMatchObject({
-    content: MESSAGE_CONTENT,
-    draftId: leasedId,
-  });
+  const { useUnsentMessageStore } =
+    await import("@/stores/chats/unsent-message-store");
+  expect(
+    useUnsentMessageStore.getState().messages[messageId].restoreContent,
+  ).toEqual(MESSAGE_CONTENT);
+  expect(
+    renderer.composer.readComposerDraftSnapshot(address).content,
+  ).not.toEqual(MESSAGE_CONTENT);
   expect(renderer.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
   const state = store.getState();
   expect(state.pendingUserMessages).toEqual([]);

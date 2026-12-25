@@ -154,4 +154,60 @@ describe("createCachedIapTokenProvider", () => {
       "IAP proxy token unavailable: the token endpoint's answer did not arrive within 15 s",
     );
   });
+
+  it("pauses retries for 5 s after a failed exchange and warns once per failure kind until it changes or recovers", async () => {
+    let now = 1_800_000_000_000;
+    let mode: "http400" | "http503" | "network" | "ok" = "http400";
+    const warn = vi.fn<(message: string) => void>();
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      if (mode === "http400") return new Response("bad", { status: 400 });
+      if (mode === "http503") return new Response("down", { status: 503 });
+      if (mode === "network") throw new Error("network down");
+      return tokenResponse();
+    });
+    const get = createCachedIapTokenProvider({
+      keyFilePath: async () => generatedKeyJson().json,
+      audience: AUDIENCE,
+      fetch: fetchMock,
+      now: () => now,
+      warn,
+    });
+
+    // First HTTP 400 fetches and warns once.
+    expect(await get()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    // Within 5 s: returns null without hitting the endpoint or warning again.
+    now += 4_999;
+    expect(await get()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    // At 5 s: retries once, gets the same HTTP 400 -> still does NOT repeat the same warning.
+    now += 1;
+    expect(await get()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    // At +5 s with a different failure kind (HTTP 503): warns once for the new kind.
+    mode = "http503";
+    now += 5_000;
+    expect(await get()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(2);
+
+    // Recovers after 5 s -> returns token and resets warning dedup.
+    mode = "ok";
+    now += 5_000;
+    expect(await get()).toBe(ID_TOKEN);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    // After token expires, a new HTTP 503 warns again because it recovered in between.
+    now += 51 * MINUTE_MS;
+    mode = "http503";
+    expect(await get()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(warn).toHaveBeenCalledTimes(3);
+  });
 });

@@ -10,6 +10,7 @@ import {
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import {
   conversationSideOf,
+  useChatExchangePeers,
   useCourierExchangePeers,
 } from "@/components/courier/use-courier-exchange-peers";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
@@ -470,6 +471,35 @@ describe("useCourierExchangePeers", () => {
       exchangePeers: peers,
     });
     expect(projected).toEqual([]);
+  });
+});
+
+describe("useChatExchangePeers", () => {
+  /** The peers of `chatId` with no conversation scope around the hook. */
+  function unscoped(handle: OpenEpicStoreHandle, chatId: string) {
+    return renderHook(() => useChatExchangePeers(chatId), {
+      wrapper: ({ children }) => (
+        <EpicSessionContext value={handle}>
+          <TeammateTaskBotsContext value={teammateBots}>
+            {children}
+          </TeammateTaskBotsContext>
+        </EpicSessionContext>
+      ),
+    }).result.current;
+  }
+
+  it.each([
+    ["the bot's chat", BOT],
+    ["its thread", THREAD],
+  ])("answers for %s as the conversation's own hook does", (_case, chatId) => {
+    const { result, handle } = setup(chatId, BOT, []);
+    expect(result.current.size).toBeGreaterThan(0);
+    expect(unscoped(handle, chatId)).toEqual(result.current);
+  });
+
+  it("names nobody for a chat the task does not hold", () => {
+    const { handle } = setup(BOT, BOT, []);
+    expect(unscoped(handle, "elsewhere").size).toBe(0);
   });
 });
 

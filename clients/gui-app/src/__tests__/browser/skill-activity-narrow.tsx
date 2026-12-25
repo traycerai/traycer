@@ -24,11 +24,15 @@ import { createPageQueryClient } from "./page-query-client";
  *
  * The real `ActivityTab` over two changes and two pull requests, some by a bot
  * with a very long name, a repository's own update, whose words are long, and a
- * declined removal, which has no View, and an accepted change from someone other
- * than the admin, whose name follows the decision. Whether the columns sit under
- * their heads, or a row stacks and nothing runs over, is grid layout, which jsdom
- * does not do.
- * `?width=<px>` is the tab's width.
+ * declined removal, which opens nothing, and an accepted change from someone
+ * other than the admin, whose name follows the decision. The newest change came
+ * after the seen moment, so both headings show. Whether the columns sit under
+ * their heads, a row stacks and nothing runs over, or a heading stays over its
+ * rows, is layout, which jsdom does not do.
+ * `?width=<px>` is the tab's width, `?seen=all` has nothing new to the person,
+ * `?extra=<n>` adds n changes on each side of the seen moment, and
+ * `?height=<px>` puts the tab in a pane of that height, which scrolls as the
+ * Settings window's does, and `?window` puts it on that window's surface.
  *
  * SIGN-IN IS FAKED, because this page is about layout: the window's real
  * `AuthService` is signed in with a token the fixture's runner host accepts,
@@ -47,9 +51,12 @@ const ENVIRONMENT = {
   personal: false,
 } as const;
 
-const WIDTH_PX = Number(
-  new URLSearchParams(window.location.search).get("width"),
-);
+const PARAMS = new URLSearchParams(window.location.search);
+const WIDTH_PX = Number(PARAMS.get("width"));
+const HEIGHT_PX = Number(PARAMS.get("height"));
+const EXTRA = Number(PARAMS.get("extra"));
+const IN_WINDOW = PARAMS.has("window");
+const SEEN_UP_TO = NOW - (PARAMS.has("seen") ? 0 : 30 * MINUTE);
 
 const BOT = {
   person: null,
@@ -58,11 +65,39 @@ const BOT = {
   agent: null,
 };
 
+/** One plain edit of a skill of its own, `minutes` ago. */
+function edited(skillId: string, minutes: number) {
+  return {
+    skillId,
+    name: skillId,
+    owner: { kind: "team", name: "Acme" },
+    now: `${skillId}-v2`,
+    places: [{ kind: "environment" }],
+    changes: [
+      {
+        version: `${skillId}-v2`,
+        before: `${skillId}-v1`,
+        at: NOW - minutes * MINUTE,
+        change: { kind: "changed", text: true, places: false },
+        by: BOT,
+        mine: false,
+        told: false,
+      },
+    ],
+  };
+}
+
+const EXTRA_SKILLS = Array.from({ length: EXTRA }, (_, index) => [
+  edited(`new-skill-${String(index)}`, 6 + index / 4),
+  edited(`earlier-skill-${String(index)}`, 150 + index),
+]).flat();
+
 /** The `activity` answer, as the server sends it. */
 const ACTIVITY = {
   readAt: NOW,
-  seenUpTo: NOW - 30 * MINUTE,
+  seenUpTo: SEEN_UP_TO,
   skills: [
+    ...EXTRA_SKILLS,
     {
       skillId: "release-notes",
       name: "release-notes-and-changelog-checklist",
@@ -269,8 +304,20 @@ function SignedInActivity(): ReactNode {
       signedOutCause: null,
     });
   }, [auth]);
+  const scrolls = HEIGHT_PX > 0;
   return (
-    <div style={{ width: WIDTH_PX }} className="bg-background text-foreground">
+    <div
+      // As the Settings window's frame: the app's stylesheet paints it with the
+      // surface every dialog has, over its own `bg-background`.
+      data-slot={IN_WINDOW ? "dialog-content" : undefined}
+      data-settings-panel-pane={scrolls ? "" : undefined}
+      style={{
+        width: WIDTH_PX,
+        height: scrolls ? HEIGHT_PX : undefined,
+        overflow: scrolls ? "auto" : undefined,
+      }}
+      className="bg-background text-foreground"
+    >
       <ActivityTab environment={ENVIRONMENT} rows={[]} onOpen={noop} />
     </div>
   );

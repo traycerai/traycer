@@ -71,7 +71,6 @@ import {
   useBellSkillReviewRows,
   type SkillReviewEnvironmentRow,
   type SkillReviewRequest,
-  WAITING_ROWS_IN_RECENT,
   type BellSkillReviewRows,
   type SkillReviewRow,
 } from "@/stores/notifications/skill-review-requests-store";
@@ -432,19 +431,13 @@ export function NotificationsPopover(
     [allNeedsYouItems, severities, categories, unreadOnly],
   );
   // No notification row stands for a skill request: its rows are placed by
-  // time among a section's notifications, as one of them would be.
+  // time among Recent activity's notifications, as one of them would be.
   const skillRows = useBellSkillReviewRows();
-  // Unread waiting rows arrive in Recent activity, unless the switch keeps
-  // them among Needs attention's rows (`WAITING_ROWS_IN_RECENT`).
-  const skillRowTimes = useMemo(
-    () => attentionSkillRowTimes(skillRows.unread, severities, categories),
-    [skillRows.unread, severities, categories],
-  );
   const skillChangeLines = useSkillChangeLines();
   const allAttentionIds = useAttentionNotificationIds();
   const allRecentIds = useRecentNotificationIds();
   const attentionIds = useWithoutNeedsYouRows(allAttentionIds, needsYouItems);
-  const attentionItems = useAttentionFeedItems(attentionIds, skillRowTimes);
+  const attentionItems = useAttentionFeedItems(attentionIds);
   const recentIds = useWithoutNeedsYouRows(allRecentIds, needsYouItems);
   const unreadCount = useMergedNotificationUnreadCount();
   // What Mark all can act on: every unread row the list shows.
@@ -1024,7 +1017,6 @@ export function NotificationsPopover(
               }
               attentionLabel={chrome.attentionLabel}
               attentionItems={attentionItems}
-              drawSkillRow={drawSkillRow}
               recentItems={recentItems}
               drawRecentOther={drawRecentOther}
               canLoadMoreAttention={canLoadMoreAttention}
@@ -1078,9 +1070,8 @@ interface NotificationsFeedSectionsProps {
   /** The Needs you group, above everything else. */
   readonly needsYou: ReactNode;
   readonly attentionLabel: string;
-  /** Attention's rows as drawn: its notifications, and any skill rows placed among them. */
+  /** Attention's notification rows as drawn. */
   readonly attentionItems: readonly NotificationFeedItem[];
-  readonly drawSkillRow: (feedId: string) => ReactNode;
   /** Recent's rows as drawn: its notifications, and the changed-without-approval lines and waiting rows placed among them. */
   readonly recentItems: readonly NotificationFeedItem[];
   readonly drawRecentOther: (feedId: string) => ReactNode;
@@ -1121,7 +1112,7 @@ function NotificationsFeedSections(
               items={props.attentionItems}
               bindings={props.feedWindow}
               preserveRowExit
-              drawOther={props.drawSkillRow}
+              drawOther={undefined}
               onActivate={props.onActivate}
               onAcknowledge={props.onAcknowledge}
             />
@@ -1635,18 +1626,6 @@ function filterNeedsYouItems(
   );
 }
 
-function attentionSkillRowTimes(
-  unreadRows: readonly SkillReviewRow[],
-  severities: ReadonlySet<HostNotificationSeverity>,
-  categories: ReadonlySet<NotificationCategory>,
-): readonly TimedFeedRow[] {
-  return WAITING_ROWS_IN_RECENT ||
-    !severities.has("needs_action") ||
-    !categories.has("collaboration")
-    ? []
-    : unreadRows.map(skillReviewRowTime);
-}
-
 function isNotificationFilterActive(
   unreadOnly: boolean,
   severities: ReadonlySet<HostNotificationSeverity>,
@@ -1739,8 +1718,7 @@ function useSkillNewsInFeed(
   const shown =
     collaboration && severities.has("info") ? lines : NO_CHANGE_LINES;
   const needsAction = collaboration && severities.has("needs_action");
-  const unreadRowsShown =
-    WAITING_ROWS_IN_RECENT && needsAction ? rows.unread : NO_SKILL_ROWS;
+  const unreadRowsShown = needsAction ? rows.unread : NO_SKILL_ROWS;
   const readRowsShown = needsAction && !unreadOnly ? rows.read : NO_SKILL_ROWS;
   return useMemo(() => {
     // A move covers what it reads up to, not the whole environment: under the

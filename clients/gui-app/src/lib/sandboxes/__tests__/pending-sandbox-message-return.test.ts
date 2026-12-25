@@ -264,6 +264,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     expect(input.recovery).toEqual({
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
       settings: PICKED_SETTINGS,
+      workspace: null,
     });
     expect(input.content).toEqual(MESSAGE_CONTENT);
     expect(input.browserAnnotations).toEqual([ANNOTATION]);

@@ -30,11 +30,7 @@ import type {
   SandboxSetupOs,
   SandboxSetupTarget,
 } from "./sandbox-setup-account";
-import { SandboxSetupBuilds } from "./sandbox-setup-builds";
-import {
-  SandboxSetupError,
-  SandboxSetupReadFailed,
-} from "./sandbox-setup-cards";
+import { SandboxSetupError } from "./sandbox-setup-cards";
 import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import type { PlatformSetupSettings } from "./sandbox-setup-platforms";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
@@ -74,9 +70,7 @@ export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
           request={reviewRequest}
         />
       )}
-      {props.setup.platforms.length === 0 ? (
-        <SetupReadError setup={props.setup} />
-      ) : (
+      {props.setup.platforms.length === 0 ? null : (
         <SetupSettingsBody {...props} reviewRequest={reviewRequest} />
       )}
     </>
@@ -173,7 +167,6 @@ function SetupSettingsBody(
       <SetupIntro
         canEdit={platforms.some(({ settings }) => settings.canEdit)}
       />
-      <SetupReadError setup={setup} />
       <SettingsWaiting
         environmentId={environmentId}
         waiting={waiting}
@@ -194,24 +187,20 @@ function SetupSettingsBody(
           pendingOs: rebuild.isPending ? rebuild.variables.os : null,
           failed: rebuild.isError,
         }}
+        useBuild={{
+          start: (build, turnOnCount) =>
+            setup.history.goBack(build, () =>
+              useBuild.mutateAsync({ buildId: build.buildId, turnOnCount }),
+            ),
+          failed: useBuild.isError,
+        }}
+        fix={fix}
+        onOpenLog={setOpenLogBuildId}
         onNewTask={props.onNewTask}
       />
       <SandboxSetupRepositories
         environmentId={environmentId}
         setup={setup}
-        fix={fix}
-        onOpenLog={setOpenLogBuildId}
-      />
-      <SandboxSetupBuilds
-        platforms={platforms}
-        now={now}
-        useBuild={{
-          start: useBuild.mutate,
-          pendingBuildId: useBuild.isPending
-            ? useBuild.variables.buildId
-            : null,
-          failed: useBuild.isError,
-        }}
         fix={fix}
         onOpenLog={setOpenLogBuildId}
       />
@@ -231,16 +220,6 @@ function SetupSettingsBody(
         />
       )}
     </section>
-  );
-}
-
-function SetupReadError(props: { readonly setup: SandboxSetupTab }) {
-  const { failedReads } = props.setup;
-  return failedReads === null ? null : (
-    <SandboxSetupReadFailed
-      retrying={failedReads.retrying}
-      onRetry={failedReads.retry}
-    />
   );
 }
 
@@ -313,7 +292,7 @@ function SettingsWaiting(props: {
 }) {
   if (props.waiting.length === 0) return null;
   return (
-    <SandboxSetupRows title="Waiting for you" columns={null}>
+    <SandboxSetupRows title="Waiting for you">
       {props.waiting.map((review) => (
         <SettingsWaitingRow
           key={review.entry.versionId}

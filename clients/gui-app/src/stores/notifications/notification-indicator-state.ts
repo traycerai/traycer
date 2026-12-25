@@ -1,4 +1,8 @@
-import { knownFeedPayload } from "@/lib/notifications/feed-payload";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
+import {
+  isSkippableReply,
+  knownFeedPayload,
+} from "@/lib/notifications/feed-payload";
 import {
   HOST_NOTIFICATION_PENDING_PROMPT_KINDS,
   type HostNotificationCloudEntryV214,
@@ -31,6 +35,8 @@ export interface NotificationIndicatorState {
   readonly unreadTerminalFailure?: boolean;
   readonly pendingApproval: boolean;
   readonly pendingInterview: boolean;
+  /** An unread completion that stands out under the "Highlight unread
+   * messages" setting. */
   readonly unreadDone: boolean;
 }
 
@@ -68,6 +74,7 @@ const EMPTY_HOST_INDICATOR_STATE: HostNotificationsIndicatorState = {
   unreadFailure: false,
   unreadDone: false,
   unreadCount: 0,
+  unreadWorthReading: false,
 };
 
 /**
@@ -85,6 +92,25 @@ function addUnreadCounts(
 }
 
 /**
+ * Whether two answers' unread completions together hold one worth reading:
+ * `true` when either does, else `null` when either did not say. An answer that
+ * lights no `unreadDone` says nothing about it, whatever its flag holds.
+ */
+export function joinUnreadWorthReading(
+  left: HostNotificationsIndicatorState,
+  right: HostNotificationsIndicatorState,
+): boolean | null {
+  if (!left.unreadDone) return right.unreadDone && right.unreadWorthReading;
+  if (!right.unreadDone) return left.unreadWorthReading;
+  if (left.unreadWorthReading === true || right.unreadWorthReading === true) {
+    return true;
+  }
+  return left.unreadWorthReading === null || right.unreadWorthReading === null
+    ? null
+    : false;
+}
+
+/**
  * Whether an entity has anything unread: its unread terminal glyph, or any
  * unread row its count holds.
  */
@@ -96,17 +122,23 @@ export function indicatorHasUnread(
   );
 }
 
+/** The indicators, and which of their unread messages stand out. */
+export interface IndicatorReading {
+  readonly indicators: SurfaceNotificationIndicators;
+  readonly highlightUnread: HighlightUnread;
+}
+
 export function selectNotificationIndicatorState(
   state: Pick<AppLocalNotificationsState, "byId">,
   entity: HostNotificationsEntityRef,
   originHostId: string | null,
-  indicators: SurfaceNotificationIndicators,
+  reading: IndicatorReading,
 ): NotificationIndicatorState {
   return notificationIndicatorStateOf(
     selectUnreadLocalFailures(state, entity, originHostId),
     entity,
     originHostId,
-    indicators,
+    reading,
   );
 }
 
@@ -114,12 +146,17 @@ export function selectNotificationIndicatorState(
  * {@link selectNotificationIndicatorState} from an entity's unread app-local
  * failures already selected, so a reader can subscribe to those alone rather
  * than to every app-local row.
+ *
+ * The one place `highlightUnread` is applied: whether a message stands out is
+ * read from `unreadDone` here and never worked out again by a reader. A host
+ * that cannot say whether its messages are worth reading has them all stand
+ * out.
  */
 export function notificationIndicatorStateOf(
   localFailures: UnreadLocalFailures,
   entity: HostNotificationsEntityRef,
   originHostId: string | null,
-  indicators: SurfaceNotificationIndicators,
+  { indicators, highlightUnread }: IndicatorReading,
 ): NotificationIndicatorState {
   const hostState = selectHostIndicatorState(indicators, entity, originHostId);
   const {
@@ -145,7 +182,9 @@ export function notificationIndicatorStateOf(
       (hostState.unreadFailure && !hostFailureIsAggregateAttention),
     pendingApproval: hostState.pendingApproval,
     pendingInterview: hostState.pendingInterview,
-    unreadDone: hostState.unreadDone,
+    unreadDone:
+      hostState.unreadDone &&
+      (highlightUnread === "all" || (hostState.unreadWorthReading ?? true)),
   };
 }
 
@@ -574,6 +613,7 @@ function indicatorContribution(
     unreadFailure: false,
     unreadDone: false,
     unreadCount: 0,
+    unreadWorthReading: false,
   };
 }
 
@@ -704,14 +744,17 @@ function terminalIndicatorContribution(
   entry: HostNotificationCloudEntryV214,
 ): HostNotificationsIndicatorState | null {
   if (entry.readAt !== null || !isTerminalEntry(entry)) return null;
+  const unreadDone = entry.severity === "done";
   return {
     pendingApproval: false,
     pendingInterview: false,
     pendingFork: false,
     unreadFailure: entry.severity === "failure",
-    unreadDone: entry.severity === "done",
+    unreadDone,
     // The row's own count is its entity's already, from the feed pass.
     unreadCount: 0,
+    unreadWorthReading:
+      unreadDone && !isSkippableReply(knownFeedPayload(entry)),
   };
 }
 
@@ -729,6 +772,7 @@ function mergeIndicatorFlags(
     unreadFailure: current.unreadFailure || next.unreadFailure,
     unreadDone: current.unreadDone || next.unreadDone,
     unreadCount: addUnreadCounts(current.unreadCount, next.unreadCount),
+    unreadWorthReading: joinUnreadWorthReading(current, next),
   };
 }
 

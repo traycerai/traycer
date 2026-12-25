@@ -146,6 +146,7 @@ describe("the comment box", () => {
         artifactId={ARTIFACT_ID}
         tileId="tile-1"
         hostClient={session.client}
+        isOnPage={() => false}
         onCreated={onCreated}
         onClosed={onClosed}
         captureFrameDocument={() => () => true}

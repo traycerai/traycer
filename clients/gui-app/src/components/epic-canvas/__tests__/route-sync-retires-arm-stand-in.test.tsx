@@ -91,6 +91,8 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
     closeCanvasTab: () => undefined,
     retireSeededOpenerPane: () => undefined,
     closedTilePayloadsByTabId: {},
+    selfDeletedArtifactIds: new Set<string>(),
+    unmarkArtifactSelfDeleted: vi.fn(),
     pendingCreateArtifactIds: new Set<string>(),
     canvasByTabId: {},
   };
@@ -184,6 +186,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
     error: null,
   }),
   useCloudChatHasCloudAuthorization: () => true,
+  useCloudChatViewerId: () => "",
   isCloudChatListSettled: () => true,
   cloudChatListAuthorizesRecordSweep: () => true,
 }));

@@ -14,13 +14,13 @@ import {
   browserViewNativeTabKeyId,
   type BrowserViewNativeTabCapability,
   type BrowserViewNativeTabKey,
-  type BrowserViewNativeTabStatusChange,
   type BrowserViewElectronViewport,
 } from "@traycer-clients/shared/platform/browser-view";
 import type {
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
   BrowserViewHomePartitionGate,
+  BrowserViewNativeTabReading,
   BrowserViewNativeTabTransfer,
   BrowserViewOrphanTabRelease,
   BrowserViewPrimaryJarGate,
@@ -101,7 +101,7 @@ export interface BrowserSessionsTabPort {
   ): Promise<BrowserViewportGeometry>;
   isElectronTabTouchConfirmed?(input: BrowserViewNativeTabCapability): boolean;
   onNativeTabStatusChange(
-    listener: (change: BrowserViewNativeTabStatusChange) => void,
+    listener: (reading: BrowserViewNativeTabReading) => void,
   ): () => void;
   onNativeTabTransferred(
     listener: (transfer: BrowserViewNativeTabTransfer) => void,
@@ -173,6 +173,8 @@ export interface ElectronTabsOptions {
    * exactly as an observed frame is.
    */
   readonly connectionId: () => string | null;
+  /** Read as each command arrives: another host can answer the next stream. */
+  readonly sendsFingerPairs: () => boolean;
   /**
    * The forget-ledger revision the live connection has acked, 0 off it. Read
    * as a create arrives and carried on its seed: see `BrowserViewSeed`.
@@ -221,7 +223,7 @@ interface ElectronTabBirth {
   cancelled: boolean;
   activated: boolean;
   published: boolean;
-  lastStatus: BrowserViewNativeTabStatusChange | null;
+  lastStatus: BrowserViewNativeTabReading | null;
   /** Sent `nativeCaptureBindingCapability` for its provisioning. */
   captureDeclared: boolean;
 }
@@ -499,7 +501,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
 
   const sendCurrentTabState = (
     birth: ElectronTabBirth,
-    change: BrowserViewNativeTabStatusChange,
+    change: BrowserViewNativeTabReading,
   ): void => {
     if (!disposed && connected) sendTabState(options, birth, change);
   };
@@ -1026,6 +1028,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         ...binding,
         target: request.target,
         command,
+        sendsFingerPairs: options.sendsFingerPairs(),
         refusal,
       });
     } catch (cause: unknown) {
@@ -1358,7 +1361,7 @@ const NATIVE_CAPTURE_CAPABILITY = {
 function sendTabState(
   options: ElectronTabsOptions,
   birth: ElectronTabBirth,
-  change: BrowserViewNativeTabStatusChange,
+  change: BrowserViewNativeTabReading,
 ): void {
   const provisioned = acceptedProvisioning(birth);
   if (provisioned === null) return;
@@ -1376,6 +1379,7 @@ function sendTabState(
     // bound and visible) rather than of a lease object on the far side of an
     // IPC boundary.
     viewed: change.viewed,
+    inUse: change.inUse,
     userActivated: change.userActivated,
   });
 }
@@ -1505,9 +1509,7 @@ function canReplaceElectronTabBirth(
   return previous !== undefined && acceptedProvisioning(previous) !== null;
 }
 
-function electronTabStateStatus(
-  status: BrowserViewNativeTabStatusChange["status"],
-) {
+function electronTabStateStatus(status: BrowserViewNativeTabReading["status"]) {
   if (status === "dead") return "crashed" as const;
   if (status === "loading") return "navigating" as const;
   return "ready" as const;

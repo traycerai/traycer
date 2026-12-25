@@ -85,9 +85,7 @@ export async function captureCanvasAnnotationCrop(
     bridge,
     capture.captureRect,
   );
-  if (crop === null)
-    throw new Error("The selected region could not be captured. Try again.");
-  return new Uint8Array(crop);
+  return crop === null ? null : new Uint8Array(crop);
 }
 
 /**
