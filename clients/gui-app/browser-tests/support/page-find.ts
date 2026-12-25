@@ -5,6 +5,13 @@ import type { FrameLocator, Locator, Page } from "@playwright/test";
 
 declare global {
   interface Window {
+    /** Keeps a page's find answers from the app until they are delivered. */
+    __findAnswers: {
+      readonly hold: () => void;
+      readonly stopHolding: () => void;
+      readonly count: () => number;
+      readonly deliver: () => void;
+    };
     /** `page-find-harness.tsx`'s probe. */
     __pageFind?: {
       readonly serve: (url: string) => Promise<{
@@ -77,4 +84,38 @@ export function painted(frame: FrameLocator): Promise<number> {
         0,
       ),
     );
+}
+
+/**
+ * Goes in before the app: Chrome runs a window's listeners in the order they
+ * were added, and this one has to run before the app's.
+ */
+export function installAnswerHold(): void {
+  if (window !== window.top) return;
+  let holding = false;
+  const held: MessageEvent<unknown>[] = [];
+  window.addEventListener(
+    "message",
+    (event: MessageEvent<{ readonly method?: string } | null>) => {
+      if (!holding || event.data?.method !== "traycer/notifications/find")
+        return;
+      event.stopImmediatePropagation();
+      held.push(event);
+    },
+  );
+  window.__findAnswers = {
+    hold: () => {
+      holding = true;
+    },
+    stopHolding: () => {
+      holding = false;
+    },
+    count: () => held.length,
+    deliver: () => {
+      for (const { data, source, origin } of held.splice(0))
+        window.dispatchEvent(
+          new MessageEvent("message", { data, source, origin }),
+        );
+    },
+  };
 }

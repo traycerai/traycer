@@ -106,8 +106,6 @@ export function createPageFindAdapter(args: {
       }
       openSearch = input;
       if (page === null) {
-        // New words show their first match, on the same page loaded again too.
-        shownPageId = null;
         publish({ ...idleSnapshot(input.requestId), status: "searching" });
         return;
       }
@@ -124,12 +122,20 @@ export function createPageFindAdapter(args: {
         receive(report, onHitShown),
       );
       page = bridge;
-      if (openSearch !== null)
+      if (openSearch !== null) {
+        // The reading in hand can still be the one for the words before these.
+        const isReadingCurrent =
+          snapshot.query === openSearch.query &&
+          snapshot.matchCase === openSearch.matchCase;
         bridge.find({
           kind: "search",
           ...openSearch,
-          resumeAt: pageId === shownPageId ? snapshot.current : null,
+          resumeAt:
+            pageId === shownPageId && isReadingCurrent
+              ? snapshot.current
+              : null,
         });
+      }
       shownPageId = pageId;
       return () => {
         stopListening();

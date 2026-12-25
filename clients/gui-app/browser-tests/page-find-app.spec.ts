@@ -4,6 +4,7 @@ import { boxOf, fixture } from "./support/fixtures.ts";
 import {
   findBar,
   findBox,
+  installAnswerHold,
   openFindFixture,
   painted,
   reading,
@@ -248,6 +249,31 @@ test("a rewrite that gives the words their first match does not scroll to it", a
 
   await expect(reading(page)).toHaveText("1 of 1");
   await expect.poll(() => scrolled(frame)).toBe(700);
+});
+
+test("new words the page has not answered when it is shown again open on their first hit", async ({
+  page,
+}) => {
+  await page.addInitScript(installAnswerHold);
+  const frame = await openReport(page, fixture("page-find"));
+  await findFromOutside(page, "harbour");
+  await page.keyboard.press("Enter");
+  await expect(reading(page)).toHaveText("2 of 3");
+
+  // The answer for the new word is still on its way when the page is rewritten.
+  await page.evaluate(() => window.__findAnswers.hold());
+  await findBox(page).fill("lantern");
+  await expect
+    .poll(() => page.evaluate(() => window.__findAnswers.count()))
+    .toBe(1);
+  await page.evaluate(() => window.__findAnswers.stopHolding());
+  await showFiles(
+    page,
+    report(`<p id="lantern">A lantern line.</p><p>Another lantern.</p>`),
+  );
+
+  await expect(reading(page)).toHaveText("1 of 2");
+  await expect(frame.locator("#lantern")).toBeInViewport();
 });
 
 test("the page's own scripts never hear that it is being searched", async ({

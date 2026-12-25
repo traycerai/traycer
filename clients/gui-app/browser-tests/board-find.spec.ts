@@ -4,6 +4,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 import {
   findBar,
   findBox,
+  installAnswerHold,
   openFindFixture,
   painted,
   reading,
@@ -13,52 +14,6 @@ import {
 // same search a page has, through the real canvas and its sandboxed frames.
 
 test.use({ viewport: { width: 1200, height: 720 } });
-
-declare global {
-  interface Window {
-    /** Keeps a page's find answers from the app until they are delivered. */
-    __findAnswers: {
-      readonly hold: () => void;
-      readonly stopHolding: () => void;
-      readonly count: () => number;
-      readonly deliver: () => void;
-    };
-  }
-}
-
-/**
- * Goes in before the app: Chrome runs a window's listeners in the order they
- * were added, and this one has to run before the app's.
- */
-function installAnswerHold(): void {
-  if (window !== window.top) return;
-  let holding = false;
-  const held: MessageEvent<unknown>[] = [];
-  window.addEventListener(
-    "message",
-    (event: MessageEvent<{ readonly method?: string } | null>) => {
-      if (!holding || event.data?.method !== "traycer/notifications/find")
-        return;
-      event.stopImmediatePropagation();
-      held.push(event);
-    },
-  );
-  window.__findAnswers = {
-    hold: () => {
-      holding = true;
-    },
-    stopHolding: () => {
-      holding = false;
-    },
-    count: () => held.length,
-    deliver: () => {
-      for (const { data, source, origin } of held.splice(0))
-        window.dispatchEvent(
-          new MessageEvent("message", { data, source, origin }),
-        );
-    },
-  };
-}
 
 const STYLE = `<style>body { margin:0; padding:24px; font:16px/1.4 sans-serif } p { margin:0; height:50px }</style>`;
 
