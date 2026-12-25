@@ -2539,6 +2539,7 @@ export class BrowserDebugSession {
     this.enablePromise = null;
     this.attachedBySession = false;
     this.attachmentGeneration += 1;
+    this.isLetterDue = false;
     this.forgetViewportDensityApplied();
     this.touchApplied = null;
     this.touchPending = null;

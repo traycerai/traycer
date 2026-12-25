@@ -2781,6 +2781,42 @@ describe("the number Chromium is told a finger by", () => {
       expect(toPage()).toEqual(sent);
     });
 
+    it.each([
+      {
+        change: "the attachment is renewed",
+        happen: async (harness: TouchSceneHarness): Promise<void> => {
+          harness.session.renewAttachment();
+          await harness.ready();
+        },
+      },
+      {
+        change: "the debugger attaches again",
+        happen: async (harness: TouchSceneHarness): Promise<void> => {
+          harness.webContents.debugger.emitDetach("target closed");
+          await harness.ready();
+        },
+      },
+    ])(
+      "is sent when $change between a key going down and its letter",
+      async ({ happen }) => {
+        const { harness, toPage, toFrames, land, key, lift } =
+          await refusingPage();
+        await key("rawKeyDown");
+        await happen(harness);
+
+        await land([left, right], "a scroll that is refused", []);
+        await expect(lift()).resolves.toMatchObject({ ok: true });
+
+        expect(toPage()).toEqual([BACKSPACE]);
+        // The letter, late: it still goes out.
+        await key("char");
+        expect(toFrames().map(({ params }) => params["type"])).toEqual([
+          "rawKeyDown",
+          "char",
+        ]);
+      },
+    );
+
     it("is not sent for a lift Chromium refused", async () => {
       const { harness, toPage, land, lift } = await refusingPage();
       await land([left], "a scroll that is refused", []);
