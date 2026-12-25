@@ -524,15 +524,16 @@ describe("a bot whose sandbox was removed", () => {
     ],
   ])("changes nothing when %s", async (_name, view) => {
     taskHosts.view = view;
-    openDialogAtTab(
-      serverOf(NOT_FOUND, NOT_FOUND),
-      OWNER_ID,
-      false,
-      "channels",
-    );
+    const server = serverOf(NOT_FOUND, NOT_FOUND);
+    openDialogAtTab(server, OWNER_ID, false, "channels");
 
-    await screen.findByText("Couldn't load Channels.");
-    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    await waitFor(() => {
+      expect(opsOf(server, "channels.list")).not.toHaveLength(0);
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+    expect(channels.textContent).toBe("");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(showTriggers().textContent).toBe("Event triggers");
     expect(screen.queryByText(REMOVED)).toBeNull();
   });
