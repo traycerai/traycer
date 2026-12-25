@@ -202,9 +202,9 @@ const usageInstall = lazySchema(() => {
         bots: z.array(bot).max(1_000),
         total: z.number().int().nonnegative(),
         /**
-         * On the row of bots' own Teams apps: how many more bots lose their app
-         * with a Disconnect. This person can't see them, or they wait for a
-         * Teams administrator.
+         * On the row of bots' own Teams apps: how many more bots a Disconnect
+         * ends. This person can't see them, or their app isn't in Teams: it is
+         * being made, waits for a Teams administrator, or was turned down.
          */
         more: z.number().int().nonnegative().optional(),
       })
