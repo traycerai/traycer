@@ -37,7 +37,6 @@ import {
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
-import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
   sandboxRetryConfirmation,
@@ -386,7 +385,7 @@ function SandboxCardNotice(props: {
   readonly summary: SandboxSummary;
   readonly canSuspend: boolean;
   readonly operation: SandboxRowOperation;
-  /** Opens the card's confirmation, which a pod's Retry asks again in. */
+  /** Opens the card's confirmation, for a Retry that asks again. */
   readonly onConfirm: (dialog: "stop" | "destroy") => void;
 }): ReactNode {
   const { summary, operation } = props;
@@ -395,7 +394,6 @@ function SandboxCardNotice(props: {
     useSandboxConfigurations(),
   );
   const verb = useSandboxVerb(summary);
-  const destroy = useSandboxDestroy(summary);
   return (
     <SandboxOperationFailure
       suspendTarget={suspendTarget(summary, props.canSuspend)}
@@ -403,23 +401,17 @@ function SandboxCardNotice(props: {
       name={summary.displayName}
       configuration={configuration ?? undefined}
       operation={operation}
-      busy={verb.isPending || destroy.isPending}
+      busy={verb.isPending}
       onDetails={() => requestSandboxPage(summary.id, null)}
       onRetry={(pressed) => {
-        const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
-        if (confirmation !== null) {
-          props.onConfirm(confirmation);
+        const retry = sandboxRetryConfirmation(summary.kind, pressed);
+        if (retry.asks !== null) {
+          props.onConfirm(retry.asks);
           return;
         }
-        if (pressed === "destroy") {
-          destroy.mutate(
-            operation.kind === "failed" ? operation.destroyRequest : undefined,
-          );
-          return;
-        }
-        verb.mutate(pressed, {
+        verb.mutate(retry.run, {
           onSuccess: (outcome) =>
-            toastSandboxVerbOutcome(pressed, outcome, summary.displayName),
+            toastSandboxVerbOutcome(retry.run, outcome, summary.displayName),
         });
       }}
     />

@@ -287,11 +287,7 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
           runs: {
             retry: row.retry,
             destroy: row.destroy,
-            // Asks again, as Destroy does.
-            "retry-failed":
-              operation?.kind === "failed" && row.retryDestroy !== null
-                ? row.destroy
-                : null,
+            "retry-failed": row.retryDestroy,
           },
         });
         return (
@@ -566,15 +562,10 @@ function retryFailedRun(input: {
 }): (() => void) | null {
   const { shown } = input;
   if (shown?.kind !== "failed") return null;
+  const retry = sandboxRetryConfirmation(input.kind, shown.verb);
   return () => {
-    // A Destroy asks again, as Destroy does.
-    if (shown.verb === "destroy") {
-      input.onDialog("destroy");
-      return;
-    }
-    const confirmation = sandboxRetryConfirmation(input.kind, shown.verb);
-    if (confirmation !== null) input.onDialog(confirmation);
-    else input.onWake(shown.verb);
+    if (retry.asks !== null) input.onDialog(retry.asks);
+    else input.onWake(retry.run);
   };
 }
 

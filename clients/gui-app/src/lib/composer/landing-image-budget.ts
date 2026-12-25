@@ -102,6 +102,18 @@ export function registerExtraImageRootSource(
   extraRootSources.push(source);
 }
 
+const unchargedRootSources: ExtraImageRootSource[] = [];
+
+/**
+ * Roots every sweep keeps and the byte budget does not count: a source that
+ * cannot tell an image's hash from an attached file's.
+ */
+export function registerUnchargedRootSource(
+  source: ExtraImageRootSource,
+): void {
+  unchargedRootSources.push(source);
+}
+
 /**
  * Documents a store holds whose bytes this partition must keep: their images,
  * which the byte budget counts, and their attached files, which it does not.
@@ -287,16 +299,27 @@ function imageHashesOf(content: JsonContent): Set<string> {
 
 /**
  * Every image that must NOT be collected: union of all persisted drafts'
- * content and every keyed live runtime. Used here to skip charging a
- * reservation candidate that is already live, and by
- * {@link landingLiveRootHashes} for the sweep.
+ * content, every keyed live runtime and every registered source. The byte
+ * budget counts the same set without the uncharged sources.
  *
  * Whole or not at all: where a registered source cannot read what it holds,
  * this throws {@link LandingImageRootsUnreadableError} rather than answer
  * without it.
  */
 export function landingLiveImageRootHashes(): Set<string> {
-  return readImageRoots(false);
+  const roots = readImageRoots(false);
+  for (const source of unchargedRootSources) {
+    for (const hash of readRootSource(source)) roots.add(hash);
+  }
+  return roots;
+}
+
+function readRootSource(source: ExtraImageRootSource): ReadonlyArray<string> {
+  try {
+    return source.hashes();
+  } catch (cause) {
+    throw new LandingImageRootsUnreadableError(cause);
+  }
 }
 
 /**
@@ -314,6 +337,7 @@ export function landingLiveRootHashes(): Set<string> {
   return roots;
 }
 
+/** The roots the byte budget charges. */
 function readImageRoots(allowHeldRoots: boolean): Set<string> {
   const roots = new Set<string>();
   for (const draft of currentDrafts()) {
@@ -323,10 +347,10 @@ function readImageRoots(allowHeldRoots: boolean): Set<string> {
   for (const source of extraRootSources) {
     let hashes: ReadonlyArray<string>;
     try {
-      hashes = source.hashes();
+      hashes = readRootSource(source);
     } catch (cause) {
       if (allowHeldRoots) continue;
-      throw new LandingImageRootsUnreadableError(cause);
+      throw cause;
     }
     for (const hash of hashes) roots.add(hash);
   }

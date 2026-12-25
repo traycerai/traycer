@@ -141,6 +141,7 @@ function renderPanel(input: {
     onProfileChange: input.onProfileChange,
     onRefreshCatalog: () => Promise.resolve(),
     hostUnavailableLabel: null,
+    refreshDisabledReason: undefined,
     onOpenProviderSettings: noop,
     onOpenHostUpdates: noop,
     onClosePicker: noop,

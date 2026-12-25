@@ -21,11 +21,7 @@ import {
   useIsMutatingOf,
   useMutationStateOf,
 } from "@/hooks/use-mutation-state-of";
-import {
-  isSandboxDestroyBatchGuard,
-  SandboxDestroySkippedError,
-  type SandboxDestroyRequest,
-} from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
+import { SandboxDestroySkippedError } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { sandboxStateMoving } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -54,7 +50,6 @@ export type SandboxRowOperation =
       readonly reference: string;
       /** Identifies the one ordinary refusal the confirmation belongs to. */
       readonly busySuspend?: number;
-      readonly destroyRequest: SandboxDestroyRequest;
     };
 
 /** One verb or Destroy of a sandbox, as the mutation cache keeps it. */
@@ -186,7 +181,6 @@ function operationOf(
     ...(confirmedSuspendOffered(latest.variables, latest.error)
       ? { busySuspend: latest.order }
       : {}),
-    destroyRequest: destroyRetryRequest(latest.variables),
   };
 }
 
@@ -290,8 +284,9 @@ export function useSandboxOperationInFlight(sandboxId: string): boolean {
  * sandbox, a transition refused as a conflict only says the sandbox moved;
  * once the surface no longer offers that verb, its state line says where,
  * and a Retry would ask the same question again. A busy Suspend no longer
- * applies after the sandbox comes to rest. Every other failure stays:
- * its Retry can still succeed.
+ * applies after the sandbox comes to rest. A failed Destroy's Retry opens the
+ * confirmation, which stays open only where Destroy is offered. Every other
+ * failure stays: its Retry can still succeed.
  */
 export function sandboxOperationShown(
   kind: SandboxSummary["kind"],
@@ -300,6 +295,7 @@ export function sandboxOperationShown(
 ): SandboxRowOperation | null {
   return operation?.kind === "failed" &&
     (kind === "automation" ||
+      operation.verb === "destroy" ||
       operation.busySuspend !== undefined ||
       operation.code === SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT) &&
     !offers(operation.verb)
@@ -308,17 +304,20 @@ export function sandboxOperationShown(
 }
 
 /**
- * The confirmation a Retry reopens instead of acting, or `null` when it acts
- * at once. A pod's Stop and Destroy end its running shells, and it may have
- * woken or been renamed since the press that failed, so its Retry asks again,
- * on what the surface shows now.
+ * What a Retry does: reopens the confirmation `asks` names, or with none, runs
+ * its verb at once. A Destroy and a pod's Stop cannot be taken back, and the
+ * sandbox may have woken or been renamed since the press that failed, so they
+ * ask again, on what the surface shows now.
  */
 export function sandboxRetryConfirmation(
   kind: SandboxSummary["kind"],
   verb: SandboxRowVerb,
-): "stop" | "destroy" | null {
-  if (kind !== "automation") return null;
-  return verb === "stop" || verb === "destroy" ? verb : null;
+):
+  | { readonly asks: "stop" | "destroy" }
+  | { readonly asks: null; readonly run: SandboxLifecycleVerb } {
+  if (verb === "destroy" || (verb === "stop" && kind === "automation"))
+    return { asks: verb };
+  return { asks: null, run: verb };
 }
 
 function displayVerb(value: unknown): unknown {
@@ -393,18 +392,4 @@ function isRowVerb(value: unknown): value is SandboxRowVerb {
     value === "stop" ||
     value === "destroy"
   );
-}
-
-function destroyRetryRequest(value: unknown): SandboxDestroyRequest {
-  if (
-    typeof value === "object" &&
-    value !== null &&
-    "guard" in value &&
-    isSandboxDestroyBatchGuard(value.guard) &&
-    "startedBy" in value &&
-    (typeof value.startedBy === "string" || value.startedBy === null)
-  ) {
-    return { startedBy: value.startedBy, guard: value.guard };
-  }
-  return undefined;
 }

@@ -5,18 +5,30 @@
  * only sonner is mocked for toast side effects.
  */
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
   LANDING_IMAGE_BUDGET_BYTES,
   LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
+  landingLiveRootHashes,
   registerExtraImageRootSource,
   reserveLandingImageBudget,
   tryReserveLandingImageBudget,
   tryReserveLandingImageResidency,
   resetLandingImageBudgetReservationsForTesting,
 } from "@/lib/composer/landing-image-budget";
+import { registerPhoneTaskDraftImageRootSource } from "@/lib/composer/stored-image-hashes";
+import { recordMapStoragePrefix } from "@/lib/persist/keys";
+import { COMPOSER_DRAFTS_KEY } from "@traycer-clients/shared/draft-entry-operations";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   awaitLandingImageSizes,
@@ -140,6 +152,27 @@ describe("reserveLandingImageBudget", () => {
       ]),
     ).toBeNull();
     extraRoots.length = 0;
+  });
+
+  it("keeps, and does not charge, a file a raw phone draft row names", async () => {
+    installFreshIndexedDb();
+    await awaitLandingImageSizes();
+    const hash = "9".repeat(64);
+    const write = startDraftFileWrite();
+    await write.put(hash, new Uint8Array(40 * 1024 * 1024));
+    write.end();
+    const row = `${recordMapStoragePrefix(COMPOSER_DRAFTS_KEY)}raw-row`;
+    window.localStorage.setItem(row, JSON.stringify({ hash }));
+    onTestFinished(() => window.localStorage.removeItem(row));
+    registerPhoneTaskDraftImageRootSource();
+
+    const image = reserveLandingImageBudget(null, [
+      { hash: "d".repeat(64), bytes: 34 * 1024 * 1024 },
+    ]);
+
+    expect(image).not.toBeNull();
+    image?.release();
+    expect(landingLiveRootHashes().has(hash)).toBe(true);
   });
 
   it("charges nothing for an attached file a draft keeps on the device", async () => {

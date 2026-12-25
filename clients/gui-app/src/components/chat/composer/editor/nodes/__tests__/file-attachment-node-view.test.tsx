@@ -10,6 +10,7 @@ import { FileUploadResumeContext } from "@/components/chat/composer/file-upload-
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   attachFileAttachment,
+  cancelFileAttachmentUpload,
   readFileAttachmentUploadStatus,
   resumeFileAttachmentUpload,
   type FileInsertion,
@@ -245,19 +246,18 @@ describe("fileAttachment node view", () => {
     rerender(view(first));
     expect(first.mock.calls).toEqual([[attrs]]);
 
-    // The attempt takes the chip through "uploading" and back.
     await act(() => Promise.all(attempts));
-    await waitFor(() =>
-      expect(readFileAttachmentUploadStatus(attrs.id)).toBe("cancelled"),
-    );
-    expect(chipState(container)).toBe("unconfirmed");
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(chipState(container)).toBe("uploading");
     expect(first).toHaveBeenCalledTimes(1);
 
     const second = resumer();
     rerender(view(second));
     expect(second.mock.calls).toEqual([[attrs]]);
     await act(() => Promise.all(attempts));
-    await waitFor(() => expect(put).toHaveBeenCalledTimes(2));
+    // The failed attempt is tried again by itself, so asking adds none.
+    expect(put).toHaveBeenCalledTimes(1);
+    cancelFileAttachmentUpload(attrs.id);
   });
 
   it("never asks for a stored node's upload", async () => {

@@ -37,6 +37,10 @@ import type {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 
 const HOST_ID = "host-sbx-1";
 /** The wake's whole budget: the timeout its first lifecycle request is given. */
@@ -72,6 +76,7 @@ import {
   followPressedWake,
   startSandboxWake,
   wakeSandboxOnPick,
+  wakeSandboxOnPickAndReach,
   wakeSandboxOnPickWithNotice,
   wakeSandboxOnPickWithOutcome,
 } from "@/lib/sandboxes/sandbox-wake";
@@ -1943,6 +1948,192 @@ describe("a wake answered awake", () => {
     expect(binding.directory.refresh).toHaveBeenCalledTimes(1);
     expect(invalidations()).toBe(1);
     expect(catchUps(HOST_ID)).toBe(0);
+  });
+
+  describe("for a picker that then asks the host", () => {
+    afterEach(() => {
+      resetHostConnectionRegistryForTest();
+    });
+
+    /** Tells the host rows' subscribers that the directory changed. */
+    function hostRows(): () => void {
+      let changed: () => void = () => undefined;
+      installHostConnectionRegistrySource({
+        directory: {
+          findById: () => null,
+          onDirectoryChanged: (listener) => {
+            changed = listener;
+            return { dispose: () => undefined };
+          },
+        },
+        leases: null,
+      });
+      return () => changed();
+    }
+
+    function reach(signal: AbortSignal) {
+      const settled: boolean[] = [];
+      void wakeSandboxOnPickAndReach(
+        hostScopeOptionFixture({ hostId: HOST_ID }),
+        signal,
+      ).then((reached) => settled.push(reached));
+      return settled;
+    }
+
+    it("answers true only once the lists show the woken host can be reached", async () => {
+      const binding = answeringBinding(null);
+      let entry = resuming(HOST_ID);
+      binding.directory.findById.mockImplementation(() => entry);
+      const rowsChanged = hostRows();
+
+      const settled = reach(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      rowsChanged();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toEqual([]);
+
+      entry = directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach");
+      rowsChanged();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(settled).toEqual([true]);
+    });
+
+    /** A change to either list must not reach a wait that has ended. */
+    function rowReadsAfterEnd(
+      binding: FakeSandboxBinding,
+      rowsChanged: () => void,
+    ): number {
+      binding.directory.findById.mockClear();
+      rowsChanged();
+      queryClient.setQueryData(listKey(binding, null), {
+        sandboxes: [row("sbx_1", HOST_ID, "awake")],
+      });
+      return binding.directory.findById.mock.calls.length;
+    }
+
+    const WAKE_FAILED = [
+      ["Couldn't wake this sandbox", { description: "Try again in a moment." }],
+    ];
+
+    it("gives up, and says so once, on a woken host that stays out of reach for a whole wake", async () => {
+      const binding = answeringBinding(null);
+      binding.directory.findById.mockImplementation(resuming);
+      const rowsChanged = hostRows();
+
+      const settled = reach(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(WAKE_BUDGET_MS - 1);
+      expect(settled).toEqual([]);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(settled).toEqual([false]);
+      expect(mocks.toastError.mock.calls).toEqual(WAKE_FAILED);
+      expect(rowReadsAfterEnd(binding, rowsChanged)).toBe(0);
+    });
+
+    it.each([
+      {
+        list: "the sandbox list",
+        state: "failed",
+        end: (binding: FakeSandboxBinding) => {
+          queryClient.setQueryData(listKey(binding, null), {
+            sandboxes: [row("sbx_1", HOST_ID, "failed")],
+          });
+        },
+      },
+      {
+        list: "the host list",
+        state: "destroyed",
+        end: (binding: FakeSandboxBinding, rowsChanged: () => void) => {
+          binding.directory.findById.mockReturnValue(
+            directoryEntry(HOST_ID, "destroyed", "wss://relay.invalid/attach"),
+          );
+          rowsChanged();
+        },
+      },
+    ])("answers false at once when $list reads $state", async ({ end }) => {
+      const binding = answeringBinding(null);
+      binding.directory.findById.mockImplementation(resuming);
+      const rowsChanged = hostRows();
+      const settled = reach(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toEqual([]);
+
+      end(binding, rowsChanged);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(settled).toEqual([false]);
+      expect(mocks.toastError.mock.calls).toEqual(WAKE_FAILED);
+      expect(rowReadsAfterEnd(binding, rowsChanged)).toBe(0);
+    });
+
+    it("answers false when the host list still reads awake and the sandbox list says it failed", async () => {
+      const binding = answeringBinding(null);
+      let entry = resuming(HOST_ID);
+      binding.directory.findById.mockImplementation(() => entry);
+      hostRows();
+      const settled = reach(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+
+      entry = directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach");
+      queryClient.setQueryData(listKey(binding, null), {
+        sandboxes: [row("sbx_1", HOST_ID, "failed")],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(settled).toEqual([false]);
+      expect(mocks.toastError.mock.calls).toEqual(WAKE_FAILED);
+    });
+
+    it("waits on past a failure that the host list showed before this wake", async () => {
+      const binding = answeringBinding(null);
+      let entry = directoryEntry(HOST_ID, "failed", null);
+      binding.directory.findById.mockImplementation(() => entry);
+      const rowsChanged = hostRows();
+
+      const settled = reach(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      rowsChanged();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toEqual([]);
+
+      entry = directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach");
+      rowsChanged();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(settled).toEqual([true]);
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("answers false for a host that did not wake", async () => {
+      const binding = answeringBinding(null);
+      binding.auth.runSandboxVerb.mockResolvedValue(
+        refusal(402, "insufficient_credit"),
+      );
+
+      const settled = reach(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(settled).toEqual([false]);
+    });
+
+    it("answers false when the wait is aborted, and stops reading the host's row", async () => {
+      const binding = answeringBinding(null);
+      binding.directory.findById.mockImplementation(resuming);
+      const rowsChanged = hostRows();
+      const wait = new AbortController();
+
+      const settled = reach(wait.signal);
+      await vi.advanceTimersByTimeAsync(0);
+      wait.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toEqual([false]);
+
+      binding.directory.findById.mockClear();
+      rowsChanged();
+      expect(binding.directory.findById).not.toHaveBeenCalled();
+    });
   });
 });
 

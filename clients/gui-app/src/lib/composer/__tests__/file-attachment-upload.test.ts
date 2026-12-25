@@ -4,10 +4,14 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
-import { IDBObjectStore as FakeIDBObjectStore } from "fake-indexeddb";
+import {
+  IDBObjectStore as FakeIDBObjectStore,
+  IDBRequest as FakeIDBRequest,
+} from "fake-indexeddb";
 import {
   HostMethodVersionUnsatisfiedError,
   HostRpcError,
@@ -16,6 +20,10 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 
 import {
   attachFileAttachment,
@@ -26,8 +34,10 @@ import {
   showRemoteAttachRefusedToast,
   showTooManyFilesToast,
   subscribeFileAttachmentUploads,
+  type FileAttachmentUploadTarget,
   type FileInsertion,
   type FileNodeSettle,
+  type FileUploadGate,
   type PutFileBlob,
 } from "@/lib/composer/file-attachment-upload";
 import { type ComposerFileAttachmentAttrs } from "@/lib/composer/file-attachments";
@@ -47,8 +57,10 @@ import {
   testWritePress,
   targetFor,
   uniqueFile,
+  UNUSED_REQUESTER,
   waitForSettled,
 } from "@/lib/composer/__tests__/file-attachment-fixtures";
+import { plainHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const toasts = vi.hoisted(() => ({ error: vi.fn() }));
 
@@ -65,11 +77,19 @@ interface Attached {
   readonly settle: Mock<FileNodeSettle>;
 }
 
-async function attach(input: {
+function attach(input: {
   readonly file: File;
   readonly hostId: string;
   readonly put: PutFileBlob;
 }): Promise<Attached> {
+  return attachTo(targetFor(input.hostId), input.file, input.put);
+}
+
+async function attachTo(
+  target: FileAttachmentUploadTarget,
+  file: File,
+  put: PutFileBlob,
+): Promise<Attached> {
   const inserted: ComposerFileAttachmentAttrs[] = [];
   const settle = recordingSettle();
   const insert: FileInsertion = (attrs) => {
@@ -77,10 +97,10 @@ async function attach(input: {
     return "inserted";
   };
   await attachFileAttachment({
-    file: input.file,
-    target: targetFor(input.hostId),
+    file,
+    target,
     press: testWritePress().press,
-    put: input.put,
+    put,
     insert,
     settle,
   });
@@ -427,9 +447,18 @@ function resume(
   put: PutFileBlob,
   settle: FileNodeSettle,
 ): Promise<void> {
+  return resumeOn(targetFor(freshHostId("host")), attrs, put, settle);
+}
+
+function resumeOn(
+  target: FileAttachmentUploadTarget,
+  attrs: ComposerFileAttachmentAttrs,
+  put: PutFileBlob,
+  settle: FileNodeSettle,
+): Promise<void> {
   return resumeFileAttachmentUpload({
     attrs,
-    target: targetFor(freshHostId("host")),
+    target,
     put,
     settle,
     press: testWritePress().press,
@@ -477,10 +506,28 @@ describe("the device's copy of an attached file", () => {
       put: okPut(),
     });
 
+    // The store takes writes in turn: the copy is in once a later one is.
+    await keptNode();
     expect(sessionHashKeys()).not.toContain(attrs.hash);
     expect(await getImageBytes(attrs.hash)).toEqual(
       new TextEncoder().encode("kept bytes"),
     );
+  });
+
+  it("is not waited for by the attach or the upload", async () => {
+    vi.spyOn(FakeIDBObjectStore.prototype, "get").mockImplementation(
+      () => new FakeIDBRequest(),
+    );
+    const put = okPut();
+
+    const { attrs } = await attach({
+      file: uniqueFile("a.txt"),
+      hostId: freshHostId("host"),
+      put,
+    });
+
+    expect(await uploadEnd(attrs.id)).toBe("stored");
+    expect(put).toHaveBeenCalledTimes(1);
   });
 
   it("can be refused by the store without stopping the attach or the upload", async () => {
@@ -531,42 +578,191 @@ describe("resumeFileAttachmentUpload", () => {
 
     await resume(attrs, put, settle);
 
-    expect(readFileAttachmentUploadStatus(attrs.id)).toBeNull();
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("cancelled");
     await uploadQueueDrained();
     expect(put).not.toHaveBeenCalled();
     expect(settle).not.toHaveBeenCalled();
   });
 
-  it("leaves the node pending without a toast when the upload fails, to be taken up again", async () => {
-    const attrs = await keptNode();
+  /** One computer's directory row, which the test takes on and off line. */
+  function movableHost(first: "dialable" | "not-dialable") {
+    const hostId = freshHostId("host");
+    let row = { ...plainHostEntry(hostId), transportDialability: first };
+    let changed: () => void = () => undefined;
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (id) => (id === hostId ? row : null),
+        onDirectoryChanged: (listener) => {
+          changed = listener;
+          return { dispose: () => undefined };
+        },
+      },
+      leases: null,
+    });
+    onTestFinished(() => resetHostConnectionRegistryForTest());
+    const target: FileAttachmentUploadTarget = {
+      hostId,
+      client: { ...UNUSED_REQUESTER, getActiveHost: () => row },
+    };
+    const turn = (next: "dialable" | "not-dialable"): void => {
+      row = { ...row, transportDialability: next };
+      changed();
+    };
+    return { target, turn };
+  }
+
+  /** A `put` that loses its first upload, and says when each one arrives. */
+  function losingPut() {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
     const put = vi
       .fn<PutFileBlob>()
-      .mockRejectedValueOnce(new Error("socket closed"))
-      .mockResolvedValue({ ok: true });
+      .mockImplementationOnce(() => {
+        first.resolve();
+        return Promise.reject(new Error("socket closed"));
+      })
+      .mockImplementation(() => {
+        second.resolve();
+        return Promise.resolve({ ok: true });
+      });
+    return { put, first: first.promise, second: second.promise };
+  }
+
+  it("tries a failed upload again once its computer can be reached", async () => {
+    const attrs = await keptNode();
+    const { target, turn } = movableHost("not-dialable");
+    const { put, first } = losingPut();
     const settle = recordingSettle();
 
-    await resume(attrs, put, settle);
-    expect(await uploadEnd(attrs.id)).toBe("cancelled");
-    expect(settle).not.toHaveBeenCalled();
-    expect(toasts.error).not.toHaveBeenCalled();
+    await resumeOn(target, attrs, put, settle);
+    await first;
+    await uploadQueueDrained();
+    turn("not-dialable");
+    await uploadQueueDrained();
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("uploading");
 
-    await resume(attrs, put, settle);
+    turn("dialable");
     expect(await uploadEnd(attrs.id)).toBe("stored");
+
     expect(put).toHaveBeenCalledTimes(2);
     expect(settle.mock.calls).toEqual([[attrs.id, { kind: "stored" }]]);
   });
 
+  it("hands a waiting upload to the computer the draft moved to, and to no one twice", async () => {
+    const attrs = await keptNode();
+    const { target: before, turn } = movableHost("not-dialable");
+    const after = targetFor(freshHostId("host"));
+    const { put, first } = losingPut();
+    const settle = recordingSettle();
+
+    await resumeOn(before, attrs, put, settle);
+    await first;
+    await uploadQueueDrained();
+    await resumeOn(before, attrs, put, settle);
+    await uploadQueueDrained();
+    expect(put).toHaveBeenCalledTimes(1);
+
+    await resumeOn(after, attrs, put, settle);
+    expect(await uploadEnd(attrs.id)).toBe("stored");
+    turn("dialable");
+    await uploadQueueDrained();
+
+    expect(put.mock.calls.map(([sent]) => sent.target.hostId)).toEqual([
+      before.hostId,
+      after.hostId,
+    ]);
+    expect(settle.mock.calls).toEqual([[attrs.id, { kind: "stored" }]]);
+  });
+
+  it("waits 30 seconds before trying again on a computer that stayed reachable, without a toast", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const attrs = await keptNode();
+    const { target } = movableHost("dialable");
+    const { put, first, second } = losingPut();
+    const settle = recordingSettle();
+
+    await resumeOn(target, attrs, put, settle);
+    await first;
+    await uploadQueueDrained();
+    await vi.advanceTimersByTimeAsync(29_999);
+    await uploadQueueDrained();
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("uploading");
+
+    await vi.advanceTimersByTimeAsync(1);
+    await second;
+    expect(await uploadEnd(attrs.id)).toBe("stored");
+
+    expect(put).toHaveBeenCalledTimes(2);
+    expect(toasts.error).not.toHaveBeenCalled();
+    expect(settle.mock.calls).toEqual([[attrs.id, { kind: "stored" }]]);
+  });
+
+  it("leaves a node resumed after a removal to the new upload", async () => {
+    const attrs = await keptNode();
+    const answers = [
+      Promise.withResolvers<{ ok: true }>(),
+      Promise.withResolvers<{ ok: true }>(),
+    ];
+    const arrivals = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ];
+    let sent = 0;
+    const put = vi.fn<PutFileBlob>().mockImplementation(() => {
+      const index = sent++;
+      arrivals[index].resolve();
+      return answers[index].promise;
+    });
+    const settle = recordingSettle();
+
+    await resume(attrs, put, settle);
+    await arrivals[0].promise;
+    cancelFileAttachmentUpload(attrs.id);
+    await resume(attrs, put, settle);
+    await arrivals[1].promise;
+    answers[0].resolve({ ok: true });
+    await answers[0].promise;
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("uploading");
+
+    answers[1].resolve({ ok: true });
+    expect(await uploadEnd(attrs.id)).toBe("stored");
+
+    expect(settle.mock.calls).toEqual([[attrs.id, { kind: "stored" }]]);
+  });
+
+  it("puts nothing for a node removed while its resume was starting", async () => {
+    const attrs = await keptNode();
+    const put = okPut();
+
+    const resuming = resume(attrs, put, recordingSettle());
+    cancelFileAttachmentUpload(attrs.id);
+    await resuming;
+    await uploadQueueDrained();
+
+    expect(put).not.toHaveBeenCalled();
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("cancelled");
+  });
+
   it("starts one upload for a node resumed twice, and none for one already running or stored", async () => {
     const attrs = await keptNode();
+    const target = targetFor(freshHostId("host"));
     const { put, started, release } = heldPut();
     const settle = recordingSettle();
 
-    await Promise.all([resume(attrs, put, settle), resume(attrs, put, settle)]);
+    await Promise.all([
+      resumeOn(target, attrs, put, settle),
+      resumeOn(target, attrs, put, settle),
+    ]);
     await started;
-    await resume(attrs, put, settle);
+    await resumeOn(target, attrs, put, settle);
     release();
     expect(await uploadEnd(attrs.id)).toBe("stored");
-    await resume(attrs, put, settle);
+    await resumeOn(target, attrs, put, settle);
     await uploadQueueDrained();
 
     expect(put).toHaveBeenCalledTimes(1);
@@ -575,11 +771,12 @@ describe("resumeFileAttachmentUpload", () => {
 
   it("leaves a running upload the one that a removal abandons", async () => {
     const attrs = await keptNode();
+    const target = targetFor(freshHostId("host"));
     const { put, started, release } = heldPut();
 
-    await resume(attrs, put, recordingSettle());
+    await resumeOn(target, attrs, put, recordingSettle());
     await started;
-    await resume(attrs, put, recordingSettle());
+    await resumeOn(target, attrs, put, recordingSettle());
     cancelFileAttachmentUpload(attrs.id);
 
     expect(put.mock.calls[0][0].signal.aborted).toBe(true);
@@ -601,5 +798,153 @@ describe("resumeFileAttachmentUpload", () => {
 
     expect(put).toHaveBeenCalledTimes(1);
     expect(readFileAttachmentUploadStatus(removed.id)).toBe("cancelled");
+  });
+});
+
+type GateReading = "open" | "shut" | "gone";
+
+describe("attachFileAttachment through a sandbox's gate", () => {
+  /** The gate of one sandbox, moved by the test. */
+  function sandboxGate(first: "open" | "shut") {
+    let now: GateReading = first;
+    const listeners = new Set<() => void>();
+    const gate: FileUploadGate = {
+      read: () => now,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    };
+    const turn = (next: GateReading): void => {
+      now = next;
+      for (const listener of listeners) listener();
+    };
+    return { gate, turn };
+  }
+
+  function gatedTarget(gate: FileUploadGate): FileAttachmentUploadTarget {
+    return { ...targetFor(freshHostId("sandbox")), gate };
+  }
+
+  /** Another composer's upload, over by the time this resolves. */
+  async function uploadElsewhere(put: PutFileBlob): Promise<void> {
+    const other = await attach({
+      file: uniqueFile("other.txt"),
+      hostId: freshHostId("host"),
+      put,
+    });
+    await settled(other.attrs.id);
+  }
+
+  function putNames(put: Mock<PutFileBlob>): string[] {
+    return put.mock.calls.map(([variables]) => variables.request.fileName);
+  }
+
+  it("waits for the sandbox, holding up no other upload, and goes up once when it wakes", async () => {
+    const put = okPut();
+    const { gate, turn } = sandboxGate("shut");
+    const { attrs, settle } = await attachTo(
+      gatedTarget(gate),
+      uniqueFile("a.txt"),
+      put,
+    );
+
+    await uploadElsewhere(put);
+
+    expect(putNames(put)).toEqual(["other.txt"]);
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("uploading");
+
+    turn("open");
+    await settled(attrs.id);
+
+    expect(putNames(put)).toEqual(["other.txt", "a.txt"]);
+    expect(settle.mock.calls).toEqual([[attrs.id, { kind: "stored" }]]);
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
+
+  it.each(["still asleep", "awake again"] as const)(
+    "uploads again a file whose connection was lost on the way, with the sandbox %s when the upload fails",
+    async (atFailure) => {
+      const losses: Array<() => void> = [];
+      const put = okPut().mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            losses.push(() => reject(new Error("socket closed")));
+          }),
+      );
+      const { gate, turn } = sandboxGate("open");
+      const { attrs, settle } = await attachTo(
+        gatedTarget(gate),
+        uniqueFile("a.txt"),
+        put,
+      );
+      await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+
+      turn("shut");
+      if (atFailure === "awake again") turn("open");
+      losses[0]();
+      await uploadElsewhere(put);
+      turn("open");
+      await settled(attrs.id);
+
+      expect(readFileAttachmentUploadStatus(attrs.id)).toBe("stored");
+      expect(putNames(put).filter((name) => name === "a.txt")).toHaveLength(2);
+      expect(settle.mock.calls).toEqual([[attrs.id, { kind: "stored" }]]);
+      expect(toasts.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it("removes a file whose upload fails while the sandbox stayed awake", async () => {
+    const put = okPut().mockRejectedValueOnce(new Error("socket closed"));
+    const { attrs, settle } = await attachTo(
+      gatedTarget(sandboxGate("open").gate),
+      uniqueFile("a.txt"),
+      put,
+    );
+
+    await settled(attrs.id);
+
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("failed");
+    expect(settle.mock.calls).toEqual([[attrs.id, { kind: "remove" }]]);
+    expect(toasts.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes a waiting file out, and says so, when its sandbox is destroyed", async () => {
+    const put = okPut();
+    const { gate, turn } = sandboxGate("shut");
+    const { attrs, settle } = await attachTo(
+      gatedTarget(gate),
+      uniqueFile("a.txt"),
+      put,
+    );
+
+    turn("gone");
+    await settled(attrs.id);
+
+    expect(readFileAttachmentUploadStatus(attrs.id)).toBe("failed");
+    expect(settle.mock.calls).toEqual([[attrs.id, { kind: "remove" }]]);
+    expect(toasts.error).toHaveBeenCalledTimes(1);
+    expect(toasts.error.mock.calls[0][0]).toBe("Couldn't attach a.txt.");
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("never uploads a file the person removed while it waited", async () => {
+    const put = okPut();
+    const { gate, turn } = sandboxGate("shut");
+    const { attrs, settle } = await attachTo(
+      gatedTarget(gate),
+      uniqueFile("a.txt"),
+      put,
+    );
+
+    cancelFileAttachmentUpload(attrs.id);
+    turn("open");
+    await uploadElsewhere(put);
+
+    expect(putNames(put)).toEqual(["other.txt"]);
+    expect(settle).not.toHaveBeenCalled();
+    expect(toasts.error).not.toHaveBeenCalled();
   });
 });

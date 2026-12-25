@@ -646,7 +646,12 @@ export function deleteComposerDraftRow(
     }
     return outcome;
   };
-  return typeof removed === "boolean" ? finish(removed) : removed.then(finish);
+  return typeof removed === "boolean"
+    ? finish(removed)
+    : removed.then(finish, (error: unknown) => {
+        releaseFiles();
+        throw error;
+      });
 }
 
 /**

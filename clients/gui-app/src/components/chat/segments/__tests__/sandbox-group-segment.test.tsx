@@ -568,10 +568,18 @@ async function confirmOnCard(
   await userEvent.click(await screen.findByRole("menuitem", { name: label }));
   // A wake acts at once, as Settings' does.
   if (verb === "resume" || verb === "start") return;
+  await answerConfirmation(label, sandboxId);
+}
+
+/** Confirms the open question, typing the name where it asks for it. */
+async function answerConfirmation(
+  label: string,
+  sandboxId: string,
+): Promise<void> {
   const dialog = await screen.findByRole("dialog", {
     name: `${label} ${sandboxId}?`,
   });
-  if (verb === "destroy") {
+  if (label === "Destroy") {
     await userEvent.type(within(dialog).getByRole("textbox"), sandboxId);
   }
   await userEvent.click(within(dialog).getByRole("button", { name: label }));
@@ -1269,13 +1277,11 @@ describe("the sandbox card", () => {
   it.each([
     { verb: "suspend", state: "awake" },
     { verb: "resume", state: "suspended" },
-    { verb: "destroy", state: "awake" },
   ] as const)("retries a failed $verb as a $verb", async ({ verb, state }) => {
     const sandboxId = "sbx-retry";
     serveList([row(sandboxId, { state })]);
     const offline = { kind: "network-error", detail: "offline" } as const;
     auth.runSandboxVerb.mockResolvedValueOnce(offline);
-    auth.destroySandbox.mockResolvedValueOnce(offline);
     mount(<CreateCallRegion sandboxId={sandboxId} />);
     await confirmOnCard(verb, sandboxId);
 
@@ -1286,14 +1292,41 @@ describe("the sandbox card", () => {
     await waitFor(() =>
       expect(region(sandboxId).queryByRole("alert")).toBeNull(),
     );
-    expect({
-      verbs: auth.runSandboxVerb.mock.calls.map(([, sent]) => sent),
-      destroys: auth.destroySandbox.mock.calls.map(([id]) => id),
-    }).toEqual(
-      verb === "destroy"
-        ? { verbs: [], destroys: [sandboxId, sandboxId] }
-        : { verbs: [verb, verb], destroys: [] },
+    expect(auth.runSandboxVerb.mock.calls.map(([, sent]) => sent)).toEqual([
+      verb,
+      verb,
+    ]);
+    expect(auth.destroySandbox).not.toHaveBeenCalled();
+  });
+
+  it("asks before a failed destroy is tried again, and sends one once confirmed", async () => {
+    const sandboxId = "sbx-retry";
+    serveList([row(sandboxId, {})]);
+    auth.destroySandbox.mockResolvedValueOnce({
+      kind: "network-error",
+      detail: "offline",
+    });
+    mount(<CreateCallRegion sandboxId={sandboxId} />);
+    await confirmOnCard("destroy", sandboxId);
+    const retry = await region(sandboxId).findByRole("button", {
+      name: "Retry",
+    });
+    auth.destroySandbox.mockClear();
+
+    await userEvent.click(retry);
+    await screen.findByRole("dialog", { name: `Destroy ${sandboxId}?` });
+    expect(auth.destroySandbox).not.toHaveBeenCalled();
+
+    await answerConfirmation("Destroy", sandboxId);
+    await waitFor(() =>
+      expect(region(sandboxId).queryByRole("alert")).toBeNull(),
     );
+    expect(auth.destroySandbox).toHaveBeenCalledExactlyOnceWith(
+      sandboxId,
+      false,
+      true,
+    );
+    expect(auth.runSandboxVerb).not.toHaveBeenCalled();
   });
 
   it("says a guarded Destroy skipped a sandbox that woke, on no card that only shows", async () => {

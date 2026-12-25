@@ -52,7 +52,6 @@ import {
   sha256Hex,
   startDraftFileWrite,
 } from "@/lib/composer/landing-image-store";
-import { markLandingDraftsReady } from "@/lib/composer/landing-image-gc";
 import { plainHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
   docOfFileNodes,
@@ -1360,12 +1359,11 @@ describe("the device's copy of a file that did not reach the draft", () => {
   it.each([
     { label: "refused by the per-message cap", seeded: 20, movesOn: false },
     { label: "dropped because the draft moved on", seeded: 0, movesOn: true },
-  ])("is swept when the file is $label", async ({ seeded, movesOn }) => {
+  ])("is never stored when the file is $label", async ({ seeded, movesOn }) => {
     const rig = makeRig({ seed: seedNodes(seeded) });
     const { result } = renderHook(() => useRig(rig, rig.route, true));
     const file = uniqueFile("left-out.txt");
     const hash = await sha256Hex(new Uint8Array(await file.arrayBuffer()));
-    markLandingDraftsReady();
 
     act(() => {
       result.current.attachFiles([file]);
@@ -1374,10 +1372,10 @@ describe("the device's copy of a file that did not reach the draft", () => {
     await vi.waitFor(() => expect(result.current.isAttachingFiles).toBe(false));
 
     expect(rig.editor.nodes()).toHaveLength(seeded);
-    // The sweep is debounced, so the copy is still here when the pick ends.
-    expect(await getImageBytes(hash)).toBeDefined();
-    await vi.waitFor(async () =>
-      expect(await getImageBytes(hash)).toBeUndefined(),
-    );
+    // The store takes writes in turn: a copy begun by the pick is in once this is.
+    const later = startDraftFileWrite();
+    await later.put("e".repeat(64), new Uint8Array([1]));
+    later.end();
+    expect(await getImageBytes(hash)).toBeUndefined();
   });
 });

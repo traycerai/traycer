@@ -149,6 +149,7 @@ function renderFooter(state: ChatSandboxState): {
             reachable: false,
             ownedByViewer: true,
             environmentOwned: false,
+            startAsked: false,
           }).line
         }
       />
@@ -187,6 +188,7 @@ function renderUnreachableFooter(state: ChatSandboxState): void {
               reachable: false,
               ownedByViewer: true,
               environmentOwned: false,
+              startAsked: false,
             }).line
           }
         />
@@ -307,7 +309,6 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
               error: new SandboxOperationError(refusal(402, "sandbox_frozen")),
               code: "sandbox_frozen",
               reference: "SBX-0507",
-              destroyRequest: undefined,
               record: 1,
             }}
             busy={false}
