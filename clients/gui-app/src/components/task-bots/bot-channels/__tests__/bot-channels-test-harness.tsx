@@ -46,9 +46,7 @@ function Harness(props: HarnessOptions): ReactNode {
     removalsOnly: false,
     bot: props.bot,
     botName: props.botName,
-    teamBot: props.teamBot,
     saved: BLUE_SAVED,
-    mentionRows: mentions.installed.length > 0,
     mentionOpen: mentions.active !== null,
     canEdit: props.canEdit,
   });
