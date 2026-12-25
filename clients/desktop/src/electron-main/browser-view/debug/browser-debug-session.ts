@@ -1575,33 +1575,34 @@ export class BrowserDebugSession {
           );
         return this.touchFrames
           .whileUnanswered(plan.sessionId, () => {
-            const steps = this.touchFrames.takeStep(
-              touchInput.type,
-              mappedPoints,
-              plan.numbers,
-              command.timestamp,
-              this.viewportDensityOverride?.scale ?? 1,
-              // An embedded page's places are its own, before the density
-              // and the page's scale.
-              plan.sessionId === undefined
-                ? guestScale
-                : guestScale *
-                    (this.viewportDensityOverride?.scale ?? 1) *
-                    plan.pageScale,
-              this.touchZoom.tabPinch(
-                touchInput,
-                plan,
-                guestScale * appliedDensityScale,
-              ),
-              plan.isPaired,
-            );
-            const sent = Promise.all(
-              steps.map((step) =>
+            const answers = this.touchFrames
+              .takeStep(
+                touchInput.type,
+                mappedPoints,
+                plan.numbers,
+                command.timestamp,
+                this.viewportDensityOverride?.scale ?? 1,
+                // An embedded page's places are its own, before the density
+                // and the page's scale.
+                plan.sessionId === undefined
+                  ? guestScale
+                  : guestScale *
+                      (this.viewportDensityOverride?.scale ?? 1) *
+                      plan.pageScale,
+                this.touchZoom.tabPinch(
+                  touchInput,
+                  plan,
+                  guestScale * appliedDensityScale,
+                ),
+                plan.isPaired,
+              )
+              .map((step) =>
                 this.sendToTab(method, { ...params, ...step }, plan.sessionId),
-              ),
-            );
+              );
+            const sent = Promise.all(answers);
             this.touchFrames.noteWent(rawTouchInput);
-            this.balanceFingerCount(plan, steps, mappedPoints[0]);
+            if (touchInput.type === "touchStart")
+              this.balanceFingerCount(plan, mappedPoints[0]);
             return this.untilDocumentEnds(sent, plan.sessionId);
           })
           .then((answers) => {
@@ -1678,15 +1679,11 @@ export class BrowserDebugSession {
    */
   private balanceFingerCount(
     plan: DesktopTouchPlan,
-    steps: readonly DesktopTouchInput[],
     at: DesktopTouchPoint | undefined,
   ): void {
     if (at === undefined) return;
-    // Fingers that land anew after a cancel come one after the other.
-    const isAnew = steps.some(({ type }) => type === "touchCancel");
     const countedTwice =
-      plan.nextContactCount -
-      (isAnew ? 1 : Math.max(1, plan.previousContactCount));
+      plan.nextContactCount - Math.max(1, plan.previousContactCount);
     for (let i = 0; i < countedTwice; i += 1) {
       void this.webContents.debugger
         .sendCommand(
