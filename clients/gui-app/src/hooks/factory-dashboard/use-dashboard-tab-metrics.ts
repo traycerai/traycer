@@ -56,27 +56,36 @@ export function dashboardFigureReads(epicId: string) {
   };
 }
 
-/** How soon a tab is read again while the host says its counts lag. */
+/** How soon an open tab is read again, faster while the host says counts lag. */
 const LAGGING_REREAD_MS = 30_000;
+const OPEN_REREAD_MS = 60_000;
 
-/**
- * Reads all the figures on screen together, so none stays behind the others.
- * One still on its way is left to answer.
- */
-export function useLaggingReread(epicId: string, lagging: boolean): void {
+function useFiguresReread(
+  epicId: string,
+  enabled: boolean,
+  intervalMs: number,
+): void {
   const queryClient = useQueryClient();
   useEffect(() => {
-    if (!lagging) return;
+    if (!enabled) return;
     return startVisibleInterval({
       tick: () =>
         void queryClient.refetchQueries(
           { ...dashboardFigureReads(epicId), type: "active" },
           { cancelRefetch: false },
         ),
-      intervalMs: LAGGING_REREAD_MS,
+      intervalMs,
       fireOnShow: true,
     });
-  }, [epicId, lagging, queryClient]);
+  }, [enabled, epicId, intervalMs, queryClient]);
+}
+
+/**
+ * Reads all the figures on screen together, so none stays behind the others.
+ * One still on its way is left to answer.
+ */
+export function useLaggingReread(epicId: string, lagging: boolean): void {
+  useFiguresReread(epicId, lagging, LAGGING_REREAD_MS);
 }
 
 /**
@@ -107,6 +116,11 @@ export function useDashboardTabMetrics(input: {
   const answered = indexFactoryMetrics(queries.map((query) => query.data));
   const freshness = factoryFreshness(answered.values());
   useLaggingReread(input.epicId, input.enabled && freshness.lagging);
+  useFiguresReread(
+    input.epicId,
+    input.enabled && !freshness.lagging,
+    OPEN_REREAD_MS,
+  );
   const resultOf = (queryId: string | undefined): FactoryMetricResult | null =>
     queryId === undefined ? null : (answered.get(queryId) ?? null);
   const requestOf = (queryId: string | undefined) => {
