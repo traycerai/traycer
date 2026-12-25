@@ -457,41 +457,64 @@ describe("the question before a change", () => {
     expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(KEY);
   });
 
+  /** Always on an older computer, its sent yes swept before the answer. */
+  async function reconnectDuringAlways(outcome: "allowedOnce" | "denied") {
+    const saved = Promise.withResolvers<void>();
+    standing.allow.mockReturnValue(saved.promise);
+    const view = ask(OWNER_ACCESS, OPEN);
+
+    press("Always resolve");
+    await act(async () => {
+      saved.resolve();
+      await saved.promise;
+    });
+    expect(decisions()).toEqual([
+      expect.objectContaining({ decision: "allowOnce" }),
+    ]);
+    const [{ clientActionId }] = decisions();
+
+    await act(async () => {
+      session.callbacks().onConnectionStatus("reconnecting", null, null, null);
+      seatRequests(session, OWNER_ACCESS, [answered(settlement({ outcome }))]);
+      await Promise.resolve();
+    });
+    return { view, clientActionId };
+  }
+
   it.each([
     { does: "keeps Always", outcome: "allowedOnce", takenBack: 0 },
     { does: "takes Always back", outcome: "denied", takenBack: 1 },
   ] as const)(
     "$does when a reconnect drops the sent yes and the request reads $outcome",
     async ({ outcome, takenBack }) => {
-      const saved = Promise.withResolvers<void>();
-      standing.allow.mockReturnValue(saved.promise);
-      ask(OWNER_ACCESS, OPEN);
-
-      press("Always resolve");
-      await act(async () => {
-        saved.resolve();
-        await saved.promise;
-      });
-      expect(decisions()).toEqual([
-        expect.objectContaining({ decision: "allowOnce" }),
-      ]);
-      const [{ clientActionId }] = decisions();
-
-      await act(async () => {
-        session
-          .callbacks()
-          .onConnectionStatus("reconnecting", null, null, null);
-        seatRequests(session, OWNER_ACCESS, [
-          answered(settlement({ outcome })),
-        ]);
-        await Promise.resolve();
-      });
+      const { clientActionId } = await reconnectDuringAlways(outcome);
 
       const state = session.handle.store.getState();
       expect(state.pendingActions).not.toHaveProperty(clientActionId);
       expect(state.acceptedActions).not.toHaveProperty(clientActionId);
       expect(state.errorNotices).toEqual([]);
       expect(standing.askAgain.mock.calls).toHaveLength(takenBack);
+    },
+  );
+
+  it.each([
+    changed("failed", "Sentry refused this", null),
+    changed("done", "Resolved in Sentry", URL),
+  ])(
+    "offers Ask again, not Open, when the $outcome line follows a swept yes",
+    async (line) => {
+      const { view } = await reconnectDuringAlways("allowedOnce");
+      standing.rows = [SAVED_YES];
+
+      view.rerender(
+        card({
+          ...OPEN,
+          settlement: settlement({ outcome: "allowedOnce" }),
+          line,
+        }),
+      );
+
+      expect(labels()).toEqual(["Ask again"]);
     },
   );
 
@@ -952,6 +975,28 @@ describe("the question before a change", () => {
     expect(button.getAttribute("aria-disabled")).toBe("false");
     press("Ask again");
     expect(standing.askAgain).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops Couldn't save together with Ask again", async () => {
+    standing.askAgain.mockRejectedValueOnce(new Error("offline"));
+    standing.rows = [SAVED_YES];
+    const drawing: Drawing = {
+      ...OPEN,
+      settlement: settlement({ outcome: "allowedOnce" }),
+      line: ANSWERED_ALWAYS,
+    };
+    const view = reopen(drawing);
+    await act(async () => {
+      press("Ask again");
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("alert").textContent).toBe("Couldn't save");
+
+    standing.rows = [];
+    view.rerender(card(drawing));
+
+    expect(labels()).toEqual(["Open"]);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("reads Taken back for a withdrawn question without a line", () => {
