@@ -296,12 +296,13 @@ import { CourierReactionsContext } from "@/components/courier/courier-reactions-
 import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
 import { usePersonReactionsValue } from "@/components/epic-canvas/renderers/use-person-reactions-value";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
-import { withWorkerSkillChanges } from "@/components/chat/worker-skill-changes";
-import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
 import {
-  useWorkerSkillChanges,
-  WorkerSkillChangesContext,
-} from "@/hooks/skill-store/use-worker-skill-changes";
+  withWorkerSkillChanges,
+  workerSkillChangesByTurn,
+  type WorkerSkillChangesByTurn,
+} from "@/components/chat/worker-skill-changes";
+import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
+import { useWorkerSkillChanges } from "@/hooks/skill-store/use-worker-skill-changes";
 import {
   ChatQuoteJumpContext,
   useChatQuoteJumpValue,
@@ -6162,12 +6163,17 @@ function useChatTileSessionViewModel(
     }
     return [...renderedMessages, activeInlineEdit.originalMessage];
   }, [activeInlineEdit, renderedMessages]);
-  const workerSkillChanges = useWorkerSkillChanges({
+  const workerChanges = useWorkerSkillChanges({
     taskId: currentEpicId,
     chatId: node.id,
     reading: courierChat && surfaceVisible,
   });
   const foldWindow = windowedTranscript ? transcript.transcriptWindow : null;
+  const workerSkillChanges = useMemo(
+    () =>
+      workerSkillChangesByTurn(workerChanges, displayedMessages, foldWindow),
+    [displayedMessages, foldWindow, workerChanges],
+  );
   // Renderer policy, like the pinned-todo pass below: a row that paints
   // nothing (`rowPaintsNothing`: the legacy auto-mode judge notice; a person's
   // reaction leaves later, after the bots view's projection reads it as a
@@ -6179,13 +6185,9 @@ function useChatTileSessionViewModel(
   const unfoldedPaintedMessages = useMemo(
     () =>
       withholdUnpaintedRows(
-        withWorkerSkillChanges(
-          displayedMessages,
-          workerSkillChanges,
-          foldWindow,
-        ),
+        withWorkerSkillChanges(displayedMessages, workerSkillChanges),
       ),
-    [displayedMessages, foldWindow, workerSkillChanges],
+    [displayedMessages, workerSkillChanges],
   );
   // Reactions are paired from the chat's rows: a person's reaction is a row
   // the view never draws (it withholds it after its projection), read here as
@@ -8065,7 +8067,7 @@ export interface ChatSessionMessagesSurfaceProps {
    */
   readonly oldHistory: ChatOldHistory | null;
   /** What the chat's workers changed, which `messages` hold. */
-  readonly workerSkillChanges: readonly WorkerSkillChange[];
+  readonly workerSkillChanges: WorkerSkillChangesByTurn;
   /** Whether the chat's message box takes a person's message: the tile's answer. */
   readonly messageInput: boolean;
   /** See `ChatMessagesProps.layoutHandleRef`. */

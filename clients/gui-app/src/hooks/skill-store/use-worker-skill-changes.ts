@@ -1,4 +1,4 @@
-import { createContext, useCallback, useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -12,10 +12,6 @@ import { useSkillStoreViewer } from "./use-skill-store-reads";
 const WORKER_CHANGES_ROUND_MS = 30 * 1000;
 
 const NO_CHANGES: readonly WorkerSkillChange[] = [];
-
-/** The changes the tile above read, which its rows hold; none in a chat without. */
-export const WorkerSkillChangesContext =
-  createContext<readonly WorkerSkillChange[]>(NO_CHANGES);
 
 /**
  * What the workers of a bot, or of its thread, changed in the skill store,
