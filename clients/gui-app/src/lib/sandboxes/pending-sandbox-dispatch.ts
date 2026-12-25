@@ -674,7 +674,7 @@ async function recordMarkedCreateReceipt(
   }
   try {
     const receiptOwnership = ownsPendingSandboxSend(send.id);
-    const recorded = recordMarkedReceipt(
+    const recorded = await recordMarkedReceiptWhenServed(
       send,
       dispatch,
       execution.recordCurrent,
@@ -719,6 +719,41 @@ async function recordMarkedCreateReceipt(
         { pendingId: send.id },
       );
   }
+}
+
+/** How long a receipt main holds is asked for again. */
+const RECEIPT_RETRY_DELAYS_MS: readonly number[] = [100, 400, 1_500, 5_000];
+
+/** A held receipt wrote nothing, so it is asked again while it is still wanted. */
+async function askWhileReceiptHeld(
+  ask: () => Promise<"recorded" | "held" | "uncertain">,
+  wanted: () => boolean,
+): Promise<"recorded" | "held" | "uncertain"> {
+  let result = await ask();
+  for (const delayMs of RECEIPT_RETRY_DELAYS_MS) {
+    if (result !== "held" || !wanted()) return result;
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (!wanted()) return result;
+    await usePendingSandboxSendStore.persist.rehydrate();
+    if (!wanted()) return result;
+    result = await ask();
+  }
+  return result;
+}
+
+/**
+ * The accepted claim's receipt, before it is called uncertain. A window closed
+ * meanwhile leaves the claim sending, and its next run sends the same IDs again.
+ */
+function recordMarkedReceiptWhenServed(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  recordCurrent: () => boolean,
+): Promise<"recorded" | "held" | "uncertain"> {
+  return askWhileReceiptHeld(
+    () => Promise.resolve(recordMarkedReceipt(send, dispatch, recordCurrent)),
+    () => true,
+  );
 }
 
 function recordMarkedReceipt(
@@ -899,6 +934,52 @@ async function writeObservedMarkedClaim(
   }
   if (result !== "held") await usePendingSandboxSendStore.persist.rehydrate();
   return result;
+}
+
+/**
+ * The chat holds an uncertain claim's message: the host took it, so main
+ * records its receipt. Each ask reads the claim afresh, and asking ends once
+ * the reservation is lost, `mounted` is false or the claim is another one.
+ */
+export function recordObservedMarkedReceipt(
+  id: string,
+  claim: PendingSandboxSendDispatch,
+  recordCurrent: () => boolean,
+  mounted: () => boolean,
+): Promise<"recorded" | "held" | "uncertain"> {
+  const held = (): PendingSandboxSend | null => {
+    const send = readPendingSandboxSend(id);
+    const current = send?.dispatch ?? null;
+    return current !== null &&
+      current.status === "uncertain" &&
+      JSON.stringify(current.input) === JSON.stringify(claim.input) &&
+      JSON.stringify(current.delivery) === JSON.stringify(claim.delivery)
+      ? send
+      : null;
+  };
+  return askWhileReceiptHeld(
+    async () => {
+      const send = held();
+      if (send === null || dispatchesInFlight.has(id)) return "held";
+      dispatchesInFlight.add(id);
+      let result: "recorded" | "held" | "uncertain" = "held";
+      try {
+        const proof = captureMarkedRecordProof(send, recordCurrent, false);
+        if (proof === null) return "held";
+        try {
+          if (proof.state === "claimed") result = proof.receipt();
+        } finally {
+          proof.release();
+        }
+      } finally {
+        dispatchesInFlight.delete(id);
+      }
+      if (result !== "held")
+        await usePendingSandboxSendStore.persist.rehydrate();
+      return result;
+    },
+    () => mounted() && recordCurrent() && held() !== null,
+  );
 }
 
 /**
