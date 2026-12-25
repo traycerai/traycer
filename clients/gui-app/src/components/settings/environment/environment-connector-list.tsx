@@ -22,7 +22,9 @@ import {
   connectorSwitchedOff,
   matchesSearch,
   repairedBots,
+  slackStanding,
   type ConnectorListing,
+  type SlackStanding,
 } from "./connector-list-model";
 import {
   ConnectorRow,
@@ -275,8 +277,9 @@ function listingEntry(
     standing === "connected" && !connectorApprovalEnded(listing.service);
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";
-  // A failed attempt took nothing from a connector that is still connected.
-  const shown = failed && connected ? null : attempt;
+  const slack = slackStanding(listing, page.slack);
+  const shown =
+    failed && standsWithoutAttempt(attempt, connected, slack) ? null : attempt;
   const entry = {
     key,
     name,
@@ -320,7 +323,8 @@ function listingEntry(
       },
     };
   }
-  if (standing === "absent") return { ...entry, row: null };
+  if (standing === "absent" && !slackHasRow(slack))
+    return { ...entry, row: null };
   const wait = connectorApprovalWait(listing.service);
   if (standing === "approval" && wait !== null) {
     const approved = wait.phase === "approved";
@@ -341,7 +345,7 @@ function listingEntry(
   return {
     ...entry,
     row: {
-      rank: standingRank(listing),
+      rank: standingRank(listing, slack),
       connecting: false,
       connected,
       attempted: false,
@@ -350,8 +354,32 @@ function listingEntry(
   };
 }
 
-function standingRank({ standing, service }: ConnectorListing): number {
+/** Whether a failed attempt has nothing to add to how its connector stands. */
+function standsWithoutAttempt(
+  attempt: ReturnView,
+  connected: boolean,
+  slack: SlackStanding,
+): boolean {
+  // It took nothing from a connector that is still connected.
+  if (connected) return !slack.connectAgain;
+  // Slack's request page never sends the person back, so their trip runs out.
+  return (
+    attempt.failure?.code === "connector_state_expired" &&
+    slack.request !== null
+  );
+}
+
+/** Slack keeps its row unconnected while it waits, or while bots are left there. */
+function slackHasRow({ request, leftBehind }: SlackStanding): boolean {
+  return request !== null || leftBehind.length > 0;
+}
+
+function standingRank(
+  { standing, service }: ConnectorListing,
+  slack: SlackStanding,
+): number {
   if (
+    slack.request !== null ||
     standing === "unfinished" ||
     standing === "lost" ||
     connectorApprovalEnded(service)

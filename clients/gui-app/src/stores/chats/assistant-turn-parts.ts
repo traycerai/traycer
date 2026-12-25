@@ -229,6 +229,16 @@ export function assistantTurnPartCuts(
   return assistantTurnPartPlan(segments).cuts;
 }
 
+/** The segments one part draws, or all of them for a turn drawn whole. */
+export function assistantTurnPartSegments(
+  segments: ReadonlyArray<MessageSegment>,
+  part: TranscriptRowPart | null,
+): ReadonlyArray<MessageSegment> {
+  if (part === null) return segments;
+  const { from, to } = assistantTurnPartPlan(segments).ranges[part.index];
+  return segments.slice(from, to);
+}
+
 /**
  * The list key of one part. Part 0 keeps the ROW's key, so an unsplit turn and
  * every scroll anchor saved before this existed name the same thing they always

@@ -134,7 +134,7 @@ function sideTabMeterLabel(
 }
 
 const ATTENTION_LABEL: Readonly<Record<MeterAttention, string>> = {
-  approval: "waiting for your approval",
+  approval: "waiting for you",
   reply: "waiting for your reply",
   failed: "failed",
 };

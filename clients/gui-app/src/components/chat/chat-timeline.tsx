@@ -9,6 +9,10 @@ import {
 import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { OldHistoryFoldRow } from "@/components/courier/old-history-fold-row";
 import {
+  OutsideFoldDivider,
+  OutsideFoldEnd,
+} from "@/components/courier/outside-fold-divider";
+import {
   sameSetupTranscriptLayout,
   setupTranscriptLayout,
   setupTranscriptRows,
@@ -52,6 +56,7 @@ import { appLogger } from "@/lib/logger";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
+import { BotServiceLines } from "@/components/chat/bot-service-lines";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { TranscriptEndInsetContext } from "@/components/chat/transcript-end-inset-context";
 import {
@@ -99,7 +104,10 @@ import {
 import { useFullscreenPinnedRowKeys } from "@/lib/sandbox/overlay-owner";
 import { ChatTranscriptPlaceholderRow } from "./chat-transcript-placeholder-row";
 import type { ChatTranscriptRowHeightMemory } from "./chat-transcript-row-height-memory";
-import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import type {
+  OutsideFoldEdges,
+  TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
 import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
 import {
   useChatTimelineFollowLatch,
@@ -593,7 +601,12 @@ export const ChatTimeline = memo(function ChatTimeline({
   // The list takes a null footer for no footer, which changes how it holds to
   // the end, so the fragment keeps one present in a bot's chat.
   const listFooter = useMemo(
-    () => <>{courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}</>,
+    () => (
+      <>
+        <BotServiceLines />
+        {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+      </>
+    ),
     [courierSkin],
   );
 
@@ -655,6 +668,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           rowKey={item.key}
           message={item.model}
           part={item.part}
+          outsideFold={item.outsideFold ?? null}
         />
       );
       // One shape with or without setup rows: the row keeps its slot, so setup
@@ -1165,12 +1179,16 @@ export function SeededChatTimeline(props: {
                         rowKey={row.key}
                         message={row.model}
                         part={row.part}
+                        outsideFold={row.outsideFold ?? null}
                       />
                     </div>
                   ) : null,
                 )}
               </div>
-              {courierSkin ? null : <div>{CHAT_TIMELINE_LIST_FOOTER}</div>}
+              <div>
+                <BotServiceLines />
+                {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+              </div>
               <div style={{ height: contentInsetEndAdjustment }} />
             </div>
           </div>
@@ -1253,10 +1271,12 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   rowKey,
   message,
   part,
+  outsideFold,
 }: {
   rowKey: string;
   message: ChatMessageModel;
   part: TranscriptRowPart | null;
+  outsideFold: OutsideFoldEdges | null;
 }) {
   const sharedStore = use(ChatTimelineRowCtx);
   if (sharedStore === null) {
@@ -1292,6 +1312,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
           rowKey={rowKey}
           message={message}
           part={part}
+          outsideFold={outsideFold}
           marks={marks}
           highlightRow={highlightRow}
           share={share}
@@ -1400,6 +1421,7 @@ function CourierTimelineRow({
   rowKey,
   message,
   part,
+  outsideFold,
   marks,
   highlightRow,
   share,
@@ -1407,6 +1429,7 @@ function CourierTimelineRow({
   rowKey: string;
   message: ChatMessageModel;
   part: TranscriptRowPart | null;
+  outsideFold: OutsideFoldEdges | null;
   marks: CourierThreadMarks;
   highlightRow: boolean;
   share: ChatTimelineRowShare;
@@ -1420,17 +1443,7 @@ function CourierTimelineRow({
   const cardRunTime = timesShown
     ? (marks.cardRunTime.get(rowKey) ?? null)
     : null;
-  const { actions } = share;
-  // The lines a turn opens with, above its first part's divider and face:
-  // they belong to no bubble. A turn of nothing but lines is only them.
-  const leading =
-    message.role === "assistant" && (part === null || part.index === 0)
-      ? message.segments.slice(0, leadingLineCount(message.segments))
-      : [];
-  // Messages bots or threads sent this chat: a line naming them, with no
-  // face, bubble or actions.
-  const received = message.role === "user" ? courierExchangeOf(message) : null;
-  const linesOnly = received !== null || isLinesOnly(message.segments);
+  const foldHead = outsideFold?.head ?? null;
   return (
     <div
       data-message-id={message.id}
@@ -1454,6 +1467,45 @@ function CourierTimelineRow({
           {day}
         </span>
       )}
+      {foldHead === null ? null : <OutsideFoldDivider head={foldHead} />}
+      {foldHead?.open === false ? null : (
+        <CourierRowContent
+          rowKey={rowKey}
+          message={message}
+          part={part}
+          marks={marks}
+          share={share}
+        />
+      )}
+      {cardRunTime === null ? null : (
+        <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
+      )}
+      {outsideFold?.end === true ? <OutsideFoldEnd /> : null}
+    </div>
+  );
+}
+
+/** What a row of a bot's conversation says: its lines, then its bubbles. */
+function CourierRowContent(props: {
+  readonly rowKey: string;
+  readonly message: ChatMessageModel;
+  readonly part: TranscriptRowPart | null;
+  readonly marks: CourierThreadMarks;
+  readonly share: ChatTimelineRowShare;
+}): ReactNode {
+  const { rowKey, message, part, marks, share } = props;
+  // The lines a turn opens with, above its first part's divider and face:
+  // they belong to no bubble. A turn of nothing but lines is only them.
+  const leading =
+    message.role === "assistant" && (part === null || part.index === 0)
+      ? message.segments.slice(0, leadingLineCount(message.segments))
+      : [];
+  // Messages bots or threads sent this chat: a line naming them, with no
+  // face, bubble or actions.
+  const received = message.role === "user" ? courierExchangeOf(message) : null;
+  const linesOnly = received !== null || isLinesOnly(message.segments);
+  return (
+    <>
       {leading.map((segment) => (
         <CourierLine key={segment.id} item={segment} />
       ))}
@@ -1468,16 +1520,13 @@ function CourierTimelineRow({
         <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
           <ChatMessage
             message={message}
-            actions={actions}
+            actions={share.actions}
             backgroundToolBlockIds={share.backgroundToolBlockIds}
             nextStepActions={share.nextStepActions}
             part={part}
           />
         </CourierRowAuthor>
       )}
-      {cardRunTime === null ? null : (
-        <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
-      )}
-    </div>
+    </>
   );
 }
