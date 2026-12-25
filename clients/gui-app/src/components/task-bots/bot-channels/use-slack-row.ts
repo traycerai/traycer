@@ -20,6 +20,7 @@ import {
 import { useOpenLink } from "@/lib/links/open-link";
 import {
   needsConnection,
+  slackPressLeadsOn,
   slackRowState,
   type SlackRowPress,
   type SlackRowState,
@@ -36,6 +37,8 @@ export interface SlackRow {
   /** A press is on its way, so no other may start. */
   readonly busy: boolean;
   readonly press: (press: Exclude<SlackRowPress, "copy_request">) => void;
+  /** Whether a press on Slack adds the bot, or tells whom to ask for that. */
+  readonly canAdd: boolean;
   /** ✕: ends a wait, or clears a line. */
   readonly leave: () => void;
   /** Ends any open trip and any server wait or refusal, telling whether both are gone. */
@@ -295,7 +298,12 @@ export function useSlackRow(args: {
     handle: `@${app?.state === "connected" ? app.name : args.botName}`,
     busy: chat.isPending || slackApp.holder === "disconnect",
     press,
+    canAdd: slackPressLeadsOn(canEdit, service),
     leave: () => {
+      if (!canEdit) {
+        setAsked(false);
+        return;
+      }
       adding.current += 1;
       slackApp.endTrip();
       if (attempt !== null && attemptPhase(attempt) !== "failed") {
@@ -314,6 +322,10 @@ export function useSlackRow(args: {
       void clearAfterAttempt(false);
     },
     leaveAll: async () => {
+      if (!canEdit) {
+        setAsked(false);
+        return true;
+      }
       adding.current += 1;
       slackApp.endTrip();
       const hadOpenAttempt =
