@@ -126,6 +126,23 @@ export function bindingBelongsToCard(
   return true;
 }
 
+/** The bot's triggers a service's card lists: those a post can set off without naming it. */
+export function listedBindings(
+  bindings: readonly ConnectorBindingDetails[],
+  service: BotTriggerServiceAdvertisement,
+): readonly ConnectorBindingDetails[] {
+  return bindings.filter(
+    (binding) =>
+      bindingBelongsToCard(binding, service) &&
+      binding.triggers.some(
+        (trigger) =>
+          !service.descriptor.triggers.some(
+            (def) => def.kind === trigger.kind && def.addressesBot,
+          ),
+      ),
+  );
+}
+
 export function serviceLabels(service: BotTriggerServiceAdvertisement) {
   const provider = connectorProviderLabel(service.provider);
   const account =

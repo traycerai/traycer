@@ -15,7 +15,10 @@ import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line"
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { bindingDirty } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  bindingDirty,
+  listedBindings,
+} from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   useListeningTriggers,
   type ListeningTriggersRead,
@@ -34,6 +37,10 @@ export function BotTriggersSection(props: {
   readonly controller: BotTriggersController;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
+  /** The server says this person may not change what the bot is connected to. */
+  readonly noRight?: boolean;
+  /** Whether that is still unread. */
+  readonly rightUnread?: boolean;
   /** Whether a trigger's GitLab project is off the Connectors list. */
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
@@ -45,6 +52,7 @@ export function BotTriggersSection(props: {
   const justPicked = useRef<string | null>(null);
   const viewer = useBotConnectorViewer();
   const listening = useListeningTriggers(bot, "slack");
+  const right = triggerRight(props, listening);
   const changed = controller.bindings.some((binding) =>
     controller.drafts.some(
       (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
@@ -106,6 +114,8 @@ export function BotTriggersSection(props: {
               bot={bot}
               controller={controller}
               sandboxRemoved={sandboxRemoved}
+              readOnly={right.readOnly}
+              webhookHeld={right.webhookHeld}
               projectOff={props.projectOff}
               listKey={listKey}
               // The pressed service leaves with the list, so focus moves on.
@@ -122,6 +132,11 @@ export function BotTriggersSection(props: {
       {bot === null ? null : (
         <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
       )}
+      {right.asksAdmin ? (
+        <p className="text-ui-xs text-muted-foreground">
+          Ask a team admin to change the triggers.
+        </p>
+      ) : null}
       {controller.saveFailed ? (
         <p className="text-ui-xs text-destructive">
           Couldn't save Triggers. {onlyAdding ? "Add" : "Save"} again to retry.
@@ -136,6 +151,35 @@ export function BotTriggersSection(props: {
       ) : null}
     </section>
   );
+}
+
+/** How the tab stands for a person the server refuses every change. */
+function triggerRight(
+  props: {
+    readonly noRight?: boolean;
+    readonly rightUnread?: boolean;
+    readonly controller: BotTriggersController;
+  },
+  listening: ListeningTriggersRead,
+) {
+  const { controller } = props;
+  const readOnly = props.noRight === true || controller.refused;
+  // A refused list has nothing in it; otherwise it is empty once read.
+  const nothingListed =
+    controller.refused && !controller.loadFailed
+      ? listening.rows.length === 0
+      : listening.none &&
+        controller.phase !== "loading" &&
+        !controller.loadFailed &&
+        !controller.services.some(
+          (service) => listedBindings(controller.bindings, service).length > 0,
+        );
+  return {
+    readOnly,
+    // The webhook's read is refused to a person without the right.
+    webhookHeld: readOnly || props.rightUnread === true,
+    asksAdmin: readOnly && nothingListed,
+  };
 }
 
 function cardKey({ provider, installKey }: PickedTriggerService): string {
@@ -170,7 +214,9 @@ function LoadFailed(props: {
   readonly listening: ListeningTriggersRead;
 }) {
   const { controller, listening } = props;
-  if (!controller.loadFailed && !listening.failed) return null;
+  // A refused list says it all, unless something else is also out.
+  if (!controller.loadFailed && (controller.refused || !listening.failed))
+    return null;
   const fetching = controller.loadFetching || listening.fetching;
   return (
     <div className="flex items-center gap-2">

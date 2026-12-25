@@ -24,9 +24,9 @@ import {
 } from "@/components/ui/select";
 import {
   ALL_SCOPE,
-  bindingBelongsToCard,
   installReady,
   linksToConnectors,
+  listedBindings,
   serviceLabels,
   canPauseBinding,
   shownLabel,
@@ -99,8 +99,13 @@ function triggerServiceChrome(
   service: BotTriggerServiceAdvertisement,
   scope: BotTriggerScopeOptions,
   controller: BotTriggersController,
-  sandboxRemoved: boolean,
+  held: {
+    readonly sandboxRemoved: boolean;
+    readonly holdsConnect: boolean;
+    readonly holdsWebhook: boolean;
+  },
 ) {
+  const { sandboxRemoved } = held;
   const optionsClosed = scope.status === "not_connected";
   const inactive = !service.connected || optionsClosed || !controller.canEdit;
   const removeDisabled = controller.saving || inactive;
@@ -109,9 +114,11 @@ function triggerServiceChrome(
     editDisabled: removeDisabled || sandboxRemoved,
     allowPause: controller.supportsPause && !optionsClosed && !sandboxRemoved,
     showWebhook:
+      !held.holdsWebhook &&
       service.provider === "webhook" &&
       !(sandboxRemoved && service.installKey === null),
     showConnectors:
+      !held.holdsConnect &&
       !sandboxRemoved &&
       linksToConnectors(service.provider) &&
       (!service.connected || optionsClosed),
@@ -125,6 +132,10 @@ export function BotTriggerService(props: {
   readonly controller: BotTriggersController;
   /** Only removing still works once the bot's sandbox is gone. */
   readonly sandboxRemoved: boolean;
+  /** The server refuses this person every change, so nothing offers one. */
+  readonly readOnly: boolean;
+  /** Keeps the webhook's address, and its read, out. */
+  readonly webhookHeld: boolean;
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly listKey: string;
   readonly newTriggerRef: Ref<HTMLDivElement>;
@@ -142,17 +153,12 @@ export function BotTriggerService(props: {
     provider,
     account,
     serviceName,
-  } = triggerServiceChrome(service, scope, controller, sandboxRemoved);
-  const rows = controller.bindings.filter(
-    (binding) =>
-      bindingBelongsToCard(binding, service) &&
-      binding.triggers.some(
-        (trigger) =>
-          !service.descriptor.triggers.some(
-            (def) => def.kind === trigger.kind && def.addressesBot,
-          ),
-      ),
-  );
+  } = triggerServiceChrome(service, scope, controller, {
+    sandboxRemoved,
+    holdsConnect: props.readOnly,
+    holdsWebhook: props.webhookHeld,
+  });
+  const rows = listedBindings(controller.bindings, service);
   const adding =
     (!sandboxRemoved && isPicked(controller.adding, service)) ||
     (newDraft !== null && hasNewDraftEdit(newDraft));
@@ -212,6 +218,7 @@ export function BotTriggerService(props: {
             disabled={editDisabled}
             removeDisabled={removeDisabled}
             listKey={props.listKey}
+            readOnly={props.readOnly}
             onDraft={controller.setExisting}
           />
         );
@@ -266,6 +273,7 @@ function ExistingTrigger(props: {
   readonly disabled: boolean;
   readonly removeDisabled: boolean;
   readonly listKey: string;
+  readonly readOnly: boolean;
   readonly onDraft: (draft: ExistingBindingDraft) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -290,28 +298,19 @@ function ExistingTrigger(props: {
         {draft.paused ? (
           <span className="text-ui-xs text-muted-foreground">Paused</span>
         ) : null}
-        {props.allowPause ? (
-          <Switch
-            aria-label={`${draft.paused ? "Resume" : "Pause"} ${label}`}
-            checked={!draft.paused}
+        {props.readOnly ? null : (
+          <TriggerRowControls
+            paused={draft.paused}
+            label={label}
+            allowPause={props.allowPause}
+            webhook={webhook}
             disabled={props.disabled}
-            onCheckedChange={(enabled) =>
-              props.onDraft({ ...draft, paused: !enabled })
-            }
+            removeDisabled={props.removeDisabled}
+            editing={editing}
+            onPaused={(paused) => props.onDraft({ ...draft, paused })}
+            onEditing={setEditing}
           />
-        ) : null}
-        {!webhook ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={props.removeDisabled}
-            aria-expanded={editing}
-            onClick={() => setEditing(!editing)}
-          >
-            {editing ? "Done" : "Edit"}
-          </Button>
-        ) : null}
+        )}
       </div>
       {editing && !webhook ? (
         <>
@@ -351,6 +350,44 @@ function ExistingTrigger(props: {
         </>
       ) : null}
     </div>
+  );
+}
+
+/** A stored trigger's pause switch and its way into the editor. */
+function TriggerRowControls(props: {
+  readonly paused: boolean;
+  readonly label: string;
+  readonly allowPause: boolean;
+  readonly webhook: boolean;
+  readonly disabled: boolean;
+  readonly removeDisabled: boolean;
+  readonly editing: boolean;
+  readonly onPaused: (paused: boolean) => void;
+  readonly onEditing: (editing: boolean) => void;
+}) {
+  return (
+    <>
+      {props.allowPause ? (
+        <Switch
+          aria-label={`${props.paused ? "Resume" : "Pause"} ${props.label}`}
+          checked={!props.paused}
+          disabled={props.disabled}
+          onCheckedChange={(enabled) => props.onPaused(!enabled)}
+        />
+      ) : null}
+      {!props.webhook ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={props.removeDisabled}
+          aria-expanded={props.editing}
+          onClick={() => props.onEditing(!props.editing)}
+        >
+          {props.editing ? "Done" : "Edit"}
+        </Button>
+      ) : null}
+    </>
   );
 }
 

@@ -633,6 +633,8 @@ function ConnectorSections(props: {
             saving: props.busy,
             canEdit: triggers.canEdit && !props.busy,
           }}
+          noRight={!props.connectors.mentions.canEdit}
+          rightUnread={props.connectors.mentions.canEditUnread}
           bot={channels.bot}
           sandboxRemoved={sandboxRemoved}
           projectOff={(binding) =>
@@ -706,7 +708,7 @@ function BotSettingsFormWithConnectors(
     services: [],
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),
-    canEdit,
+    canEdit: canEdit && mentions.canEdit,
     removalsOnly: sandboxRemoved,
   });
   return (
