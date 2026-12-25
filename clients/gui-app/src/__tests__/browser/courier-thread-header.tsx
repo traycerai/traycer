@@ -322,6 +322,7 @@ export function HeaderFixture(): ReactNode {
                       chatId="thread-header-thread"
                       sessionHostId={HOST_ID}
                       hasMessages
+                      outsideStarter={null}
                     />
                   </div>
                 )}

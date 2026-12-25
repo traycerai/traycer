@@ -33,6 +33,8 @@ interface ThreadStartFacts {
   readonly botAppearance: ChatAppearance | null;
   readonly title: string;
   readonly createdAt: number;
+  /** Whether it belongs to a conversation outside Traycer. */
+  readonly startedOutside: boolean;
   readonly anchorMessageId: string | null;
   readonly anchorAt: number | null;
 }
@@ -48,6 +50,8 @@ export function CourierThreadStart(props: {
   readonly chatId: string;
   readonly sessionHostId: string | null;
   readonly hasMessages: boolean;
+  /** Who started it from outside Traycer, by its first message (`outsideStarterName`). */
+  readonly outsideStarter: string | null;
 }): ReactNode {
   const facts = useEpicStore(
     useShallow((s) => threadStartFacts(s, props.chatId)),
@@ -68,7 +72,13 @@ export function CourierThreadStart(props: {
   return (
     <ThreadOpening
       title={facts.title}
-      line={<StartedLine facts={facts} start={start} />}
+      line={
+        <StartedLine
+          facts={facts}
+          start={start}
+          outsideStarter={props.outsideStarter}
+        />
+      }
       message={message}
     />
   );
@@ -86,7 +96,7 @@ export function SentThreadStart(props: {
   return (
     <ThreadOpening
       title={props.title}
-      line={<StartedByYou suffix={fromMessageSuffix(props.anchorAt)} />}
+      line={<StartedBy who="you" suffix={fromMessageSuffix(props.anchorAt)} />}
       message={props.message}
     />
   );
@@ -139,21 +149,32 @@ function ThreadOpening(props: {
 function StartedLine(props: {
   readonly facts: ThreadStartFacts;
   readonly start: ThreadStart;
+  readonly outsideStarter: string | null;
 }): ReactNode {
-  const { facts, start } = props;
+  const { facts, start, outsideStarter } = props;
   if (facts.anchorMessageId !== null && start === "removed") {
     return "Started from a deleted message";
   }
   if (facts.anchorMessageId !== null && start === "unknown") {
     return "Started from a message";
   }
-  return <StartedByYou suffix={startedSuffix(facts)} />;
+  return (
+    <StartedBy
+      who={outsideStarter ?? (facts.startedOutside ? null : "you")}
+      suffix={startedSuffix(facts)}
+    />
+  );
 }
 
-function StartedByYou(props: { readonly suffix: string }): ReactNode {
+function StartedBy(props: {
+  /** `null` when nothing says who. */
+  readonly who: string | null;
+  readonly suffix: string;
+}): ReactNode {
+  if (props.who === null) return `Started${props.suffix}`;
   return (
     <>
-      Started by <b className="font-semibold text-foreground/80">you</b>
+      Started by <b className="font-semibold text-foreground/80">{props.who}</b>
       {props.suffix}
     </>
   );
@@ -188,6 +209,7 @@ function threadStartFacts(
     botAppearance: bot?.appearance ?? null,
     title: chat.title,
     createdAt: chat.createdAt,
+    startedOutside: Boolean(chat.external),
     anchorMessageId: chat.anchorMessageId ?? null,
     anchorAt: chat.anchorAt ?? null,
   };

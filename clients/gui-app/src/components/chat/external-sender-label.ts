@@ -34,6 +34,26 @@ export function externalSenderName(sender: ExternalMessage["sender"]): string {
   return `${provider} · ${BOT_CONNECTION_COPY.event}`;
 }
 
+/**
+ * Who a thread's first message says started it from outside Traycer: the
+ * service for an event, else the person who wrote it. `null` when it names
+ * nobody, or a person wrote it in Traycer.
+ */
+export function outsideStarterName(first: ChatMessage | null): string | null {
+  const external = first?.externalMessage;
+  if (external === undefined)
+    return (
+      connectorHeaderLabel(first?.slackMessage?.author.displayName ?? "") ||
+      null
+    );
+  const { sender, event } = external;
+  const writer = event === undefined ? sender.displayName : null;
+  return (
+    connectorHeaderLabel(writer ?? connectorProviderLabel(sender.provider)) ||
+    null
+  );
+}
+
 /** The event a row draws as its card. Any other outside message has its text. */
 export function drawnExternalEvent(message: ChatMessage): ExternalEvent | null {
   const event = message.externalMessage?.event;
