@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
+import { Webhook } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /** Where the marks live, relative to this file. */
@@ -214,13 +215,15 @@ function MarkOnGround(props: {
 /**
  * A catalogue or service id's mark where the place around it draws no box,
  * else the fallback. A mark that needs a ground, or that fills its box, comes
- * as a small rounded box of the same size.
+ * as a small rounded box of the same size. A webhook belongs to no service,
+ * so the app draws its icon.
  */
 export function ConnectorMarkImage(props: {
   readonly id: string;
   readonly className: string;
   readonly fallback: ReactNode;
 }): ReactNode {
+  if (props.id === "webhook") return <Webhook className={props.className} />;
   const found = findMark(props.id);
   if (found === null) return props.fallback;
   const { ground, size } = found.mark;
@@ -268,11 +271,12 @@ export function ConnectorMarkBox(props: {
         props.className,
       )}
     >
-      {props.fallback}
+      {props.id === "webhook" ? <Webhook className="size-5" /> : props.fallback}
     </span>
   );
 }
 
+/** What stands for a connector whose service has no mark. */
 function initialOf(name: string): string {
   return name.trim().slice(0, 1).toUpperCase();
 }

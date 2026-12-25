@@ -80,7 +80,6 @@ function usableSnapshot(): ProjectedChatSubscribeServerFrame {
 describe("chat.subscribe@1.70: a secret saved by the app", () => {
   it("is the registered line, over 1.69's open request", () => {
     expect(CHAT_SUBSCRIBE_SECRET_SAVED_MINOR).toBe(70);
-    expect(line.latestMinor).toBe(71);
     expect(line.versions[70].contract).toBe(chatSubscribeV170);
     expect(chatSubscribeV170.openRequestSchema).toBe(
       chatSubscribeV169.openRequestSchema,

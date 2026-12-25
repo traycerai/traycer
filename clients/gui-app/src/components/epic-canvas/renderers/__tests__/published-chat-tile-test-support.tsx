@@ -34,6 +34,7 @@ import {
   servingBehaviour,
   type PublishedCloudChat,
 } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
+import type { TriggerProposalSession } from "@/components/chat/segments/trigger-proposal-context";
 import type { ChatReplicaReadResponse } from "@traycer/protocol/host/epic/chat-replica-read";
 import type {
   CloudChatIdentity,
@@ -245,6 +246,7 @@ interface ChatTileSessionViewProps {
   readonly readOnlyNotice: string | null;
   readonly restingSandbox?: ChatBoxSandbox;
   readonly handle: ChatSessionStoreHandle;
+  readonly triggerSession: TriggerProposalSession | null;
 }
 
 export const chatTileSessionViewCalls: ChatTileSessionViewProps[] = [];
@@ -695,6 +697,9 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
     typeof import("@/components/epic-canvas/renderers/dead-tile-banner")
   >("@/components/epic-canvas/renderers/dead-tile-banner");
   const { useContext } = await import("react");
+  const { TriggerProposalContext } = await vi.importActual<
+    typeof import("@/components/chat/segments/trigger-proposal-context")
+  >("@/components/chat/segments/trigger-proposal-context");
   const { useChatOwnerCopyFacts } = await vi.importActual<
     typeof import("@/hooks/environment/use-team-environment-ownership")
   >("@/hooks/environment/use-team-environment-ownership");
@@ -718,11 +723,13 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       props: ComponentProps<typeof actual.ChatTileSessionView>,
     ) => {
       const stateLine = useContext(ChatStateLineContext);
+      const triggerSession = useContext(TriggerProposalContext);
       chatTileSessionViewCalls.push({
         cloudChat: props.cloudChat,
         readOnlyNotice: props.readOnlyNotice,
         restingSandbox: props.restingSandbox,
         handle: props.handle,
+        triggerSession,
       });
       if (transcriptQueryTestState.useRealChatSessionView) {
         return <actual.ChatTileSessionView {...props} />;

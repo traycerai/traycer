@@ -138,8 +138,8 @@ const CLAUDE_PARITY_MINOR = 20;
 // settings ending the turn and the active turn's `midTurnSettings`, `1.66`
 // forwards on any port from 1, `1.67` a Codex chat's goal, `1.68` a waiting
 // trigger card, `1.69` the delivery's sender, `1.70` the answer to a secret
-// request saved in the environment, and `1.71` a tool call's post, quiet line
-// and answered message. Every earlier
+// request saved in the environment, and `1.71` a tool call's post, quiet line,
+// answered message and webhook card. Every earlier
 // threshold still reads `>=` against the live line.
 const LIVE_MINOR = 71;
 // `1.40`: `queueSteerNow.restartConfirmed` on the client frames and

@@ -557,6 +557,17 @@ test("opens on your connectors, counting both parts whole", async ({
   await expect(addTab(page)).toHaveText(whole ?? "");
 });
 
+test("opens on your connectors when a webhook is the only one", async ({
+  page,
+}) => {
+  await open(page, "webhooks");
+
+  await expectOpen(page, "yours");
+  await expectCounts(page, 1);
+  await expect(connector(page, "webhook")).toContainText("1 bot");
+  expect(await ids(tiles(page))).not.toContain("webhook");
+});
+
 test("with nothing of one's own, those to add show alone", async ({ page }) => {
   await open(page, "empty");
 
@@ -936,7 +947,7 @@ test("disconnecting the last one leaves those to add, on its tile", async ({
   await expect(heading(page, /^Add a connector/)).toBeVisible();
 });
 
-test("removing the last custom connector goes to the first category", async ({
+test("removing the last custom connector goes to the Add heading", async ({
   page,
 }) => {
   await open(page, "customOnly");
@@ -944,9 +955,7 @@ test("removing the last custom connector goes to the first category", async ({
   await end(page, `${CUSTOM}1`, "Acme files", "Remove");
 
   await expect(rows(page)).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "All", exact: true }),
-  ).toBeFocused();
+  await expect(heading(page, /^Add a connector/)).toBeFocused();
   await expect(page.getByRole("tablist")).toHaveCount(0);
 });
 

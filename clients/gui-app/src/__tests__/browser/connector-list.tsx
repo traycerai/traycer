@@ -119,8 +119,9 @@ const SCENES: Readonly<Record<string, () => void>> = {
   /** Nothing is left to add. */
   all: () => {
     world.accounts = [githubAccount(1, "acme", {})];
+    world.setBots("webhook", 1);
     for (const { id } of CONNECTOR_LIST_SERVICES)
-      if (id !== "github") world.connect(id, null, 0);
+      if (id !== "github" && id !== "webhook") world.connect(id, null, 0);
   },
   settled: () => {
     world.addCustom({ ...ACME_OAUTH, signedIn: false, on: true });
@@ -176,6 +177,9 @@ const SCENES: Readonly<Record<string, () => void>> = {
       }),
       githubAccount(5, "acme-infra", { repositorySelection: "all" }),
     ];
+  },
+  webhooks: () => {
+    world.setBots("webhook", 1);
   },
   twoTrips: () => {
     world.oneTrip = false;

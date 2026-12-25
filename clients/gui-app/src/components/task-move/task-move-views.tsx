@@ -973,16 +973,14 @@ export function SetupMarkBox(props: {
   const initial = props.fallbackName.trim().slice(0, 1).toUpperCase();
   const fallback =
     initial.length > 0 ? (
-      <span className="text-ui-xs font-semibold text-muted-foreground">
-        {initial}
-      </span>
+      <span className="text-ui-xs font-semibold">{initial}</span>
     ) : (
-      <Plug className="size-4 text-muted-foreground" />
+      <Plug className="size-4" />
     );
   return (
     <ConnectorMarkBox
       id={props.catalogueId}
-      className="size-8 rounded-md"
+      className="size-8 rounded-md text-muted-foreground"
       fallback={fallback}
     />
   );

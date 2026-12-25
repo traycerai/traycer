@@ -30,8 +30,7 @@ export function connectorsNamed(name: string): HTMLElement[] {
   return listItems().filter(
     (item) =>
       item.dataset.connector !== undefined &&
-      (tileButton(item)?.getAttribute("aria-label")?.replace("Connect ", "") ??
-        rowName(item)) === name,
+      (tileName(item) ?? rowName(item)) === name,
   );
 }
 
@@ -58,6 +57,14 @@ function tileButton(item: HTMLElement): HTMLElement | null {
     : null;
 }
 
+function tileName(item: HTMLElement): string | null {
+  const tile = tileButton(item);
+  if (tile === null) return null;
+  return (
+    tile.getAttribute("aria-label")?.replace("Connect ", "") ?? tile.textContent
+  );
+}
+
 export function isTile(item: HTMLElement): boolean {
   return tileButton(item) !== null;
 }
@@ -73,10 +80,8 @@ export function listedConnectors(): {
   return {
     rows: items.flatMap((item) => (isTile(item) ? [] : [rowName(item) ?? ""])),
     tiles: items.flatMap((item) => {
-      const tile = tileButton(item);
-      return tile === null
-        ? []
-        : [tile.getAttribute("aria-label")?.replace("Connect ", "") ?? ""];
+      const name = tileName(item);
+      return name === null ? [] : [name];
     }),
   };
 }

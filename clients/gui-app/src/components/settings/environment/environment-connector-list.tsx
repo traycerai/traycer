@@ -1,4 +1,11 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Fragment,
+  useEffect,
+  useEffectEvent,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   githubStandsConnected,
@@ -10,7 +17,19 @@ import {
   connectorAddress,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
+import {
+  webhookUsageBots,
+  type ConnectorUsageBot,
+} from "@traycer/protocol/environment/connector-usage";
+import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
+import {
+  acknowledgeSettingsOpenIntent,
+  useSettingsOpenIntent,
+} from "@/stores/tabs/settings-open-intent-store";
+import { WEBHOOK_SERVICE } from "./bot-service";
+import { BotServiceRow, BotServiceTile } from "./bot-service-entry";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import { attemptPhase } from "./connector-attempt-status";
 import {
@@ -86,6 +105,8 @@ interface Entry {
   readonly name: string;
   /** Null where a press on its tile can do nothing. */
   readonly connect: ((opener: HTMLElement) => void) | null;
+  /** A tile of its own. Null for one that a press connects. */
+  readonly tile: ReactNode;
 }
 
 const NEEDS_THE_PERSON = 0;
@@ -109,12 +130,16 @@ export function EnvironmentConnectorList(props: {
 }): ReactNode {
   const { page, search } = props;
   const { environmentId } = page;
-  /** The connectors this visit has connected or tried to, the latest first. */
-  const [touched, setTouched] = useState<readonly string[]>([]);
   const returns = useSyncExternalStore(subscribeReturns, () =>
     environmentId === null ? NO_RETURNS : environmentReturns(environmentId),
   );
   const searched = search.trim() !== "";
+  const webhook = useWebhookBots(page.usage);
+  const webhookPicker = useWebhookPicker(
+    webhook.settled,
+    search,
+    props.onSearch,
+  );
   const entries = [
     githubEntry(props.github, page),
     ...props.listings.map((listing) =>
@@ -125,42 +150,22 @@ export function EnvironmentConnectorList(props: {
         adding: props.addingKey === listing.key,
       }),
     ),
+    webhookEntry(webhook.bots, page, webhookPicker),
   ].filter((entry) => entry !== null);
-  const fresh = entries.flatMap(({ key, row }) =>
-    row !== null && row.attempt !== null && !touched.includes(key) ? [key] : [],
-  );
-  if (fresh.length > 0) setTouched([...fresh, ...touched]);
+  const touched = useTouchedConnectors(entries);
   const { open, onOpen, category, onCategory, yours, toAdd } = useListParts(
     entries,
-    props.offersServices,
+    {
+      read: listRead(props.offersServices, webhook.settled, entries),
+      offersServices: props.offersServices,
+    },
     props.saved,
   );
   const found = searched
     ? entries.filter((entry) => matchesSearch(search, entry.words))
     : entries;
-  const place = new Map(
-    [
-      ...touched,
-      ...CONNECTOR_LIST_SERVICES.map(({ id }) => id).filter(
-        (id) => !touched.includes(id),
-      ),
-    ].map((key, index) => [key, index]),
-  );
-  const rows = found
-    .flatMap(({ key, row }) => (row === null ? [] : [{ key, ...row }]))
-    .sort(
-      (first, second) =>
-        first.rank - second.rank ||
-        (place.get(first.key) ?? place.size) -
-          (place.get(second.key) ?? place.size),
-    );
-  const tiles = props.offersServices
-    ? found.filter(
-        (entry) =>
-          entry.row === null &&
-          (searched || category === null || entry.category === category),
-      )
-    : [];
+  const rows = sortedRows(found, touched);
+  const tiles = visibleTiles(found, props.offersServices, searched, category);
   const offered = searched ? tiles.length : toAdd;
   const switched = !searched && yours > 0 && toAdd > 0;
   return (
@@ -231,7 +236,7 @@ function UnseenRows(props: {
  */
 function useListParts(
   entries: readonly Entry[],
-  offersServices: boolean,
+  services: { readonly read: boolean; readonly offersServices: boolean },
   saved: number,
 ): {
   readonly open: ListPart | null;
@@ -247,7 +252,7 @@ function useListParts(
     row === null ? [] : [{ key, attempt: row.attempt }],
   );
   const open = followContents(followed, {
-    read: offersServices,
+    read: services.read,
     rows: new Set(rows.map(({ key }) => key)),
     attempts: new Map(
       rows.flatMap(({ key, attempt }) =>
@@ -275,7 +280,7 @@ function useListParts(
     category,
     onCategory: setCategory,
     yours: rows.length,
-    toAdd: offersServices ? entries.length - rows.length : 0,
+    toAdd: services.offersServices ? entries.length - rows.length : 0,
   };
 }
 
@@ -288,25 +293,29 @@ function ServiceTiles(props: {
     .toSorted(
       (first, second) => serviceIndex(first.key) - serviceIndex(second.key),
     )
-    .map(({ key, name, connect }) => (
-      <ConnectorTile
-        key={key}
-        connector={key}
-        name={name}
-        held={props.held}
-        onPress={
-          connect === null
-            ? null
-            : (tile) => {
-                // Its row must be in sight, whatever was searched for. Where
-                // a key is asked for first there is no row yet, and
-                // cancelling goes back to this tile.
-                if (key !== "square") props.onSearch("");
-                connect(tile);
-              }
-        }
-      />
-    ));
+    .map(({ key, name, connect, tile }) =>
+      tile === null ? (
+        <ConnectorTile
+          key={key}
+          connector={key}
+          name={name}
+          held={props.held}
+          onPress={
+            connect === null
+              ? null
+              : (pressed) => {
+                  // Its row must be in sight, whatever was searched for. Where
+                  // a key is asked for first there is no row yet, and
+                  // cancelling goes back to this tile.
+                  if (key !== "square") props.onSearch("");
+                  connect(pressed);
+                }
+          }
+        />
+      ) : (
+        <Fragment key={key}>{tile}</Fragment>
+      ),
+    );
 }
 
 /** GitHub by itself, for a page that couldn't read the other connectors. */
@@ -348,6 +357,158 @@ function EntryRow(props: {
       {row.content}
     </ConnectorRow>
   );
+}
+
+/**
+ * The bots that have a webhook, as last read, so a reread moves nothing.
+ * `settled` once the first read has answered or failed: until then a bot that
+ * has one may still turn its tile into a row.
+ */
+function useWebhookBots(usage: ConnectorUsageRead): {
+  readonly bots: readonly ConnectorUsageBot[];
+  readonly settled: boolean;
+} {
+  const [known, setKnown] = useState<readonly ConnectorUsageBot[]>([]);
+  const [settled, setSettled] = useState(false);
+  // Nothing is asked before the person's sign-in is ready.
+  const { ready } = useBotConnectorViewer();
+  const read = usage === "loading" ? null : webhookUsageBots(usage);
+  if (read !== null && read !== known) setKnown(read);
+  if (ready && usage !== "loading" && !settled) setSettled(true);
+  return { bots: read ?? known, settled };
+}
+
+/** The connectors this visit has connected or tried to, the latest first. */
+function useTouchedConnectors(entries: readonly Entry[]): readonly string[] {
+  const [touched, setTouched] = useState<readonly string[]>([]);
+  const fresh = entries.flatMap(({ key, row }) =>
+    row !== null && row.attempt !== null && !touched.includes(key) ? [key] : [],
+  );
+  if (fresh.length > 0) setTouched([...fresh, ...touched]);
+  return touched;
+}
+
+/**
+ * A webhook may be the one connector of one's own, so with none yet the list
+ * counts as read only once the bots that have one are.
+ */
+function listRead(
+  offersServices: boolean,
+  webhookSettled: boolean,
+  entries: readonly Entry[],
+): boolean {
+  return (
+    offersServices &&
+    (webhookSettled || entries.some(({ row }) => row !== null))
+  );
+}
+
+function visibleTiles(
+  found: readonly Entry[],
+  offersServices: boolean,
+  searched: boolean,
+  category: ConnectorCategory,
+): readonly Entry[] {
+  if (!offersServices) return [];
+  return found.filter(
+    (entry) =>
+      entry.row === null &&
+      (searched || category === null || entry.category === category),
+  );
+}
+
+function sortedRows(
+  found: readonly Entry[],
+  touched: readonly string[],
+): readonly ({ readonly key: string } & EntryRowState)[] {
+  const place = new Map(
+    [
+      ...touched,
+      ...CONNECTOR_LIST_SERVICES.map(({ id }) => id).filter(
+        (id) => !touched.includes(id),
+      ),
+    ].map((key, index) => [key, index]),
+  );
+  return found
+    .flatMap(({ key, row }) => (row === null ? [] : [{ key, ...row }]))
+    .sort(
+      (first, second) =>
+        first.rank - second.rank ||
+        (place.get(first.key) ?? place.size) -
+          (place.get(second.key) ?? place.size),
+    );
+}
+
+/** Whether the Webhook bot picker is open, including after an app link asked for it. */
+function useWebhookPicker(
+  settled: boolean,
+  search: string,
+  onSearch: (value: string) => void,
+): {
+  readonly picking: boolean;
+  readonly onPicking: (picking: boolean) => void;
+} {
+  /** `asked` while Settings was opened at Webhook and its bots aren't counted. */
+  const [picker, setPicker] = useState<"closed" | "asked" | "open">("closed");
+  useWebhookAsked(() => {
+    onSearch(WEBHOOK_SERVICE.id);
+    setPicker("asked");
+  });
+  if (picker === "asked") {
+    if (search !== WEBHOOK_SERVICE.id) setPicker("closed");
+    else if (settled) setPicker("open");
+  }
+  return {
+    picking: picker === "open",
+    onPicking: (picking) => setPicker(picking ? "open" : "closed"),
+  };
+}
+
+/** Runs `show` once for each time Settings is opened at Webhook. */
+function useWebhookAsked(show: () => void): void {
+  const intent = useSettingsOpenIntent("mcp-servers");
+  const asked = intent?.tab === WEBHOOK_SERVICE.id ? intent.id : null;
+  const onAsked = useEffectEvent(show);
+  useEffect(() => {
+    if (asked === null) return;
+    onAsked();
+    acknowledgeSettingsOpenIntent(asked);
+  }, [asked]);
+}
+
+function webhookEntry(
+  bots: readonly ConnectorUsageBot[],
+  page: ConnectorListPage,
+  picker: {
+    readonly picking: boolean;
+    readonly onPicking: (picking: boolean) => void;
+  },
+): Entry {
+  const { id, name } = WEBHOOK_SERVICE;
+  const category = serviceCategory(id);
+  const shared = {
+    ...picker,
+    service: WEBHOOK_SERVICE,
+    held: page.held,
+    canEdit: page.canEdit && page.environmentId !== null,
+  };
+  return {
+    key: id,
+    name,
+    category,
+    words: [name, category ?? ""],
+    connect: null,
+    tile: <BotServiceTile {...shared} />,
+    row:
+      bots.length === 0
+        ? null
+        : {
+            rank: SETTLED,
+            attempt: null,
+            connected: true,
+            content: <BotServiceRow {...shared} bots={bots} />,
+          },
+  };
 }
 
 function serviceIndex(key: string): number {
@@ -396,6 +557,7 @@ function listingEntry(
       page.canEdit && page.environmentId !== null && !listing.blocked
         ? (opener: HTMLElement) => page.onPress(listing, opener)
         : null,
+    tile: null,
   };
   if (now.adding)
     return {
@@ -492,6 +654,7 @@ function githubEntry(
       ...legacy.flatMap((server) => [server.name, connectorAddress(server)]),
     ],
     connect: page.canEdit ? () => connection.connect(null) : null,
+    tile: null,
     // Accounts that couldn't be read are a line in the list, not an offer.
     row:
       holds || attempt !== null || row === undefined

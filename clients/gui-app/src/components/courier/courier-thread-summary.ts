@@ -3,6 +3,7 @@ import {
   externalSenderName,
   isExternalNoteLine,
 } from "@/components/chat/external-sender-label";
+import { webhookRequestParts } from "@/components/chat/segments/webhook/webhook-request-parts";
 import {
   courierSegmentTime,
   projectCourierTranscript,
@@ -20,6 +21,18 @@ import {
   type CourierThreadNewest,
   type CourierThreadSummary,
 } from "@/stores/courier/courier-thread-summary-store";
+
+/** Who an outside message is from and what it says, for the chip's one line. */
+function externalLine(
+  external: NonNullable<ChatMessage["externalMessage"]>,
+  content: string,
+): { readonly name: string; readonly text: string } {
+  if (external.webhook === undefined) {
+    return { name: externalSenderName(external.sender), text: content };
+  }
+  const { name, title } = webhookRequestParts(external.webhook);
+  return { name, text: title };
+}
 
 /**
  * The messages a thread's conversation draws: each of the person's messages
@@ -45,16 +58,13 @@ export function courierThreadSummary(
       count += 1;
       const external = row.externalMessage;
       if (external !== undefined) {
+        const { name, text } = externalLine(external, row.content);
         // Admission time, not the vendor clock: the chip's instant is where
         // the row sits in the thread, and a late event must not rewind it.
         newest = {
           author: "external",
-          sender: {
-            userId: "",
-            name: externalSenderName(external.sender),
-            avatarUrl: null,
-          },
-          text: row.content,
+          sender: { userId: "", name, avatarUrl: null },
+          text,
           at: row.createdAt,
         };
         continue;

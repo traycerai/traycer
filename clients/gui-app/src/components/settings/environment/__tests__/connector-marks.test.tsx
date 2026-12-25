@@ -174,6 +174,28 @@ describe.each(MARKS)("the mark of $id", (mark) => {
   });
 });
 
+describe("the mark of webhook", () => {
+  it("draws the webhook icon in a box and where no box surrounds it", () => {
+    const boxed = render(
+      <ConnectorMarkBox id="webhook" className="size-9" fallback="?" />,
+    );
+    const box = boxed.container.firstElementChild;
+    if (box === null) throw new Error("nothing was drawn");
+    expect([...box.classList]).toContain("bg-foreground/6");
+    expect(box.querySelector("svg")).not.toBeNull();
+    expect(box.querySelector("img")).toBeNull();
+    expect(box.textContent).toBe("");
+
+    const bare = render(
+      <ConnectorMarkImage id="webhook" className="size-6" fallback="?" />,
+    );
+    const icon = bare.container.firstElementChild;
+    expect(icon?.tagName.toLowerCase()).toBe("svg");
+    expect([...(icon?.classList ?? [])]).toContain("size-6");
+    expect(bare.container.textContent).toBe("");
+  });
+});
+
 describe("the bundled mark files", () => {
   const folder = resolve(__dirname, "../../../../assets/connector-marks");
   const files = readdirSync(folder)
