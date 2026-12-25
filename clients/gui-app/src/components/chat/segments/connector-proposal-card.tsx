@@ -18,6 +18,8 @@ interface ConnectorProposalCardProps {
   readonly environmentLabel: string | undefined;
   readonly renderRequest: RenderProposalRequest | undefined;
   readonly name: string;
+  /** The bot this adds to the service, where each bot has its own place there. */
+  readonly addedBot: string | undefined;
   readonly returnControls: ReactNode;
   readonly waiting: boolean;
   readonly workspace: string | null | undefined;
@@ -33,7 +35,27 @@ interface ConnectorProposalCardProps {
 }
 
 function connectVerb(props: ConnectorProposalCardProps): string {
+  if (props.addedBot !== undefined) return `Add to ${props.name}`;
   return props.reconnect ? COPY.reconnect : COPY.connect;
+}
+
+function proposalTitle(
+  props: ConnectorProposalCardProps,
+  name: ReactNode,
+): ReactNode {
+  if (props.readOnly) return name;
+  if (props.addedBot !== undefined)
+    return (
+      <>
+        Add {props.addedBot} to {name}
+      </>
+    );
+  if (!props.environmentLabel) return name;
+  return (
+    <>
+      {connectVerb(props)} {name} to {props.environmentLabel}
+    </>
+  );
 }
 
 function connectorCardPresentation(props: ConnectorProposalCardProps) {
@@ -42,14 +64,7 @@ function connectorCardPresentation(props: ConnectorProposalCardProps) {
       {props.name}
     </span>
   );
-  const title =
-    !props.readOnly && props.environmentLabel ? (
-      <>
-        {connectVerb(props)} {name} to {props.environmentLabel}
-      </>
-    ) : (
-      name
-    );
+  const title = proposalTitle(props, name);
   const workspace = !props.readOnly && props.connected ? props.workspace : null;
   const returnControls = props.readOnly ? null : props.returnControls;
   const showActions = !props.waiting && !props.connected && !props.readOnly;
@@ -112,6 +127,30 @@ export function ConnectorProposalCard(props: ConnectorProposalCardProps) {
       ) : null}
     </div>
   );
+}
+
+/** A bot's conversation keeps one line of a proposal the person dismissed. */
+export function DismissedConnectorProposal(props: {
+  readonly blockId: string;
+  readonly name: string;
+  readonly renderRequest: RenderProposalRequest | undefined;
+}): ReactNode {
+  if (props.renderRequest === undefined) return null;
+  return props.renderRequest({
+    kind: "Connector",
+    readOnly: true,
+    subject: props.name,
+    verdict: "Dismissed",
+    body: (
+      <span
+        data-testid="connector-proposal"
+        data-chat-find-unit={proposalFindUnitId(props.blockId)}
+      >
+        {props.name}
+      </span>
+    ),
+    footer: null,
+  });
 }
 
 function ConnectorActions(props: ConnectorProposalCardProps) {

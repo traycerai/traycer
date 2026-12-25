@@ -95,6 +95,7 @@ export function TriggerProposalCardFixture() {
 
 const CONNECTOR = {
   name: "Sentry",
+  addedBot: undefined,
   readOnly: false,
   environmentLabel: undefined,
   returnControls: null,
