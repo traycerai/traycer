@@ -2,8 +2,8 @@ import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { openExternal, logCalls } = vi.hoisted(() => ({
-  openExternal: vi.fn<(...args: string[]) => Promise<void>>(),
+const { openWithSystemHandler, logCalls } = vi.hoisted(() => ({
+  openWithSystemHandler: vi.fn<(url: string) => Promise<void>>(),
   logCalls: [] as Array<{
     readonly level: string;
     readonly args: readonly unknown[];
@@ -11,9 +11,10 @@ const { openExternal, logCalls } = vi.hoisted(() => ({
 }));
 
 vi.mock("electron", () => ({
-  shell: { openExternal },
   session: {},
 }));
+
+vi.mock("../open-external", () => ({ openWithSystemHandler }));
 
 vi.mock("../logger", () => ({
   log: {
@@ -34,7 +35,7 @@ class FakeNavigationContents extends EventEmitter {
 
 describe("safelyOpenExternal connector return rejection", () => {
   beforeEach(() => {
-    openExternal.mockReset();
+    openWithSystemHandler.mockReset();
     logCalls.length = 0;
   });
 
@@ -48,14 +49,23 @@ describe("safelyOpenExternal connector return rejection", () => {
 
     await expect(safelyOpenExternal(privateLink)).resolves.toBe(false);
 
-    expect(openExternal).not.toHaveBeenCalled();
+    expect(openWithSystemHandler).not.toHaveBeenCalled();
     expect(logCalls).toEqual([
       { level: "warn", args: ["[security] openExternal rejected: scheme"] },
     ]);
   });
 
+  it.each(["file:///etc/passwd", "javascript:alert(1)"])(
+    "never passes a dangerous scheme (%s) to the system handler",
+    async (url) => {
+      await expect(safelyOpenExternal(url)).resolves.toBe(false);
+
+      expect(openWithSystemHandler).not.toHaveBeenCalled();
+    },
+  );
+
   it("does not log private link details when an allowed external open fails", async () => {
-    openExternal.mockRejectedValueOnce(
+    openWithSystemHandler.mockRejectedValueOnce(
       new Error("recorded fake callback with code and receipt"),
     );
     const privateUrl =
@@ -63,7 +73,7 @@ describe("safelyOpenExternal connector return rejection", () => {
 
     await expect(safelyOpenExternal(privateUrl)).resolves.toBe(false);
 
-    expect(openExternal).toHaveBeenCalledWith(privateUrl);
+    expect(openWithSystemHandler).toHaveBeenCalledWith(privateUrl);
     expect(logCalls).toEqual([
       { level: "error", args: ["[security] openExternal failed"] },
     ]);
@@ -74,7 +84,7 @@ describe("safelyOpenExternal connector return rejection", () => {
 
     await expect(safelyOpenExternal(privateUrl)).resolves.toBe(false);
 
-    expect(openExternal).not.toHaveBeenCalled();
+    expect(openWithSystemHandler).not.toHaveBeenCalled();
     expect(logCalls).toEqual([
       {
         level: "warn",
@@ -93,7 +103,7 @@ describe("safelyOpenExternal connector return rejection", () => {
     webContents.emit("will-navigate", { preventDefault }, privateUrl);
 
     expect(preventDefault).toHaveBeenCalledOnce();
-    expect(openExternal).toHaveBeenCalledWith(privateUrl);
+    expect(openWithSystemHandler).toHaveBeenCalledWith(privateUrl);
     expect(logCalls).toEqual([
       { level: "warn", args: ["[security] navigation blocked"] },
     ]);

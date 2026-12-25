@@ -9,48 +9,49 @@ import type {
   StatusChangeHandler,
   StreamCloseReason,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
-import {
-  POOL_HOST_ID,
-  type HostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/host-directory";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
-  personalSandboxEntry,
   poolEntry,
   remoteEntry,
   sandboxFacts,
-  teamSandboxEntry,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import {
   ChatServingWitnessContext,
-  useChatEvictionServing,
+  readChatDropped,
   useChatServing,
-  useChatServingHostId,
-  readChatServingForOpen,
-  type ChatServingFacts,
-  type ChatServingForOpen,
-  useChatServingSettled,
-  type ChatEvictionServing,
+  useDroppedChat,
+  type DroppedChat,
+  type DroppedChatFacts,
 } from "@/lib/chats/chat-serving-witness";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import {
+  readChatPeerState,
+  useChatPeer,
+  type ChatPeerState,
+} from "@/lib/chats/chat-peer-state";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import {
+  CHAT_HOST_KINDS,
+  chatHostEntry,
+  directoryOf,
+  publishChatHostLease,
+  type ChatHostKind,
+} from "@/lib/chats/test-support/chat-hosts";
+import {
+  evictFromList,
+  openListedEpic,
+} from "@/lib/chats/test-support/listed-epic";
 import {
   beginChatLiveMove,
   failChatLiveMove,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
-import {
-  EpicSessionContext,
-  handleHostIds,
-} from "@/lib/registries/epic-session-registry";
-import {
-  createOpenEpicStore,
-  type EpicRuntimeBinding,
-  type OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
-import { createRecordingAccountingPort } from "@/stores/epics/open-epic/test-support/accounting-port-fixture";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 const CHAT: ChatServingKey = {
   hostId: "host-sandbox",
@@ -62,7 +63,29 @@ const state = vi.hoisted(
   (): {
     entry: HostDirectoryEntry | null;
     armChats: readonly CloudChatSummary[];
-  } => ({ entry: null, armChats: [] }),
+    sessionHostIds: Set<string>;
+    directory: HostDirectoryService | null;
+  } => ({
+    entry: null,
+    armChats: [],
+    sessionHostIds: new Set(),
+    directory: null,
+  }),
+);
+
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () =>
+    state.directory === null ? null : { directory: state.directory },
+}));
+
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote")
+    >()),
+    hasReadyRemoteSession: (hostId: string) => state.sessionHostIds.has(hostId),
+  }),
 );
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -156,7 +179,6 @@ function armRow(chatId: string): CloudChatSummary {
 interface Reading {
   readonly holder: string;
   readonly serving: ChatServing | null;
-  readonly settled: boolean;
 }
 
 /** Every render of every holder, in order. */
@@ -164,8 +186,7 @@ const readings: Reading[] = [];
 
 function Holder({ name }: { readonly name: string }): ReactNode {
   const serving = useChatServing(CHAT);
-  const settled = useChatServingSettled(CHAT);
-  readings.push({ holder: name, serving, settled });
+  readings.push({ holder: name, serving });
   return null;
 }
 
@@ -211,7 +232,6 @@ describe("a chat's serving witness across the chat reaching the environment arm"
 
     expect(readings.length).toBeGreaterThan(0);
     for (const reading of readings) {
-      expect(reading.settled).toBe(true);
       expect(reading.serving).toEqual(LIVE);
     }
     expect(client.subscribes).toHaveLength(1);
@@ -222,7 +242,7 @@ describe("a chat's serving witness across the chat reaching the environment arm"
   it("reopens once when the row appears after the pool ended the stream, and every holder reads the new frame", () => {
     const { client, witness, view } = setup();
     expect(client.subscribes).toHaveLength(1);
-    expect(readings.at(-1)?.settled).toBe(false);
+    expect(readings.at(-1)?.serving).toBeNull();
 
     act(() => {
       client.drivable[0]?.closeWith(NOT_VISIBLE);
@@ -242,7 +262,6 @@ describe("a chat's serving witness across the chat reaching the environment arm"
     const latest = new Map(readings.map((r) => [r.holder, r]));
     expect([...latest.keys()].sort()).toEqual(["a", "b"]);
     for (const reading of latest.values()) {
-      expect(reading.settled).toBe(true);
       expect(reading.serving).toEqual(LIVE);
     }
     witness.dispose();
@@ -265,7 +284,7 @@ describe("a chat's serving witness across the chat reaching the environment arm"
     });
 
     expect(client.subscribes).toHaveLength(2);
-    expect(readings.at(-1)?.settled).toBe(false);
+    expect(readings.at(-1)?.serving).toBeNull();
     witness.dispose();
   });
 
@@ -290,7 +309,6 @@ describe("a chat's serving witness across the chat reaching the environment arm"
     const latest = new Map(readings.map((r) => [r.holder, r]));
     expect([...latest.keys()].sort()).toEqual(["a", "b"]);
     for (const reading of latest.values()) {
-      expect(reading.settled).toBe(true);
       expect(reading.serving).toEqual(LIVE);
     }
     witness.dispose();
@@ -311,61 +329,10 @@ describe("a chat's serving witness across the chat reaching the environment arm"
     });
 
     expect(client.subscribes).toHaveLength(2);
-    expect(readings.at(-1)?.settled).toBe(false);
-    witness.dispose();
-  });
-
-  it("moves the stream's host from the pool to the chat's host when a later frame says live", () => {
-    // The first render precedes every frame (unknown, read as at rest), and an
-    // at-rest frame follows; the live frame after both must still move it.
-    state.entry = remoteEntry(CHAT.hostId, sandboxFacts("team-1"));
-    const client = new StatusDrivableClient(true);
-    const witness = new PoolChatServingWitness();
-    witness.setStreamClient(client, null);
-    const peers: string[] = [];
-    function PeerProbe(): ReactNode {
-      peers.push(useChatServingHostId(CHAT));
-      return null;
-    }
-    render(
-      <ChatServingWitnessContext.Provider value={witness}>
-        <PeerProbe />
-      </ChatServingWitnessContext.Provider>,
-    );
-    expect(peers.at(-1)).toBe(POOL_HOST_ID);
-
-    act(() => {
-      client.drivable[0]?.emit(
-        servingFrame({
-          ownerHostId: CHAT.hostId,
-          state: "at-rest",
-          catchingUp: null,
-        }),
-        null,
-      );
-    });
-    expect(peers.at(-1)).toBe(POOL_HOST_ID);
-
-    act(() => {
-      client.drivable[0]?.emit(servingFrame(LIVE), null);
-    });
-    expect(peers.at(-1)).toBe(CHAT.hostId);
+    expect(readings.at(-1)?.serving).toBeNull();
     witness.dispose();
   });
 });
-
-const INERT_RUNTIME: EpicRuntimeBinding = {
-  port: {
-    call: () => {
-      throw new Error("Unexpected runtime call");
-    },
-  },
-  command: () => {},
-  awarenessOut: () => {},
-  currentUser: () => {},
-  detach: () => {},
-  dispose: () => {},
-};
 
 const AT_REST: ChatServing = {
   ownerHostId: CHAT.hostId,
@@ -373,137 +340,152 @@ const AT_REST: ChatServing = {
   catchingUp: null,
 };
 
-interface MachineReading {
-  hostId: string;
-  settled: boolean;
-  eviction: ChatEvictionServing;
+const LISTING_HOST_ID = "host-listing";
+
+function machine(): HostDirectoryEntry {
+  return remoteEntry(CHAT.hostId, null);
 }
 
-describe("a machine's chat routed by its own eviction fact", () => {
+function teamSandbox(sandboxState: "awake" | "suspended"): HostDirectoryEntry {
+  return remoteEntry(CHAT.hostId, {
+    ...sandboxFacts("team-1"),
+    state: sandboxState,
+  });
+}
+
+function openEpic(listHostId: string): OpenEpicStoreHandle {
+  return openListedEpic(CHAT.epicId, listHostId);
+}
+
+function evict(epic: OpenEpicStoreHandle): void {
+  evictFromList(epic, CHAT.chatId);
+}
+
+interface ConnectedWitness {
+  readonly client: StatusDrivableClient;
+  readonly witness: PoolChatServingWitness;
+  /** A frame on the newest stream the witness opened. */
+  readonly frame: (serving: ChatServing) => void;
+}
+
+function connectedWitness(): ConnectedWitness {
+  const client = new StatusDrivableClient(true);
+  const witness = new PoolChatServingWitness();
+  witness.setStreamClient(client, null);
+  return {
+    client,
+    witness,
+    frame: (serving: ChatServing) =>
+      act(() => {
+        client.drivable.at(-1)?.emit(servingFrame(serving), null);
+      }),
+  };
+}
+
+const MOVE_HERE = {
+  epicId: CHAT.epicId,
+  chatId: CHAT.chatId,
+  sourceHostId: "host-source",
+  targetHostId: CHAT.hostId,
+  targetLabel: null,
+};
+
+function beginMoveHere(): void {
+  act(() => {
+    beginChatLiveMove({
+      ...MOVE_HERE,
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      retry: null,
+    });
+  });
+}
+
+describe("whether a chat's host dropped it", () => {
   const released: Array<() => void> = [];
-  const machineReadings: MachineReading[] = [];
+  const droppedReadings: DroppedChat[] = [];
 
   function Probe(): ReactNode {
-    machineReadings.push({
-      hostId: useChatServingHostId(CHAT),
-      settled: useChatServingSettled(CHAT),
-      eviction: useChatEvictionServing(CHAT),
-    });
+    droppedReadings.push(useDroppedChat(CHAT));
     return null;
   }
 
-  function mount(input: {
-    readonly entry: HostDirectoryEntry;
-    readonly listHostId: string;
-  }) {
-    state.entry = input.entry;
-    state.armChats = [];
-    const epic: OpenEpicStoreHandle = createOpenEpicStore({
-      epicId: CHAT.epicId,
-      hostId: input.listHostId,
-      userId: null,
-      onWakeTransport: () => {},
-      runtime: INERT_RUNTIME,
-      accounting: createRecordingAccountingPort().port,
-    });
-    handleHostIds.set(epic, input.listHostId);
-    const client = new StatusDrivableClient(true);
-    const witness = new PoolChatServingWitness();
-    witness.setStreamClient(client, null);
-    render(
-      <EpicSessionContext.Provider value={epic}>
-        <ChatServingWitnessContext.Provider value={witness}>
+  function mount(entry: HostDirectoryEntry, listHostId: string) {
+    state.entry = entry;
+    const epic = openEpic(listHostId);
+    const connected = connectedWitness();
+    const tree = (listed: OpenEpicStoreHandle) => (
+      <EpicSessionContext.Provider value={listed}>
+        <ChatServingWitnessContext.Provider value={connected.witness}>
           <Probe />
         </ChatServingWitnessContext.Provider>
-      </EpicSessionContext.Provider>,
+      </EpicSessionContext.Provider>
     );
+    const view = render(tree(epic));
     return {
-      client,
-      witness,
-      evict: () =>
-        act(() => {
-          epic.store
-            .getState()
-            .applyChatRecordEvictions([{ chatId: CHAT.chatId, evicted: true }]);
-        }),
-      frame: (serving: ChatServing) =>
-        act(() => {
-          client.drivable[0]?.emit(servingFrame(serving), null);
-        }),
+      ...connected,
+      epic,
+      /** Another host takes over the task's list. */
+      takeOver: (next: OpenEpicStoreHandle) => view.rerender(tree(next)),
     };
   }
 
-  function machine(): HostDirectoryEntry {
-    return remoteEntry(CHAT.hostId, null);
-  }
+  const latest = (): DroppedChat | undefined => droppedReadings.at(-1);
+  const DROPPED: DroppedChat = { dropped: true, held: true };
+  const THERE: DroppedChat = { dropped: false, held: false };
 
   afterEach(() => {
     for (const release of released.splice(0)) release();
     cleanup();
     resetChatLiveMovesForTests();
     state.entry = null;
-    machineReadings.length = 0;
+    state.armChats = [];
+    droppedReadings.length = 0;
   });
 
-  it("moves an evicted chat to the pool once the witness reads it at rest, and waits for the first state", () => {
-    const { client, witness, evict, frame } = mount({
-      entry: machine(),
-      listHostId: CHAT.hostId,
-    });
-    evict();
+  it.each(CHAT_HOST_KINDS)(
+    "drops the chat of %s as its list says so, waiting for no server state",
+    (kind) => {
+      const { client, witness, epic } = mount(
+        chatHostEntry(kind, CHAT.hostId, true),
+        CHAT.hostId,
+      );
+      expect(latest()).toEqual(THERE);
+      expect(client.subscribes).toHaveLength(0);
+
+      evict(epic);
+
+      expect(client.subscribes).toHaveLength(1);
+      expect(latest()).toEqual(DROPPED);
+      witness.dispose();
+    },
+  );
+
+  it("asks about a chat another host lists, and never calls it dropped from the server's word", () => {
+    const { client, witness, frame } = mount(machine(), LISTING_HOST_ID);
     expect(client.subscribes).toHaveLength(1);
-    expect(machineReadings.at(-1)?.settled).toBe(false);
 
     frame(AT_REST);
 
-    expect(machineReadings.at(-1)).toMatchObject({
-      hostId: POOL_HOST_ID,
-      settled: true,
-      eviction: { served: true, held: true },
-    });
+    expect(latest()).toEqual(THERE);
     witness.dispose();
   });
 
-  it("never asks the witness about a chat its machine has not evicted", () => {
-    const { client, witness } = mount({
-      entry: machine(),
-      listHostId: CHAT.hostId,
-    });
-
-    expect(client.subscribes).toHaveLength(0);
-    expect(machineReadings.at(-1)).toMatchObject({
-      hostId: CHAT.hostId,
-      settled: true,
-      eviction: { served: false, held: false },
-    });
-    witness.dispose();
-  });
-
-  it("keeps a cross-host chat on its machine, settled, while the witness knows nothing, and moves it to the pool at rest", () => {
-    const { witness, frame } = mount({
-      entry: machine(),
-      listHostId: "host-listing",
-    });
-    expect(machineReadings.at(-1)).toMatchObject({
-      hostId: CHAT.hostId,
-      settled: true,
-    });
-
+  it("is overruled by the server saying the chat is live on its host", () => {
+    const { witness, epic, frame } = mount(machine(), CHAT.hostId);
+    evict(epic);
     frame(AT_REST);
+    expect(latest()).toEqual(DROPPED);
 
-    expect(machineReadings.at(-1)?.hostId).toBe(POOL_HOST_ID);
+    frame(LIVE);
+
+    expect(latest()).toEqual(THERE);
     witness.dispose();
   });
 
-  it("serves a held chat from its own host, counts holders, and returns it to the pool when the last one lets go", () => {
-    const { witness, evict, frame } = mount({
-      entry: machine(),
-      listHostId: CHAT.hostId,
-    });
-    evict();
-    frame(AT_REST);
-    expect(machineReadings.at(-1)?.hostId).toBe(POOL_HOST_ID);
-
+  it("is not dropped while anyone holds the chat on its host, and is again once the last one lets go", () => {
+    const { witness, epic } = mount(machine(), CHAT.hostId);
+    evict(epic);
     let releaseFirst = () => {};
     let releaseSecond = () => {};
     act(() => {
@@ -511,778 +493,290 @@ describe("a machine's chat routed by its own eviction fact", () => {
       releaseSecond = holdChatOnItsHost(CHAT);
     });
     released.push(releaseFirst, releaseSecond);
-    expect(machineReadings.at(-1)).toMatchObject({
-      hostId: CHAT.hostId,
-      eviction: { served: false, held: true },
-    });
+    expect(latest()).toEqual({ dropped: false, held: true });
 
     act(() => releaseFirst());
-    expect(machineReadings.at(-1)?.hostId).toBe(CHAT.hostId);
+    expect(latest()).toEqual({ dropped: false, held: true });
 
     act(() => releaseSecond());
-    expect(machineReadings.at(-1)).toMatchObject({
-      hostId: POOL_HOST_ID,
-      eviction: { served: true, held: true },
-    });
+    expect(latest()).toEqual(DROPPED);
     witness.dispose();
   });
-
-  it("never asks about a personal sandbox's chat, even one the list calls evicted", () => {
-    const { client, witness, evict } = mount({
-      entry: remoteEntry(CHAT.hostId, personalSandboxEntry.sandbox),
-      listHostId: CHAT.hostId,
-    });
-    evict();
-
-    expect(client.subscribes).toHaveLength(0);
-    expect(machineReadings.at(-1)?.hostId).toBe(CHAT.hostId);
-    witness.dispose();
-  });
-
-  it("leaves a team sandbox's chat to its own witness and ignores a hold", () => {
-    const { witness, frame } = mount({
-      entry: remoteEntry(CHAT.hostId, teamSandboxEntry.sandbox),
-      listHostId: CHAT.hostId,
-    });
-    frame(AT_REST);
-    act(() => {
-      released.push(holdChatOnItsHost(CHAT));
-    });
-
-    expect(machineReadings.at(-1)).toMatchObject({
-      hostId: POOL_HOST_ID,
-      eviction: { served: false, held: false },
-    });
-    witness.dispose();
-  });
-
-  function teamSandbox(state: "awake" | "suspended"): HostDirectoryEntry {
-    return remoteEntry(CHAT.hostId, { ...sandboxFacts("team-1"), state });
-  }
 
   it.each<{
     readonly host: string;
     readonly entry: HostDirectoryEntry;
-    readonly listHostId: string;
     readonly catchingUp: "transfer" | "indexing";
-    readonly servedBy: string;
+    readonly reading: DroppedChat;
   }>([
     {
-      host: "a computer it moved to",
+      host: "a computer",
       entry: machine(),
-      listHostId: "host-listing",
       catchingUp: "transfer",
-      servedBy: CHAT.hostId,
+      reading: THERE,
     },
     {
       host: "an awake team sandbox",
       entry: teamSandbox("awake"),
-      listHostId: CHAT.hostId,
       catchingUp: "transfer",
-      servedBy: CHAT.hostId,
+      reading: THERE,
     },
     {
       host: "a sleeping team sandbox",
       entry: teamSandbox("suspended"),
-      listHostId: CHAT.hostId,
       catchingUp: "transfer",
-      servedBy: POOL_HOST_ID,
+      reading: DROPPED,
     },
     {
       host: "a computer that cannot be dialed",
       entry: { ...machine(), transportDialability: "not-dialable" },
-      listHostId: "host-listing",
       catchingUp: "transfer",
-      servedBy: POOL_HOST_ID,
+      reading: DROPPED,
     },
     {
-      host: "a computer that is indexing",
+      host: "a computer",
       entry: machine(),
-      listHostId: "host-listing",
       catchingUp: "indexing",
-      servedBy: POOL_HOST_ID,
+      reading: DROPPED,
     },
   ])(
-    "serves $host from $servedBy while its chat catches up ($catchingUp)",
-    ({ entry, listHostId, catchingUp, servedBy }) => {
-      const { witness, frame } = mount({ entry, listHostId });
+    "reads a listed chat of $host as $reading.dropped dropped while it catches up ($catchingUp)",
+    ({ entry, catchingUp, reading }) => {
+      const { witness, epic, frame } = mount(entry, CHAT.hostId);
+      evict(epic);
 
       frame({ ownerHostId: CHAT.hostId, state: "catching-up", catchingUp });
 
-      expect(machineReadings.at(-1)).toMatchObject({
-        hostId: servedBy,
-        settled: true,
-      });
+      expect(latest()).toEqual(reading);
       witness.dispose();
     },
   );
 
-  it("serves a chat moving live from its destination, before any state and over an at-rest one, until the move fails", () => {
-    const { witness, evict, frame } = mount({
-      entry: machine(),
-      listHostId: CHAT.hostId,
-    });
-    evict();
-    const move = {
-      epicId: CHAT.epicId,
-      chatId: CHAT.chatId,
-      sourceHostId: "host-source",
-      targetHostId: CHAT.hostId,
-      targetLabel: null,
-    };
+  it("is not dropped while a live move brings the chat here, until the move fails", () => {
+    const { witness, epic, frame } = mount(machine(), CHAT.hostId);
+    evict(epic);
+
+    beginMoveHere();
+    expect(latest()).toEqual({ dropped: false, held: true });
+    frame(AT_REST);
+    expect(latest()).toEqual({ dropped: false, held: true });
 
     act(() => {
-      beginChatLiveMove({
-        ...move,
-        carriedMessages: null,
-        carriedTranscriptWindow: null,
+      failChatLiveMove({
+        ...MOVE_HERE,
+        errorMessage: "Refused.",
         retry: null,
       });
     });
-    expect(machineReadings.at(-1)).toMatchObject({
-      hostId: CHAT.hostId,
-      settled: true,
-    });
-    frame(AT_REST);
-    expect(machineReadings.at(-1)?.hostId).toBe(CHAT.hostId);
-
-    act(() => {
-      failChatLiveMove({ ...move, errorMessage: "Refused.", retry: null });
-    });
-    expect(machineReadings.at(-1)?.hostId).toBe(POOL_HOST_ID);
+    expect(latest()).toEqual(DROPPED);
     witness.dispose();
   });
+
+  it.each([
+    { said: "dropped", evicted: true, reading: DROPPED },
+    { said: "not dropped", evicted: false, reading: THERE },
+  ])(
+    "keeps the last word of the chat's own host, $said, once another host lists the task",
+    ({ evicted, reading }) => {
+      const { witness, epic, takeOver } = mount(machine(), CHAT.hostId);
+      if (evicted) evict(epic);
+      expect(latest()).toEqual(reading);
+
+      const other = openEpic(LISTING_HOST_ID);
+      // The new host's list says the opposite of the chat's own.
+      if (!evicted) evict(other);
+      takeOver(other);
+
+      expect(latest()).toEqual(reading);
+      witness.dispose();
+    },
+  );
 });
 
-describe("the peer a click's open decision reads", () => {
+describe("what a click reads of a dropped chat", () => {
   const released: Array<() => void> = [];
-
-  const TEAM = remoteEntry(CHAT.hostId, sandboxFacts("team-1"));
-  const MACHINE = remoteEntry(CHAT.hostId, null);
-  const PERSONAL = remoteEntry(CHAT.hostId, personalSandboxEntry.sandbox);
-
-  function openEpic(): OpenEpicStoreHandle {
-    return createOpenEpicStore({
-      epicId: CHAT.epicId,
-      hostId: CHAT.hostId,
-      userId: null,
-      onWakeTransport: () => {},
-      runtime: INERT_RUNTIME,
-      accounting: createRecordingAccountingPort().port,
-    });
-  }
-
-  function evict(epic: OpenEpicStoreHandle, evicted: boolean): void {
-    act(() => {
-      epic.store
-        .getState()
-        .applyChatRecordEvictions([{ chatId: CHAT.chatId, evicted }]);
-    });
-  }
-
-  interface FactsFixture {
-    readonly readFacts: () => ChatServingFacts;
-    readonly subscribeFacts: (listener: () => void) => () => void;
-    readonly change: (next: ChatServingFacts) => void;
-    readonly listening: () => number;
-  }
-
-  /** The facts a click reads, which a test changes and announces. */
-  function factsOf(initial: ChatServingFacts): FactsFixture {
-    let facts = initial;
-    const listeners = new Set<() => void>();
-    return {
-      readFacts: (): ChatServingFacts => facts,
-      subscribeFacts: (listener: () => void): (() => void) => {
-        listeners.add(listener);
-        return () => {
-          listeners.delete(listener);
-        };
-      },
-      change: (next: ChatServingFacts): void => {
-        facts = next;
-        for (const listener of [...listeners]) listener();
-      },
-      listening: (): number => listeners.size,
-    };
-  }
-
-  function setup() {
-    const client = new StatusDrivableClient(true);
-    const witness = new PoolChatServingWitness();
-    witness.setStreamClient(client, null);
-    return { client, witness };
-  }
-
-  /** A frame on the newest stream the witness opened. */
-  function frame(client: StatusDrivableClient, serving: ChatServing): void {
-    act(() => {
-      client.drivable.at(-1)?.emit(servingFrame(serving), null);
-    });
-  }
-
-  /** What a read answers once it has, and whether it has. */
-  function track(read: Promise<ChatServingForOpen>) {
-    const outcome: { answered: boolean; value: ChatServingForOpen | null } = {
-      answered: false,
-      value: null,
-    };
-    const done = read.then((value) => {
-      outcome.answered = true;
-      outcome.value = value;
-    });
-    return { outcome, done };
-  }
-
-  /**
-   * A checkpoint on a fake clock: whatever a read could settle on its own has
-   * done so by the time it returns, so a read still pending after it is
-   * pending because it waits.
-   */
-  async function pendingWindow(): Promise<void> {
-    vi.useFakeTimers();
-    try {
-      await vi.advanceTimersByTimeAsync(50);
-    } finally {
-      vi.useRealTimers();
-    }
-  }
-
-  /** A decision already made: the chat is let go as soon as it is read. */
-  const DECIDED: AbortSignal = AbortSignal.abort();
-
-  function readRetaining(input: {
-    readonly witness: PoolChatServingWitness | null;
-    readonly facts: FactsFixture;
-    readonly signal: AbortSignal;
-    readonly retainUntil: AbortSignal;
-  }): Promise<ChatServingForOpen> {
-    return readChatServingForOpen({
-      chat: CHAT,
-      witness: input.witness,
-      readFacts: input.facts.readFacts,
-      subscribeFacts: input.facts.subscribeFacts,
-      signal: input.signal,
-      retainUntil: input.retainUntil,
-    });
-  }
-
-  function read(input: {
-    readonly witness: PoolChatServingWitness | null;
-    readonly facts: FactsFixture;
-    readonly signal: AbortSignal;
-  }): Promise<ChatServingForOpen> {
-    return readRetaining({ ...input, retainUntil: DECIDED });
-  }
-
-  const noList: ChatServingFacts = {
-    chatHost: null,
-    listedStore: null,
-    listHostId: null,
-  };
-  const team = (): ChatServingFacts => ({ ...noList, chatHost: TEAM });
 
   afterEach(() => {
     for (const release of released.splice(0)) release();
+    resetChatLiveMovesForTests();
   });
 
-  it("is the chat's own host, asking the witness nothing, for a chat the witness is not asked about", async () => {
-    const { client, witness } = setup();
-
-    await expect(
-      read({
-        witness,
-        facts: factsOf({ ...noList, chatHost: MACHINE }),
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toEqual({ kind: "served", hostId: CHAT.hostId });
-    await expect(
-      read({
-        witness,
-        facts: factsOf({ ...noList, chatHost: PERSONAL }),
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toEqual({ kind: "served", hostId: CHAT.hostId });
-    await expect(
-      read({
-        witness: null,
-        facts: factsOf(team()),
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toEqual({ kind: "served", hostId: CHAT.hostId });
-
-    expect(client.subscribes).toHaveLength(0);
-    witness.dispose();
-  });
-
-  it("waits for a team sandbox's first state while retaining the chat, then reads that peer and lets go", async () => {
-    const { client, witness } = setup();
-    const facts = factsOf(team());
-    const { outcome, done } = track(
-      read({ witness, facts, signal: new AbortController().signal }),
-    );
-    await pendingWindow();
-
-    expect(client.subscribes).toHaveLength(1);
-    expect(outcome.answered).toBe(false);
-    expect(facts.listening()).toBe(1);
-
-    frame(client, AT_REST);
-    await done;
-
-    expect(outcome.value).toEqual({ kind: "served", hostId: POOL_HOST_ID });
-    expect(client.drivable[0]?.closed).toBe(true);
-    expect(facts.listening()).toBe(0);
-    witness.dispose();
-  });
-
-  it("answers a click on a chat moving live from its destination at once, with no state yet", async () => {
-    const { witness } = setup();
-    beginChatLiveMove({
-      epicId: CHAT.epicId,
-      chatId: CHAT.chatId,
-      sourceHostId: "host-source",
-      targetHostId: CHAT.hostId,
-      targetLabel: null,
-      carriedMessages: null,
-      carriedTranscriptWindow: null,
-      retry: null,
-    });
-    released.push(resetChatLiveMovesForTests);
-
-    await expect(
-      read({
-        witness,
-        facts: factsOf(team()),
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toEqual({ kind: "served", hostId: CHAT.hostId });
-    witness.dispose();
-  });
-
-  it("reads the chat's own host once the state says live", async () => {
-    const { client, witness } = setup();
-    const pending = read({
-      witness,
-      facts: factsOf(team()),
-      signal: new AbortController().signal,
-    });
-
-    frame(client, LIVE);
-
-    await expect(pending).resolves.toEqual({
-      kind: "served",
-      hostId: CHAT.hostId,
-    });
-    expect(client.drivable[0]?.closed).toBe(true);
-    witness.dispose();
-  });
-
-  it("answers at once from a state the witness already holds, leaving the other holder's stream open", async () => {
-    const { client, witness } = setup();
-    released.push(witness.retain(CHAT));
-    frame(client, AT_REST);
-
-    await expect(
-      read({
-        witness,
-        facts: factsOf(team()),
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toEqual({ kind: "served", hostId: POOL_HOST_ID });
-
-    expect(client.drivable[0]?.closed).toBe(false);
-    witness.dispose();
-  });
-
-  it("answers aborted, and lets go, when the click is aborted while it waits", async () => {
-    const { client, witness } = setup();
-    const abort = new AbortController();
-    const facts = factsOf(team());
-    const { outcome, done } = track(
-      read({ witness, facts, signal: abort.signal }),
-    );
-    await Promise.resolve();
-    expect(client.drivable[0]?.closed).toBe(false);
-
-    abort.abort();
-    await done;
-
-    expect(outcome.value).toEqual({ kind: "aborted" });
-    expect(client.drivable[0]?.closed).toBe(true);
-    expect(facts.listening()).toBe(0);
-    witness.dispose();
-  });
-
-  it("answers aborted, retaining nothing, for a click already aborted", async () => {
-    const { client, witness } = setup();
-    const abort = new AbortController();
-    abort.abort();
-
-    await expect(
-      read({ witness, facts: factsOf(team()), signal: abort.signal }),
-    ).resolves.toEqual({ kind: "aborted" });
-
-    expect(client.subscribes).toHaveLength(0);
-    witness.dispose();
-  });
-
-  it("answers unserved, and lets go, when the pool ends the stream before any state", async () => {
-    const { client, witness } = setup();
-    const facts = factsOf(team());
-    const { outcome, done } = track(
-      read({ witness, facts, signal: new AbortController().signal }),
-    );
-    await pendingWindow();
-    expect(outcome.answered).toBe(false);
-    expect(facts.listening()).toBe(1);
-
-    act(() => {
-      client.drivable[0]?.closeWith(NOT_VISIBLE);
-    });
-    await done;
-
-    expect(outcome.value).toEqual({ kind: "unserved" });
-    expect(facts.listening()).toBe(0);
-    witness.dispose();
-  });
-
-  it("keeps waiting when the stream ends before any state but the chat's publication reopens it", async () => {
-    const { client, witness } = setup();
-    const facts = factsOf(team());
-    const { outcome, done } = track(
-      read({ witness, facts, signal: new AbortController().signal }),
-    );
-    await pendingWindow();
-    expect(facts.listening()).toBe(1);
-    witness.reopen(CHAT);
-
-    act(() => {
-      client.drivable[0]?.closeWith(NOT_VISIBLE);
-    });
-
-    expect(client.subscribes).toHaveLength(2);
-    expect(outcome.answered).toBe(false);
-    frame(client, LIVE);
-    await done;
-    expect(outcome.value).toEqual({ kind: "served", hostId: CHAT.hostId });
-    witness.dispose();
-  });
-
-  it("waits for an evicted chat's first state and reads the pool when it is at rest", async () => {
-    const { client, witness } = setup();
-    const epic = openEpic();
-    evict(epic, true);
-    const facts = factsOf({
-      chatHost: MACHINE,
+  function listedFacts(witness: PoolChatServingWitness): DroppedChatFacts {
+    const epic = openEpic(CHAT.hostId);
+    evict(epic);
+    return {
+      chatHost: machine(),
       listedStore: epic.store,
       listHostId: CHAT.hostId,
-    });
-    const { outcome, done } = track(
-      read({ witness, facts, signal: new AbortController().signal }),
-    );
-    await pendingWindow();
-    expect(outcome.answered).toBe(false);
-    expect(facts.listening()).toBe(1);
+      witness,
+    };
+  }
 
-    frame(client, AT_REST);
-    await done;
+  it("is dropped for a chat its own host's list calls dropped", () => {
+    const { witness } = connectedWitness();
 
-    expect(outcome.value).toEqual({ kind: "served", hostId: POOL_HOST_ID });
+    expect(readChatDropped(CHAT, listedFacts(witness))).toBe(true);
     witness.dispose();
-    epic.dispose();
   });
 
-  it("reads an evicted chat its host brought back as served by that host, without waiting", async () => {
-    const { client, witness } = setup();
-    const epic = openEpic();
-    evict(epic, true);
-    act(() => {
-      released.push(holdChatOnItsHost(CHAT));
-    });
+  it.each<{
+    readonly name: string;
+    readonly change: (
+      facts: DroppedChatFacts,
+      witness: ConnectedWitness,
+    ) => DroppedChatFacts;
+  }>([
+    {
+      name: "in a build with no witness",
+      change: (facts) => ({ ...facts, witness: null }),
+    },
+    {
+      name: "that another host lists",
+      change: (facts) => ({ ...facts, listHostId: LISTING_HOST_ID }),
+    },
+    {
+      name: "outside the open task",
+      change: (facts) => ({ ...facts, listedStore: null }),
+    },
+    {
+      name: "the server says is live on its host",
+      change: (facts, connected) => {
+        released.push(connected.witness.retain(CHAT));
+        connected.frame(LIVE);
+        return facts;
+      },
+    },
+    {
+      name: "held on its host",
+      change: (facts) => {
+        released.push(holdChatOnItsHost(CHAT));
+        return facts;
+      },
+    },
+    {
+      name: "a live move is bringing to its host",
+      change: (facts) => {
+        beginMoveHere();
+        return facts;
+      },
+    },
+  ])("is not dropped for a chat $name", ({ change }) => {
+    const connected = connectedWitness();
+    const facts = change(listedFacts(connected.witness), connected);
 
-    await expect(
-      read({
-        witness,
-        facts: factsOf({
-          chatHost: MACHINE,
-          listedStore: epic.store,
-          listHostId: CHAT.hostId,
-        }),
-        signal: new AbortController().signal,
-      }),
-    ).resolves.toEqual({ kind: "served", hostId: CHAT.hostId });
+    expect(readChatDropped(CHAT, facts)).toBe(false);
+    connected.witness.dispose();
+  });
+});
 
-    expect(client.drivable.every((session) => session.closed)).toBe(true);
-    witness.dispose();
-    epic.dispose();
+describe("a chat's peer state, as a tile and a click read it", () => {
+  const released: Array<() => void> = [];
+  const peers: ChatPeerState[] = [];
+
+  function PeerProbe(): ReactNode {
+    peers.push(useChatPeer(CHAT).state);
+    return null;
+  }
+
+  afterEach(() => {
+    for (const release of released.splice(0)) release();
+    cleanup();
+    state.entry = null;
+    state.directory = null;
+    state.sessionHostIds.clear();
+    peers.length = 0;
   });
 
-  it("keeps a cross-host chat on its machine without waiting while the witness knows nothing, and reads the pool at rest", async () => {
-    const { client, witness } = setup();
-    const epic = openEpic();
-    const facts = factsOf({
-      chatHost: MACHINE,
-      listedStore: epic.store,
-      listHostId: "host-listing",
-    });
+  /** The chat's host running or away, as the directory and its lease say. */
+  function place(kind: ChatHostKind, running: boolean): void {
+    const entry = chatHostEntry(kind, CHAT.hostId, running);
+    state.entry = entry;
+    state.directory = directoryOf(entry);
+    if (kind === "a team's sandbox" && running) {
+      state.sessionHostIds.add(CHAT.hostId);
+    }
+    publishChatHostLease(entry, running);
+  }
 
-    await expect(
-      read({ witness, facts, signal: new AbortController().signal }),
-    ).resolves.toEqual({ kind: "served", hostId: CHAT.hostId });
-    expect(client.drivable.every((session) => session.closed)).toBe(true);
+  const CASES: ReadonlyArray<{
+    readonly when: string;
+    readonly running: boolean;
+    readonly evicted: boolean;
+    readonly back: "no" | "live" | "held";
+    readonly expected: ChatPeerState;
+  }> = [
+    {
+      when: "its host is away",
+      running: false,
+      evicted: true,
+      back: "no",
+      expected: "offline",
+    },
+    {
+      when: "its host runs and has it",
+      running: true,
+      evicted: false,
+      back: "no",
+      expected: "ready",
+    },
+    {
+      when: "its host runs and dropped it",
+      running: true,
+      evicted: true,
+      back: "no",
+      expected: "dropped",
+    },
+    {
+      when: "the server says it is live there",
+      running: true,
+      evicted: true,
+      back: "live",
+      expected: "ready",
+    },
+    {
+      when: "its host was asked to bring it back",
+      running: true,
+      evicted: true,
+      back: "held",
+      expected: "ready",
+    },
+  ];
 
-    released.push(witness.retain(CHAT));
-    frame(client, AT_REST);
-    await expect(
-      read({ witness, facts, signal: new AbortController().signal }),
-    ).resolves.toEqual({ kind: "served", hostId: POOL_HOST_ID });
-    witness.dispose();
-    epic.dispose();
-  });
+  describe.each(["a team's computer", "a team's sandbox"] as const)(
+    "on %s",
+    (kind) => {
+      it.each(CASES)(
+        "is $expected when $when",
+        ({ running, evicted, back, expected }) => {
+          place(kind, running);
+          const epic = openEpic(CHAT.hostId);
+          if (evicted) evict(epic);
+          const connected = connectedWitness();
+          if (back === "live") {
+            released.push(connected.witness.retain(CHAT));
+            connected.frame(LIVE);
+          }
+          if (back === "held") released.push(holdChatOnItsHost(CHAT));
 
-  describe("while it waits, with the facts that decide it changing", () => {
-    it("answers an evicted chat that leaves the evicted set from its own host at once, never having heard a state", async () => {
-      const { client, witness } = setup();
-      const epic = openEpic();
-      evict(epic, true);
-      const facts = factsOf({
-        chatHost: MACHINE,
-        listedStore: epic.store,
-        listHostId: CHAT.hostId,
-      });
-      const { outcome, done } = track(
-        read({ witness, facts, signal: new AbortController().signal }),
+          render(
+            <EpicSessionContext.Provider value={epic}>
+              <ChatServingWitnessContext.Provider value={connected.witness}>
+                <PeerProbe />
+              </ChatServingWitnessContext.Provider>
+            </EpicSessionContext.Provider>,
+          );
+
+          expect(peers.at(-1)).toBe(expected);
+          expect(
+            readChatPeerState(CHAT, state.directory, {
+              listedStore: epic.store,
+              listHostId: CHAT.hostId,
+              witness: connected.witness,
+            }),
+          ).toBe(expected);
+          connected.witness.dispose();
+        },
       );
-      await pendingWindow();
-      expect(outcome.answered).toBe(false);
-      expect(facts.listening()).toBe(1);
-
-      evict(epic, false);
-      facts.change(facts.readFacts());
-      await done;
-
-      expect(outcome.value).toEqual({ kind: "served", hostId: CHAT.hostId });
-      expect(client.drivable[0]?.closed).toBe(true);
-      expect(facts.listening()).toBe(0);
-      witness.dispose();
-      epic.dispose();
-    });
-
-    it("answers from its own host once the chat's host stops being a team sandbox", async () => {
-      const { client, witness } = setup();
-      const facts = factsOf(team());
-      const { outcome, done } = track(
-        read({ witness, facts, signal: new AbortController().signal }),
-      );
-      await Promise.resolve();
-
-      facts.change({ ...noList, chatHost: PERSONAL });
-      await done;
-
-      expect(outcome.value).toEqual({ kind: "served", hostId: CHAT.hostId });
-      expect(client.drivable[0]?.closed).toBe(true);
-      witness.dispose();
-    });
-
-    it("stops waiting once the chat's host is no longer in the directory", async () => {
-      const { witness } = setup();
-      const facts = factsOf(team());
-      const { outcome, done } = track(
-        read({ witness, facts, signal: new AbortController().signal }),
-      );
-      await Promise.resolve();
-
-      facts.change(noList);
-      await done;
-
-      expect(outcome.value).toEqual({ kind: "served", hostId: CHAT.hostId });
-      witness.dispose();
-    });
-
-    it("answers a machine's chat the open task's host stops serving as cross-host: on its machine, without a state", async () => {
-      const { client, witness } = setup();
-      const epic = openEpic();
-      evict(epic, true);
-      const facts = factsOf({
-        chatHost: MACHINE,
-        listedStore: epic.store,
-        listHostId: CHAT.hostId,
-      });
-      const { outcome, done } = track(
-        read({ witness, facts, signal: new AbortController().signal }),
-      );
-      await Promise.resolve();
-
-      facts.change({
-        chatHost: MACHINE,
-        listedStore: epic.store,
-        listHostId: "host-listing",
-      });
-      await done;
-
-      expect(outcome.value).toEqual({ kind: "served", hostId: CHAT.hostId });
-      expect(client.drivable[0]?.closed).toBe(true);
-      witness.dispose();
-      epic.dispose();
-    });
-
-    it("keeps waiting when the facts change without changing what is asked", async () => {
-      const { client, witness } = setup();
-      const facts = factsOf(team());
-      const { outcome, done } = track(
-        read({ witness, facts, signal: new AbortController().signal }),
-      );
-      await Promise.resolve();
-
-      facts.change(team());
-      await pendingWindow();
-
-      expect(facts.listening()).toBeGreaterThan(0);
-      expect(outcome.answered).toBe(false);
-      expect(client.drivable[0]?.closed).toBe(false);
-      frame(client, AT_REST);
-      await done;
-      expect(outcome.value).toEqual({ kind: "served", hostId: POOL_HOST_ID });
-      witness.dispose();
-    });
-  });
-
-  describe("while the chat is kept until the open is decided", () => {
-    it("keeps the chat retained after it answers, with no fact still listened to, and lets go when the decision is made", async () => {
-      const { client, witness } = setup();
-      const facts = factsOf(team());
-      const decided = new AbortController();
-      const { outcome, done } = track(
-        readRetaining({
-          witness,
-          facts,
-          signal: new AbortController().signal,
-          retainUntil: decided.signal,
-        }),
-      );
-      await Promise.resolve();
-
-      frame(client, AT_REST);
-      await done;
-
-      expect(outcome.value).toEqual({ kind: "served", hostId: POOL_HOST_ID });
-      expect(facts.listening()).toBe(0);
-      expect(client.drivable[0]?.closed).toBe(false);
-
-      decided.abort();
-
-      expect(client.drivable[0]?.closed).toBe(true);
-      witness.dispose();
-    });
-
-    it("reads the state as it is on a later read, not the state it was first answered with", async () => {
-      const { client, witness } = setup();
-      const decided = new AbortController();
-      const first = readRetaining({
-        witness,
-        facts: factsOf(team()),
-        signal: new AbortController().signal,
-        retainUntil: decided.signal,
-      });
-      frame(client, AT_REST);
-      await expect(first).resolves.toEqual({
-        kind: "served",
-        hostId: POOL_HOST_ID,
-      });
-
-      frame(client, LIVE);
-      const second = await readRetaining({
-        witness,
-        facts: factsOf(team()),
-        signal: new AbortController().signal,
-        retainUntil: decided.signal,
-      });
-
-      expect(second).toEqual({ kind: "served", hostId: CHAT.hostId });
-      expect(client.drivable).toHaveLength(1);
-      decided.abort();
-      expect(client.drivable[0]?.closed).toBe(true);
-      witness.dispose();
-    });
-
-    it("lets go of the chat only when the decision is made, also when the click is aborted while it waits", async () => {
-      const { client, witness } = setup();
-      const click = new AbortController();
-      const decided = new AbortController();
-      const { outcome, done } = track(
-        readRetaining({
-          witness,
-          facts: factsOf(team()),
-          signal: click.signal,
-          retainUntil: decided.signal,
-        }),
-      );
-      await Promise.resolve();
-
-      click.abort();
-      await done;
-
-      expect(outcome.value).toEqual({ kind: "aborted" });
-      expect(client.drivable[0]?.closed).toBe(false);
-      decided.abort();
-      expect(client.drivable[0]?.closed).toBe(true);
-      witness.dispose();
-    });
-
-    it("lets go of the chat when the decision is made, after the pool ended its stream before any state", async () => {
-      const { client, witness } = setup();
-      const decided = new AbortController();
-      const { outcome, done } = track(
-        readRetaining({
-          witness,
-          facts: factsOf(team()),
-          signal: new AbortController().signal,
-          retainUntil: decided.signal,
-        }),
-      );
-      await Promise.resolve();
-
-      act(() => {
-        client.drivable[0]?.closeWith(NOT_VISIBLE);
-      });
-      await done;
-
-      expect(outcome.value).toEqual({ kind: "unserved" });
-      expect(witness.endedUnservedFor(CHAT)).toBe(true);
-      expect(() => {
-        decided.abort();
-      }).not.toThrow();
-      expect(witness.endedUnservedFor(CHAT)).toBe(false);
-      witness.dispose();
-    });
-
-    it("retains nothing for a chat it is not asked about, or for a click already aborted", async () => {
-      const { client, witness } = setup();
-      const decided = new AbortController();
-      const aborted = new AbortController();
-      aborted.abort();
-
-      await expect(
-        readRetaining({
-          witness,
-          facts: factsOf({ ...noList, chatHost: PERSONAL }),
-          signal: new AbortController().signal,
-          retainUntil: decided.signal,
-        }),
-      ).resolves.toEqual({ kind: "served", hostId: CHAT.hostId });
-      await expect(
-        readRetaining({
-          witness,
-          facts: factsOf(team()),
-          signal: aborted.signal,
-          retainUntil: decided.signal,
-        }),
-      ).resolves.toEqual({ kind: "aborted" });
-
-      expect(client.subscribes).toHaveLength(0);
-      decided.abort();
-      witness.dispose();
-    });
-  });
+    },
+  );
 });

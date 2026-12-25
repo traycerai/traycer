@@ -7,6 +7,7 @@ import {
   mountFormAuthn,
   press,
   SAVED_ID,
+  held,
   serveServices,
   toolsOnlyService,
   type,
@@ -23,6 +24,7 @@ import { describe, expect, it } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { WAITS_FOR_SIGN_IN } from "./custom-connector-browser-test-support";
 import { declaredServer } from "./mcp-skills-test-support";
+import { controlTeamSignIn } from "./team-configuration-test-support";
 import { EnvironmentMcpServersPage } from "../environment-mcp-servers";
 
 const EMPTY = { servers: [], secrets: [], host: {} };
@@ -67,6 +69,33 @@ describe("A service that takes only a key", () => {
       url: SQUARE_URL,
       pat: KEY,
     });
+  });
+
+  it("saves nothing once the sign-in Add was pressed on ends during the try", async () => {
+    const fake = mountFormAuthn(EMPTY);
+    const signIn = controlTeamSignIn(fake.harness);
+    serveServices(fake, [toolsOnlyService("square")]);
+    const trial = held();
+    fake.check = () => trial.answer;
+    fake.render();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Connect Square" }),
+    );
+    await screen.findByRole("dialog");
+    type(field("API key"), KEY);
+    press("Add");
+    await waitFor(() =>
+      expect(
+        fake.writes().filter(({ path }) => path.endsWith("/check")),
+      ).toHaveLength(1),
+    );
+
+    signIn.reenter();
+    act(() => trial.release(checked({ accepted: true })));
+    expect(
+      await dialog().findByText("Couldn’t add this connector. Try again."),
+    ).toBeTruthy();
+    expect(fake.saves()).toEqual([]);
   });
 
   it("sends nothing while the page's two reads disagree about the service", async () => {

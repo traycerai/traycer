@@ -636,7 +636,10 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
   const Icon = isTraycerBrowserReplToolName(props.toolName) ? Globe2 : Wrench;
   const label = genericToolRowName(props.toolName);
   const status = (
-    <span className="ml-auto flex shrink-0 items-center gap-1.5">
+    <span
+      data-find-skip=""
+      className="ml-auto flex shrink-0 items-center gap-1.5"
+    >
       <ToolHeaderElapsedLabel elapsed={props.elapsed} />
       <ToolBadge state={props.badgeState} endState={props.endState} />
     </span>
@@ -706,24 +709,20 @@ function ToolHeaderElapsedLabel(props: {
 }) {
   if (props.elapsed.kind === "live") {
     return (
-      <span data-find-skip className="contents">
-        <ElapsedTime
-          startedAt={props.elapsed.startedAt}
-          durationMs={null}
-          isStreaming
-        />
-      </span>
+      <ElapsedTime
+        startedAt={props.elapsed.startedAt}
+        durationMs={null}
+        isStreaming
+      />
     );
   }
   if (props.elapsed.kind === "static") {
     return (
-      <span data-find-skip className="contents">
-        <ElapsedTime
-          startedAt={null}
-          durationMs={props.elapsed.durationMs}
-          isStreaming={false}
-        />
-      </span>
+      <ElapsedTime
+        startedAt={null}
+        durationMs={props.elapsed.durationMs}
+        isStreaming={false}
+      />
     );
   }
   return null;

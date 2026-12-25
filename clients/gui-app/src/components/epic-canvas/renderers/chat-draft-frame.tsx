@@ -138,6 +138,7 @@ function SentDraftTranscript(props: {
       {...props}
       opening={opening?.rows ?? null}
       liveDrawn={false}
+      top={null}
     />
   );
 }

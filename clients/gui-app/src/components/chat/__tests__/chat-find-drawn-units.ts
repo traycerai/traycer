@@ -1,8 +1,25 @@
+import { useEffect } from "react";
 import { expect } from "vitest";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
+import type { ChatCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import type { ChatFindUnit } from "@/components/chat/chat-find";
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
+import { useSetChatFindForcedOpen } from "@/stores/chats/chat-find-force-store-context";
+
+export type ForceOpen = (key: ChatCollapsibleKey, open: boolean) => void;
+
+/** Hands a test what a match uses to open the card it is in. */
+export function ForceOpenHandle(props: {
+  readonly onReady: (forceOpen: ForceOpen) => void;
+}): null {
+  const { onReady } = props;
+  const forceOpen = useSetChatFindForcedOpen();
+  useEffect(() => {
+    onReady(forceOpen);
+  }, [forceOpen, onReady]);
+  return null;
+}
 
 /**
  * The counted units are exactly `expected`, each line of each is drawn in its

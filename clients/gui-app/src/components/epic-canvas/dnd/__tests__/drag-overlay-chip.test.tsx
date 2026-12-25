@@ -283,6 +283,13 @@ describe("<EpicRootDragOverlayContent />", () => {
         name: "New thread",
         hostId: "host-1",
       },
+      "chat-opening": {
+        type: "chat-opening",
+        id: "chat-opening-1",
+        instanceId: "opening",
+        name: "Fix the build",
+        hostId: "host-1",
+      },
       blank: makeBlankTileRef(),
       "browser-session": makeBrowserSessionTileRef({
         hostId: "host-1",

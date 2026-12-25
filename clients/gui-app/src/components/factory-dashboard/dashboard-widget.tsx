@@ -31,5 +31,9 @@ export function DashboardWidget(props: {
       return <DashboardSandboxesWidget widget={widget} />;
     case "summary":
       return <DashboardSummaryWidget widget={widget} />;
+    default: {
+      const _exhaustive: never = widget;
+      return _exhaustive;
+    }
   }
 }
