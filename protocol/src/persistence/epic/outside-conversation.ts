@@ -125,7 +125,8 @@ export type ExternalMessageNote = z.infer<typeof externalMessageNoteSchema>;
  * text, never Markdown: whoever can raise an error in the customer's product
  * writes them. `batch` counts the events of one message that stands for
  * several; its times are epoch milliseconds. `waited`: it came in while the
- * bot's computer was off, between these two times.
+ * bot's computer was off, between these two times. `offAt` is null where nobody
+ * knows since when.
  */
 export const externalMessageEventSchema = lazySchema(() =>
   z.object({
@@ -147,7 +148,7 @@ export const externalMessageEventSchema = lazySchema(() =>
     waited: z
       .object({
         computer: outsideTextSchema,
-        offAt: z.number(),
+        offAt: z.number().nullable(),
         onAt: z.number(),
       })
       .optional()

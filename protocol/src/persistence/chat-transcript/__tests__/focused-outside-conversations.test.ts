@@ -8,6 +8,7 @@ import { personRecordCopy } from "@traycer/protocol/persistence/chat-transcript/
 import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
+import { externalMessageEventSchema } from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   EXTERNAL_MESSAGE,
   STAMPS,
@@ -196,5 +197,21 @@ describe("the bots view and conversations outside Traycer", () => {
       event: EXTERNAL_MESSAGE.event,
       ended: true,
     });
+  });
+
+  it("keeps that an event waited where nobody knows since when", () => {
+    const waited = { computer: "Sam's Mac", offAt: null, onAt: 3000 };
+    const event = externalMessageEventSchema.parse({
+      ...EXTERNAL_MESSAGE.event,
+      waited,
+    });
+
+    const copy = personRecordCopy(
+      userMessageWith("m-ext", PERSON_SENDER, EXTERNAL_MESSAGE.content, {
+        message: { ...EXTERNAL_MESSAGE, event },
+      }),
+    );
+
+    expect(copy?.message).toMatchObject({ event: { waited } });
   });
 });
