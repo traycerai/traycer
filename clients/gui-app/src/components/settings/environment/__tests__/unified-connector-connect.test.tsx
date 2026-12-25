@@ -48,7 +48,6 @@ import {
   returnView,
   type ConnectorPress,
   type ConnectorRuntime,
-  type ReturnEnd,
   type ReturnView,
 } from "../connector-return-broker";
 import { ConnectorReturnControls } from "../connector-return-controls";
@@ -4268,27 +4267,6 @@ async function startedSlack(options: Partial<HarnessOptions>) {
   return { test, wire, attemptId, view, startedOnce };
 }
 
-describe("a trip that a waiting bot started", () => {
-  it("names the bot to the server and leaves it out of the saved attempt", async () => {
-    const test = harness({});
-    await beginConnector(
-      {
-        ...test.press,
-        target: { kind: "service", row, waitingBot: "bot-chat" },
-      },
-      test.runtime,
-    );
-
-    expect(sentTo(test, "/prepare")[0].body).toHaveProperty(
-      "selection.botChatId",
-      "bot-chat",
-    );
-    // An older app must still read its saved list after a rollback.
-    const [saved] = test.store.records.values();
-    expect(saved.selection).not.toHaveProperty("botChatId");
-  });
-});
-
 describe("Not an admin? and Start again", () => {
   it("cancels this attempt and starts exactly one new one", async () => {
     const { test, view, startedOnce } = await startedSlack({});
@@ -4544,8 +4522,8 @@ describe("waiting bots and followers on an open attempt", () => {
     } = {};
     const test = harness(wire);
     let open = true;
-    const botEnded = vi.fn<(end: ReturnEnd) => void>();
-    const pageEnded = vi.fn<(end: ReturnEnd) => void>();
+    const botEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    const pageEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
     await beginConnector(
       {
         ...test.press,
@@ -4567,7 +4545,7 @@ describe("waiting bots and followers on an open attempt", () => {
 
     await finishConnected(test, wire);
 
-    expect(botEnded).toHaveBeenCalledExactlyOnceWith("connected");
+    expect(botEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
     expect(pageEnded).not.toHaveBeenCalled();
   });
 
@@ -4577,8 +4555,8 @@ describe("waiting bots and followers on an open attempt", () => {
       redeemResult?: unknown;
     } = {};
     const test = harness(wire);
-    const firstEnded = vi.fn<(end: ReturnEnd) => void>();
-    const secondEnded = vi.fn<(end: ReturnEnd) => void>();
+    const firstEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    const secondEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
     await beginConnector(
       { ...test.press, bot: BOT_A, ended: firstEnded },
       test.runtime,
@@ -4596,15 +4574,15 @@ describe("waiting bots and followers on an open attempt", () => {
 
     await finishConnected(test, wire);
 
-    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("connected");
-    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("connected");
+    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
+    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
   });
 
   it("tells every waiting bot when the open attempt is cancelled after settings closed", async () => {
     const test = harness({});
     let open = true;
-    const firstEnded = vi.fn<(end: ReturnEnd) => void>();
-    const secondEnded = vi.fn<(end: ReturnEnd) => void>();
+    const firstEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    const secondEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
     await beginConnector(
       {
         ...test.press,
@@ -4632,8 +4610,8 @@ describe("waiting bots and followers on an open attempt", () => {
     await vi.waitFor(() => expect(returnView(key)).toBeNull());
     await settled(test);
 
-    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("cancelled");
-    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("cancelled");
+    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("cancelled", true);
+    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("cancelled", true);
   });
 
   it("tells a live follower why the attempt failed, and skips a closed follower", async () => {
@@ -4677,8 +4655,8 @@ describe("waiting bots and followers on an open attempt", () => {
     } = {};
     const test = harness(wire);
     let open = true;
-    const firstEnded = vi.fn<(end: ReturnEnd) => void>();
-    const secondEnded = vi.fn<(end: ReturnEnd) => void>();
+    const firstEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    const secondEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
     await beginConnector(
       {
         ...test.press,
@@ -4715,7 +4693,7 @@ describe("waiting bots and followers on an open attempt", () => {
 
     await finishConnected(test, wire);
 
-    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("connected");
-    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("connected");
+    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
+    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
   });
 });

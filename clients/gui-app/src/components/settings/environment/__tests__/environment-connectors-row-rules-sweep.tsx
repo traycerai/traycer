@@ -360,7 +360,7 @@ function buttonsIn(row: Element): Element[] {
 
 /**
  * The action a button names. A switched-off server's "Turn on" carries its
- * name, and GitLab's Disconnect its environment.
+ * name, and Slack's and GitLab's Disconnect their environment.
  */
 function actionOf(label: string): string {
   if (label.startsWith("Disconnect for ")) return "Disconnect";

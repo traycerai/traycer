@@ -32,6 +32,8 @@ export interface MentionListing {
   readonly mentions: readonly MentionChoice[];
   /** Discord and Teams. Null when the server cannot answer them. */
   readonly chatMentions: readonly ConnectorChatMention[] | null;
+  /** False for a bot's owner who may not change what it is connected to. */
+  readonly canEdit: boolean;
 }
 type Install = Pick<
   ConnectorTriggerDescriptors["providers"][number]["installs"][number],
@@ -69,12 +71,17 @@ export function mentionProviderOf(
 export function mentionListing(answer: {
   readonly mentions: readonly ConnectorMentionChoice[];
   readonly chatMentions: readonly ConnectorChatMention[] | null;
+  readonly canEdit: boolean;
 }): MentionListing {
   const mentions = answer.mentions.flatMap((choice) => {
     const provider = mentionProviderOf(choice.provider);
     return provider === null ? [] : [{ ...choice, provider }];
   });
-  return { mentions, chatMentions: answer.chatMentions };
+  return {
+    mentions,
+    chatMentions: answer.chatMentions,
+    canEdit: answer.canEdit,
+  };
 }
 
 function coversInstalls(

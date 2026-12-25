@@ -52,6 +52,8 @@ export interface BotSettingsTarget {
   readonly initialTab?: "profile" | "channels" | "triggers";
   /** The service whose "Listening in" opens with Channels, until it has. */
   readonly listening?: ConnectorProviderId;
+  /** The service that Channels starts adding the bot to, until it has. */
+  readonly adding?: ConnectorProviderId;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened the settings, which closing returns focus to. */
@@ -63,6 +65,7 @@ export interface BotSettingsTarget {
 export interface PendingUsage {
   readonly bot: ConnectorUsageBot;
   readonly initialTab: "channels" | "triggers";
+  readonly adding: ConnectorProviderId | null;
   readonly opener: HTMLElement | null;
 }
 
@@ -96,10 +99,30 @@ export function openUsageBotSettings(
   initialTab: "channels" | "triggers",
   opener: HTMLElement | null,
 ): boolean {
+  return requestUsage({ bot, initialTab, adding: null, opener });
+}
+
+/**
+ * The bot's Channels, adding it to `provider` as they open. As with
+ * `openUsageBotSettings` its task may still be opening. Null when settings are
+ * open already.
+ */
+export function openBotAdding(
+  bot: ConnectorUsageBot,
+  provider: ConnectorProviderId,
+): PendingUsage | null {
+  const request = {
+    bot,
+    initialTab: "channels",
+    adding: provider,
+    opener: null,
+  } as const;
+  return requestUsage(request) ? request : null;
+}
+
+function requestUsage(pendingUsage: PendingUsage): boolean {
   if (useBotSettingsDialogStore.getState().target !== null) return false;
-  useBotSettingsDialogStore.setState({
-    pendingUsage: { bot, initialTab, opener },
-  });
+  useBotSettingsDialogStore.setState({ pendingUsage });
   return true;
 }
 
@@ -151,13 +174,14 @@ export function settleUsageBotSettings(
     useBotSettingsDialogStore.setState({ pendingUsage: null });
     return;
   }
-  const { bot, initialTab, opener } = request;
+  const { bot, initialTab, adding, opener } = request;
   openBotView({
     taskId: bot.taskId,
     botChatId: bot.botChatId,
     botOwnerKey: bot.botOwnerKey,
     usageTabId: tabId,
     initialTab,
+    ...(adding === null ? {} : { adding }),
     opener,
     view: "settings",
     releaseAnchor: null,
@@ -224,6 +248,15 @@ export function settleBotListening(): void {
   });
 }
 
+/** Claims the add these settings were opened for. Only the first claim gets it. */
+export function takeBotAdding(): boolean {
+  const { target } = useBotSettingsDialogStore.getState();
+  if (target?.adding === undefined) return false;
+  const { adding: _taken, ...rest } = target;
+  useBotSettingsDialogStore.setState({ target: rest });
+  return true;
+}
+
 /** An opening of the bot's settings, or of one of their confirms alone. */
 interface BotViewRequest {
   readonly taskId: string;
@@ -231,6 +264,7 @@ interface BotViewRequest {
   readonly view: BotSettingsView;
   readonly initialTab?: "profile" | "channels" | "triggers";
   readonly listening?: ConnectorProviderId;
+  readonly adding?: ConnectorProviderId;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened it, which closing returns focus to. */
@@ -269,6 +303,7 @@ function openBotView(request: BotViewRequest): void {
       ...(request.listening === undefined
         ? {}
         : { listening: request.listening }),
+      ...(request.adding === undefined ? {} : { adding: request.adding }),
       opener,
       anchor: anchorLease(
         request.usageTabId === undefined

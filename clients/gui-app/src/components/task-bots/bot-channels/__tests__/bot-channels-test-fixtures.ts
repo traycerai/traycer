@@ -317,6 +317,8 @@ interface ServerState extends PlacesState {
   mentions: ConnectorMentionChoice[];
   /** Discord and Teams; null is a server that cannot answer them. */
   chatMentions: ConnectorChatMention[] | null;
+  /** False for a bot's owner who may not change what it is connected to. */
+  canEditMentions: boolean;
   /** The bot on GitLab; null is a server from before it, which answers not found. */
   gitlab: GitlabBotResponse | null;
   /** Fails each gitlab.get with this. */
@@ -1014,6 +1016,7 @@ function answerMentions(
             op: request.op,
             mentions: state.mentions,
             chatMentions: state.chatMentions,
+            canEdit: state.canEditMentions,
           },
         }
       );
@@ -1383,6 +1386,7 @@ export function createServer(init: Partial<ServerState>): Server {
     descriptorsGate: null,
     mentions: [],
     chatMentions: null,
+    canEditMentions: true,
     gitlab: null,
     gitlabReadFailure: null,
     gitlabWriteFailure: null,
