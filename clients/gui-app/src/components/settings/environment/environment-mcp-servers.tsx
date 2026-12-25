@@ -528,8 +528,8 @@ interface ServiceDisconnect {
   /** The tools server whose pasted credential the question also speaks of. */
   readonly server: ConfigurationConnectorServer | null;
   readonly name: string;
-  /** What it costs, in the service's own words. Null: the usual words. */
-  readonly effect: string | null;
+  /** What it costs, where more is known than the usual words say. */
+  readonly reach: string | null;
   /** The button pressed, where focus returns. Null: the press had none. */
   readonly opener: HTMLElement | null;
   readonly send: () => void;
@@ -736,7 +736,7 @@ function DisconnectServiceDialog(props: {
         server={disconnect.server}
         displayName={disconnect.name}
         disconnects
-        effect={disconnect.effect}
+        effect={disconnect.reach}
         pending={false}
         returnFocusTo={disconnect.opener}
         onOpenChange={props.onClose}
@@ -749,7 +749,7 @@ function DisconnectServiceDialog(props: {
       onOpenChange={props.onClose}
       title={disconnectTitle(disconnect.name)}
       description={
-        disconnect.effect ?? disconnectReach(personal, name, disconnect.name)
+        disconnect.reach ?? disconnectReach(personal, name, disconnect.name)
       }
       cascadeSummary={null}
       actionLabel="Disconnect"
@@ -1138,6 +1138,7 @@ function EnvironmentMcpServers({
     service: EnvironmentConnectorSummary,
     environmentId: string,
     opener: HTMLElement | null,
+    reach: string | null,
   ): void => {
     const catalogueId = ownedCatalogueId(service.catalogueId);
     // The press came from the server's own row only where the read names it
@@ -1196,7 +1197,7 @@ function EnvironmentMcpServers({
         ends: { catalogueId, serverId: toolsId ?? null },
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
-        effect: disconnectEffect(service),
+        reach: reach ?? disconnectEffect(service),
         opener,
         send,
       });
@@ -1209,7 +1210,7 @@ function EnvironmentMcpServers({
       ends: { catalogueId: service.catalogueId, serverId: toolsServerId },
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
-      effect: null,
+      reach,
       opener,
       send: () => {
         const release = disconnectSlot.take("disconnect");
@@ -1245,7 +1246,7 @@ function EnvironmentMcpServers({
     if (environmentId === null || service.catalogueId === "github") return;
     const step = unifiedConnectStep(service);
     if (step.kind === "done") {
-      disconnectService(service, environmentId, opener);
+      disconnectService(service, environmentId, opener, null);
       return;
     }
     if (step.kind === "unavailable") return;
@@ -1324,7 +1325,7 @@ function EnvironmentMcpServers({
         ends: { catalogueId: null, serverId: server.serverId },
         server: null,
         name: connectorDisplayName(server),
-        effect: null,
+        reach: null,
         opener,
         send: () => {
           const release = disconnectSlot.take("disconnect");
@@ -1503,9 +1504,10 @@ function EnvironmentMcpServers({
     onDisconnect: (
       service: EnvironmentConnectorSummary,
       opener: HTMLElement,
+      reach: string | null,
     ): void => {
       if (environmentId !== null)
-        disconnectService(service, environmentId, opener);
+        disconnectService(service, environmentId, opener, reach);
     },
     onEdit: (
       server: ConfigurationConnectorServer,

@@ -28,13 +28,26 @@ export function omittedSlackFileNames({ omitted }: SlackMessage): string {
   return omitted.map((file) => file.fileName).join(", ");
 }
 
+/** The sender's own sanitized name, or `null` when the service gave none. */
+export function externalSenderOwnName(
+  sender: ExternalMessage["sender"],
+): string | null {
+  const displayName = connectorHeaderLabel(sender.displayName ?? "");
+  return displayName.length > 0 ? displayName : null;
+}
+
+/** Whether a person wrote it: an app did not, nor did anyone an event names no one for. */
+export function isOutsidePerson(sender: ExternalMessage["sender"]): boolean {
+  return sender.standing !== "app" && externalSenderOwnName(sender) !== null;
+}
+
 /**
  * The name an external row shows: the sender's sanitized display name, or
  * "<Provider> · Event" when that name is blank.
  */
 export function externalSenderName(sender: ExternalMessage["sender"]): string {
-  const displayName = connectorHeaderLabel(sender.displayName ?? "");
-  if (displayName.length > 0) return displayName;
+  const displayName = externalSenderOwnName(sender);
+  if (displayName !== null) return displayName;
   const provider = connectorHeaderLabel(
     connectorProviderLabel(sender.provider),
   );
@@ -42,9 +55,7 @@ export function externalSenderName(sender: ExternalMessage["sender"]): string {
 }
 
 /** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
-export function outsidePlaceLabel(
-  place: Pick<OutsidePlace, "kind" | "name">,
-): string {
+function outsidePlaceLabel(place: Pick<OutsidePlace, "kind" | "name">): string {
   return place.kind === "direct"
     ? "direct message"
     : connectorHeaderLabel(place.name);

@@ -84,8 +84,10 @@ import {
   chatServicesOf,
   chatServicesResponseReaderSchema,
   chatServiceWriteSchema,
+  waitingBotsResponseReaderSchema,
   type ChatService,
   type ChatServicesOfBot,
+  type WaitingBot,
 } from "@traycer/protocol/environment/connector-chat-services";
 import {
   connectorPlaceAnswerReaderSchema,
@@ -262,6 +264,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("chat-services.task"),
     taskId: connectorBotKeySchema.shape.taskId,
+  }),
+  z.strictObject({
+    op: z.literal("chat-services.waiting"),
+    environmentId: z.string().min(1),
   }),
   z.strictObject({
     op: z.literal("chat-services.update"),
@@ -513,6 +519,11 @@ export type BotConnectorSettingsAnswer =
       readonly bots: readonly ChatServicesOfBot[] | null;
     }
   | {
+      readonly op: "chat-services.waiting";
+      /** Null when this server does not serve them. */
+      readonly bots: readonly WaitingBot[] | null;
+    }
+  | {
       readonly op: "chat-services.update";
       readonly service: ChatService;
       /** The service's page to open for the person, if the press needs one. */
@@ -532,6 +543,8 @@ export type BotConnectorSettingsAnswer =
       readonly mentions: readonly ConnectorMentionChoice[];
       /** Null when this server's bots do not answer by name in chat. */
       readonly chatMentions: readonly ConnectorChatMention[] | null;
+      /** False for a bot's owner who may not change what it is connected to. */
+      readonly canEdit: boolean;
     }
   | {
       readonly op: "mentions.update";
@@ -885,6 +898,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         method: "GET",
         path: "chat-services",
         query: { taskId: request.taskId },
+        body: null,
+      };
+    case "chat-services.waiting":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "chat-services",
+        query: { environmentId: request.environmentId },
         body: null,
       };
     case "chat-services.update":
@@ -1270,6 +1291,10 @@ function answerOf(
       const parsed = chatServicesResponseReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
     }
+    case "chat-services.waiting": {
+      const parsed = waitingBotsResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
+    }
     case "chat-services.update": {
       const parsed = chatServiceAnswerReaderSchema.safeParse(body);
       return parsed.success &&
@@ -1300,6 +1325,7 @@ function answerOf(
             op: request.op,
             mentions,
             chatMentions: chatMentions ?? null,
+            canEdit: parsed.data.canEdit !== false,
           }
         : null;
     }
@@ -1570,16 +1596,24 @@ function failureOf(
   }
 }
 
-/** A read of a route that an older server does not have, as its own answer. */
+/**
+ * A read of a route that an older server does not have, as its own answer. One
+ * that has the route but not this query of it answers 400.
+ */
 function notOfferedAnswer(
   request: BotConnectorSettingsRequest,
+  status: number,
 ): BotConnectorSettingsAnswer | null {
+  if (status === 400 && request.op === "chat-services.waiting")
+    return { op: request.op, bots: null };
+  if (status !== 404) return null;
   switch (request.op) {
     case "slack-app.get":
       return { op: request.op, slackApp: { state: "unavailable" } };
     case "chat-services.list":
       return { op: request.op, services: null };
     case "chat-services.task":
+    case "chat-services.waiting":
       return { op: request.op, bots: null };
     case "places.list":
       return { op: request.op, page: null };
@@ -1658,8 +1692,7 @@ export async function botConnectorSettingsViaHttp(
     abort.clear();
   }
   const body = parsedText(answer.text);
-  const notOffered =
-    answer.status === 404 ? notOfferedAnswer(checked.data) : null;
+  const notOffered = notOfferedAnswer(checked.data, answer.status);
   if (notOffered !== null) return { kind: "ok", answer: notOffered };
   if (answer.status < 200 || answer.status >= 300) {
     return failureOf(request, answer.status, body);

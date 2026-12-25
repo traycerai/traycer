@@ -481,6 +481,7 @@ import {
   ChatTileSessionContext,
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
+import { ChatOwnerContext } from "@/components/chat/chat-transcript-context";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   GuiHarnessId,
@@ -3069,11 +3070,13 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
     TRANSCRIPT_VIEW_POLICY,
   );
   return (
-    <ChatTileSessionViewBody
-      {...props}
-      transcriptStore={store}
-      transcriptReveal={reveal}
-    />
+    <ChatOwnerContext value={chatTileOwnerUserId(props)}>
+      <ChatTileSessionViewBody
+        {...props}
+        transcriptStore={store}
+        transcriptReveal={reveal}
+      />
+    </ChatOwnerContext>
   );
 }
 

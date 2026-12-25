@@ -49,7 +49,7 @@ describe("a connect card in a bot's chat", () => {
     expect(opsOf(server, "gitlab.add")).toHaveLength(0);
 
     act(() => {
-      forBot?.ended("connected");
+      forBot?.ended("connected", false);
     });
 
     await waitFor(() =>
@@ -65,7 +65,7 @@ describe("a connect card in a bot's chat", () => {
     const { server, forBot } = await pressConnect("gitlab");
 
     act(() => {
-      forBot?.ended("connected");
+      forBot?.ended("connected", false);
     });
 
     await waitFor(() => expect(server.state.gitlab?.bot).not.toBeNull());

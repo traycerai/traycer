@@ -12,18 +12,22 @@ import type { ReturnView } from "@/components/settings/environment/connector-ret
 export const slackPage: {
   readonly trips: SlackPageTrip[];
   attempt: ReturnView | null;
+  /** Whether the open trip is the drawn bot's. */
+  own: boolean;
   onCancel: (() => boolean | Promise<boolean>) | null;
-} = { trips: [], attempt: null, onCancel: null };
+} = { trips: [], attempt: null, own: true, onCancel: null };
 
 export function resetSlackPage(): void {
   slackPage.trips.length = 0;
   slackPage.attempt = null;
+  slackPage.own = true;
   slackPage.onCancel = null;
 }
 
 export function useSlackPage(): SlackPage {
   return {
     attempt: slackPage.attempt,
+    own: slackPage.own,
     open: (trip) => {
       slackPage.trips.push(trip);
     },
