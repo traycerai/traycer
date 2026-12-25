@@ -6,6 +6,10 @@ import {
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import {
+  useCourierViewChoice,
+  useDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 
 /**
  * The most a loaded transcript waits for the list's first answer. Short, since
@@ -38,8 +42,12 @@ export function useOthersChatRow(chat: UnrecordedChat): {
   const { ownerUserId, recorded, snapshotLoaded } = chat;
   const viewerUserId = useCloudChatViewerId();
   const { row, asking } = useListedRow(chat, viewerUserId);
+  const conversationWanted = useConversationWanted(chat.chatId);
   const asked =
-    asking && ownerUserId !== undefined && ownerUserId !== viewerUserId;
+    asking &&
+    conversationWanted &&
+    ownerUserId !== undefined &&
+    ownerUserId !== viewerUserId;
   const late = useLoadDeadline(
     asked && snapshotLoaded ? chat.chatId : null,
     FIRST_ANSWER_WAIT_MS,
@@ -49,6 +57,17 @@ export function useOthersChatRow(chat: UnrecordedChat): {
   const drawnWithout = snapshotLoaded && row === undefined && !awaited;
   if (drawnWithout && !recorded && !drawnBefore) setDrawnBefore(true);
   return { row, awaited: awaited && !drawnBefore, drawnBefore };
+}
+
+/**
+ * Whether this person would see the chat as a conversation if it is a bot's.
+ * One who sees every bot in full is shown the same transcript whatever the
+ * list says, so has nothing to wait for.
+ */
+function useConversationWanted(chatId: string): boolean {
+  const detailedByDefault = useDefaultDetailedView();
+  const choice = useCourierViewChoice(chatId);
+  return choice === null ? !detailedByDefault : choice === "conversation";
 }
 
 function useListedRow(
