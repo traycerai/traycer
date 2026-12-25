@@ -748,6 +748,7 @@ describe("who can message", () => {
     username: "dan",
     answer: "yes",
     answeredAt: PLACE_STAMP,
+    version: "v1",
   } as const;
 
   function peopleServer(places: readonly ConnectorPlaceRow[]): Server {
