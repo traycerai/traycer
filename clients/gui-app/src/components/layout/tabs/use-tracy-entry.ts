@@ -36,8 +36,8 @@ export interface TracyEntry {
 
 /**
  * Whether Tracy's row is drawn. The assistant is a person's, so there is none
- * signed out or on a team's computer. An open Tracy tab keeps the row while
- * the row is set to Hidden: it is the only one that stands for that tab.
+ * signed out or on a team's computer. An open Tracy tab keeps the row on a
+ * team's computer or set to Hidden: it is the only one that stands for that tab.
  */
 function useTracyDrawn(open: boolean): boolean {
   const assistantTaskId = useAssistantTaskId();

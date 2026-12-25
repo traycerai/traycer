@@ -114,12 +114,14 @@ const h = vi.hoisted(() => {
   return state;
 });
 
+const EPIC_ID = "epic-1";
 const assistant = vi.hoisted(() => ({ task: false }));
 vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-is-assistant-task")
   >()),
-  useIsAssistantTask: () => assistant.task,
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
 }));
 
 const viewport = vi.hoisted(() => ({ phone: false }));
@@ -315,7 +317,7 @@ function hoverTree(overrides: HoverOverrides) {
     <TooltipProvider>
       <AgentHoverTooltip
         trigger={<button type="button">Reviewer</button>}
-        epicId="epic-1"
+        epicId={EPIC_ID}
         nodeId="agent-1"
         nodeName="Reviewer"
         hostId={overrides.hostId}
@@ -451,7 +453,7 @@ describe("AgentHoverTooltip", () => {
               Reviewer
             </button>
           }
-          epicId="epic-1"
+          epicId={EPIC_ID}
           nodeId="agent-1"
           nodeName="Reviewer"
           hostId={null}

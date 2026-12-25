@@ -1018,6 +1018,7 @@ const REGION_DEPICTIONS: {
     <TracyStripItemView
       isActive={false}
       joined={null}
+      pending={false}
       icon={<TracyGlyph size="xs" className={undefined} />}
       onActivate={noop}
     />

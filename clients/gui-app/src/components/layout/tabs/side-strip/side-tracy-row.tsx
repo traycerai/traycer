@@ -48,6 +48,7 @@ export function SideTracyRow(props: {
     role: "tab",
     tabIndex: 0,
     "aria-selected": isActive,
+    "aria-disabled": isPending || undefined,
     "data-testid": "tab-tracy",
     "data-tab-kind": "tracy",
     onMouseDownCapture: swallowWhileMenuOpen,

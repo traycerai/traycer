@@ -60,7 +60,8 @@ vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-is-assistant-task")
   >()),
-  useIsAssistantTask: () => assistant.task,
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === OPEN_TASK,
 }));
 
 const OPEN_TASK = "task-hover-open";

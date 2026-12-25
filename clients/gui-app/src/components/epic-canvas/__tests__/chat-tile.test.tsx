@@ -491,7 +491,8 @@ vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-is-assistant-task")
   >()),
-  useIsAssistantTask: () => assistant.task,
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
 }));
 
 vi.mock(
@@ -3817,19 +3818,33 @@ async function renderCloudOnlyThreadTile(input: {
   readonly cloudThreadRow: boolean;
   readonly openByAddress?: boolean;
 }): Promise<void> {
+  await renderUnrecordedTile({
+    chatParentId: input.chatParentId,
+    cloudRow: input.cloudThreadRow
+      ? { parentChatId: "thread-X", threadOf: "bot-B" }
+      : null,
+    chatRole: { kind: "thread" },
+    openByAddress: input.openByAddress === true,
+  });
+}
+
+/** `thread-Y`, which the task holds no record of. */
+async function renderUnrecordedTile(input: {
+  readonly chatParentId: string | null;
+  readonly cloudRow: Partial<CloudChatSummaryV14> | null;
+  readonly chatRole: ChatRoleFact;
+  readonly openByAddress: boolean;
+}): Promise<void> {
   directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
   harness.teardown();
   chatHarness.teardown();
   harness.install(null, "editor");
   chatHarness.install("owner", []);
-  if (input.cloudThreadRow) {
+  if (input.cloudRow !== null) {
     cloudChatListTestState.knownChatIds.add("thread-Y");
-    cloudChatListTestState.rowOverrides.set("thread-Y", {
-      parentChatId: "thread-X",
-      threadOf: "bot-B",
-    });
+    cloudChatListTestState.rowOverrides.set("thread-Y", input.cloudRow);
   }
-  if (input.openByAddress === true) {
+  if (input.openByAddress) {
     const filing = installChatOpenExpectation(
       { epicId: EPIC_ID, chatId: "thread-Y", hostId: HOST_ID },
       { ownerUserId: "owner-1", publicId: null },
@@ -3850,7 +3865,7 @@ async function renderCloudOnlyThreadTile(input: {
       callbacks: chatHarness.callbacks(),
       chatId: "thread-Y",
       chatParentId: input.chatParentId,
-      chatRole: { kind: "thread" },
+      chatRole: input.chatRole,
       access: "owner",
       queueItems: [],
       settings: null,
@@ -14337,6 +14352,30 @@ describe("<ChatTile />", () => {
       forkSource: { sourceChatId: "thread-Y" },
     });
   });
+
+  it.each([
+    ["its cloud row", "an ordinary task", false, true],
+    ["its cloud row", "the assistant task", true, false],
+    ["its host", "an ordinary task", false, true],
+    ["its host", "the assistant task", true, false],
+  ] as const)(
+    "offers Fork outside the assistant task alone for a worker only %s states: %s",
+    async (statedBy, _task, assistantTask, offered) => {
+      assistant.task = assistantTask;
+      const byRow = statedBy === "its cloud row";
+      await renderUnrecordedTile({
+        chatParentId: "thread-X",
+        cloudRow: byRow ? { chatKind: "agent" } : null,
+        chatRole: { kind: byRow ? "bot" : "agent" },
+        // With no row in any list, only its address opens it.
+        openByAddress: !byRow,
+      });
+
+      expect(screen.queryByTestId("assistant-fork-chat") !== null).toBe(
+        offered,
+      );
+    },
+  );
 
   it("keeps permission editable while approval is pending", async () => {
     renderChatTile();

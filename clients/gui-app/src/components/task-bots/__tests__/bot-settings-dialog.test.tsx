@@ -108,7 +108,8 @@ vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-is-assistant-task")
   >()),
-  useIsAssistantTask: () => assistant.task,
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === TASK_ID,
 }));
 
 const TASK_ID = "bot-settings-task";

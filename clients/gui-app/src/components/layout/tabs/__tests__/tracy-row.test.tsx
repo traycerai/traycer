@@ -7,6 +7,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,7 @@ import type { OpenAssistantResponse } from "@traycer/protocol/host/epic/open-ass
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { MobileNavTracyRow } from "@/components/layout/shell/mobile-nav-tracy-row";
 import { SideTracyRow } from "@/components/layout/tabs/side-strip/side-tracy-row";
+import { TracyStripSlot } from "@/components/layout/tabs/tab-strip-tracy-item";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -201,6 +203,30 @@ describe("Tracy's rows", () => {
     },
   );
 
+  it.each([
+    { row: "side row", element: SIDE_ROW },
+    {
+      row: "top strip's tab",
+      element: (
+        <TracyStripSlot entry={{ epicId: TRACY, tab: null, isActive: false }} />
+      ),
+    },
+  ])(
+    "says the $row is disabled only while the task is asked for",
+    async ({ element }) => {
+      await mount(element);
+      const tab = screen.getByRole("tab", { name: /Tracy/ });
+
+      fireEvent.click(tab);
+
+      await screen.findByTestId("tracy-opening");
+      expect(tab.getAttribute("aria-disabled")).toBe("true");
+
+      act(answer);
+      await waitFor(() => expect(tab.getAttribute("aria-disabled")).toBeNull());
+    },
+  );
+
   it("closes the phone menu only once the press has its answer", async () => {
     let opened = false;
     let markOpened: () => void = () => undefined;
@@ -215,11 +241,14 @@ describe("Tracy's rows", () => {
     fireEvent.click(screen.getByTestId("mobile-nav-tracy"));
     await screen.findByTestId("tracy-opening");
     expect(opened).toBe(false);
+    const row = screen.getByTestId("mobile-nav-tracy");
+    expect(row).toHaveProperty("disabled", true);
 
     await act(async () => {
       answer();
       await done;
     });
+    await waitFor(() => expect(row).toHaveProperty("disabled", false));
 
     expect(
       getHeaderTabs().flatMap((tab) =>

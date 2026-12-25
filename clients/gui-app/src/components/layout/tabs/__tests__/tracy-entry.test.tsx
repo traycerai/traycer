@@ -288,6 +288,17 @@ describe("Tracy's fixed entry", () => {
     expect(controller.tracy?.isActive).toBe(false);
   });
 
+  /** The reading that says whether a computer is a team's. */
+  function installDirectory(): void {
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: () => mockLocalHostEntry,
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+  }
+
   it.each([
     {
       when: "signed out",
@@ -299,13 +310,7 @@ describe("Tracy's fixed entry", () => {
     },
     { when: "with its region hidden", change: () => setTracyShown("hidden") },
   ])("has no row $when with no Tracy tab open", ({ change }) => {
-    installHostConnectionRegistrySource({
-      directory: {
-        findById: () => mockLocalHostEntry,
-        onDirectoryChanged: () => ({ dispose: () => undefined }),
-      },
-      leases: null,
-    });
+    installDirectory();
     const { result } = renderHook(() => useTracyStrip(), { wrapper: Wrapper });
     expect(result.current.entry).not.toBeNull();
 
@@ -314,11 +319,15 @@ describe("Tracy's fixed entry", () => {
     expect(result.current.entry).toBeNull();
   });
 
-  it("keeps the row with its region hidden while Tracy's tab is open", () => {
+  it.each([
+    { when: "with its region hidden", change: () => setTracyShown("hidden") },
+    { when: "on a team's computer", change: () => serve(true) },
+  ])("keeps the row $when while Tracy's tab is open", ({ change }) => {
+    installDirectory();
     openTabs([TRACY]);
-    setTracyShown("hidden");
-
     const { result } = renderHook(() => useTracyStrip(), { wrapper: Wrapper });
+
+    act(change);
 
     expect(result.current.entry).not.toBeNull();
   });

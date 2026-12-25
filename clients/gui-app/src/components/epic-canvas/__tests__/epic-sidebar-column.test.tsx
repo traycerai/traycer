@@ -132,7 +132,8 @@ vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-is-assistant-task")
   >()),
-  useIsAssistantTask: () => assistant.task,
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
 }));
 
 const EPIC_ID = "sidebar-column-epic";

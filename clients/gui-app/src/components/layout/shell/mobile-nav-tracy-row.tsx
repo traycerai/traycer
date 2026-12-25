@@ -38,6 +38,7 @@ function TracyRow(props: {
       type="button"
       variant="nav-row"
       className={props.className}
+      disabled={isPending}
       aria-current={isActive ? "page" : undefined}
       data-testid="mobile-nav-tracy"
       // The menu stays while the task is asked for, so the row shows it is.

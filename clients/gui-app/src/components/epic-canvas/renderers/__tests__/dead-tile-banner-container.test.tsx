@@ -1466,6 +1466,34 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
     expect(cloneTargetState.cloneAttempt).toHaveBeenCalledTimes(1);
   });
 
+  it("offers only its owner an action on a destroyed sandbox's line in the assistant task", async () => {
+    destroy();
+    renderContainer({
+      epicId: assistantTaskIdFor(VIEWER_USER_ID),
+      ownerUserId: VIEWER_USER_ID,
+      providedOwnerUserId: undefined,
+      showsPublishedCopy: false,
+      reason: "host-offline",
+    });
+    await settleEpicSession();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
+    cleanup();
+    activeHarness?.harness.teardown();
+
+    renderContainer({
+      epicId: assistantTaskIdFor(VIEWER_USER_ID),
+      ownerUserId: COLLABORATOR_USER_ID,
+      providedOwnerUserId: COLLABORATOR_USER_ID,
+      showsPublishedCopy: false,
+      reason: "host-offline",
+    });
+    await settleEpicSession();
+    expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /^(Clone|Change host)$/ }),
+    ).toBeNull();
+  });
+
   it("draws nothing over a copy of a destroyed sandbox's chat: the copy's footer states the end", async () => {
     destroy();
     await mountOffline(true);

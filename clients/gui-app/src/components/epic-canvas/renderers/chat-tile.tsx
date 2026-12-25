@@ -802,7 +802,10 @@ import {
 } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
-import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  statedChatTitleKind,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
 import { ThreadStartTileScope } from "@/components/courier/thread-start-tile-scope";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -5025,9 +5028,9 @@ function useChatTileSessionViewModel(
     taskId: currentEpicId,
     enabled: projectedRecord === null,
   });
-  const sessionSaysThread = useStore(
+  const sessionRoleKind = useStore(
     handle.store,
-    (s) => effectiveChatRole(s).kind === "thread",
+    (s) => effectiveChatRole(s).kind,
   );
   // A chat whose STATED kind is agent takes no person's message, from anyone
   // and switches in place when the record is labelled. A chat of
@@ -6484,13 +6487,20 @@ function useChatTileSessionViewModel(
     [chatHostId, currentEpicId, forkCloudChats.data, forkOwnerUserId, node.id],
   );
   const assistantTask = useIsAssistantTask(currentEpicId);
-  const assistantTaskWorker = assistantTask && chatKind === "agent";
+  // A row the task does not hold yet has its stated kind in the cloud list, and
+  // with neither the chat's own host says it.
+  const forkKind =
+    projectedRecord === null && forkCloudRow !== null
+      ? statedChatTitleKind(forkCloudRow)
+      : chatKind;
+  const assistantTaskWorker =
+    assistantTask && (forkKind === "agent" || sessionRoleKind === "agent");
   const forkParent = useMemo(
     () =>
       chatForkParent({
         projected: projectedRecord,
         cloudRow: forkCloudRow,
-        sessionSaysThread,
+        sessionSaysThread: sessionRoleKind === "thread",
         sessionParentId,
         assistantTaskWorker,
       }),
@@ -6499,7 +6509,7 @@ function useChatTileSessionViewModel(
       forkCloudRow,
       projectedRecord,
       sessionParentId,
-      sessionSaysThread,
+      sessionRoleKind,
     ],
   );
   const {

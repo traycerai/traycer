@@ -36,6 +36,7 @@ export function TracyStripSlot(props: {
         ref={ref}
         isActive={isActive}
         joined={joined}
+        pending={isPending}
         icon={
           isPending ? (
             <AgentSpinningDots
@@ -77,17 +78,20 @@ function TracyTabIcon(props: { readonly id: string }): ReactNode {
 export function TracyStripItemView(props: {
   readonly isActive: boolean;
   readonly joined: SheetJoinPane | null;
+  /** The task is being asked for: a press does nothing, and focus stays here. */
+  readonly pending: boolean;
   readonly icon: ReactNode;
   readonly onActivate: () => void;
   readonly ref?: Ref<HTMLButtonElement>;
 }): ReactNode {
-  const { isActive, joined, icon, onActivate, ref } = props;
+  const { isActive, joined, pending, icon, onActivate, ref } = props;
   return (
     <button
       ref={ref}
       type="button"
       role="tab"
       aria-selected={isActive}
+      aria-disabled={pending || undefined}
       data-testid="tab-tracy"
       data-tab-kind="tracy"
       onClick={onActivate}
