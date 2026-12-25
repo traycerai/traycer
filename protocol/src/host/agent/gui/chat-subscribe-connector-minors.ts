@@ -63,7 +63,7 @@ export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
 
 /**
  * Conversations outside Traycer in a bot's own chat. A message from one names
- * its place, says what happened there (`note`), carries what a trigger brought
+ * its place, and its thread where the service has a short name for it, says what happened there (`note`), carries what a trigger brought
  * (`event`), whether the work on it is over (`ended`) and what is known of the
  * person who wrote it (`writer`). A tool call carries
  * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the

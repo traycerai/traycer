@@ -244,8 +244,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // end and writer of an external message, and a tool call's post, quiet line and
 // answered message. It also carries a webhook's card on a tool block and, on
 // an external message, what a webhook's request is drawn from (`webhook` on
-// each). No reader floor, for 1.19's reason: an external message keeps 1.22's
-// floor, and its new keys are optional.
+// each), and on a message's place and a post the thread's own short name
+// (`threadReference`). No reader floor, for 1.19's reason: an external message
+// keeps 1.22's floor, and its new keys are optional.
 export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 28 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;

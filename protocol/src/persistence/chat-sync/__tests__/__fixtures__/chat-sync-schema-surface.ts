@@ -2817,6 +2817,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                           }
                                         ]
                                       },
+                                      "threadReference": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 100
+                                      },
                                       "answerIn": {
                                         "type": "string",
                                         "minLength": 1,
@@ -6326,6 +6331,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "type": "null"
                                                     }
                                                   ]
+                                                },
+                                                "threadReference": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 100
                                                 },
                                                 "status": {
                                                   "type": "string",
