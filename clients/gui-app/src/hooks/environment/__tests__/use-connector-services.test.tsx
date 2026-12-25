@@ -716,6 +716,26 @@ describe("useConnectorServices' reread", () => {
     expect(result.current.data).toBeUndefined();
   });
 
+  it("shows no read until one is asked for in its place", async () => {
+    const { result, sequence } = await drawn();
+    const first = sequence();
+    const reads = [deferred<Response>(), deferred<Response>()];
+    let sent = 0;
+    route = () => reads[sent++].promise;
+
+    act(() => void result.current.reread());
+    await waitFor(() => expect(result.current.fetchStatus).toBe("fetching"));
+    expect(result.current.isFetching).toBe(false);
+
+    act(() => void result.current.refetch());
+    await waitFor(() => expect(result.current.isFetching).toBe(true));
+
+    for (const read of reads)
+      read.resolve(jsonResponse(200, connectorResponse("linear")));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expect(sequence()).not.toBe(first);
+  });
+
   it("leaves a read that was asked for its new answer", async () => {
     const { result, sequence } = await drawn();
     await act(async () => {

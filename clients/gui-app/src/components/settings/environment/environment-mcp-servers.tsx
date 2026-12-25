@@ -880,7 +880,7 @@ function EnvironmentMcpServers({
     services.isSuccess,
     environmentId,
   );
-  const usage = useConnectorUsageQuery(usageEnvId, services.isAskedFetching);
+  const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
   const slack = useSlackServiceQuery(usageEnvId);
   const github = useGithubConnect(
     services,

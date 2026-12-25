@@ -106,6 +106,20 @@ async function readsFor(
   return serviceReads(mounted) - before;
 }
 
+/** Holds the reads sent from now on until the promise is resolved. */
+function holdReads(mounted: LinearPage): PromiseWithResolvers<void> {
+  const { cloudResponses } = mounted.harness;
+  const route = servicesRoute(mounted);
+  const served = cloudResponses.get(route);
+  if (served === undefined) throw new Error("The services are not served.");
+  const reading = Promise.withResolvers<void>();
+  cloudResponses.set(route, async (request) => {
+    await reading.promise;
+    return served(request);
+  });
+  return reading;
+}
+
 const comeBack = (): void => {
   window.dispatchEvent(new Event("focus"));
 };
@@ -225,15 +239,7 @@ describe("Linear's row on a page left open", () => {
 
   it("keeps an open menu and the bots beside it while it is read", async () => {
     const mounted = await draw(LINEAR_NO_TEAMS, NO_TEAMS_LINE);
-    const { cloudResponses } = mounted.harness;
-    const route = servicesRoute(mounted);
-    const served = cloudResponses.get(route);
-    if (served === undefined) throw new Error("The services are not served.");
-    const reading = Promise.withResolvers<void>();
-    cloudResponses.set(route, async (request) => {
-      await reading.promise;
-      return served(request);
-    });
+    const reading = holdReads(mounted);
     const bots = rowButton(connectorNamed("Linear"), "1 bot");
     if (bots === undefined) throw new Error("The row names no bot.");
     fireEvent.keyDown(screen.getByRole("button", { name: "More for Linear" }), {
@@ -253,5 +259,40 @@ describe("Linear's row on a page left open", () => {
     await settled(mounted.harness);
     expect(bots.isConnected).toBe(true);
     expect(item.isConnected).toBe(true);
+  });
+
+  it("leaves the Connect view in front of it ready while it is read", async () => {
+    const mounted = await draw(LINEAR_ADMIN_NEEDED, WAITING[0].line);
+    render(mounted.visiting, { wrapper: mounted.harness.Wrapper });
+    const go = await screen.findByRole("button", {
+      name: "Continue in browser",
+    });
+    await settled(mounted.harness);
+    const reading = holdReads(mounted);
+    const before = serviceReads(mounted);
+
+    await act(() => wait(POLL_MS));
+    expect(serviceReads(mounted)).toBe(before + 1);
+    expect(go.matches(":disabled")).toBe(false);
+
+    reading.resolve();
+    await settled(mounted.harness);
+    expect(go.matches(":disabled")).toBe(false);
+  });
+
+  it("gets a Connect view ready that opens while it is read", async () => {
+    const mounted = await draw(LINEAR_ADMIN_NEEDED, WAITING[0].line);
+    const reading = holdReads(mounted);
+    const before = serviceReads(mounted);
+    await act(() => wait(POLL_MS));
+    expect(serviceReads(mounted)).toBe(before + 1);
+
+    render(mounted.visiting, { wrapper: mounted.harness.Wrapper });
+    reading.resolve();
+
+    const go = await screen.findByRole("button", {
+      name: "Continue in browser",
+    });
+    await vi.waitFor(() => expect(go.matches(":disabled")).toBe(false));
   });
 });
