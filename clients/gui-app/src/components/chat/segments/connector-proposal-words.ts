@@ -9,6 +9,21 @@ export interface ConnectorPlace {
   readonly connectorsUrl: string | null;
 }
 
+function askText(input: {
+  readonly name: string;
+  readonly environmentLabel: string;
+  readonly bot: string;
+  readonly forNotes: boolean;
+  readonly endedSince: string | null;
+}): string {
+  const { name, environmentLabel, bot, endedSince } = input;
+  if (endedSince !== null)
+    return `Can you reconnect ${name} for ${environmentLabel}? ${bot} has seen no incidents since ${endedSince}`;
+  return input.forNotes
+    ? `Can you connect ${name} again for ${environmentLabel}? ${bot} needs permission to add notes`
+    : `Can you connect ${name} to ${environmentLabel}? ${bot} needs it`;
+}
+
 /**
  * What a person who can't connect the service sends to one who can. `note` is
  * how the card shows it.
@@ -18,12 +33,12 @@ export function askToConnect(input: {
   readonly environmentLabel: string;
   readonly bot: string;
   readonly forNotes: boolean;
+  /** Since when its access has ended; null while that isn't why. */
+  readonly endedSince: string | null;
   readonly connectorsUrl: string | null;
 }): { readonly message: string; readonly note: string } {
-  const { name, environmentLabel, bot, connectorsUrl } = input;
-  const text = input.forNotes
-    ? `Can you connect ${name} again for ${environmentLabel}? ${bot} needs permission to add notes`
-    : `Can you connect ${name} to ${environmentLabel}? ${bot} needs it`;
+  const { connectorsUrl } = input;
+  const text = askText(input);
   return connectorsUrl === null
     ? { message: `${text}.`, note: `${text}.` }
     : {

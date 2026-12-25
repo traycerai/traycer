@@ -1,12 +1,14 @@
 import type { ComponentProps } from "react";
 import { screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, vi } from "vitest";
-import type {
-  EnvironmentConnectorsResponse,
-  EnvironmentConnectorSummary,
+import {
+  CONNECTOR_ACCESS_ENDED,
+  type EnvironmentConnectorsResponse,
+  type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { EndedConnection } from "@/components/chat/segments/connector-ended";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EMPTY_ACTION_SNAPSHOT } from "@/components/settings/environment/__tests__/environment-connectors-support";
 import {
@@ -37,11 +39,17 @@ export const INSTALL_KEY = "77777777-7777-4777-8777-777777777777";
 interface Stage {
   /** What the proposal's stamp carries. */
   purpose: ConnectorProposalStamp["purpose"];
+  /** Why the card stands in the chat, when it isn't a proposal. */
+  ended: EndedConnection | undefined;
   /** The task the chat is in, which names the bot. */
   task: OpenedStoreForTest | null;
 }
 
-const stage = vi.hoisted((): Stage => ({ purpose: undefined, task: null }));
+const stage = vi.hoisted((): Stage => ({
+  purpose: undefined,
+  ended: undefined,
+  task: null,
+}));
 
 // The shared rigs render the card with neither a task session nor a purpose.
 vi.mock(
@@ -60,6 +68,7 @@ vi.mock(
           <actual.ConnectorProposalLive
             {...props}
             purpose={stage.purpose ?? props.purpose}
+            ended={stage.ended}
           />
         </EpicSessionContext.Provider>
       ),
@@ -87,11 +96,16 @@ export function installPagerDutyStage(): void {
     stage.task?.dispose();
     stage.task = null;
     stage.purpose = undefined;
+    stage.ended = undefined;
   });
 }
 
 export function proposeFor(purpose: ConnectorProposalStamp["purpose"]): void {
   stage.purpose = purpose;
+}
+
+export function endedBy(ended: EndedConnection): void {
+  stage.ended = ended;
 }
 
 export type TeamRole = "editor" | "viewer";
@@ -144,6 +158,26 @@ export function connectedPagerDuty(
         ownershipGeneration: "88888888-8888-4888-8888-888888888888",
         credentialRevision: 1,
       },
+    },
+  };
+}
+
+/** PagerDuty took the access back, and nobody has connected it since. */
+export function endedPagerDuty(): EnvironmentConnectorSummary {
+  const row = connectedPagerDuty(true);
+  const install = row.events?.installs[0];
+  if (install === undefined) throw new Error("the row has no connection");
+  return {
+    ...row,
+    events: {
+      status: "disconnected",
+      installs: [
+        {
+          ...install,
+          status: "disconnected",
+          statusReason: CONNECTOR_ACCESS_ENDED,
+        },
+      ],
     },
   };
 }
