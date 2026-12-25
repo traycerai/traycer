@@ -23,7 +23,10 @@ import {
   a2aSendDeliveryView,
   type A2ASendDeliveryView,
 } from "./a2a-send-delivery";
-import type { SegmentEndState } from "@/stores/composer/chat-store";
+import type {
+  SegmentEndState,
+  ToolSegment as ToolSegmentData,
+} from "@/stores/composer/chat-store";
 import { deriveA2ASendCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { chatFindA2ASendBodyUnitId } from "@/components/chat/chat-find";
 import { ChatMessageTimestamp } from "@/components/chat/chat-message-timestamp";
@@ -110,6 +113,9 @@ interface ToolSegmentProps {
   // Where a cross-host send stands. Non-null adds the offline note or turns
   // the card to not-delivered for the receiving host (`a2aSendDeliveryView`).
   agentMessageDelivery: AgentMessageDelivery | null;
+  // The block's own status, the only one that tells a completed call from one
+  // that failed with no error text. A dashboard preview is drawn by it alone.
+  status?: ToolSegmentData["status"];
   isStreaming: boolean;
   // Terminal outcome when the turn ended mid-call (else null): drives a neutral
   // "stopped"/"superseded" badge instead of a spinner.
@@ -432,10 +438,11 @@ export function ToolSegment(props: ToolSegmentProps) {
       />
     );
   }
-  const previewed = dashboardPreviewRequestId({
-    ...props,
-    status: props.isStreaming ? "streaming" : (props.endState ?? "completed"),
-  });
+  const { status } = props;
+  const previewed =
+    status === undefined
+      ? null
+      : dashboardPreviewRequestId({ ...props, status });
   if (previewed !== null) {
     return (
       <DashboardPreviewCard

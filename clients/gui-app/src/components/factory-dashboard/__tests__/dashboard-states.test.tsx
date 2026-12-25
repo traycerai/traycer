@@ -110,6 +110,32 @@ describe("a tab's states", () => {
     expect(usage).toHaveBeenCalledTimes(usageAsked);
   });
 
+  it("asks again for all the work card shows", async () => {
+    let failing = true;
+    const { user } = await openDashboard({
+      overrides: {
+        "host.factory.metrics": (request) => {
+          if (failing && request.windowDays === 14)
+            throw new Error("the week before did not arrive");
+          return metricsAnswer(request);
+        },
+        "host.work.items.list": (request) => {
+          if (failing) throw new Error("the work items did not arrive");
+          return workItemsAnswer(request);
+        },
+      },
+    });
+    const work = within(card("workSummary"));
+    const retry = await work.findByRole("button", { name: "Try again" });
+
+    failing = false;
+    await user.click(retry);
+
+    await work.findByText("14 delivered");
+    await work.findByText("4 revised");
+    await work.findByText("9 the week before");
+  });
+
   it("says a new task has delivered nothing yet", async () => {
     await openDashboard({
       taskCreatedAt: DASHBOARD_NOW - 3_600_000,
@@ -196,51 +222,54 @@ describe("a tab's states", () => {
     ).toBe("Counts are catching up.");
   });
 
-  it("reads counts that are behind again after 30 seconds", async () => {
-    const { promise: answering, resolve: answer } =
-      Promise.withResolvers<void>();
-    let lagging = true;
-    const metrics = vi.fn(async (request: HostFactoryMetricsRequest) => {
-      await answering;
-      const answered = metricsAnswer(request);
-      return {
-        ...answered,
-        results: answered.results.map((result) =>
-          result.status === "ok"
-            ? {
-                ...result,
-                freshness: {
-                  ingestedThroughAt: lagging ? null : DASHBOARD_NOW,
-                  lagging,
-                },
-              }
-            : result,
-        ),
-      };
-    });
-    await openDashboard({
-      surface: { kind: "dialog", initialTabId: "work" },
-      overrides: { "host.factory.metrics": metrics },
-    });
-    // The re-read's interval is started once the first answer is in.
-    vi.useFakeTimers({
-      toFake: ["Date", "setInterval", "clearInterval"],
-      now: DASHBOARD_NOW,
-    });
-    answer();
-    await screen.findByTestId("factory-dashboard-lagging");
-    const asked = metrics.mock.calls.length;
-    lagging = false;
+  it.each(["overview", "work"])(
+    "reads counts that are behind on %s again after 30 seconds",
+    async (initialTabId) => {
+      const { promise: answering, resolve: answer } =
+        Promise.withResolvers<void>();
+      let lagging = true;
+      const metrics = vi.fn(async (request: HostFactoryMetricsRequest) => {
+        await answering;
+        const answered = metricsAnswer(request);
+        return {
+          ...answered,
+          results: answered.results.map((result) =>
+            result.status === "ok"
+              ? {
+                  ...result,
+                  freshness: {
+                    ingestedThroughAt: lagging ? null : DASHBOARD_NOW,
+                    lagging,
+                  },
+                }
+              : result,
+          ),
+        };
+      });
+      await openDashboard({
+        surface: { kind: "dialog", initialTabId },
+        overrides: { "host.factory.metrics": metrics },
+      });
+      // The re-read's interval is started once the first answer is in.
+      vi.useFakeTimers({
+        toFake: ["Date", "setInterval", "clearInterval"],
+        now: DASHBOARD_NOW,
+      });
+      answer();
+      await screen.findByText("Counts are catching up.");
+      const asked = metrics.mock.calls.length;
+      lagging = false;
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
-    });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
 
-    await waitFor(() =>
-      expect(screen.queryByTestId("factory-dashboard-lagging")).toBeNull(),
-    );
-    expect(metrics.mock.calls.length).toBeGreaterThan(asked);
-  });
+      await waitFor(() =>
+        expect(screen.queryByText("Counts are catching up.")).toBeNull(),
+      );
+      expect(metrics.mock.calls.length).toBeGreaterThan(asked);
+    },
+  );
 });
 
 describe("an older computer", () => {

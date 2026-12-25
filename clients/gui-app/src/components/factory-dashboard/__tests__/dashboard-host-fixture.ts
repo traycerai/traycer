@@ -225,7 +225,13 @@ export function createDashboardHost(input: {
   const reset = (request: HostFactoryDashboardResetRequestV20) =>
     write(request.versions, () => {
       const { tabId } = request;
-      if (tabId === null) return BUILT_IN_TABS;
+      if (tabId === null)
+        return BUILT_IN_TABS.map((tab) => ({
+          ...tab,
+          version:
+            (dashboard.tabs.find((entry) => entry.tabId === tab.tabId)
+              ?.version ?? 0) + 1,
+        }));
       if (!isFactoryBuiltInTabId(tabId))
         throw new Refused("not_built_in", tabId);
       return dashboard.tabs.map((tab) =>

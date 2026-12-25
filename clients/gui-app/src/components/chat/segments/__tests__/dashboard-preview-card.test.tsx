@@ -89,7 +89,7 @@ function card() {
 }
 
 /** The agent's finished call that answered the request, as the chat draws it. */
-function finishedCall() {
+function finishedCall(status: "completed" | "errored") {
   return (
     <QueryClientProvider client={queryClient}>
       <EpicViewTabContext value={viewTabId}>
@@ -116,6 +116,7 @@ function finishedCall() {
             managedCommand={null}
             agentMessageReceipt={null}
             agentMessageDelivery={null}
+            status={status}
             isStreaming={false}
             endState={null}
             stopped={false}
@@ -198,10 +199,18 @@ describe("the preview card in the chat", () => {
 
   it("is what the chat draws for the agent's finished call", async () => {
     host.preview("request-1", HIDE_TOKENS);
-    render(finishedCall());
+    render(finishedCall("completed"));
     await waiting();
 
     expect(button("Keep")).toBeDefined();
+  });
+
+  it("is not drawn for a call that failed without saying why", async () => {
+    host.preview("request-1", HIDE_TOKENS);
+    render(finishedCall("errored"));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    expect(screen.queryByRole("button", { name: "Keep" })).toBeNull();
   });
 
   it("opens the dashboard on the tab the preview touches", async () => {

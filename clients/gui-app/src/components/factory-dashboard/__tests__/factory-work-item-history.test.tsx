@@ -1,12 +1,13 @@
 import {
   act,
+  cleanup,
   fireEvent,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import { toast } from "sonner";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   HostWorkItemsReadResponseV11,
   WorkItemReport,
@@ -84,6 +85,10 @@ function steps(region: HTMLElement): string[] {
     .getAllByTestId("factory-work-item-step")
     .map((step) => step.textContent);
 }
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("a work item's history", () => {
   it("opens from the open count with who reported what, and that it is not fixed", async () => {
@@ -301,6 +306,44 @@ describe("a work item's history", () => {
         "This artifact is no longer in the task.",
       ),
     );
+  });
+
+  it("drops an artifact's late answer once its dashboard closed", async () => {
+    const failed = vi.spyOn(toast, "error");
+    const { promise: lookup, resolve: answer } = Promise.withResolvers<{
+      readonly artifact: null;
+    }>();
+    const { answered } = renderWorkDashboard({
+      age: "current",
+      tabs: BUILT_IN_TABS,
+      overrides: {
+        "host.work.items.read": ({ itemId }) => {
+          const read = workItemAnswer(itemId);
+          return {
+            ...read,
+            item: {
+              ...read.item,
+              kind: "artifact",
+              result: {
+                type: "artifact",
+                path: `.traycer/epics/${DASHBOARD_EPIC_ID}/artifacts/notes`,
+              },
+            },
+          };
+        },
+        "epic.resolveArtifactByPath": () => lookup,
+      },
+    });
+    const region = await openByDefects();
+    fireEvent.click(
+      within(region).getByRole("button", { name: "Open artifact" }),
+    );
+
+    cleanup();
+    answer({ artifact: null });
+    await answered();
+
+    expect(failed).not.toHaveBeenCalled();
   });
 
   it("shows the history without reasons on an older computer", async () => {

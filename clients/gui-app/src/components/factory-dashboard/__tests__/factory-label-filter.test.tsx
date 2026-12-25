@@ -61,6 +61,24 @@ describe("the dashboard's label filter", () => {
     expect(lists.at(-1)?.labels).toEqual([{ key: "area", value: "web" }]);
   });
 
+  it("goes back to the open field once a label is removed", async () => {
+    const user = userEvent.setup();
+    renderShared();
+    await user.click(await screen.findByTestId("factory-recent-work-filter"));
+    await user.type(
+      screen.getByTestId("factory-label-filter-input"),
+      "area: web{Enter}",
+    );
+    await user.click(screen.getByTestId("factory-label-filter-add"));
+    const field = screen.getByTestId("factory-label-filter-input");
+    await user.type(field, "area: a");
+
+    await user.click(screen.getByTestId("factory-label-filter-chip"));
+
+    expect(screen.queryByTestId("factory-label-filter-chip")).toBeNull();
+    expect(document.activeElement).toBe(field);
+  });
+
   it("adds no label past the limit from the open field", async () => {
     const user = userEvent.setup();
     renderWorkDashboard({

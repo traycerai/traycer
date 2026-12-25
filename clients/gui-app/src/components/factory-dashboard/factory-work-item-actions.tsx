@@ -171,31 +171,39 @@ function useOpenArtifact(): (path: string) => void {
         epicId,
         filePath: variables.path,
       }),
-    onError: (error) => toastFromHostError(error, ARTIFACT_FAILED),
-    onSuccess: (found) => {
-      if (found === null) {
-        toast.error(ARTIFACT_GONE);
-        return;
-      }
-      openProjectedSidebarNodeInTabWhenAvailable({
-        epicHandle,
-        nodeId: found.artifactId,
-        fallbackHostId: hostId,
-        openNode: (node) => {
-          openTile(
-            tileIntent(node, { tabId: viewTabId }, "explicit", "direct_ui"),
-            "user",
-          );
-        },
-        onBeforeOpen: onLeave,
-        onOpened: () => undefined,
-        onUnavailable: () => toast.error(ARTIFACT_GONE),
-        onCleanup: null,
-      });
-    },
   });
   return (path) => {
-    if (client === null) toast.error(ARTIFACT_FAILED);
-    else resolve.mutate({ client, path });
+    if (client === null) {
+      toast.error(ARTIFACT_FAILED);
+      return;
+    }
+    // Given to this call, the answer is dropped once its dashboard closed.
+    resolve.mutate(
+      { client, path },
+      {
+        onError: (error) => toastFromHostError(error, ARTIFACT_FAILED),
+        onSuccess: (found) => {
+          if (found === null) {
+            toast.error(ARTIFACT_GONE);
+            return;
+          }
+          openProjectedSidebarNodeInTabWhenAvailable({
+            epicHandle,
+            nodeId: found.artifactId,
+            fallbackHostId: hostId,
+            openNode: (node) => {
+              openTile(
+                tileIntent(node, { tabId: viewTabId }, "explicit", "direct_ui"),
+                "user",
+              );
+            },
+            onBeforeOpen: onLeave,
+            onOpened: () => undefined,
+            onUnavailable: () => toast.error(ARTIFACT_GONE),
+            onCleanup: null,
+          });
+        },
+      },
+    );
   };
 }

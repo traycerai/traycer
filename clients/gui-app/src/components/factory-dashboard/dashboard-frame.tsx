@@ -293,7 +293,11 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
           onNewTab={askForTab}
           onRename={() => setNaming(tab.tabId)}
           onReset={open.saved ? props.onReset(saved) : null}
-          onFilter={() => setFilter(filters[tab.tabId] ?? [])}
+          onFilter={() => {
+            // The field is drawn on the tab, which a sandbox's usage covers.
+            if (sandboxId !== null) props.onSandboxBack();
+            setFilter(filters[tab.tabId] ?? []);
+          }}
         />
       </div>
       <DashboardChanges surface={surface} compact={compact} root={root} />

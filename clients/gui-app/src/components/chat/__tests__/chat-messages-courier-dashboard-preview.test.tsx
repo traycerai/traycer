@@ -59,8 +59,11 @@ const HIDE_TOKENS: FactoryDashboardPersonEdit[] = builtInTab("usage")
 let host: DashboardChangesHost;
 let queryClient: QueryClient;
 
-/** The bot's chat as people see it by default, its Detailed view off. */
-function renderConversation(requestId: string): void {
+/** The bot's chat, as people see it by default or in its Detailed view. */
+function renderConversation(
+  requestId: string,
+  view: "default" | "detailed",
+): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT, {
       title: "Dashboard bot",
@@ -81,6 +84,7 @@ function renderConversation(requestId: string): void {
         scene={{
           ...scene(null, dashboardPreviewConversation(requestId, 5_000)),
           hostId: DASHBOARD_HOST_ID,
+          courierSkin: view === "default",
         }}
       />
     </EpicViewTabContext>,
@@ -114,7 +118,7 @@ afterEach(() => {
 
 describe("a dashboard preview in a bot's conversation", () => {
   it("waits on the person as a request, and closes to a line once it is kept", async () => {
-    renderConversation("request-1");
+    renderConversation("request-1", "default");
     await settle();
     const card = await screen.findByRole("region", {
       name: "Dashboard request",
@@ -138,9 +142,16 @@ describe("a dashboard preview in a bot's conversation", () => {
     );
   });
 
+  it("offers Keep in the Detailed view too", async () => {
+    renderConversation("request-1", "detailed");
+    await settle();
+
+    expect(await screen.findByRole("button", { name: "Keep" })).toBeDefined();
+  });
+
   it("draws nothing for a change that answers no request", async () => {
     // What an input of `null` is stored as.
-    renderConversation("null");
+    renderConversation("null", "default");
     await settle();
 
     await screen.findByText("The new layout is ready to look at.");

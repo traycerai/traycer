@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { DashboardTabScope } from "@/components/factory-dashboard/dashboard-tab-scope";
 import type { HostFactoryMetricsResponse } from "@traycer/protocol/host/factory-dashboard";
+import { useLaggingReread } from "@/hooks/factory-dashboard/use-dashboard-tab-metrics";
 import { useFactoryMetricsQueries } from "@/hooks/factory-dashboard/use-factory-metrics-queries";
 import { useWorkItemsListQuery } from "@/hooks/factory-dashboard/use-work-items-list-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -22,6 +23,8 @@ import {
 
 /** As many items as the default recent work beside the card, to share its answer. */
 const LISTED_ITEMS = 5;
+
+const NO_COUNTS = { revised: null, openDefects: null };
 
 export interface WorkSummary {
   readonly deliveries: {
@@ -95,18 +98,26 @@ export function useWorkSummary(scope: DashboardTabScope): WorkSummary {
     limit: LISTED_ITEMS,
     enabled: open && itemsSupported,
   });
-  const counts = items.data?.counts ?? null;
+  const counts = items.data?.counts ?? NO_COUNTS;
   const deliveries = answeredDeliveries(current.data);
   const withPrior = compared ? answeredDeliveries(both.data) : null;
+  const freshness = factoryFreshness(current.data?.results ?? []);
+  const readMetrics = () =>
+    Promise.all([current.refetch(), compared ? both.refetch() : null]);
+  useLaggingReread(open && freshness.lagging, () => void readMetrics());
   return {
     deliveries,
-    freshness: factoryFreshness(current.data?.results ?? []),
+    freshness,
     failed:
       current.error !== null ||
+      (items.error !== null && items.data === undefined) ||
       (current.data !== undefined && deliveries === null),
-    retry: () => retryDashboardRead(hostId, current.refetch),
+    retry: () =>
+      retryDashboardRead(hostId, () =>
+        Promise.all([readMetrics(), itemsSupported ? items.refetch() : null]),
+      ),
     before: deliveredBefore(withPrior, deliveries),
-    revised: counts?.revised ?? null,
-    openDefects: counts?.openDefects ?? null,
+    revised: counts.revised,
+    openDefects: counts.openDefects,
   };
 }

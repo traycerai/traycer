@@ -408,7 +408,7 @@ function TabName(props: {
       <Input
         ref={field}
         size="xs"
-        className="w-40 self-center"
+        className="w-40 max-w-full self-center"
         value={draft}
         maxLength={FACTORY_DASHBOARD_TAB_TITLE_MAX}
         aria-label="Tab name"

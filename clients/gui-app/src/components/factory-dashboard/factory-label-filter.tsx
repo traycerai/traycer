@@ -5,6 +5,7 @@ import {
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { X } from "lucide-react";
 import {
@@ -42,15 +43,17 @@ export function FactoryLabelFilter(props: {
   const { labels, onChange, onClose } = props;
   const [typing, setTyping] = useState(labels.length === 0);
   const addButton = useRef<HTMLButtonElement>(null);
-  const toAddButton = useRef(false);
+  const field = useRef<HTMLInputElement>(null);
+  // Focus the field while it is open, and the button that opens it otherwise.
+  const refocus = useRef(false);
   useLayoutEffect(() => {
-    if (!toAddButton.current) return;
-    toAddButton.current = false;
-    addButton.current?.focus();
+    if (!refocus.current) return;
+    refocus.current = false;
+    (field.current ?? addButton.current)?.focus();
   });
   const stopTyping = (keepFocus: boolean): void => {
     setTyping(false);
-    toAddButton.current = keepFocus;
+    refocus.current = keepFocus;
     if (labels.length === 0) onClose();
   };
   return (
@@ -78,7 +81,7 @@ export function FactoryLabelFilter(props: {
               );
               onChange(rest);
               if (rest.length === 0 && !typing) onClose();
-              else toAddButton.current = true;
+              else refocus.current = true;
             }}
           >
             {workLabelDisplay(label)}
@@ -92,10 +95,11 @@ export function FactoryLabelFilter(props: {
       ))}
       {typing ? (
         <LabelField
+          field={field}
           labels={labels}
           onAdd={(label) => {
             setTyping(false);
-            toAddButton.current = true;
+            refocus.current = true;
             // The filter can fill while the field is open, from a row's label.
             if (labels.length >= FACTORY_WORK_LABEL_FILTER_MAX) return;
             if (labels.some((entry) => sameWorkLabel(entry, label))) return;
@@ -126,19 +130,20 @@ const LABEL_SUGGESTIONS_MAX = 8;
 
 /** A label to type, or to pick from those on the work in view. */
 function LabelField(props: {
+  readonly field: RefObject<HTMLInputElement | null>;
   /** The labels already filtered by. */
   readonly labels: readonly FactoryWorkLabel[];
   readonly onAdd: (label: FactoryWorkLabel) => void;
   /** Whether the focus was in the field, and needs somewhere to go. */
   readonly onCancel: (keepFocus: boolean) => void;
 }): ReactNode {
+  const { field } = props;
   const [draft, setDraft] = useState("");
   const [invalid, setInvalid] = useState(false);
-  const field = useRef<HTMLInputElement>(null);
   const suggestions = useLabelsInView(props.labels, draft);
   useLayoutEffect(() => {
     field.current?.focus();
-  }, []);
+  }, [field]);
   const cancelOnEscape = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.key !== "Escape") return;
     event.preventDefault();
