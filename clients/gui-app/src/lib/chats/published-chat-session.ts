@@ -506,6 +506,7 @@ export function publishedChatSessionState(
     // so a viewport report has nothing to request.
     reportVisibleTranscriptRange: () => undefined,
     sendMessage: () => null,
+    retryUnsentMessage: () => undefined,
     returnSeededUserMessage: () => undefined,
     sendSeededUserMessage: () => null,
     deleteMessageSuffix: () => null,

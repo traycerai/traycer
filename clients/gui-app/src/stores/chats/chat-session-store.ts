@@ -108,6 +108,7 @@ import {
   reconcileSnapshotChange,
   reconcileTurnSettled,
   PERSON_REACTION_NOT_SENT_MESSAGE,
+  type LostSends,
   type ReturnedDraftSend,
   sweepStalePendingActions,
   SEND_RESTORED_NOTICE_CODE,
@@ -380,8 +381,17 @@ import {
   type JsonContent,
 } from "@traycer/protocol/common/registry";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import {
+  dropUnsentMessages,
+  keepUnsentMessage,
+  readUnsentMessage,
+} from "@/stores/chats/unsent-message-store";
 import type { Attachment } from "@/lib/composer/types";
-import type { SendableContent } from "@/lib/composer/message-files";
+import {
+  sendableContent,
+  type SendableContent,
+  type SuppliedFiles,
+} from "@/lib/composer/message-files";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import {
   collectAnnotationImageHashes,
@@ -1303,6 +1313,12 @@ export interface PendingChatAction {
   readonly clientActionId: string;
   readonly action: ChatOwnerActionFrame["kind"];
   readonly resumedDraftTake?: true;
+  /**
+   * A send that has gone out before, by the reconnect's one resend or the
+   * person's Retry. Losing it, or a refusal, leaves the message in the chat
+   * as "Not sent" (`unsent-message-store`).
+   */
+  readonly resent?: true;
   /**
    * Queue row targeted by a queue mutation - edit, cancel, reorder, steer,
    * abort-steer, settings update - and `null` for every other action. The
@@ -2811,6 +2827,11 @@ export interface ChatSessionState {
     input: SendChatSessionMessageInput,
   ) => SentChatMessageAction | null;
   /**
+   * Sends a "Not sent" message again as it first went out. It stays saved
+   * until the host has it.
+   */
+  retryUnsentMessage: (messageId: string, files: SuppliedFiles) => void;
+  /**
    * Gives a seeded message that is not to be sent back to the composer, the way
    * a refused send comes back.
    */
@@ -3928,10 +3949,17 @@ function rejectionSurfaces(input: {
     readonly clientActionId: string;
   };
   readonly account: DeadSendAccount | null;
+  /** The message stays in the chat, and its row says why. */
+  readonly keptUnsent: boolean;
 }): Pick<
   ChatSessionState,
   "failedSendRestoration" | "errorNotices" | "lastCopyPrompts"
 > {
+  if (input.keptUnsent) {
+    const { failedSendRestoration, errorNotices, lastCopyPrompts } =
+      input.state;
+    return { failedSendRestoration, errorNotices, lastCopyPrompts };
+  }
   return refusedReactionSurfaces(input) ?? actionRejectionSurfaces(input);
 }
 
@@ -4112,6 +4140,70 @@ export function messageDeliveryIsFrom(
   const senderUserId = state.messageDelivery?.senderUserId;
   if (senderUserId !== undefined) return senderUserId === userId;
   return state.access?.role === "owner" && state.access.ownerUserId === userId;
+}
+
+/**
+ * Whether a refusal or loss leaves this send in the chat as "Not sent". Not
+ * one the host's delivery view names: that view hands its message back.
+ */
+function staysUnsent(
+  pending: PendingChatAction,
+  delivery: ChatMessageDeliveryV169 | null,
+): boolean {
+  return (
+    pending.resent === true &&
+    !messageDeliveryNames(delivery, pending.messageId)
+  );
+}
+
+/**
+ * Whether a refused send that owns the composer's folder slot puts its pick
+ * back there. An unsent message keeps its pick, but one refused for missing
+ * image bytes goes out again with them, which needs the pick back in the slot.
+ */
+function rejectionReturnsPick(
+  frame: ChatActionAckFrame,
+  pending: PendingChatAction,
+  state: Pick<ChatSessionState, "failedSendRestoration" | "messageDelivery">,
+): boolean {
+  return (
+    (frame.code === MISSING_ATTACHMENT_BYTES_CODE ||
+      !staysUnsent(pending, state.messageDelivery)) &&
+    !restorationSlotHeldByOther(
+      state.failedSendRestoration,
+      pending.clientActionId,
+    )
+  );
+}
+
+/**
+ * What a send needs to go out again as it first did, or `null` for one that
+ * has no composer copy or whose sign-in has ended.
+ */
+function resendableContent(send: PendingChatAction) {
+  const { messageId, restore, wireContent, sender, settings, accountContext } =
+    send;
+  if (
+    messageId === null ||
+    restore === null ||
+    wireContent === null ||
+    sender === null ||
+    settings === null ||
+    accountContext === null ||
+    send.worktreeWriteLifetime === undefined ||
+    !draftWriteStillCurrent(send.worktreeWriteLifetime)
+  )
+    return null;
+  return {
+    messageId,
+    restore,
+    wireContent,
+    sender,
+    settings,
+    accountContext,
+    sentFromHostId: send.sentFromHostId,
+    deliveryPolicy: send.deliveryPolicy ?? "auto",
+  };
 }
 
 /**
@@ -4748,6 +4840,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (action?.action !== "send") return;
     const messageId = action.messageId;
     if (messageId === null) return;
+    if (status === "accepted") dropUnsentMessages([messageId]);
     sendTimings.mark(
       messageId,
       status === "accepted" ? "ack_accepted" : "ack_rejected",
@@ -4757,12 +4850,14 @@ export function createChatSessionStoreWithNotificationDependencies(
     messages: readonly { readonly messageId: string }[],
     queue: OpenChatQueueState,
   ): void => {
-    observeDesktopChatDraftSends(chatDraftScope, [
+    const shown = [
       ...messages.map(({ messageId }) => messageId),
       ...queue.items.flatMap((item) =>
         item.kind === "prompt" ? [item.messageId] : [],
       ),
-    ]);
+    ];
+    observeDesktopChatDraftSends(chatDraftScope, shown);
+    dropUnsentMessages(shown);
     if (!sendTimings.enabled) return;
     for (const message of messages)
       sendTimings.mark(message.messageId, "transcript_received");
@@ -5326,6 +5421,8 @@ export function createChatSessionStoreWithNotificationDependencies(
     if (!submissionIsCurrent()) return null;
     if (input.frame.kind === "send") {
       if (
+        // A message sent again from its saved copy has no draft to hold.
+        input.pending.resent !== true &&
         !trackDesktopChatDraftSend(
           chatDraftScope,
           input.frame.messageId,
@@ -7115,6 +7212,258 @@ export function createChatSessionStoreWithNotificationDependencies(
       return true;
     };
 
+    interface MessageDispatch extends SendChatSessionMessageInput {
+      readonly clientActionId: string;
+      readonly messageId: string;
+      readonly accountContext: AccountContext;
+      readonly sentFromHostId: string | null;
+      readonly worktreeIntent: WorktreeIntent | null;
+      /** Sent again from its "Not sent" copy. */
+      readonly resent: boolean;
+    }
+
+    /** Puts a person's message on the wire and draws it where it will land. */
+    const dispatchMessage = (
+      input: MessageDispatch,
+    ): SentChatMessageAction | null => {
+      const { clientActionId, messageId, worktreeIntent } = input;
+      const browserAnnotations = input.attachments.filter(
+        (attachment): attachment is BrowserAnnotationRecord =>
+          attachment.kind === "browser-annotation",
+      );
+      const frame: ChatOwnerActionFrame = {
+        kind: "send",
+        hasBinaryPayload: false,
+        epicId: options.epicId,
+        chatId: options.chatId,
+        clientActionId,
+        messageId,
+        content: input.content,
+        sender: input.sender,
+        settings: input.settings,
+        accountContext: input.accountContext,
+        sentFromHostId: input.sentFromHostId,
+        deliveryPolicy: input.deliveryPolicy,
+        worktreeIntent,
+        browserAnnotations,
+      };
+      const placementState = get();
+      const snapshotCurrent =
+        placementState.transcriptBaselineEpoch ===
+        placementState.connectionEpoch;
+      const placement = snapshotCurrent
+        ? sendPlacement(placementState)
+        : "transcript";
+      const sentAt = Date.now();
+      const rendersAsPendingUserMessage = placement === "transcript";
+      if (!snapshotCurrent) {
+        set({
+          unplacedSendIds: new Set([
+            ...(placementState.unplacedSendIds ?? []),
+            messageId,
+          ]),
+        });
+      }
+      const sentClientActionId = sendAction({
+        set,
+        get,
+        frame,
+        pending: {
+          clientActionId,
+          action: "send",
+          queueItemId: null,
+          checkpointId: null,
+          revertArtifacts: null,
+          interviewBlockId: null,
+          interviewDeliveryRetry: null,
+          messageId,
+          restore: input.restore,
+          sender: input.sender,
+          settings: input.settings,
+          accountContext: frame.accountContext,
+          sentFromHostId: frame.sentFromHostId,
+          sentContentHashes: null,
+          restoreWorktreeIntent: worktreeIntent,
+          displayWorktreeIntent: worktreeIntent,
+          messageConfirmedByHost: false,
+          deliveryPolicy: frame.deliveryPolicy,
+          // A message sent again goes out with its image bytes.
+          hashOnlyRetry: input.resent,
+          ...(input.resent ? { resent: true } : {}),
+          // The document that actually went on the wire, which is NOT
+          // `restore.content`: the composer appends annotation crop atoms
+          // and converts slash commands AFTER capturing the restore
+          // document. A retry rebuilt from the restore document delivered
+          // the prompt with the annotation screenshot silently missing.
+          wireContent: frame.content,
+          createdAt: sentAt,
+        },
+        // Echo the user message optimistically so it paints INSTANTLY on send -
+        // including a worktree-creating send. The host announces the setup
+        // card before the slow `git worktree add` and persists the message only
+        // AFTER it, so without an echo the message would visibly lag the card by
+        // the worktree-add latency. The earlier jump (card flipping from below
+        // to above the message) is gone because the setup card now anchors to
+        // this message by id (`triggeringMessageId`), not by timestamp - see
+        // rendered-messages.ts. The persisted message later replaces this echo
+        // by shared `messageId` (the `dedupedPending` guard), and the card stays
+        // pinned immediately above it throughout.
+        pendingUserMessage: rendersAsPendingUserMessage
+          ? {
+              clientActionId,
+              messageId,
+              content: input.content,
+              attachments: input.attachments,
+              sender: input.sender,
+              settings: input.settings,
+              timestamp: sentAt,
+              restore: input.restore,
+              accountContext: frame.accountContext,
+              deliveryPolicy: frame.deliveryPolicy,
+              restoreWorktreeIntent: worktreeIntent,
+              hostAcknowledged: false,
+            }
+          : null,
+      });
+      if (sentClientActionId === null) return null;
+      const optimisticQueuedItem = optimisticQueuedItemForSend({
+        placement,
+        clientActionId,
+        messageId,
+        content: input.content,
+        sender: input.sender,
+        settings: input.settings,
+        browserAnnotations,
+        deliveryPolicy: frame.deliveryPolicy,
+        accountContext: frame.accountContext,
+        sentFromHostId: frame.sentFromHostId,
+        sentAt,
+      });
+      if (optimisticQueuedItem !== null) {
+        set((state) => ({
+          queue: appendOptimisticQueuedItem(state.queue, optimisticQueuedItem),
+        }));
+        commitWholeSetSliceBudget();
+        sendTimings.mark(messageId, "optimistic_queue_published");
+      } else if (!rendersAsPendingUserMessage) {
+        sendTimings.mark(messageId, "optimistic_not_published");
+      }
+      return { clientActionId: sentClientActionId, messageId };
+    };
+
+    const retryingUnsentIds = new Set<string>();
+    const retryUnsent = async (
+      messageId: string,
+      files: SuppliedFiles,
+    ): Promise<void> => {
+      const message = readUnsentMessage(messageId);
+      if (
+        message === null ||
+        retryingUnsentIds.has(messageId) ||
+        !canSendAction(get)
+      )
+        return;
+      const lifetime = captureAccountWriteLifetime();
+      retryingUnsentIds.add(messageId);
+      try {
+        const inlined = await reinlineRefusedSendContent({
+          content: message.content,
+          hostId: options.hostId,
+        });
+        const content = sendableContent(inlined.content, files);
+        if (
+          content === null ||
+          disposed ||
+          !draftWriteStillCurrent(lifetime) ||
+          readUnsentMessage(messageId) === null ||
+          Object.values(get().pendingActions).some(
+            (action) => action.messageId === messageId,
+          )
+        )
+          return;
+        dispatchMessage({
+          clientActionId: uuidv4(),
+          messageId,
+          content,
+          attachments: [
+            ...buildAttachmentsFromJSONContent(content),
+            ...message.browserAnnotations,
+          ],
+          sender: message.sender,
+          settings: message.settings,
+          deliveryPolicy: message.deliveryPolicy,
+          restore: {
+            content: message.restoreContent,
+            browserAnnotations: message.browserAnnotations,
+          },
+          accountContext: message.accountContext,
+          sentFromHostId: message.sentFromHostId,
+          worktreeIntent: message.worktreeIntent,
+          resent: true,
+        });
+      } finally {
+        retryingUnsentIds.delete(messageId);
+      }
+    };
+
+    /**
+     * Leaves a lost or refused send in the chat as "Not sent". Main lets go
+     * of the draft it holds for the send only once this copy is saved.
+     */
+    const keepUnsentSend = (
+      send: PendingChatAction,
+      reason: string | null,
+    ): void => {
+      const content = resendableContent(send);
+      if (content === null) return;
+      const { messageId, restore, wireContent, ...sentWith } = content;
+      const saved = keepUnsentMessage({
+        ...sentWith,
+        messageId,
+        userId: options.userId,
+        epicId: options.epicId,
+        chatId: options.chatId,
+        content: wireContent,
+        restoreContent: restore.content,
+        browserAnnotations: restore.browserAnnotations,
+        worktreeIntent: send.restoreWorktreeIntent,
+        sentAt: send.createdAt,
+        reason,
+      });
+      if (saved) observeDesktopChatDraftSends(chatDraftScope, [messageId]);
+    };
+
+    /**
+     * Keeps what was lost twice, and sends the rest again, under the same action and
+     * message ids: the host answers one it already settled from its record and
+     * runs one it never saw. The action is already pending on this connection,
+     * so this goes through the client's raw send.
+     */
+    const settleLostSends = (lost: LostSends | undefined): void => {
+      if (lost === undefined) return;
+      for (const send of lost.unsent) {
+        retireSweptEvidence(send.clientActionId);
+        keepUnsentSend(send, null);
+      }
+      for (const send of lost.resent) {
+        const content = resendableContent(send);
+        if (streamClient === null || content === null) continue;
+        const { restore, wireContent, ...sentWith } = content;
+        streamClient.sendAction({
+          ...sentWith,
+          kind: "send",
+          hasBinaryPayload: false,
+          epicId: options.epicId,
+          chatId: options.chatId,
+          clientActionId: send.clientActionId,
+          content: wireContent,
+          worktreeIntent: send.restoreWorktreeIntent,
+          browserAnnotations: [...restore.browserAnnotations],
+        });
+        armUnconfirmedSendDeadline({ set, get }, send.clientActionId);
+      }
+    };
+
     const returnReconciledDraftSends = (
       sends: readonly ReturnedDraftSend[],
     ): void => {
@@ -7496,6 +7845,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       let restoredWorktreeIntentForSnapshot: StagedWorktreeIntentSource | null =
         null;
       let returnedDraftSends: readonly ReturnedDraftSend[] = [];
+      let lostSends: LostSends | undefined;
       // A cancel whose ack died with the old connection: the sweep above has
       // just declared it unanswerable, so this snapshot's queue decides it
       // instead. Computed (and its memo retracted) here rather than in the
@@ -7631,6 +7981,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         );
         restoredWorktreeIntentForSnapshot =
           settled.restoredWorktreeIntent ?? pending.restoredWorktreeIntent;
+        lostSends = pending.lostSends;
         returnedDraftSends = [
           ...(pending.returnedDraftSends ?? []),
           ...(settled.returnedDraftSends ?? []),
@@ -7988,6 +8339,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (opening) restorePendingDraftTakes();
       reviewResumedDraftTakes();
       returnReconciledDraftSends(returnedDraftSends);
+      settleLostSends(lostSends);
       returnReconciledQueueEdits(queueEditSettlement.settlements);
       // The retransmit itself, after the records are re-stamped. The same
       // frame the action first went out as - same client action id, so the
@@ -13944,9 +14296,29 @@ export function createChatSessionStoreWithNotificationDependencies(
     const recoverOrRefuseTakenSend = (
       frame: ChatActionAckFrame,
       pending: PendingChatAction | null,
-    ): "retrying" | "displaced" | "ordinary" => {
+    ): "retrying" | "displaced" | "unsent" | "ordinary" => {
       if (pending === null) return "ordinary";
       if (beginHashOnlyRecovery(frame, pending)) return "retrying";
+      if (
+        pending.messageId !== null &&
+        messageDeliveryNames(get().messageDelivery, pending.messageId)
+      )
+        dropUnsentMessages([pending.messageId]);
+      if (staysUnsent(pending, get().messageDelivery)) {
+        keepUnsentSend(
+          pending,
+          rejectionReasonText(
+            frame.code,
+            isEvictedChatRefusal(frame.code)
+              ? EVICTED_SEND_FAILED_MESSAGE
+              : (frame.reason ?? null),
+            "The message was not accepted.",
+          ),
+        );
+        // The row says it; the host's own notice for it would say it again.
+        suppressNoticeAfterDispatch(frame.clientActionId);
+        return "unsent";
+      }
       if (
         pending.action === "send" &&
         pending.messageId !== null &&
@@ -15137,10 +15509,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (
           rejectedPending !== null &&
           rejectionOwnsSlot &&
-          !restorationSlotHeldByOther(
-            get().failedSendRestoration,
-            rejectedPending.clientActionId,
-          )
+          rejectionReturnsPick(frame, rejectedPending, get())
         ) {
           // Third re-stage site. Same rule as the two reconcile paths: capture
           // only what the hand-back actually left, so a later displacement can
@@ -15387,6 +15756,7 @@ export function createChatSessionStoreWithNotificationDependencies(
                 ),
                 frame,
                 account: rejectionAccountForFrame,
+                keptUnsent: refusal === "unsent",
               }),
               lineBreakNotices,
             ),
@@ -15420,6 +15790,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           frame.message.messageId,
           true,
         );
+        dropUnsentMessages([frame.message.messageId]);
         flushBlockDeltas();
         set((state) => {
           const pendingUserMessages = state.pendingUserMessages.filter(
@@ -17344,135 +17715,23 @@ export function createChatSessionStoreWithNotificationDependencies(
         });
         if (staging.suspended) return null;
         const worktreeIntent = staging.intent;
-        const browserAnnotations = input.attachments.filter(
-          (attachment): attachment is BrowserAnnotationRecord =>
-            attachment.kind === "browser-annotation",
-        );
-        const frame: ChatOwnerActionFrame = {
-          kind: "send",
-          hasBinaryPayload: false,
-          epicId: options.epicId,
-          chatId: options.chatId,
-          clientActionId,
-          messageId,
-          content: input.content,
-          sender: input.sender,
-          settings: input.settings,
-          accountContext: useAccountContextStore.getState().accountContext,
-          sentFromHostId: sentFromHostIdSnapshot(),
-          deliveryPolicy: input.deliveryPolicy,
-          worktreeIntent,
-          browserAnnotations,
-        };
         // Consume before dispatch so the pending action captures precisely the
         // revision it may later restore. A synchronous action rejection cannot
         // race ahead of this transition.
         const putBackStaging = staging.consume(clientActionId);
-        const placementState = get();
-        const snapshotCurrent =
-          placementState.transcriptBaselineEpoch ===
-          placementState.connectionEpoch;
-        const placement = snapshotCurrent
-          ? sendPlacement(placementState)
-          : "transcript";
-        const sentAt = Date.now();
-        const rendersAsPendingUserMessage = placement === "transcript";
-        if (!snapshotCurrent) {
-          set({
-            unplacedSendIds: new Set([
-              ...(placementState.unplacedSendIds ?? []),
-              messageId,
-            ]),
-          });
-        }
-        const sentClientActionId = sendAction({
-          set,
-          get,
-          frame,
-          pending: {
-            clientActionId,
-            action: "send",
-            queueItemId: null,
-            checkpointId: null,
-            revertArtifacts: null,
-            interviewBlockId: null,
-            interviewDeliveryRetry: null,
-            messageId,
-            restore: input.restore,
-            sender: input.sender,
-            settings: input.settings,
-            accountContext: frame.accountContext,
-            sentFromHostId: frame.sentFromHostId,
-            sentContentHashes: null,
-            restoreWorktreeIntent: worktreeIntent,
-            displayWorktreeIntent: worktreeIntent,
-            messageConfirmedByHost: false,
-            deliveryPolicy: frame.deliveryPolicy,
-            hashOnlyRetry: false,
-            // The document that actually went on the wire, which is NOT
-            // `restore.content`: the composer appends annotation crop atoms
-            // and converts slash commands AFTER capturing the restore
-            // document. A retry rebuilt from the restore document delivered
-            // the prompt with the annotation screenshot silently missing.
-            wireContent: frame.content,
-            createdAt: sentAt,
-          },
-          // Echo the user message optimistically so it paints INSTANTLY on send -
-          // including a worktree-creating send. The host announces the setup
-          // card before the slow `git worktree add` and persists the message only
-          // AFTER it, so without an echo the message would visibly lag the card by
-          // the worktree-add latency. The earlier jump (card flipping from below
-          // to above the message) is gone because the setup card now anchors to
-          // this message by id (`triggeringMessageId`), not by timestamp - see
-          // rendered-messages.ts. The persisted message later replaces this echo
-          // by shared `messageId` (the `dedupedPending` guard), and the card stays
-          // pinned immediately above it throughout.
-          pendingUserMessage: rendersAsPendingUserMessage
-            ? {
-                clientActionId,
-                messageId,
-                content: input.content,
-                attachments: input.attachments,
-                sender: input.sender,
-                settings: input.settings,
-                timestamp: sentAt,
-                restore: input.restore,
-                accountContext: frame.accountContext,
-                deliveryPolicy: frame.deliveryPolicy,
-                restoreWorktreeIntent: worktreeIntent,
-                hostAcknowledged: false,
-              }
-            : null,
+        const sent = dispatchMessage({
+          ...input,
+          clientActionId,
+          messageId,
+          accountContext: useAccountContextStore.getState().accountContext,
+          sentFromHostId: sentFromHostIdSnapshot(),
+          worktreeIntent,
+          resent: false,
         });
-        if (sentClientActionId === null) {
+        if (sent === null) {
           // This send never reached the wire, so the slot goes back.
           putBackStaging();
           return null;
-        }
-        const optimisticQueuedItem = optimisticQueuedItemForSend({
-          placement,
-          clientActionId,
-          messageId,
-          content: input.content,
-          sender: input.sender,
-          settings: input.settings,
-          browserAnnotations,
-          deliveryPolicy: frame.deliveryPolicy,
-          accountContext: frame.accountContext,
-          sentFromHostId: frame.sentFromHostId,
-          sentAt,
-        });
-        if (optimisticQueuedItem !== null) {
-          set((state) => ({
-            queue: appendOptimisticQueuedItem(
-              state.queue,
-              optimisticQueuedItem,
-            ),
-          }));
-          commitWholeSetSliceBudget();
-          sendTimings.mark(messageId, "optimistic_queue_published");
-        } else if (!rendersAsPendingUserMessage) {
-          sendTimings.mark(messageId, "optimistic_not_published");
         }
         // Consume the staged worktree once it's on the wire so a later send
         // doesn't re-create it (the frame carries it across transport retries).
@@ -17488,9 +17747,12 @@ export function createChatSessionStoreWithNotificationDependencies(
             );
           get().refreshMissingWorktreePaths([]);
         }
-        return { clientActionId: sentClientActionId, messageId };
+        return sent;
       },
 
+      retryUnsentMessage: (messageId, files) => {
+        void retryUnsent(messageId, files);
+      },
       setCurrentComposerSettings: (settings) => {
         set((state) => {
           if (

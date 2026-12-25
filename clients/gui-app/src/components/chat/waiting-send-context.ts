@@ -37,6 +37,26 @@ export const HeldSendContext = createContext<ReadonlyMap<
   HeldSend
 > | null>(null);
 
+/** What a message that did not go through offers under its bubble. */
+export interface UnsentSend {
+  /** The host's words for refusing it, or `null` when it never answered. */
+  readonly reason: string | null;
+  /** `null` while the chat cannot send. */
+  readonly retry: (() => void) | null;
+  readonly edit: () => void;
+  readonly remove: () => void;
+}
+
+/** A chat's messages that did not go through, by message id. */
+export const UnsentSendContext = createContext<ReadonlyMap<
+  string,
+  UnsentSend
+> | null>(null);
+
+export function useUnsentSend(messageId: string): UnsentSend | undefined {
+  return use(UnsentSendContext)?.get(messageId);
+}
+
 export function useHeldSend(messageId: string): HeldSend | undefined {
   return use(HeldSendContext)?.get(messageId);
 }
