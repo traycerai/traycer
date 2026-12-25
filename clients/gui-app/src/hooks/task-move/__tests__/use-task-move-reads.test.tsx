@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { IdleSandboxes } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { SourceComputer } from "@/lib/task-move/task-move-overview";
 
 interface Collaborators {
@@ -25,6 +26,7 @@ interface Collaborators {
 const harness = vi.hoisted(() => ({
   collaborators: { data: undefined, isError: false } as Collaborators,
   hostLists: new Map<string, ReadonlyArray<unknown> | null>(),
+  askedIdleSandboxes: new Set<string>(),
   asked: [] as ReadonlyArray<string>,
   // While set, every list read waits for it.
   gate: null as Promise<void> | null,
@@ -42,6 +44,8 @@ const harness = vi.hoisted(() => ({
   extraChats: [] as ReadonlyArray<object>,
   // The list gave up, as an older host's refusal does.
   chatListFailed: false,
+  // The destination's secrets reach its computers.
+  secretsReachComputers: false,
 }));
 
 vi.mock("@/hooks/host/use-host-lease", () => ({
@@ -152,15 +156,22 @@ vi.mock("@/hooks/environment/use-environment-host-lists-query", async () => {
   const { useQueries } = await import("@tanstack/react-query");
   const { environmentCloudQuery } =
     await import("@/hooks/environment/use-environment-cloud");
+  const { hostListKeyIdentity } =
+    await import("@/hooks/environment/environment-host-list-key");
   return {
-    useEnvironmentHostLists: (environmentIds: ReadonlyArray<string>) =>
-      useQueries({
+    useEnvironmentHostLists: (
+      environmentIds: ReadonlyArray<string>,
+      _enabled: boolean,
+      idleSandboxes: IdleSandboxes,
+    ) => {
+      harness.askedIdleSandboxes.add(idleSandboxes);
+      return useQueries({
         queries: environmentIds.map((environmentId) => ({
           queryKey: environmentCloudQuery(
             "environment.host.list",
             { environmentId },
             "user-me",
-            [],
+            hostListKeyIdentity(idleSandboxes),
           ).queryKey,
           queryFn: async () => {
             if (harness.gate !== null) await harness.gate;
@@ -190,7 +201,8 @@ vi.mock("@/hooks/environment/use-environment-host-lists-query", async () => {
           });
           return { hostsByEnvironmentId, failedEnvironmentIds };
         },
-      }),
+      });
+    },
   };
 });
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
@@ -199,7 +211,8 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 vi.mock("@/hooks/task-move/use-task-move-destination-setup", () => ({
   useTaskMoveDestinationSetup: () => ({
     access: { canEdit: true, transportReadOnly: false },
-    secrets: { status: "ok", names: new Set() },
+    secrets: { status: "ok", names: new Set(), computerNames: new Set() },
+    secretsReachComputers: harness.secretsReachComputers,
     connectors: {
       services: { status: "ok", services: [] },
       servers: { status: "ok", servers: [] },
@@ -230,6 +243,8 @@ vi.mock("@/hooks/task-move/use-task-move-computers", () => ({
 }));
 
 const { useTaskMoveReads } = await import("../use-task-move-reads");
+const { hostListKeyIdentity } =
+  await import("@/hooks/environment/environment-host-list-key");
 const { environmentCloudQuery } =
   await import("@/hooks/environment/use-environment-cloud");
 
@@ -278,6 +293,7 @@ beforeEach(() => {
   harness.collaborators = { data: undefined, isError: false };
   harness.hostLists = new Map([["env-north", []]]);
   harness.asked = [];
+  harness.askedIdleSandboxes = new Set();
   harness.directory = [];
   harness.ownSettings = null;
   harness.onHostIds = [];
@@ -286,6 +302,7 @@ beforeEach(() => {
   harness.projectedTitles = null;
   harness.extraChats = [];
   harness.chatListFailed = false;
+  harness.secretsReachComputers = false;
 });
 
 afterEach(() => {
@@ -359,6 +376,15 @@ describe("useTaskMoveReads for a team's task", () => {
   });
 });
 
+it.each([true, false])(
+  "gives the review the destination's own word on secrets reaching computers (%s)",
+  (reach) => {
+    harness.secretsReachComputers = reach;
+    const { result } = openReads(newClient());
+    expect(result.current.inputs.secretsReachComputers).toBe(reach);
+  },
+);
+
 describe("useTaskMoveReads for a person's task", () => {
   it("asks the target team's computer that runs the person's own agent", async () => {
     harness.extraChats = [
@@ -404,7 +430,7 @@ describe("useTaskMoveReads with a list read in the last minute", () => {
         "environment.host.list",
         { environmentId: "env-north" },
         "user-me",
-        [],
+        hostListKeyIdentity("listed"),
       ).queryKey,
       {
         hosts: [
@@ -438,6 +464,7 @@ describe("useTaskMoveReads with a list read in the last minute", () => {
 
     answer();
     await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(harness.askedIdleSandboxes).toEqual(new Set(["listed"]));
   });
 
   it("shows a team list that cannot be read again as failed, not checking", async () => {

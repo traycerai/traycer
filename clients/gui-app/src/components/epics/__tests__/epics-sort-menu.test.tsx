@@ -9,7 +9,14 @@ function renderMenu(args: {
   createdSortAvailable: boolean;
 }) {
   const onChange = vi.fn<(next: HistorySortOption) => void>();
-  render(<EpicsSortMenu {...args} onChange={onChange} />);
+  render(
+    <EpicsSortMenu
+      {...args}
+      relevanceAvailable
+      compact={false}
+      onChange={onChange}
+    />,
+  );
   return onChange;
 }
 

@@ -133,6 +133,19 @@ export function sandboxCapacityFailureMessage(
  * code.
  */
 export function sandboxFailureMessage(failure: SandboxControlFailure): string {
+  return (
+    sandboxFailureReason(failure) ??
+    (failure.kind === "refused" &&
+    failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED
+      ? "Couldn't complete the sandbox action."
+      : "Traycer refused that request.")
+  );
+}
+
+/** {@link sandboxFailureMessage}, or `null` where it could not say why. */
+export function sandboxFailureReason(
+  failure: SandboxControlFailure,
+): string | null {
   if (failure.kind === "unauthorized") {
     return "Sign in again to try that.";
   }
@@ -142,10 +155,12 @@ export function sandboxFailureMessage(failure: SandboxControlFailure): string {
   switch (failure.code) {
     case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:
       return (
-        sandboxWakeRefusalMessage(failure.failureCode) ??
+        sandboxWakeRefusalMessage(
+          failure.failureCode,
+          failure.filesStillSaving === true,
+        ) ??
         sandboxCapacityFailureMessage(failure.failureCode) ??
-        sandboxSuspendUnansweredMessage(failure.failureCode) ??
-        "Couldn't complete the sandbox action."
+        sandboxSuspendUnansweredMessage(failure.failureCode)
       );
     case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:
       return insufficientCreditCopy(failure);
@@ -160,7 +175,7 @@ export function sandboxFailureMessage(failure: SandboxControlFailure): string {
         ? failure.message
         : "Every team sandbox is full; ask an admin to add one.";
     default:
-      return REFUSAL_COPY.get(failure.code) ?? "Traycer refused that request.";
+      return REFUSAL_COPY.get(failure.code) ?? null;
   }
 }
 

@@ -1,8 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
   chatOpensPublishedCopy,
   makeChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
+
+const build = vi.hoisted(() => ({ pool: false }));
+vi.mock(
+  import("@traycer-clients/shared/host-client/host-rpc-routing"),
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        build.pool
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
+    };
+  },
+);
+
+afterEach(() => {
+  build.pool = false;
+});
 
 const BASE_INPUT = {
   taskId: "epic-1",
@@ -101,6 +121,32 @@ describe("makeChatOpenTileRef", () => {
 
     expect(ref).toMatchObject({ type: "chat", hostId: "host-owner" });
   });
+
+  it.each([
+    {
+      where: "in the chat tile in a build with a pool",
+      pool: true,
+      ref: { type: "chat", hostId: "host-owner", ownerUserId: "user-owner" },
+    },
+    {
+      where: "as the published copy in one without",
+      pool: false,
+      ref: { type: "published-chat", hostId: "host-session" },
+    },
+  ])(
+    "opens a chat whose host the list calls unreachable, not yet known to be away, $where",
+    ({ pool, ref }) => {
+      build.pool = pool;
+
+      expect(
+        makeChatOpenTileRef({
+          ...BASE_INPUT,
+          ownerIsUnreachable: true,
+          ownerPoolState: "holding",
+        }),
+      ).toMatchObject(ref);
+    },
+  );
 
   it("keeps the owner-bound live fallback when a published identity is incomplete", () => {
     const ref = makeChatOpenTileRef({

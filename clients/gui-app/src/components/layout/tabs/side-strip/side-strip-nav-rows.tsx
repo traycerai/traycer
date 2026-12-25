@@ -11,21 +11,32 @@ import { cn } from "@/lib/utils";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
-  SIDE_STRIP_SECTION_LABEL_CLASS,
   SIDE_TAB_LEADING_CLASS,
   SIDE_TAB_TITLE_CLASS,
 } from "./side-strip-tokens";
 
 /**
- * The strip's bell. In the phone shell's hidden sidebar it is drawn in the
- * header instead, beside the sidebar button, until the sidebar slides in over
- * it: one bell, so one center opens. Its place in the strip's row keeps a still
- * glyph meanwhile, which is what a finger pulling the sidebar out sees.
+ * The strip's bell. On the open Duo's rail it is drawn there, first, whatever
+ * the sidebar's state, and the strip's row keeps no place for it; its center
+ * opens toward the content. Otherwise, in the phone shell's hidden sidebar it
+ * is drawn in the header instead, beside the sidebar button, until the sidebar
+ * slides in over it: one bell, so one center opens. Its place in the strip's
+ * row keeps a still glyph meanwhile, which is what a finger pulling the
+ * sidebar out sees.
  */
 export function StripNotifications(): ReactNode {
   const slot = useMobileHeaderStore((state) => state.notificationSlot);
   const over = useMobileNavStore((state) => state.open);
   const admitted = useAuthStore((state) => admitsLocalPlane(state.status));
+  const railSlot = useMobileHeaderStore((state) => state.railNotificationSlot);
+  if (railSlot !== null) {
+    return createPortal(
+      <ColumnEdgeContext value="right">
+        <HeaderNotificationsBell />
+      </ColumnEdgeContext>,
+      railSlot,
+    );
+  }
   if (slot === null || over || !admitted) {
     // The center opens from the header's bell, not over the sidebar, so a tap
     // on this one puts the sidebar away as History's does.
@@ -106,21 +117,3 @@ export function SideStripNewTask(props: {
 }
 
 const NEW_TASK_LABEL = "New Task";
-
-/** "Tasks" and the task count, above the task rows. */
-export function SideStripTasksLabel(props: {
-  readonly count: number;
-}): ReactNode {
-  return (
-    <div
-      data-testid="side-strip-tasks-label"
-      className={cn(
-        SIDE_STRIP_SECTION_LABEL_CLASS,
-        "flex items-center text-muted-foreground",
-      )}
-    >
-      <span className="min-w-0 flex-1">Tasks</span>
-      <span className="tabular-nums">{props.count}</span>
-    </div>
-  );
-}

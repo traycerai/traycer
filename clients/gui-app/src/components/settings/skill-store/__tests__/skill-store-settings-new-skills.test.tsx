@@ -369,6 +369,37 @@ describe("how new skills start", () => {
     },
   );
 
+  const RAISED_START =
+    "A new skill raised from here as a pull request starts on Auto-update, agents propose.";
+
+  it("says under From a followed repository how a skill raised from here starts, only while new skills become pull requests", async () => {
+    const shell = new SkillStoreShell();
+    shell.repositories = [writableRepository()];
+    await openSettings(shell, "admin");
+    const user = userEvent.setup();
+    expect(screen.queryByText(RAISED_START)).toBeNull();
+
+    await choose(user, "Made here", "Pull request in acme/skills");
+    expect(
+      await within(newSkillsBlock()).findByText(RAISED_START),
+    ).toBeTruthy();
+
+    await choose(user, "Made here", "Wait for approval");
+    await waitFor(() => {
+      expect(screen.queryByText(RAISED_START)).toBeNull();
+    });
+  });
+
+  it("does not say it where Traycer can no longer write where new skills go", async () => {
+    const shell = shellRaisingIn(null);
+    shell.repositories = [{ ...writableRepository(), mayPropose: false }];
+
+    await openSettings(shell, "admin");
+
+    expect(querySelect("From a followed repository")).toBeTruthy();
+    expect(screen.queryByText(RAISED_START)).toBeNull();
+  });
+
   it("shows a member every setting with its value, off to them", async () => {
     const shell = shellRaisingIn("team/skills");
     shell.reviewer = false;

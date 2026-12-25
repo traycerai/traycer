@@ -1296,7 +1296,10 @@ const restyleExemptions = [
     // its glyph stays legible over the wrapped text underneath; and
     // `@max-[30rem]:px-0` folds a row's stop control to an icon when its
     // CONTAINER narrows, which no size can be conditional on.
-    files: ["src/components/layout/shell/mobile-nav-drawer.tsx"],
+    files: [
+      "src/components/layout/shell/mobile-nav-drawer.tsx",
+      "src/components/layout/shell/sidebar-task-history.tsx",
+    ],
     contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
   },
   {
@@ -3306,6 +3309,30 @@ export default tseslint.config(
     // Stops overlapped and a tap could stop the next worker; a browser test
     // checks the reach between adjacent rows.
     files: ["src/components/courier/courier-working-line.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "min-h-[44px]"] },
+      ],
+    },
+  },
+  {
+    // The phone's History is all touch targets, and each is a REAL 44px at
+    // every root font size: at the default 15px, `min-h-11` measures 41.25px.
+    files: ["src/components/epics/mobile/*.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "*-[44px]", "*-[44px]!"] },
+      ],
+    },
+  },
+  {
+    // History's whole-list rows are 44px under a finger at every root font
+    // size, and the list's height is counted in the same 44px: with
+    // `min-h-11` (41.25px at the default 15px root) the two would differ and
+    // a list that fits would still scroll.
+    files: ["src/components/epics/history-browse-list.tsx"],
     rules: {
       "shadcn/no-arbitrary-values": [
         "error",

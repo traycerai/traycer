@@ -39,8 +39,6 @@ import {
   DEFAULT_HISTORY_SEARCH,
   historySearchParamsSchema,
 } from "@/lib/history-search";
-import { historyScopeParamsSchema } from "@/lib/history-scope";
-import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
@@ -185,10 +183,7 @@ function buildRouter(initialPath: string) {
   const history = createRoute({
     getParentRoute: () => root,
     path: "/epics",
-    validateSearch: (raw) => ({
-      ...historySearchParamsSchema.parse(raw),
-      ...historyScopeParamsSchema.parse(raw),
-    }),
+    validateSearch: (raw) => historySearchParamsSchema.parse(raw),
     component: () => <div data-testid="history-page" />,
   });
   const task = createRoute({
@@ -214,7 +209,6 @@ beforeEach(() => {
   useSettingsSectionStore.setState({ section: null });
   resetRulesEditForTests();
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -226,7 +220,6 @@ afterEach(() => {
   useSettingsSectionStore.setState({ section: null });
   resetRulesEditForTests();
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -262,7 +255,7 @@ describe("Settings modal promotion", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("promotes History with its search and scope in the History tab route", async () => {
+  it("promotes History with its search and filters in the History tab route", async () => {
     const task = seedTask();
     const router = buildRouter(task.path);
     render(<RouterProvider router={router} />);
@@ -273,9 +266,12 @@ describe("Settings modal promotion", () => {
         ...DEFAULT_HISTORY_SEARCH,
         query: "compiler",
         repos: ["repo-a"],
+        labelNames: ["Ops"],
+        ownershipScopes: ["mine"],
+        chatHosts: ["host-a"],
+        taskKinds: ["factory"],
       },
     });
-    armHistoryModalScope("tasks");
     fireEvent.click(
       screen.getByRole("button", { name: "Open History as a tab" }),
     );
@@ -290,7 +286,10 @@ describe("Settings modal promotion", () => {
     expect(router.state.location.search).toMatchObject({
       historyQuery: "compiler",
       historyRepos: ["repo-a"],
-      historyScope: "tasks",
+      historyLabels: ["Ops"],
+      historyOwnership: ["mine"],
+      historyChatHosts: ["host-a"],
+      historyKinds: ["factory"],
     });
     expect(router.state.location.search).not.toHaveProperty("historyOverlay");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -397,8 +396,6 @@ describe("Settings modal promotion", () => {
           repos: ["repo-a"],
         },
       });
-      armHistoryModalScope("tasks");
-
       fireEvent.click(
         screen.getByRole("button", { name: "Open History as a tab" }),
       );

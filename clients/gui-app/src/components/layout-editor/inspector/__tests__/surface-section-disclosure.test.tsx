@@ -162,20 +162,21 @@ describe("a hint alone is enough to disclose (G6)", () => {
   });
 });
 
-describe("every chevron opens something with content (G6, all five areas)", () => {
+describe("every chevron opens something with content (G6, every area)", () => {
   // The browser driver asked this of every row of every area, by opening each
   // one and reading its detail text. The per-region cases above name three
   // regions; this is the same claim over the whole registry, so a region whose
   // detail draws nothing (a row kind that returns null, a hint-only region
   // with an empty hint) is a failure here rather than a chevron that opens
   // onto blank space.
-  // Task tabs (Home tab is its only row and has no detail) and Usage and
-  // resources (its readings are always-open sections) have nothing to
+  // Task tabs (Home tab is its only row and has no detail), Agent (one choice)
+  // and Usage and resources (its readings are always-open sections) have nothing to
   // disclose, so they are asserted to draw none; the others draw at least one, which is what keeps a broken selector from passing vacuously.
   const DISCLOSING_ROWS_AT_LEAST: Readonly<Record<SurfaceGroupId, number>> = {
     topBar: 0,
     sidebar: 1,
     chat: 1,
+    agent: 0,
     composer: 1,
     // The two readings are always-open sections, not disclosures.
     statusBar: 0,

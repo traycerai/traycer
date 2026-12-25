@@ -53,8 +53,8 @@ export function TeamProfileEditor(props: {
     result: EnvironmentConfigurationItemWriteResponse,
   ) => void;
   readonly onSwitch: (profileId: string) => void;
-  readonly enablementPending: boolean;
   readonly onSetEnabled: (profileId: string, enabled: boolean) => void;
+  readonly switchSaving: (profileId: string) => boolean;
   readonly renderLaunchCommand: (profileId: string) => ReactNode;
 }): ReactNode {
   const source = useConfigurationSource();
@@ -89,6 +89,8 @@ export function TeamProfileEditor(props: {
     actions.remove.isPending ||
     actions.signOut.isPending ||
     colorWrite.pending;
+  // The switch and a color write the same item, so a save waits for the switch.
+  const saveHeld = invalid || props.switchSaving(profile.profileId);
   const request = {
     environmentId,
     providerId: props.providerId,
@@ -105,7 +107,7 @@ export function TeamProfileEditor(props: {
     return live.kind === "row" ? live.profile : null;
   };
   const save = async (): Promise<void> => {
-    if (busy || invalid || !changed) return;
+    if (busy || saveHeld || !changed) return;
     // One press: the rename and the recolour after it go on its sign-in.
     const pressed = actions.press();
     try {
@@ -156,7 +158,7 @@ export function TeamProfileEditor(props: {
         onSelectColor={setColor}
         savePending={busy}
         changed={changed}
-        invalid={invalid}
+        invalid={saveHeld}
         onSave={() => void save()}
         footerAction={
           <Button
@@ -218,7 +220,7 @@ export function TeamProfileEditor(props: {
         <ProfileEligibilityEditor
           profile={profile}
           available
-          pending={busy || props.enablementPending}
+          pending={busy}
           disabledReason={null}
           onSetEnabled={(enabled) =>
             props.onSetEnabled(profile.profileId, enabled)

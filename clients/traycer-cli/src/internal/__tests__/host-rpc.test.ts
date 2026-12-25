@@ -9,11 +9,13 @@ import {
   callHostRpcAtEndpoint,
   callHostRpcAtResolvedEndpoint,
   callHostRpcWithDispatch,
-  canonicalResponseSchemaFor,
-  parseCanonicalHostResponse,
   PLAIN_DISPATCH,
   toAgentCliError,
 } from "../host-rpc";
+import {
+  canonicalResponseSchemaFor,
+  parseCanonicalHostResponse,
+} from "../canonical-host-response";
 import { buildAgentSendCommand } from "../../commands/agent-send";
 import { resolveHostAuth } from "../host-auth";
 import { nextCasePerson, type CasePerson } from "./case-person-test-support";
@@ -85,7 +87,7 @@ import {
   simulatorSessionsServerFrameSchemaV11,
   simulatorStreamServerFrameSchemaV10,
 } from "@traycer/protocol/host/simulator/stream-contracts";
-import { artifactSubscribeServerFrameSchemaV19 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { artifactSubscribeServerFrameSchemaV110 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 /**
  * Mirrors `getLatestContract`'s traversal (highest major -> its
@@ -2852,12 +2854,12 @@ describe("canonical stream frame pairing (simulator streams)", () => {
 });
 
 describe("canonical stream frame pairing (artifact stream)", () => {
-  it("artifactSubscribeServerFrameSchemaV19 is the canonical serverFrameSchema for artifact.subscribe", () => {
+  it("artifactSubscribeServerFrameSchemaV110 is the canonical serverFrameSchema for artifact.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["artifact.subscribe"],
       ),
-    ).toBe(artifactSubscribeServerFrameSchemaV19);
+    ).toBe(artifactSubscribeServerFrameSchemaV110);
   });
 });
 

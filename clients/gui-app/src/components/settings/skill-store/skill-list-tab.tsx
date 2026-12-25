@@ -1,4 +1,5 @@
 import { useRef, type ReactNode, type Ref } from "react";
+import { isSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { ChevronRight, Search } from "lucide-react";
 import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
 import { ClearFiltersButton } from "@/components/home/toolbar/clear-filters-button";
@@ -10,8 +11,13 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
+import { useIsTeamTask } from "@/hooks/epic/use-is-team-task";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
-import type { BotPlace } from "@/lib/skill-store/skill-store-words";
+import {
+  runsOnYourOwn,
+  type BotPlace,
+} from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { SkillGroupByMenu } from "./skill-group-by-menu";
 import type { ListRow } from "./skill-list-model";
@@ -33,6 +39,13 @@ import {
   ticksInTable,
 } from "./skill-table-model";
 
+/** A bot whose table shows. */
+export interface TableBot extends BotPlace {
+  readonly taskId: string;
+  /** The computer it runs on, null where its task names none. */
+  readonly hostId: string | null;
+}
+
 interface SkillListTabProps {
   readonly environment: SkillsPickEnvironment;
   /** The environment's; undefined until the list has answered. */
@@ -41,7 +54,7 @@ interface SkillListTabProps {
   readonly failed: boolean;
   readonly onRetry: () => void;
   /** Whose skills the table holds; null for the whole list. */
-  readonly bot: BotPlace | null;
+  readonly bot: TableBot | null;
   /** Goes back from a bot's table to the whole list. */
   readonly onWholeList: () => void;
   /** The shown table's. */
@@ -65,11 +78,16 @@ export function SkillListTab(props: SkillListTabProps): ReactNode {
   if (bot === null) return list;
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <BotCrumb
-        environment={environment}
-        bot={bot}
-        onWholeList={props.onWholeList}
-      />
+      <div className="flex min-w-0 flex-col gap-1">
+        <BotCrumb
+          environment={environment}
+          bot={bot}
+          onWholeList={props.onWholeList}
+        />
+        {environment.personal ? (
+          <RunsOnLine bot={bot} personalId={environment.environmentId} />
+        ) : null}
+      </div>
       {list}
     </div>
   );
@@ -95,12 +113,36 @@ function BotCrumb(props: {
       </Button>
       <ChevronRight aria-hidden className="size-3.5 shrink-0" />
       <span className="flex min-w-0 items-center gap-1.5">
-        <BotMascot chatId={bot.chatId} appearance={bot.appearance} size="xs" />
+        <BotMascot
+          chatId={bot.chatId}
+          appearance={bot.appearance}
+          taskId={bot.taskId}
+          size="xs"
+        />
         <span className="truncate font-medium text-foreground">
           {placeValue(environment, bot).label}
         </span>
       </span>
     </div>
+  );
+}
+
+/**
+ * Why a bot that works in a team's task has the person's own skills. Nothing
+ * for a computer the person's list no longer has, such as a destroyed sandbox.
+ */
+function RunsOnLine(props: {
+  readonly bot: TableBot;
+  readonly personalId: string;
+}): ReactNode {
+  const { taskId, hostId } = props.bot;
+  const teamTask = useIsTeamTask(taskId, props.personalId);
+  const computer = useHostDirectoryEntry(hostId);
+  if (!teamTask || computer === null) return null;
+  return (
+    <p className="text-ui-sm text-muted-foreground">
+      {runsOnYourOwn(isSandboxHostDirectoryEntry(computer))}
+    </p>
   );
 }
 

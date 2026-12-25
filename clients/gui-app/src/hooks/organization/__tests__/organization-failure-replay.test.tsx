@@ -35,6 +35,7 @@ const state = vi.hoisted(() => {
   const client = {
     getActiveHostId: () => identity.hostId,
     getRequestContextUserId: () => identity.userId,
+    onChange: () => () => undefined,
     requestWithSignal: async (
       method: string,
       params: { readonly taskIds: readonly string[] },

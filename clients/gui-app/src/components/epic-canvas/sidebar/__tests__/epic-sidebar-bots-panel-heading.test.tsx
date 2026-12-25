@@ -103,6 +103,15 @@ vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
 }));
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
 const EPIC_ID = "bots-heading-epic";
 const HOST_ID = "bots-heading-host";
 const OWNER_ID = "bots-heading-owner";
@@ -267,6 +276,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   cleanup();
   coolAllEpics();
   queryClient.clear();
@@ -372,6 +382,14 @@ describe("the task column's Bots panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add a bot" }));
 
     expect(startNewBot).toHaveBeenCalledExactlyOnceWith(EPIC_ID);
+  });
+
+  it("offers no add button in the assistant task", () => {
+    assistant.task = true;
+    const section = renderColumnPanel("bots");
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots1");
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
   });
 
   it("draws no count until the task's records have loaded, even for a teammate's bot already listed", () => {
@@ -481,35 +499,58 @@ describe("which sections of the task column fold", () => {
     ).toBeTruthy();
   });
 
-  it("ignores a saved fold when Artifacts is alone", () => {
+  it("folds and opens Artifacts when it is alone, including a saved fold", () => {
     useLeftPanelStore.setState({
       panelSectionCollapsedByPanelId: { artifacts: true },
     });
     const section = renderArtifactsColumn();
 
     expect(
-      within(section).queryByRole("button", {
-        name: /^(Collapse|Expand) Artifacts$/,
-      }),
-    ).toBeNull();
+      within(section).getByRole("button", { name: "Expand Artifacts" }),
+    ).toBeTruthy();
+    expect(within(section).queryByText("No artifacts yet.")).toBeNull();
+
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Expand Artifacts" }),
+    );
     expect(within(section).getByText("No artifacts yet.")).toBeTruthy();
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Collapse Artifacts" }),
+    );
+    expect(within(section).queryByText("No artifacts yet.")).toBeNull();
+    expect(
+      within(section).getByRole("button", { name: "Expand Artifacts" }),
+    ).toBeTruthy();
   });
 
-  it("removes Artifacts' chevron when folded Bots is the only other section", () => {
+  it("keeps Artifacts' chevron when Bots is folded and lets both sections fold", () => {
     useLeftPanelStore.setState({
       panelSectionCollapsedByPanelId: { bots: true },
     });
     renderPanelStack("artifacts", "bots", "bots");
-    const artifacts = screen.getByTestId("epic-left-panel-section-artifacts");
+    let artifacts = screen.getByTestId("epic-left-panel-section-artifacts");
     expect(within(artifacts).getByText("No artifacts yet.")).toBeTruthy();
     expect(
-      within(artifacts).queryByRole("button", {
-        name: /^(Collapse|Expand) Artifacts$/,
-      }),
-    ).toBeNull();
+      within(artifacts).getByRole("button", { name: "Collapse Artifacts" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(artifacts).getByRole("button", { name: "Collapse Artifacts" }),
+    );
+    artifacts = screen.getByTestId("epic-left-panel-section-artifacts");
+    expect(within(artifacts).queryByText("No artifacts yet.")).toBeNull();
+    expect(
+      within(artifacts).getByRole("button", { name: "Expand Artifacts" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand Artifacts" }));
+    expect(
+      screen.getByTestId("epic-left-panel-section-artifacts").textContent,
+    ).toContain("No artifacts yet.");
   });
 
-  it("opens the top section when every saved fold in a stack without Bots is set", () => {
+  it("keeps all saved folds in a stack and lets each section open by its own arrow", () => {
     useLeftPanelStore.setState({
       panelSectionCollapsedByPanelId: { artifacts: true, sharing: true },
     });
@@ -522,13 +563,21 @@ describe("which sections of the task column fold", () => {
     const sections = screen.getAllByTestId(/^epic-left-panel-section-/);
     expect(sections).toHaveLength(2);
     expect(
-      within(sections[0]).queryByRole("button", {
-        name: /^(Collapse|Expand) Artifacts$/,
-      }),
-    ).toBeNull();
-    expect(within(sections[0]).getByText("No artifacts yet.")).toBeTruthy();
+      within(sections[0]).getByRole("button", { name: "Expand Artifacts" }),
+    ).toBeTruthy();
+    expect(within(sections[0]).queryByText("No artifacts yet.")).toBeNull();
     expect(
       within(sections[1]).getByRole("button", { name: "Expand Sharing" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand Artifacts" }));
+    expect(
+      screen.getByTestId("epic-left-panel-section-artifacts").textContent,
+    ).toContain("No artifacts yet.");
+    fireEvent.click(screen.getByRole("button", { name: "Expand Sharing" }));
+    expect(
+      screen.getByRole("button", { name: "Collapse Sharing" }),
     ).toBeTruthy();
   });
 });
@@ -688,6 +737,15 @@ describe("the phone drawer's lists", () => {
     expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
       1,
     );
+  });
+
+  it("has no add button in the assistant task", () => {
+    assistant.task = true;
+    taskPanelLayout.setViewport(240);
+    render(<Lists closeDrawer={() => undefined} />, { wrapper: Providers });
+
+    expect(screen.getByText("Release helper")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
   });
 
   it("closes the phone drawer after Add, whatever bots the virtualized list already holds", () => {

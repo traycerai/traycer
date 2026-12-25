@@ -8,7 +8,6 @@ import type {
 } from "@traycer/protocol/host/browser/contracts";
 import { registrableDomain } from "@traycer/protocol/host/browser/registrable-domain";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
 import {
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
@@ -26,10 +25,12 @@ import {
   cookieKeyId,
 } from "../storage/browser-storage-state";
 import { SiteRemovalMarks } from "../storage/site-removal-marks";
+import { isSiteJustUsed } from "../storage/site-use";
 import type { RemoteEgressMode } from "./remote-destination";
 import {
   REMOTE_CONNECT_TIMEOUT_MS,
   RemoteHostLink,
+  type RemoteStreamSupport,
   type TunnelSessionPort,
 } from "./remote-host-link";
 import {
@@ -53,16 +54,20 @@ import {
   type ProxyCredential,
   type ResolvedAddress,
 } from "./remote-proxy-listener";
+import {
+  RemoteTrustAnchor,
+  verifyAgainstTrustAnchor,
+} from "./remote-trust-anchor";
 
 /**
  * What `ensure` answers for one computer.
  *
  * - `ready`: the partition exists, its listener is up, its credential minted
  *   and its proxy set; a guest may be born into it.
- * - `unsupported`: the computer's session does not carry the tunnel stream
- *   (it did not advertise tunnel streams, or its manifest lacks the method),
- *   or main builds no session to a computer of its kind. No partition, no
- *   credential: its tabs stay streamed.
+ * - `unsupported`: the computer's session does not carry the streams its tabs
+ *   need (it did not advertise tunnel streams, or its manifest lacks a
+ *   method), or main builds no session to a computer of its owner. No
+ *   partition, no credential: its tabs stay streamed.
  * - `unavailable`: no verified account, no directory row, or the session did
  *   not answer within the connect timeout.
  */
@@ -80,6 +85,8 @@ export interface RemotePartitionObservedDelta {
   readonly hostId: string;
   readonly partition: string;
   readonly delta: BrowserRemotePartitionCookiesDelta;
+  /** Whether the person had just used the site in this partition. */
+  readonly justUsed: boolean;
 }
 
 export interface RemoteNetworksDeps {
@@ -91,8 +98,8 @@ export interface RemoteNetworksDeps {
     peek(hostId: string): HostDirectoryEntry | null;
   };
   /**
-   * Main's relay session to one computer for one account, or `null` for a
-   * kind main builds no session to.
+   * Main's relay session to one computer for one account, or `null` for one
+   * main builds no session to.
    */
   readonly openSession: (
     target: RemoteHostDirectoryEntry,
@@ -111,6 +118,8 @@ export interface RemoteNetworksDeps {
     stillWanted: boolean,
   ) => Promise<void>;
   readonly lookup: (host: string) => Promise<readonly ResolvedAddress[]>;
+  /** The public certificate of `hostId`'s covered sites, `null` for none. */
+  readonly fetchTrustAnchor: (hostId: string) => Promise<string | null>;
   /**
    * Delivers one coalesced delta from a persisted personal remote partition to
    * its home connection, or returns `false` when offline / unattached so
@@ -138,12 +147,16 @@ interface PartitionNetwork {
 }
 
 /**
- * The mode is main's, from its own record of the home's kind: a person's own
- * computer loads every other destination from the Mac; a sandbox or team home
- * gets no direct egress at all.
+ * The mode is main's, from the streams the home offers and main's own record of
+ * the home. `null` is no native network: a sandbox that does not offer the
+ * egress stream must never have a page loaded from the Mac instead.
  */
-function egressModeFor(target: RemoteHostDirectoryEntry): RemoteEgressMode {
-  return isPersonalRemoteHost(target) ? "direct" : "home-only";
+function egressModeFor(
+  target: RemoteHostDirectoryEntry,
+  support: RemoteStreamSupport,
+): RemoteEgressMode | null {
+  if (support.egress) return "via-home";
+  return target.sandbox === null ? "direct" : null;
 }
 
 function ownerKeyOf(entry: RemoteHostDirectoryEntry): string {
@@ -256,6 +269,14 @@ export class RemoteNetworks {
    * never enters.
    */
   private readonly visitedOrigins = new WeakMap<object, Set<string>>();
+  /** By host id: a machine's shared and isolated partitions use one. */
+  /** Each home's certificate, and the owner it was read for. */
+  private readonly trustAnchors = new Map<
+    string,
+    { readonly anchor: RemoteTrustAnchor; ownerKey: string }
+  >();
+  /** The partitions whose whole traffic leaves from their home. */
+  private readonly viaHomeSessions = new WeakMap<object, RemoteTrustAnchor>();
   private disposed = false;
 
   constructor(private readonly deps: RemoteNetworksDeps) {
@@ -369,28 +390,24 @@ export class RemoteNetworks {
       }
       return { kind: "ready", partition, mode: existing.mode };
     }
-    if (existing !== undefined && existing.mode !== egressModeFor(target)) {
-      // The home's kind changed since this run built the listener: its
-      // destination table is the old kind's, so it is replaced, not re-armed.
-      this.retireListener(existing);
-      existing = undefined;
-    }
     const link = this.createLink(userId, target.hostId, partition);
     const support = await link.probeSupport(REMOTE_CONNECT_TIMEOUT_MS);
     if (this.disposed || this.deps.userId() !== userId) {
       link.end();
       return { kind: "unavailable" };
     }
-    if (support !== "supported") {
+    if (support === null) {
       link.end();
-      if (support === "no-session" || support === "unsupported") {
-        log.info("[remote-network] computer has no tunnel network", {
-          computer: target.label,
-        });
-        return { kind: "unsupported" };
-      }
       return { kind: "unavailable" };
     }
+    const unsupported = (): RemoteNetworkAnswer => {
+      link.end();
+      log.info("[remote-network] computer has no tunnel network", {
+        computer: target.label,
+      });
+      return { kind: "unsupported" };
+    };
+    if (support === "no-session" || !support.loopback) return unsupported();
     if (this.disposed || this.deps.userId() !== userId || link.isEnded()) {
       link.end();
       return { kind: "unavailable" };
@@ -407,13 +424,24 @@ export class RemoteNetworks {
     if (existing !== undefined && this.networks.get(partition) !== existing) {
       existing = undefined;
     }
-    if (existing !== undefined && existing.mode !== egressModeFor(afterProbe)) {
+    const mode = egressModeFor(afterProbe, support);
+    if (existing !== undefined && existing.mode !== mode) {
+      // The home's mode changed since this run built the listener: its
+      // destination table is the old mode's, so it is replaced, not re-armed.
       this.retireListener(existing);
       existing = undefined;
     }
+    if (mode === null) return unsupported();
     const network =
       existing ??
-      (await this.createNetwork(userId, afterProbe, partition, link, isolated));
+      (await this.createNetwork(
+        userId,
+        afterProbe,
+        mode,
+        partition,
+        link,
+        isolated,
+      ));
     if (network === null) {
       link.end();
       return { kind: "unavailable" };
@@ -430,7 +458,7 @@ export class RemoteNetworks {
       this.deps.userId() !== userId ||
       this.networks.get(partition) !== network ||
       liveTarget === null ||
-      egressModeFor(liveTarget) !== network.mode ||
+      egressModeFor(liveTarget, support) !== network.mode ||
       link.isEnded()
     ) {
       link.end();
@@ -516,11 +544,11 @@ export class RemoteNetworks {
   private async createNetwork(
     userId: string,
     target: RemoteHostDirectoryEntry,
+    mode: RemoteEgressMode,
     partition: string,
     link: RemoteHostLink,
     isolated: boolean,
   ): Promise<PartitionNetwork | null> {
-    const mode = egressModeFor(target);
     const networkRef: { current: PartitionNetwork | null } = { current: null };
     const newListener = (): RemoteProxyListener =>
       new RemoteProxyListener({
@@ -587,6 +615,14 @@ export class RemoteNetworks {
         partitionSession,
       );
     }
+    if (mode === "via-home") {
+      const anchor = this.trustAnchorOf(target);
+      this.viaHomeSessions.set(partitionSession, anchor);
+      anchor.read();
+      partitionSession.setCertificateVerifyProc(
+        verifyAgainstTrustAnchor(anchor),
+      );
+    }
     // Loopback is not bypassed and there is no direct fallback: every request
     // of the partition, loopback included, goes to this listener.
     const proxyReady = partitionSession.setProxy({
@@ -620,6 +656,27 @@ export class RemoteNetworks {
     this.networks.set(partition, network);
     this.networksByPort.set(port, network);
     return network;
+  }
+
+  private trustAnchorOf(target: RemoteHostDirectoryEntry): RemoteTrustAnchor {
+    const { hostId } = target;
+    const known = this.trustAnchors.get(hostId);
+    if (known !== undefined) return known.anchor;
+    const anchor = new RemoteTrustAnchor(() =>
+      this.deps.fetchTrustAnchor(hostId),
+    );
+    this.trustAnchors.set(hostId, { anchor, ownerKey: ownerKeyOf(target) });
+    return anchor;
+  }
+
+  /** A home that left the list or changed hands: its certificate goes. */
+  private forgetTrustAnchorsOfOtherOwners(): void {
+    for (const [hostId, known] of this.trustAnchors) {
+      const row = asRemoteEntry(this.deps.directory.peek(hostId));
+      if (row !== null && ownerKeyOf(row) === known.ownerKey) continue;
+      known.anchor.forget();
+      if (row !== null) known.ownerKey = ownerKeyOf(row);
+    }
   }
 
   private createLink(
@@ -681,6 +738,13 @@ export class RemoteNetworks {
 
   isRemoteSession(candidate: object): boolean {
     return this.sessions.has(candidate);
+  }
+
+  mayBeSignedByHome(candidate: object, certificatePem: string): boolean {
+    return (
+      this.viaHomeSessions.get(candidate)?.mayHaveSigned(certificatePem) ??
+      false
+    );
   }
 
   isObservedSession(candidate: object): boolean {
@@ -856,6 +920,7 @@ export class RemoteNetworks {
     hostId: string,
     partition: string,
     delta: BrowserRemotePartitionCookiesDelta,
+    justUsed: boolean,
   ): Promise<void> {
     // The partition's observer marks a removal as the jar performs it; a
     // removal is marked here too, as it is sent. Marked whether or not it can
@@ -871,6 +936,7 @@ export class RemoteNetworks {
       hostId,
       partition,
       delta,
+      justUsed,
     });
     if (sent) return Promise.resolve();
     const queued = recordPendingRemotePartitionRemovals({
@@ -937,6 +1003,7 @@ export class RemoteNetworks {
             record.hostId,
             record.partition,
             delta,
+            false,
           ),
       ),
     );
@@ -1008,9 +1075,11 @@ export class RemoteNetworks {
    * Follows main's directory after a completed read: a computer that left the
    * account's list, changed owner, or lost personal write-back eligibility ends
    * its network and disposes its cookie observer; a new relay address or key
-   * replaces its session.
+   * replaces its session. The certificate of one that left or changed owner is
+   * dropped.
    */
   followDirectory(): void {
+    this.forgetTrustAnchorsOfOtherOwners();
     for (const network of [...this.networks.values()]) {
       if (network.credential === null) {
         const currentRow = asRemoteEntry(
@@ -1184,9 +1253,10 @@ export class RemoteNetworks {
       onSiteRemoval: (site) => {
         this.siteRemovals.mark(siteRemovalKey(userId, target.hostId, site));
       },
-      emit: (delta: BrowserPrimaryProfileDelta) => {
+      isJustUsed: (site) => isSiteJustUsed(partition, site),
+      emit: (delta: BrowserPrimaryProfileDelta, _removals, justUsed) => {
         if (this.observers.get(partition)?.observer !== observer) return;
-        void this.dispatchOrQueueDelta(userId, target.hostId, partition, {
+        const observed: BrowserRemotePartitionCookiesDelta = {
           domain: delta.domain,
           cookies: delta.cookies,
           // A remote partition's removal carries no grace mark: its homes
@@ -1201,7 +1271,14 @@ export class RemoteNetworks {
           ),
           capturedAt: delta.issuedAt,
           removalId: null,
-        });
+        };
+        void this.dispatchOrQueueDelta(
+          userId,
+          target.hostId,
+          partition,
+          observed,
+          justUsed,
+        );
       },
     });
     const record: PartitionObserverRecord = {
@@ -1378,6 +1455,7 @@ export async function clearRemoteSiteForUser(
             entry.hostId,
             entry.partition,
             delta,
+            false,
           );
           return;
         }
@@ -1485,4 +1563,16 @@ export function remotePartitionProxyReady(
 
 export function isRemotePartitionSession(candidate: object): boolean {
   return active?.isRemoteSession(candidate) ?? false;
+}
+
+/**
+ * Whether a certificate Chromium refused as signed by an unknown authority is
+ * signed by this partition's machine, or may be: main has not read that
+ * machine's certificate, or read it only after the refusal.
+ */
+export function mayBeSignedByPartitionsMachine(
+  candidate: object,
+  certificatePem: string,
+): boolean {
+  return active?.mayBeSignedByHome(candidate, certificatePem) ?? false;
 }

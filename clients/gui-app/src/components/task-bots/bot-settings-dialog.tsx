@@ -74,6 +74,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
@@ -721,11 +722,13 @@ function BotSettingsFormWithConnectors(
 }
 
 function BotSettingsDeleteNote(props: {
+  readonly epicId: string;
   readonly canEdit: boolean;
   readonly note: string | null;
   readonly id: string;
 }): ReactNode {
-  if (!props.canEdit || props.note === null) return null;
+  const assistantTask = useIsAssistantTask(props.epicId);
+  if (assistantTask || !props.canEdit || props.note === null) return null;
   return (
     <p id={props.id} className="text-ui-xs text-muted-foreground">
       {props.note}
@@ -1041,7 +1044,12 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     <>
       <DialogHeader className={props.boxes.header}>
         <DialogTitle className="flex min-w-0 items-center gap-2.5">
-          <BotMascot chatId={chat.id} appearance={mascot} size="sm" />
+          <BotMascot
+            chatId={chat.id}
+            appearance={mascot}
+            taskId={epicId}
+            size="sm"
+          />
           <span className="truncate">{shownName}</span>
           <span className="sr-only">settings</span>
         </DialogTitle>
@@ -1082,6 +1090,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
                 onChange={setDescription}
               />
               <MascotField
+                taskId={epicId}
                 chatId={chat.id}
                 mascot={mascot}
                 disabled={ownLocked || !appearanceSupported}
@@ -1092,7 +1101,11 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
                 chat={chat}
                 canEditTask={canEditTask}
               />
-              <BotSkillsField taskId={epicId} chatId={chat.id} />
+              <BotSkillsField
+                taskId={epicId}
+                chatId={chat.id}
+                hostId={chat.hostId}
+              />
             </div>
           </TabsContent>
           {connectors !== null ? (
@@ -1113,6 +1126,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
             channels={connectors?.channels ?? null}
           />
           <BotSettingsDeleteNote
+            epicId={epicId}
             canEdit={canEditTask}
             note={footerNote}
             id={footerNoteId}
@@ -1154,7 +1168,10 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   );
 }
 
-/** Archive bot, Delete bot, Cancel and Save; Archive and Delete open their confirms. */
+/**
+ * Archive bot, Delete bot, Cancel and Save; Archive and Delete open their
+ * confirms. The assistant task never loses its bot, so it offers no Delete.
+ */
 function EditFooterActions(props: {
   readonly epicId: string;
   readonly opening: number;
@@ -1168,6 +1185,7 @@ function EditFooterActions(props: {
   readonly onSave: () => void;
 }): ReactNode {
   const { epicId, chat, hostId, saving } = props;
+  const assistantTask = useIsAssistantTask(epicId);
   // Each confirm keeps the button that opened it, pressed with focus or not.
   const [archiveOpener, setArchiveOpener] = useState<HTMLElement | null>(null);
   const [deleteOpener, setDeleteOpener] = useState<HTMLElement | null>(null);
@@ -1206,16 +1224,18 @@ function EditFooterActions(props: {
           disabled={saving}
           onArchive={setArchiveOpener}
         />
-        <Button
-          type="button"
-          variant="destructive-ghost"
-          size="sm"
-          aria-describedby={props.describedBy}
-          disabled={props.deleteRefused || saving}
-          onClick={(event) => setDeleteOpener(event.currentTarget)}
-        >
-          Delete bot
-        </Button>
+        {assistantTask ? null : (
+          <Button
+            type="button"
+            variant="destructive-ghost"
+            size="sm"
+            aria-describedby={props.describedBy}
+            disabled={props.deleteRefused || saving}
+            onClick={(event) => setDeleteOpener(event.currentTarget)}
+          >
+            Delete bot
+          </Button>
+        )}
       </div>
       <Button
         type="button"
@@ -1436,6 +1456,7 @@ function FieldCaption(props: { readonly children: ReactNode }): ReactNode {
  * pressed), and "Customize" for every part and colour.
  */
 function MascotField(props: {
+  readonly taskId: string;
   readonly chatId: string;
   readonly mascot: ChatAppearance;
   readonly disabled: boolean;
@@ -1449,7 +1470,12 @@ function MascotField(props: {
         Mascot
       </span>
       <div className="flex flex-wrap items-center gap-3">
-        <BotMascot chatId={props.chatId} appearance={props.mascot} size="lg" />
+        <BotMascot
+          chatId={props.chatId}
+          appearance={props.mascot}
+          taskId={props.taskId}
+          size="lg"
+        />
         <div
           role="group"
           aria-labelledby={labelId}
@@ -1469,12 +1495,14 @@ function MascotField(props: {
               <BotMascot
                 chatId={props.chatId}
                 appearance={{ ...props.mascot, color: hex }}
+                taskId={props.taskId}
                 size="sm"
               />
             </Button>
           ))}
         </div>
         <MascotEditor
+          taskId={props.taskId}
           chatId={props.chatId}
           mascot={props.mascot}
           disabled={props.disabled}

@@ -1,3 +1,4 @@
+import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   act,
   cleanup,
@@ -72,6 +73,7 @@ const SCOPE = {
   hostId: "host-a",
   servingHostId: "host-a",
   computerOutOfReach: false,
+  imageWaitsFor: null,
   hostVersion: null,
   client: null,
 };
@@ -186,7 +188,7 @@ describe("RequestQuestionCard open", () => {
     );
 
     const input = screen.getByRole("textbox", { name: "Project name" });
-    const recommended = screen.getByText("Recommended: Apollo");
+    const recommended = screen.getByText(markedLine("Recommended: Apollo"));
 
     expect(recommended.parentElement?.contains(input)).toBe(true);
     expect(input.contains(recommended)).toBe(false);
@@ -243,7 +245,7 @@ describe("RequestQuestionCard open", () => {
       ),
     );
 
-    expect(screen.getByText("Recommended: eu-west")).toBeTruthy();
+    expect(screen.getByText(markedLine("Recommended: eu-west"))).toBeTruthy();
   });
 
   it("describes the recommended option by its badge, and the others by nothing", () => {

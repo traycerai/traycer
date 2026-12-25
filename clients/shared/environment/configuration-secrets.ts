@@ -37,6 +37,10 @@ import {
   RETIRED_SECRET_CREATE_FIELDS,
   RETIRED_SECRET_ROW_FIELDS,
 } from "@traycer/protocol/host/released-wire-rows";
+import {
+  SANDBOX_SECRET_ACCESS_MODES,
+  sandboxSecretComputersSchema,
+} from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import { SANDBOX_PLAINTEXT_DISCLOSURE_VERSION } from "@traycer/protocol/host/secret-intake-catalogue";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
@@ -97,7 +101,7 @@ export function secretRemovedRefusal(
 
 /**
  * The list as the app reads it: the host's answer, with what only the app's
- * own asks add. An older authn sends neither field.
+ * own asks add. An older authn sends none of it.
  *
  * `targetCounts` counts the hosts a removal waits on and has finished with.
  * Beside it, `targets` holds only the hosts that couldn't delete their copy
@@ -108,6 +112,14 @@ const secretsListSchema = lazySchema(() =>
     secrets: z.array(
       environmentSecretSchemaV12.extend({
         currentVersionCreatedAt: z.number().optional(),
+        access: z
+          .object({
+            accessMode: z.enum(SANDBOX_SECRET_ACCESS_MODES),
+            destinationPatterns: z.array(z.string()).readonly(),
+            accessRevision: z.number().int().nonnegative(),
+          })
+          .optional(),
+        ...sandboxSecretComputersSchema.shape,
       }),
     ),
     removed: z.array(
@@ -128,6 +140,8 @@ const secretsListSchema = lazySchema(() =>
 );
 export type SecretsList = z.infer<typeof secretsListSchema>;
 export type ListedSecret = SecretsList["secrets"][number];
+/** Whether every sandbox gets a secret, and where it may be sent. */
+export type ListedSecretAccess = NonNullable<ListedSecret["access"]>;
 export type ListedSecretRemoval = SecretsList["removed"][number]["removal"];
 
 const CONSENT_NOT_OFFERED = "This consent is not offered.";
@@ -173,12 +187,30 @@ function secretOf(row: AuthnSecretRow): EnvironmentSecret {
   };
 }
 
+/** Null unless the row has all three fields: an older authn sends none. */
+export function secretAccessOf(
+  row: Pick<
+    AuthnSecretRow,
+    "accessMode" | "destinationPatterns" | "accessRevision"
+  >,
+): ListedSecretAccess | null {
+  const { accessMode, destinationPatterns, accessRevision } = row;
+  return accessMode === undefined ||
+    destinationPatterns === undefined ||
+    accessRevision === undefined
+    ? null
+    : { accessMode, destinationPatterns, accessRevision };
+}
+
 function listRowOf(row: AuthnSecretRow): ListedSecret {
   return {
     ...secretOf(row),
     variables: row.variables.map((variable) => variable.name),
     providerVariables: [...RETIRED_PROVIDER_VARIABLES],
     currentVersionCreatedAt: row.currentVersionCreatedAt,
+    access: secretAccessOf(row) ?? undefined,
+    computerRelease: row.computerRelease,
+    receivedByComputers: row.receivedByComputers,
   };
 }
 
@@ -230,7 +262,8 @@ interface SecretsAnswer extends EnvironmentAnswer {
   readonly withheld: readonly string[];
 }
 
-async function send(
+/** Takes no signal, so nothing can cancel a write. */
+function send(
   cloud: EnvironmentCloud,
   environmentId: string,
   method: EnvironmentHttpMethod,
@@ -238,12 +271,33 @@ async function send(
   body: unknown,
   secretValue: string | null,
 ): Promise<SecretsAnswer> {
+  return sendUntil(
+    cloud,
+    environmentId,
+    method,
+    suffix,
+    body,
+    secretValue,
+    null,
+  );
+}
+
+async function sendUntil(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  method: EnvironmentHttpMethod,
+  suffix: string,
+  body: unknown,
+  secretValue: string | null,
+  signal: AbortSignal | null,
+): Promise<SecretsAnswer> {
   const sent = await sendEnvironmentRequestWithBearer(
     cloud,
     "secrets",
     method,
     `${environmentPath(environmentId)}/secrets${suffix}`,
     body,
+    signal,
   );
   return {
     ...sent.answer,
@@ -279,17 +333,20 @@ function answerAs<T>(answer: SecretsAnswer, schema: z.ZodType<T>): T {
 
 const id = (value: string): string => `/${encodeURIComponent(value)}`;
 
+/** The whole list, given up once `signal` aborts. */
 export async function listSecrets(
   cloud: EnvironmentCloud,
   environmentId: string,
+  signal: AbortSignal | null,
 ): Promise<SecretsList> {
-  const answer = await send(
+  const answer = await sendUntil(
     cloud,
     environmentId,
     "GET",
     `?include=${SECRETS_LIST_INCLUDES.join(",")}&omit=${SECRETS_LIST_OMITS.join(",")}`,
     null,
     null,
+    signal,
   );
   const list = answerAs(answer, authnSecretsListSchema);
   const result = secretsListSchema.safeParse({

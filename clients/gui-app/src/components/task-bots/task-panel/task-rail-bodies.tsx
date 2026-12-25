@@ -1,10 +1,10 @@
 import { use, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
-import { addBotAction } from "@/components/task-bots/task-panel-actions";
+import { useAddBotAction } from "@/components/task-bots/task-panel-actions";
 import { Button } from "@/components/ui/button";
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { useEpicShown } from "@/lib/epic-selectors";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import {
@@ -69,7 +69,7 @@ export function BotsRailCount(props: RailBodyProps): ReactNode {
  * section is folded or a search's results stand in for the list.
  */
 export function BotsRailAdd(props: RailBodyProps): ReactNode {
-  const addBot = addBotAction;
+  const addBot = useAddBotAction(props.epicId);
   const folded = use(PanelSectionFoldedContext);
   const searching = use(TaskBotsSearchingContext)?.searching === true;
   if (addBot === null || folded || searching) return null;
@@ -92,9 +92,9 @@ function RailHeaderCount(props: {
   readonly epicId: string;
   readonly count: number;
 }): ReactNode {
-  const loaded = useEpicSnapshotLoaded();
+  const shown = useEpicShown();
   const handoff = useNewTaskHandoff(props.epicId);
-  if (!loaded && handoff === null) return null;
+  if (!shown && handoff === null) return null;
   return (
     <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
       {String(props.count)}

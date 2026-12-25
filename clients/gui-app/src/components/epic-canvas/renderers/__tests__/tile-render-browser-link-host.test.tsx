@@ -115,6 +115,7 @@ vi.mock("@/lib/browser-view/sessions/browser-sessions-session", () => ({
     sessionsHarness.openedKeys.push(args.key);
     sessionsHarness.callbacks.push(args.callbacks);
     return {
+      askMainAgain: () => undefined,
       send: (frame) => {
         sessionsHarness.sentFrames.push({
           hostId: args.key.hostId,
@@ -204,12 +205,6 @@ vi.mock("@/components/settings/host-scope/host-option-row", () => ({
 }));
 vi.mock("@/components/epic-canvas/sidebar/browser-create-picker", () => ({
   BrowserCreatePicker: () => null,
-}));
-// The Browsers header shows search only when the task has browsers, which it
-// reads from the sessions provider the picker case does not mount. Only the
-// filter's host choice is under test here.
-vi.mock("@/components/epic-canvas/sidebar/use-browser-list-model", () => ({
-  useBrowserListModel: () => ({ rows: [] }),
 }));
 // Both exports, because a `vi.mock` factory REPLACES the module: the browser
 // tile body reads `useRunnerHostOrNull` for this renderer's desktop window id,

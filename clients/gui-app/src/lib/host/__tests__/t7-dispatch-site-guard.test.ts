@@ -56,7 +56,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone History Pin",
         source: "src/components/epics/mobile/mobile-history-row.tsx",
-        evidence: "args.onSetPinned(item.epicId, !item.isPinned)",
+        evidence: "onSetPinned(item.epicId, !item.isPinned);",
       },
       {
         name: "Home Current tasks Pin",
@@ -71,20 +71,20 @@ const censusRows: ReadonlyArray<{
     sites: [
       {
         name: "Desktop History row Delete",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/use-history-selection.ts",
         evidence:
           "historyRowPeerId(listPeerId, peerId, pendingRows.get(id), false)",
         relatedEvidence: ["const deleteMutation = useEpicBatchDelete()"],
       },
       {
         name: "Desktop History bulk Delete",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/use-history-selection.ts",
         evidence: "acceptedRows: pendingRows",
       },
       {
         name: "Phone History row Delete",
         source: "src/components/epics/mobile/mobile-history-row.tsx",
-        evidence: "args.onRequestDelete([item.epicId])",
+        evidence: "onRequestDelete([item.epicId]);",
       },
     ],
   },
@@ -94,7 +94,7 @@ const censusRows: ReadonlyArray<{
     sites: [
       {
         name: "Worktree census",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/use-history-selection.ts",
         evidence:
           "useTaskDeleteWorktreeCandidates(worktreeDeleteIds, worktreeHostId)",
       },
@@ -155,9 +155,13 @@ const censusRows: ReadonlyArray<{
     sites: [
       {
         name: "Desktop History Rename",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/history-page-row.tsx",
         evidence: "useHistoryTitleRename(",
         relatedSourceEvidence: [
+          {
+            source: "src/components/epics/history-list-row.tsx",
+            evidence: "useHistoryTitleRename(",
+          },
           {
             source: "src/components/epics/history-title-rename.tsx",
             evidence: "renameEpicTitle({",
@@ -277,8 +281,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Canvas anchored thread creation",
         source: "src/components/canvas-artifact/canvas-selection-provider.tsx",
-        evidence:
-          "renderCommentDraft: () =>\n        props.viewOnly === true ? null : (\n          <AnchoredDraftPopover",
+        evidence: "renderCommentDraft: () => (\n        <AnchoredDraftPopover",
       },
     ],
   },
@@ -534,8 +537,8 @@ const dispatchSites: readonly DispatchSite[] = censusRows.flatMap((row) =>
 
 const dispatchExceptions = [
   {
-    name: "History navigation from the mobile drawer",
-    source: "src/components/layout/shell/mobile-nav-drawer.tsx",
+    name: "History navigation from the phone task list",
+    source: "src/components/layout/shell/sidebar-task-history.tsx",
     evidence: "openEpicFromList(navigate, item.epicId",
     reason: "This opens a History route and dispatches no write RPC.",
   },
@@ -1160,6 +1163,9 @@ describe("T7 task-write dispatch census", () => {
   it("keeps History and no-handle title routes outside the task session queue", () => {
     for (const path of [
       "src/components/epics/epics-list-panel.tsx",
+      "src/components/epics/history-list-row.tsx",
+      "src/components/epics/history-page-row.tsx",
+      "src/components/epics/use-history-selection.ts",
       "src/components/epics/mobile/mobile-history-row.tsx",
       "src/components/epics/history-title-rename.tsx",
       "src/hooks/epic/use-epic-title-mutation.ts",

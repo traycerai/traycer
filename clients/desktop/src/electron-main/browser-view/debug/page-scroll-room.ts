@@ -30,6 +30,7 @@ export const SCROLL_ROOM = String.raw`
     const [moves, diagonal] = parts.length === 16 ? [12, 5] : [4, 3];
     return parts.slice(0, moves).every((part, index) => (index % diagonal === 0 ? part > 0 : part === 0));
   };
+  /** Whether the box's touch-action leaves a drag this way to the browser. */
   const takesPan = (style, vertical, forward) => {
     const action = style.touchAction || "auto";
     const pans = vertical ? ["pan-y", forward ? "pan-down" : "pan-up"] : ["pan-x", forward ? "pan-right" : "pan-left"];
@@ -65,12 +66,21 @@ export const SCROLL_ROOM = String.raw`
     if (at <= -1) return forward || most + at >= 1;
     return forward || !startsAtZero(el, view, vertical);
   };
-  /** Whether a drag that comes to this box may end here. */
+  /** What such an element shows is not in this page. */
+  const isFrame = (node) => ["iframe", "frame", "embed", "object", "fencedframe"].includes(node.localName);
+  /** Whether a drag that comes to this box is certain to scroll it. */
+  const isSureToScroll = (el, view, vertical, forward) =>
+    takesPan(view.getComputedStyle(el), vertical, forward) &&
+    ["auto", "scroll"].includes(flowOf(el, view, vertical)) &&
+    hasRoom(el, view, vertical, forward) &&
+    startsAtZero(el, view, vertical);
+  /** Whether a drag that comes to this box, and is the browser's, may end here. */
   const mayKeep = (el, view, vertical, forward) => {
     const style = view.getComputedStyle(el);
-    if (!isPlain(style) || !takesPan(style, vertical, forward)) return true;
+    if (!isPlain(style)) return true;
     const axis = vertical ? "Y" : "X";
-    if (el.localName === "input" && (el.type === "range" || hasRoom(el, view, vertical, forward))) return true;
+    // A slider never scrolls. The box in it takes the drags along its track, by its touch-action.
+    if (el.localName === "input" && el.type !== "range" && hasRoom(el, view, vertical, forward)) return true;
     if (el.localName === "details") {
       const content = view.getComputedStyle(el, "::details-content");
       if (!isPlain(content) || !["visible", "hidden", "clip"].includes(content["overflow" + axis])) return true;
@@ -112,15 +122,22 @@ const listSchema = z.object({
 });
 const describedSchema = z.object({
   node: z.object({
-    shadowRoots: z.array(z.unknown()).optional(),
+    shadowRoots: z
+      .array(
+        z.object({ backendNodeId: z.number(), shadowRootType: z.string() }),
+      )
+      .optional(),
     frameId: z.string().optional(),
   }),
 });
-/** The way outward from a node, once nothing on it hides from the page script. */
-export interface SureWay {
+/** A way outward, with the closed shadow roots around what is slotted there. */
+export interface OutwardWay {
   readonly sessionId: string | undefined;
   readonly nodeId: string;
   readonly hostsId: string;
+  /** Whether nothing on it hides from the page script. */
+  readonly isSure: boolean;
+  readonly closedRoots: readonly number[];
 }
 
 /** Null when the page doesn't answer. */
@@ -137,13 +154,13 @@ type AskPage = (
  * Nor does a script get past a frame of another origin, though its process may
  * hold the page around it too. With `rootFrameId` the way has to end there.
  */
-export async function sureWay(
+export async function wayOutward(
   ask: AskPage,
   node: Record<string, unknown>,
   sessionId: string | undefined,
   rootFrameId: string | null,
   objectGroup: string,
-): Promise<SureWay | null> {
+): Promise<OutwardWay | null> {
   // What the finger before this one was asked about.
   void ask("Runtime.releaseObjectGroup", { objectGroup }, sessionId);
   const nodeId = objectIdOf(
@@ -186,13 +203,19 @@ export async function sureWay(
       ),
   );
   const hosts = described.map((answer) => describedSchema.safeParse(answer));
-  const isSure = hosts.every(
-    ({ data }) =>
-      data !== undefined && (data.node.shadowRoots ?? []).length === 0,
-  );
+  if (!hosts.every(({ success }) => success)) return null;
+  const roots = hosts.flatMap(({ data }) => data?.node.shadowRoots ?? []);
   const endsIn = hosts.at(-1)?.data?.node.frameId;
   if (rootFrameId !== null && endsIn !== rootFrameId) return null;
-  return isSure ? { sessionId, nodeId, hostsId } : null;
+  return {
+    sessionId,
+    nodeId,
+    hostsId,
+    isSure: roots.length === 0,
+    closedRoots: roots
+      .filter(({ shadowRootType }) => shadowRootType === "closed")
+      .map(({ backendNodeId: id }) => id),
+  };
 }
 
 function objectIdOf(remote: unknown): string | null {

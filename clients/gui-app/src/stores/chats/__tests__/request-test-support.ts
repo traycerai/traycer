@@ -175,12 +175,22 @@ export interface RequestSession {
   readonly handle: ChatSessionStoreHandle;
   /** Every frame the store put on the wire. */
   readonly sent: ChatSubscribeClientFrame[];
+  /**
+   * What the double's line says about saved secrets: whether it carries
+   * `requestSecretSaved` (no until a test says so), and the snapshot's
+   * `environmentSecretsUsable` (null leaves it out, as an older host does).
+   */
+  readonly line: { secretSaved: boolean; secretsUsable: boolean | null };
   callbacks(): ChatStreamCallbacks;
 }
 
 /** A real chat store on a stream double that records what it is sent. */
 export function openRequestSession(requestsSupported: boolean): RequestSession {
   const sent: ChatSubscribeClientFrame[] = [];
+  const line: RequestSession["line"] = {
+    secretSaved: false,
+    secretsUsable: null,
+  };
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -201,6 +211,7 @@ export function openRequestSession(requestsSupported: boolean): RequestSession {
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => false,
         requestsProtocolSupported: () => requestsSupported,
+        secretSavedProtocolSupported: () => line.secretSaved,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
@@ -211,6 +222,7 @@ export function openRequestSession(requestsSupported: boolean): RequestSession {
   return {
     handle,
     sent,
+    line,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;
@@ -225,13 +237,20 @@ export function seatRequests(
   requests: ReadonlyArray<ChatRequest>,
 ): void {
   session.callbacks().onConnectionStatus("open", null, null, null);
-  session
-    .callbacks()
-    .onWindowedSnapshot(windowedSnapshotWith(REQUEST_IDS, access, requests));
+  const frame = windowedSnapshotWith(REQUEST_IDS, access, requests);
+  const usable = session.line.secretsUsable;
+  session.callbacks().onWindowedSnapshot(
+    usable === null
+      ? frame
+      : {
+          ...frame,
+          snapshot: { ...frame.snapshot, environmentSecretsUsable: usable },
+        },
+  );
 }
 
 /** A hydrated, empty windowed snapshot carrying `pendingRequests`. */
-function windowedSnapshotWith(
+export function windowedSnapshotWith(
   ids: {
     readonly epicId: string;
     readonly chatId: string;

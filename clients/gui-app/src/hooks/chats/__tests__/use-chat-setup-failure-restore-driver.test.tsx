@@ -20,6 +20,7 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * The setup driver puts a send back in the composer when worktree setup fails
@@ -108,7 +109,7 @@ function send(
   taken: boolean,
 ): SentChatMessageAction {
   const sent = harness.handle.store.getState().sendMessage({
-    content: CONTENT,
+    content: sendable(CONTENT),
     sender: { type: "user", userId: IDENTITY.userId },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(CONTENT),

@@ -168,6 +168,7 @@ function props(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: "chat-1",
       isActive: true,
@@ -270,7 +271,7 @@ describe("the composer of a chat on a resting sandbox", () => {
   });
 
   it.each([false, true])(
-    "keeps only a resting-copy owner sendable without live workspace controls (viewer: %s)",
+    "keeps only a resting-copy owner sendable, under the row the tile gives (viewer: %s)",
     (isViewer) => {
       const onClone = vi.fn();
       const interactionProps = props(
@@ -296,6 +297,7 @@ describe("the composer of a chat on a resting sandbox", () => {
         expect(screen.queryByTestId("composer-stub")).toBeNull();
         expect(composerProps).toEqual([]);
         expect(screen.getByText("Read-only viewer.")).toBeTruthy();
+        expect(screen.getByTestId("host-workspace-selector")).toBeTruthy();
         fireEvent.click(screen.getByRole("button", { name: "Clone" }));
         expect(onClone).toHaveBeenCalledTimes(1);
         return;
@@ -305,7 +307,7 @@ describe("the composer of a chat on a resting sandbox", () => {
       expect(lastComposer()).toMatchObject({
         sendDisabled: false,
         hint: null,
-        hasWorkspaceControls: false,
+        hasWorkspaceControls: true,
       });
     },
   );
@@ -331,7 +333,7 @@ describe("the composer of a chat on a resting sandbox", () => {
     expect(composerProps).toEqual([]);
   });
 
-  it("keeps a queue edit that was already open blocked on a resting sandbox, so Save cannot send a duplicate, while Cancel edit stays", () => {
+  it("keeps an open queue edit on a resting sandbox, with Send on to start it and Cancel edit there", () => {
     const editing: OpenChatQueuedPromptItem = {
       kind: "prompt",
       queueItemId: "queue-edit-1",
@@ -369,11 +371,10 @@ describe("the composer of a chat on a resting sandbox", () => {
 
     expect(lastComposer()).toMatchObject({
       editingQueueItemId: "queue-edit-1",
-      sendDisabled: true,
+      sendDisabled: false,
+      hint: null,
       canCancelEdit: true,
-      hasWorkspaceControls: false,
     });
-    expect(lastComposer()?.hint).not.toBeNull();
   });
 });
 

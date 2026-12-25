@@ -11,6 +11,11 @@ import { TILE_KIND_BLANK } from "@/stores/epics/canvas/tile-kinds";
 export const EPIC_ID = "chat-scroll-model";
 export const TASK_ID = "chat-scroll-model-chat";
 
+/**
+ * `intact` conceals a chat as the app does: `StableTileSurfaceHost` keeps the
+ * box of every hosted chat. `collapse` puts it under `display:none`, which in
+ * the app only happens to the tab of a conversation between two bots.
+ */
 export type HideKind = "none" | "intact" | "collapse";
 
 /** Registers the tile instance on a canvas, so an unmount reads as a live
@@ -101,10 +106,16 @@ export interface SliceIntegrityReport {
   readonly frames: number;
   readonly emptyHydratedRows: readonly string[];
   readonly followWithZeroRows: readonly string[];
+  /** Follow granted at the bottom of a slice that is not the chat's tail, or
+   *  a screen or more above the end. */
+  readonly followAwayFromEnd: readonly string[];
 }
 
 export interface ChatScrollModelProbe {
   watchSliceIntegrity?: () => () => SliceIntegrityReport;
+  /** Whether the slice the list holds ends in the chat's last row. Windowed
+   *  line only, with `?sliceIntegrity=1`. */
+  listHoldsLastRow?: () => boolean;
   /** `legacy`: every row hydrated. `windowed`: production's line. */
   line: () => "legacy" | "windowed";
   /** One streamed token into the last reply. */

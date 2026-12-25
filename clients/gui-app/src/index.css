@@ -4,6 +4,7 @@
 @import "@fontsource-variable/figtree";
 @import "./editor-core/styles/editor.css";
 @import "./styles/usage-analytics-chart.css";
+@import "./styles/caret-rest.css";
 @import "./styles/image-preview.css";
 @import "./styles/theme-fallback.css";
 @import "./styles/theme-surfaces.css";
@@ -21,7 +22,7 @@
 /* A phone on its side: too short for what stacks comfortably upright. */
 @custom-variant short-landscape (@media (max-height: 560px) and (orientation: landscape));
 @plugin "tailwindcss-animate";
-@plugin "@tailwindcss/typography";
+@plugin "../vite/tailwindcss-typography.ts";
 
 /* In-progress "thinking" indicator: a foreground highlight sweeps across the
    muted verb text, alongside a 3-dot typing loader. The STATIC half lives
@@ -409,6 +410,29 @@
 
 @media (prefers-reduced-motion: reduce) {
   .skill-row-added {
+    animation: none;
+  }
+}
+
+/* A connector row that has just connected: a success tint that holds, then
+   fades. With no motion there is none, because the row says it connected. */
+@keyframes connector-row-connected {
+  0%,
+  40% {
+    background-color: color-mix(in srgb, var(--color-success) 14%, transparent);
+  }
+}
+
+.connector-row-connected {
+  animation: connector-row-connected 2.4s ease-out;
+}
+
+:root[data-reduce-panel-motion] .connector-row-connected {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connector-row-connected {
     animation: none;
   }
 }
@@ -890,6 +914,16 @@
   syntax: "<number>";
   inherits: false;
   initial-value: 1;
+}
+
+/* How much of a chat's foot the message box covers, on the list's scroller
+   (chat-timeline.tsx). It changes with each line the box grows by; inherited,
+   it would restyle every element of the chat. What stands inside the list and
+   needs it reads `TranscriptEndInsetContext`. */
+@property --transcript-end-inset {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
 }
 
 /* Animated per element that wears the glow; the bridge's arcs inherit it. */
@@ -1620,6 +1654,15 @@ html[data-chips-as-twins]
   background: linear-gradient(var(--background), var(--background)) Canvas;
 }
 
+/*
+ * `bg-background` for a surface that floats over other content: a custom
+ * theme's background can be see-through, so it is painted on the page colour of
+ * its scheme. Pair it with `text-foreground`.
+ */
+@utility opaque-background {
+  background: linear-gradient(var(--background), var(--background)) Canvas;
+}
+
 :root.dark {
   --press-scrim: #ffffff1a;
 }
@@ -1709,6 +1752,15 @@ html[data-chips-as-twins]
 /* Bottom sheets that follow the keyboard use the same curve as the shell. */
 .traycer-native-keyboard [data-slot="sheet-content"][data-side="bottom"] {
   transition: bottom 250ms cubic-bezier(0.38, 0.7, 0.125, 1);
+}
+
+/* The same for a drawer, beside the transition `vaul` closes and drags with. */
+.traycer-native-keyboard
+  [data-slot="drawer-content"][data-vaul-drawer-direction="bottom"] {
+  transition:
+    transform 0.5s cubic-bezier(0.32, 0.72, 0, 1),
+    bottom 250ms cubic-bezier(0.38, 0.7, 0.125, 1),
+    height 250ms cubic-bezier(0.38, 0.7, 0.125, 1);
 }
 
 @theme inline {
@@ -2341,4 +2393,15 @@ html[data-chips-as-twins]
 .react-flow__edge:focus-visible .react-flow__edge-path {
   stroke: var(--ring);
   stroke-width: 2;
+}
+
+/*
+ * A line an ellipsis cuts, while the find bar's current match is in it
+ * (`chat-find-highlighter.ts`): the match can be in the part that is cut.
+ */
+[data-find-whole-line] {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-line-clamp: none;
 }

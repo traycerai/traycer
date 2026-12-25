@@ -8,7 +8,10 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
-import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
+import {
+  conversationSideOf,
+  useCourierExchangePeers,
+} from "@/components/courier/use-courier-exchange-peers";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import type { ToolSegment } from "@/stores/composer/chat-store";
@@ -19,7 +22,11 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  applyChatRecordRefUpsert,
+  EMPTY_CHAT_RECORD_REFS,
+} from "@/stores/epics/open-epic/chat-record-refs";
 import type { ChatRecordRefs } from "@/stores/epics/open-epic/chat-record-refs";
 
 let teammateBots: ReadonlyArray<TeammateTaskBot> = [];
@@ -87,6 +94,15 @@ function setup(
   if (handle === null) throw new Error("task missing");
   handle.store.setState({ chatRecordRefs });
   handleHostIds.set(handle, "host-a");
+  return { result: mountPeers(handle, chatId, botChatId), handle };
+}
+
+/** One conversation's hook on a warm task. */
+function mountPeers(
+  handle: OpenEpicStoreHandle,
+  chatId: string,
+  botChatId: string,
+) {
   const scope = {
     taskId: TASK,
     chatId,
@@ -96,7 +112,7 @@ function setup(
     botTitle: "Own bot",
     canCreateThread: true,
   };
-  const { result } = renderHook(() => useCourierExchangePeers(), {
+  return renderHook(() => useCourierExchangePeers(), {
     wrapper: ({ children }) => (
       <EpicSessionContext value={handle}>
         <CourierChatScopeContext value={scope}>
@@ -106,8 +122,55 @@ function setup(
         </CourierChatScopeContext>
       </EpicSessionContext>
     ),
+  }).result;
+}
+
+/** A conversation of each of two bots on one task, with a third bot both list. */
+function setupTwoBots() {
+  const own = setup(BOT, BOT, [
+    chatProjection("third-bot", { chatKind: "bot", title: "Third bot" }),
+    chatProjection("third-thread", {
+      chatKind: "thread",
+      threadOf: "third-bot",
+      title: "Third thread",
+    }),
+  ]);
+  return {
+    handle: own.handle,
+    own: own.result,
+    other: mountPeers(own.handle, "other-bot", "other-bot"),
+  };
+}
+
+/** Counts the reads of one real chat row's kind: a walk of the chats reads it. */
+function countKindReads(
+  handle: OpenEpicStoreHandle,
+  chatId: string,
+): () => number {
+  const row = handle.store.getState().chats.byId[chatId];
+  const kind = row.chatKind;
+  let reads = 0;
+  Object.defineProperty(row, "chatKind", {
+    configurable: true,
+    enumerable: true,
+    get: () => {
+      reads += 1;
+      return kind;
+    },
   });
-  return { result, handle };
+  return () => reads;
+}
+
+function recordRow(chatId: string, ownerUserId: string, originHostId: string) {
+  return {
+    chatId,
+    ownerUserId,
+    originHostId,
+    ownerEpoch: 0,
+    title: "Recorded",
+    pendingMove: false,
+    runSettingsSummary: null,
+  };
 }
 
 describe("useCourierExchangePeers", () => {
@@ -234,6 +297,128 @@ describe("useCourierExchangePeers", () => {
     const local = setup(BOT, BOT, [shared, sharedThread]).result.current;
     expect(local.get("shared-bot")).toBe("shared-bot");
     expect(local.get("shared-thread")).toBe("shared-bot");
+  });
+
+  it("gives each mounted conversation its own peers, and reads no chat again for an unrelated write", () => {
+    const { handle, own, other } = setupTwoBots();
+    expect(own.current.get("other-thread")).toBe("other-bot");
+    expect(own.current.get(THREAD)).toBe(THREAD);
+    expect(own.current.has(BOT)).toBe(false);
+    expect(other.current.get("other-thread")).toBe("other-thread");
+    expect(other.current.get(THREAD)).toBe(BOT);
+    expect(other.current.has("other-bot")).toBe(false);
+    const reads = countKindReads(handle, "third-bot");
+
+    act(() => {
+      handle.store.setState((state) => ({
+        epic: { ...state.epic, title: "Renamed task" },
+      }));
+    });
+
+    expect(reads()).toBe(0);
+  });
+
+  it("reads no chat kind again and keeps each map when a record update restates an owner", () => {
+    chatRecordRefs = applyChatRecordRefUpsert(
+      EMPTY_CHAT_RECORD_REFS,
+      recordRow("third-bot", "owner-a", "host-a"),
+      false,
+    );
+    const { handle, own, other } = setupTwoBots();
+    const held = [own.current, other.current];
+    const reads = countKindReads(handle, "third-bot");
+
+    act(() => {
+      handle.store.setState((state) => ({
+        chatRecordRefs: applyChatRecordRefUpsert(
+          state.chatRecordRefs,
+          recordRow("third-bot", "owner-a", "host-a"),
+          false,
+        ),
+      }));
+    });
+
+    expect(reads()).toBe(0);
+    expect(own.current).toBe(held[0]);
+    expect(other.current).toBe(held[1]);
+  });
+
+  it("removes a bot and its thread from every conversation once a second owner is recorded", () => {
+    chatRecordRefs = applyChatRecordRefUpsert(
+      EMPTY_CHAT_RECORD_REFS,
+      recordRow("third-bot", "owner-a", "host-a"),
+      false,
+    );
+    const { handle, own, other } = setupTwoBots();
+    for (const peers of [own.current, other.current]) {
+      expect(peers.has("third-bot")).toBe(true);
+      expect(peers.has("third-thread")).toBe(true);
+    }
+
+    act(() => {
+      handle.store.setState((state) => ({
+        chatRecordRefs: applyChatRecordRefUpsert(
+          state.chatRecordRefs,
+          recordRow("third-bot", "owner-b", "host-b"),
+          false,
+        ),
+      }));
+    });
+
+    for (const peers of [own.current, other.current]) {
+      expect(peers.has("third-bot")).toBe(false);
+      expect(peers.has("third-thread")).toBe(false);
+    }
+  });
+
+  it("keeps naming the conversation's own threads once its bot has a second owner", () => {
+    chatRecordRefs = applyChatRecordRefUpsert(
+      EMPTY_CHAT_RECORD_REFS,
+      recordRow("third-bot", "owner-a", "host-a"),
+      false,
+    );
+    const { handle, other } = setupTwoBots();
+    const own = mountPeers(handle, "third-bot", "third-bot");
+
+    act(() => {
+      handle.store.setState((state) => ({
+        chatRecordRefs: applyChatRecordRefUpsert(
+          state.chatRecordRefs,
+          recordRow("third-bot", "owner-b", "host-b"),
+          false,
+        ),
+      }));
+    });
+
+    expect(own.current.get("third-thread")).toBe("third-thread");
+    expect(other.current.has("third-thread")).toBe(false);
+    expect(
+      conversationSideOf(handle.store.getState(), "third-bot", BOT),
+    ).toEqual(["third-bot"]);
+  });
+
+  it("keeps each conversation's map when a worker joins the task", () => {
+    const { handle, own, other } = setupTwoBots();
+    const held = [own.current, other.current];
+
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          allIds: [...state.chats.allIds, "late-worker"],
+          byId: {
+            ...state.chats.byId,
+            "late-worker": chatProjection("late-worker", {
+              chatKind: "agent",
+              parentId: BOT,
+              title: "Late worker",
+            }),
+          },
+        },
+      }));
+    });
+
+    expect(own.current).toBe(held[0]);
+    expect(other.current).toBe(held[1]);
   });
 
   it("does not name a local worker that shares an id with a teammate bot", () => {

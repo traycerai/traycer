@@ -92,7 +92,10 @@ const stableMocks = vi.hoisted(() => {
       checking: false,
       errored: false,
     },
-    cloudTasksResult: { tasks: [] },
+    cloudTasksResult: {
+      tasks: [],
+      refetchOnScreen: () => Promise.resolve(undefined),
+    },
     worktreeResult: { rows: [] },
     terminalResult: {
       data: undefined,
@@ -445,7 +448,7 @@ describe("useMentionItems mounted publication", () => {
     await waitFor(() => expect(mentionDirectory.subscribed).toBe(false));
   });
 
-  it("lists Hosts once, after Artifacts and before the workspace categories", async () => {
+  it("lists Hosts once, after Artifacts and Task and before the workspace categories", async () => {
     mentionDirectory.data = [
       { hostId: "studio-1", label: "Studio", kind: "personal" },
     ];
@@ -455,12 +458,12 @@ describe("useMentionItems mounted publication", () => {
     await waitFor(() => {
       expect(pickerStore.getState().items.map((item) => item.id)).toEqual([
         "provider:artifacts",
+        "provider:epic",
         "provider:hosts",
         "provider:files",
         "provider:folders",
         "provider:worktree",
         "provider:git",
-        "provider:epic",
       ]);
     });
   });

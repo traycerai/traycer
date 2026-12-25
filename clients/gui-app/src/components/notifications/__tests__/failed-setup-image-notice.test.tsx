@@ -39,11 +39,18 @@ import { useNotificationEventsStore } from "@/stores/notifications/notification-
 import { useNotificationOpeningStore } from "@/stores/notifications/notification-opening-store";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
+import { activationPayloadFromPushData } from "../../../../../mobile/src/push-registration";
 import { commentEntry, publishCloudRows } from "./collaboration-feed-fixture";
 
 interface Navigation {
   readonly replace: boolean;
   readonly params: { readonly epicId: string } | undefined;
+  readonly search:
+    | {
+        readonly focusArtifactId: string | undefined;
+        readonly focusTileInstanceId: string | undefined;
+      }
+    | undefined;
 }
 
 const seams = vi.hoisted(() => ({
@@ -137,9 +144,37 @@ function pressDesktopAlert(): void {
   });
 }
 
+/** A tap on the phone's alert, from the data the alert service sent with it. */
+function tapPhoneAlert(alert: {
+  readonly epicId: string | null;
+  readonly chatId: string | null;
+  readonly setupOs: string;
+}): void {
+  act(() => {
+    useNotificationEventsStore.getState().recordClick(
+      activationPayloadFromPushData({
+        entryId: "setup-failed-1",
+        epicId: alert.epicId,
+        chatId: alert.chatId,
+        setupEnvironmentId: "env-1",
+        setupOs: alert.setupOs,
+      }),
+    );
+  });
+}
+
+/**
+ * Where to press, and what a found chat opens as. A phone alert names no
+ * computer, so its task opens and is asked to show the chat.
+ */
 const PRESSES = [
-  ["the list", () => pressInList(NOTICE_ID)],
-  ["a desktop system alert", pressDesktopAlert],
+  ["the list", () => pressInList(NOTICE_ID), "chat-1 on host-B"],
+  ["a desktop system alert", pressDesktopAlert, "chat-1 on host-B"],
+  [
+    "a phone alert",
+    () => tapPhoneAlert({ ...ORIGIN, setupOs: "windows" }),
+    "chat-1 in its task",
+  ],
 ] as const;
 
 async function elapse(ms: number): Promise<void> {
@@ -153,10 +188,21 @@ function opened(): readonly string[] {
     .flatMap((tile) =>
       tile?.type === "chat" ? [`${tile.id} on ${tile.hostId}`] : [],
     );
+  const asked = seams.navigate.mock.calls.flatMap(([{ replace, search }]) =>
+    !replace &&
+    search?.focusArtifactId !== undefined &&
+    search.focusTileInstanceId === undefined
+      ? [`${search.focusArtifactId} in its task`]
+      : [],
+  );
   const setup = useSandboxesPageStore.getState().requestedConfiguration;
-  return setup === null
-    ? chats
-    : [...chats, `${useSettingsSectionStore.getState().section} settings`];
+  return [
+    ...chats,
+    ...asked,
+    ...(setup === null
+      ? []
+      : [`${useSettingsSectionStore.getState().section} settings`]),
+  ];
 }
 
 /** The tasks navigated to, leaving out the replaces that tidy the address after. */
@@ -248,14 +294,14 @@ describe("opening the notice of a setup image that did not build", () => {
     vi.useRealTimers();
   });
 
-  describe.each(PRESSES)("from %s", (_label, press) => {
+  describe.each(PRESSES)("from %s", (_label, press, chat) => {
     it("opens the chat when it is still there", async () => {
       askTitle.mockReturnValue(FOUND);
       press();
       await elapse(CHAT_GONE_WAIT_MS - 1);
 
       expect(titleRequests()).toEqual([{ taskId: "epic-1", chatId: "chat-1" }]);
-      expect(opened()).toEqual(["chat-1 on host-B"]);
+      expect(opened()).toEqual([chat]);
     });
 
     it("opens the setup at that build when the chat is gone", async () => {
@@ -278,7 +324,7 @@ describe("opening the notice of a setup image that did not build", () => {
       expect(opened()).toEqual([]);
 
       await elapse(1);
-      expect(opened()).toEqual(["chat-1 on host-B"]);
+      expect(opened()).toEqual([chat]);
     });
 
     it("opens the chat at once on a computer that cannot say", async () => {
@@ -295,8 +341,22 @@ describe("opening the notice of a setup image that did not build", () => {
       await elapse(CHAT_GONE_WAIT_MS - 1);
 
       expect(titleRequests()).toHaveLength(1);
-      expect(opened()).toEqual(["chat-1 on host-B"]);
+      expect(opened()).toEqual([chat]);
     });
+  });
+
+  it("opens the setup at once from a phone alert that names no chat", () => {
+    tapPhoneAlert({ epicId: null, chatId: null, setupOs: "windows" });
+
+    expect(opened()).toEqual(["sandboxes settings"]);
+    expect(titleRequests()).toEqual([]);
+  });
+
+  it("opens the chat at once from a phone alert naming a system it does not know", () => {
+    tapPhoneAlert({ ...ORIGIN, setupOs: "plan9" });
+
+    expect(opened()).toEqual(["chat-1 in its task"]);
+    expect(titleRequests()).toEqual([]);
   });
 
   it("shows dots on the row and keeps the list open until the answer", async () => {
@@ -358,5 +418,6 @@ describe("opening the notice of a setup image that did not build", () => {
     await elapse(CHAT_GONE_WAIT_MS);
 
     expect(seams.navigate).not.toHaveBeenCalled();
+    expect(opened()).toEqual([]);
   });
 });

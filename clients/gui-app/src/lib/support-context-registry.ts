@@ -1,5 +1,8 @@
 import { create } from "zustand";
-import type { SupportEnvironmentSection } from "@/lib/support-environment-section";
+import type {
+  SupportEnvironmentRotation,
+  SupportEnvironmentSection,
+} from "@/lib/support-environment-section";
 
 /**
  * Availability of one captured field. `known` is a fresh, currently-observed
@@ -79,6 +82,25 @@ export const EMPTY_SUPPORT_CONTEXT_SNAPSHOT: SupportContextSnapshot = {
   providerVersion: UNAVAILABLE,
 };
 
+/** The computer the environment section is about, and the environment it runs. */
+export interface SupportReportedEnvironment {
+  readonly hostId: string;
+  readonly environmentId: string;
+}
+
+/** What an open report has read so far of a computer's replaced secrets. */
+export interface SupportReportedRotations {
+  readonly hostId: string;
+  readonly environmentId: string;
+  readonly rotations: readonly SupportEnvironmentRotation[];
+}
+
+/** The environment bound to an open report whose environment resolved after open. */
+interface SupportBoundDraftEnvironment {
+  readonly draftId: number;
+  readonly environmentId: string;
+}
+
 interface SupportContextRegistryState {
   readonly snapshot: SupportContextSnapshot;
   readonly setSnapshot: (patch: Partial<SupportContextSnapshot>) => void;
@@ -91,6 +113,12 @@ interface SupportContextRegistryState {
   readonly setEnvironment: (
     environment: CapturedField<SupportEnvironmentSection>,
   ) => void;
+  /** Null until a computer has named its environment. Kept past a crash. */
+  readonly reportedEnvironment: SupportReportedEnvironment | null;
+  /** Null while no report is open, and until its first read answers. */
+  readonly reportedRotations: SupportReportedRotations | null;
+  /** Null unless the open report bound its environment after opening. */
+  readonly boundDraftEnvironment: SupportBoundDraftEnvironment | null;
 }
 
 /**
@@ -113,6 +141,9 @@ export const useSupportContextRegistry = create<SupportContextRegistryState>(
     setEnvironment: (environment) => {
       set({ environment });
     },
+    reportedEnvironment: null,
+    reportedRotations: null,
+    boundDraftEnvironment: null,
   }),
 );
 
@@ -141,10 +172,47 @@ export function setSupportEnvironmentSection(
   useSupportContextRegistry.getState().setEnvironment(environment);
 }
 
+export function getSupportReportedEnvironment(): SupportReportedEnvironment | null {
+  return useSupportContextRegistry.getState().reportedEnvironment;
+}
+
+export function setSupportReportedEnvironment(
+  reportedEnvironment: SupportReportedEnvironment,
+): void {
+  useSupportContextRegistry.setState({ reportedEnvironment });
+}
+
+export function getSupportReportedRotations(): SupportReportedRotations | null {
+  return useSupportContextRegistry.getState().reportedRotations;
+}
+
+export function setSupportReportedRotations(
+  reportedRotations: SupportReportedRotations | null,
+): void {
+  useSupportContextRegistry.setState({ reportedRotations });
+}
+
+export function setSupportBoundDraftEnvironment(
+  boundDraftEnvironment: SupportBoundDraftEnvironment,
+): void {
+  useSupportContextRegistry.setState({ boundDraftEnvironment });
+}
+
+export function clearSupportBoundDraftEnvironment(draftId: number): void {
+  useSupportContextRegistry.setState((state) =>
+    state.boundDraftEnvironment?.draftId === draftId
+      ? { boundDraftEnvironment: null }
+      : state,
+  );
+}
+
 /** Test-only reset back to the all-`unavailable` initial state. */
 export function __resetSupportContextRegistryForTests(): void {
   useSupportContextRegistry.setState({
     snapshot: EMPTY_SUPPORT_CONTEXT_SNAPSHOT,
     environment: UNAVAILABLE,
+    reportedEnvironment: null,
+    reportedRotations: null,
+    boundDraftEnvironment: null,
   });
 }

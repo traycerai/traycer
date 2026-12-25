@@ -31,6 +31,20 @@ export type HostedTileViewTabKind = Extract<TabRef["kind"], "epic" | "draft">;
 
 export const HOSTED_TILE_RECORD_SELECTOR = `[${HOSTED_TILE_INSTANCE_ID_ATTRIBUTE}]`;
 
+/**
+ * Whether `element` is in a hosted chat that is hidden, in either way a record
+ * hides (`StableTileSurfaceHost`): one that rests leaves no trace in its
+ * descendants' computed style. The record's own `aria-hidden` answers, not any
+ * ancestor's, which a dialog sets on the whole app.
+ */
+export function inHiddenChatRecord(element: Element): boolean {
+  return (
+    element
+      .closest(HOSTED_TILE_RECORD_SELECTOR)
+      ?.getAttribute("aria-hidden") === "true"
+  );
+}
+
 export interface HostedTileOwnership {
   readonly instanceId: string;
   readonly paneId: string;

@@ -41,8 +41,12 @@ export function listedCloneSession(epicId: string) {
   return session;
 }
 
-/** A real target requester with the source deliberately offline. */
-export function listedCloneComputer(hostId: string, viewer: string) {
+/** The one computer the app lists, which answers `viewer` through `messenger`. */
+export function listedComputer(
+  hostId: string,
+  viewer: string,
+  messenger: IHostMessenger<HostRpcRegistry>,
+) {
   const entry: HostDirectoryEntry = {
     hostId,
     label: hostId,
@@ -55,12 +59,33 @@ export function listedCloneComputer(hostId: string, viewer: string) {
     onChange: () => ({ dispose() {} }),
     getLocalHostId: () => null,
     getLocalEntry: () => null,
+    knownHostIds: () => [entry.hostId],
     list: () => Promise.resolve([entry]),
     findById: (id: string) => (id === hostId ? entry : null),
     refresh: () => Promise.resolve([entry]),
     refreshForEra: () => Promise.resolve([entry]),
     invalidateInFlightRefresh: () => undefined,
   };
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    messenger,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: directory.findById,
+  });
+  const base = createAuthenticatedUserFixture(undefined);
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "token",
+      user: { ...base, user: { ...base.user, id: viewer } },
+    }),
+  );
+  return { hostId, spine, directory, requester: spine.createRequester(entry) };
+}
+
+/** A real target requester with the source deliberately offline. */
+export function listedCloneComputer(hostId: string, viewer: string) {
   const requests: CreateChatRequestV18[] = [];
   const retried = Promise.withResolvers<void>();
   let retryTransport: IHostMessenger<HostRpcRegistry> | null = null;
@@ -126,25 +151,8 @@ export function listedCloneComputer(hostId: string, viewer: string) {
         options,
       ),
   };
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    messenger,
-    schedulingPolicy: hostRpcSchedulingPolicy,
-    invalidator: { invalidateHostScope: () => undefined },
-    findHostById: directory.findById,
-  });
-  const base = createAuthenticatedUserFixture(undefined);
-  spine.setRequestContext(
-    createRequestContextFixture({
-      origin: "renderer",
-      bearerToken: "token",
-      user: { ...base, user: { ...base.user, id: viewer } },
-    }),
-  );
   return {
-    spine,
-    directory,
-    requester: spine.createRequester(entry),
+    ...listedComputer(hostId, viewer, messenger),
     requests,
     useRetryTransport: (transport: IHostMessenger<HostRpcRegistry>) => {
       retryTransport = transport;

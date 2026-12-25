@@ -42,6 +42,7 @@ export function SandboxSetupSettledLine(props: {
       action={props.action}
       notice={props.notice}
       initiallyOpen={false}
+      find={null}
       findUnitId={null}
     />
   );

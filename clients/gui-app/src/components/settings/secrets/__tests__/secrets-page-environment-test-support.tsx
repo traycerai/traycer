@@ -72,6 +72,7 @@ import {
   sandboxSecretAccessPutRequestSchema,
   sandboxSecretValueCreateRequestSchema,
   type SandboxSecretAccessPutRequest,
+  type SandboxSecretComputers,
   type SandboxSecretDelivery,
   type SandboxSecretValueCreateRequest,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
@@ -167,9 +168,14 @@ interface StaleAnswer {
 }
 
 export interface HarnessState {
-  /** The server trims the list as asked; off, it is an older server. */
-  trimsList: boolean;
+  /** The list says when each current value was saved, if asked. */
+  datesValues: boolean;
   capabilities: SecretsCapabilitiesAnswer;
+  /**
+   * What the list says computers get of a key, by its name; left out while
+   * the server gives no secret to computers, or when not asked for.
+   */
+  computers: Map<string, SandboxSecretComputers>;
   /** The connectors the configuration declares. */
   connectors: EnvironmentMcpServerDeclaration[];
   /** Each bulk Remove's secrets, as its body carried them. */
@@ -202,12 +208,10 @@ export interface HarnessState {
   plainListFailing: boolean;
   /** The capabilities read answers with a server failure. */
   capabilitiesFailing: boolean;
-  /** The next `include=access` read answers with no rows at all. */
-  emptyNextAccessRead: boolean;
-  /** An `include=access` answer lists these keys by `id` only. */
+  /** The server has no capabilities read: the released form. */
+  capabilitiesAbsent: boolean;
+  /** Neither the list nor the access read names these keys' access. */
   bareAccessIds: string[];
-  /** An `include=access` answer leaves these keys out. */
-  uncoveredIds: string[];
   createBodies: SandboxSecretValueCreateRequest[];
   putBodies: Array<{ secretId: string; body: SandboxSecretAccessPutRequest }>;
   replaceBodies: Array<{
@@ -216,8 +220,6 @@ export interface HarnessState {
   }>;
   /** What the versions read says about a removal. */
   versionsRemoval: EnvironmentSecretRemovalV12 | null;
-  /** The versions read waits for this before it answers. */
-  versionsGate: Promise<void> | null;
   /** The host's read of a change waits for this after receiving it. */
   readNowGate: Promise<void> | null;
   /** Reads of a change the host has received. */
@@ -314,48 +316,25 @@ export function toListRow(secret: FixtureSecret, includeAccess: boolean) {
   };
 }
 
-type ListedRemoved = EnvironmentSecretsListResponseV12["removed"][number];
-
-/**
- * A removed key as a server that trims the list sends it: its hosts counted,
- * and only those that failed or the one still waited on among the targets.
- */
-function trimmedRemoved(entry: ListedRemoved) {
-  const hosts = entry.removal.targets.filter(
-    (target) => target.target === "host",
-  );
-  const requested = hosts.filter((target) => target.state === "requested");
-  return {
-    ...entry,
-    removal: {
-      ...entry.removal,
-      targetCounts: {
-        requested: requested.length,
-        confirmed: hosts.filter((target) => target.state === "confirmed")
-          .length,
-      },
-      targets: requested.filter(
-        (target) => target.failedAt !== null || requested.length === 1,
-      ),
-    },
-  };
-}
-
-/** The page's list, holding only what `url` asked for from a server that trims. */
+/** The page's list, holding only what `url` asked for. */
 function pageList(state: HarnessState, url: URL) {
-  const asked = (param: string, name: string): boolean =>
-    state.trimsList &&
-    (url.searchParams.get(param)?.split(",").includes(name) ?? false);
+  const includes = url.searchParams.get("include")?.split(",") ?? [];
   return {
     secrets: state.secrets.map((secret) => ({
-      ...toListRow(secret, false),
-      ...(asked("include", "version_dates")
+      ...toListRow(
+        secret,
+        includes.includes("access") &&
+          !state.bareAccessIds.includes(secret.secretId),
+      ),
+      ...(state.datesValues && includes.includes("version_dates")
         ? { currentVersionCreatedAt: VALUE_SAVED_AT }
         : {}),
+      ...(state.capabilities.environmentSecretsReachComputers === true &&
+      includes.includes("computers")
+        ? state.computers.get(secret.name)
+        : {}),
     })),
-    removed: asked("omit", "removal_targets")
-      ? state.removed.map(trimmedRemoved)
-      : state.removed,
+    removed: state.removed,
   };
 }
 
@@ -395,10 +374,35 @@ export function setRoleUnknown(store: RoleStore, unknown: boolean): void {
   setRole(store, unknown ? null : undefined);
 }
 
+const PERSONAL_ENVIRONMENT = {
+  environmentId: ENV,
+  ownerKind: "user" as const,
+  ownerId: "user-me",
+  roomId: "room-secrets",
+  label: ENV_LABEL,
+  effectiveRole: "owner" as const,
+  kind: "personal" as const,
+  hostCount: 1,
+  providerHandle: null,
+};
+
+function teamOwned(label: string) {
+  return {
+    ownerKind: "organization" as const,
+    ownerId: "team-a",
+    label,
+    effectiveRole: "editor" as const,
+    kind: "team" as const,
+    providerHandle: "handle-a",
+  };
+}
+
 export function mountSecretsPage(options: {
   readonly source: ConfigurationSource;
   readonly capabilities?: Partial<SecretsCapabilitiesAnswer>;
   readonly secrets: FixtureSecret[];
+  /** The team's name, where a page says it; else the environment is Personal. */
+  readonly teamName?: string;
   readonly removed?: EnvironmentSecretsListResponseV12["removed"];
   readonly renderMode?: "panel" | "page" | "framed";
   readonly capabilitiesFail?: boolean;
@@ -410,7 +414,8 @@ export function mountSecretsPage(options: {
   readonly roleStore?: RoleStore;
 }): MountedPage {
   const state: HarnessState = {
-    trimsList: false,
+    datesValues: false,
+    computers: new Map(),
     connectors: [],
     removeBodies: [],
     removeOutcomes: new Map(),
@@ -445,14 +450,12 @@ export function mountSecretsPage(options: {
     plainListFailing: false,
     environmentListGate: null,
     capabilitiesFailing: options.capabilitiesFail === true,
-    emptyNextAccessRead: false,
+    capabilitiesAbsent: false,
     bareAccessIds: [],
-    uncoveredIds: [],
     createBodies: [],
     putBodies: [],
     replaceBodies: [],
     versionsRemoval: null,
-    versionsGate: null,
     readNowGate: null,
     readNowReceived: 0,
   };
@@ -463,17 +466,9 @@ export function mountSecretsPage(options: {
     "environment.list": () => {
       const answer = {
         environments: [
-          {
-            environmentId: ENV,
-            ownerKind: "user" as const,
-            ownerId: "user-me",
-            roomId: "room-secrets",
-            label: ENV_LABEL,
-            effectiveRole: "owner" as const,
-            kind: "personal" as const,
-            hostCount: 1,
-            providerHandle: null,
-          },
+          options.teamName === undefined
+            ? PERSONAL_ENVIRONMENT
+            : { ...PERSONAL_ENVIRONMENT, ...teamOwned(options.teamName) },
         ],
       };
       return state.environmentListGate === null
@@ -500,8 +495,7 @@ export function mountSecretsPage(options: {
         removed: state.removed,
       };
     },
-    "environment.secrets.versions": async () => {
-      if (state.versionsGate !== null) await state.versionsGate;
+    "environment.secrets.versions": () => {
       return { versions: [...state.versions], removal: state.versionsRemoval };
     },
     "environment.readNow": async () => {
@@ -546,35 +540,32 @@ export function mountSecretsPage(options: {
   harness.cloudResponses.set(CAPABILITIES_KEY, async () => {
     // The answer the server held when the read arrived, whatever a test sets
     // while the read is held.
+    const found = state.capabilitiesAbsent
+      ? authnAnswer(404, { code: "not_found", error: "Not found" })
+      : authnAnswer(200, state.capabilities);
     const answer = state.capabilitiesFailing
       ? authnAnswer(500, { code: "unavailable", error: "Unavailable" })
-      : authnAnswer(200, state.capabilities);
+      : found;
     if (state.capabilitiesGate !== null) await state.capabilitiesGate;
     return answer;
   });
 
   harness.cloudResponses.set(LIST_KEY, async (request) => {
     const url = new URL(request.url);
-    const includeAccess = url.searchParams.get("include") === "access";
-    if (!includeAccess) {
+    if (!asksForAccess(request)) {
       if (state.plainListGate !== null) await state.plainListGate;
       if (state.plainListFailing) {
         return authnAnswer(500, { code: "unavailable", error: "Unavailable" });
       }
       return authnAnswer(200, pageList(state, url));
     }
-    const empty = state.emptyNextAccessRead;
-    state.emptyNextAccessRead = false;
     if (state.accessGate !== null) await state.accessGate;
-    if (empty) return authnAnswer(200, { secrets: [], removed: [] });
     return authnAnswer(200, {
-      secrets: state.secrets
-        .filter((secret) => !state.uncoveredIds.includes(secret.secretId))
-        .map((secret) =>
-          state.bareAccessIds.includes(secret.secretId)
-            ? { id: secret.secretId }
-            : toListRow(secret, true),
-        ),
+      secrets: state.secrets.map((secret) =>
+        state.bareAccessIds.includes(secret.secretId)
+          ? { id: secret.secretId }
+          : toListRow(secret, true),
+      ),
       removed: state.removed,
     });
   });
@@ -748,9 +739,17 @@ export function mountSecretsPage(options: {
   };
 }
 
-/** Whether a request is the list read that carries each key's access. */
+/**
+ * Whether a request is the separate access read. The page's own list asks for
+ * access too, among other things.
+ */
 export function asksForAccess(request: { readonly url: string }): boolean {
-  return new URL(request.url).searchParams.get("include") === "access";
+  return isAccessQuery(new URL(request.url).search);
+}
+
+/** The same question of a list request's query string alone. */
+export function isAccessQuery(search: string): boolean {
+  return new URLSearchParams(search).get("include") === "access";
 }
 
 /**
@@ -828,8 +827,7 @@ export async function refreshedAndDrawn(
 
 export function accessReads(harness: TeamPageHarness): number {
   return harness.cloudRequests.filter(
-    (request) =>
-      request.method === "GET" && request.url.includes("include=access"),
+    (request) => request.method === "GET" && asksForAccess(request),
   ).length;
 }
 
@@ -852,7 +850,7 @@ export function plainListReads(harness: TeamPageHarness): number {
     (request) =>
       request.method === "GET" &&
       new URL(request.url).pathname === BASE_PATH &&
-      !request.url.includes("include=access"),
+      !asksForAccess(request),
   ).length;
 }
 
@@ -1056,27 +1054,6 @@ export function removedKey(
       targets,
     },
   };
-}
-
-export function removedRow(name: string): HTMLElement {
-  const row = screen
-    .getAllByTestId("removed-secret-row")
-    .find((entry) => entry.getAttribute("data-secret-name") === name);
-  if (row === undefined) throw new Error(`No removed row for ${name}`);
-  return row;
-}
-
-export async function openRemovedGroup(user: UserEvent): Promise<void> {
-  await user.click(await screen.findByTestId("secrets-removed-toggle"));
-}
-
-export async function toggleRemovedRow(
-  user: UserEvent,
-  name: string,
-): Promise<HTMLElement> {
-  const row = removedRow(name);
-  await user.click(within(row).getByTestId("removed-secret-row-name"));
-  return row;
 }
 
 export async function advance(ms: number): Promise<void> {

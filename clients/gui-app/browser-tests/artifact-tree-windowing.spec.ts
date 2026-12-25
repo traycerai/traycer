@@ -51,11 +51,11 @@ declare global {
 }
 
 /**
- * How far above the region's bottom edge the drag's pointer stays at most. The
- * list scrolls faster the nearer the pointer is to the edge, and each step is
- * paid for in a redraw, so a slow machine needs the steps to be long.
+ * How far inside the region's edge the drag's pointer is held. The list scrolls
+ * faster the nearer the pointer is to the edge, and each step is paid for in a
+ * redraw, so a slow machine needs the steps to be long.
  */
-const EDGE_ZONE_PX = 20;
+const EDGE_HOLD_PX = 20;
 
 /** The most rows the window may mount: a viewport, its overscan and the rows held for focus. */
 const MOUNTED_ROW_LIMIT = 70;
@@ -337,35 +337,11 @@ async function dragToBottomEdge(page: Page, source: Locator): Promise<void> {
   }
   await page.mouse.move(
     view.x + view.width / 2,
-    view.y + view.height - EDGE_ZONE_PX,
+    view.y + view.height - EDGE_HOLD_PX,
     {
       steps: 8,
     },
   );
-}
-
-/**
- * Keeps the drag scrolling from the region's bottom edge. The list can stop
- * while the pointer rests there and goes on when it moves, so each call that
- * finds the list where the last one left it moves the pointer a pixel. Every
- * move costs a redraw, which on a slow machine holds up the scrolling itself.
- */
-function edgeScroller(page: Page): () => Promise<void> {
-  let lastTop: number | null = null;
-  let step = 0;
-  return async () => {
-    const top = await region(page).evaluate((node) => node.scrollTop);
-    if (top !== lastTop) {
-      lastTop = top;
-      return;
-    }
-    const view = await boxOf(region(page));
-    step = (step + 1) % EDGE_ZONE_PX;
-    await page.mouse.move(
-      view.x + view.width / 2,
-      view.y + view.height - EDGE_ZONE_PX + step,
-    );
-  };
 }
 
 test("a drag keeps its source row mounted while auto-scroll carries it out of the window", async ({
@@ -379,19 +355,10 @@ test("a drag keeps its source row mounted while auto-scroll carries it out of th
   await bringToTop(page, source);
   await expect(neighbour).toHaveCount(1);
   await dragToBottomEdge(page, source);
-  const keepScrolling = edgeScroller(page);
 
   // Once the neighbour has left the window, so has the whole overscan around
   // the source's place: the source is still there only because the drag holds it.
-  await expect
-    .poll(
-      async () => {
-        await keepScrolling();
-        return neighbour.count();
-      },
-      { timeout: 15_000, intervals: [100] },
-    )
-    .toBe(0);
+  await expect(neighbour).toHaveCount(0, { timeout: 15_000 });
   await expect(source).toHaveCount(1);
   const view = await boxOf(region(page));
   const sourceBox = await boxOf(source);
@@ -425,16 +392,7 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
   await expect(target).toHaveCount(0);
 
   await dragToBottomEdge(page, source);
-  const keepScrolling = edgeScroller(page);
-  await expect
-    .poll(
-      async () => {
-        await keepScrolling();
-        return target.count();
-      },
-      { timeout: 20_000, intervals: [100] },
-    )
-    .toBe(1);
+  await expect(target).toHaveCount(1, { timeout: 20_000 });
 
   // The outer fifth of the viewport keeps auto-scrolling. A highlight there
   // can move to the next row between pointer move and release. Wait for the
@@ -448,7 +406,6 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
           rowBox === null ||
           rowBox.y + rowBox.height > view.y + view.height * 0.75
         ) {
-          await keepScrolling();
           return null;
         }
         const x = rowBox.x + 60;
@@ -470,6 +427,30 @@ test("a drag with auto-scroll drops onto a row that was not mounted when it bega
       page.evaluate(() => window.__artifactTreeProbe?.parentOf("spec-3")),
     )
     .toBe(targetId);
+});
+
+test("a drag held still at the region's edge scrolls the list while no row is under it", async ({
+  page,
+}) => {
+  await open(page, "?files=0");
+  const source = await boxOf(row(page, "spec-3"));
+  const view = await boxOf(region(page));
+  // Inside the region's side padding, where no row reaches: the pointer is over
+  // the panel's own drop area, which holds the region. A gap between two rows
+  // is the same to a drag.
+  const besideRows = view.x + 3;
+  expect(source.x).toBeGreaterThan(besideRows);
+  await page.mouse.move(source.x + 40, source.y + source.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(besideRows, view.y + view.height / 2, { steps: 8 });
+  await page.mouse.move(besideRows, view.y + view.height - EDGE_HOLD_PX);
+
+  await expect
+    .poll(() => region(page).evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(view.height);
+
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
 });
 
 /** Presses on a row, drags past the activation distance, and moves onto `onto`. */
@@ -698,6 +679,38 @@ test("the lane-backed desktop panel keeps its DOM and range holds bounded while 
   await expect
     .poll(() => scroller.locator('[data-testid^="epic-sidebar-item-"]').count())
     .toBeGreaterThan(0);
+});
+
+test("under a finger the lane-backed panel spaces its rows, drawn or not, by their taller height", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await page.goto(`${fixture("artifact-tree-windowing")}?index&touch`);
+  await expect(page.getByTestId("epic-sidebar-item-a00000")).toBeVisible();
+  await nextFrames(page, 4);
+
+  const drawn = await region(page)
+    .locator("[data-row-key] > *")
+    .evaluateAll((rows) =>
+      rows
+        .map((row) => row.getBoundingClientRect())
+        .map(({ top, height }) => ({ top, height }))
+        .sort((first, second) => first.top - second.top),
+    );
+  const rowHeight = (44 * 15) / 16;
+  expect(drawn.length).toBeGreaterThan(10);
+  for (const [index, row] of drawn.entries()) {
+    expect(Math.abs(row.height - rowHeight)).toBeLessThanOrEqual(1);
+    const next = drawn.at(index + 1);
+    if (next === undefined) continue;
+    // Each row starts where the one above it ends.
+    expect(Math.abs(next.top - (row.top + row.height))).toBeLessThanOrEqual(
+      0.5,
+    );
+  }
+  // The list has room for all 24,000 artifacts at that height.
+  const list = await boxOf(region(page).locator('[role="tree"] > div'));
+  expect(list.height).toBeGreaterThanOrEqual(24_000 * rowHeight);
 });
 
 test("the lane-backed panel expands, sorts, reveals and selects without fetching every row", async ({

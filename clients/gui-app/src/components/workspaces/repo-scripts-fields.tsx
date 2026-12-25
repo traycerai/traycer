@@ -87,6 +87,7 @@ function ScriptField(props: {
         onValueChange={setActiveOs}
         ariaLabel={`${label} platform`}
         trailing={null}
+        focusFrame
       >
         {OS_TABS.map((tab) => (
           <TabsContent key={tab.key} value={tab.key}>

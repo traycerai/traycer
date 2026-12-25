@@ -17,7 +17,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import type { NodeChange, NodeProps } from "@xyflow/react";
+import type { NodeChange, NodeProps, Rect } from "@xyflow/react";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import type { CanvasBoardFrame } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -66,6 +66,8 @@ interface MockFlowProps {
   >;
   readonly onNodeDragStop: DragStop;
   readonly onNodesChange: (changes: NodeChange<CanvasFlowNode>[]) => void;
+  readonly onNodeClick: (event: MouseEvent, node: CanvasFlowNode) => void;
+  readonly onPaneClick: (event: MouseEvent) => void;
   readonly noPanClassName?: string;
   readonly viewport: FlowViewport;
   readonly onInit: (flow: FakeFlowInstance) => void;
@@ -73,12 +75,6 @@ interface MockFlowProps {
   readonly onMoveStart?: MoveHandler;
   readonly onMoveEnd?: MoveHandler;
   readonly children: ReactNode;
-}
-
-interface FitViewOptions {
-  readonly nodes: readonly { readonly id: string }[];
-  readonly padding: number;
-  readonly duration: number;
 }
 
 // The instance methods the editor calls on xyflow's handle. The pane reports
@@ -90,7 +86,7 @@ interface FakeFlowInstance {
   };
   readonly zoomTo: (zoom: number) => void;
   readonly setCenter: (x: number, y: number, options: object) => void;
-  readonly fitView: (options: FitViewOptions) => void;
+  readonly getNodesBounds: (ids: string[]) => Rect;
   readonly setViewport: (viewport: FlowViewport) => Promise<boolean>;
 }
 
@@ -110,12 +106,14 @@ interface FlowCapture {
   nodes: CanvasFlowNode[];
   dragStop: DragStop | null;
   onNodesChange: MockFlowProps["onNodesChange"] | null;
+  onNodeClick: MockFlowProps["onNodeClick"] | null;
+  onPaneClick: MockFlowProps["onPaneClick"] | null;
   noPanClassName: string | undefined;
   viewport: FlowViewport | null;
   resizeEnds: Map<string, ResizeEnd>;
   zoomTo: Mock<(zoom: number) => void>;
   setCenter: Mock<(x: number, y: number, options: object) => void>;
-  fitView: Mock<(options: FitViewOptions) => void>;
+  getNodesBounds: Mock<(ids: string[]) => Rect>;
   setViewport: Mock<(viewport: FlowViewport) => void>;
   reportedViewport: FlowViewport | null;
   onMove: MoveHandler | null;
@@ -126,12 +124,19 @@ const flow: FlowCapture = vi.hoisted(() => ({
   nodes: [],
   dragStop: null,
   onNodesChange: null,
+  onNodeClick: null,
+  onPaneClick: null,
   noPanClassName: undefined,
   viewport: null,
   resizeEnds: new Map<string, ResizeEnd>(),
   zoomTo: vi.fn<(zoom: number) => void>(),
   setCenter: vi.fn<(x: number, y: number, options: object) => void>(),
-  fitView: vi.fn<(options: FitViewOptions) => void>(),
+  getNodesBounds: vi.fn<(ids: string[]) => Rect>(() => ({
+    x: 0,
+    y: 0,
+    width: 640,
+    height: 480,
+  })),
   setViewport: vi.fn<(viewport: FlowViewport) => void>(),
   reportedViewport: null,
   onMove: null,
@@ -139,6 +144,9 @@ const flow: FlowCapture = vi.hoisted(() => ({
   onMoveEnd: null,
 }));
 
+vi.mock("@/hooks/agent/use-image-waits-for-computer", () => ({
+  useImageWaitsForComputer: () => null,
+}));
 vi.mock("@xyflow/react", async () => {
   const { createContext, useContext, useEffect } = await import("react");
   const NodeIdContext = createContext<string | null>(null);
@@ -151,7 +159,7 @@ vi.mock("@xyflow/react", async () => {
             screenToFlowPosition: (point) => point,
             zoomTo: flow.zoomTo,
             setCenter: flow.setCenter,
-            fitView: flow.fitView,
+            getNodesBounds: flow.getNodesBounds,
             setViewport: (next) => {
               flow.setViewport(next);
               flow.onMove?.(null, next);
@@ -164,6 +172,8 @@ vi.mock("@xyflow/react", async () => {
       flow.nodes = props.nodes;
       flow.dragStop = props.onNodeDragStop;
       flow.onNodesChange = props.onNodesChange;
+      flow.onNodeClick = props.onNodeClick;
+      flow.onPaneClick = props.onPaneClick;
       flow.noPanClassName = props.noPanClassName;
       flow.viewport = props.viewport;
       flow.onMove = props.onMove ?? null;
@@ -350,6 +360,14 @@ function streamChanges(changes: NodeChange<CanvasFlowNode>[]): void {
   });
 }
 
+function clickNode(id: string): void {
+  const onNodeClick = flow.onNodeClick;
+  if (onNodeClick === null) throw new Error("the canvas never mounted");
+  act(() => {
+    onNodeClick(new MouseEvent("click"), nodeNamed(id));
+  });
+}
+
 // The resize-end callback a node handed xyflow right now. A gesture keeps the
 // callback it started with, however long it takes, so tests that want a late
 // or stale commit take this before changing anything.
@@ -384,11 +402,12 @@ afterEach(() => {
   flow.nodes = [];
   flow.dragStop = null;
   flow.onNodesChange = null;
+  flow.onNodeClick = null;
   flow.noPanClassName = undefined;
   flow.resizeEnds.clear();
   flow.zoomTo.mockClear();
   flow.setCenter.mockClear();
-  flow.fitView.mockClear();
+  flow.getNodesBounds.mockClear();
   flow.setViewport.mockClear();
   flow.reportedViewport = null;
   flow.viewport = null;
@@ -634,7 +653,7 @@ describe("CanvasArtifactEditor pages and boards", () => {
       screen.getByRole("button", { name: "Play Home on canvas" }),
     ).toBeDefined();
     expect(flow.setCenter).not.toHaveBeenCalled();
-    expect(flow.fitView).not.toHaveBeenCalled();
+    expect(flow.setViewport).not.toHaveBeenCalled();
   });
 });
 
@@ -851,6 +870,25 @@ describe("CanvasArtifactEditor tool shortcuts", () => {
         .getByRole("button", { name: "Rectangle (R)" })
         .getAttribute("aria-pressed"),
     ).toBe("false");
+  });
+});
+
+describe("CanvasArtifactEditor in a narrow desktop window", () => {
+  const width = window.innerWidth;
+  const setWidth = (value: number): void => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value });
+  };
+  afterEach(() => setWidth(width));
+
+  // The phone's one row is for a canvas that is only viewed, which this is not.
+  it("keeps the drawing tools of a canvas that can be edited", () => {
+    setWidth(500);
+    mountEditor();
+
+    expect(screen.getByRole("button", { name: "Rectangle (R)" })).toBeTruthy();
+    expect(
+      screen.queryByRole("toolbar", { name: "Canvas controls" }),
+    ).toBeNull();
   });
 });
 
@@ -1531,6 +1569,78 @@ describe("CanvasArtifactEditor late resize commits", () => {
   });
 });
 
+describe("CanvasArtifactEditor clicking a board", () => {
+  it("reports it to the current events, and to none on a view-only canvas", () => {
+    const store = storeFromFixture(file);
+    const sourceForBoard = vi.fn<(path: string) => SandboxSource | null>(
+      () => null,
+    );
+    const editorReporting = (
+      onBoardSelect: (path: string | null) => void,
+    ): ReactNode => (
+      <TooltipProvider>
+        {editorElement(
+          store,
+          sourceForBoard,
+          canvasFrameEvents({ onBoardSelect }),
+        )}
+      </TooltipProvider>
+    );
+    const earlier = vi.fn();
+    const current = vi.fn();
+    const { rerender } = render(editorReporting(earlier));
+    rerender(editorReporting(current));
+
+    clickNode(`board:${HOME}`);
+
+    expect(earlier).not.toHaveBeenCalled();
+    expect(current.mock.calls).toEqual([[HOME]]);
+    current.mockClear();
+
+    act(() => store.peer.last.readOnlySnapshot(store.getLatestLayout(), 2));
+    clickNode(`board:${HOME}`);
+
+    expect(current).not.toHaveBeenCalled();
+  });
+});
+
+describe("CanvasArtifactEditor commenting on a canvas that may only be viewed", () => {
+  function pressBlankCanvas(): void {
+    const onPaneClick = flow.onPaneClick;
+    if (onPaneClick === null) throw new Error("the canvas never mounted");
+    act(() => {
+      onPaneClick(new MouseEvent("click"));
+    });
+  }
+
+  it("takes a press on blank canvas for a comment while Comments is on, and for nothing while it is off", () => {
+    const onPaneComment = vi.fn();
+    const onBoardSelect = vi.fn();
+    const onCanvasView = vi.fn<(view: CanvasCommentView | null) => void>();
+    const { store } = mountEditorWithEvents(
+      canvasFrameEvents({
+        commentsEnabled: true,
+        onPaneComment,
+        onBoardSelect,
+        onCanvasView,
+      }),
+    );
+    act(() => store.peer.last.readOnlySnapshot(store.getLatestLayout(), 2));
+    onBoardSelect.mockClear();
+
+    pressBlankCanvas();
+
+    expect(onPaneComment).not.toHaveBeenCalled();
+    expect(onBoardSelect).not.toHaveBeenCalled();
+
+    // What the tile's Comments button does.
+    act(() => onCanvasView.mock.calls.at(-1)?.[0]?.setCommenting(true));
+    pressBlankCanvas();
+
+    expect(onPaneComment).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("CanvasArtifactEditor placing items", () => {
   const FROM = { x: 10, y: 10 };
   const TO = { x: 110, y: 90 };
@@ -1719,8 +1829,9 @@ describe("CanvasArtifactEditor placing items", () => {
     fireEvent.keyDown(screen.getByLabelText("Canvas"), { code });
   }
 
-  // Only the select tool picks a mark. Anywhere else a press on its line does
-  // nothing to it, so the band would only keep the press from what is under it.
+  // The select tool picks a mark and comment mode comments on it. Anywhere else
+  // a press on its line does nothing to it, so the band would only keep the
+  // press from what is under it.
   it.each([
     { where: "with the select tool", arm: () => undefined, banded: MARKS },
     {
@@ -1728,7 +1839,11 @@ describe("CanvasArtifactEditor placing items", () => {
       arm: () => pressCanvasKey("KeyH"),
       banded: [],
     },
-    { where: "in comment mode", arm: () => pressCanvasKey("KeyC"), banded: [] },
+    {
+      where: "in comment mode",
+      arm: () => pressCanvasKey("KeyC"),
+      banded: MARKS,
+    },
     {
       where: "on a view-only canvas",
       arm: (store: FixtureCanvasStore) =>
@@ -1736,7 +1851,7 @@ describe("CanvasArtifactEditor placing items", () => {
       banded: [],
     },
   ])(
-    "lays a band over a mark's line only where a press picks it: $where",
+    "lays a band over a mark's line only where a press acts on it: $where",
     ({ arm, banded }) => {
       const { store } = mountEditorWithEvents(
         canvasFrameEvents({ commentsEnabled: true }),
@@ -1753,6 +1868,59 @@ describe("CanvasArtifactEditor placing items", () => {
           (band) => band.closest("[data-id]")?.getAttribute("data-id"),
         ),
       ).toEqual(banded.map((type) => `note:${type}`));
+    },
+  );
+
+  // A line of no length, or a mark of no width or colour, shows no ink: a
+  // comment there is for what is under it. An arrow of no length still paints
+  // its head, and a faint colour still shows.
+  it.each([
+    {
+      where: "with the select tool",
+      arm: () => undefined,
+      banded: [
+        "unstroked-box",
+        "line-of-no-length",
+        "arrow-of-no-length",
+        "uncoloured-box",
+        "transparent-oval",
+        "clear-line",
+        "faint-box",
+      ],
+    },
+    {
+      where: "in comment mode",
+      arm: () => pressCanvasKey("KeyC"),
+      banded: ["arrow-of-no-length", "faint-box"],
+    },
+  ])(
+    "bands a mark that shows no ink to be picked, not commented on: $where",
+    ({ arm, banded }) => {
+      const { store } = mountEditorWithEvents(
+        canvasFrameEvents({ commentsEnabled: true }),
+      );
+      const noLength = { x: 40, y: 40, x2: 40, y2: 40 };
+      act(() => {
+        store.addNote("unstroked-box", { type: "rect", size: 0 });
+        store.addNote("line-of-no-length", { type: "line", ...noLength });
+        store.addNote("arrow-of-no-length", { type: "arrow", ...noLength });
+        store.addNote("uncoloured-box", { type: "rect", color: "None" });
+        store.addNote("transparent-oval", {
+          type: "oval",
+          color: "transparent",
+        });
+        store.addNote("clear-line", { type: "line", color: "#ff000000" });
+        store.addNote("faint-box", { type: "rect", color: "rgb(0 0 0 / 0.5)" });
+      });
+
+      arm();
+
+      expect(
+        Array.from(
+          document.querySelectorAll("[data-id^='note:'] [pointer-events]"),
+          (band) => band.closest("[data-id]")?.getAttribute("data-id"),
+        ),
+      ).toEqual(banded.map((id) => `note:${id}`));
     },
   );
 });
@@ -1776,7 +1944,11 @@ describe("CanvasArtifactEditor revealing a canvas point", () => {
 
     let revealed = false;
     act(() => {
-      revealed = view?.revealCanvasPoint("page-1", 120, 80) ?? false;
+      revealed =
+        view?.revealCanvasPin("page-1", {
+          box: { x: 120, y: 80 },
+          stacked: 0,
+        }) ?? false;
     });
 
     expect(revealed).toBe(true);
@@ -2037,13 +2209,13 @@ describe("CanvasArtifactEditor zoom menu", () => {
 
     await chooseFromZoomMenu(user, /^Fit to screen$/);
 
-    expect(flow.fitView).toHaveBeenCalledOnce();
-    const fitted = flow.fitView.mock.calls[0][0].nodes;
+    expect(flow.getNodesBounds).toHaveBeenCalledOnce();
+    const fitted = flow.getNodesBounds.mock.calls[0][0];
     expect(fitted).toEqual(
       expect.arrayContaining([
-        { id: `board:${HOME}` },
-        { id: `board:${CHECKOUT}` },
-        { id: "note:note-1" },
+        `board:${HOME}`,
+        `board:${CHECKOUT}`,
+        "note:note-1",
       ]),
     );
     expect(fitted).toHaveLength(3);
@@ -2051,7 +2223,7 @@ describe("CanvasArtifactEditor zoom menu", () => {
 });
 
 describe("CanvasArtifactEditor reading order jump", () => {
-  it("centres the board that is clicked and closes the menu", () => {
+  it("closes the menu once a board is clicked", () => {
     mountEditor();
     openPageMenu();
     const order = screen.getByRole("list", { name: "Board reading order" });
@@ -2059,8 +2231,6 @@ describe("CanvasArtifactEditor reading order jump", () => {
       within(order).getByRole("button", { name: /^2\s*Checkout$/ }),
     );
 
-    // Checkout is 640 x 480 at (1400, 0).
-    expect(flow.setCenter).toHaveBeenCalledWith(1720, 240, expect.anything());
     expect(screen.queryByRole("list", { name: "Canvas pages" })).toBeNull();
   });
 });
@@ -2361,8 +2531,8 @@ describe("CanvasArtifactEditor wheel settling", () => {
     act(() => {
       vi.advanceTimersByTime(200);
     });
-    // fitView is a bare mock with no viewport side effect in this harness,
-    // so the cancelled wheel settle must not have fired on its own.
+    // The pane has no size in this harness, so Fit moves nothing and the
+    // cancelled wheel settle must not have fired on its own.
     expect(sourceForBoard).not.toHaveBeenCalledWith(FAR);
   });
 
@@ -2825,7 +2995,7 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     expect(flow.setViewport).toHaveBeenCalledOnce();
     expect(flow.setViewport.mock.calls[0][0].zoom).toBeCloseTo(0.6 * STEP, 10);
     expect(flow.setViewport.mock.invocationCallOrder[0]).toBeLessThan(
-      flow.fitView.mock.invocationCallOrder[0],
+      flow.getNodesBounds.mock.invocationCallOrder[0],
     );
     expect(pane().style.transform).toBe("");
     // Nothing is left to redraw later.
@@ -3128,6 +3298,36 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
       });
 
       expect(lastView()?.commenting).toBe(true);
+    });
+  });
+
+  describe("the view it publishes", () => {
+    it("names a board without a file in its order, but not among the drawn ones", () => {
+      const onCanvasView = vi.fn<(view: CanvasCommentView | null) => void>();
+      render(
+        <TooltipProvider>
+          <CanvasArtifactEditor
+            artifactId={ARTIFACT_ID}
+            store={storeFromFixture(file)}
+            user={{ name: "Ada", color: "#112233" }}
+            sourceForBoard={() => null}
+            boardFiles={new Set([HOME, DETAILS])}
+            frameEvents={canvasFrameEvents({
+              commentsEnabled: true,
+              onCanvasView,
+            })}
+            liveSlotBudget={0}
+            boardByteLengths={null}
+          />
+        </TooltipProvider>,
+      );
+
+      const view = onCanvasView.mock.calls.at(-1)?.[0];
+      expect(view?.order).toContain(CHECKOUT);
+      expect(view?.drawn).toEqual({
+        pages: ["page-1", "page-2"],
+        boards: [HOME, DETAILS],
+      });
     });
   });
 

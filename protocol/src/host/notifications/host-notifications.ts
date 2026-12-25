@@ -2749,14 +2749,30 @@ export type HostNotificationsIndicatorStateV11 = z.infer<
 >;
 
 /**
- * `indicatorState@1.2`: how many of the entity's visible notifications are
- * unread and cleared by reading it (prompts, failures and completions; an
- * informational row is neither), beside the flags. `null` only when an `@1.1`
- * host answered, which did not count: a client keeps the flags then.
+ * Released `indicatorState@1.2` entity flags: how many of the entity's visible
+ * notifications are unread and cleared by reading it (prompts, failures and
+ * completions; an informational row is neither), beside the flags. `null` only
+ * when an `@1.1` host answered, which did not count: a client keeps the flags
+ * then. FROZEN.
  */
-export const hostNotificationsIndicatorStateSchema = lazySchema(() =>
+export const hostNotificationsIndicatorStateSchemaV12 = lazySchema(() =>
   hostNotificationsIndicatorStateSchemaV11.extend({
     unreadCount: z.number().int().nonnegative().nullable(),
+  }),
+);
+export type HostNotificationsIndicatorStateV12 = z.infer<
+  typeof hostNotificationsIndicatorStateSchemaV12
+>;
+
+/**
+ * `indicatorState@1.3`: whether, of the unread rows that light `unreadDone`,
+ * at least one is not a reply its sender marked `skippable`. A row without a
+ * mark counts as worth reading. `null` only when an `@1.2` host answered,
+ * which did not say: a client goes by `unreadDone` then.
+ */
+export const hostNotificationsIndicatorStateSchema = lazySchema(() =>
+  hostNotificationsIndicatorStateSchemaV12.extend({
+    unreadWorthReading: z.boolean().nullable(),
   }),
 );
 export type HostNotificationsIndicatorState = z.infer<
@@ -2811,11 +2827,24 @@ export type HostNotificationsIndicatorStateResponseV11 = z.infer<
 >;
 
 /**
- * `@1.2` also says whether the answer is the host's whole origin (`complete:
- * true`), or the empty local partition it serves while its cloud lane carries
- * its rows (`false`). `null` only when an `@1.1` host answered, which did not
- * say: a client keeps what the cloud lane told it then.
+ * Released `indicatorState@1.2` response. It also says whether the answer is
+ * the host's whole origin (`complete: true`), or the empty local partition it
+ * serves while its cloud lane carries its rows (`false`). `null` only when an
+ * `@1.1` host answered, which did not say: a client keeps what the cloud lane
+ * told it then. FROZEN.
  */
+export const hostNotificationsIndicatorStateResponseSchemaV12 = lazySchema(() =>
+  z.object({
+    epics: z.record(z.string(), hostNotificationsIndicatorStateSchemaV12),
+    chats: z.record(z.string(), hostNotificationsIndicatorStateSchemaV12),
+    complete: z.boolean().nullable(),
+  }),
+);
+export type HostNotificationsIndicatorStateResponseV12 = z.infer<
+  typeof hostNotificationsIndicatorStateResponseSchemaV12
+>;
+
+/** `@1.3`: `@1.2`'s answer with each entity's `unreadWorthReading`. */
 export const hostNotificationsIndicatorStateResponseSchema = lazySchema(() =>
   z.object({
     epics: z.record(z.string(), hostNotificationsIndicatorStateSchema),
@@ -4419,6 +4448,14 @@ export const hostNotificationsIndicatorStateV12 = defineRpcContract({
   method: "host.notifications.indicatorState",
   schemaVersion: { major: 1, minor: 2 } as const,
   requestSchema: hostNotificationsIndicatorStateRequestSchemaV11,
+  responseSchema: hostNotificationsIndicatorStateResponseSchemaV12,
+});
+
+/** `@1.3` adds each entity's `unreadWorthReading`; the request is `@1.1`'s. */
+export const hostNotificationsIndicatorStateV13 = defineRpcContract({
+  method: "host.notifications.indicatorState",
+  schemaVersion: { major: 1, minor: 3 } as const,
+  requestSchema: hostNotificationsIndicatorStateRequestSchemaV11,
   responseSchema: hostNotificationsIndicatorStateResponseSchema,
 });
 
@@ -4430,7 +4467,7 @@ export const hostNotificationsIndicatorStateV12 = defineRpcContract({
  * registry's `typeof` entries would then disagree about which is canonical.
  */
 export const hostNotificationsIndicatorState =
-  hostNotificationsIndicatorStateV12;
+  hostNotificationsIndicatorStateV13;
 
 /**
  * A v1.0 peer predates fork indicators. Default the new pending-class flag to
@@ -4492,11 +4529,41 @@ export const hostNotificationsIndicatorStateUpgradeV11ToV12 = defineUpgradePath<
 
 function addUnknownUnreadCount(
   states: Readonly<Record<string, HostNotificationsIndicatorStateV11>>,
-): Record<string, HostNotificationsIndicatorState> {
+): Record<string, HostNotificationsIndicatorStateV12> {
   return Object.fromEntries(
     Object.entries(states).map(([id, state]) => [
       id,
       { ...state, unreadCount: null },
+    ]),
+  );
+}
+
+/**
+ * A v1.2 peer did not say which unread rows are worth reading. Its entities
+ * say `unreadWorthReading: null`, never `false`: a `false` would take the
+ * highlight from an unread answer that `unreadDone` still lights.
+ */
+export const hostNotificationsIndicatorStateUpgradeV12ToV13 = defineUpgradePath<
+  typeof hostNotificationsIndicatorStateV12,
+  typeof hostNotificationsIndicatorStateV13
+>({
+  from: hostNotificationsIndicatorStateV12.schemaVersion,
+  to: hostNotificationsIndicatorStateV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    epics: addUnknownWorthReading(response.epics),
+    chats: addUnknownWorthReading(response.chats),
+    complete: response.complete,
+  }),
+});
+
+function addUnknownWorthReading(
+  states: Readonly<Record<string, HostNotificationsIndicatorStateV12>>,
+): Record<string, HostNotificationsIndicatorState> {
+  return Object.fromEntries(
+    Object.entries(states).map(([id, state]) => [
+      id,
+      { ...state, unreadWorthReading: null },
     ]),
   );
 }

@@ -7,8 +7,8 @@ import { cn } from "@/lib/utils";
 import { PopoverTrigger } from "@/components/ui/popover";
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react";
 import {
-  usePaneAwareContentGuard,
-  usePaneFocused,
+  usePaneCloseAutoFocusGuard,
+  usePaneFocusedWhileOpen,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
@@ -35,31 +35,26 @@ function Select({
   defaultOpen = false,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Root>) {
-  const paneFocused = usePaneFocused();
   const controlled = open !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
-  const [wasPaneFocused, setWasPaneFocused] = React.useState(paneFocused);
+  const presented = usePaneFocusedWhileOpen(open ?? uncontrolledOpen);
+  const [wasPresented, setWasPresented] = React.useState(presented);
 
   // Adjust during render rather than in an effect (the pattern `useMountedSurfaceKeys`
   // uses): settling the remembered state on blur makes backgrounding a real close, so
   // the menu does not spring back open when the pane is refocused. An effect here would
   // be a cascading render, and Radix does not call `onOpenChange` for a controlled
   // close, so nothing else would clear it.
-  if (wasPaneFocused !== paneFocused) {
-    setWasPaneFocused(paneFocused);
-    if (!paneFocused && uncontrolledOpen) setUncontrolledOpen(false);
+  if (wasPresented !== presented) {
+    setWasPresented(presented);
+    if (!presented && uncontrolledOpen) setUncontrolledOpen(false);
   }
-
-  const requestedOpen = open ?? uncontrolledOpen;
 
   return (
     <SelectPrimitive.Root
       data-slot="select"
       {...props}
-      // Explicit ternary, not `paneFocused && requestedOpen`:
-      // `react/jsx-no-leaked-render` autofixes that `&&` to `... : null`, which
-      // would hand Radix a null `open` and silently make the root uncontrolled.
-      open={paneFocused ? requestedOpen : false}
+      open={presented}
       onOpenChange={(next) => {
         if (!controlled) setUncontrolledOpen(next);
         props.onOpenChange?.(next);
@@ -131,11 +126,11 @@ function SelectContent({
   onKeyDown,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
-  // Deliberately NOT `if (!paneFocused) return null` like the sibling wrappers:
+  // Deliberately NOT in a `PaneFocusedContent` like the sibling wrappers' content:
   // the closed content is what feeds the trigger's label (see `Select` above).
   // The root forces itself closed in a background pane, which is what actually
   // drops the focus trap / `hideOthers` / scroll lock.
-  const { handleCloseAutoFocus } = usePaneAwareContentGuard(onCloseAutoFocus);
+  const handleCloseAutoFocus = usePaneCloseAutoFocusGuard(onCloseAutoFocus);
   // Concealment DOES unmount, unlike the pane decision above: an unfocused
   // pane stays visible, so the closed content must keep feeding the trigger's
   // label — but a concealed region is display:none in its entirety, nothing

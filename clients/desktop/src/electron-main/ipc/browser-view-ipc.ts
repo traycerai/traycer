@@ -159,9 +159,11 @@ import {
   type RemoteNetworkAnswer,
 } from "../browser-view/remote-network/remote-networks";
 import { followRemoteAccount } from "../browser-view/remote-network/remote-account-departure";
+import { fetchHostTrustAnchor } from "../browser-view/remote-network/remote-trust-anchor";
 import {
   acknowledgeRemotePartitionForget,
   flushPendingRemotePartitionWriteBack,
+  followListedMachines,
   isPersistedRemotePartition,
   isRemoteIsolatedPartition,
   isRemotePartition,
@@ -1467,8 +1469,18 @@ export function registerBrowserViewIpc(
       if (stillWanted) guestsClosedForWipe.push(...closed);
     },
     lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
-    onPartitionDelta: ({ userId, hostId, delta }) =>
-      sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta),
+    fetchTrustAnchor: (hostId) => {
+      const principal = jarPlanePrincipal();
+      return principal === null
+        ? Promise.resolve(null)
+        : fetchHostTrustAnchor(
+            bridge.options.authnBaseUrl,
+            principal.token,
+            hostId,
+          );
+    },
+    onPartitionDelta: ({ userId, hostId, delta, justUsed }) =>
+      sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta, justUsed),
   });
   remoteNetworks = createdRemoteNetworks;
   setRemotePartitionRemovalHook((partition) =>
@@ -1576,9 +1588,26 @@ export function registerBrowserViewIpc(
     });
   };
   bridge.authSession.on("change", followAccountForRemoteTabs);
+  let followedListing: ReadonlySet<string> | null = null;
+  const removeProfilesOfGoneMachines = (): void => {
+    const userId = jarPlanePrincipal()?.userId ?? null;
+    const listed = browserSessionsDirectory.listedHostIds();
+    if (userId === null || listed === null || listed === followedListing) {
+      return;
+    }
+    followedListing = listed;
+    void followListedMachines(userId, listed, Date.now()).catch(
+      (error: unknown) => {
+        log.warn("[remote-network] following the listed machines failed", {
+          error: describeLogError(error),
+        });
+      },
+    );
+  };
   const stopFollowingDirectoryForRemoteTabs =
     browserSessionsDirectory.subscribe(() => {
       createdRemoteNetworks.followDirectory();
+      removeProfilesOfGoneMachines();
     });
 
   bridge.handleInvoke(
@@ -2180,9 +2209,9 @@ export function registerBrowserViewIpc(
     // import into a rejected invoke that the user retries and Sentry
     // records. Zero hosts is an honest answer here - the next capture
     // carries the logins.
-    pushJarToHosts: async () => {
+    pushJarToHosts: async (importedSites) => {
       try {
-        return await sessions.capturePrimaryProfileOnEveryHost();
+        return await sessions.capturePrimaryProfileOnEveryHost(importedSites);
       } catch (error) {
         log.warn("[browser-view] pushing the imported logins failed", {
           error: describeLogError(error),
@@ -2446,7 +2475,7 @@ const FORGET_ALL_LOGINS_CONFIRMATION: MainConfirmation = {
   title: "Remove all website sessions?",
   message: "Remove every saved website session?",
   detail:
-    "Open Traycer browser tabs reload signed out, and agent sessions using them may be interrupted. This cannot be undone.",
+    "Open Traycer browser tabs reload signed out, and agent sessions using them may be interrupted.",
   confirmLabel: "Remove all",
 };
 

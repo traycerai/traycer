@@ -187,6 +187,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
     },
+  "desktop/src/electron-main/browser-view/remote-network/remote-networks.ts::trustAnchors":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Each machine's public certificate as the account service names it, not an answer of its host process; dropped when the machine leaves the list or changes owner",
+    },
   "desktop/src/electron-main/browser-view/debug/browser-frame-routes.ts::childSessionByTargetId":
     {
       class: "NOT-AN-ANSWER",
@@ -330,6 +336,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "desktop/src/renderer-shell/desktop-host-tokens.ts::held": {
     class: "RULING",
     ruling: "G3",
+  },
+  "gui-app/src/lib/host/awake-chat-sandboxes.ts::awake": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Worked out anew at every read from the sandbox list, the host list and the open tabs, and kept by nobody",
+  },
+  "gui-app/src/lib/host/awake-chat-sandboxes.ts::hostIds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The hosts of the chats open in this window's tabs, collected anew at every read",
   },
   "gui-app/src/lib/host/compatibility-state.ts::compatAnchorAtFailure": {
     class: "HOST-ID-LIFETIME",
@@ -624,6 +640,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/host-transport/remote/active-remote-sessions.ts::hostIds": {
     class: "NOT-AN-ANSWER",
     reason: "The host ids of the active remote sessions, derived from them",
+  },
+  "shared/host-transport/remote/active-remote-sessions.ts::lastReadyHostIds": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The last set `readyRemoteSessionHostIds` returned, compared with a fresh walk over the sessions on every read and returned only when equal to it",
+  },
+  "shared/host-transport/remote/active-remote-sessions.ts::ready": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "The host ids with a ready remote session, derived from the sessions on every read",
   },
   "shared/host-transport/remote/dial-initiator.ts::noted": {
     class: "NOT-AN-ANSWER",

@@ -20,7 +20,9 @@ import { DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS } from "@/lib/drafts/draft-blob-tran
 import { moveIsRunning } from "@/lib/environment/move-in-progress";
 import { ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/artifact-image-prepare-response-timeout";
 import { CATALOG_LIST_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/catalog-list-response-timeout";
+import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
 import { CHAT_FILE_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-file-read-response-timeout";
+import { HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/host-service-register-response-timeout";
 import { PROVIDER_PACK_DISCOVERY_CHECK_TIMEOUT_MS } from "@/lib/host-rpc-policy/provider-pack-discovery-check-timeout";
 import { SIMULATOR_OPEN_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/simulator-open-response-timeout";
 import { RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS } from "@/lib/rate-limits/rate-limit-timing";
@@ -615,10 +617,13 @@ export const HOST_METHOD_POLL_TABLE = {
   // FIFO, like `host.update.install` and for the same reason: these mutate the
   // host's own lifecycle, so two in flight must never collapse to "the latest".
   // Unpolled — a service registration changes only when someone changes it, and
-  // the status read above is what refreshes after a write.
+  // the status read above is what refreshes after a write. `register` runs the
+  // CLI's service-install wait (`HOST_START_ADOPTION_ACK_WAIT_MS`), so it
+  // rides `HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS` instead of the 30 s
+  // transport default.
   "host.service.register": {
     mode: "fifo",
-    joinResponseTimeoutMs: null,
+    joinResponseTimeoutMs: HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS,
     poll: null,
   },
   "host.service.deregister": {
@@ -1200,6 +1205,12 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.getTaskContexts": { ...LATEST_SCHEDULING, poll: null },
   // Creating an epic persists a new collaboration root.
   "epic.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  // The first open creates the person's assistant task.
+  "epic.openAssistant": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Batch deletion permanently removes the selected epics.
   "epic.batchDelete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Preparing folders persists their repo-to-workspace mappings.
@@ -1620,7 +1631,13 @@ export const HOST_METHOD_POLL_TABLE = {
   // same bytes forever and a hash that missed is re-driven by the image blob
   // cache's own retry ladder (`use-image-blob-url.ts`), not by a cadence. An
   // interval here would re-fetch megabytes to re-learn a constant.
-  "epic.readChatAttachment": { ...LATEST_SCHEDULING, poll: null },
+  "epic.readChatAttachment": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+    // Someone who comes back must not wait behind the read they left.
+    releaseCancelledLatestRead: true,
+    poll: null,
+  },
   // A file attachment's bytes, fetched when its chip is opened. Content-addressed
   // like the image read, so nothing polls it. Its 64 MiB cap needs the same
   // response budget as `drafts.putBlob`.
@@ -1694,7 +1711,13 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.listChatPublicationTargets": { ...LATEST_SCHEDULING, poll: null },
   // One-shot read: the doc content of an unreachable owner's chat cannot
   // change while its owner is away.
-  "epic.chatReplicaRead": { ...LATEST_SCHEDULING, poll: null },
+  "epic.chatReplicaRead": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+    // As for the chat's images.
+    releaseCancelledLatestRead: true,
+    poll: null,
+  },
   // A write the person's send waits on: each call runs, in order, and a
   // second one for a chat already back answers `not-evicted` at once.
   "epic.hydrateChat": {
@@ -1767,6 +1790,17 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "drafts.listForHost": { ...LATEST_SCHEDULING, poll: null },
+  "drafts.saveForHost": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "drafts.deleteForHost": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "drafts.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "drafts.deleteChecked": {
     mode: "fifo",
@@ -1786,6 +1820,20 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "drafts.readBlob": { ...LATEST_SCHEDULING, poll: null },
+  // Up to 16 MiB in one response, on the way to a team's computer.
+  "drafts.readFile": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: CHAT_FILE_READ_RESPONSE_TIMEOUT_MS,
+    poll: null,
+  },
+  // Asked once before each send, and again after an upload. The host may be
+  // fetching a file of the chat from the cloud before it can answer, so it gets
+  // the budget of a file read.
+  "drafts.findFiles": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: CHAT_FILE_READ_RESPONSE_TIMEOUT_MS,
+    poll: null,
+  },
   // Polled: no host-pushed invalidation channel exists for this event today
   // (see the implementation report), so without a cadence a fork detected
   // after this query first cached would never surface. 45s sits between the
@@ -2559,10 +2607,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Asks for a read begun after the save it follows: one already sent, which
-  // the other modes may answer it with, could have begun before that save.
+  // Asks for a read begun after the save it follows, so it never shares one
+  // already sent. Nor does it wait for that one's answer: a host that holds new
+  // turns for a read holds them from the moment it is asked. A later read has
+  // every earlier save.
   "environment.readNow": {
-    mode: "fifo",
+    mode: "newest",
     joinResponseTimeoutMs: null,
     poll: null,
   },
@@ -2914,6 +2964,36 @@ export const HOST_METHOD_POLL_TABLE = {
   // session; no GUI reads them yet.
   "environment.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.host.read": { ...LATEST_SCHEDULING, poll: null },
+  // Marks drawn from a sheet follow the hash its list gives it.
+  "environment.configuration.spriteSheets.list": {
+    ...LATEST_SCHEDULING,
+    poll: CONFIGURATION_READ_POLL,
+  },
+  // Polled only for a computer whose list gives no hash to follow: each read
+  // carries the whole image.
+  "environment.configuration.spriteSheets.read": {
+    ...LATEST_SCHEDULING,
+    poll: {
+      kind: "fixed",
+      intervalMs: 5 * MINUTE_MS,
+      requiresWindowAttention: true,
+    },
+  },
+  "environment.configuration.spriteSheets.add": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "environment.configuration.spriteSheets.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "environment.configuration.spriteSheets.setDefault": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.binding.read": { ...LATEST_SCHEDULING, poll: null },
   "environment.host.list": {
     ...LATEST_SCHEDULING,
@@ -2991,6 +3071,36 @@ export const HOST_METHOD_POLL_TABLE = {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
+  },
+  "host.factory.dashboard.edit": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.undo": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.request": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.copyLayout": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.layoutDefault": {
+    mode: (params) => (params.action === "read" ? "latest" : "fifo"),
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.work.agents": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
   },
 } satisfies Pick<HostMethodPolicyTable, ClientHostUnaryRpcMethod>;
 

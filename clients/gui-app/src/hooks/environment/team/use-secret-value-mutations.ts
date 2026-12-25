@@ -20,7 +20,6 @@ import {
   useSecretsOperationMutation,
 } from "@/hooks/environment/use-environment-secrets-calls";
 import type { HostRpcRegistry } from "@/lib/host";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { mayHaveLanded } from "@/lib/environment/environment-cloud-calls";
 import { settingsDetailsMutationKeys } from "@/lib/query-keys/settings-details-query-keys";
@@ -85,7 +84,7 @@ export function useEnvironmentSecretsCreateMutation(
       const toSend = readToSend();
       const request = { ...toSend.request, environmentId };
       const sent = { name: request.name, draft: toSend.draft, limits: [] };
-      const before = listNow.lastRead(environmentId);
+      const before = listNow.lastNamed(environmentId);
       try {
         return await listNow.sendCreate(environmentId, sent, () =>
           sendFollowed("environment.secrets.create", request, (outcome) => {
@@ -103,10 +102,10 @@ export function useEnvironmentSecretsCreateMutation(
         const saved =
           list === null
             ? null
-            : listNow.savedBy(environmentId, sent, before, list);
+            : listNow.savedBy(environmentId, sent, before, list.secrets);
         if (saved === null) throw error;
         if (environmentId !== null) {
-          void handOver(environmentId).catch(ignoreError);
+          handOver(environmentId);
         }
         return { outcome: "created", secret: saved };
       }

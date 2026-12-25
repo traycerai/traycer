@@ -10,7 +10,7 @@ import { useOpenLink } from "@/lib/links/open-link";
 export function AddToTeamButton(props: {
   readonly url: string;
   readonly disabled: boolean;
-  readonly size: "xs" | "sm";
+  readonly size: "xs" | "default";
   readonly variant: "default" | "outline";
   readonly className: string | undefined;
   readonly onOpen: (() => void) | undefined;

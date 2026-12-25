@@ -5,6 +5,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
+import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import {
   boxOf,
   centreOf,
@@ -13,6 +14,11 @@ import {
   recordTileCrashes,
   wheelsDelivered,
 } from "./support/fixtures.ts";
+import {
+  NOTHING_IN_CHATS,
+  RESTYLED_IN_CHATS,
+  restyledDuring,
+} from "./support/restyled-elements.ts";
 
 /**
  * Two open tasks, each with its bot's chat, and the shortcut that switches
@@ -33,6 +39,11 @@ const BOX = '[data-chat-composer] [contenteditable="true"]';
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 /** Subpixel layout only: two layouts of one box can round a top differently. */
 const HELD_PX = 1;
+/**
+ * The caret leaves one task's message box for the other's, which restyles both
+ * boxes however a task is hidden.
+ */
+const RESTYLED_BY_THE_CARET = 60;
 
 interface Task {
   /** The number the task's tab answers to. */
@@ -164,13 +175,50 @@ async function expectFocusIn(task: Task): Promise<void> {
   await expect(task.box).toBeFocused();
 }
 
-/** Whether focus is anywhere inside a hidden task: its chat or its frame. */
-function focusIsHidden(): Promise<boolean> {
-  return page.evaluate(() => {
-    const hidden =
-      '[data-testid^="stable-tile-surface-record-"][aria-hidden="true"], [data-surface-ref][data-visible="false"]';
-    return document.activeElement?.matches(`:is(${hidden}) *`) === true;
-  });
+/** More presses than it takes from a task's message box past the other task. */
+const PRESSES = 15;
+
+/**
+ * Presses `key` again and again, and says where the page saw each press lead,
+ * as far as the first place that isn't between the two tasks. Tab reaches the
+ * page's end there, and the browser puts the focus back on the first control by
+ * itself: at once, or after the next press.
+ */
+async function walk(key: "Tab" | "Shift+Tab"): Promise<readonly string[]> {
+  await page.evaluate(
+    ({ presses, tasks }) => {
+      const inHidden =
+        ':is([data-testid^="stable-tile-surface-record-"][aria-hidden="true"], [data-surface-ref][data-visible="false"]) *';
+      const records = Array.from(document.querySelectorAll(tasks));
+      const isBeyondBoth = (at: Element): boolean =>
+        at === document.body ||
+        [
+          Node.DOCUMENT_POSITION_PRECEDING,
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        ].some((side) =>
+          records.every((each) => each.compareDocumentPosition(at) === side),
+        );
+      const led: string[] = [];
+      Reflect.set(window, "__led", led);
+      let last = document.activeElement;
+      const note = (event: KeyboardEvent): void => {
+        if (event.key !== "Tab") return;
+        const at = document.activeElement;
+        // A hidden task that only hands the focus back leaves the person stuck
+        // beside it.
+        if (at === last || at === null) led.push("nowhere");
+        else if (at.matches(inHidden)) led.push("hidden task");
+        else led.push(isBeyondBoth(at) ? "beyond both" : "on");
+        last = at;
+        if (led.length === presses || led.at(-1) === "beyond both")
+          window.removeEventListener("keyup", note);
+      };
+      window.addEventListener("keyup", note);
+    },
+    { presses: PRESSES, tasks: RECORD },
+  );
+  for (let i = 0; i < PRESSES; i += 1) await page.keyboard.press(key);
+  return page.evaluate<readonly string[]>("window.__led");
 }
 
 interface PaintedFrame {
@@ -291,6 +339,11 @@ test("keys pressed right behind a switch land in the arriving task's message box
   await expect(second.box).toHaveText("abc");
   await expectFocusIn(second);
   await expect(first.box).toHaveText("kept");
+  // The box these keys reach is the one the record holds beside its chat, as
+  // it does for a restored draft.
+  await expect(
+    second.record.locator("[data-restored-chat-dock-pane]").locator(BOX),
+  ).toBeFocused();
 
   await switchAndTypeAtOnce(first, "xyz");
   await expect(first.box).toHaveText("keptxyz");
@@ -309,19 +362,45 @@ test("keys pressed while passing through a task land in the one the person ends 
 });
 
 /**
- * The browser moves the caret at the key and tells the editor afterwards. No
- * person leaves within the same frame, a test does.
+ * Waits until the editor of the task's box itself has `selected`, behind the
+ * text `before`. The browser moves the caret at the key and tells the editor
+ * afterwards. No person leaves in between, a test does.
  */
-const CARET_KNOWN_FRAMES = 2;
+async function expectEditorSelection(
+  task: Task,
+  before: string,
+  selected: string,
+): Promise<void> {
+  await expect
+    .poll(() =>
+      task.box.evaluate((box: TiptapEditorHTMLElement) => {
+        const state = box.editor?.state;
+        if (state === undefined) return null;
+        const { from, to } = state.selection;
+        return {
+          before: state.doc.textBetween(0, from),
+          selected: state.doc.textBetween(from, to),
+        };
+      }),
+    )
+    .toEqual({ before, selected });
+}
 
-/** Leaves the task and comes back, `text` in its box and part of it selected. */
-async function leaveWithSelection(text: string, select: number): Promise<void> {
+/** Leaves the task and comes back, `selected` + `rest` in its box and `selected` selected. */
+async function leaveWithSelection(
+  selected: string,
+  rest: string,
+): Promise<void> {
+  // For 200 ms after a box got the focus with no click, the editor takes a
+  // caret at its start for the browser's own reset and undoes it
+  // (prosemirror-view, `DOMObserver.flush`). Home would then do nothing.
+  await first.box.click();
   await page.keyboard.press("ControlOrMeta+A");
-  await page.keyboard.type(text);
+  await page.keyboard.type(selected + rest);
   await page.keyboard.press("Home");
-  for (let i = 0; i < select; i += 1)
+  for (let i = 0; i < selected.length; i += 1)
     await page.keyboard.press("Shift+ArrowRight");
-  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await expectEditorSelection(first, "", selected);
   await show(second);
   await show(first);
 }
@@ -329,13 +408,13 @@ async function leaveWithSelection(text: string, select: number): Promise<void> {
 test("a task shown again has its selection and its caret where they were", async () => {
   // The app puts the caret at the end the first time it gives a box the focus
   // itself. This is about every return after that one.
-  await leaveWithSelection("the first return", 3);
-  await leaveWithSelection("one two three", 3);
+  await leaveWithSelection("the", " first return");
+  await leaveWithSelection("one", " two three");
   await page.keyboard.type("X");
   await expect(first.box).toHaveText("X two three");
 
   for (let i = 0; i < 4; i += 1) await page.keyboard.press("ArrowRight");
-  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await expectEditorSelection(first, "X two", "");
   await show(second);
   await show(first);
   await page.keyboard.type("Y");
@@ -347,7 +426,7 @@ test("undo in a task shown again takes back that task's last typing and no other
   // The editor makes one step of changes that touch and follow each other
   // closely. Away from the text before it, the X is a step of its own.
   await page.keyboard.press("Home");
-  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await expectEditorSelection(first, "", "");
   await page.keyboard.type("X");
   await expect(first.box).toHaveText("Xone two three");
   await show(second);
@@ -422,37 +501,48 @@ test("a click and a wheel reach the shown task and nothing of the hidden one", a
 });
 
 test("Tab, Shift+Tab and code never move focus into the hidden task", async () => {
-  for (const [shown, hidden] of [
-    [first, second],
-    [second, first],
+  // The second task comes after the first in the page.
+  for (const { shown, hidden, key } of [
+    { shown: second, hidden: first, key: "Shift+Tab" },
+    { shown: first, hidden: second, key: "Tab" },
   ] as const) {
     await show(shown);
-    for (const key of ["Tab", "Shift+Tab"]) {
-      await shown.box.focus();
-      for (let i = 0; i < 25; i += 1) {
-        await page.keyboard.press(key);
-        expect(await focusIsHidden(), `${key} ${String(i + 1)}`).toBe(false);
-      }
-      expect(await shown.box.evaluate((box) => box.matches(":focus"))).toBe(
-        false,
-      );
-    }
+    await shown.box.focus();
+    const led = await walk(key);
+    expect(led.length, key).toBeGreaterThan(3);
+    expect(led, key).toEqual([
+      ...Array.from({ length: led.length - 1 }, () => "on"),
+      "beyond both",
+    ]);
     const took = await hidden.record.evaluate((record) => {
+      const heard: string[] = [];
+      const hear = (event: Event): void => {
+        if (event.target instanceof Node && record.contains(event.target))
+          heard.push(event.type);
+      };
+      for (const type of ["focus", "focusin"])
+        document.addEventListener(type, hear, true);
       const candidates = Array.from(
         record.querySelectorAll<HTMLElement>(
           'button, a[href], [contenteditable="true"], [tabindex]',
         ),
       );
-      return {
-        candidates: candidates.length,
-        focused: candidates.filter((each) => {
-          each.focus();
-          return document.activeElement === each;
-        }).length,
-      };
+      const focused = candidates.filter((each) => {
+        each.focus();
+        return document.activeElement === each;
+      }).length;
+      for (const type of ["focus", "focusin"])
+        document.removeEventListener(type, hear, true);
+      return { candidates: candidates.length, focused, heard };
     });
     expect(took.candidates).toBeGreaterThan(3);
     expect(took.focused).toBe(0);
+    // Nobody in the app hears of it either, or the hidden task's pane becomes
+    // the active one and the app goes back to that task.
+    expect(took.heard).toEqual([]);
+    await nextFrames(page, 20);
+    await expect(shown.record).toHaveAttribute("aria-hidden", "false");
+    await expect(hidden.record).toHaveAttribute("aria-hidden", "true");
   }
 });
 
@@ -511,4 +601,70 @@ test("a task whose message box gained a queued message while hidden comes back a
   expect(frames[0].fromEnd).toBeLessThanOrEqual(HELD_PX);
   await expect(second.record.getByTestId("queued-message-row")).toHaveCount(1);
   expect(frames[0].dockTop).toBeLessThan(before.y - 10);
+  // The cases below look at bubbles, which the Detailed view has none of.
+  await second.record.getByTestId("courier-detailed-view-toggle").click();
+  await expect(second.record.locator("[data-courier-bubble]")).not.toHaveCount(
+    0,
+  );
 });
+
+test("a switch between two tasks made on the Start Page restyles next to nothing in their chats", async () => {
+  await movePointer(0, 0);
+  const [inSecond, inFirst] = await restyledInChats();
+  expect(inSecond).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
+  expect(inFirst).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
+});
+
+test("with the pointer on a bubble a switch restyles what the pointer alone does, and next to nothing else in the chats", async () => {
+  const { x, y, width, height } = await boxOf(first.scroller);
+  const onBubble = [x + width / 3, y + height / 2] as const;
+  const pointerAlone = async (
+    task: Task,
+  ): Promise<{ readonly leaves: number; readonly enters: number }> => {
+    await show(task);
+    await movePointer(...onBubble);
+    await expect(
+      task.record.locator("[data-courier-bubble]:hover"),
+    ).toHaveCount(1);
+    return {
+      leaves: await restyledDuring(keys, () => movePointer(0, 0)),
+      enters: await restyledDuring(keys, () => movePointer(...onBubble)),
+    };
+  };
+  const inTheSecond = await pointerAlone(second);
+  const inTheFirst = await pointerAlone(first);
+  const [toSecond, toFirst] = await restyledInChats();
+  expect(toSecond).toBeLessThan(
+    inTheFirst.leaves +
+      inTheSecond.enters +
+      RESTYLED_IN_CHATS +
+      RESTYLED_BY_THE_CARET,
+  );
+  expect(toFirst).toBeLessThan(
+    inTheSecond.leaves +
+      inTheFirst.enters +
+      RESTYLED_IN_CHATS +
+      RESTYLED_BY_THE_CARET,
+  );
+});
+
+/** Moves the pointer there and waits until what it changed has been painted. */
+async function movePointer(x: number, y: number): Promise<void> {
+  await page.mouse.move(x, y);
+  await nextFrames(page, 30);
+}
+
+/** What a switch to the second task and one back restyle inside the two chats. */
+async function restyledInChats(): Promise<readonly [number, number]> {
+  const roundTrip = async (): Promise<readonly [number, number]> => {
+    await show(second);
+    await show(first);
+    const there = await restyledDuring(keys, () => show(second));
+    return [there, await restyledDuring(keys, () => show(first))];
+  };
+  const whole = await roundTrip();
+  const empty = await page.addStyleTag({ content: NOTHING_IN_CHATS });
+  const around = await roundTrip();
+  await empty.evaluate((style) => style.parentNode?.removeChild(style));
+  return [whole[0] - around[0], whole[1] - around[1]];
+}

@@ -72,12 +72,65 @@ describe("the app's secrets reads", () => {
     const urls = answerWith({ secrets: [], removed: [] });
     const cloud = createEnvironmentCloud("test-bearer");
 
-    await listSecrets(cloud, "team-a");
+    await listSecrets(cloud, "team-a", null);
     await listSecretAccess(cloud, "team-a");
 
     expect(urls).toEqual([
-      "https://authn.example.test/api/v3/environments/team-a/secrets?include=cleanup_failure,version_dates&omit=holders,removal_targets",
+      "https://authn.example.test/api/v3/environments/team-a/secrets?include=access,cleanup_failure,computers,version_dates&omit=holders,removal_targets",
       "https://authn.example.test/api/v3/environments/team-a/secrets?include=access&omit=holders,removed",
+    ]);
+  });
+
+  it("reads a row whose access mode this app doesn't know as naming no access, beside the others", async () => {
+    const access = { destinationPatterns: [], accessRevision: 1 };
+    answerWith({
+      secrets: [
+        { ...ROW, ...access, accessMode: "a-later-mode" },
+        { ...ROW, ...access, id: "other-id", accessMode: "fixed" },
+      ],
+      removed: [],
+    });
+
+    const list = await listSecrets(
+      createEnvironmentCloud("test-bearer"),
+      "team-a",
+      null,
+    );
+
+    expect(list.secrets.map((secret) => secret.access)).toEqual([
+      undefined,
+      { ...access, accessMode: "fixed" },
+    ]);
+  });
+
+  it("carries what computers get of each secret, and keeps the list when it can't read which received one", async () => {
+    const receivedByComputers = [
+      { hostId: "host-1", name: "studio", current: true },
+    ];
+    answerWith({
+      secrets: [
+        { ...ROW, computerRelease: "released", receivedByComputers },
+        { ...ROW, computerRelease: "a_later_reason", receivedByComputers: 1 },
+        ROW,
+      ],
+      removed: [],
+    });
+
+    const list = await listSecrets(
+      createEnvironmentCloud("test-bearer"),
+      "team-a",
+      null,
+    );
+
+    expect(
+      list.secrets.map((secret) => [
+        secret.computerRelease,
+        secret.receivedByComputers,
+      ]),
+    ).toEqual([
+      ["released", receivedByComputers],
+      ["withheld", undefined],
+      [undefined, undefined],
     ]);
   });
 
@@ -89,7 +142,7 @@ describe("the app's secrets reads", () => {
         secrets: [row],
         removed: [{ id: "removed-1", name: "OLD_KEY", removal }],
       });
-      const list = await listSecrets(cloud, "team-a");
+      const list = await listSecrets(cloud, "team-a", null);
 
       expect(list.secrets[0]?.currentVersionCreatedAt).toBe(
         "currentVersionCreatedAt" in row ? AT : undefined,
@@ -111,7 +164,7 @@ describe("a secrets request that got no answer", () => {
   it.each([
     {
       request: "a read",
-      send: () => listSecrets(cloud, "team-a"),
+      send: () => listSecrets(cloud, "team-a", null),
       line: "Couldn't check. Try again.",
     },
     {
@@ -150,7 +203,7 @@ describe("a secrets request that got no answer", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
 
     await expect(
-      listSecrets(createEnvironmentCloud(null), "team-a"),
+      listSecrets(createEnvironmentCloud(null), "team-a", null),
     ).rejects.toMatchObject({ message: "Connect to manage secrets." });
     expect(fetchMock).not.toHaveBeenCalled();
   });

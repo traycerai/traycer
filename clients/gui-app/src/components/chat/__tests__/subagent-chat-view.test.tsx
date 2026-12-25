@@ -1,3 +1,4 @@
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef, type RefObject } from "react";
@@ -477,7 +478,10 @@ function captionsIn(root: ParentNode): ReadonlyArray<string> {
 }
 
 function rowsFor(openCard: SubagentSegment) {
-  return buildSubagentChatFindRows(openCard, TILE_INSTANCE_ID)[0].units;
+  return buildSubagentChatFindRows(openCard, {
+    ...PLAIN_FIND_RENDERING,
+    tileInstanceId: TILE_INSTANCE_ID,
+  })[0].units;
 }
 
 const NO_CONVERSATION = "No conversation recorded for this subagent.";
@@ -546,9 +550,13 @@ describe("<SubagentChatView /> on a parent tool that returned images", () => {
     vi.stubGlobal(
       "Highlight",
       class {
-        readonly ranges: readonly Range[];
-        constructor(...ranges: readonly Range[]) {
+        readonly ranges: Range[];
+        constructor(...ranges: Range[]) {
           this.ranges = ranges;
+        }
+
+        add(range: Range): void {
+          this.ranges.push(range);
         }
       },
     );

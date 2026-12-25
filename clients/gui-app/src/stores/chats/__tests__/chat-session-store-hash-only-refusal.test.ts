@@ -16,8 +16,13 @@ import type {
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
+import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
+import {
+  readUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
@@ -95,6 +100,7 @@ import {
   handedOffDrafts,
   resetHandedOffDrafts,
 } from "@/stores/chats/__tests__/handoff-draft-observer";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 // `chat-session-store.ts` reaches `draft-mirror-coordinator.ts` (via
 // `draft-image-retry-content.ts` -> `draft-image-byte-target.ts`), which pulls
@@ -520,7 +526,7 @@ function sendMessageWithContent(
   readonly messageId: string;
 } {
   const action = harness.handle.store.getState().sendMessage({
-    content: wireContent,
+    content: sendable(wireContent),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(wireContent),
@@ -572,6 +578,118 @@ afterEach(() => {
   harness = null;
   resetDraftBlobTransportForTests();
   useWorktreeIntentStagingStore.getState().resetForTests();
+  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+});
+
+describe("a resent message refused for its missing image", () => {
+  const UNSENT_STAGING_KEY: WorktreeStagingKey = {
+    surface: "owner",
+    hostId: HOST_ID,
+    epicId: EPIC_ID,
+    ownerKind: "chat",
+    ownerId: CHAT_ID,
+  };
+  const UNSENT_INTENT: WorktreeIntent = {
+    entries: [
+      {
+        kind: "local",
+        workspacePath: "/repo",
+        repoIdentifier: null,
+        isPrimary: true,
+      },
+    ],
+  };
+
+  function reconnect(target: Harness): void {
+    target.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    emitOwnerSnapshot(target.callbacks(), []);
+  }
+
+  /** Loses a send, then has its resend refused, and waits for its image retry. */
+  async function retriedResend(): Promise<{
+    readonly target: Harness;
+    readonly messageId: string;
+    readonly retryActionId: string;
+  }> {
+    const hash = await seedConfirmedImage();
+    const target = createHarness();
+    harness = target;
+    emitOwnerSnapshot(target.callbacks(), []);
+    const { clientActionId, messageId } = sendHashOnlyMessage(target, hash);
+    reconnect(target);
+    rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
+    await vi.waitFor(() => expect(target.sent).toHaveLength(3));
+    const retry = target.sent[2];
+    if (retry.kind !== "send") throw new Error("expected a send frame");
+    return { target, messageId, retryActionId: retry.clientActionId };
+  }
+
+  function expectUnsent(target: Harness, messageId: string): void {
+    expect(readUnsentMessage(messageId)).not.toBeNull();
+    const state = target.handle.store.getState();
+    expect(state.failedSendRestoration).toBeNull();
+    expect(state.errorNotices).toEqual([]);
+  }
+
+  it("stays in the chat as unsent, with its folders, when its image retry is refused too", async () => {
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(UNSENT_STAGING_KEY, UNSENT_INTENT);
+    const { target, messageId, retryActionId } = await retriedResend();
+    rejectMissingAttachmentBytes(target, retryActionId, "not-on-host");
+    expectUnsent(target, messageId);
+    expect(readUnsentMessage(messageId)?.worktreeIntent).toEqual(UNSENT_INTENT);
+    expect(readStagedWorktreeIntent(UNSENT_STAGING_KEY)).toBeNull();
+  });
+
+  it("stays in the chat as unsent, and is not sent again, when its image retry is lost", async () => {
+    const { target, messageId } = await retriedResend();
+    reconnect(target);
+    expectUnsent(target, messageId);
+    expect(target.sent).toHaveLength(3);
+  });
+
+  it("leaves no second copy in Drafts when the chat closes on a pressed Retry", async () => {
+    const hash = await seedConfirmedImage();
+    const target = createHarness();
+    harness = target;
+    emitOwnerSnapshot(target.callbacks(), []);
+    const unsent = plainTextPromptContent("kept in the chat");
+    const { messageId } = sendMessageWithContent(target, unsent, unsent);
+    reconnect(target);
+    reconnect(target);
+    // This image retry has no saved copy, so the close hands it to Drafts.
+    const { clientActionId } = sendHashOnlyMessage(target, hash);
+    rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
+    await vi.waitFor(() => expect(target.sent).toHaveLength(4));
+    expect(
+      target.handle.store
+        .getState()
+        .retryUnsentMessage(messageId, sendable(unsent)),
+    ).toBe(true);
+
+    target.handle.dispose();
+    await vi.waitFor(() => expect(handedOffDrafts()).not.toEqual([]));
+    expect(
+      handedOffDrafts().filter((draft) =>
+        draftPlainText(draft.content).includes("kept in the chat"),
+      ),
+    ).toEqual([]);
+    expect(readUnsentMessage(messageId)).not.toBeNull();
+  });
+
+  it("stays in the chat as unsent when the connection drops before its image retry goes out", async () => {
+    const hash = await seedConfirmedImage();
+    const target = createHarness();
+    harness = target;
+    emitOwnerSnapshot(target.callbacks(), []);
+    const { clientActionId, messageId } = sendHashOnlyMessage(target, hash);
+    reconnect(target);
+    rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
+    target.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    await vi.waitFor(() => expectUnsent(target, messageId));
+    expect(target.sent).toHaveLength(2);
+  });
 });
 
 describe("chat session store - hash-only refusal (T5)", () => {
@@ -1979,7 +2097,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     emitOwnerSnapshot(harness.callbacks(), []);
     const wireContent = hashOnlyContent(hash);
     const action = harness.handle.store.getState().sendMessage({
-      content: wireContent,
+      content: sendable(wireContent),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: buildAttachmentsFromJSONContent(wireContent),
@@ -3313,7 +3431,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
     ]);
     const wireContent = hashOnlyContent(hash);
     const action = harness.handle.store.getState().sendMessage({
-      content: wireContent,
+      content: sendable(wireContent),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: buildAttachmentsFromJSONContent(wireContent),

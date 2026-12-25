@@ -568,6 +568,7 @@ const UNREAD_REPLY = {
   unreadFailure: false,
   unreadDone: true,
   unreadCount: 1,
+  unreadWorthReading: true,
 };
 const INDICATOR_ANSWER = {
   epics: {},
@@ -1289,7 +1290,13 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     connectorOperations.push(request.op);
-    return Promise.resolve(connectorAnswer(request));
+    const answer = connectorAnswer(request);
+    if (request.op !== "mention-name.check") return Promise.resolve(answer);
+    // A real check takes longer than a frame, and a frame is when Chrome
+    // drops the focus of the input that turned off for it.
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(answer)));
+    });
   }
 }
 

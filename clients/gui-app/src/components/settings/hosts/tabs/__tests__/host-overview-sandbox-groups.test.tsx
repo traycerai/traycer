@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -15,7 +16,10 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
-import type { SandboxCostFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxControlFailure,
+  SandboxCostFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import { hostScopeFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -42,9 +46,20 @@ import type { SandboxRowOperation } from "@/hooks/sandboxes/use-sandbox-operatio
 import { createFakeRunnerHost } from "../../../../../../__tests__/create-fake-runner-host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { observeSandboxSetup } from "@/lib/host/return-watch";
+import {
+  offlineSandboxHost,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import {
+  nextListRead,
+  recordSetupRead,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 
 const mocks = vi.hoisted(() => ({
   summaries: [] as SandboxSummary[],
+  listError: false,
   configurationsComplete: true,
   operation: null as SandboxRowOperation | null,
   binding: null as FakeSandboxBinding | null,
@@ -55,6 +70,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   navigateToTabIntent: vi.fn(),
   writeText: vi.fn<(text: string) => Promise<void>>(),
+  listCosts: null as { sandboxes: SandboxCost[] } | null,
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -72,13 +88,13 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({
     data: { sandboxes: mocks.summaries },
-    isError: false,
+    isError: mocks.listError,
     isFetching: false,
     refetch: () => Promise.resolve(),
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
-  useSandboxCosts: () => ({ data: null, isError: false }),
+  useSandboxCosts: () => ({ data: mocks.listCosts, isError: false }),
 }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null }),
@@ -157,7 +173,9 @@ beforeEach(() => {
     cost: sandboxCostFixture({ state: "awake", frozen: false }),
   });
   mocks.configurationsComplete = true;
+  mocks.listError = false;
   mocks.operation = null;
+  mocks.listCosts = null;
   mocks.settingsItems = [];
   mocks.settingsStatus.mockClear();
   mocks.navigateToTabIntent.mockClear();
@@ -174,6 +192,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  act(() => useSetupAfter.setState(new Map(), true));
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
 
@@ -191,6 +210,17 @@ function sandboxOf(overrides: Partial<SandboxSummary>): HostScopeSandbox {
     summary,
     ownerKind: "user",
     teamOwned: false,
+  };
+}
+
+function sandboxOwnedBy(
+  ownerKind: HostScopeSandbox["ownerKind"],
+  overrides: Partial<SandboxSummary>,
+): HostScopeSandbox {
+  return {
+    ...sandboxOf(overrides),
+    ownerKind,
+    teamOwned: ownerKind === "team",
   };
 }
 
@@ -225,7 +255,7 @@ function overview(
       shownFromRow
       hasPageContext
       canEdit
-      environmentId={null}
+      environmentId="env-personal"
       environmentName="Personal"
       isTeamEnvironment={false}
       isLocalSettingsHost={false}
@@ -331,10 +361,10 @@ describe("sandbox facts on the Overview", () => {
     expect(screen.queryByTestId("sandbox-idle-settings")).toBeNull();
   });
 
-  it("disables both Change buttons for a viewer who may not edit", () => {
+  it("lets a team viewer change when an idle sandbox sleeps and how long it is kept", () => {
     renderWithProviders(
       <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
-        {overview(sandboxOf({}), null)}
+        {overview(sandboxOwnedBy("team", {}), null)}
       </ConfigurationSourceContext.Provider>,
     );
     for (const when of ["when idle", "when asleep"]) {
@@ -342,7 +372,7 @@ describe("sandbox facts on the Overview", () => {
         screen
           .getByRole("button", { name: `Change ${when}` })
           .hasAttribute("disabled"),
-      ).toBe(true);
+      ).toBe(false);
     }
   });
 
@@ -415,6 +445,35 @@ describe("sandbox facts on the Overview", () => {
     ).toEqual([]);
   });
 
+  it("hides stale settings status while a refresh of the cached list has failed or the host went offline, then restores it while keeping Activity", () => {
+    mocks.settingsItems = [{ kind: "secrets", status: "applied" }];
+    const box = sandboxOf({ state: "awake", guestConfigured: false });
+    const show = renderWithProviders(overview(box, null));
+    expect(fact("settings")).toContain("Support reference: SBX-0520");
+    expect(activityLines().join()).toContain("Created");
+
+    mocks.listError = true;
+    show(overview(box, null));
+    expect(fact("settings")).toBeNull();
+    expect(activityLines().join()).toContain("Created");
+
+    mocks.listError = false;
+    show(overview(box, null));
+    expect(fact("settings")).toContain("Support reference: SBX-0520");
+
+    act(() => {
+      observeSandboxSetup([offlineSandboxHost("host-sbx-1")], new Set());
+    });
+    expect(fact("settings")).toBeNull();
+    expect(activityLines().join()).toContain("Created");
+
+    act(() => {
+      observeSandboxSetup([sandboxHostEntry("host-sbx-1", null)], new Set());
+      recordSetupRead(mocks.summaries, nextListRead());
+    });
+    expect(fact("settings")).toContain("Support reference: SBX-0520");
+  });
+
   it.each([
     { failureCode: null, text: "sbx_1" },
     { failureCode: "boot-timeout", text: "SBX-0414 · sbx_1" },
@@ -448,14 +507,17 @@ function ledger(count: number): SandboxCost {
   });
 }
 
-function failedResume(): SandboxRowOperation {
+function failedResume(): Extract<
+  SandboxRowOperation,
+  { readonly kind: "failed" }
+> {
   return {
     kind: "failed",
     verb: "resume",
     error: new SandboxOperationError(refusal(502, "provider_failed")),
     code: "provider_failed",
     reference: "SBX-0507",
-    destroyRequest: undefined,
+    record: 1,
   };
 }
 
@@ -501,6 +563,110 @@ describe("sandbox Activity on the Overview", () => {
   it("is absent with no history and no failed operation", () => {
     renderOverview({ state: "creating" });
     expect(screen.queryByTestId("host-overview-sandbox-activity")).toBeNull();
+  });
+  it("reads the ledger's History over the list's cost row, which has none", async () => {
+    mocks.listCosts = {
+      sandboxes: [sandboxCostFixture({ state: "awake", frozen: false })],
+    };
+    mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger(2) });
+    renderOverview({});
+
+    await waitFor(() =>
+      expect(activityLines().join()).toContain("awake from then"),
+    );
+  });
+
+  describe("a failed resume's credit refusal, by whose sandbox it is", () => {
+    const NEUTRAL = "Not enough credits to wake this sandbox for an hour.";
+    const UNKNOWN_OWNER = { environmentId: null, createdBy: null };
+
+    type Refusal = Extract<SandboxControlFailure, { readonly kind: "refused" }>;
+
+    function refusedResume(failure: Refusal): SandboxRowOperation {
+      return {
+        ...failedResume(),
+        error: new SandboxOperationError(failure),
+        code: failure.code,
+      };
+    }
+
+    function historyOf(
+      owner: Partial<SandboxSummary>,
+      failure: Refusal,
+    ): string {
+      mocks.operation = refusedResume(failure);
+      renderOverview({ state: "suspended", ...owner });
+      return screen.getByTestId("sandbox-activity-operation-failure")
+        .textContent;
+    }
+
+    const shortfall = {
+      ...refusal(402, "insufficient_credit"),
+      reason: "denied",
+      shortfallMc: 210,
+    };
+
+    it("does not call an unknown sandbox's frozen refusal Personal's", () => {
+      const history = historyOf(UNKNOWN_OWNER, refusal(402, "sandbox_frozen"));
+
+      expect(history).toContain("This sandbox is out of credits.");
+      expect(history).not.toContain("Add credits to wake it.");
+    });
+
+    it.each(["personal", null, "team-allowance"] as const)(
+      "tells no amount as the person's own while the owner is not known (%s pot)",
+      (creditSource) => {
+        const history = historyOf(UNKNOWN_OWNER, {
+          ...shortfall,
+          creditSource,
+        });
+
+        expect(history).toContain(NEUTRAL);
+        expect(history).not.toContain("$0.21");
+        expect(history).not.toContain("Your credits");
+        expect(history).not.toContain("allowance");
+      },
+    );
+
+    it.each([
+      {
+        creditSource: "team" as const,
+        reason: "denied",
+        sentence: "The team's credits don't cover an hour of this sandbox.",
+      },
+      {
+        creditSource: "personal" as const,
+        reason: "unverified",
+        sentence:
+          "Traycer couldn't confirm your credit balance. Try again in a moment.",
+      },
+      {
+        creditSource: "personal" as const,
+        reason: "unsupported-subscription",
+        sentence: "Your plan doesn't include sandboxes.",
+      },
+    ])(
+      "keeps the $creditSource pot's $reason sentence while the owner is not known",
+      ({ creditSource, reason, sentence }) => {
+        const history = historyOf(UNKNOWN_OWNER, {
+          ...shortfall,
+          creditSource,
+          reason,
+        });
+
+        expect(history).toContain(sentence);
+        expect(history).not.toContain(NEUTRAL);
+      },
+    );
+
+    it("tells the person's own amount on their own sandbox", () => {
+      const history = historyOf({}, { ...shortfall, creditSource: "personal" });
+
+      expect(history).toContain(
+        "Your credits don't cover an hour of this sandbox. Add $0.21 and try again.",
+      );
+      expect(history).not.toContain(NEUTRAL);
+    });
   });
 });
 
@@ -552,11 +718,53 @@ describe("Running on the Overview", () => {
   });
 });
 
+describe("order of the Overview", () => {
+  it.each([
+    [
+      "a sandbox",
+      () => sandboxOf({}),
+      [
+        "host-overview-sandbox-facts",
+        "host-overview-running",
+        "host-overview-sandbox-activity",
+        "host-overview-core-card",
+        "host-settings-link-providers",
+        "sandbox-card-cost",
+        "host-overview-installation-section",
+      ],
+    ],
+    [
+      "a computer",
+      () => null,
+      [
+        "host-overview-running",
+        "host-overview-core-card",
+        "host-settings-link-providers",
+        "host-overview-installation-section",
+      ],
+    ],
+  ])("puts what is on %s before its settings", async (_host, make, groups) => {
+    mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger(2) });
+    renderWithProviders(overview(make(), SESSIONS));
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByTestId((id) => groups.includes(id))
+          .map((group) => group.dataset.testid),
+      ).toEqual(groups),
+    );
+  });
+});
+
 function headerMenu(overrides: Partial<SandboxSummary>): ReactNode {
+  return headerMenuOf(sandboxOf(overrides));
+}
+
+function headerMenuOf(sandbox: HostScopeSandbox): ReactNode {
   return (
     <SandboxHeaderActions
       hostName="build-box"
-      sandbox={sandboxOf(overrides)}
+      sandbox={sandbox}
       onDestroyed={null}
       renderActions={(primary, menuItems) => (
         <>
@@ -672,5 +880,29 @@ describe("sandbox header menu", () => {
     expect(
       screen.getByRole("menuitem", { name: "Copy diagnostics" }),
     ).toBeDefined();
+  });
+});
+
+describe("who may change a sandbox", () => {
+  function off(element: HTMLElement): boolean {
+    return (
+      element.hasAttribute("disabled") || element.hasAttribute("data-disabled")
+    );
+  }
+
+  it("opens Change, Keep, Suspend and Destroy to a team viewer on a team's sandbox", () => {
+    const sandbox = sandboxOwnedBy("team", { burst: true });
+    renderWithProviders(
+      <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
+        {overview(sandbox, null)}
+        {headerMenuOf(sandbox)}
+      </ConfigurationSourceContext.Provider>,
+    );
+    expect(off(screen.getByRole("button", { name: "Change when idle" }))).toBe(
+      false,
+    );
+    for (const item of ["keep", "suspend", "destroy"]) {
+      expect(off(screen.getByTestId(`sandbox-card-${item}`))).toBe(false);
+    }
   });
 });

@@ -31,7 +31,7 @@ import {
   prepareGuardedEpicTab,
   type GuardedEpicTabClaim,
 } from "@/stores/epics/canvas/store";
-import type { EpicViewTab } from "@/stores/epics/canvas/types";
+import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
 import {
   isOpenLandingDraft,
   landingDraftLeftToMirror,
@@ -496,6 +496,30 @@ function focusedRef(layout: PersistedTabStripLayout): TabRef | null {
   if (active.kind === "tab") return active.ref;
   const side = active.focusedSide === "left" ? active.left : active.right;
   return side.kind === "tab" ? side.ref : null;
+}
+
+/**
+ * Whether `ref` is one tab of its own, in no split, and each item that was in
+ * the strip when it was put at `index` is still on the same side of it. Every
+ * transaction makes the strip's items anew, so none is known by its object.
+ */
+function tabLeftInPlace(
+  ref: TabRef,
+  placedAmong: ReadonlyArray<StripItem>,
+  index: number,
+): boolean {
+  const { items } = currentLayout();
+  const own = items.filter((item) =>
+    flattenStripItemRefs(item).some(
+      (held) => tabRefKey(held) === tabRefKey(ref),
+    ),
+  );
+  if (own.length !== 1 || own[0].kind !== "tab") return false;
+  const at = items.indexOf(own[0]);
+  return placedAmong.every(({ id }, before) => {
+    const now = items.findIndex((item) => item.id === id);
+    return before === index || now === -1 || now < at === before < index;
+  });
 }
 
 function coordinatedSelection(
@@ -1534,15 +1558,18 @@ export class TabCommandCoordinator {
       selectedItemId: null,
       selectedSide: null,
     };
-    const exactSource = (): boolean => {
+    const sourceOpen = (): boolean => {
       const canvas = useEpicCanvasStore.getState();
       return (
         canvas.tabsById[command.epicTabId] === sourceTab &&
-        (prepared === null ||
-          canvas.canvasByTabId[command.epicTabId] === prepared.canvas) &&
         canvas.openTabOrder.includes(command.epicTabId)
       );
     };
+    const exactSource = (): boolean =>
+      sourceOpen() &&
+      (prepared === null ||
+        useEpicCanvasStore.getState().canvasByTabId[command.epicTabId] ===
+          prepared.canvas);
     const noReplacementRow = (): boolean =>
       !useLandingDraftStore
         .getState()
@@ -1710,15 +1737,27 @@ export class TabCommandCoordinator {
     return {
       kind: "replaced",
       ref: nextRef,
-      // Never replay an old layout. Remove only the untouched, empty source,
-      // then let the current strip reconcile around any intervening edits.
+      // Never replay an old layout. Remove only an unmoved source with no
+      // tile in it, then let the current strip reconcile around any
+      // intervening edits. A tile that came and went leaves another canvas
+      // object, so the canvas is judged by what it holds.
       discardUnissued: (authorized) => {
-        const unchanged = (): boolean =>
-          result.normalized !== null &&
-          findStripItemForRef(currentLayout(), nextRef) === result.normalized &&
-          exactSource() &&
-          authorized();
-        if (!this.ready || this.ledger.suppressionDepth !== 0 || !unchanged())
+        const unusedCanvas = (): EpicCanvasState | null => {
+          const canvas =
+            useEpicCanvasStore.getState().canvasByTabId[command.epicTabId];
+          return canvas !== undefined &&
+            Object.keys(canvas.tilesByInstanceId).length === 0 &&
+            tabLeftInPlace(nextRef, original.items, originalIndex) &&
+            sourceOpen() &&
+            authorized()
+            ? canvas
+            : null;
+        };
+        if (
+          !this.ready ||
+          this.ledger.suppressionDepth !== 0 ||
+          unusedCanvas() === null
+        )
           return false;
         const removed = { exact: false };
         this.execute({
@@ -1729,8 +1768,11 @@ export class TabCommandCoordinator {
           projectSourceCompatibility: true,
           applySources: () => undefined,
           applyRemovals: () => {
-            if (isTabCloseLocked(nextRef) || !unchanged()) return;
-            removed.exact = discardSource();
+            const canvas = isTabCloseLocked(nextRef) ? null : unusedCanvas();
+            if (canvas === null) return;
+            removed.exact = useEpicCanvasStore
+              .getState()
+              .discardGuardedEpicTab({ tab: sourceTab, canvas });
             if (removed.exact)
               this.ledger = { ...this.ledger, reconciliationDirty: true };
           },
@@ -2132,6 +2174,25 @@ export class TabCommandCoordinator {
     epicIds: ReadonlyArray<string>,
     userId: string | null,
   ): void {
+    this.closeLostEpics(epicIds, userId, "discard");
+  }
+
+  /**
+   * Close tabs for computer-side access loss while keeping retained buffers
+   * intact until a person-scoped cloud denial confirms removal.
+   */
+  handleEpicAccessLossKeepingDrafts(
+    epicIds: ReadonlyArray<string>,
+    userId: string | null,
+  ): void {
+    this.closeLostEpics(epicIds, userId, "keep");
+  }
+
+  private closeLostEpics(
+    epicIds: ReadonlyArray<string>,
+    userId: string | null,
+    retainedBuffers: "discard" | "keep",
+  ): void {
     if (
       userId !== null &&
       (useAuthStore.getState().profile?.userId ?? null) !== userId
@@ -2176,12 +2237,11 @@ export class TabCommandCoordinator {
           useEpicCanvasStore.getState().closeTabsForEpics(epicIds);
         });
         // Not point-free: `forEach` would hand the ARRAY INDEX to the
-        // retention argument. `"discard"` preserves this path's existing
-        // behaviour and is not a fresh adjudication of it.
+        // retention argument. Callers default to `"discard"` for confirmed
+        // deletion/pool loss, and pass `"keep"` when computer-side access loss
+        // still awaits person-scoped denial.
         epicIds.forEach((epicId) =>
-          // `null` for the same reason as `"discard"`: the user answered for
-          // these edits, live handle included.
-          releaseOpenEpicSessionIfUnused(epicId, "discard", null),
+          releaseOpenEpicSessionIfUnused(epicId, retainedBuffers, null),
         );
       },
     });

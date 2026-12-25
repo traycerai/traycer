@@ -29,16 +29,24 @@ const ALLOWED_REQUESTS = {
   // The place itself.
   "lib/drafts/draft-place.ts": [
     "drafts.delete",
+    "drafts.deleteForHost",
     "drafts.list",
+    "drafts.listForHost",
     "drafts.retract",
+    "drafts.saveForHost",
     "drafts.upsert",
   ],
   "lib/drafts/checked-draft-delete.ts": ["drafts.deleteChecked"], // The place's checked delete.
   // Image and file bytes, stored and read by hash.
   "lib/drafts/draft-blob-transport.ts": ["drafts.putBlob", "drafts.readBlob"], // Draft images.
   "hooks/drafts/use-drafts-put-file-blob-mutation.ts": ["drafts.putBlob"], // An attached file.
+  // Which files a computer lacks, and a file of the person's cloud drafts.
+  "lib/composer/message-files.ts": ["drafts.findFiles", "drafts.readFile"],
+  "lib/drafts/saved-draft-files.ts": ["drafts.putBlob"], // A saved draft's files.
   // The live stream of a computer's own drafts.
   "lib/drafts/draft-mirror-session.ts": ["drafts.subscribe"],
+  // The stream that says the person's cloud drafts changed.
+  "lib/drafts/cloud-draft-changes.ts": ["drafts.subscribeChanges"],
   // Traycer cloud's own drafts, which no computer keeps.
   "lib/drafts/pool-drafts.ts": [
     "drafts.delete",

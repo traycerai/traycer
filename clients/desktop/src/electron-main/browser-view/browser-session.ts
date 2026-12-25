@@ -41,6 +41,7 @@ import {
   BROWSER_COOKIE_DELTA_WINDOW_MS,
 } from "./storage/browser-cookie-change-observer";
 import { SiteRemovalMarks } from "./storage/site-removal-marks";
+import { isSiteJustUsed } from "./storage/site-use";
 
 /**
  * The one durable jar every account on this computer shared before each
@@ -169,6 +170,7 @@ export interface BrowserSessionCertificateErrorChange {
   readonly fingerprint: string;
   readonly subject: string;
   readonly issuer: string;
+  readonly certificatePem: string;
 }
 
 interface BrowserSessionPendingCertificateError extends BrowserSessionCertificateErrorChange {
@@ -255,6 +257,7 @@ const browserCookieDeltaListeners = new Set<
     delta: BrowserPrimaryProfileDelta,
     userId: string,
     sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+    justUsed: boolean,
   ) => void
 >();
 /**
@@ -380,11 +383,12 @@ function observePrimaryProfileCookieChanges(
   }
   const observer = new BrowserCookieChangeObserver({
     cookies: browserSession.cookies,
-    emit: (delta, sessionCookieRemovals) => {
+    emit: (delta, sessionCookieRemovals, justUsed) => {
       browserCookieDeltaListeners.forEach((listener) =>
-        listener(delta, userId, sessionCookieRemovals),
+        listener(delta, userId, sessionCookieRemovals, justUsed),
       );
     },
+    isJustUsed: (site) => isSiteJustUsed(partition, site),
     now: () => Date.now(),
     removalGraceClock: () => performance.now(),
     coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
@@ -443,7 +447,8 @@ export function browserPrimarySiteRemovedSince(
 
 /**
  * Every coalesced cookie delta from the durable `primary` jar, with the
- * account whose jar it is and which of its removals ended a session cookie.
+ * account whose jar it is, which of its removals ended a session cookie, and
+ * whether the person had just used the site.
  * The jar-plane streams send each one as `primaryProfileDelta` to that
  * account's homes only.
  */
@@ -452,6 +457,7 @@ export function onBrowserPrimaryProfileDelta(
     delta: BrowserPrimaryProfileDelta,
     userId: string,
     sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+    justUsed: boolean,
   ) => void,
 ): () => void {
   browserCookieDeltaListeners.add(listener);
@@ -809,6 +815,7 @@ export function handleBrowserViewCertificateError(
     fingerprint: input.fingerprint,
     subject: input.certificate.subject.commonName,
     issuer: input.certificate.issuer.commonName,
+    certificatePem: input.certificate.data,
     certificate: input.certificate,
   };
   pendingCertificateErrorsById.set(pending.certificateErrorId, pending);
@@ -847,6 +854,7 @@ function emitBrowserCertificateError(
     fingerprint: pending.fingerprint,
     subject: pending.subject,
     issuer: pending.issuer,
+    certificatePem: pending.certificatePem,
   };
   browserCertificateListeners.forEach((listener) => listener(change));
 }

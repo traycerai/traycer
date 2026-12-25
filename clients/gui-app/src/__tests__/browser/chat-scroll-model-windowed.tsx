@@ -55,6 +55,7 @@ import {
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { buildPinnedTodoRenderState } from "@/components/chat/chat-pinned-todos";
 import { queuedPromptMessageIds } from "@/components/chat/chat-queue-utils";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
@@ -102,6 +103,7 @@ import {
   type HideKind,
 } from "./chat-scroll-model-support";
 import { BotsViewProviders } from "./chat-scroll-model-bots";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * THE WINDOWED LINE of `chat-scroll-model.tsx` (`?line=windowed`): the line
@@ -540,6 +542,11 @@ const UNSEEN_SENDS = params.has("unseenSends")
   ? Number(params.get("unseenSends"))
   : null;
 
+/** `?botWork=N`: N paragraphs of the bot's own work before each of its sends. */
+const BOT_WORK = Number(params.get("botWork") ?? 0);
+/** `?botTurnSends=N`: N such sends in each of the bot's turns, for one. */
+const BOT_TURN_SENDS = Number(params.get("botTurnSends") ?? 1);
+
 function botSendAt(index: number): number {
   return 1_000_000 + index * 10;
 }
@@ -552,17 +559,39 @@ const BOT_SEND_READING =
         updatedAt: botSendAt(BOT_SENDS - 1) + 5,
       };
 
+function botSendBlocks(
+  sendId: string,
+  name: string,
+  timestamp: number,
+): AssistantRecord["blocks"] {
+  const text = Array.from(
+    { length: BOT_SEND_LINES },
+    (_line, line) => `Update ${name}, line ${String(line + 1)}.`,
+  ).join("\n\n");
+  return [
+    ...Array.from({ length: BOT_WORK }, (_work, part) => ({
+      ...replyFor(part, timestamp).blocks[0],
+      blockId: `${sendId}-work-${String(part)}`,
+    })),
+    ...toolBlocks(sendId, timestamp, text),
+  ];
+}
+
 function botSendRecords(): Message[] {
   return Array.from({ length: BOT_SENDS }, (_unused, index) => {
     const messageId = `bot-send-${String(index)}`;
     const timestamp = botSendAt(index);
-    const text = Array.from(
-      { length: BOT_SEND_LINES },
-      (_line, line) => `Update ${String(index)}, line ${String(line + 1)}.`,
-    ).join("\n\n");
     return {
       ...assistantRecord(messageId, `turn-${messageId}`, timestamp),
-      blocks: toolBlocks(messageId, timestamp, text),
+      blocks: Array.from({ length: BOT_TURN_SENDS }, (_send, send) =>
+        send === 0
+          ? botSendBlocks(messageId, String(index), timestamp)
+          : botSendBlocks(
+              `${messageId}-${String(send)}`,
+              `${String(index)}.${String(send)}`,
+              timestamp,
+            ),
+      ).flat(),
     };
   });
 }
@@ -1786,7 +1815,7 @@ function runBurstStep(step: BurstStep): void {
 /** What the tile's `dispatchUserSend` does with a composer submit. */
 function sendFromComposer(text: string): string {
   const sent = handle.store.getState().sendMessage({
-    content: promptContent(text),
+    content: sendable(promptContent(text)),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],
@@ -1877,6 +1906,16 @@ declare global {
 }
 
 const sliceReaders = new WeakMap<HTMLElement, () => SliceIntegrityState>();
+
+/** Whether the slice the list holds ends in the chat's last row. */
+function listHoldsLastRow(): boolean {
+  const node = scrollNode();
+  const state = node === null ? undefined : sliceReaders.get(node)?.();
+  const last = state?.rows.at(-1);
+  const { skeleton } = handle.store.getState().transcriptWindow;
+  return isRecord(last) && last.key === skeleton.at(-1)?.rowId;
+}
+
 if (
   ["sliceIntegrity", "passiveFollow", "proofSession"].some((key) =>
     params.has(key),
@@ -1891,13 +1930,24 @@ if (
 function watchSliceIntegrity() {
   const emptyHydratedRows = new Set<string>();
   const followWithZeroRows = new Set<string>();
+  const followAwayFromEnd = new Set<string>();
   const originalInfo = appLogger.info.bind(appLogger);
   let frames = 0;
   const inspect = (cause: string | null): void => {
     const node = scrollNode();
     const state = node === null ? undefined : sliceReaders.get(node)?.();
-    if (!state) return;
-    if (cause === null) frames += 1;
+    if (node === null || !state) return;
+    if (cause === null) {
+      frames += 1;
+    } else {
+      const { scrollHeight, clientHeight, scrollTop } = node;
+      const fromEnd = scrollHeight - clientHeight - scrollTop;
+      // A screen of room: rows can still grow between the wheel that asked for
+      // the end and the view's arrival there.
+      if (!listHoldsLastRow() || fromEnd >= clientHeight) {
+        followAwayFromEnd.add(`${cause}: ${String(fromEnd)}px from the bottom`);
+      }
+    }
     for (const row of state.rows) {
       if (
         !isRecord(row) ||
@@ -1931,6 +1981,7 @@ function watchSliceIntegrity() {
       frames,
       emptyHydratedRows: [...emptyHydratedRows],
       followWithZeroRows: [...followWithZeroRows],
+      followAwayFromEnd: [...followAwayFromEnd],
     };
   };
 }
@@ -2364,6 +2415,7 @@ function WindowedFixtureBody(): ReactElement {
     window.__chatScrollProbe = {
       line: () => "windowed",
       watchSliceIntegrity,
+      listHoldsLastRow,
       grow: () => host.stream(STREAM_TOKEN),
       startStream: (intervalMs) => startEvery(intervalMs, STREAM_TOKEN),
       startParagraphStream: (intervalMs) =>
@@ -2504,7 +2556,10 @@ function WindowedFixtureBody(): ReactElement {
     // paced by a round trip to the test. Resolves after the last step.
     Object.assign(window, {
       __burstProbe: {
-        setView: (next: FixtureView): void => setView(next),
+        setView: (next: FixtureView): void => {
+          setCourierDetailedView(TASK_ID, next === "detailed");
+          setView(next);
+        },
         hiddenRows: () => ({
           agent: [...host.hiddenAgentRowIds],
           tool: [...host.hiddenToolRowIds],
@@ -2665,7 +2720,7 @@ function WindowedFixtureBody(): ReactElement {
                   transcriptWindow={transcriptWindow}
                 >
                   <ChatMessages
-                    key={`${instance.id}:${String(instance.mount)}`}
+                    key={`${instance.id}:${String(instance.mount)}:${view}`}
                     taskTitle="Chat scroll model"
                     taskId={TASK_ID}
                     epicId={EPIC_ID}

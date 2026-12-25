@@ -5,23 +5,37 @@
  * only sonner is mocked for toast side effects.
  */
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
   LANDING_IMAGE_BUDGET_BYTES,
   LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
+  landingLiveRootHashes,
   registerExtraImageRootSource,
   reserveLandingImageBudget,
   tryReserveLandingImageBudget,
   tryReserveLandingImageResidency,
   resetLandingImageBudgetReservationsForTesting,
 } from "@/lib/composer/landing-image-budget";
+import { registerPhoneTaskDraftImageRootSource } from "@/lib/composer/stored-image-hashes";
+import { recordMapStoragePrefix } from "@/lib/persist/keys";
+import { COMPOSER_DRAFTS_KEY } from "@traycer-clients/shared/draft-entry-operations";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   awaitLandingImageSizes,
   imageHashKeys,
   imageStore,
+  sha256Hex,
+  startDraftFileWrite,
   startImageWrite,
   setLandingImageSizesHydratedForTests,
   __resetMeasuredLandingImageSizesForTests,
@@ -33,6 +47,10 @@ import {
   freshLandingMirrorState,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import {
+  docOfFileNodes,
+  fileNodeAttrs,
+} from "@/lib/composer/__tests__/file-attachment-fixtures";
 
 const toastError = vi.hoisted(() => vi.fn());
 vi.mock("sonner", () => ({
@@ -134,6 +152,56 @@ describe("reserveLandingImageBudget", () => {
       ]),
     ).toBeNull();
     extraRoots.length = 0;
+  });
+
+  it("keeps, and does not charge, a file a raw phone draft row names", async () => {
+    installFreshIndexedDb();
+    await awaitLandingImageSizes();
+    const hash = "9".repeat(64);
+    const write = startDraftFileWrite();
+    await write.put(hash, new Uint8Array(40 * 1024 * 1024));
+    write.end();
+    const row = `${recordMapStoragePrefix(COMPOSER_DRAFTS_KEY)}raw-row`;
+    window.localStorage.setItem(row, JSON.stringify({ hash }));
+    onTestFinished(() => window.localStorage.removeItem(row));
+    registerPhoneTaskDraftImageRootSource();
+
+    const image = reserveLandingImageBudget(null, [
+      { hash: "d".repeat(64), bytes: 34 * 1024 * 1024 },
+    ]);
+
+    expect(image).not.toBeNull();
+    image?.release();
+    expect(landingLiveRootHashes().has(hash)).toBe(true);
+  });
+
+  it("charges nothing for an attached file a draft keeps on the device", async () => {
+    installFreshIndexedDb();
+    await awaitLandingImageSizes();
+    extraRoots.length = 0;
+    const bytes = new TextEncoder().encode("an attached file");
+    const hash = await sha256Hex(bytes);
+    const write = startDraftFileWrite();
+    await write.put(hash, bytes);
+    write.end();
+    useLandingDraftStore.setState({
+      drafts: [
+        makeDraft({
+          id: "with-file",
+          content: docOfFileNodes([
+            fileNodeAttrs({ hash, size: 60 * 1024 * 1024 }),
+          ]),
+          lastTouchedAt: 1,
+        }),
+      ],
+    });
+
+    const whole = reserveLandingImageBudget(null, [
+      { hash: "d".repeat(64), bytes: LANDING_IMAGE_BUDGET_BYTES },
+    ]);
+
+    expect(whole).not.toBeNull();
+    whole?.release();
   });
 
   it("charges a resident root it has not MEASURED at the per-image ceiling", async () => {

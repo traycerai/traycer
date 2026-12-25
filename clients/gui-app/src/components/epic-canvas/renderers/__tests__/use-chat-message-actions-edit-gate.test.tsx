@@ -33,6 +33,7 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import { fakeChatActions } from "./use-chat-message-actions-fixtures";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const SETTINGS: ChatRunSettings = {
   ultracode: false,
@@ -109,8 +110,8 @@ function inputWith(
     dispatchUi: () => undefined,
     activeInlineEdit: null,
     canModifyMessages: true,
-    agentInstalling: false,
-    agentInstallRefusal: () => null,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -140,6 +141,7 @@ function inputWith(
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
     ...overrides,
   };
@@ -342,10 +344,10 @@ function openEdit(input: ChatMessageActionsInput, messageId: string) {
 }
 
 describe("an open edit while the chat's agent is being installed", () => {
-  function pressSave(agentInstalling: boolean) {
+  function pressSave(sendWaits: boolean) {
     const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => null);
     const input = inputWith({
-      agentInstalling,
+      sendWaits,
       // Unchanged, so it does not lock the other messages' actions.
       activeInlineEdit: { ...editOf("mine-after"), dirty: false },
       chatActions: fakeChatActions(editUserMessage),
@@ -399,8 +401,8 @@ describe("an open edit while the chat's agent is being installed", () => {
         });
         return useChatMessageActions({
           ...input,
-          agentInstalling: props.agentInstalling,
-          agentInstallRefusal: () =>
+          sendWaits: props.agentInstalling,
+          sendWaitsRefusal: () =>
             props.agentInstalling ? "Preparing Codex… 40%" : null,
           dispatchUi,
           activeInlineEdit: ui.inlineEdit,

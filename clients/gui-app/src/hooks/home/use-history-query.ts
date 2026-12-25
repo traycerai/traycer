@@ -27,7 +27,10 @@ import {
 } from "@/components/home/data/home-page.data";
 import { useTaskListEnvironmentsRead } from "@/components/layout/tabs/side-strip/use-task-list-environments";
 import type { TaskListEnvironmentOption } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import {
+  useCloudEpicTasksQuery,
+  type CloudEpicTasksFirstPageQuery,
+} from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
@@ -96,7 +99,14 @@ export interface UseHistoryQueryParams {
 export interface UseHistoryQueryResult {
   data: HistoryFetchResult | undefined;
   isPending: boolean;
+  /**
+   * A read the person is waiting for is in flight: this list's first answer,
+   * or the refresh they asked for. A re-read the list makes of itself is not
+   * one, so nothing on screen changes for it.
+   */
   isFetching: boolean;
+  /** A typed query is being answered; see {@link isAnswerRunning}. */
+  readonly isSearching: boolean;
   /** The current search's count is provisional, unlike a same-query refresh. */
   readonly isCountPending: boolean;
   error: Error | null;
@@ -117,6 +127,8 @@ export interface UseHistoryQueryResult {
    * backfill), never an authorization to spend the cloud capability.
    */
   readonly currentUserId: string | null;
+  /** `pageIdentity` of the task page these rows are built on. */
+  readonly pageIdentity: string;
   /** Stable identity for local worktree/PR matches captured by bulk fetches. */
   readonly localContextMatchKey: string;
   /** Canonical request identity for scoped activity reconciliation. */
@@ -127,6 +139,11 @@ export interface UseHistoryQueryResult {
    * the pages loaded with "Show more"; see `refetchKeepingPages`.
    */
   refetchTasks: (notBefore: number) => Promise<unknown>;
+  /**
+   * The read a list on screen makes of itself; see `refetchOnScreen` in
+   * `useCloudEpicTasksQuery`.
+   */
+  readonly refetchOnScreen: (minAgeMs: number) => Promise<unknown>;
   fetchNextPage: () => void;
   fetchAllItems: (
     signal: AbortSignal,
@@ -215,6 +232,29 @@ function resolveHistoryQueryError(input: {
   );
 }
 
+/**
+ * Whether this list is still getting its first answer. A re-read of a page
+ * this request already answered is not one.
+ */
+function isAnswerRunning(input: {
+  readonly isQueryDebouncing: boolean;
+  readonly isHydratingSearchMatches: boolean;
+  readonly tasksQuery: Pick<
+    CloudEpicTasksFirstPageQuery,
+    "isLoading" | "isPlaceholderData"
+  >;
+}): boolean {
+  const { tasksQuery } = input;
+  // Another request's page stands in only while this one's first read runs.
+  // Not `isFetching`: read once, it wakes this list for every later re-read.
+  return (
+    input.isQueryDebouncing ||
+    input.isHydratingSearchMatches ||
+    tasksQuery.isPlaceholderData ||
+    tasksQuery.isLoading
+  );
+}
+
 export function useHistoryQuery(
   params: UseHistoryQueryParams,
 ): UseHistoryQueryResult {
@@ -288,6 +328,7 @@ export function useHistoryQuery(
   const {
     hostId,
     currentUserId,
+    pageIdentity,
     tasks,
     query: tasksQuery,
     firstPage,
@@ -308,7 +349,9 @@ export function useHistoryQuery(
     // request it then never sent. The hook's callback re-reads the verdict at
     // dispatch and resolves without touching the list when it refuses.
     refetch: refetchCloudTasks,
+    isRefreshing,
     refetchKeepingPages: refetchCloudTasksKeepingPages,
+    refetchOnScreen,
     isCloudPagePending,
     completeness: unionCompleteness,
     initialLegRefused,
@@ -479,7 +522,7 @@ export function useHistoryQuery(
         availableRepos: EMPTY_REPOS,
         availableWorkspaces: EMPTY_WORKSPACE_REFS,
         totalCount: 0,
-        facets: EMPTY_FACETS,
+        facets: EMPTY_HISTORY_FACETS,
         worktreesByEpicId,
         completeness: null,
         chatHostFilterUnsupported: false,
@@ -493,7 +536,7 @@ export function useHistoryQuery(
         availableRepos: EMPTY_REPOS,
         availableWorkspaces: EMPTY_WORKSPACE_REFS,
         totalCount: 0,
-        facets: EMPTY_FACETS,
+        facets: EMPTY_HISTORY_FACETS,
         worktreesByEpicId,
         // No page was served, so the host made no statement to report - the
         // same reason the withheld-rows branch below reports `null`.
@@ -522,7 +565,7 @@ export function useHistoryQuery(
       !isQueryDebouncing && !tasksQuery.isPlaceholderData;
     const facets = canUseServerFacets
       ? mapHistoryFacets(firstPage.facets)
-      : EMPTY_FACETS;
+      : EMPTY_HISTORY_FACETS;
     // The union's statement, not the first page's. `items` is assembled from
     // the first page AND every retained "Show more" tail, so reading
     // `tasksQuery.data.completeness` alone presented first-page-complete status
@@ -581,7 +624,7 @@ export function useHistoryQuery(
         availableRepos: EMPTY_REPOS,
         availableWorkspaces: EMPTY_WORKSPACE_REFS,
         totalCount: 0,
-        facets: EMPTY_FACETS,
+        facets: EMPTY_HISTORY_FACETS,
         worktreesByEpicId,
         // Withheld rows are not a page the host made a statement about, so
         // there is nothing to report here - and `null` already reads as
@@ -643,6 +686,11 @@ export function useHistoryQuery(
   const isHydratingSearchMatches =
     (isPullRequestNumberQuery && activityIndex.isFetching) ||
     taskContexts.isFetching;
+  const answerRunning = isAnswerRunning({
+    isQueryDebouncing,
+    isHydratingSearchMatches,
+    tasksQuery,
+  });
   const fetchAllItems = useCallback(
     async (signal: AbortSignal) => {
       if (
@@ -696,8 +744,8 @@ export function useHistoryQuery(
         isHydratingSearchMatches,
         (effectiveSearch.environmentIds?.length ?? 0) > 0 && !directoryLoaded,
       ].some(Boolean),
-    isFetching:
-      tasksQuery.isFetching || isQueryDebouncing || isHydratingSearchMatches,
+    isFetching: isRefreshing || answerRunning,
+    isSearching: trimmedQuery.length > 0 && answerRunning,
     error: resolveHistoryQueryError({
       filterUnsupported,
       firstPageError,
@@ -710,10 +758,12 @@ export function useHistoryQuery(
     sort: effectiveSearch.sort,
     createdSortAvailable,
     currentUserId,
+    pageIdentity,
     localContextMatchKey: JSON.stringify(localTaskIds),
     activityRefreshScope,
     refetch,
     refetchTasks: refetchCloudTasksKeepingPages,
+    refetchOnScreen,
     fetchNextPage,
     fetchAllItems,
     hasUnloadedItems,
@@ -805,17 +855,17 @@ export interface HistoryOwnershipFacet {
   readonly count: number;
 }
 
-const EMPTY_FACETS: HistoryFacets = {
+export const EMPTY_HISTORY_FACETS: HistoryFacets = {
   repos: [],
   workspaces: [],
   chatHosts: null,
   ownershipScopes: [],
 };
 
-function mapHistoryFacets(
+export function mapHistoryFacets(
   facets: NonNullable<ListTasksResponse["facets"]> | undefined,
 ): HistoryFacets {
-  if (facets === undefined) return EMPTY_FACETS;
+  if (facets === undefined) return EMPTY_HISTORY_FACETS;
   return {
     repos: facets.repos.map((facet) => ({
       label: `${facet.repoIdentifier.owner}/${facet.repoIdentifier.repo}`,

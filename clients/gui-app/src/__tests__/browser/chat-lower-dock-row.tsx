@@ -161,7 +161,7 @@ import { createPageQueryClient } from "./page-query-client";
  *   stands where it does in the conversation);
  * - `chat`: `bot` (a bot's chat, with the working line in both views) or
  *   `agent` (not a bot's chat: no working line, skin off, Workers chip);
- * - `preset`: `compact` (default) or `default` (only as a query parameter);
+ * - `preset`: `compact` (default) or `detailed` (only as a query parameter);
  * - `goal`: an active Codex goal whose objective is far longer than the line,
  *   a Goal pill in the Compact preset;
  * - `question`: a pending question, which the working line gives way to;
@@ -211,6 +211,7 @@ const ATTACHMENT_SCOPE: ChatAttachmentScopeValue = {
   hostId: HOST_ID,
   servingHostId: HOST_ID,
   computerOutOfReach: false,
+  imageWaitsFor: null,
   hostVersion: null,
   client: null,
 };
@@ -793,6 +794,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
     },
     composer: {
       sessionSettingsSeed: SETTINGS,
+      supplyFiles: () => null,
       fallbackSettingsSeed: SETTINGS,
       nodeId: CHAT_ID,
       isActive: true,
@@ -1248,7 +1250,7 @@ const EPIC_TAB_ID = useEpicCanvasStore
 const preset = new URLSearchParams(window.location.search).get("preset");
 useLayoutStore
   .getState()
-  .applyPreset(preset === "default" ? "default" : "compact");
+  .applyPreset(preset === "detailed" ? "detailed" : "compact");
 const theme = new URLSearchParams(window.location.search).get("theme");
 if (theme === "light" || theme === "dark") {
   useSettingsStore.getState().setTheme(theme);

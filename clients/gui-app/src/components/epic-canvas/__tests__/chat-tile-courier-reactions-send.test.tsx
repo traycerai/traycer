@@ -319,7 +319,7 @@ describe("React on a bot's bubble, through the chat tile", () => {
     });
     const earlier = actions();
     const later = actions();
-    const agentInstallRefusal = () => null;
+    const sendWaitsRefusal = () => null;
     const view = renderHook(
       (props: {
         readonly settings: ChatRunSettings;
@@ -332,7 +332,7 @@ describe("React on a bot's bubble, through the chat tile", () => {
           hostId,
           settings: props.settings,
           canSend: true,
-          agentInstallRefusal,
+          sendWaitsRefusal,
           chatActions: props.chatActions,
           queue,
         }),

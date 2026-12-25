@@ -7,10 +7,11 @@
  * transcript does not paint; each is read and dropped, never advertised.
  *
  * The harness (renderFind, transcriptOf, userSpec, assistantRecord, fakeFind,
- * hostFixture, mountRow, installMockHighlights, installFrameQueue/flushFrames,
- * EXCLUSION_TAIL) is adapted from `chat-find-index-backed.test.tsx`; see that
- * file's header for its description.
+ * hostFixture, mountRow, installMockHighlights, installFrameQueue/flushFrames)
+ * is adapted from `chat-find-index-backed.test.tsx`; see that file's header for
+ * its description.
  */
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
@@ -95,15 +96,13 @@ const TILE_INSTANCE_ID = "find-index-confirm-tile";
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const EMPTY_PROMOTED: ReadonlySet<string> = new Set<string>();
-const EXCLUSION_TAIL =
-  "older reasoning, subagent and tool output are not searched.";
 
 // ---------------------------------------------------------------------------
 // The caveat copy (`chatFindIndexCoverageMessage`,
 // `CHAT_FIND_INDEX_CHECKING_MESSAGE`), spelled out so a copy change is seen.
-const CAVEAT_MAY_MATCH_ONE = `1 older message may match; ${EXCLUSION_TAIL}`;
+const CAVEAT_MAY_MATCH_ONE = `1 older message may match.`;
 const CAVEAT_MAY_MATCH_MANY = (count: number): string =>
-  `${count} older messages may match; ${EXCLUSION_TAIL}`;
+  `${count} older messages may match.`;
 const CAVEAT_CHECKING = "Checking an older message…";
 
 // ---------------------------------------------------------------------------
@@ -465,6 +464,9 @@ function renderFind(input: {
       requestIndexJump: input.requestIndexJump,
       requestIndexRead: input.requestIndexRead,
       rowIndexByKeyRef,
+      getTopVisibleMessageId: () => null,
+      visible: true,
+      getFirstRowKey: () => null,
       revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
       openFoldOverRow: () => undefined,
       getScroller,
@@ -482,6 +484,7 @@ function renderFind(input: {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
       corpus: "transcript",
+      drawsNames: false,
       demandSource: find.indexDemand,
       hasUnhydratedRows: unhydratedRowCount(transcript.window) > 0,
       onAnswer: find.setIndexAnswer,
@@ -547,11 +550,8 @@ function mountRow(
   support: boolean | null,
 ): string {
   const [row] = buildChatFindRows([message], TILE_INSTANCE_ID, EMPTY_PROMOTED, {
-    hideReasoning: false,
+    ...PLAIN_FIND_RENDERING,
     queuePauseReasonProtocolSupported: support,
-    splitLongTurns: true,
-    drawnReplyQuote: null,
-    isBotConversationRow: () => false,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;
@@ -2358,35 +2358,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     }),
   },
   {
-    // 4. A TRAYCER_NEXT_STEPS option line - find indexes only the prose
-    // (`part.prose`), never an option's own `prompt` text.
-    name: "a TRAYCER_NEXT_STEPS option line's own text",
-    hostText: "pick the needle option next",
-    query: "needle",
-    hydratedModel: assistantSegmentsRow({
-      rowId: "assistant:t-next-steps",
-      persistentMessageId: "a-next-steps",
-      createdAt: 5,
-      segments: [
-        {
-          id: "next-steps-1",
-          kind: "text",
-          markdown: [
-            "Visible assistant answer.",
-            "",
-            "<TRAYCER_NEXT_STEPS>",
-            "Choose one of these next steps.",
-            "",
-            "- [] : pick the needle option next",
-            "</TRAYCER_NEXT_STEPS>",
-          ].join("\n"),
-          isStreaming: false,
-        },
-      ],
-    }),
-  },
-  {
-    // 5. A `$`-written skill chip - literal fixture copied from
+    // 4. A `$`-written skill chip - literal fixture copied from
     // chat-find-projection.test.ts's own "$-triggered chip" cell: the host
     // reads the canonical `/name`, the rendered chip is `$name`.
     name: "a $-written skill chip (host reads /name, DOM paints $name)",
@@ -2415,7 +2387,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     },
   },
   {
-    // 6. A `fallback_applied` notice's `message` field - only the title is
+    // 5. A `fallback_applied` notice's `message` field - only the title is
     // painted (`providerNoticeSegmentSearchText`'s `fallback_applied` branch
     // discards `message`).
     name: "a fallback_applied notice's message field",
@@ -2442,7 +2414,7 @@ const CENSUS_ROWS: ReadonlyArray<CensusRow> = [
     }),
   },
   {
-    // 7. A settled card's absorbed anchor error: `routingSettledNoticeId` +
+    // 6. A settled card's absorbed anchor error: `routingSettledNoticeId` +
     // `manualRungAnchorId` pair the notice with the error segment on the same
     // row; `settledCardSearchUnits` returns `[]` for the anchor segment
     // itself (`segment.id === settled.anchorId`) - its error message is
@@ -2536,13 +2508,7 @@ describe("chat find: census of text the host reads that the transcript does not 
       [SUBAGENT_NESTED_TOOL_MODEL],
       TILE_INSTANCE_ID,
       EMPTY_PROMOTED,
-      {
-        hideReasoning: false,
-        queuePauseReasonProtocolSupported: null,
-        splitLongTurns: true,
-        drawnReplyQuote: null,
-        isBotConversationRow: () => false,
-      },
+      PLAIN_FIND_RENDERING,
     ).flatMap((projectedRow) => projectedRow.units);
     expect(
       units.some((unit) =>
@@ -2565,13 +2531,7 @@ describe("chat find: census of text the host reads that the transcript does not 
         [row.hydratedModel],
         TILE_INSTANCE_ID,
         EMPTY_PROMOTED,
-        {
-          hideReasoning: false,
-          queuePauseReasonProtocolSupported: null,
-          splitLongTurns: true,
-          drawnReplyQuote: null,
-          isBotConversationRow: () => false,
-        },
+        PLAIN_FIND_RENDERING,
       ).flatMap((projectedRow) => projectedRow.units);
       const anyUnitMatches = hydratedUnits.some(
         (unit) => findTextMatches(unit.text, row.query, false).length > 0,

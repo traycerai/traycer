@@ -125,10 +125,11 @@ describe("what the page can see as changed", () => {
       { hiddenProviders: [PROVIDER] },
       { dock: [...DEFAULT_ARRANGEMENT.dock].reverse() },
       { tabStripPlacement: "top" },
-      { sidebarSide: "right" },
+      { sidebarSide: "left" },
       { taskTabLayout: "shrink" },
       { readingWidth: "wide" },
       { wideReadingWidthPx: 1600 },
+      { highlightUnread: "worth-reading" },
     ];
     for (const patch of eachOne) {
       const snapshot = snapshotWith({ ...DEFAULT_ARRANGEMENT, ...patch });
@@ -302,8 +303,9 @@ describe("Reset layout (L-20)", () => {
         // "Reset layout" restores the tab strip placement and the
         // sidebar side too.
         tabStripPlacement: "right",
-        sidebarSide: "right",
+        sidebarSide: "left",
         wideReadingWidthPx: 1600,
+        highlightUnread: "worth-reading",
       },
     };
 
@@ -314,7 +316,8 @@ describe("Reset layout (L-20)", () => {
     expect(layoutModified(after)).toBe(false);
     expect(resetWouldChange(after)).toBe(false);
     expect(after.arrangement.tabStripPlacement).toBe("left");
-    expect(after.arrangement.sidebarSide).toBe("left");
+    expect(after.arrangement.sidebarSide).toBe("right");
+    expect(after.arrangement.highlightUnread).toBe("all");
     expect(after.arrangement.wideReadingWidthPx).toBe(
       DEFAULT_ARRANGEMENT.wideReadingWidthPx,
     );

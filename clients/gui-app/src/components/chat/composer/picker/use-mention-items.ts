@@ -29,11 +29,20 @@ import {
 } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { resolveTabTitle } from "@/lib/browser-view/browser-tab-display";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import {
+  useHostAsleep,
+  useUnlessAsleep,
+} from "@/lib/host/asleep-sandbox-context";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useWorkspaceEntries } from "@/hooks/composer/use-workspace-entries";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
-import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import {
+  useCloudEpicTasksQuery,
+  type CloudEpicTasksQueryResult,
+} from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useHostDirectory, type HostRpcRegistry } from "@/lib/host";
+import { usePickerListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
+import { useOnScreen } from "@/hooks/ui/use-on-screen";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
@@ -184,6 +193,29 @@ function useBotPageEntries(
         : ownBotsInOrder(bots, (entry) => entry.chatId, order),
     [bots, order],
   );
+}
+
+/** Reads the task list once per opening of the menu, when it lists tasks. */
+function useMentionedTasksRefresh(
+  slice: MentionPickerSlice,
+  epicRequests: ReadonlyArray<MentionEpicRequest>,
+  list: CloudEpicTasksQueryResult,
+): void {
+  const { active, sessionId } = slice;
+  const onScreen = useOnScreen();
+  const opening = useMemo(
+    () => (active ? { sessionId } : null),
+    [active, sessionId],
+  );
+  usePickerListRefresh({
+    opening,
+    // Task rows are on the menu exactly where the host is asked for more of
+    // them: root search, and the Tasks step.
+    showsTasks:
+      onScreen &&
+      epicRequests.some((request) => request.method === "epic.mentionEpics"),
+    list,
+  });
 }
 
 export function useMentionItems(params: UseMentionItemsParams): void {
@@ -409,9 +441,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   // tasks-cache subscription at all, so background cache ticks can't recompute
   // the enrichment memos below (which would mint fresh array identities even
   // when nothing is shown).
-  const { tasks: cachedEpicTasks } = useCloudEpicTasksQuery(undefined, {
-    enabled: active,
-  });
+  const epicTasks = useCloudEpicTasksQuery(undefined, { enabled: active });
+  const cachedEpicTasks = epicTasks.tasks;
   const localEpicSuggestions = useMemo(
     () =>
       active
@@ -550,6 +581,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       supportsArtifactIndex,
     ],
   );
+
+  useMentionedTasksRefresh(slice, epicRequests, epicTasks);
 
   // Asked only where the epic lane is asked at all: its rows merge into it.
   const indexedArtifacts = useIndexedCurrentEpicArtifactEntries({
@@ -774,7 +807,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     titleSearchAsked: indexedArtifacts.asked,
   });
   const stepChrome = useMentionStepChrome({
-    active,
+    // A sleeping sandbox is asked for no refresh either.
+    active: useUnlessAsleep(readiness.hostId, active),
     step,
     githubChrome: github.chrome,
     artifactRefetch: artifactRefresh.refetch,
@@ -1028,12 +1062,14 @@ function useIndexedCurrentEpicArtifactEntries(args: {
   const asked =
     indexSession !== null && currentEpicId !== null && args.requested;
   const unanswered = asked && answer?.kind !== "answer";
+  // A sleeping sandbox answers no search, so nothing waits for it.
+  const asleep = useHostAsleep(sessionHostClient?.getActiveHostId() ?? null);
   return {
     entries,
     ranks,
     asked,
     unanswered,
-    waiting: unanswered && titleSearch.error === null,
+    waiting: unanswered && !asleep && titleSearch.error === null,
     failed: unanswered && titleSearch.error !== null,
     titleSearch,
   };

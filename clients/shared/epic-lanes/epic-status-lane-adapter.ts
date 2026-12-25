@@ -65,6 +65,7 @@ import type {
 } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type { EpicCloudSyncDurability } from "@traycer-clients/shared/epic/epic-status";
 import type {
+  EpicConversionLoss,
   EpicMigrationStatus,
   EpicStatusDurabilityLegs,
 } from "@traycer/protocol/host/epic/status-subscribe";
@@ -94,7 +95,10 @@ function durabilityLegsOf(
       | "liveUpdatesDelayed"
       | "outboundSyncBlocked"
       | "refusedChanges"
-    >,
+    > & {
+      // Only `@1.5` frames declare it, so it is not a `Pick` of the union.
+      readonly conversionLoss?: EpicConversionLoss | undefined;
+    },
   peerServesDurabilityLegs: boolean,
 ): EpicCloudSyncDurability {
   return {
@@ -108,6 +112,7 @@ function durabilityLegsOf(
     liveUpdatesDelayed: frame.liveUpdatesDelayed,
     outboundSyncBlocked: frame.outboundSyncBlocked,
     refusedChanges: frame.refusedChanges,
+    conversionLoss: frame.conversionLoss,
   };
 }
 

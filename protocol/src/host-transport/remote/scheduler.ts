@@ -1,6 +1,7 @@
 import type { TimerHandle } from "../timers";
 import {
   FINE_INBOUND_CREDIT_GRANT_BATCH,
+  PACED_INBOUND_CREDIT_GRANT_BATCH,
   QosClass,
   type EncodeMuxFrameInput,
 } from "@traycer/protocol/host-transport/mux";
@@ -8,6 +9,7 @@ import {
   ChunkPacer,
   type OutboundChunkSource,
 } from "@traycer/protocol/host-transport/chunking";
+import { BulkSendWindow } from "@traycer/protocol/host-transport/bulk-send-window";
 
 /**
  * Priority scheduler with per-session bulk credits (Architecture §3, audit C2).
@@ -52,11 +54,13 @@ export interface PrioritySchedulerOptions {
   /**
    * Serialized wire write (encode → Noise-encrypt → socket.send). It reports
    * the bytes it sends through `reportSent`: more than the frame was paced for
-   * is charged before the next frame is paced.
+   * is charged before the next frame is paced. It calls `reportWritten` once
+   * the socket has taken the frame, which may be before it returns.
    */
   readonly write: (
     frame: EncodeMuxFrameInput,
     reportSent: (bytes: number) => void,
+    reportWritten: () => void,
   ) => Promise<void>;
   /** Invoked once if a write rejects; the pump stops and the session recovers. */
   readonly onWriteError: (error: unknown) => void;
@@ -94,6 +98,8 @@ export class PriorityScheduler {
    * stream a turn before returning to it. */
   private lastBulkStreamId: number | null = null;
   private bulkCredits: number;
+  /** Holds bulk below the credits on a link that is slower than them; see {@link paceBulk}. */
+  private bulkWindow: BulkSendWindow | null = null;
   private nextSerial = 0;
   private pumping = false;
   private stopped = false;
@@ -110,9 +116,10 @@ export class PriorityScheduler {
    * `OutboundChunkSource.onDrained`); `null` when nobody is watching.
    *
    * It runs BETWEEN pump iterations - after `write` resolved and before the
-   * next `next()` - never inside a queue scan, so a listener that enqueues
+   * next `next()` - or, for a frame written inside {@link enqueue}, once that
+   * call has returned. Never inside a queue scan, so a listener that enqueues
    * (a tunnel releasing the bytes it held back) appends to a queue nobody is
-   * iterating, and its nested `pump()` call returns at once on `pumping`.
+   * iterating, and never inside a sender's own call, which it would re-enter.
    */
   onFrameWritten: ((streamId: number) => void) | null = null;
 
@@ -143,6 +150,7 @@ export class PriorityScheduler {
       return;
     }
     this.bulkCredits += credits;
+    this.bulkWindow?.noteGranted(credits);
     void this.pump();
   }
 
@@ -161,6 +169,14 @@ export class PriorityScheduler {
   adoptNegotiatedCreditWindow(credits: number): void {
     this.bulkCredits = credits;
     void this.pump();
+  }
+
+  /**
+   * Sizes the ungranted bulk from the measured link, once the handshake
+   * negotiated it (`negotiatesPacedCredits`).
+   */
+  paceBulk(): void {
+    this.bulkWindow = new BulkSendWindow(this.now);
   }
 
   availableCredits(): number {
@@ -187,6 +203,7 @@ export class PriorityScheduler {
    */
   pause(): void {
     this.paused = true;
+    this.bulkWindow?.noteInterrupted();
     this.resend = null;
   }
 
@@ -361,13 +378,20 @@ export class PriorityScheduler {
     if (interactive !== null) {
       return interactive;
     }
-    if (this.bulk.length > 0 && this.bulkCredits > 0) {
+    if (
+      this.bulk.length > 0 &&
+      this.bulkCredits > 0 &&
+      this.bulkWindow?.hasRoom() !== false
+    ) {
       const bulk =
         this.options.localCarrier === true
           ? this.pullLocalBulk()
           : this.pullFromQueue(this.bulk, this.interactive);
       if (bulk !== null) {
         this.bulkCredits -= 1;
+        this.bulkWindow?.noteSent(
+          bulk.frame.binary?.byteLength ?? bulk.pacedBytes,
+        );
         return bulk;
       }
     }
@@ -487,6 +511,15 @@ export class PriorityScheduler {
     if (sentBytes > pacedBytes) this.pacer?.charge(sentBytes - pacedBytes);
   }
 
+  private tellFrameWritten(streamId: number): void {
+    try {
+      this.onFrameWritten?.(streamId);
+    } catch {
+      // A listener's failure is not a write failure: letting it reach the
+      // pump would tear the whole connection down for it.
+    }
+  }
+
   private async pump(): Promise<void> {
     if (this.pumping || this.stopped || (this.paused && this.resend === null)) {
       return;
@@ -512,17 +545,26 @@ export class PriorityScheduler {
           this.armPaceResume();
           return;
         }
-        await this.trackWrite(
-          this.options.write(paced.frame, (sent) => {
+        const { streamId, chunked } = paced.frame;
+        const progress = { written: false };
+        const write = this.options.write(
+          paced.frame,
+          (sent) => {
             this.chargeBeyondPaced(sent, paced.pacedBytes);
-          }),
+          },
+          () => {
+            progress.written = true;
+          },
         );
-        try {
-          this.onFrameWritten?.(paced.frame.streamId);
-        } catch {
-          // A listener's failure is not a write failure: letting it reach the
-          // catch below would tear the whole connection down for it.
+        // Nothing is left to wait for, so what the same call stack sends next
+        // leaves in it too. A long message's chunks still take turns with the
+        // work its sender has queued.
+        if (progress.written && !chunked) {
+          queueMicrotask(() => this.tellFrameWritten(streamId));
+          continue;
         }
+        await this.trackWrite(write);
+        this.tellFrameWritten(streamId);
       }
     } catch (error) {
       try {
@@ -544,22 +586,31 @@ export class PriorityScheduler {
  * to them — a per-completed-message count deadlocks any transfer longer than
  * the initial credit window.
  *
- * The batch is `FINE_INBOUND_CREDIT_GRANT_BATCH` UNCONDITIONALLY, with no
- * negotiation, because granting more often is the one direction of the credit
- * change that cannot hurt: extra grants can only un-stall a sender, never
- * stall one. It is the SEND window that must not shrink without the peer's
- * consent. The old "coarse on purpose, credit returns must not become
- * chatter" rationale does not survive the arithmetic: at 32 frames a 34 MB
- * transfer costs ~17 extra sub-100-byte control frames, against a per-session
- * budget of 500 frames per second.
+ * The batch is `FINE_INBOUND_CREDIT_GRANT_BATCH` with no negotiation, because
+ * granting more often is the one direction of the credit change that cannot
+ * hurt: extra grants can only un-stall a sender, never stall one. It is the
+ * SEND window that must not shrink without the peer's consent. The old "coarse
+ * on purpose, credit returns must not become chatter" rationale does not
+ * survive the arithmetic: at 32 frames a 34 MB transfer costs ~17 extra
+ * sub-100-byte control frames, against a per-session budget of 500 frames per
+ * second.
+ *
+ * A peer that sizes its bulk from these grants (`BulkSendWindow`) is granted
+ * every `PACED_INBOUND_CREDIT_GRANT_BATCH` instead; see {@link grantPaced}.
  */
 export class InboundCreditTracker {
   private consumed = 0;
+  private batch = FINE_INBOUND_CREDIT_GRANT_BATCH;
+
+  /** The handshake negotiated pacing (`negotiatesPacedCredits`). */
+  grantPaced(): void {
+    this.batch = PACED_INBOUND_CREDIT_GRANT_BATCH;
+  }
 
   /** Records one consumed inbound bulk frame; returns credits to grant, or 0. */
   onBulkFrameConsumed(): number {
     this.consumed += 1;
-    if (this.consumed >= FINE_INBOUND_CREDIT_GRANT_BATCH) {
+    if (this.consumed >= this.batch) {
       const grant = this.consumed;
       this.consumed = 0;
       return grant;

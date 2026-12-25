@@ -202,13 +202,14 @@ describe("useLayoutStore", () => {
         ...DEFAULT_ARRANGEMENT,
         minimapSide: "left",
         tabStripPlacement: "left",
-        sidebarSide: "right",
+        sidebarSide: "left",
         usageHost: "header",
         usageSide: "left",
         dock: [...DEFAULT_ARRANGEMENT.dock].reverse(),
         rail: [...DEFAULT_ARRANGEMENT.rail].reverse(),
         hiddenProviders: [DEFAULT_ARRANGEMENT.usageProviders[0]],
         readingWidth: "wide",
+        highlightUnread: "worth-reading",
       });
       const arrangementBefore = getLayoutSnapshot().arrangement;
       store.setRegionValues("mic", { shown: "hidden" });
@@ -504,6 +505,19 @@ describe("useLayoutStore", () => {
       await rehydrateFrom("not a layout record");
 
       expect(getLayoutSnapshot()).toEqual(DEFAULT_LAYOUT_SNAPSHOT);
+    });
+
+    it("reads the Highlight unread messages choice back on the next launch", async () => {
+      useLayoutStore.getState().setArrangement({
+        ...DEFAULT_ARRANGEMENT,
+        highlightUnread: "worth-reading",
+      });
+
+      const relaunched = await relaunchStore();
+
+      expect(relaunched.state().arrangement.highlightUnread).toBe(
+        "worth-reading",
+      );
     });
 
     it("keeps a current-version record's own taskTabLayout regardless of the legacy settings record", async () => {
@@ -1336,11 +1350,14 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     const { state } = await relaunchStore();
 
     expect(state().overrides).toEqual(FILE_TREE_SHOWN);
-    // An untouched v1.4.0 `"text"` is what v1.4.0 drew, not a pick: it gets
-    // today's Default, the gauge alone.
-    expect(
-      effectiveLayoutValues("default", state().overrides).contextUsage.style,
-    ).toBe("ring-only");
+    // An untouched v1.4.0 value is what v1.4.0 drew, not a pick: it gets
+    // today's Default, the gauge alone and the composer's chips.
+    const values = effectiveLayoutValues("default", state().overrides);
+    expect(values.contextUsage.style).toBe("ring-only");
+    expect(values.changedFiles.size).toBe("chip");
+    expect(values.runningAgents.size).toBe("chip");
+    expect(values.background.size).toBe("chip");
+    expect(values.access.size).toBe("chip");
   });
 
   describe("the context usage style against what v1.4.0 drew", () => {
@@ -1876,7 +1893,7 @@ describe("the defaults that changed for a new install only", () => {
     expect(state().arrangement).toMatchObject({
       tabStripPlacement: "left",
       minimapSide: "right",
-      sidebarSide: "left",
+      sidebarSide: "right",
       sidebarStartCollapsed: false,
     });
     expect(railStacks(state().arrangement.rail)).toEqual([
@@ -1888,16 +1905,16 @@ describe("the defaults that changed for a new install only", () => {
     expect(storedLayoutVersion()).toBe(11);
   });
 
-  it("keeps the right-hand panel a version-9 record holds, whether picked or written while it was the default", async () => {
+  it("keeps the left-hand panel a stored record holds, whether picked or written while it was the default", async () => {
     writeLayoutRecord({
       basePreset: "default",
       overrides: {},
-      arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "right" },
+      arrangement: { ...DEFAULT_ARRANGEMENT, sidebarSide: "left" },
     });
 
     const { state } = await relaunchStore();
 
-    expect(state().arrangement.sidebarSide).toBe("right");
+    expect(state().arrangement.sidebarSide).toBe("left");
   });
 
   it.each([

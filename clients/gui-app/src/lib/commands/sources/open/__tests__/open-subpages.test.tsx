@@ -50,6 +50,12 @@ import {
   teamComputerOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  forgetListedSandboxStates,
+  recordListedSandboxStates,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
+import { offlineSandboxHost } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
   sandboxHostEntryFixture,
@@ -65,8 +71,6 @@ import type { OpenTileIntoTargetGroupArgs } from "@/lib/commands/actions/open-in
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
-import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
   EMPTY_PROJECTED_SLICES,
   type ArtifactProjection,
@@ -515,9 +519,24 @@ const publicationTargetsMock = vi.hoisted<{
 // The directory rows a cloud-only leaf reads when it RUNS, to choose between
 // the owner's live chat and its published copy. A host absent here is one
 // the directory does not list: unreachable.
+// Whether the build has a pool, where a chat's copy is read on its own tile.
 const directoryRowsMock = vi.hoisted<{
   current: Record<string, HostDirectoryEntry>;
 }>(() => ({ current: {} }));
+/** Off, the build has no pool, as most of this suite runs. */
+const poolMock = vi.hoisted((): { built: boolean; sessions: Set<string> } => ({
+  built: false,
+  sessions: new Set(),
+}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote")
+    >()),
+    hasReadyRemoteSession: (hostId: string) => poolMock.sessions.has(hostId),
+  }),
+);
 vi.mock(
   "@traycer-clients/shared/host-client/host-rpc-routing",
   async (importOriginal) => {
@@ -525,9 +544,14 @@ vi.mock(
       await importOriginal<
         typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
       >();
+    const { poolEntry } =
+      await import("@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures");
     return {
       ...actual,
-      readProcessHostRpcTierPlan: () => actual.NO_POOL_HOST_RPC_TIER_PLAN,
+      readProcessHostRpcTierPlan: () =>
+        poolMock.built
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
     };
   },
 );
@@ -738,6 +762,9 @@ vi.mock("@/lib/host", () => ({
       refresh: spies.refreshHostDirectory,
       onChange: () => ({ dispose() {} }),
       getLocalHostId: () => null,
+      findById: (hostId: string) => directoryRowsMock.current[hostId] ?? null,
+      hasConcludedDiscovery: () => true,
+      hasFailedDiscovery: () => false,
     },
   }),
   useHostClient: () => ({
@@ -1061,28 +1088,6 @@ function renderItems(
   }).result.current;
 }
 
-const poolServingWitness: RetainingChatServingWitness = {
-  verdictFor: () => "unknown",
-  endedUnservedFor: () => false,
-  subscribe: () => () => undefined,
-  retain: () => () => undefined,
-  reopen: () => undefined,
-  servingFor: () => null,
-};
-
-function renderItemsWithPoolServingWitness(
-  hook: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
-): ReadonlyArray<CommandItem> {
-  return renderHook(() => hook(CTX), {
-    wrapper: ({ children }) =>
-      createElement(
-        ChatServingWitnessContext.Provider,
-        { value: poolServingWitness },
-        children,
-      ),
-  }).result.current;
-}
-
 function renderBrowserItems(
   items: ReadonlyArray<BrowserSessionInfo>,
 ): ReadonlyArray<CommandItem> {
@@ -1149,6 +1154,9 @@ afterEach(() => {
     doing: new Map(),
   };
   directoryRowsMock.current = {};
+  poolMock.built = false;
+  poolMock.sessions = new Set();
+  forgetListedSandboxStates();
   activeHostIdMock.current = "default-host";
   browserHostIdMock.current = "default-host";
   browserPinSelectionMock.current = null;
@@ -2338,19 +2346,23 @@ describe("Workers opener sub-page", () => {
         ownerTeamId: "team-1",
       },
     };
+    poolMock.built = true;
     directoryRowsMock.current[owner.hostId] = owner;
     cloudChatsMock.current = [
-      cloudChat({
-        chatId: "creator-sandbox-chat",
-        ownerUserId: "env_team",
-        creatorUserId: "user-test",
-        ownerHostId: owner.hostId,
-        title: "Creator chat",
-        chatKind: "agent",
-        publishedAt: 10,
-      }),
+      {
+        ...cloudChat({
+          chatId: "creator-sandbox-chat",
+          ownerUserId: "env_team",
+          creatorUserId: "user-test",
+          ownerHostId: owner.hostId,
+          title: "Creator chat",
+          chatKind: "agent",
+          publishedAt: 10,
+        }),
+        headSha256: "head-creator",
+      },
     ];
-    const items = renderItemsWithPoolServingWitness(useAgentsOpenerItems);
+    const items = renderItems(useAgentsOpenerItems);
 
     runById(items, "open:chats:cloud:env_team:creator-sandbox-chat");
 
@@ -2365,6 +2377,45 @@ describe("Workers opener sub-page", () => {
         .ownerLabel,
     ).toBe("Team computer");
   });
+
+  it.each([
+    { cloud: "with", sessions: [POOL_HOST_ID] },
+    { cloud: "without", sessions: [] },
+  ])(
+    "opens a sandbox's chat in the chat tile just after a wake, $cloud a cloud connection",
+    ({ sessions }) => {
+      const owner = offlineSandboxHost("own-sandbox");
+      directoryRowsMock.current[owner.hostId] = owner;
+      poolMock.built = true;
+      poolMock.sessions = new Set(sessions);
+      recordListedSandboxStates([
+        sandboxSummaryFixture({ hostId: owner.hostId, state: "awake" }),
+      ]);
+      cloudChatsMock.current = [
+        {
+          ...cloudChat({
+            chatId: "woken-chat",
+            ownerUserId: "user-test",
+            ownerHostId: owner.hostId,
+            title: "Woken chat",
+            chatKind: "agent",
+            publishedAt: 10,
+          }),
+          headSha256: "a".repeat(64),
+        },
+      ];
+      const items = renderItems(useAgentsOpenerItems);
+
+      runById(items, "open:chats:cloud:user-test:woken-chat");
+
+      expect(lastTileOpen().ref).toMatchObject({
+        id: "woken-chat",
+        type: "chat",
+        hostId: owner.hostId,
+        ownerUserId: "user-test",
+      });
+    },
+  );
 
   // The live tile's own published-copy fallback recovers the owner from a
   // same-host projection row, and a cloud-only chat has none - so the leaf

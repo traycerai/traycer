@@ -79,10 +79,27 @@ export function onReturnedSandboxSuperseded(
  */
 const restoredBySurface = new Map<string, ReturnedSandbox>();
 
+/** When the person last picked a placement on each surface, in this window. */
+const pickedAtBySurface = new Map<string, number>();
+
 /** A placement the person picked on `surfaceKey` supersedes a returned sandbox. */
 export function supersedeReturnedSandbox(surfaceKey: string): void {
+  pickedAtBySurface.set(surfaceKey, Date.now());
   restoredBySurface.delete(surfaceKey);
   supersedeBySurface.get(surfaceKey)?.();
+}
+
+/** The pick on `surfaceKey` was dropped, so it no longer supersedes one. */
+export function forgetPlacementPick(surfaceKey: string): void {
+  pickedAtBySurface.delete(surfaceKey);
+}
+
+/** Whether the person picked a placement on `surfaceKey` after `since`. */
+export function placementPickedSince(
+  surfaceKey: string,
+  since: number,
+): boolean {
+  return (pickedAtBySurface.get(surfaceKey) ?? 0) > since;
 }
 
 /** Records that `returned` was restored onto `surfaceKey`. */

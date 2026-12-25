@@ -1301,6 +1301,7 @@ describe("<TestEpicSessionTab />", () => {
       artifactId: "fixture-artifact",
       hostId: "host-a",
       hostVersion: "fixture-version",
+      imageWaitsFor: null,
       client: { requestWithSignal },
     };
     try {
@@ -2362,6 +2363,200 @@ describe("<TestEpicSessionTab />", () => {
       if (mounted === undefined) throw new Error("expected a mounted session");
       await mounted.store.getState().readPendingChatCreations();
       expect(lanes.stateStreams[0]?.closeCount()).toBe(0);
+    });
+  });
+
+  describe("retained body carry source on identity discard", () => {
+    const OWNER_A = { kind: "user", id: "owner-a" } as const;
+    const OWNER_B = { kind: "user", id: "owner-b" } as const;
+
+    async function mountWithHostRow(
+      initial: RemoteHostDirectoryEntry,
+      floor: string,
+    ): Promise<{
+      readonly publishRow: (next: RemoteHostDirectoryEntry) => void;
+    }> {
+      minimumHostVersion.value = floor;
+      openLaneFixture();
+      hostBindingRef.value = { hostClient: buildOwnerIdentityHostClient() };
+      hostState.id = OWNER_IDENTITY_HOST_ID;
+      const emitRowChanged = installOwnerIdentityRowSource();
+      const publishRow = (next: RemoteHostDirectoryEntry): void => {
+        sessionHostRows.byHostId.set(OWNER_IDENTITY_HOST_ID, next);
+        emitRowChanged();
+      };
+      publishRow(initial);
+      const seenHandles: OpenEpicStoreHandle[] = [];
+      render(
+        <TestEpicSessionTab
+          epicId="epic-session-test"
+          tabId="epic-session-test"
+        >
+          <HandleProbe
+            onHandle={(mounted) => {
+              seenHandles.push(mounted);
+            }}
+          />
+        </TestEpicSessionTab>,
+      );
+      await waitFor(() => {
+        expect(seenHandles).toHaveLength(1);
+      });
+      return { publishRow };
+    }
+
+    afterEach(() => {
+      minimumHostVersion.value = "0.0.0";
+    });
+
+    it("completes a late hostOwner even when ownerIdentityKey was already filled and marks same-owner rotation as a carry source", async () => {
+      const base = ownerIdentityRemoteTarget("pubkey-a");
+      const { publishRow } = await mountWithHostRow(base, "0.0.0");
+      const release = vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "releaseForRetryRebuild",
+      );
+      try {
+        // Complete hostOwner from null -> OWNER_A while publicKey stays unchanged.
+        act(() => {
+          publishRow({ ...base, owner: OWNER_A });
+        });
+        expect(release).not.toHaveBeenCalled();
+
+        // Rotate under the same completed owner: carries as a body source.
+        act(() => {
+          publishRow({
+            ...ownerIdentityRemoteTarget("pubkey-b"),
+            owner: OWNER_A,
+          });
+        });
+        await waitFor(() => {
+          expect(release).toHaveBeenCalledTimes(1);
+        });
+        expect(release.mock.calls[0]?.[2]?.keepsBodyCarrySource).toBe(true);
+      } finally {
+        release.mockRestore();
+      }
+    });
+
+    it("rejects carry source after late hostOwner completion when rotation changes owner", async () => {
+      const base = ownerIdentityRemoteTarget("pubkey-a");
+      const { publishRow } = await mountWithHostRow(base, "0.0.0");
+      const release = vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "releaseForRetryRebuild",
+      );
+      try {
+        act(() => {
+          publishRow({ ...base, owner: OWNER_A });
+        });
+        expect(release).not.toHaveBeenCalled();
+
+        act(() => {
+          publishRow({
+            ...ownerIdentityRemoteTarget("pubkey-b"),
+            owner: OWNER_B,
+          });
+        });
+        await waitFor(() => {
+          expect(release).toHaveBeenCalledTimes(1);
+        });
+        expect(
+          release.mock.calls[0]?.[2]?.keepsBodyCarrySource,
+        ).toBeUndefined();
+      } finally {
+        release.mockRestore();
+      }
+    });
+
+    it("rejects null to non-null owner transition on key rotation", async () => {
+      const base = ownerIdentityRemoteTarget("pubkey-a");
+      const { publishRow } = await mountWithHostRow(base, "0.0.0");
+      const release = vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "releaseForRetryRebuild",
+      );
+      try {
+        act(() => {
+          publishRow({
+            ...ownerIdentityRemoteTarget("pubkey-b"),
+            owner: OWNER_A,
+          });
+        });
+        await waitFor(() => {
+          expect(release).toHaveBeenCalledTimes(1);
+        });
+        expect(
+          release.mock.calls[0]?.[2]?.keepsBodyCarrySource,
+        ).toBeUndefined();
+      } finally {
+        release.mockRestore();
+      }
+    });
+
+    it("enforces strict hostOwner equality on below-version-floor discards", async () => {
+      const base = {
+        ...ownerIdentityRemoteTarget("pubkey-a"),
+        owner: null,
+        remoteStatus: {
+          ...ownerIdentityRemoteTarget("pubkey-a").remoteStatus,
+          appVersion: "2.0.0",
+        },
+      };
+      const { publishRow } = await mountWithHostRow(base, "2.0.0");
+      const release = vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "releaseForRetryRebuild",
+      );
+      try {
+        // null -> non-null when dropping below floor must not mark carry source.
+        act(() => {
+          publishRow({
+            ...base,
+            owner: OWNER_A,
+            remoteStatus: { ...base.remoteStatus, appVersion: "1.5.4" },
+          });
+        });
+        await waitFor(() => {
+          expect(release).toHaveBeenCalledTimes(1);
+        });
+        expect(
+          release.mock.calls[0]?.[2]?.keepsBodyCarrySource,
+        ).toBeUndefined();
+      } finally {
+        release.mockRestore();
+      }
+    });
+
+    it("marks null to null owner as a carry source on below-version-floor discards", async () => {
+      const base = {
+        ...ownerIdentityRemoteTarget("pubkey-a"),
+        owner: null,
+        remoteStatus: {
+          ...ownerIdentityRemoteTarget("pubkey-a").remoteStatus,
+          appVersion: "2.0.0",
+        },
+      };
+      const { publishRow } = await mountWithHostRow(base, "2.0.0");
+      const release = vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "releaseForRetryRebuild",
+      );
+      try {
+        act(() => {
+          publishRow({
+            ...base,
+            owner: null,
+            remoteStatus: { ...base.remoteStatus, appVersion: "1.5.4" },
+          });
+        });
+        await waitFor(() => {
+          expect(release).toHaveBeenCalledTimes(1);
+        });
+        expect(release.mock.calls[0]?.[2]?.keepsBodyCarrySource).toBe(true);
+      } finally {
+        release.mockRestore();
+      }
     });
   });
 

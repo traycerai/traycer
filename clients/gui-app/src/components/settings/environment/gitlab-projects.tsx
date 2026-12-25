@@ -100,7 +100,7 @@ function ConnectedGitlabProjects(props: {
   if (opener !== null && !open) setOpener(null);
   if (count === null) return null;
   return (
-    <>
+    <div className="flex">
       <ConnectorCountButton
         label={countLabel(count)}
         onPress={props.canEdit ? setOpener : null}
@@ -114,7 +114,7 @@ function ConnectedGitlabProjects(props: {
           onClose={() => setOpener(null)}
         />
       ) : null}
-    </>
+    </div>
   );
 }
 

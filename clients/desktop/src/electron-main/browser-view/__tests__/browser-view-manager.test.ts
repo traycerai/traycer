@@ -14,6 +14,7 @@ import { READ_TAP_TEXT_FOCUS } from "@traycer/protocol/host/browser/document-obs
 import type { Mock } from "vitest";
 import { isHeldGuestFocused } from "../../app/held-guest-focus";
 import { log } from "../../app/logger";
+import { isSiteJustUsed, PERSON_USE_MS } from "../storage/site-use";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { CONNECTOR_GUEST_REFUSAL } from "@traycer/protocol/host/browser/connector-guest-policy";
 import {
@@ -35,6 +36,7 @@ import {
   type BrowserDownloadItem,
 } from "../browser-download";
 import { BrowserViewManager } from "../browser-view-manager";
+import { BrowserDebugSession } from "../debug/browser-debug-session";
 import { observeNativeTabClosed } from "../native-tab-close-observer";
 import type { BrowserViewNativeDialogEvent } from "../manager/browser-view-native-capture";
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
@@ -119,6 +121,8 @@ const confirmAndLaunchExternalSchemeMock = vi.hoisted(() =>
  * partition being cleared.
  */
 const remoteSessions = vi.hoisted(() => new Set<object>());
+/** Per via-home partition, the refused certificate its machine may have signed. */
+const signedByMachine = vi.hoisted(() => new Map<object, string>());
 vi.mock("../remote-network/remote-networks", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../remote-network/remote-networks")>();
@@ -127,6 +131,10 @@ vi.mock("../remote-network/remote-networks", async (importOriginal) => {
     isRemotePartitionSession: (candidate: object): boolean =>
       remoteSessions.has(candidate) ||
       actual.isRemotePartitionSession(candidate),
+    mayBeSignedByPartitionsMachine: (
+      candidate: object,
+      certificatePem: string,
+    ): boolean => signedByMachine.get(candidate) === certificatePem,
   };
 });
 const partitionReleaseGates = vi.hoisted(
@@ -1934,6 +1942,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         tabId: BASE_TILE_KEY.pageSessionId,
         registrationId: capability.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command,
       });
     }
@@ -2594,6 +2603,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: REMOTE_POINTER_MOVE,
       }),
     ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: true });
@@ -2622,6 +2632,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       harness.manager.dispatchElectronTabCdp({
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: {
           ...REMOTE_POINTER_MOVE,
           frameDocument: {
@@ -2667,6 +2678,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         harness.manager.dispatchElectronTabCdp({
           ...capability,
           target: { kind: "root" },
+          sendsFingerPairs: false,
           command: {
             kind: "cdpEvaluate",
             expression,
@@ -2727,6 +2739,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     await harness.manager.dispatchElectronTabCdp({
       ...capability,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { ...command, type: "touchStart", frameDocument: null },
       refusal: () => null,
     });
@@ -2735,6 +2748,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       harness.manager.dispatchElectronTabCdp({
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command,
         refusal: () => {
           refusalChecks += 1;
@@ -2751,6 +2765,77 @@ describe("BrowserViewManager native tab lifecycle", () => {
     );
   });
 
+  it("forwards sendsFingerPairs to touchArrived on root touch dispatch", async () => {
+    const harness = createHarnessWithOptions({ focusGuardWindow: true });
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const touchArrived = vi.spyOn(
+      BrowserDebugSession.prototype,
+      "touchArrived",
+    );
+    onTestFinished(() => {
+      touchArrived.mockRestore();
+    });
+    const sendTouch = (
+      type: "touchStart" | "touchMove" | "touchEnd",
+      y: number,
+      sendsFingerPairs: boolean,
+    ) =>
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        sendsFingerPairs,
+        command: {
+          kind: "cdpDispatchTouchEvent",
+          type,
+          touchPoints:
+            type === "touchEnd"
+              ? []
+              : [
+                  { id: 1, x: 100, y },
+                  { id: 2, x: 180, y },
+                ],
+          modifiers: null,
+          timestamp: null,
+          frameDocument: null,
+        },
+        refusal: noRefusal,
+      });
+
+    await sendTouch("touchStart", 200, true);
+    await sendTouch("touchMove", 140, true);
+    await sendTouch("touchEnd", 140, true);
+    const pairedMoves = view.debugger.commands.filter(
+      (cmd) =>
+        cmd.method === "Input.dispatchTouchEvent" &&
+        cmd.params["type"] === "touchMove",
+    ).length;
+
+    await sendTouch("touchStart", 200, false);
+    await sendTouch("touchMove", 140, false);
+    await sendTouch("touchEnd", 140, false);
+    const unpairedMoves =
+      view.debugger.commands.filter(
+        (cmd) =>
+          cmd.method === "Input.dispatchTouchEvent" &&
+          cmd.params["type"] === "touchMove",
+      ).length - pairedMoves;
+
+    expect(touchArrived.mock.calls.map(([, paired]) => paired)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect([pairedMoves, unpairedMoves]).toEqual([3, 1]);
+  });
+
   it("refuses touchStart after its document changes", async () => {
     const harness = createHarnessWithOptions({ focusGuardWindow: true });
     const { capability, view } = await attachNativeTab(
@@ -2763,6 +2848,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       harness.manager.dispatchElectronTabCdp({
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: {
           kind: "cdpDispatchTouchEvent",
           type: "touchStart",
@@ -2806,6 +2892,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       await harness.manager.dispatchElectronTabCdp({
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: REMOTE_POINTER_MOVE,
         refusal: noRefusal,
       });
@@ -2833,6 +2920,16 @@ describe("BrowserViewManager native tab lifecycle", () => {
           if (areTouchesSilent && method === "Input.dispatchTouchEvent")
             await new Promise(() => undefined);
           await free;
+          if (params["type"] === "touchStart")
+            view.debugger.emitMessage(
+              "Runtime.bindingCalled",
+              {
+                name: "traycerTouchGestureReport",
+                payload: JSON.stringify({ type: "contact" }),
+                executionContextId: 1,
+              },
+              undefined,
+            );
           const expression = String(params["expression"]);
           if (method === "Emulation.setPageScaleFactor") {
             scale = Number(params["pageScaleFactor"]);
@@ -2852,12 +2949,26 @@ describe("BrowserViewManager native tab lifecycle", () => {
             preparedPresses.push(expression);
             prepared.resolve();
             return {
-              result: { value: { allowed: true, clientX: 40, clientY: 55 } },
+              result: {
+                value: {
+                  allowed: true,
+                  clientX: 40,
+                  clientY: 55,
+                  hadFocus: false,
+                },
+              },
             };
           }
           if (expression.includes("?.pinchPolicy(")) {
             return {
-              result: { value: { allowed: true, minScale: 1, maxScale: 5 } },
+              result: {
+                value: {
+                  allowed: true,
+                  isKept: false,
+                  minScale: 1,
+                  maxScale: 5,
+                },
+              },
             };
           }
           if (expression.includes("?.doubleTapPolicy(")) {
@@ -2913,6 +3024,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           harness.manager.dispatchElectronTabCdp({
             ...capability,
             target: { kind: "root" },
+            sendsFingerPairs: false,
             command: {
               kind: "cdpDispatchTouchEvent",
               type,
@@ -3117,6 +3229,96 @@ describe("BrowserViewManager native tab lifecycle", () => {
     );
   });
 
+  describe("a finger that another tab keeps out of the window's touch", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([
+      {
+        name: "clicks a tap where it landed, before its lift is answered",
+        liftedAt: 10.08,
+        isReset: false,
+        clicks: [
+          { type: "mousePressed", x: 40, y: 55, buttons: 1, clickCount: 1 },
+          { type: "mouseReleased", x: 40, y: 55, buttons: 0, clickCount: 1 },
+        ],
+      },
+      {
+        name: "clicks nothing for a long hold",
+        liftedAt: 10.6,
+        isReset: false,
+        clicks: [],
+      },
+      {
+        name: "clicks nothing for a tap whose tab's input was reset before its lift",
+        liftedAt: 10.08,
+        isReset: true,
+        clicks: [],
+      },
+    ])("$name", async ({ liftedAt, isReset, clicks }) => {
+      const harness = createHarnessWithOptions({ focusGuardWindow: true });
+      const openTab = async (key: BrowserViewTileKey) => {
+        const { capability, view } = await attachNativeTab(
+          harness,
+          "window-1",
+          key,
+          "https://example.com/",
+        );
+        Object.defineProperty(view, "hostWebContents", {
+          value: hostWebContents(harness, "window-1"),
+        });
+        const touch = (type: "touchStart" | "touchEnd", timestamp: number) =>
+          harness.manager.dispatchElectronTabCdp({
+            ...capability,
+            target: { kind: "root" },
+            sendsFingerPairs: false,
+            command: {
+              kind: "cdpDispatchTouchEvent",
+              type,
+              touchPoints: type === "touchEnd" ? [] : [{ id: 1, x: 40, y: 55 }],
+              modifiers: null,
+              timestamp,
+              frameDocument: null,
+            },
+            refusal: noRefusal,
+          });
+        return { capability, view, touch };
+      };
+      const holder = await openTab(BASE_KEY);
+      const tab = await openTab({
+        ...BASE_KEY,
+        paneId: "pane-2",
+        tileInstanceId: "tile-2",
+        pageSessionId: "page-2",
+      });
+      await holder.touch("touchStart", 9);
+      vi.useFakeTimers();
+      const start = tab.touch("touchStart", 10);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await expect(start).resolves.toMatchObject({ ok: true });
+
+      const sent = (method: string) =>
+        tab.view.debugger.commands
+          .filter((command) => command.method === method)
+          .map((command) => command.params);
+      if (isReset) harness.manager.resetNativeTabInput(tab.capability);
+      const lift = tab.touch("touchEnd", liftedAt).then((answer) => ({
+        answer,
+        clicks: sent("Input.dispatchMouseEvent").filter(
+          (params) => params["button"] === "left",
+        ),
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      await expect(lift).resolves.toEqual({
+        answer: { kind: "cdpDispatchTouchEvent", ok: true },
+        clicks: clicks.map((click) => expect.objectContaining(click)),
+      });
+      expect(sent("Input.dispatchTouchEvent")).toEqual([]);
+    });
+  });
+
   it("dispatches a field read without focus handling or clearing a person's activation", async () => {
     const harness = createHarness();
     const { capability, view } = await attachNativeTab(
@@ -3198,6 +3400,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       const result = await harness.manager.dispatchElectronTabCdp({
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: {
           kind: "cdpApplyTextEdit",
           operation: {
@@ -3223,6 +3426,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         harness.manager.dispatchElectronTabCdp({
           ...capability,
           target: { kind: "root" },
+          sendsFingerPairs: false,
           command: {
             kind: "cdpApplyTextEdit",
             operation: {
@@ -3285,6 +3489,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     const dispatch = harness.manager.dispatchElectronTabCdp({
       ...capability,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: {
         kind: "cdpApplyTextEdit",
         operation: {
@@ -3362,6 +3567,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         harness.manager.dispatchElectronTabCdp({
           ...capability,
           target: { kind: "root" },
+          sendsFingerPairs: false,
           command,
           refusal: () => NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
         }),
@@ -3396,6 +3602,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     const dispatch = harness.manager.dispatchElectronTabCdp({
       ...capability,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: {
         ...REMOTE_POINTER_MOVE,
         frameDocument: {
@@ -3458,6 +3665,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: REMOTE_POINTER_PRESS,
       }),
     ).resolves.toMatchObject({ kind: "cdpDispatchPointerEvent", ok: false });
@@ -3503,6 +3711,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       refusal: noRefusal,
       ...capability,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: REMOTE_POINTER_MOVE,
     });
     await view.debugger.until(() =>
@@ -3567,6 +3776,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: move,
       });
     const firstMove = dispatchMove();
@@ -4268,6 +4478,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         refusal: noRefusal,
         ...capability,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command,
       });
     await expect(dispatch(REMOTE_POINTER_MOVE)).resolves.toMatchObject({
@@ -4403,6 +4614,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       registrationId: provisioned.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
 
@@ -4557,6 +4769,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       });
     const enableCount = () =>
@@ -4609,6 +4822,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
     expect(interceptions()).toEqual([{ enabled: true }]);
@@ -4680,6 +4894,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
 
@@ -5039,6 +5254,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
     view.debugger.emitDetach("target closed");
@@ -5165,6 +5381,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       tabId: "tab-1",
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
 
@@ -5213,6 +5430,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       });
     await expect(dispatch()).resolves.toMatchObject({
@@ -5428,6 +5646,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
           refusal: noRefusal,
           ...capability,
           target: { kind: "root" },
+          sendsFingerPairs: false,
           command,
         });
       }
@@ -5571,6 +5790,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpNavigate", url: "file:///etc/passwd" },
       }),
     ).resolves.toMatchObject({
@@ -5589,6 +5809,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpNavigate", url: "https://example.com/next" },
     });
     expect(
@@ -6271,6 +6492,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: "stale-registration",
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       }),
     ).resolves.toMatchObject({
@@ -6284,6 +6506,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
         ...nativeKey,
         registrationId: firstReady.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       }),
     ).resolves.toMatchObject({ kind: "cdpGetFrameTree", ok: true });
@@ -6933,6 +7156,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       fingerprint: "fingerprint",
       subject: "subject",
       issuer: "issuer",
+      certificatePem: "refused",
     });
     view.emit(
       "did-fail-provisional-load",
@@ -6958,6 +7182,88 @@ describe("BrowserViewManager native tab lifecycle", () => {
       }),
     ).toBe(true);
   });
+
+  it.each<[string, boolean, string, boolean]>([
+    [
+      "an unknown authority that may be the partition's machine",
+      true,
+      "net::ERR_CERT_AUTHORITY_INVALID",
+      false,
+    ],
+    [
+      "another certificate error in that partition",
+      true,
+      "net::ERR_CERT_DATE_INVALID",
+      true,
+    ],
+    [
+      "an unknown authority that is not the partition's machine",
+      false,
+      "net::ERR_CERT_AUTHORITY_INVALID",
+      true,
+    ],
+  ])(
+    "offers to trust a certificate, or not, for %s",
+    async (_label, isMachines, error, offered) => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
+      signedByMachine.set(view.session, isMachines ? "refused" : "another");
+      const load = Promise.withResolvers<void>();
+      view.nextLoadURLDeferred = load;
+      await harness.manager.controlElectronTab("window-1", {
+        ...capability,
+        action: { kind: "navigate", url: "https://covered.example/" },
+        origin: "tileChrome",
+      });
+
+      harness.emitCertificateError({
+        webContentsId: view.id,
+        certificateErrorId: "certificate-1",
+        url: "https://covered.example/",
+        hostname: "covered.example",
+        error,
+        fingerprint: "fingerprint",
+        subject: "subject",
+        issuer: "issuer",
+        certificatePem: "refused",
+      });
+      view.emit(
+        "did-fail-provisional-load",
+        {},
+        -202,
+        "ERR_CERT_AUTHORITY_INVALID",
+        "https://covered.example/",
+        true,
+      );
+      load.reject(new Error("ERR_CERT_AUTHORITY_INVALID"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(harness.certificateErrors).toHaveLength(offered ? 1 : 0);
+      expect(
+        harness.manager.canTrustCertificateError("window-1", {
+          ...BASE_TILE_KEY,
+          certificateErrorId: "certificate-1",
+        }),
+      ).toBe(offered);
+      const last = harness.nativeTabStatuses.at(-1);
+      if (offered) {
+        expect(last).toMatchObject({
+          status: "dead",
+          reason: BROWSER_VIEW_CERTIFICATE_ERROR_REASON,
+        });
+      } else {
+        expect(last).toMatchObject({
+          status: "ready",
+          reason: "This page did not load (ERR_CERT_AUTHORITY_INVALID)",
+        });
+      }
+    },
+  );
 
   it("starts PiP on an unbound guest without a compositor window", async () => {
     const harness = createHarness();
@@ -7476,6 +7782,7 @@ describe("BrowserViewManager annotation session", () => {
         tabId: BASE_TILE_KEY.pageSessionId,
         registrationId: capability.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       }),
     ).resolves.toMatchObject({ ok: true });
@@ -8772,6 +9079,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         ...nativeKey,
         registrationId: ready.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       }),
     ).resolves.toMatchObject({ kind: "cdpGetFrameTree", ok: true });
@@ -8849,6 +9157,7 @@ describe("BrowserViewManager renderer guest capability", () => {
         ...nativeKey,
         registrationId: first.registrationId,
         target: { kind: "root" },
+        sendsFingerPairs: false,
         command: { kind: "cdpGetFrameTree" },
       }),
     ).resolves.toMatchObject({
@@ -9508,6 +9817,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       ...nativeKey,
       registrationId: ready.registrationId,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command: { kind: "cdpGetFrameTree" },
     });
     expect(guest.debugger.isAttached()).toBe(true);
@@ -10501,6 +10811,7 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
     return {
       ...capability,
       target: { kind: "root" },
+      sendsFingerPairs: false,
       command,
       refusal: noRefusal,
     };
@@ -11911,6 +12222,7 @@ describe("BrowserViewManager reload", () => {
           fingerprint: "fingerprint",
           subject: "subject",
           issuer: "issuer",
+          certificatePem: "refused",
         });
         harness.manager.clearCertificateError("window-1", {
           ...BASE_TILE_KEY,
@@ -11987,6 +12299,7 @@ describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
     const deltas: import("@traycer/protocol/host/browser/contracts").BrowserPrimaryProfileDelta[] =
       [];
     const observer = new BrowserCookieChangeObserver({
+      isJustUsed: () => false,
       cookies: {
         get: async (filter) => {
           const domain = filter.domain;
@@ -12135,5 +12448,66 @@ describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
 
     await harness.manager.releaseTab(moved);
     expect(flushCalls).toEqual([remotePartition]);
+  });
+});
+
+describe("BrowserViewManager the person's use of a page", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is reported and marks the page's site for a minute after the person's input, and not for an agent's or a scrolling page", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createHarness();
+    const readings: boolean[] = [];
+    harness.manager.onNativeTabStatusChange((reading) => {
+      readings.push(reading.inUse);
+    });
+    const { view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_TILE_KEY,
+      "https://www.used-by-person.test/page",
+    );
+    const partition = partitionForProfile("primary", "session-1");
+    const justUsed = (): boolean =>
+      isSiteJustUsed(partition, "used-by-person.test");
+
+    const agentKey = { type: "keyDown", key: "a" };
+    Reflect.set(agentKey, "_modifiers", FROM_DEBUGGER);
+    view.emit(
+      "before-input-event",
+      { preventDefault: () => undefined },
+      agentKey,
+    );
+    const agentTouch: InputEvent = { type: "touchStart", modifiers: [] };
+    Reflect.set(agentTouch, "_modifiers", FROM_DEBUGGER);
+    view.emit("input-event", {}, agentTouch);
+    view.emit("input-event", {}, { type: "gestureScrollBegin" });
+    view.emit("input-event", {}, { type: "gestureScrollUpdate" });
+    view.emit("input-event", {}, { type: "gestureScrollEnd" });
+    expect(justUsed()).toBe(false);
+    expect(readings).not.toContain(true);
+
+    view.emit(
+      "before-input-event",
+      { preventDefault: () => undefined },
+      { type: "keyDown", key: "a" },
+    );
+    expect(justUsed()).toBe(true);
+    expect(readings.at(-1)).toBe(true);
+
+    const readingsInUse = readings.length;
+    await vi.advanceTimersByTimeAsync(PERSON_USE_MS - 1);
+    expect(justUsed()).toBe(true);
+    expect(readings).toHaveLength(readingsInUse);
+
+    // No other event of the tab: the end of the minute reports itself.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(justUsed()).toBe(false);
+    expect(readings).toHaveLength(readingsInUse + 1);
+    expect(readings.at(-1)).toBe(false);
   });
 });

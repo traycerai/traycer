@@ -85,6 +85,13 @@ import {
 } from "@traycer/protocol/host/environment/move-contracts";
 import { ENVIRONMENT_REDESIGN_RPC_METHODS } from "@traycer/protocol/host/environment/redesign-rpc-methods";
 import { hostEffectiveSettingsReadV10 } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import {
+  environmentConfigurationSpriteSheetsAddV10,
+  environmentConfigurationSpriteSheetsListV10,
+  environmentConfigurationSpriteSheetsReadV10,
+  environmentConfigurationSpriteSheetsRemoveV10,
+  environmentConfigurationSpriteSheetsSetDefaultV10,
+} from "@traycer/protocol/host/environment/sprite-sheets";
 
 const PERSONAL = {
   environmentId: "env_01J0000000000000000000001",
@@ -1054,6 +1061,99 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
       ],
     },
     badResponse: { outcome: "listed", skills: [] },
+  },
+  {
+    method: "environment.configuration.spriteSheets.list",
+    contract: environmentConfigurationSpriteSheetsListV10,
+    request: { environmentId: TEAM.environmentId },
+    badRequest: { environmentId: "" },
+    response: {
+      outcome: "listed",
+      sheets: [
+        {
+          fileName: "Guild Party.avatars-4x4.png",
+          columns: 4,
+          rows: 4,
+          sha256: "a".repeat(64),
+          byteLength: 12,
+        },
+      ],
+      defaults: {
+        environment: "Guild Party.avatars-4x4.png",
+        tasks: { "task-1": "Gone.avatars-2x2.webp" },
+      },
+    },
+    badResponse: { outcome: "listed", sheets: [] },
+  },
+  {
+    method: "environment.configuration.spriteSheets.read",
+    contract: environmentConfigurationSpriteSheetsReadV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      fileName: "Guild Party.avatars-4x4.png",
+    },
+    // A sheet's name is one path segment.
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      fileName: "../Guild Party.avatars-4x4.png",
+    },
+    response: {
+      outcome: "read",
+      mediaType: "image/png",
+      sha256: "a".repeat(64),
+      bytesBase64: "aGVsbG8=",
+    },
+    badResponse: { outcome: "read", mediaType: "image/gif" },
+  },
+  {
+    method: "environment.configuration.spriteSheets.add",
+    contract: environmentConfigurationSpriteSheetsAddV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      fileName: "Guild Party.avatars-4x4.png",
+      bytesBase64: "aGVsbG8=",
+      replace: false,
+    },
+    // The name is what makes the bytes a sheet.
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      fileName: "notes.png",
+      bytesBase64: "aGVsbG8=",
+      replace: false,
+    },
+    response: { outcome: "exists" },
+    badResponse: { outcome: "conflict" },
+  },
+  {
+    method: "environment.configuration.spriteSheets.remove",
+    contract: environmentConfigurationSpriteSheetsRemoveV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      fileName: "Guild Party.avatars-4x4.png",
+    },
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      fileName: "defaults.json",
+    },
+    response: { outcome: "removed" },
+    badResponse: { outcome: "saved" },
+  },
+  {
+    method: "environment.configuration.spriteSheets.setDefault",
+    contract: environmentConfigurationSpriteSheetsSetDefaultV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      taskId: null,
+      fileName: "Guild Party.avatars-4x4.png",
+    },
+    // A default names a sheet, or nothing.
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      taskId: "task-1",
+      fileName: "notes.txt",
+    },
+    response: { outcome: "saved" },
+    badResponse: { outcome: "conflict" },
   },
   {
     method: "environment.configuration.skills.remove",

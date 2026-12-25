@@ -144,9 +144,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // root-inline fragment; @1.2 remains frozen for older peers. @1.4 adds
     // the seed coverage receipt, @1.5 the optional chain position, @1.6
     // the client's minimum published-position request, @1.7 its question for
-    // the records of earlier documents, @1.8 what it placed again of them and
-    // @1.9 the export identity guard.
-    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(9);
+    // the records of earlier documents, @1.8 what it placed again of them,
+    // @1.9 the export identity guard and @1.10 records that could not be read.
+    expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(10);
     expect(hostStreamRpcRegistry["canvas.subscribe"][1].latestMinor).toBe(1);
     // @1.50 carries the sandbox a tool call created; @1.51 shells on another
     // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;
@@ -157,8 +157,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.63 access and publication; @1.64 the revisioned chat history fact;
     // @1.65 a steer with other settings ends the turn; the active turn names `midTurnSettings`;
     // @1.66 forwards on any port from 1; @1.67 a Codex chat's goal; @1.68 a waiting trigger card;
-    // @1.69 the delivery's sender.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(69);
+    // @1.69 the delivery's sender, @1.70 a secret request answered by the app's save;
+    // @1.71 a send's `spoken`, and the same mark on a queued prompt.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(71);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
