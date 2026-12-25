@@ -297,6 +297,24 @@ describe("the people the bot's team answered about", () => {
     });
   });
 
+  it("names someone whose name is empty or blank by their username, then by the service", async () => {
+    mountPeople(
+      createServer({
+        people: [
+          { ...DAN, displayName: " " },
+          { ...LEE, displayName: "", username: " " },
+        ],
+      }),
+    );
+
+    const [dan, lee] = await rows();
+
+    expect(dan.textContent).toMatch(/^@dan Yes, /u);
+    expect(lee.textContent).toMatch(/^GitLab account No/u);
+    screen.getByRole("button", { name: "Remove @dan" });
+    screen.getByRole("button", { name: "Remove GitLab account" });
+  });
+
   it("shows an answer given since the list was read, instead of removing it", async () => {
     const server = createServer({ people: [DAN] });
     const user = userEvent.setup();
