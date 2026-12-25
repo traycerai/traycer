@@ -31,6 +31,7 @@ import {
 } from "@/lib/epics/deleted-epic-scope";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { activeHostIdOrNull, getHostBindingSnapshot } from "@/lib/host/runtime";
+import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
 import { isUnavailableEpicCode } from "@/lib/epics/unavailable-epic";
 import {
   CREATED_EPIC_UNAVAILABLE_RETRY_DELAYS_MS,
@@ -292,6 +293,14 @@ export function EpicAccessCoordinator() {
           );
         }
         useComposerRunSettingsStore.getState().clearEpicRunSettings([epicId]);
+        // Another computer can hold a task of its own with the same id.
+        const { cloudHome, hostId } = deletedSessionHome(registry.peek(epicId));
+        notifyDraftTargetsGone({
+          hostId: cloudHome ? null : hostId,
+          includes: (target, computer) =>
+            target.epicId === epicId &&
+            (cloudHome || (hostId !== null && computer === hostId)),
+        });
       }
       tabCommandCoordinator.handleEpicAccessLoss([epicId], ownerUserId);
       if (wasActive) {
@@ -652,18 +661,34 @@ type DeadEpicReason =
   | { readonly kind: "revoked" }
   | { readonly kind: "unavailable" };
 
+/** Where the task of a deleted session was kept, and the session's computer. */
+function deletedSessionHome(handle: OpenEpicStoreHandle | null): {
+  readonly cloudHome: boolean;
+  readonly localHome: boolean;
+  readonly hostId: string | null;
+} {
+  const state = handle?.store.getState();
+  const durability =
+    state?.durabilityStatus ?? state?.retainedDurabilityStatus ?? null;
+  const pre16Cloud =
+    state !== undefined &&
+    durability === null &&
+    state.hasFreshCloudSyncStatus &&
+    !state.durabilityLegsNegotiated;
+  return {
+    cloudHome: durability === "cloud" || durability === "offline" || pre16Cloud,
+    localHome: durability === "local" || durability === "promoting",
+    hostId: handle === null ? null : getEpicSessionHandleHostId(handle),
+  };
+}
+
 function removeDeletedSessionFromHistory(
   queryClient: QueryClient,
   userId: string,
   epicId: string,
   handle: OpenEpicStoreHandle | null,
 ): void {
-  const state = handle?.store.getState();
-  const durability =
-    state?.durabilityStatus ?? state?.retainedDurabilityStatus ?? null;
-  const cloudHome = durability === "cloud" || durability === "offline";
-  const localHome = durability === "local" || durability === "promoting";
-  const hostId = handle === null ? null : getEpicSessionHandleHostId(handle);
+  const { cloudHome, localHome, hostId } = deletedSessionHome(handle);
   if (!cloudHome && !localHome) {
     recordAmbiguousHistoryDelete(queryClient, userId);
   }

@@ -1723,6 +1723,7 @@ function previewBotSection(
             onToggle={() => toggle(root)}
             expanded={expanded}
             chatId={root.chatId}
+            taskId={null}
             appearance={root.appearance}
             title={root.title}
             threads={root.archivedThreadCount}
@@ -2061,6 +2062,7 @@ function ArchivedBotRow(props: {
       }
       expanded={expanded}
       chatId={bot.chat.id}
+      taskId={epicId}
       title={bot.chat.title}
       appearance={bot.chat.appearance ?? null}
       // What Restore brings back; never a count of its workers.
@@ -2074,6 +2076,8 @@ function ArchivedBotSummary(props: {
   readonly onToggle: () => void;
   readonly expanded: boolean;
   readonly chatId: string;
+  /** The bot's task, or `null` for the surrounding open task's. */
+  readonly taskId: string | null;
   readonly appearance: ArchivedBotPreviewRow["appearance"];
   readonly title: string;
   readonly threads: number;
@@ -2106,7 +2110,12 @@ function ArchivedBotSummary(props: {
           )}
         </Button>
       ) : null}
-      <BotMascot chatId={chatId} appearance={appearance} size="sm" />
+      <BotMascot
+        chatId={chatId}
+        appearance={appearance}
+        taskId={props.taskId}
+        size="sm"
+      />
       <div className="flex min-w-0 flex-1 flex-col gap-px">
         <span className="text-ui-sm wrap-anywhere text-muted-foreground">
           {title}
@@ -2414,6 +2423,7 @@ function TaskBotRow(props: {
           <BotMascot
             chatId={bot.chat.id}
             appearance={bot.chat.appearance ?? null}
+            taskId={epicId}
             size="sm"
           />
           <div

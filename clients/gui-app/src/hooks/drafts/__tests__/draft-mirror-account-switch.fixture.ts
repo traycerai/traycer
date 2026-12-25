@@ -311,6 +311,11 @@ export async function openWindow(
   // its prior binding even after the unary context has moved.
   vi.resetModules();
   const { useAuthStore } = await import("@/stores/auth/auth-store");
+  const { draftQueryWrapper, registerPersonalDraftComputers } =
+    await import("@/lib/drafts/__tests__/draft-computers");
+  // The computer is the first account's own, so its drafts stay on it.
+  registerPersonalDraftComputers(previous, [host.hostId]);
+  const wrapper = draftQueryWrapper();
   const messenger = new MockHostMessenger({
     registry: hostRpcRegistry,
     requestId: () => crypto.randomUUID(),
@@ -426,10 +431,13 @@ export async function openWindow(
   setLandingDraftDesktopProjectionBridge(bridge);
   applyLandingDraftDesktopProjection(projection);
   mirror.bindLandingAdoptionHost(host.hostId);
-  const view = renderHook(() => {
-    useDraftMirrorForHost(host.hostId);
-    useDraftMirrorForHost(host.hostId);
-  });
+  const view = renderHook(
+    () => {
+      useDraftMirrorForHost(host.hostId);
+      useDraftMirrorForHost(host.hostId);
+    },
+    { wrapper },
+  );
   closeWindows.push(() => {
     oldWrite.resolve();
     view.unmount();
@@ -578,7 +586,10 @@ export async function openWindow(
       }));
       const { useCloudDraftsIngest } =
         await import("@/hooks/drafts/use-cloud-drafts-ingest");
-      const cloud = renderHook(() => useCloudDraftsIngest(client, host.hostId));
+      const cloud = renderHook(
+        () => useCloudDraftsIngest(client, host.hostId),
+        { wrapper },
+      );
       closeWindows.unshift(() => cloud.unmount());
     },
     cloudHeadReading: mirror.cloudDraftHeadReading,
