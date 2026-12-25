@@ -404,15 +404,11 @@ export type BotConnectorSettingsAnswer =
       readonly op: "descriptors.list";
       readonly descriptors: ConnectorTriggerDescriptors;
     }
-  | {
-      readonly op:
-        | "gitlab.get"
-        | "gitlab.add"
-        | "gitlab.rename"
-        | "gitlab.mentions"
-        | "gitlab.remove";
-      readonly gitlab: GitlabBotResponse;
-    }
+  | { readonly op: "gitlab.get"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.add"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.rename"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.mentions"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.remove"; readonly gitlab: GitlabBotResponse }
   | { readonly op: "webhook.get"; readonly webhook: BotWebhook | null }
   | { readonly op: "webhook.create"; readonly webhook: IssuedBotWebhook }
   | { readonly op: "webhook.remove" };
@@ -430,11 +426,11 @@ export type BotConnectorSettingsAnswer =
  *                         longer the environment's current one (409).
  *  - `invalid`          — the server will not take this picture: not a PNG it
  *                         accepts, or too large (400, 413 on a picture call).
+ *  - `unsupported`      — an older server, which holds one audience for the
+ *                         whole bot and none for a service (400 on that read).
  *  - `gitlab_name_taken`   — somebody on GitLab has `username` (409).
  *  - `gitlab_name_invalid` — GitLab takes this name from nobody (422).
  *  - `gitlab_unavailable`  — GitLab didn't answer (503). Retryable.
- *  - `unsupported`      — an older server, which holds one audience for the
- *                         whole bot and none for a service (400 on that read).
  *  - `unavailable`      — transport, timeout, 5xx, or an answer this build
  *                         cannot read. Retryable.
  */
@@ -447,10 +443,10 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "not_connected" }
   | { readonly kind: "invalid" }
+  | { readonly kind: "unsupported" }
   | { readonly kind: "gitlab_name_taken"; readonly username: string }
   | { readonly kind: "gitlab_name_invalid" }
   | { readonly kind: "gitlab_unavailable" }
-  | { readonly kind: "unsupported" }
   | { readonly kind: "unavailable" };
 
 export type BotConnectorSettingsResult =
