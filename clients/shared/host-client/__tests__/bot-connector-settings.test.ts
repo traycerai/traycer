@@ -730,6 +730,25 @@ describe("botConnectorSettingsViaHttp routes", () => {
     }
   });
 
+  it("takes a bot off GitHub by its key alone", async () => {
+    const { transport, sent } = transportAnswering(
+      json(200, { removed: true }),
+    );
+    const wrong = transportAnswering(json(200, { removed: false }));
+
+    expect(await call(transport, { op: "github.remove", bot: BOT })).toEqual({
+      kind: "ok",
+      answer: { op: "github.remove" },
+    });
+    expect(sent[0]?.request.method).toBe("POST");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/github/remove");
+    expect(sent[0]?.url.search).toBe("");
+    expect(sent[0]?.request.body).toEqual(BOT_QUERY);
+    expect(
+      await call(wrong.transport, { op: "github.remove", bot: BOT }),
+    ).toEqual({ kind: "unavailable" });
+  });
+
   it("builds the same route from a base URL with a trailing slash", async () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
@@ -757,6 +776,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       { op: "bindings.remove", query: { ...BOT, bindingId: "binding-1" } },
       { op: "channels.list", bot: BOT },
       { op: "audience.get", bot: BOT },
+      { op: "github.remove", bot: BOT },
     ];
     for (const request of requests) {
       const { transport, sent } = transportAnswering({ status: 500, text: "" });
@@ -1421,6 +1441,26 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       BOT_QUERY,
     );
     expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("puts the name the server kept on each chosen place it has one for", async () => {
+    const named = { installKey: "github:1", scopeKey: "repo:1" };
+    const unnamed = { installKey: "github:1", scopeKey: "repo:2" };
+    const mentions = [
+      { provider: "github", state: "narrowed", scopes: [named, unnamed] },
+    ];
+    const { transport } = transportAnswering(
+      json(200, { mentions, scopeNames: [{ ...named, name: "acme/docs" }] }),
+    );
+
+    expect(
+      await call(transport, { op: "mentions.list", bot: BOT }),
+    ).toMatchObject({
+      kind: "ok",
+      answer: {
+        mentions: [{ scopes: [{ ...named, label: "acme/docs" }, unnamed] }],
+      },
+    });
   });
 
   it("carries the GitLab projects and known chat choices beside the choices", async () => {

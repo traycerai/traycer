@@ -184,7 +184,7 @@ function useMentionDraft(
         state: change.state,
         scopes: change.scopes.map((scope) => ({
           ...scope,
-          label: draft.labels.get(labelKey(row, scope)),
+          label: draft.labels.get(labelKey(row, scope)) ?? scope.label,
         })),
       },
     };

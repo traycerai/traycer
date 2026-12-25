@@ -84,6 +84,7 @@ import {
   type ConnectorMentionChoice,
   type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
+  type ConnectorMentionsResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
@@ -195,6 +196,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: connectorMentionUpdateSchema,
   }),
   z.strictObject({
+    op: z.literal("github.remove"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
     op: z.literal("mention-name.get"),
     query: mentionNameTarget,
   }),
@@ -268,6 +273,13 @@ export type BotConnectorSettingsRequest = z.infer<
   typeof botConnectorSettingsRequestSchema
 >;
 
+/** Where a bot answers to its name, with the names known for its places. */
+export type ListedMentionChoice = Omit<ConnectorMentionChoice, "scopes"> & {
+  readonly scopes: readonly (ConnectorMentionChoice["scopes"][number] & {
+    readonly label?: string;
+  })[];
+};
+
 export type BotConnectorSettingsAnswer =
   | {
       readonly op: "options.list";
@@ -320,7 +332,7 @@ export type BotConnectorSettingsAnswer =
     }
   | {
       readonly op: "mentions.list";
-      readonly mentions: readonly ConnectorMentionChoice[];
+      readonly mentions: readonly ListedMentionChoice[];
       /** Null when this server cannot connect a project from here. */
       readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
       /** Null when this server's bots do not answer by name in chat. */
@@ -337,6 +349,7 @@ export type BotConnectorSettingsAnswer =
       readonly name: ConnectorMentionNameResponse;
     }
   | { readonly op: "mention-name.check"; readonly available: true }
+  | { readonly op: "github.remove" }
   | {
       readonly op: "mention-name.update";
       readonly name: ConnectorMentionNameResponse;
@@ -428,6 +441,7 @@ interface RouteCall {
   readonly body: unknown;
 }
 
+const githubRemoveAnswer = z.object({ removed: z.literal(true) });
 const staleBodySchema = z.object({
   code: z.enum([CONNECTOR_BOT_SETTINGS_STALE, CONNECTOR_BINDING_STALE]),
 });
@@ -587,6 +601,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "github.remove":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "github/remove",
+        query: null,
+        body: botQuery(request.bot),
+      };
     case "mention-name.check":
       return {
         root: "connector-bindings",
@@ -703,6 +725,28 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
   }
 }
 
+/** Puts each name the server keeps for a place on that place. */
+function withScopeNames(
+  mentions: readonly ConnectorMentionChoice[],
+  names: ConnectorMentionsResponse["scopeNames"],
+): readonly ListedMentionChoice[] {
+  const byPlace = new Map(
+    names?.map(({ installKey, scopeKey, name }) => [
+      JSON.stringify([installKey, scopeKey]),
+      name,
+    ]),
+  );
+  return mentions.map((choice) => ({
+    ...choice,
+    scopes: choice.scopes.map((scope) => {
+      const label = byPlace.get(
+        JSON.stringify([scope.installKey, scope.scopeKey]),
+      );
+      return label === undefined ? scope : { ...scope, label };
+    }),
+  }));
+}
+
 function savedMention(
   write: ConnectorMentionUpdate,
   choice: ConnectorMentionChoice | ConnectorChatMention,
@@ -812,13 +856,18 @@ function answerOf(
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
-      const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
-        parsed.data;
+      const {
+        mentions,
+        scopeNames,
+        gitlabProjects,
+        chatMentions,
+        gitlabConnected,
+      } = parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
         ? {
             op: request.op,
-            mentions,
+            mentions: withScopeNames(mentions, scopeNames),
             gitlabProjects: gitlabProjects ?? null,
             chatMentions: chatMentions ?? null,
             gitlabConnected: gitlabConnected ?? null,
@@ -842,6 +891,10 @@ function answerOf(
         ? { op: request.op, name: parsed.data }
         : null;
     }
+    case "github.remove":
+      return githubRemoveAnswer.safeParse(body).success
+        ? { op: request.op }
+        : null;
     case "mention-name.check":
       return connectorMentionNameCheckResponseSchema.safeParse(body).success
         ? { op: request.op, available: true }

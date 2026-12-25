@@ -70,6 +70,8 @@ export function ServiceRow(props: {
   /** Null while there is nothing to open. */
   readonly menu: ChannelRowMenu | null;
   readonly children: ReactNode;
+  /** Under the line: a form, or buttons that a phone has no room for beside it. */
+  readonly below?: ReactNode;
 }): ReactNode {
   const { menu, provider, status } = props;
   const statusId = useId();
@@ -132,6 +134,9 @@ export function ServiceRow(props: {
       </span>
       <div className="relative col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3">
         {props.children}
+      </div>
+      <div className="relative col-span-2 col-start-2 mt-1.5 min-w-0 empty:hidden">
+        {props.below}
       </div>
     </div>
   );

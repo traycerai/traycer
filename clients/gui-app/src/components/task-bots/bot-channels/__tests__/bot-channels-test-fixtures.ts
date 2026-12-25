@@ -8,6 +8,7 @@ import type {
   BotConnectorSettingsResult,
   BotWebhook,
   IssuedBotWebhook,
+  ListedMentionChoice,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type {
   ConnectorBotAudienceResponse,
@@ -253,7 +254,7 @@ interface ServerState {
   descriptors: ConnectorTriggerDescriptor[];
   descriptorsFailure: BotConnectorSettingsFailure | null;
   descriptorsGate: Promise<void> | null;
-  mentions: ConnectorMentionChoice[];
+  mentions: ListedMentionChoice[];
   gitlabProjects: ConnectorMentionProject[] | null;
   /** Discord and Teams; null is a server that cannot answer them. */
   chatMentions: ConnectorChatMention[] | null;
@@ -261,6 +262,13 @@ interface ServerState {
   gitlabConnected: ConnectorGitlabConnected[] | null;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
+  /** Holds each mentions.update until it settles. */
+  mentionsUpdateGate: Promise<void> | null;
+  githubRemoveFailure: BotConnectorSettingsFailure | null;
+  /** Fails the check of a name in one account. */
+  mentionNameCheckFailureByInstall: Partial<
+    Record<string, BotConnectorSettingsFailure>
+  >;
   mentionName: ConnectorMentionNameResponse;
   mentionNameFailure: BotConnectorSettingsFailure | null;
   mentionNameUpdateFailure: BotConnectorSettingsFailure | null;
@@ -746,6 +754,18 @@ function answerWebhook(
   return { kind: "ok", answer: { op, webhook: issued } };
 }
 
+/** Takes the bot off GitHub with its triggers there, unless told to fail. */
+function answerGithubRemove(state: ServerState): BotConnectorSettingsResult {
+  if (state.githubRemoveFailure !== null) return state.githubRemoveFailure;
+  state.mentions = state.mentions.map((choice) =>
+    choice.provider === "github"
+      ? { provider: "github", state: "removed", scopes: [] }
+      : choice,
+  );
+  state.bindings = state.bindings.filter((row) => row.provider !== "github");
+  return { kind: "ok", answer: { op: "github.remove" } };
+}
+
 /** The trigger descriptors the server lists, unless told to fail. */
 function answerDescriptors(state: ServerState): BotConnectorSettingsResult {
   return (
@@ -770,6 +790,8 @@ function answerCommon(
       return answerRead(state, request);
     case "channels.update":
       return answerChannelUpdate(state, request.write);
+    case "github.remove":
+      return answerGithubRemove(state);
     case "channels.claim":
       return {
         kind: "ok",
@@ -910,6 +932,13 @@ function storeMention(
     provider,
     state: stateValue,
     scopes: all ? [] : scopes,
+    // A change of where the bot listens keeps its names.
+    ...(stateValue === "removed"
+      ? {}
+      : {
+          names: state.mentions.find((item) => item.provider === provider)
+            ?.names,
+        }),
   };
   state.mentions = [
     ...state.mentions.filter((item) => item.provider !== provider),
@@ -955,6 +984,7 @@ function answerMentions(
     }
     case "mention-name.check":
       return (
+        state.mentionNameCheckFailureByInstall[request.write.installKey] ??
         state.mentionNameFailure ?? {
           kind: "ok",
           answer: { op: request.op, available: true },
@@ -1174,6 +1204,9 @@ export function createServer(init: Partial<ServerState>): Server {
     gitlabConnected: null,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
+    mentionsUpdateGate: null,
+    githubRemoveFailure: null,
+    mentionNameCheckFailureByInstall: {},
     mentionName: {
       mentionName: "Reviewer",
       version: "00000000-0000-4000-8000-000000000001",
@@ -1297,13 +1330,18 @@ function gateFor(
       return state.slackAppConnectGate;
     case "slack-app.disconnect":
       return state.slackAppDisconnectGate;
-    case "mention-name.get":
-      return state.nameReadGate;
-    case "mention-name.check":
-      return state.nameCheckGate;
     default:
-      return null;
+      return mentionGateFor(state, request.op);
   }
+}
+
+function mentionGateFor(
+  state: ServerState,
+  op: BotConnectorSettingsRequest["op"],
+): Promise<void> | null {
+  if (op === "mentions.update") return state.mentionsUpdateGate;
+  if (op === "mention-name.get") return state.nameReadGate;
+  return op === "mention-name.check" ? state.nameCheckGate : null;
 }
 
 export function opsOf<T extends BotConnectorSettingsRequest["op"]>(
@@ -1331,6 +1369,8 @@ export interface HarnessOptions {
   readonly botName: string;
   readonly canEdit: boolean;
   readonly saving: boolean;
+  /** The bot's computer is gone. */
+  readonly sandboxRemoved?: boolean;
   readonly onConnect?: (
     provider: BotChannelProvider | ConnectorMentionChoice["provider"],
     success: () => void,

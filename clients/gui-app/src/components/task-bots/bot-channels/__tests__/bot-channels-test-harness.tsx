@@ -15,6 +15,8 @@ import {
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
+import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
+import { useHostBinding } from "@/lib/host";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
 /** Runs each write in order; answers what landed, as `Field:true,Other:false`. */
@@ -67,6 +69,7 @@ function Harness(props: HarnessOptions): ReactNode {
         mentions={mentions}
         profile={props.botName}
         disabled={props.saving}
+        sandboxRemoved={props.sandboxRemoved}
         onConnect={(provider, success, options) => {
           connectRequests.push(provider);
           if (props.onConnect !== undefined) {
@@ -97,6 +100,17 @@ function Harness(props: HarnessOptions): ReactNode {
   );
 }
 
+/** A host runtime with no host, where the test mounts none of its own. */
+function HostRuntimeWhereNone(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return useHostBinding() === null ? (
+    <HostRuntimeTestProvider>{props.children}</HostRuntimeTestProvider>
+  ) : (
+    props.children
+  );
+}
+
 /** The harness under a QueryClient and the fake server's client, as the app mounts it. */
 export function HarnessTree(props: {
   readonly queryClient: QueryClient;
@@ -106,11 +120,13 @@ export function HarnessTree(props: {
 }): ReactNode {
   return (
     <QueryClientProvider client={props.queryClient}>
-      <RunnerHostContext value={props.runnerHost}>
-        <BotConnectorSettingsClientContext value={props.server.client}>
-          <Harness {...props.options} />
-        </BotConnectorSettingsClientContext>
-      </RunnerHostContext>
+      <HostRuntimeWhereNone>
+        <RunnerHostContext value={props.runnerHost}>
+          <BotConnectorSettingsClientContext value={props.server.client}>
+            <Harness {...props.options} />
+          </BotConnectorSettingsClientContext>
+        </RunnerHostContext>
+      </HostRuntimeWhereNone>
     </QueryClientProvider>
   );
 }

@@ -249,6 +249,26 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
     ] as const,
   updateChannel: channelWrites,
+  githubReach: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.githubReach",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
+    ] as const,
+  githubAdd: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.githubAdd",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
+    ] as const,
+  githubRename: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.githubRename",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
+    ] as const,
+  githubRemove: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.githubRemove",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
+    ] as const,
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,

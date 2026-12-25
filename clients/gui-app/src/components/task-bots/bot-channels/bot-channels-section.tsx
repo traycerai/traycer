@@ -62,6 +62,7 @@ import {
   type BotChannelConnectOptions,
 } from "./slack-app-channel";
 import { TelegramChannel } from "./telegram-channel";
+import { useGithubChannel } from "./github/use-github-channel";
 import { BotAddToTeam } from "@/components/settings/environment/add-to-team-button";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
@@ -582,6 +583,31 @@ function ChannelList(
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => form.setPanel(next));
   }
+  const github = useGithubChannel({
+    bot: form.bot,
+    botName: props.profile ?? "",
+    hostId: props.hostId,
+    service:
+      mentions.services.find(({ provider }) => provider === "github") ?? null,
+    title: props.renamed === true ? (props.profile ?? null) : null,
+    canEdit: form.canEdit,
+    locked: props.disabled,
+    removalsOnly: sandboxRemoved,
+    leave: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+    onConnect: (connected) =>
+      props.onConnect(
+        "github",
+        () => {
+          mentions.retry();
+          connected();
+        },
+        undefined,
+      ),
+  });
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
     return {
@@ -686,6 +712,13 @@ function ChannelList(
   }
   function mentionRow(service: MentionService): ServiceRow | null {
     const { provider, choice } = service;
+    if (provider === "github") {
+      if (github.row !== null)
+        return { provider, connected: true, row: github.row };
+      return github.add === null
+        ? null
+        : connectRow(provider, locked, github.add);
+    }
     if (choice === null)
       return connectRow(provider, mentionRowLocked, () =>
         props.onConnect(provider, mentions.retry, undefined),

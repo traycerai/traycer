@@ -280,6 +280,16 @@ const chatMentionEntry = lazySchema(() =>
   ]),
 );
 
+/** The name a place had when it was chosen, for one its provider no longer
+ * lists. */
+const scopeName = lazySchema(() =>
+  z.object({
+    installKey: identifier,
+    scopeKey: identifier,
+    name: z.string().trim().min(1).max(255),
+  }),
+);
+
 /** The other lists sit beside the choices because released apps reject an
  * unknown field or provider on a choice. The absence of one means the server
  * cannot do it. An entry of a chat provider or a GitLab state this reader does
@@ -287,6 +297,7 @@ const chatMentionEntry = lazySchema(() =>
 export const connectorMentionsResponseSchema = lazySchema(() =>
   z.object({
     mentions: z.array(connectorMentionChoiceSchema).max(4),
+    scopeNames: z.array(scopeName).optional(),
     gitlabProjects: z.array(connectorMentionProjectSchema).max(128).optional(),
     chatMentions: z
       .array(chatMentionEntry)

@@ -21,6 +21,7 @@ import {
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import {
@@ -104,7 +105,21 @@ const TELEGRAM = {
   handle: "triage_bot",
 } as const;
 
-/** Slack, GitHub mentions and a GitHub trigger; Discord and a webhook offered. */
+const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "linear",
+  bindingSchema: {
+    triggers: [],
+    scopeKinds: ["team"],
+    mentionScope: {
+      key: "all",
+      label: "All connected teams",
+      narrowKind: "team",
+    },
+  },
+  installs: [{ installKey: "L1", accountDisplayName: "Acme" }],
+};
+
+/** Slack, Linear mentions and a GitHub trigger; Discord and a webhook offered. */
 function connectedServer(): Server {
   return createServer({
     channels: [
@@ -114,22 +129,12 @@ function connectedServer(): Server {
     ],
     bindings: [STORED, G1_ROW],
     descriptors: [
-      {
-        ...GITHUB_DESCRIPTOR,
-        bindingSchema: {
-          ...GITHUB_DESCRIPTOR.bindingSchema,
-          mentionScope: {
-            key: "all",
-            label: "All connected repositories",
-            narrowKind: "repo",
-          },
-        },
-        installs: [GITHUB_DESCRIPTOR.installs[0]],
-      },
+      { ...GITHUB_DESCRIPTOR, installs: [GITHUB_DESCRIPTOR.installs[0]] },
+      LINEAR_DESCRIPTOR,
       { ...GITHUB_DESCRIPTOR, provider: "gitlab", installs: [] },
       { ...GITHUB_DESCRIPTOR, provider: "webhook", installs: [] },
     ],
-    mentions: [{ provider: "github", state: "everywhere", scopes: [] }],
+    mentions: [{ provider: "linear", state: "everywhere", scopes: [] }],
     chatMentions: [],
   });
 }
@@ -142,22 +147,22 @@ async function removeSandbox(): Promise<void> {
   });
 }
 
-/** Types a mention name for GitHub while the sandbox still exists. */
+/** Types a mention name for Linear while the sandbox still exists. */
 async function renameMention(text: string) {
   taskHosts.view = listed(SANDBOX);
   const server = connectedServer();
   server.state.mentions = [
     {
-      provider: "github",
+      provider: "linear",
       state: "everywhere",
       scopes: [],
       names: [
         {
-          installKey: "G1",
+          installKey: "L1",
           scopeKey: null,
           mentionName: "Reviewer",
           workspaceKey: "a".repeat(64),
-          workspaceLabel: "acme-org",
+          workspaceLabel: "Acme",
           followsDisplayName: false,
         },
       ],
@@ -165,12 +170,12 @@ async function renameMention(text: string) {
   ];
   openDialogAtTab(server, OWNER_ID, false, "channels");
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "GitHub" }));
-  const github = await screen.findByRole("dialog", { name: "GitHub" });
+  await user.click(await screen.findByRole("button", { name: "Linear" }));
+  const linear = await screen.findByRole("dialog", { name: "Linear" });
   await user.click(
-    within(github).getByRole("button", { name: "Edit mention name" }),
+    within(linear).getByRole("button", { name: "Edit mention name" }),
   );
-  const field = await within(github).findByRole("textbox", {
+  const field = await within(linear).findByRole("textbox", {
     name: "Mention name",
   });
   await user.clear(field);
@@ -271,14 +276,14 @@ describe("a bot whose sandbox was removed", () => {
     const user = userEvent.setup();
 
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    await within(channels).findByRole("button", { name: "GitHub" });
+    await within(channels).findByRole("button", { name: "Linear" });
     expect(channels.textContent).toContain(REMOVED);
     expect(buttonNames(channels)).toEqual([
       "Slack",
       "Copy @triage-bot",
       "Telegram",
       "Copy @triage_bot",
-      "GitHub",
+      "Linear",
     ]);
 
     await user.click(
@@ -298,16 +303,16 @@ describe("a bot whose sandbox was removed", () => {
       await within(slack).findByRole("button", { name: "Remove #general" }),
     );
 
-    fireEvent.click(within(channels).getByRole("button", { name: "GitHub" }));
-    const github = await screen.findByRole("dialog", { name: "GitHub" });
+    fireEvent.click(within(channels).getByRole("button", { name: "Linear" }));
+    const linear = await screen.findByRole("dialog", { name: "Linear" });
     expect(
       buttonOf(
-        within(github).getByRole("button", {
-          name: "All connected repositories",
+        within(linear).getByRole("button", {
+          name: "All connected teams",
         }),
       ).disabled,
     ).toBe(true);
-    const mentions = within(channels).getByRole("switch", { name: "GitHub" });
+    const mentions = within(channels).getByRole("switch", { name: "Linear" });
     await user.click(mentions);
     expect(isChecked(mentions)).toBe(false);
     await user.click(mentions);
@@ -404,7 +409,7 @@ describe("a bot whose sandbox was removed", () => {
     const server = connectedServer();
     server.state.channels = [DISABLED_SLACK, TELEGRAM];
     server.state.mentions = [
-      { provider: "github", state: "removed", scopes: [] },
+      { provider: "linear", state: "removed", scopes: [] },
     ];
     openDialogAtTab(server, OWNER_ID, false, "channels");
 
@@ -542,7 +547,7 @@ describe("a bot whose sandbox was removed", () => {
     const server = connectedServer();
     openDialogAtTab(server, OWNER_ID, false, "channels");
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    await within(channels).findByRole("button", { name: "GitHub" });
+    await within(channels).findByRole("button", { name: "Linear" });
 
     server.state.descriptorsFailure = UNAVAILABLE;
     await removeSandbox();
@@ -589,10 +594,10 @@ describe("a bot whose sandbox was removed", () => {
     const { server, user } = await renameMention("");
 
     await removeSandbox();
-    const github = screen.getByRole("switch", { name: "GitHub" });
-    await waitFor(() => expect(github.hasAttribute("disabled")).toBe(false));
-    await user.click(github);
-    expect(isChecked(github)).toBe(false);
+    const linear = screen.getByRole("switch", { name: "Linear" });
+    await waitFor(() => expect(linear.hasAttribute("disabled")).toBe(false));
+    await user.click(linear);
+    expect(isChecked(linear)).toBe(false);
     await user.click(saveButton());
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

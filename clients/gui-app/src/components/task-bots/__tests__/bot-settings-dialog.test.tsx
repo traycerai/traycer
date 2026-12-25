@@ -92,7 +92,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   useHostBinding: () =>
     spineRef.value === null
       ? null
-      : { hostClient: spineRef.value, hostId: null },
+      : { hostClient: spineRef.value, hostId: null, directory: null },
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -100,7 +100,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () =>
     spineRef.value === null
       ? null
-      : { hostClient: spineRef.value, hostId: null },
+      : { hostClient: spineRef.value, hostId: null, directory: null },
 }));
 
 const TASK_ID = "bot-settings-task";

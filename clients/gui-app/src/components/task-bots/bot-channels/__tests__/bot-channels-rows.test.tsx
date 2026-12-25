@@ -32,13 +32,14 @@ import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
 
-const GITHUB_INSTALL = "account-a";
-const GITHUB_DESCRIPTOR: ConnectorTriggerDescriptor = {
+const LINEAR_INSTALL = "account-a";
+const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
   ...UNCONNECTED_GITHUB,
-  installs: [{ installKey: GITHUB_INSTALL, accountDisplayName: "Alpha" }],
+  provider: "linear",
+  installs: [{ installKey: LINEAR_INSTALL, accountDisplayName: "Alpha" }],
 };
-const GITHUB_CHOICE: ConnectorMentionChoice = {
-  provider: "github",
+const LINEAR_CHOICE: ConnectorMentionChoice = {
+  provider: "linear",
   state: "everywhere",
   scopes: [],
 };
@@ -106,17 +107,11 @@ describe("the channel list", () => {
       ],
       descriptors: [
         { ...GITLAB_DESCRIPTOR, provider: "jira", installs: [] },
-        {
-          ...GITHUB_DESCRIPTOR,
-          provider: "linear",
-        },
+        LINEAR_DESCRIPTOR,
         GITLAB_DESCRIPTOR,
         UNCONNECTED_GITHUB,
       ],
-      mentions: [
-        { ...GITHUB_CHOICE, provider: "linear" },
-        { ...GITHUB_CHOICE, provider: "gitlab" },
-      ],
+      mentions: [LINEAR_CHOICE, { ...LINEAR_CHOICE, provider: "gitlab" }],
       chatMentions: [chatMention("teams")],
     });
     const user = userEvent.setup();
@@ -126,9 +121,7 @@ describe("the channel list", () => {
 
     expect(
       within(section)
-        .getAllByText(
-          /^(Slack|Discord|Teams|Telegram|GitHub|GitLab|Linear|Jira)$/,
-        )
+        .getAllByText(/^(Slack|Discord|Teams|Telegram|GitLab|Linear|Jira)$/)
         .map((title) => title.textContent),
     ).toEqual([
       "Teams",
@@ -137,10 +130,9 @@ describe("the channel list", () => {
       "Linear",
       "Slack",
       "Discord",
-      "GitHub",
       "Jira",
     ]);
-    for (const name of ["Slack", "Discord", "GitHub", "Jira"]) {
+    for (const name of ["Slack", "Discord", "Jira"]) {
       expect(
         screen.getByRole("button", { name: `Connect ${name}` }).textContent,
       ).toBe("Connect");
@@ -169,13 +161,16 @@ describe("the channel list", () => {
         { provider: "discord", state: "not_connected" },
         { provider: "teams", state: "not_connected" },
       ],
-      descriptors: [UNCONNECTED_GITHUB],
+      descriptors: [
+        { ...GITLAB_DESCRIPTOR, provider: "jira", installs: [] },
+        UNCONNECTED_GITHUB,
+      ],
       chatMentions,
     });
     // An editor's Teams row also asks the bot's computer, which is not here.
     mount(server, { ...EDITABLE, canEdit: false });
     await sectionLoaded();
-    await screen.findByRole("button", { name: "Connect GitHub" });
+    await screen.findByRole("button", { name: "Connect Jira" });
 
     for (const name of ["Discord", "Teams"]) {
       expect(screen.queryByText(name) !== null).toBe(offered);
@@ -275,11 +270,11 @@ describe("the channel list", () => {
     expect(screen.queryByText("GitHub")).toBeNull();
   });
 
-  it("keeps Discord, Teams and GitHub when the channels read fails", async () => {
+  it("keeps Discord, Teams and Linear when the channels read fails", async () => {
     const server = createServer({
       channelsFailure: { kind: "unavailable" },
-      descriptors: [GITHUB_DESCRIPTOR],
-      mentions: [GITHUB_CHOICE],
+      descriptors: [LINEAR_DESCRIPTOR],
+      mentions: [LINEAR_CHOICE],
       chatMentions: [chatMention("discord"), chatMention("teams")],
     });
     mount(server, EDITABLE);
@@ -287,7 +282,7 @@ describe("the channel list", () => {
     await screen.findByRole("switch", { name: "Discord" });
 
     expect(switchNamed("Teams")).toBeTruthy();
-    expect(switchNamed("GitHub")).toBeTruthy();
+    expect(switchNamed("Linear")).toBeTruthy();
     expect(screen.getByText("Couldn't load Channels.")).toBeTruthy();
     expect(screen.queryByText("Slack")).toBeNull();
   });
@@ -414,32 +409,30 @@ describe("Discord and Teams rows", () => {
 });
 
 describe("an unsaved switch", () => {
-  it("writes nothing when a narrowed GitHub is switched off and on again", async () => {
+  it("writes nothing when a narrowed Linear is switched off and on again", async () => {
     const server = createServer({
       channels: [],
-      descriptors: [GITHUB_DESCRIPTOR],
+      descriptors: [LINEAR_DESCRIPTOR],
       mentions: [
         {
-          ...GITHUB_CHOICE,
+          ...LINEAR_CHOICE,
           state: "narrowed",
-          scopes: [
-            { installKey: GITHUB_INSTALL, scopeKey: "repo:alpha/service" },
-          ],
+          scopes: [{ installKey: LINEAR_INSTALL, scopeKey: "team:alpha" }],
         },
       ],
-      options: [{ key: "repo:alpha/service", label: "Alpha repo" }],
+      options: [{ key: "team:alpha", label: "Alpha team" }],
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
     await sectionLoaded();
-    await screen.findByText("Alpha repo");
+    await screen.findByText("Alpha team");
 
-    await user.click(switchNamed("GitHub"));
+    await user.click(switchNamed("Linear"));
     expect(pendingFields()).toBe("Channels");
-    await user.click(switchNamed("GitHub"));
+    await user.click(switchNamed("Linear"));
 
     expect(pendingFields()).toBe("");
-    expect(screen.getByText("Alpha repo")).toBeTruthy();
+    expect(screen.getByText("Alpha team")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(mentionWrites(server)).toEqual([]);
   });
@@ -495,7 +488,7 @@ async function openProjects(
   const server = createServer({
     channels: [],
     descriptors: [GITLAB_DESCRIPTOR],
-    mentions: [{ ...GITHUB_CHOICE, provider: "gitlab" }],
+    mentions: [{ ...LINEAR_CHOICE, provider: "gitlab" }],
     gitlabConnected: [project(PROJECT_ONE.key, "ready"), ...gitlabConnected],
     gitlabProjects,
     optionsByScopeKind: {

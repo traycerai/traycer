@@ -1,3 +1,4 @@
+import type { ListedMentionChoice } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   connectorMentionProviderSchema,
@@ -17,12 +18,10 @@ import {
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 
 export type MentionProvider = ConnectorNamedProvider;
-type MentionChoice = Omit<ConnectorMentionChoice, "provider"> & {
+type MentionChoice = Omit<ListedMentionChoice, "provider"> & {
   readonly provider: MentionProvider;
 };
-export type MentionScope = ConnectorMentionChoice["scopes"][number] & {
-  readonly label?: string;
-};
+export type MentionScope = ListedMentionChoice["scopes"][number];
 export type MentionWorkspace = NonNullable<
   ConnectorMentionChoice["names"]
 >[number] & {
@@ -30,7 +29,7 @@ export type MentionWorkspace = NonNullable<
 };
 /** What one read of the bot's mentions answers. */
 export interface MentionListing {
-  readonly mentions: readonly ConnectorMentionChoice[];
+  readonly mentions: readonly ListedMentionChoice[];
   readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
   /** Discord and Teams. Null when the server cannot answer them. */
   readonly chatMentions: readonly ConnectorChatMention[] | null;

@@ -1,0 +1,230 @@
+import {
+  useQueryClient,
+  type QueryClient,
+  type UseMutationResult,
+} from "@tanstack/react-query";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  connectorMentionNameUpdateSchema,
+  type ConnectorMentionNameUpdate,
+  type ConnectorMentionUpdate,
+} from "@traycer/protocol/environment/connector-mentions";
+import {
+  BotConnectorSettingsError,
+  botConnectorReadsOf,
+  refreshBotConnectorReads,
+  sendBotConnectorRead,
+  useBotConnectorViewer,
+  type BotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { botConnectorMutationKeys } from "@/lib/query-keys";
+
+interface Pressed {
+  readonly client: QueryClient;
+  readonly viewer: BotConnectorViewer;
+  readonly bot: ConnectorBotKey;
+}
+
+function useCapture(bot: ConnectorBotKey): () => Pressed {
+  const viewer = useBotConnectorViewer();
+  const client = useQueryClient();
+  return () => ({ client, viewer, bot });
+}
+
+/** A write that was refused or lost its answer may still have been stored. */
+function reread({ client, viewer, bot }: Pressed): Promise<void> {
+  return refreshBotConnectorReads(client, botConnectorReadsOf(viewer, bot));
+}
+
+/** Where a bot's name is to work: in one account and in others, or at all. */
+export interface GithubReachWrite<Reach> {
+  readonly write: Pick<
+    ConnectorMentionUpdate,
+    "installKey" | "scopeKeys" | "otherInstalls"
+  >;
+  /** What `write` stands for, for the row to show until it is stored. */
+  readonly reach: Reach;
+}
+
+/** Where the bot's name works. The latest press is the one that stands. */
+export function useGithubBotReachSave<Reach>(
+  bot: ConnectorBotKey,
+): UseMutationResult<void, Error, GithubReachWrite<Reach>> {
+  const viewer = useBotConnectorViewer();
+  const key = botConnectorMutationKeys.githubReach(viewer, bot);
+  return usePressCapturedMutation<
+    void,
+    Error,
+    GithubReachWrite<Reach>,
+    Pressed
+  >(useCapture(bot), {
+    mutationKey: key,
+    // Each write replaces the whole choice, so an earlier one never lands
+    // after a later one.
+    scope: { id: key.join(":") },
+    mutationFn: async ({ write }, pressed) => {
+      try {
+        await sendBotConnectorRead(pressed.viewer, {
+          op: "mentions.update",
+          write: { ...pressed.bot, provider: "github", ...write },
+        });
+      } finally {
+        await reread(pressed);
+      }
+    },
+  });
+}
+
+/**
+ * Puts a bot that was taken off GitHub back, in every repository. It reads
+ * how the bot stands itself: the account may have been connected just now.
+ */
+export function useGithubBotAdd(
+  bot: ConnectorBotKey,
+): UseMutationResult<void, Error, void> {
+  const viewer = useBotConnectorViewer();
+  return usePressCapturedMutation<void, Error, void, Pressed>(useCapture(bot), {
+    mutationKey: botConnectorMutationKeys.githubAdd(viewer, bot),
+    mutationFn: async (_none, pressed) => {
+      try {
+        await addToGithub(pressed);
+      } finally {
+        await reread(pressed);
+      }
+    },
+  });
+}
+
+async function addToGithub({ viewer, bot }: Pressed): Promise<void> {
+  const [{ descriptors }, { mentions }] = await Promise.all([
+    sendBotConnectorRead(viewer, { op: "descriptors.list", bot }),
+    sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
+  ]);
+  const install = descriptors.providers
+    .find(({ provider }) => provider === "github")
+    ?.installs.at(0);
+  const choice = mentions.find(({ provider }) => provider === "github");
+  if (install === undefined || choice?.state !== "removed") return;
+  await sendBotConnectorRead(viewer, {
+    op: "mentions.update",
+    write: {
+      ...bot,
+      provider: "github",
+      installKey: install.installKey,
+      scopeKeys: ["all"],
+    },
+  });
+}
+
+/** Takes the bot off GitHub, with its triggers there. */
+export function useGithubBotRemove(
+  bot: ConnectorBotKey,
+): UseMutationResult<void, Error, void> {
+  const viewer = useBotConnectorViewer();
+  return usePressCapturedMutation<void, Error, void, Pressed>(useCapture(bot), {
+    mutationKey: botConnectorMutationKeys.githubRemove(viewer, bot),
+    mutationFn: async (_none, pressed) => {
+      try {
+        await sendBotConnectorRead(pressed.viewer, {
+          op: "github.remove",
+          bot: pressed.bot,
+        });
+      } finally {
+        await reread(pressed);
+      }
+    },
+  });
+}
+
+/** One account to change the bot's name in. */
+export interface GithubNameTarget {
+  readonly installKey: string;
+  readonly account: string;
+}
+
+/** A name another bot has in `account`. */
+export class GithubNameTakenError extends Error {
+  readonly account: string;
+
+  constructor(account: string) {
+    super("github mention name taken");
+    this.name = "GithubNameTakenError";
+    this.account = account;
+  }
+}
+
+function taken(error: unknown): boolean {
+  return (
+    error instanceof BotConnectorSettingsError &&
+    error.failure.kind === "mention_taken"
+  );
+}
+
+async function sendNames(
+  { viewer, bot }: Pressed,
+  name: string,
+  targets: readonly GithubNameTarget[],
+): Promise<void> {
+  const inAccount = async (
+    target: GithubNameTarget,
+    send: () => Promise<unknown>,
+  ): Promise<void> => {
+    try {
+      await send();
+    } catch (error) {
+      throw taken(error) ? new GithubNameTakenError(target.account) : error;
+    }
+  };
+  const writes: {
+    readonly target: GithubNameTarget;
+    readonly write: ConnectorMentionNameUpdate;
+  }[] = [];
+  // Every account is asked first: a name taken in one changes it in none.
+  for (const target of targets) {
+    const place = {
+      ...bot,
+      provider: "github",
+      installKey: target.installKey,
+      scopeKey: null,
+    } as const;
+    const { name: stored } = await sendBotConnectorRead(viewer, {
+      op: "mention-name.get",
+      query: place,
+    });
+    const write = connectorMentionNameUpdateSchema.parse({
+      ...place,
+      version: stored.version,
+      mentionName: name,
+    });
+    await inAccount(target, () =>
+      sendBotConnectorRead(viewer, { op: "mention-name.check", write }),
+    );
+    writes.push({ target, write });
+  }
+  for (const { target, write } of writes)
+    await inAccount(target, () =>
+      sendBotConnectorRead(viewer, { op: "mention-name.update", write }),
+    );
+}
+
+export function useGithubBotRename(bot: ConnectorBotKey): UseMutationResult<
+  void,
+  Error,
+  {
+    readonly name: string;
+    readonly targets: readonly GithubNameTarget[];
+  }
+> {
+  const viewer = useBotConnectorViewer();
+  return usePressCapturedMutation(useCapture(bot), {
+    mutationKey: botConnectorMutationKeys.githubRename(viewer, bot),
+    mutationFn: async ({ name, targets }, pressed: Pressed) => {
+      try {
+        await sendNames(pressed, name, targets);
+      } finally {
+        await reread(pressed);
+      }
+    },
+  });
+}
