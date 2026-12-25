@@ -3,7 +3,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
 import { connectorBotKeySchema } from "@traycer/protocol/environment/connector-bot-settings";
 
-const identifier = lazySchema(() => connectorBotKeySchema.shape.botChatId);
+const identifier = lazySchema(() => z.string().min(1).max(255));
 
 /**
  * `GET /api/connector-bindings/in-use`: what services keep in a bot. Without
