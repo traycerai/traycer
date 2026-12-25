@@ -31,7 +31,7 @@ import {
 } from "./epic-runtime-core-ports";
 import type { EpicRuntimeWorkerHost } from "./epic-runtime-worker-host";
 import type { EpicReplicaRuntime } from "../epic-replica-runtime";
-import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 
 /**
  * Builds the three typed stream clients over the worker's proxied client.
