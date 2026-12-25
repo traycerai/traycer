@@ -1,6 +1,6 @@
 import { useCallback, useMemo, type ReactNode } from "react";
 import { create } from "zustand";
-import { confirmSandboxPick } from "@/components/composer/use-pool-sandbox-default";
+import { confirmSandboxPick } from "@/lib/sandboxes/sandbox-suggestions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -9,6 +9,11 @@ import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
+import {
+  letGoOfStagedNewBotHost,
+  releaseNewBotHost,
+} from "@/lib/composer/new-bot-pick";
+import { newBotTaskOfStage } from "@/stores/host/surface-host-selection-store";
 import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
 import {
   authorizesCloudCapability,
@@ -465,6 +470,7 @@ export function useSandboxStaging(input: {
     (target: NewStagedSandboxTarget): void => {
       const namedTarget = { ...target, name: stagedSandboxName(target.name) };
       supersedeReturnedSandbox(surfaceKey);
+      releaseStagedTaskHost(surfaceKey);
       void useStagedSandboxStore.getState().pick(surfaceKey, namedTarget, null);
     },
     [surfaceKey],
@@ -489,6 +495,7 @@ export function useSandboxStaging(input: {
           stageConfigurationKey(facts.configuration)
       ) {
         confirmSandboxPick(current.target);
+        releaseStagedTaskHost(surfaceKey);
         return true;
       }
       const provider = stageProviderForShape(catalogue, facts.shape);
@@ -784,12 +791,19 @@ export function useSandboxStaging(input: {
     chooseAnotherHost: () => {
       supersedeReturnedSandbox(surfaceKey);
       letGoOfPickedSandbox(surfaceKey, null);
+      letGoOfStagedNewBotHost(surfaceKey);
       void useStagedSandboxStore
         .getState()
         .pick(surfaceKey, null, memoryHostId);
     },
     chooseAnotherHostLabel,
   };
+}
+
+/** A new sandbox takes the place of any host chosen for the task's next bot. */
+function releaseStagedTaskHost(surfaceKey: string): void {
+  const epicId = newBotTaskOfStage(surfaceKey);
+  if (epicId !== null) releaseNewBotHost(epicId);
 }
 
 /** A resting row needs an identifiable payer before staging or transferring. */
