@@ -6,25 +6,29 @@
  */
 
 /**
- * How long the bot's turn runs with something said on the call unanswered
- * before the voice says one hold line. A product choice, not a measurement:
- * an appended line takes about a second to start playing, which bounds it
- * only below.
+ * How long the person waits, for a reply from a turn that runs or for a chat
+ * that is away to take their words, before the voice says one hold line. A
+ * product choice, not a measurement: an appended line takes about a second to
+ * start playing, which bounds it only below.
  */
 export const CALL_HOLD_DELAY_MS = 4_000;
 
-/** The one line the voice says while the bot's turn runs past the hold delay. */
+/** The one line the voice says in a wait that runs past the hold delay. */
 export const CALL_HOLD_LINE = "Still working on it.";
+
+/**
+ * How long words wait for a chat that is reconnecting before the bot counts as
+ * out of reach. A dropped connection is tried again after about 1, 3 and 7
+ * seconds, so the wait outlasts a short drop.
+ */
+export const CALL_AWAY_LIMIT_MS = 15_000;
 
 /** What the voice says when the bot's turn failed; the call stays open. */
 export function callFailureLine(botTitle: string): string {
   return `${botTitle} couldn't finish that. The call is still open.`;
 }
 
-/**
- * What the voice says when a send was refused, so the bot cannot be reached;
- * the call then ends.
- */
+/** What the voice says when the bot cannot be reached; the call then ends. */
 export function callUnreachableLine(botTitle: string): string {
   return `${botTitle} can't be reached right now.`;
 }

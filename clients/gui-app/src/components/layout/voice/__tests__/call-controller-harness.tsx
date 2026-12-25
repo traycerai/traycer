@@ -604,34 +604,37 @@ export function rejectSend(server: ChatServer, frame: SendFrame): void {
   );
 }
 
-function installChatStreams(): void {
-  __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
-    const server = chat(chatId);
-    server.callbacks = callbacks;
-    if (server.autoOpen) {
-      setTimeout(() => {
-        callbacks.onConnectionStatus("open", null, null, null);
-        callbacks.onSnapshot(snapshotOf(server));
-      }, 0);
-    }
-    const client: ChatStreamClientHandle = {
-      sendAction: (frame) => {
-        if (frame.kind === "send") order.push("send");
-        server.frames.push(frame);
-      },
-      sameTurnSteeringProtocolSupported: () => true,
-      queuedWorktreeIntentProtocolSupported: () => true,
-      accessPublicationProtocolSupported: () => true,
-      draftBlobBridgeSupported: () => true,
-      requestTranscriptRange: (request) => {
-        server.rangeRequests.push(request);
-      },
-      requestResnapshot: () => undefined,
-      heldRecordsLine: () => null,
-      close: () => undefined,
-    };
-    return client;
-  });
+/** The stream a chat session subscribes to: `chat(chatId)` is its host. */
+export function chatStreamClient(
+  _epicId: string,
+  chatId: string,
+  callbacks: ChatStreamCallbacks,
+): ChatStreamClientHandle {
+  const server = chat(chatId);
+  server.callbacks = callbacks;
+  if (server.autoOpen) {
+    setTimeout(() => {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onSnapshot(snapshotOf(server));
+    }, 0);
+  }
+  const client: ChatStreamClientHandle = {
+    sendAction: (frame) => {
+      if (frame.kind === "send") order.push("send");
+      server.frames.push(frame);
+    },
+    sameTurnSteeringProtocolSupported: () => true,
+    queuedWorktreeIntentProtocolSupported: () => true,
+    accessPublicationProtocolSupported: () => true,
+    draftBlobBridgeSupported: () => true,
+    requestTranscriptRange: (request) => {
+      server.rangeRequests.push(request);
+    },
+    requestResnapshot: () => undefined,
+    heldRecordsLine: () => null,
+    close: () => undefined,
+  };
+  return client;
 }
 
 /* ---- The sign-in and the voice routes ---------------------------------- */
@@ -788,7 +791,7 @@ export async function setUpCall(): Promise<void> {
   fake.auth = auth;
   fake.client = client;
   fake.directory = directoryOf(entry);
-  installChatStreams();
+  __setChatStreamClientFactoryForTests(chatStreamClient);
 
   await signInAs(USER_ID, "user-1-token");
   expect(useAuthStore.getState().profile?.userId).toBe(USER_ID);
