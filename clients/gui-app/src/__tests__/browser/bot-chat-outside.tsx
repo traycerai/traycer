@@ -22,6 +22,7 @@ import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { SLACK_SERVICE } from "@/components/epic-canvas/__tests__/chat-service-fixture";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
@@ -56,6 +57,7 @@ import type {
 import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { setBotServiceNeeds } from "@/stores/task-bots/bot-service-needs-store";
+import { BotDiscordWorld } from "./bot-discord-world";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -72,7 +74,9 @@ import "@/index.css";
  * A BOT'S CONVERSATION WITH PEOPLE IN SLACK, in real Chrome: the real
  * `ChatMessages` under the bubble view's skin. `?view=` picks what it shows:
  * `rows`, `fold`, `ask-<state>` (`asked`, `waiting`, `approval`, `failed`,
- * `cant`, `added`, `dismissed`), `lines`, `lines-permissions` and `raise`.
+ * `cant`, `added`, `dismissed`), `lines`, `lines-permissions`, `raise`, and
+ * Discord's `hears` and, in the Detailed view, `allow` with
+ * `&service=discord`.
  * `&long=1` gives the channel a 60-letter name and the writer a 40-letter one.
  */
 const { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID } = REQUEST_IDS;
@@ -85,6 +89,7 @@ const SLACK_PAGE = "https://slack.com/app_redirect?app=A1&team=T1";
 const PARAMS = new URLSearchParams(window.location.search);
 const VIEW = PARAMS.get("view") ?? "rows";
 const LONG = PARAMS.get("long") === "1";
+const SERVICE = PARAMS.get("service") === "discord" ? "discord" : "slack";
 const CHANNEL = LONG
   ? "#eng-platform-reliability-and-incident-response-follow-ups-q4"
   : "#eng";
@@ -152,7 +157,7 @@ function outside(index: number, said: Said): ChatMessage {
     content: said.text,
     persistentMessageId: `message-${String(index)}`,
     externalMessage: {
-      sender: { displayName: said.writer, provider: "slack" },
+      sender: { displayName: said.writer, provider: SERVICE },
       replyable: true,
       late: false,
       place: place(`vendor-${String(index)}`),
@@ -186,7 +191,7 @@ function post(
     ...toolSegment(id, "traycer_slack_post"),
     connectorPost: {
       sendId: `send-${id}`,
-      provider: "slack",
+      provider: SERVICE,
       place: { id: "C-eng", name: CHANNEL, kind: "public" },
       thread: null,
       text,
@@ -238,7 +243,7 @@ function rowsTranscript(): ChatMessage[] {
         ...toolSegment("given", "traycer_listen"),
         connectorLine: {
           kind: "place",
-          provider: "slack",
+          provider: SERVICE,
           place: { id: "C-alerts", name: "#sentry-alerts", kind: "public" },
           thread: null,
           threadTitle: null,
@@ -283,17 +288,27 @@ function askTranscript(state: string): ChatMessage[] {
   const channel: NonNullable<ConnectorProposalStamp["channel"]> =
     state === "added"
       ? { state: "added", name: "Reviewer", url: SLACK_PAGE }
-      : { state: "asked", name: null, url: null };
+      : {
+          state: "asked",
+          name: null,
+          url: null,
+          ...(SERVICE === "discord"
+            ? { server: { id: "1001", name: "Acme HQ" } }
+            : {}),
+        };
   return [
     {
       ...makeMessageAt(0, "user", START),
-      content: "Can you answer the team in Slack?",
+      content:
+        SERVICE === "discord"
+          ? "Answer people in our Discord too."
+          : "Can you answer the team in Slack?",
     },
     turn(1, [
       {
         ...toolSegment("ask", "traycer_propose_connector"),
         connectorProposal: {
-          catalogueId: "slack",
+          catalogueId: SERVICE,
           reason: "Answer the team there.",
           dismissed: state === "dismissed",
           channel,
@@ -319,7 +334,7 @@ function linesTranscript(): ChatMessage[] {
 
 function listening(): ChatRequestListening {
   return {
-    provider: "slack",
+    provider: SERVICE,
     place: { id: "C-eng", name: CHANNEL, kind: "public" },
     thread: null,
     threadTitle: null,
@@ -329,9 +344,12 @@ function listening(): ChatRequestListening {
   };
 }
 
-/** The open request, asked when the conversation was. */
-function openRaise(): PermissionRequest {
-  const request = permissionRequest("raise-open", {});
+/** An open request, asked when the conversation was. */
+function openRequest(
+  id: string,
+  listeningTo: ChatRequestListening | undefined,
+): PermissionRequest {
+  const request = permissionRequest(id, {});
   const { approval } = request.payload;
   if (approval.kind !== "tool") throw new Error("not a tool request");
   return {
@@ -342,12 +360,13 @@ function openRaise(): PermissionRequest {
         ...approval,
         card: { ...approval.card, requestedAt: START },
       },
-      listening: listening(),
+      ...(listeningTo === undefined ? {} : { listening: listeningTo }),
     },
   };
 }
 
-const OPEN_RAISE = openRaise();
+const OPEN_RAISE = openRequest("raise-open", listening());
+const OPEN_ALLOW = openRequest("merge-open", undefined);
 
 function raise(id: string, settled: boolean): ToolSegment {
   return {
@@ -373,7 +392,55 @@ function raiseTranscript(): ChatMessage[] {
   ];
 }
 
+/** Discord: the bot reads all of a channel from now on. */
+function hearsTranscript(): ChatMessage[] {
+  return [
+    { ...makeMessageAt(0, "user", START), content: "Read #alerts too." },
+    turn(1, [
+      personSend("done", "Done. I hear every message in #alerts now.", START),
+      {
+        ...toolSegment("hears", "traycer_listen"),
+        connectorLine: {
+          kind: "place",
+          provider: SERVICE,
+          place: { id: "C-alerts", name: "#alerts", kind: "public" },
+          thread: null,
+          threadTitle: null,
+          level: "everything",
+          receiver: null,
+        },
+      },
+    ]),
+  ];
+}
+
+const ASKER = said("Priya K", "Can you merge it?");
+
+/** What somebody outside asked for waits for the bot's owner. */
+function allowTranscript(): ChatMessage[] {
+  return [
+    outside(0, ASKER),
+    turn(1, [
+      {
+        id: OPEN_ALLOW.id,
+        kind: "approval",
+        toolName: "github_merge_pull_request",
+        description: "Merge acme/web#1284",
+        inputSummary: "acme/web#1284",
+        inputDetail: null,
+        decision: null,
+        request: {
+          ...stampOf(OPEN_ALLOW.id, null, null),
+          answersEvent: { messageId: "message-0" },
+        },
+      },
+    ]),
+  ];
+}
+
 function transcript(): ChatMessage[] {
+  if (VIEW === "hears") return hearsTranscript();
+  if (VIEW === "allow") return allowTranscript();
   if (ASK_STATE !== null) return askTranscript(ASK_STATE);
   if (VIEW === "fold") return foldTranscript();
   if (VIEW === "raise") return raiseTranscript();
@@ -436,9 +503,15 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     if (ASK_STATE === "waiting" && request.op === "slack-app.connect") {
       return new Promise(() => undefined);
     }
-    return Promise.resolve(answer(request));
+    return Promise.resolve(DISCORD.answer(request) ?? answer(request));
   }
 }
+
+const DISCORD = new BotDiscordWorld(
+  PARAMS.get("scene") ?? "known",
+  { taskId: EPIC_ID, botOwnerKey: OWNER_ID, botChatId: CHAT_ID },
+  "Reviewer",
+);
 
 function answer(
   request: BotConnectorSettingsRequest,
@@ -538,7 +611,7 @@ SESSION.store.setState({
   },
 });
 
-if (VIEW === "raise") {
+if (VIEW === "raise" || VIEW === "allow") {
   const requestSession = openRequestSession(true);
   getChatSessionRegistry().acquire(
     {
@@ -549,7 +622,29 @@ if (VIEW === "raise") {
     },
     () => requestSession.handle,
   );
-  seatRequests(requestSession, OWNER_ACCESS, [OPEN_RAISE]);
+  seatRequests(requestSession, OWNER_ACCESS, [
+    VIEW === "raise" ? OPEN_RAISE : OPEN_ALLOW,
+  ]);
+  const { externalMessage } = outside(0, ASKER);
+  if (VIEW === "allow" && externalMessage !== undefined) {
+    requestSession.handle.store.setState({
+      messages: [
+        {
+          role: "user",
+          messageId: "message-0",
+          sender: { type: "user", userId: OWNER_ID },
+          message: {
+            ...externalMessage,
+            place: { ...place("vendor-0"), url: SLACK_PAGE },
+            kind: "external",
+            content: { type: "doc", content: [] },
+          },
+          timestamp: START,
+          sessionAnchor: null,
+        },
+      ],
+    });
+  }
 }
 
 if (VIEW === "lines") {
@@ -580,7 +675,7 @@ if (VIEW.startsWith("lines")) {
     {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
-      provider: "slack",
+      provider: SERVICE,
       reason: VIEW === "lines" ? "removed" : "permissions",
     },
   ]);
@@ -674,7 +769,7 @@ export function BotChatOutsideFixture(): ReactNode {
               >
                 <ChatAttachmentScopeContext.Provider value={SCOPE}>
                   <ProposalEditContext value>
-                    <CourierSkinContext value>
+                    <CourierSkinContext value={VIEW !== "allow"}>
                       <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
                         <Conversation />
                       </div>

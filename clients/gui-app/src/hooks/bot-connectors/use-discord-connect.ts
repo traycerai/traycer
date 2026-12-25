@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
+  DiscordBot,
   DiscordBotAdd,
   DiscordBotAddResponse,
   DiscordServer,
@@ -60,6 +61,14 @@ export interface DiscordConnect {
       readonly install: DiscordServer["install"];
     },
   ) => void;
+  /**
+   * Puts Traycer back into a server that removed it, with these bots: the
+   * first by way of Discord's page, the others once Traycer is there again.
+   */
+  readonly addBack: (
+    server: Pick<DiscordServer, "serverId" | "name">,
+    bots: readonly [DiscordBot, ...DiscordBot[]],
+  ) => void;
   /** Takes a bot out of a server, or ends its wait for an admin. */
   readonly remove: (bot: ConnectorBotKey, rowId: string) => Promise<void>;
   /** Ends the open trip, or drops the line of a failed one. */
@@ -69,6 +78,11 @@ export interface DiscordConnect {
 }
 
 type AddTarget = Pick<DiscordBotAdd, "serverId" | "waitingId">;
+
+/** A bot keeps the name it had in the server. */
+function nameToKeep({ name, title }: DiscordBot): string | null {
+  return name === title ? null : name;
+}
 
 /**
  * How a bot gets into a Discord server, wherever that starts: the server is
@@ -100,6 +114,7 @@ export function useDiscordConnect(
     request: DiscordAddRequest,
     target: AddTarget,
     returned: boolean,
+    others: readonly DiscordBot[],
   ): Promise<void> => {
     const started: DiscordWork = { kind: "add", state: "sending", request };
     begin(started);
@@ -109,11 +124,29 @@ export function useDiscordConnect(
     if (answer?.kind === "install_needed" && !returned) {
       const { install, waitingId } = answer;
       settle(started, null);
-      openPage({ ...request, rowId: waitingId }, install, {
-        serverId: null,
-        waitingId,
-      });
+      openPage(
+        { ...request, rowId: waitingId },
+        install,
+        { serverId: null, waitingId },
+        others,
+      );
       return;
+    }
+    if (answer?.kind === "added") {
+      for (const other of others) {
+        const { taskId, botOwnerKey, botChatId } = other;
+        // One that doesn't come back says so in its own row.
+        await adding
+          .mutateAsync({
+            taskId,
+            botOwnerKey,
+            botChatId,
+            serverId: answer.serverId,
+            waitingId: null,
+            name: nameToKeep(other),
+          })
+          .catch(() => null);
+      }
     }
     // Every other answer is in the list by now. Discord's page has just been
     // answered, so it isn't opened a second time.
@@ -125,6 +158,7 @@ export function useDiscordConnect(
     request: DiscordAddRequest & { readonly rowId: string },
     install: DiscordServer["install"] | null,
     target: AddTarget,
+    others: readonly DiscordBot[],
   ): void => {
     const { bot, botName, name, rowId, server } = request;
     setWork({ kind: "add", state: "page", request });
@@ -138,7 +172,7 @@ export function useDiscordConnect(
       },
       onEnd: (end) => {
         if (end === "connected") {
-          void send(request, target, true);
+          void send(request, target, true, others);
           return;
         }
         // `attempt` says itself why it failed. A cancelled one leaves the wait
@@ -202,14 +236,33 @@ export function useDiscordConnect(
           ? { serverId: null, waitingId: rowId }
           : { serverId: server.serverId, waitingId: null },
         false,
+        [],
+      );
+    },
+    addBack: (server, [first, ...others]) => {
+      if (!startOver()) return;
+      const { taskId, botOwnerKey, botChatId, id, title } = first;
+      void send(
+        {
+          bot: { taskId, botOwnerKey, botChatId },
+          botName: title,
+          server,
+          rowId: id,
+          name: nameToKeep(first),
+        },
+        { serverId: server.serverId, waitingId: null },
+        false,
+        others,
       );
     },
     allow: ({ install, ...request }) => {
       if (!startOver()) return;
-      openPage(request, install, {
-        serverId: request.server.serverId,
-        waitingId: null,
-      });
+      openPage(
+        request,
+        install,
+        { serverId: request.server.serverId, waitingId: null },
+        [],
+      );
     },
     remove,
     endTrip,

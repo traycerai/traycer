@@ -26,6 +26,9 @@ import {
   ConnectorStatus,
   ConnectorTile,
 } from "./connector-list-row";
+import { DiscordBotPicker } from "./discord-bot-picker";
+import { DISCORD, type DiscordListing } from "./discord-connection-model";
+import { discordEntryRows } from "./discord-entries";
 import {
   ConnectorsToAdd,
   NoConnectorMatches,
@@ -46,6 +49,7 @@ import {
   type ConnectorRowPage,
 } from "./connector-settled-row";
 import { GithubListRow } from "./github-list-row";
+import { useDiscordListing } from "./use-discord-listing";
 
 const NO_RETURNS: readonly ReturnView[] = [];
 const GITHUB = "github";
@@ -70,6 +74,8 @@ interface EntryRowState {
 /** One connector as the list places it. */
 interface Entry {
   readonly key: string;
+  /** Names it for focus. The rows of one service share it. */
+  readonly connector: string;
   readonly category: string | null;
   readonly words: readonly string[];
   /** Null while it is a tile. */
@@ -98,6 +104,8 @@ export function EnvironmentConnectorList(props: {
 }): ReactNode {
   const { page, search } = props;
   const { environmentId } = page;
+  /** Null where bots don't join Discord servers, and Discord is one row. */
+  const discord = useDiscordListing(page);
   const [category, setCategory] = useState<ConnectorCategory>(null);
   /** The connectors this visit has connected or tried to, the latest first. */
   const [touched, setTouched] = useState<readonly string[]>([]);
@@ -107,17 +115,19 @@ export function EnvironmentConnectorList(props: {
   const searched = search.trim() !== "";
   const entries = [
     githubEntry(props.github, page),
-    ...props.listings.map((listing) =>
-      listingEntry(listing, page, {
-        attempt: page.canEdit
-          ? listingAttempt(listing, environmentId, returns)
-          : null,
-        adding: props.addingKey === listing.key,
-      }),
+    ...props.listings.flatMap((listing) =>
+      discord !== null && listing.key === DISCORD
+        ? discordEntries(listing, discord, page)
+        : listingEntry(listing, page, {
+            attempt: page.canEdit
+              ? listingAttempt(listing, environmentId, returns)
+              : null,
+            adding: props.addingKey === listing.key,
+          }),
     ),
   ].filter((entry) => entry !== null);
-  const fresh = entries.flatMap(({ key, row }) =>
-    row?.attempted === true && !touched.includes(key) ? [key] : [],
+  const fresh = entries.flatMap(({ connector, row }) =>
+    row?.attempted === true && !touched.includes(connector) ? [connector] : [],
   );
   if (fresh.length > 0) setTouched([...fresh, ...touched]);
   const found = searched
@@ -132,12 +142,14 @@ export function EnvironmentConnectorList(props: {
     ].map((key, index) => [key, index]),
   );
   const rows = found
-    .flatMap(({ key, row }) => (row === null ? [] : [{ key, ...row }]))
+    .flatMap(({ key, connector, row }) =>
+      row === null ? [] : [{ key, connector, ...row }],
+    )
     .sort(
       (first, second) =>
         first.rank - second.rank ||
-        (place.get(first.key) ?? place.size) -
-          (place.get(second.key) ?? place.size),
+        (place.get(first.connector) ?? place.size) -
+          (place.get(second.connector) ?? place.size),
     );
   const tiles = found.filter(
     (entry) =>
@@ -149,7 +161,7 @@ export function EnvironmentConnectorList(props: {
       {rows.length === 0 ? null : (
         <YourConnectors count={rows.length}>
           {rows.map((row) => (
-            <EntryRow key={row.key} connector={row.key} row={row} />
+            <EntryRow key={row.key} connector={row.connector} row={row} />
           ))}
         </YourConnectors>
       )}
@@ -189,6 +201,9 @@ export function EnvironmentConnectorList(props: {
           onAddCustom={props.onAddCustom}
         />
       ) : null}
+      {discord === null || !page.canEdit ? null : (
+        <DiscordBotPicker picker={discord.picker} />
+      )}
     </>
   );
 }
@@ -273,6 +288,7 @@ function listingEntry(
     failed && standsWithoutAttempt(attempt, connected, slack) ? null : attempt;
   const entry = {
     key,
+    connector: key,
     name,
     category: serviceCategory(catalogueId),
     words: listing.words,
@@ -324,6 +340,31 @@ function listingEntry(
   };
 }
 
+/** Discord's servers, or its tile while there are none. */
+function discordEntries(
+  listing: ConnectorListing,
+  discord: DiscordListing,
+  page: ConnectorListPage,
+): readonly Entry[] {
+  const shared = {
+    connector: DISCORD,
+    name: listing.name,
+    category: serviceCategory(DISCORD),
+    words: [...listing.words, ...discord.servers.map((server) => server.name)],
+    connect:
+      page.canEdit && page.environmentId !== null
+        ? () => discord.addBot(null)
+        : null,
+  };
+  const rows = discordEntryRows(discord, page);
+  if (rows.length === 0) return [{ ...shared, key: DISCORD, row: null }];
+  return rows.map(({ key, needsThePerson, ...row }) => ({
+    ...shared,
+    key,
+    row: { ...row, rank: needsThePerson ? NEEDS_THE_PERSON : SETTLED },
+  }));
+}
+
 /** Whether a failed attempt has nothing to add to how its connector stands. */
 function standsWithoutAttempt(
   attempt: ReturnView,
@@ -370,6 +411,7 @@ function githubEntry(
   const connecting = attempt !== null && attempt.state.kind !== "failed";
   return {
     key: GITHUB,
+    connector: GITHUB,
     name: "GitHub",
     category,
     words: [

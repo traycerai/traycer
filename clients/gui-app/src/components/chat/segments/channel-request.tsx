@@ -6,10 +6,12 @@ import { useChatTileSession } from "@/components/chat/chat-tile-session-context"
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import type {
   ServiceRowBot,
+  ServiceRowServer,
   ServiceRowView,
 } from "@/components/chat/service-rows/service-row-view";
 import { ServiceRowFor } from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
+import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { Button } from "@/components/ui/button";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -43,8 +45,16 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   const canEdit = useCanEditProposals();
   const service = connectorCatalogueName(catalogueId);
   if (service === null) return null;
-  const name = bot === null ? outsideBotName(bot) : `@${bot.name}`;
-  const card = { ...props, name, service };
+  // A Discord bot joins one server, by the name it has in Traycer.
+  const joins = catalogueId === "discord";
+  const name = bot === null || joins ? outsideBotName(bot) : `@${bot.name}`;
+  const card = {
+    ...props,
+    name,
+    service,
+    server: joins ? (channel.server ?? null) : null,
+    joins,
+  };
   if (channel.state === "added")
     return (
       <AddedRequest
@@ -125,6 +135,7 @@ function OpenChannelRequest(
       canEdit
       locked={locked}
       look="card"
+      server={props.server}
     >
       {(row) =>
         row.added === null ? (
@@ -136,7 +147,8 @@ function OpenChannelRequest(
             body: <ChannelAsk {...props} />,
             footer: (
               <ChannelActions
-                service={service}
+                addLabel={props.joins ? "Allow" : `Add to ${service}`}
+                dismissLabel={props.joins ? "Not now" : "Dismiss"}
                 row={row}
                 locked={locked}
                 canDismiss={canDismiss}
@@ -160,14 +172,29 @@ interface ChannelAskProps {
   readonly blockId: string;
   readonly name: string;
   readonly service: string;
+  readonly server: ServiceRowServer | null;
+  /** The bot asks to join a server, which the person allows. */
+  readonly joins: boolean;
 }
 
-function ChannelAsk({ blockId, name, service }: ChannelAskProps): ReactNode {
+function ChannelAsk(props: ChannelAskProps): ReactNode {
+  const { blockId, joins, name, server, service } = props;
   return (
-    <RequestAsk>
-      Add {name} to{" "}
-      <span data-chat-find-unit={proposalFindUnitId(blockId)}>{service}</span>
-    </RequestAsk>
+    <>
+      <RequestAsk>
+        {joins ? (
+          <span className="mr-1.5 inline-flex align-text-bottom">
+            <ExternalProviderMark provider="discord" />
+          </span>
+        ) : null}
+        Add {name} to{" "}
+        <span data-chat-find-unit={proposalFindUnitId(blockId)}>{service}</span>
+        {joins ? "?" : null}
+      </RequestAsk>
+      {server === null ? null : (
+        <p className="mt-2 text-ui-sm break-words">{server.name}</p>
+      )}
+    </>
   );
 }
 
@@ -203,13 +230,14 @@ function AddedRequest(
 
 /** What the person can do about the request, or how it stands and the way out. */
 function ChannelActions(props: {
-  readonly service: string;
+  readonly addLabel: string;
+  readonly dismissLabel: string;
   readonly row: ServiceRowView;
   readonly locked: boolean;
   readonly canDismiss: boolean;
   readonly onClose: (alsoLeave: boolean) => void;
 }): ReactNode {
-  const { canDismiss, locked, onClose, row, service } = props;
+  const { canDismiss, locked, onClose, row } = props;
   const { add, leave, standing } = row;
   const leaveDisabled =
     locked || (leave === null ? !canDismiss : leave.disabled);
@@ -239,7 +267,7 @@ function ChannelActions(props: {
         disabled={locked || add === null}
         onClick={() => add?.()}
       >
-        Add to {service}
+        {props.addLabel}
       </Button>
       <Button
         type="button"
@@ -249,7 +277,7 @@ function ChannelActions(props: {
         disabled={!canDismiss}
         onClick={() => onClose(false)}
       >
-        Dismiss
+        {props.dismissLabel}
       </Button>
     </>
   );
