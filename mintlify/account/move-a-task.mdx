@@ -53,7 +53,7 @@ Everything you need to decide fits on one review screen before anything changes:
 
 The **Integrations & secrets** view is read-only so cancelling a move never leaves unexpected changes behind:
 
-- **Secrets** are matched by name only—values are never copied between environments. On a sandbox target, missing secrets can be added in the destination's **Settings › Secrets** after moving. On a physical computer target, verify credentials directly on that computer.
+- **Secrets** are matched by name only—values are never copied between environments. Missing secrets can be added in the destination's **Settings › Secrets** after moving, for a sandbox or a physical computer. Sign-ins and keys saved on a physical computer itself don't move: check them on that computer.
 - **MCP connectors** show which tools are already connected in the destination and which to connect after moving.
 - **External triggers and channels**:
   - A **Slack** channel binding can stay active if the destination already connects the same Slack workspace and channel. When connecting Slack beforehand would prevent a pause and you can edit the destination's settings, **Open Connectors ↗** takes you straight to the destination's Connectors page and returns you to the review with your choices kept.
