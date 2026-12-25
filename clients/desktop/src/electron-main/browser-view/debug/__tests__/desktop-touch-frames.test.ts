@@ -10550,6 +10550,49 @@ describe("two fingers on a tab drawn at 0.29, before Chromium's scroll begins", 
   );
 
   it.each([
+    { first: { x: 90, y: 490 }, second: { x: 230, y: 500 } },
+    { first: { x: 390, y: 180 }, second: { x: 500, y: 190 } },
+  ])(
+    "lands and swipes a second gesture whose fingers land in one step, $first and $second",
+    async ({ first, second }) => {
+      const { step, land } = await drawnTab(true);
+      await land();
+      await step("touchMove", pair(100, 190, 200, 190));
+      await step("touchEnd", pair(100, 190, 200, 190));
+
+      const sent = [
+        ...(await step(
+          "touchStart",
+          pair(first.x, first.y, second.x, second.y),
+        )),
+        ...(await step(
+          "touchMove",
+          pair(first.x, first.y - 10, second.x, second.y - 10),
+        )),
+      ];
+
+      expect(sent).toEqual([
+        [
+          { id: 0, ...first },
+          {
+            id: 1,
+            x: nearer(first.x, second.x),
+            y: nearer(first.y, second.y),
+          },
+        ],
+        [
+          { id: 0, x: first.x, y: first.y - 10 },
+          {
+            id: 1,
+            x: nearer(first.x, second.x),
+            y: nearer(first.y - 10, second.y - 10),
+          },
+        ],
+      ]);
+    },
+  );
+
+  it.each([
     { x: 210, y: 300 },
     { x: 300, y: 210 },
   ])(
