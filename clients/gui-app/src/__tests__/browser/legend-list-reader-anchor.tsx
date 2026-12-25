@@ -6,7 +6,7 @@ import {
   type LegendListRef,
   type MaintainVisibleContentPositionConfig,
 } from "@legendapp/list/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
@@ -53,7 +53,11 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * no box change. `__refill` is `__reindex` as fresh data (the list's
  * `dataKey` changes with the rows and the remapped anchor), and `?initial=end`
  * loads the list with its first-paint scroll to the end, which fresh data
- * arms again.
+ * arms again. `&jump=<offset>` with it is a listener of the list's own size
+ * that calls a non-animated `scrollToOffset` the first time that size changes
+ * with the scroller at the end: inside the re-layout that ends that scroll,
+ * which moves the end when `&estimate=<height>` (300 without it) is far under
+ * the rows' own height.
  *
  * `?anchor=missing` mounts with an anchor whose only key is in no row, and
  * `?anchor=refused` with one on a row of the data whose `canHold` says no.
@@ -251,6 +255,13 @@ const ROW_COUNT = 60;
 /** `?initial=end` loads the list with its first-paint scroll to the end. */
 const startsAtEnd =
   new URLSearchParams(window.location.search).get("initial") === "end";
+function numberParam(name: string): number | null {
+  const value = new URLSearchParams(window.location.search).get(name);
+  return value === null ? null : Number(value);
+}
+/** Where `?jump` takes the view; null without it. */
+const jumpOffset = numberParam("jump");
+const estimatedRowHeight = numberParam("estimate") ?? 300;
 /** An anchor of one list key, with no element and no offsets. */
 function keyAnchor(
   generation: number,
@@ -416,6 +427,23 @@ export function Harness() {
   const afterMeasure = useRef<((plan: UnderLockPlan) => void) | null>(null);
   const commandShrinkTarget = useRef<CommandShrinkTarget | null>(null);
   const viewableLog = useRef<ViewableEntry[]>([]);
+
+  // A layout effect, so that it listens before the rows are first measured.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (jumpOffset === null) return undefined;
+    if (list === null) throw new Error("no list");
+    const scroller = list.getScrollableNode();
+    const stop = list.getState().listen("totalSize", () => {
+      const end = scroller.scrollHeight - scroller.clientHeight;
+      if (scroller.scrollTop === 0 || scroller.scrollTop < end - 1) return;
+      stop();
+      list
+        .scrollToOffset({ offset: jumpOffset, animated: false })
+        .catch(() => undefined);
+    });
+    return stop;
+  }, []);
 
   useEffect(() => {
     const list = listRef.current;
@@ -840,7 +868,7 @@ export function Harness() {
         getItemType={(row) =>
           row.placeholder === null ? "content" : "placeholder"
         }
-        estimatedItemSize={300}
+        estimatedItemSize={estimatedRowHeight}
         drawDistance={500}
         maintainVisibleContentPosition={MVCP}
         readerAnchor={anchor}
