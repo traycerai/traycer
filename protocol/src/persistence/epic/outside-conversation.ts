@@ -59,6 +59,8 @@ export const externalMessagePlaceSchema = lazySchema(() =>
     shared: z.boolean(),
     thread: outsideIdSchema.nullable(),
     threadTitle,
+    /** The thread an answer goes to, when that is not `thread`. */
+    answerIn: outsideIdSchema.optional(),
     /**
      * The service's own id of the message. Null: a note about the place or the
      * thread.
