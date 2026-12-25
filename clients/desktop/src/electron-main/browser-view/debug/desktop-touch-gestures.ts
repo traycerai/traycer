@@ -326,8 +326,10 @@ function desktopTouchGestureSource(): string {
     const before = element.value.slice(0, offset);
     let x, top, covered = false;
     if (element.localName === "input") {
-      x = element.clientLeft + padLeft + measure(style, before) - element.scrollLeft;
-      top = element.clientTop + padTop + Math.max(0, (element.clientHeight - padTop - padBottom - line) / 2);
+      // Not clientLeft: in Chrome 159 a one-line field's holds the padding too.
+      x = (parseFloat(style.borderLeftWidth) || 0) + padLeft + measure(style, before) - element.scrollLeft;
+      // The text is in the middle even of less room than its line takes.
+      top = element.clientTop + padTop + (element.clientHeight - padTop - padBottom - line) / 2;
     } else {
       const width = element.clientWidth - padLeft - padRight;
       if (!(width > 0)) return null;
@@ -475,7 +477,7 @@ function desktopTouchGestureSource(): string {
       start, end, control.type, innerHeight, bounds.left, bounds.top, bounds.width, bounds.height,
       control.offsetHeight, control.clientLeft, control.clientTop, control.clientWidth, control.clientHeight,
       control.scrollLeft, control.scrollTop, control.scrollHeight,
-      style.paddingLeft, style.paddingTop, style.paddingRight, style.paddingBottom,
+      style.paddingLeft, style.paddingTop, style.paddingRight, style.paddingBottom, style.borderLeftWidth,
       style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily, style.lineHeight, style.whiteSpace, style.direction,
       style.unicodeBidi, style.webkitTextSecurity,
     ].join("|");
@@ -720,7 +722,8 @@ function desktopTouchGestureSource(): string {
     const bounds = control.getBoundingClientRect();
     const scale = control.offsetHeight > 0 ? bounds.height / control.offsetHeight : 1;
     const padLeft = parseFloat(style.paddingLeft) || 0;
-    const localX = (clientX - bounds.left) / (scale || 1) - control.clientLeft - padLeft + control.scrollLeft;
+    const edge = control.localName === "input" ? parseFloat(style.borderLeftWidth) || 0 : control.clientLeft;
+    const localX = (clientX - bounds.left) / (scale || 1) - edge - padLeft + control.scrollLeft;
     // The caret under the finger names the line as well as the column; the
     // measured column alone is right for one line only.
     let idx = -1;
