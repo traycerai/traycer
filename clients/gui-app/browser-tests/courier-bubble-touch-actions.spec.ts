@@ -1,4 +1,10 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type JSHandle,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 
 import {
   SCROLLER,
@@ -178,32 +184,50 @@ async function hitIsIn(
   );
 }
 
+type ReadVisibleRows = (
+  excludedRowKey: string | undefined,
+) => Record<string, string>;
+
 /**
- * Every row in view, by its key. A row counts from its first whole pixel: rows
- * not measured yet stand at estimates in parts of a pixel, so the end of the
- * list can rest up to half a pixel off the foot of its view.
+ * A reader, in the page, of every row in view by its key, so that settled reads
+ * and frame-by-frame samples share one rule. A row counts from its first whole
+ * pixel: rows not measured yet stand at estimates in parts of a pixel, so the
+ * end of the list can rest up to half a pixel off the foot of its view.
  */
+async function visibleRowReader(
+  page: Page,
+): Promise<JSHandle<ReadVisibleRows>> {
+  return page.evaluateHandle(
+    (scrollerSelector): ReadVisibleRows =>
+      (excludedRowKey) => {
+        const scroller = document.querySelector(scrollerSelector);
+        if (!(scroller instanceof HTMLElement)) throw new Error("no scroller");
+        const view = scroller.getBoundingClientRect();
+        const boxes: Record<string, string> = {};
+        for (const row of document.querySelectorAll("[data-row-key]")) {
+          if (row.getAttribute("data-row-key") === excludedRowKey) continue;
+          const rect = row.getBoundingClientRect();
+          if (rect.bottom < view.top + 1 || rect.top > view.bottom - 1) {
+            continue;
+          }
+          boxes[row.getAttribute("data-row-key") ?? ""] =
+            `${String(rect.top)}+${String(rect.height)}`;
+        }
+        return boxes;
+      },
+    SCROLLER,
+  );
+}
+
 async function visibleRowBoxes(
   page: Page,
   excludedRowKey: string | undefined,
 ): Promise<Record<string, string>> {
-  return page.evaluate(
-    ({ scrollerSelector, excludedRowKey }) => {
-      const scroller = document.querySelector(scrollerSelector);
-      if (!(scroller instanceof HTMLElement)) throw new Error("no scroller");
-      const view = scroller.getBoundingClientRect();
-      const boxes: Record<string, string> = {};
-      for (const row of document.querySelectorAll("[data-row-key]")) {
-        if (row.getAttribute("data-row-key") === excludedRowKey) continue;
-        const rect = row.getBoundingClientRect();
-        if (rect.bottom < view.top + 1 || rect.top > view.bottom - 1) continue;
-        boxes[row.getAttribute("data-row-key") ?? ""] =
-          `${String(rect.top)}+${String(rect.height)}`;
-      }
-      return boxes;
-    },
-    { scrollerSelector: SCROLLER, excludedRowKey },
-  );
+  const readRows = await visibleRowReader(page);
+  return page.evaluate(({ read, excluded }) => read(excluded), {
+    read: readRows,
+    excluded: excludedRowKey,
+  });
 }
 
 /** The part of the list in view: above the message box over the list's foot. */
@@ -284,41 +308,30 @@ for (const phone of PHONES) {
         .locator(SCROLLER)
         .evaluate((el) => el.scrollHeight);
 
+      const readRows = await visibleRowReader(page);
       await tapBubble(subject);
-      const frames = await page.evaluate(async (scroller) => {
-        const snapshots: Array<{
-          readonly rows: Record<string, string>;
-          readonly scrollTop: number;
-        }> = [];
-        for (let frame = 0; frame < 10; frame += 1) {
-          await new Promise<void>((resolve) => {
-            requestAnimationFrame(() => {
-              resolve();
+      const frames = await page.evaluate(
+        async ({ scroller, read }) => {
+          const snapshots: Array<{
+            readonly rows: Record<string, string>;
+            readonly scrollTop: number;
+          }> = [];
+          for (let frame = 0; frame < 10; frame += 1) {
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => {
+                resolve();
+              });
             });
-          });
-          const rows: Record<string, string> = {};
-          const viewport = document
-            .querySelector(scroller)
-            ?.getBoundingClientRect();
-          for (const row of document.querySelectorAll("[data-row-key]")) {
-            const { top, bottom, height } = row.getBoundingClientRect();
-            if (
-              viewport === undefined ||
-              bottom <= viewport.top ||
-              top >= viewport.bottom
-            )
-              continue;
-            rows[row.getAttribute("data-row-key") ?? ""] =
-              `${String(top)}+${String(height)}`;
+            snapshots.push({
+              rows: read(undefined),
+              scrollTop:
+                document.querySelector(scroller)?.scrollTop ?? Number.NaN,
+            });
           }
-          snapshots.push({
-            rows,
-            scrollTop:
-              document.querySelector(scroller)?.scrollTop ?? Number.NaN,
-          });
-        }
-        return snapshots;
-      }, SCROLLER);
+          return snapshots;
+        },
+        { scroller: SCROLLER, read: readRows },
+      );
 
       for (const frame of frames) {
         expect(frame.rows).toEqual(beforeRows);
@@ -335,44 +348,34 @@ for (const phone of PHONES) {
       ).toBe(beforeHeight);
 
       await page.keyboard.press("Escape");
-      const closing = await page.evaluate(async (scroller) => {
-        const frames: Array<{
-          dialog: boolean;
-          rows: Record<string, string>;
-          scrollTop: number;
-        }> = [];
-        for (let frame = 0; frame < 12; frame += 1) {
-          await new Promise<void>((resolve) =>
-            requestAnimationFrame(() => resolve()),
-          );
-          const rows: Record<string, string> = {};
-          const viewport = document
-            .querySelector(scroller)
-            ?.getBoundingClientRect();
-          for (const row of document.querySelectorAll("[data-row-key]")) {
-            const { top, bottom, height } = row.getBoundingClientRect();
-            if (
-              viewport === undefined ||
-              bottom <= viewport.top ||
-              top >= viewport.bottom
-            )
-              continue;
-            rows[row.getAttribute("data-row-key") ?? ""] =
-              `${String(top)}+${String(height)}`;
+      const closing = await page.evaluate(
+        async ({ scroller, read }) => {
+          const frames: Array<{
+            dialog: boolean;
+            rows: Record<string, string>;
+            scrollTop: number;
+          }> = [];
+          for (let frame = 0; frame < 12; frame += 1) {
+            await new Promise<void>((resolve) =>
+              requestAnimationFrame(() => resolve()),
+            );
+            frames.push({
+              dialog:
+                document.querySelector('[data-testid="courier-focus"]') !==
+                null,
+              rows: read(undefined),
+              scrollTop:
+                document.querySelector(scroller)?.scrollTop ?? Number.NaN,
+            });
           }
-          frames.push({
-            dialog:
-              document.querySelector('[data-testid="courier-focus"]') !== null,
-            rows,
+          return {
+            frames,
             scrollTop:
               document.querySelector(scroller)?.scrollTop ?? Number.NaN,
-          });
-        }
-        return {
-          frames,
-          scrollTop: document.querySelector(scroller)?.scrollTop ?? Number.NaN,
-        };
-      }, SCROLLER);
+          };
+        },
+        { scroller: SCROLLER, read: readRows },
+      );
       expect(closing.frames.some((frame) => !frame.dialog)).toBe(true);
       for (const frame of closing.frames) {
         expect(frame.rows).toEqual(beforeRows);
