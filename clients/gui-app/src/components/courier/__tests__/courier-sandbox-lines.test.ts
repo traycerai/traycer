@@ -3,7 +3,11 @@ import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constan
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
-import { joinSandboxesAcrossRows } from "@/components/courier/courier-sandbox-lines";
+import {
+  joinSandboxesAcrossRows,
+  rowDrawing,
+  sandboxLineEnds,
+} from "@/components/courier/courier-sandbox-lines";
 import {
   courierRowsAdjacent,
   joinCourierLinesAcrossRows,
@@ -116,7 +120,7 @@ function draw(
         exchangePeers: PEERS,
       }),
       adjacent,
-    ),
+    ).rows,
     adjacent,
   );
 }
@@ -243,5 +247,33 @@ describe("sandboxes a bot creates over several turns", () => {
     expect(draw(messages, null).at(0)).toBe(before);
     const grown = [...messages, turn(3, [sandbox("c", BASE + 3_000)])];
     expect(draw(grown, null).at(0)).not.toBe(before);
+  });
+
+  it("names the row that draws a moved sandbox, and where its line ends", () => {
+    const { rows, moved } = joinSandboxesAcrossRows(
+      [
+        turn(1, [sandbox("a", BASE + 1_000)]),
+        turn(2, [call("read", BASE + 2_000), sandbox("b", BASE + 2_001)]),
+        turn(3, [sandbox("c", BASE + 3_000)]),
+      ],
+      () => true,
+    );
+    expect(rows.map((row) => row.id)).toEqual(["message-1", "message-2"]);
+    const drawing = (messageId: string, blockId: string | null) =>
+      rowDrawing(moved, rows, messageId, blockId);
+    expect(drawing("message-2", "b")).toBe("message-1");
+    expect(drawing("message-2", "read")).toBe("message-2");
+    expect(drawing("message-2", null)).toBe("message-2");
+    expect(drawing("message-3", null)).toBe("message-1");
+    expect(
+      sandboxLineEnds(
+        moved,
+        new Map([
+          ["message-1", 4],
+          ["message-2", 5],
+          ["message-3", 8],
+        ]),
+      ),
+    ).toEqual(new Map([["message-1", 9]]));
   });
 });

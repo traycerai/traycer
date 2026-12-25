@@ -312,9 +312,16 @@ import {
   createCourierOmittedRowMemory,
   extendVisibleOrdinalRangeForHydratedOmittedRows,
   nextDrawnOrdinal,
+  visibleSandboxLineEnd,
   type CourierOmittedRowMemory,
 } from "@/components/courier/courier-omitted-row-memory";
-import { joinSandboxesAcrossRows } from "@/components/courier/courier-sandbox-lines";
+import {
+  joinSandboxesAcrossRows,
+  NO_MOVED_SANDBOXES,
+  NO_SANDBOX_LINE_ENDS,
+  rowDrawing,
+  sandboxLineEnds,
+} from "@/components/courier/courier-sandbox-lines";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import {
   RequestAnswerPlacementsContext,
@@ -3474,9 +3481,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // Sandboxes join first: a turn that leaves nothing behind no longer stands
   // between two lines. An old chat's old part is drawn classic, so none joins
   // there.
-  const renderedMessages = useMemo(() => {
+  const { renderedMessages, movedSandboxes } = useMemo(() => {
     const shown = withoutHiddenRequestAnswers(viewMessages, requestAnswers);
-    if (!courierSkin) return shown;
+    if (!courierSkin) {
+      return { renderedMessages: shown, movedSandboxes: NO_MOVED_SANDBOXES };
+    }
     const adjacent = courierRowsAdjacent(messages, transcriptWindow);
     const sandboxesJoined = joinSandboxesAcrossRows(
       shown,
@@ -3485,7 +3494,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           !isOldHistoryRow(oldHistoryCutNow, earlier)) &&
         adjacent(earlier, later),
     );
-    return joinCourierLinesAcrossRows(sandboxesJoined, adjacent);
+    return {
+      renderedMessages: joinCourierLinesAcrossRows(
+        sandboxesJoined.rows,
+        adjacent,
+      ),
+      movedSandboxes: sandboxesJoined.moved,
+    };
   }, [
     courierSkin,
     messages,
@@ -3494,6 +3509,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     transcriptWindow,
     viewMessages,
   ]);
+  const lineEnds = useMemo(
+    () =>
+      transcriptWindow === null || movedSandboxes.size === 0
+        ? NO_SANDBOX_LINE_ENDS
+        : sandboxLineEnds(
+            movedSandboxes,
+            skeletonOrdinalByRowId(transcriptWindow.skeleton),
+          ),
+    [movedSandboxes, transcriptWindow],
+  );
   const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );
@@ -4039,6 +4064,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [railDrawsTurns, rowHeightMemory, uiFontSize]);
   const messagesRef = useRef(messages);
   const renderedMessagesRef = useRef(renderedMessages);
+  const movedSandboxesRef = useRef(movedSandboxes);
   // Whether a closed fold holds the row with this id, held or known only by
   // the skeleton. An effect event, like `showsUndisturbedList`, rather than a
   // memoised callback: a callback kept across renders keeps its render's scope,
@@ -5464,9 +5490,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const visibleTailTranscriptRef = useRef(transcriptWindow);
   const dependentOmittedRowIdsRef = useRef(dependentOmittedRowIds);
+  const lineEndsRef = useRef(lineEnds);
 
   useInsertionEffect(() => {
     renderedMessagesRef.current = renderedMessages;
+    movedSandboxesRef.current = movedSandboxes;
     listRowsRef.current = listRows;
     onListStartVisibleChangeRef.current = onListStartVisibleChange;
     chatRowsRef.current = chatRows;
@@ -5474,10 +5502,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     listStartRef.current = resolvedRowSlice.start;
     visibleTailTranscriptRef.current = transcriptWindow;
     dependentOmittedRowIdsRef.current = dependentOmittedRowIds;
+    lineEndsRef.current = lineEnds;
   }, [
     chatRows,
     dependentOmittedRowIds,
+    lineEnds,
     listRows,
+    movedSandboxes,
     onListStartVisibleChange,
     renderedMessages,
     resolvedRowSlice,
@@ -6682,7 +6713,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
    */
   const landScrollRequestRow = useCallback(
     (request: PendingScrollRequestLanding): boolean => {
-      const { messageId, blockId, requestId } = request;
+      const { blockId, requestId } = request;
+      // A row whose sandboxes an earlier row's line took in may not be drawn
+      // itself.
+      const messageId = rowDrawing(
+        movedSandboxesRef.current,
+        renderedMessagesRef.current,
+        request.messageId,
+        blockId,
+      );
       const list = chatTimelineRef.current;
       const lookup = createLandingRowLookup(messageId, blockId, splitLongTurns);
       const landingRow = () =>
@@ -8948,9 +8987,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: baseRange,
         nextDrawnOrdinal: nextDrawnOrdinal(
+          chatRowsRef.current,
+          listStartRef.current + toIndex,
+        ),
+        sandboxLineEnd: visibleSandboxLineEnd(
           currentRows,
+          fromIndex,
           toIndex,
-          resolvedRowSliceRef.current.touchesTail,
+          lineEndsRef.current,
         ),
         transcript: visibleTailTranscriptRef.current,
         dependentOmittedRowIds: dependentOmittedRowIdsRef.current,
@@ -8984,7 +9028,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(() => {
     const last = lastTimelineVisibleRowsRef.current;
     if (last === null) return;
-    if (dependentOmittedRowIds.size === 0 && !last.extended) return;
+    if (
+      dependentOmittedRowIds.size === 0 &&
+      lineEnds.size === 0 &&
+      !last.extended
+    ) {
+      return;
+    }
     const bounds = resolveCommittedVisibleRowBounds({
       state: chatTimelineRef.current?.getState(),
       rows: listRows,
@@ -9000,9 +9050,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const effectiveRange = extendVisibleOrdinalRangeForHydratedOmittedRows({
       range: baseRange,
       nextDrawnOrdinal: nextDrawnOrdinal(
+        chatRows,
+        resolvedRowSlice.start + bounds.toIndex,
+      ),
+      sandboxLineEnd: visibleSandboxLineEnd(
         listRows,
+        bounds.fromIndex,
         bounds.toIndex,
-        resolvedRowSlice.touchesTail,
+        lineEnds,
       ),
       transcript: transcriptWindow,
       dependentOmittedRowIds,
@@ -9031,11 +9086,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     };
     onVisibleOrdinalRangeChange(effectiveRange);
   }, [
+    chatRows,
     dependentOmittedRowIds,
+    lineEnds,
     listIndex,
     listRows,
     onVisibleOrdinalRangeChange,
-    resolvedRowSlice.touchesTail,
+    resolvedRowSlice.start,
     transcriptWindow,
   ]);
 

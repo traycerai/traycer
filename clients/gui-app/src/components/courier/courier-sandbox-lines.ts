@@ -16,6 +16,23 @@ interface OpenSandboxLine {
   readonly last: SandboxCreatedSegment;
 }
 
+/** A sandbox drawn on another row's line. */
+export interface MovedSandbox {
+  /** The row whose turn created it. */
+  readonly fromRowId: string;
+  /** The row that draws the line. */
+  readonly toRowId: string;
+}
+
+export interface JoinedSandboxes {
+  readonly rows: ReadonlyArray<ChatMessage>;
+  /** By the block id of each sandbox that moved, in transcript order. */
+  readonly moved: ReadonlyMap<string, MovedSandbox>;
+}
+
+export const NO_MOVED_SANDBOXES: ReadonlyMap<string, MovedSandbox> = new Map();
+export const NO_SANDBOX_LINE_ENDS: ReadonlyMap<string, number> = new Map();
+
 /**
  * `rows` (projected) with the sandboxes a bot created between two messages in
  * one row, the one that created the first of them, so they draw as one line
@@ -30,7 +47,8 @@ interface OpenSandboxLine {
 export function joinSandboxesAcrossRows(
   rows: ReadonlyArray<ChatMessage>,
   adjacent: (earlier: ChatMessage, later: ChatMessage) => boolean,
-): ReadonlyArray<ChatMessage> {
+): JoinedSandboxes {
+  const moved = new Map<string, MovedSandbox>();
   const joined = new Map<ChatMessage, ReadonlyArray<MessageSegment>>();
   const segmentsOf = (row: ChatMessage) => joined.get(row) ?? row.segments;
   let line: OpenSandboxLine | null = null;
@@ -61,16 +79,57 @@ export function joinSandboxesAcrossRows(
           row,
           segmentsOf(row).filter((held) => held !== segment),
         );
+        moved.set(segment.id, { fromRowId: row.id, toRowId: line.row.id });
       }
       line = { ...line, last: segment };
     }
   }
-  if (joined.size === 0) return rows;
-  return rows.flatMap((row) => {
-    const segments = joined.get(row);
-    if (segments === undefined) return [row];
-    return segments.length === 0 ? [] : [rowWith(row, segments)];
-  });
+  if (moved.size === 0) return { rows, moved: NO_MOVED_SANDBOXES };
+  return {
+    rows: rows.flatMap((row) => {
+      const segments = joined.get(row);
+      if (segments === undefined) return [row];
+      return segments.length === 0 ? [] : [rowWith(row, segments)];
+    }),
+    moved,
+  };
+}
+
+/**
+ * The row that draws what `messageId` and `blockId` name: the one whose line
+ * took the sandbox in, for a sandbox or for a row its sandboxes left empty.
+ */
+export function rowDrawing(
+  moved: ReadonlyMap<string, MovedSandbox>,
+  rows: ReadonlyArray<ChatMessage>,
+  messageId: string,
+  blockId: string | null,
+): string {
+  if (moved.size === 0) return messageId;
+  const block = blockId === null ? undefined : moved.get(blockId);
+  if (block !== undefined) return block.toRowId;
+  if (rows.some((row) => row.id === messageId)) return messageId;
+  for (const { fromRowId, toRowId } of moved.values()) {
+    if (fromRowId === messageId) return toRowId;
+  }
+  return messageId;
+}
+
+/**
+ * Where the last row each line took a sandbox from ends in the transcript, by
+ * the row that draws the line. A row the index does not name yet has no place.
+ */
+export function sandboxLineEnds(
+  moved: ReadonlyMap<string, MovedSandbox>,
+  ordinalByRowId: ReadonlyMap<string, number>,
+): ReadonlyMap<string, number> {
+  const ends = new Map<string, number>();
+  for (const { fromRowId, toRowId } of moved.values()) {
+    const ordinal = ordinalByRowId.get(fromRowId);
+    if (ordinal === undefined) continue;
+    ends.set(toRowId, Math.max(ends.get(toRowId) ?? 0, ordinal + 1));
+  }
+  return ends;
 }
 
 /** Each joined row by the row it copies, held while its segments are the same. */

@@ -396,6 +396,7 @@ describe("extendVisibleOrdinalRangeForHydratedOmittedRows", () => {
       extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: { fromOrdinal: 0, toOrdinal: 1 },
         nextDrawnOrdinal: Number.POSITIVE_INFINITY,
+        sandboxLineEnd: 0,
         transcript,
         dependentOmittedRowIds: new Set(["row-2", "row-4"]),
       }),
@@ -406,28 +407,29 @@ describe("extendVisibleOrdinalRangeForHydratedOmittedRows", () => {
       extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: { fromOrdinal: 0, toOrdinal: 1 },
         nextDrawnOrdinal: 2,
+        sandboxLineEnd: 0,
         transcript,
         dependentOmittedRowIds: new Set(["row-1", "row-2"]),
       }),
     ).toEqual({ fromOrdinal: 0, toOrdinal: 2 });
 
-    // The list's slice ends first, so what follows is not known.
+    // A line of row-0's took in a sandbox from row-2, past row-1, still drawn.
     expect(
       extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: { fromOrdinal: 0, toOrdinal: 1 },
-        nextDrawnOrdinal: null,
+        nextDrawnOrdinal: 1,
+        sandboxLineEnd: 3,
         transcript,
-        dependentOmittedRowIds: new Set(["row-2"]),
+        dependentOmittedRowIds: new Set(),
       }),
-    ).toEqual({ fromOrdinal: 0, toOrdinal: 1 });
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
   });
 });
 
 describe("nextDrawnOrdinal", () => {
-  it("names the next placed row, the end of the chat, or nothing past the slice", () => {
+  it("names the next placed row, or the end of the chat", () => {
     const rows = [{ ordinal: 0 }, { ordinal: null }, { ordinal: 4 }];
-    expect(nextDrawnOrdinal(rows, 1, true)).toBe(4);
-    expect(nextDrawnOrdinal(rows, 3, true)).toBe(Number.POSITIVE_INFINITY);
-    expect(nextDrawnOrdinal(rows, 3, false)).toBeNull();
+    expect(nextDrawnOrdinal(rows, 1)).toBe(4);
+    expect(nextDrawnOrdinal(rows, 3)).toBe(Number.POSITIVE_INFINITY);
   });
 });

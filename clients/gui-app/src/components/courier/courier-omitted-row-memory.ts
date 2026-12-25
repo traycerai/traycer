@@ -18,6 +18,7 @@ import {
   type OrdinalRange,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 /**
@@ -240,19 +241,34 @@ export function createCourierOmittedRowMemory(): CourierOmittedRowMemory {
 
 /**
  * Where the rows drawn right after `toIndex` start, which the rows a visible
- * line took in come before: `Infinity` when nothing placed is drawn after it,
- * and `null` when the list's slice ends first.
+ * line took in come before: `Infinity` when nothing placed is drawn after it.
+ * `rows` is every row the chat draws, not a slice of them.
  */
 export function nextDrawnOrdinal(
   rows: ReadonlyArray<{ readonly ordinal: number | null }>,
   toIndex: number,
-  touchesTail: boolean,
-): number | null {
+): number {
   for (let index = toIndex; index < rows.length; index += 1) {
     const { ordinal } = rows[index];
     if (ordinal !== null) return ordinal;
   }
-  return touchesTail ? Number.POSITIVE_INFINITY : null;
+  return Number.POSITIVE_INFINITY;
+}
+
+/** The furthest end among the lines the rows in view draw, or 0 for none. */
+export function visibleSandboxLineEnd(
+  rows: ReadonlyArray<TranscriptListRow>,
+  fromIndex: number,
+  toIndex: number,
+  lineEnds: ReadonlyMap<string, number>,
+): number {
+  if (lineEnds.size === 0) return 0;
+  let end = 0;
+  for (const row of rows.slice(Math.max(0, fromIndex), toIndex)) {
+    if (row.kind !== "hydrated") continue;
+    end = Math.max(end, lineEnds.get(row.model.id) ?? 0);
+  }
+  return end;
 }
 
 /**
@@ -261,26 +277,33 @@ export function nextDrawnOrdinal(
  * `withoutHiddenRequestAnswers`) inside the visible eviction-protection range
  * while that neighbour is the last row on screen: evicted, they would come
  * back as placeholders under a line that no longer counts them. Stops at the
- * next drawn row, and at the first unhydrated ordinal so unloaded agent
- * chatter is never dragged into hydration.
+ * next drawn row, or where a visible sandbox line ends when that is later: a
+ * line reaches past rows drawn between its sandboxes. Stops at the first
+ * unhydrated ordinal too, so unloaded agent chatter is never dragged into
+ * hydration.
  */
 export function extendVisibleOrdinalRangeForHydratedOmittedRows(input: {
   readonly range: OrdinalRange | null;
-  /** Where the next row drawn after `range` is; `null` when not known. */
-  readonly nextDrawnOrdinal: number | null;
+  /** Where the next row drawn after `range` is. */
+  readonly nextDrawnOrdinal: number;
+  /** Where the sandbox lines drawn in `range` end ({@link visibleSandboxLineEnd}). */
+  readonly sandboxLineEnd: number;
   readonly transcript: TranscriptWindow | null;
   readonly dependentOmittedRowIds: ReadonlySet<string>;
 }): OrdinalRange | null {
-  const { range, nextDrawnOrdinal, transcript, dependentOmittedRowIds } = input;
-  if (
-    range === null ||
-    nextDrawnOrdinal === null ||
-    transcript === null ||
-    dependentOmittedRowIds.size === 0
-  ) {
-    return range;
-  }
-  const end = Math.min(transcript.rowCount, nextDrawnOrdinal);
+  const {
+    range,
+    nextDrawnOrdinal,
+    sandboxLineEnd,
+    transcript,
+    dependentOmittedRowIds,
+  } = input;
+  if (range === null || transcript === null) return range;
+  const omittedEnd = dependentOmittedRowIds.size === 0 ? 0 : nextDrawnOrdinal;
+  const end = Math.min(
+    transcript.rowCount,
+    Math.max(omittedEnd, sandboxLineEnd),
+  );
   let extendedTo = range.toOrdinal;
   for (let ordinal = range.toOrdinal; ordinal < end; ordinal += 1) {
     const entry = transcript.skeleton[ordinal];
@@ -290,7 +313,7 @@ export function extendVisibleOrdinalRangeForHydratedOmittedRows(input: {
     ) {
       break;
     }
-    if (dependentOmittedRowIds.has(entry.rowId)) {
+    if (ordinal < sandboxLineEnd || dependentOmittedRowIds.has(entry.rowId)) {
       extendedTo = ordinal + 1;
     }
   }

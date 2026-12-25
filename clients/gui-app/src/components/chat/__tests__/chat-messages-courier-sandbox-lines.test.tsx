@@ -1,11 +1,13 @@
 import { act, cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import { CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
 import {
   bubbleRow,
   cleanUpOldHistoryEnvironment,
   installOldHistoryEnvironment,
   mount,
+  rowOf,
   scene,
   scrollAwayFromEnd,
   sendTool,
@@ -118,5 +120,41 @@ describe("a bot's sandboxes made between hidden messages", () => {
     });
     await settle();
     expect(screen.getByTestId("scroll-to-end-pill-new-reply-dot")).toBeTruthy();
+  });
+
+  it("lands a jump to a turn whose sandbox joined the line above on that line", async () => {
+    const later = Array.from({ length: 12 }, (_unused, index) =>
+      bubbleRow(
+        index + 10,
+        `Reply ${String(index)}`,
+        BASE + (index + 10) * 1_000,
+        false,
+      ),
+    );
+    const mounted = mount(
+      scene(null, [
+        ...later.map((_row, index) =>
+          userRow(index + 40, `Prompt ${String(index)}`, BASE + index),
+        ),
+        sandboxTurn(2),
+        workerMessage(3),
+        sandboxTurn(4),
+        ...later,
+      ]),
+    );
+    await settle();
+    expect(rowOf("message-4")).toBeNull();
+    mounted.update({
+      scrollRequest: {
+        kind: "message",
+        messageId: "message-4",
+        blockId: null,
+        requestId: 1,
+      },
+    });
+    await settle();
+    expect(rowOf("message-2")?.getBoundingClientRect().top).toBe(
+      CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
+    );
   });
 });
