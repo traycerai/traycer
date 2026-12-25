@@ -145,6 +145,8 @@ describe("the text a restarted window holds for a chat its computer dropped", ()
     expect(screen.queryAllByTestId("composer-editor")).toEqual([editor]);
     expectWholeTextIn(editor);
     expect(sendIsOff()).toBe(true);
+    expect(screen.queryByText(/last published copy/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
 
     act(answer);
     await sendsOnceFrom(editor);
