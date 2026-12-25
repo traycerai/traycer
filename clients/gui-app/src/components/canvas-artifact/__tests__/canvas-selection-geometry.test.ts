@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import {
+  canvasSelectionCaptureRect,
   canvasSelectionShields,
   clipCanvasBox,
   transformCanvasBox,
@@ -22,6 +23,147 @@ function covers(boxes: readonly CanvasBox[], x: number, y: number): boolean {
       y < box.y + box.height,
   );
 }
+
+/** jsdom lays nothing out, so each box is told where on screen it is. */
+function boxAt<Tag extends "div" | "dialog" | "iframe">(
+  parent: Element,
+  tag: Tag,
+  rect: CanvasBox,
+): HTMLElementTagNameMap[Tag] {
+  const element = document.createElement(tag);
+  element.getBoundingClientRect = () =>
+    new DOMRect(rect.x, rect.y, rect.width, rect.height);
+  parent.append(element);
+  return element;
+}
+
+/** A box that cuts what it holds to itself, such as a pane or a scroller. */
+function clippingBoxAt(parent: Element, rect: CanvasBox): HTMLElement {
+  const element = boxAt(parent, "div", rect);
+  element.style.overflowX = "hidden";
+  element.style.overflowY = "hidden";
+  return element;
+}
+
+/** A board's frame drawn at full size: a page pixel is a screen pixel. */
+function frameAt(parent: Element, rect: CanvasBox): HTMLIFrameElement {
+  const frame = boxAt(parent, "iframe", rect);
+  Object.defineProperty(frame, "clientWidth", { value: rect.width });
+  Object.defineProperty(frame, "clientHeight", { value: rect.height });
+  return frame;
+}
+
+// jsdom's window, which also cuts every rectangle, is 1024 by 768.
+describe("canvasSelectionCaptureRect", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it("stops at the edge of a box that clips the frame", () => {
+    const pane = clippingBoxAt(document.body, {
+      x: 100,
+      y: 50,
+      width: 400,
+      height: 300,
+    });
+    const frame = frameAt(pane, { x: 0, y: 0, width: 800, height: 600 });
+
+    expect(
+      canvasSelectionCaptureRect(frame, {
+        x: 60,
+        y: 30,
+        width: 80,
+        height: 60,
+      }),
+    ).toEqual({ x: 100, y: 50, width: 60, height: 60 });
+  });
+
+  it("stops at the edge of the scroller, for a canvas in a chat card scrolled half away", () => {
+    const pane = clippingBoxAt(document.body, {
+      x: 0,
+      y: 0,
+      width: 600,
+      height: 600,
+    });
+    const messages = clippingBoxAt(pane, {
+      x: 0,
+      y: 200,
+      width: 600,
+      height: 400,
+    });
+    // The top half of the card's canvas is above the list that scrolls.
+    const frame = frameAt(messages, { x: 0, y: 0, width: 600, height: 400 });
+
+    expect(
+      canvasSelectionCaptureRect(frame, {
+        x: 50,
+        y: 150,
+        width: 100,
+        height: 100,
+      }),
+    ).toEqual({ x: 30, y: 200, width: 140, height: 70 });
+  });
+
+  it("is not stopped by a clipping box that an absolutely placed frame escapes", () => {
+    const pane = clippingBoxAt(document.body, {
+      x: 0,
+      y: 0,
+      width: 600,
+      height: 400,
+    });
+    pane.style.position = "relative";
+    const narrow = clippingBoxAt(pane, {
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 400,
+    });
+    const frame = frameAt(narrow, { x: 0, y: 0, width: 800, height: 600 });
+    frame.style.position = "absolute";
+
+    // Far past the narrow box, and across the pane's own edge.
+    expect(
+      canvasSelectionCaptureRect(frame, {
+        x: 550,
+        y: 50,
+        width: 100,
+        height: 50,
+      }),
+    ).toEqual({ x: 530, y: 30, width: 70, height: 90 });
+  });
+
+  it("follows a raised canvas, a dialog, beyond the pane it sits in", () => {
+    const pane = clippingBoxAt(document.body, {
+      x: 100,
+      y: 100,
+      width: 200,
+      height: 200,
+    });
+    // Positioned, as a tile's pane is, so it would cut a dialog in the flow.
+    pane.style.position = "relative";
+    const dialog = boxAt(pane, "dialog", {
+      x: 50,
+      y: 50,
+      width: 300,
+      height: 300,
+    });
+    dialog.setAttribute("open", "");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.style.overflowX = "hidden";
+    dialog.style.overflowY = "hidden";
+    const frame = frameAt(dialog, { x: 0, y: 0, width: 800, height: 600 });
+
+    // Past the pane on both sides, and cut by the dialog alone.
+    expect(
+      canvasSelectionCaptureRect(frame, {
+        x: 20,
+        y: 20,
+        width: 400,
+        height: 100,
+      }),
+    ).toEqual({ x: 50, y: 50, width: 300, height: 90 });
+  });
+});
 
 describe("transformCanvasBox", () => {
   it("scales then translates", () => {
