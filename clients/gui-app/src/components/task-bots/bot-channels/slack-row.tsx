@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, Copy, Trash2, X } from "lucide-react";
+import { ArrowUpRight, Copy, Trash2, X } from "lucide-react";
 import {
   AttemptWaysOn,
   ReturnCodeEntry,
@@ -9,6 +9,7 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import type { ChannelRowMenu } from "./channel-row";
+import { CopyRequestButton } from "./copy-request-button";
 import {
   ServiceRow,
   ServiceRowActions,
@@ -72,7 +73,11 @@ export function SlackRowButtons(
     );
   return state.buttons.map(({ press, label, next, external }) =>
     press === "copy_request" ? (
-      <CopyRequest key={press} text={slack.service?.requestText ?? ""} />
+      <CopyRequestButton
+        key={press}
+        text={slack.service?.requestText ?? ""}
+        size={phone ? "touch" : "sm"}
+      />
     ) : (
       <Button
         key={press}
@@ -86,26 +91,6 @@ export function SlackRowButtons(
         {external ? <ArrowUpRight aria-hidden /> : null}
       </Button>
     ),
-  );
-}
-
-function CopyRequest(props: { readonly text: string }): ReactNode {
-  const phone = useBotEditorSheet();
-  const { copied, copy } = useClipboardCopy({
-    resetMs: 2_000,
-    onSuccess: null,
-    onError: null,
-  });
-  return (
-    <Button
-      type="button"
-      variant={copied ? "outline" : "default"}
-      size={phone ? "touch" : "sm"}
-      onClick={() => copy(props.text)}
-    >
-      {copied ? <Check aria-hidden /> : null}
-      {copied ? "Copied" : "Copy request"}
-    </Button>
   );
 }
 

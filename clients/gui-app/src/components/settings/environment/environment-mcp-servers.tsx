@@ -9,6 +9,7 @@ import {
   type GithubChoice,
 } from "@/hooks/environment/use-github-connect";
 import { GithubAccountsStatus, GithubVisitRow } from "./github-connector-row";
+import { useSlackServiceQuery } from "@/hooks/environment/use-slack-service-query";
 import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
@@ -867,6 +868,7 @@ function EnvironmentMcpServers({
     environmentId,
   );
   const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
+  const slack = useSlackServiceQuery(usageEnvId);
   const github = useGithubConnect(
     services,
     canEdit,
@@ -1440,8 +1442,16 @@ function EnvironmentMcpServers({
     ...rowPage,
     environmentId,
     rows: combined,
+    slack,
     disconnectingKey,
     onPress: pressConnector,
+    onReconnect: (service: EnvironmentConnectorSummary): void =>
+      begin(
+        { kind: "service", row: service, reconnect: true },
+        connectorCatalogueName(service.catalogueId) ?? service.catalogueId,
+        undefined,
+        null,
+      ),
     onDisconnect: (
       service: EnvironmentConnectorSummary,
       opener: HTMLElement,
