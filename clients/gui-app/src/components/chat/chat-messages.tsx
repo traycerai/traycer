@@ -8917,13 +8917,22 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [],
   );
   const getTopVisibleMessageId = useCallback((): string | null => {
-    const start = chatTimelineRef.current?.getState().start ?? 0;
-    if (listStartRef.current + start <= 0) return null;
-    const row = listRowsRef.current
-      .slice(start)
-      .find((candidate) => candidate.kind === "hydrated");
+    const list = chatTimelineRef.current?.getState();
+    const start = list?.start ?? 0;
+    if (listStartRef.current + start === 0) {
+      // While all of the first row shows, so does the end of what is above it.
+      const row: unknown = list?.elementAtIndex(0);
+      const top = getScroller()?.getBoundingClientRect().top ?? 0;
+      const passed =
+        row instanceof Element && row.getBoundingClientRect().top < top;
+      if (!passed) return null;
+    }
+    const isLoaded = (row: TranscriptListRow) => row.kind === "hydrated";
+    const row =
+      listRowsRef.current.slice(start).find(isLoaded) ??
+      listRowsRef.current.findLast(isLoaded);
     return row?.model.id ?? null;
-  }, []);
+  }, [getScroller]);
   const drawnReplyQuote = useDrawnReplyQuoteReader();
   const isBotConversationRow = useCallback(
     (message: ChatMessageModel): boolean =>

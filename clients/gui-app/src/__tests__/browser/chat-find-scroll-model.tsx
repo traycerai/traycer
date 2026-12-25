@@ -33,7 +33,10 @@ const NEEDLE_NEAR_SENTENCE =
 const NEEDLE_FAR_SENTENCE =
   "The glimmerfrost marker also sits inside this sentence, far below.";
 
-const TURNS = 14;
+/** `?turns=1` is a chat that does not fill the view. */
+const TURNS = Number(
+  new URLSearchParams(window.location.search).get("turns") ?? "14",
+);
 const NEAR_TURN = 3;
 const FAR_TURN = 10;
 /** Paragraphs ahead of the needle sentence in a needle reply's one unit -
@@ -84,7 +87,7 @@ function hiddenMatchReply(index: number): ChatMessage {
   const id = `message-${index}`;
   const markdown = [
     "<details><summary>More</summary>\n\nThe emberquill is folded.\n\n</details>",
-    `${LONG_LINE} emberquill ${LONG_LINE}`,
+    `${LONG_LINE} Midway, emberquill ${LONG_LINE}`,
   ].join("\n\n");
   return {
     ...makeMessage(index, "assistant"),

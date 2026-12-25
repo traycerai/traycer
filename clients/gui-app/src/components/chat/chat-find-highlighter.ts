@@ -295,25 +295,54 @@ function bringIntoClearView(range: Range): void {
   announceChatTimelineReveal(element);
   element.scrollIntoView({ block: "nearest", inline: "nearest" });
   // The element can be taller than the view, and the match in the rest of it.
-  for (
-    let scroller = scrollerOf(element);
-    scroller !== null;
-    scroller = scrollerOf(scroller)
-  ) {
+  let scroller = scrollerOf(element);
+  while (scroller !== null) {
+    const outer = scrollerOf(scroller);
     const match = range.getBoundingClientRect();
-    const view = scroller.getBoundingClientRect();
-    const { scrollPaddingBottom } = getComputedStyle(scroller);
-    const messageBox = Number.parseFloat(scrollPaddingBottom) || 0;
-    const top = view.top + FLOATING_ROOM.top;
-    const bottom = view.bottom - messageBox - FLOATING_ROOM.bottom;
-    if (match.top >= top && match.bottom <= bottom) continue;
-    scroller.scrollBy({ top: (match.top + match.bottom - top - bottom) / 2 });
+    // Things float over the transcript, the outermost, not over a card in it.
+    const { top, bottom } =
+      outer === null ? clearView(scroller) : scroller.getBoundingClientRect();
+    if (match.top < top || match.bottom > bottom) {
+      scroller.scrollBy({ top: (match.top + match.bottom - top - bottom) / 2 });
+    }
+    scroller = outer;
   }
+  keepFindBarOff(range);
 }
 
+/**
+ * A match in the chat's first message can still be under the find bar, with
+ * nothing left to scroll. The bar then stands below it until the next match.
+ */
+function keepFindBarOff(range: Range): void {
+  const tile = range.startContainer.parentElement?.closest(
+    "[data-tile-find-scope]",
+  );
+  const bar = tile?.querySelector<HTMLElement>("[data-tile-find-bar]");
+  if (!tile || !bar) return;
+  bar.style.top = "";
+  const match = range.getBoundingClientRect();
+  const { left, right, bottom } = bar.getBoundingClientRect();
+  if (match.top >= bottom || match.right <= left || match.left >= right) return;
+  bar.style.top = `${match.bottom - tile.getBoundingClientRect().top + 8}px`;
+}
+
+/** The part of the transcript that nothing floats over. */
+function clearView(transcript: HTMLElement): { top: number; bottom: number } {
+  const { top, bottom } = transcript.getBoundingClientRect();
+  const { scrollPaddingBottom } = getComputedStyle(transcript);
+  const messageBox = Number.parseFloat(scrollPaddingBottom) || 0;
+  return {
+    top: top + FLOATING_ROOM.top,
+    bottom: bottom - messageBox - FLOATING_ROOM.bottom,
+  };
+}
+
+/** The nearest scroller around `element` within its tile. */
 function scrollerOf(element: HTMLElement): HTMLElement | null {
   let candidate = element.parentElement;
   while (candidate !== null) {
+    if (candidate.hasAttribute("data-tile-find-scope")) return null;
     const { overflowY } = getComputedStyle(candidate);
     const scrolls = overflowY === "auto" || overflowY === "scroll";
     if (scrolls && candidate.scrollHeight > candidate.clientHeight) break;

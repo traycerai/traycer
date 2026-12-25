@@ -130,13 +130,18 @@ function assertLandsAndHolds(samples: readonly boolean[]): void {
 
 /**
  * Why the current match cannot be read where it stands, or `null` when it can.
+ * `around` is words that stand around the expected match: the count label
+ * changes before the new match is painted, while the last one is still lit.
  * Hit testing is what sees the find bar, the button to the latest message, a
  * fold's edge and an ellipsis alike. The message box is not in the fixture:
  * `MESSAGE_BOX_HEIGHT` is the room the page leaves for it.
  */
-async function whatHidesTheMatch(page: Page): Promise<string | null> {
+async function whatHidesTheMatch(
+  page: Page,
+  around: string,
+): Promise<string | null> {
   return page.evaluate(
-    ({ scrollSelector, boxHeight }) => {
+    ({ around, scrollSelector, boxHeight }) => {
       const active = [...CSS.highlights].find(([name]) =>
         name.startsWith("traycer-find-active"),
       )?.[1];
@@ -145,6 +150,8 @@ async function whatHidesTheMatch(page: Page): Promise<string | null> {
       const scroller = document.querySelector<HTMLElement>(scrollSelector);
       const parent = range.startContainer.parentElement;
       if (scroller === null || parent === null) return "no transcript";
+      if (!range.startContainer.textContent?.includes(around))
+        return "another match is still the lit one";
       const { left, right, top, bottom } = range.getBoundingClientRect();
       if (right === left) return "the match is not drawn";
       if (bottom > scroller.getBoundingClientRect().bottom - boxHeight)
@@ -156,7 +163,7 @@ async function whatHidesTheMatch(page: Page): Promise<string | null> {
       }
       return null;
     },
-    { scrollSelector: SCROLL, boxHeight: MESSAGE_BOX_HEIGHT },
+    { around, scrollSelector: SCROLL, boxHeight: MESSAGE_BOX_HEIGHT },
   );
 }
 
@@ -164,38 +171,109 @@ test("every match ends where it can be read", async ({ page }) => {
   await open(page);
   await openFindAndSearch(page, "emberquill");
   // The chat opens at its end, with every match above.
-  for (const place of ["4 of 4", "1 of 4", "2 of 4", "3 of 4"]) {
+  for (const [place, around] of [
+    ["4 of 4", "Midway"],
+    ["1 of 4", "about the"],
+    ["2 of 4", "ends it"],
+    ["3 of 4", "is folded"],
+  ]) {
     await expect(page.getByText(place, { exact: true })).toBeVisible();
     await expect
-      .poll(() => whatHidesTheMatch(page), { message: place })
+      .poll(() => whatHidesTheMatch(page, around), { message: place })
       .toBeNull();
     await page.locator(FIND_INPUT).press("Enter");
   }
 });
 
-test("a match in the first message comes out from under the bar, which moves nothing as it opens", async ({
+for (const [chat, turns] of [
+  ["a chat that does not fill the view", 1],
+  ["a long chat", 14],
+] as const) {
+  test(`a match in the first message of ${chat} can be read, and the message never moves for find`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.goto(`${fixture("chat-find-scroll-model")}?turns=${turns}`);
+    await nextFrames(page, 6);
+    const first = page.getByText("Question 0:");
+    await page.locator(SCROLL).evaluate((scroller) => {
+      scroller.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -1, bubbles: true }),
+      );
+      scroller.scrollTop = 0;
+    });
+    await expect(first).toBeInViewport();
+    const before = await first.boundingBox();
+    const expectUnmoved = async (): Promise<void> => {
+      await nextFrames(page, 10);
+      expect(await first.boundingBox()).toEqual(before);
+    };
+    const openFindBar = async (): Promise<void> => {
+      await page.evaluate(() => window.__chatFindScrollProbe?.openFind());
+      await expect(page.locator(FIND_INPUT)).toBeVisible();
+      await expectUnmoved();
+    };
+
+    await openFindBar();
+
+    await openFindAndSearch(page, "Question 0");
+    await expect.poll(() => whatHidesTheMatch(page, "Question 0")).toBeNull();
+    await expectUnmoved();
+
+    await page.getByRole("button", { name: "Close find" }).click();
+    await expect(page.locator(FIND_INPUT)).toBeHidden();
+    await expectUnmoved();
+
+    await openFindBar();
+  });
+}
+
+/** The painted current match's words, and the message they are in. */
+async function litMatch(
+  page: Page,
+): Promise<{ readonly words: string; readonly messageId: string } | null> {
+  return page.evaluate(() => {
+    const active = [...CSS.highlights].find(([name]) =>
+      name.startsWith("traycer-find-active"),
+    )?.[1];
+    const range = active === undefined ? undefined : [...active][0];
+    if (!(range instanceof Range)) return null;
+    const message =
+      range.startContainer.parentElement?.closest<HTMLElement>(
+        "[data-message-id]",
+      );
+    const messageId = message?.dataset.messageId;
+    return messageId === undefined
+      ? null
+      : { words: range.toString(), messageId };
+  });
+}
+
+test("typing a word keeps the current match in the same message", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 320, height: 700 });
-  await page.goto(fixture("chat-find-scroll-model"));
-  await nextFrames(page, 6);
-  const first = page.getByText("Question 0:");
-  await page.locator(SCROLL).evaluate((scroller) => {
-    scroller.dispatchEvent(
-      new WheelEvent("wheel", { deltaY: -1, bubbles: true }),
-    );
-    scroller.scrollTop = 0;
-  });
-  await expect(first).toBeInViewport();
-  const before = await first.boundingBox();
-
+  await open(page);
   await page.evaluate(() => window.__chatFindScrollProbe?.openFind());
-  await expect(page.locator(FIND_INPUT)).toBeVisible();
-  await nextFrames(page, 10);
-  expect(await first.boundingBox()).toEqual(before);
+  const input = page.locator(FIND_INPUT);
+  await expect(input).toBeVisible();
 
-  await openFindAndSearch(page, "Question 0");
-  await expect.poll(() => whatHidesTheMatch(page)).toBeNull();
+  const messages: string[] = [];
+  let typed = "";
+  for (const letter of "Question") {
+    typed += letter;
+    await input.press(letter);
+    // The lit words growing to what is typed is this letter's search, landed.
+    await expect
+      .poll(async () => (await litMatch(page))?.words.toLowerCase())
+      .toBe(typed.toLowerCase());
+    const lit = await litMatch(page);
+    messages.push(lit?.messageId ?? "nothing lit");
+  }
+
+  // "Qu" is also in the "quick" of the reply above the question, so the match
+  // moves on once, at the third letter, and rests there.
+  const settled = messages.slice(2);
+  expect(settled).toEqual(settled.map(() => settled[0]));
 });
 
 test("reveals the matched sentence nearest above the reader, holds it there, and a find-next hop to a second, distant occurrence does the same", async ({

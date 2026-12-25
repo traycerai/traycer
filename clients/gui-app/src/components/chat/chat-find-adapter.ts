@@ -337,6 +337,9 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   // hydrating and scrolling to a far-away row is the reader's call, one Enter
   // away.
   private activeStopIndex: number | null = null;
+  // The match the reader was on before the words changed, or before words that
+  // matched nothing. `null` in a new search, and in one that was only counted.
+  private matchBefore: ChatFindMatch | null = null;
   private countingOnly = false;
   // The search was only counted, and the reader has not stepped since.
   private awaitsFirstStep = false;
@@ -436,6 +439,9 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       (this.awaitsFirstStep &&
         query === this.snapshot.query &&
         matchCase === this.snapshot.matchCase);
+    this.matchBefore = countOnly
+      ? null
+      : (this.activeClientMatch() ?? this.matchBefore);
     this.dropPendingWork();
     // A settled query is what the index is asked about - the bar debounces
     // typing before it calls here, so this is that debounce too.
@@ -448,7 +454,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.rowsQueuePauseReasonSupport = this.getQueuePauseReasonSupport();
     this.applyScan(search);
     this.awaitsFirstStep = countOnly;
-    this.activeStopIndex = countOnly ? null : this.firstStopFromReader();
+    this.activeStopIndex = countOnly ? null : this.firstStop();
     this.followOlderFrom = countOnly
       ? null
       : this.getReaderNavigationGeneration();
@@ -468,20 +474,31 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   }
 
   /**
-   * Where a search starts: at the first LOADED match in or after the topmost
-   * message the reader sees, else at the nearest one above. A search that has
-   * a loaded match never leaves it for an older hit by itself.
+   * Where a search starts: at the first LOADED match from the match the reader
+   * was on, so one that still fits stays put as they type. In a new search,
+   * from the topmost message they see. With none further on, at the nearest one
+   * above. A search that has a loaded match never leaves it for an older hit by
+   * itself.
    */
-  private firstStopFromReader(): number | null {
-    const seen = this.getTopVisibleMessageId();
-    const seenRow = this.rows.findIndex((row) => row.messageId === seen);
-    let start: number | null = null;
+  private firstStop(): number | null {
+    const from = this.matchBefore ?? {
+      messageId: this.getTopVisibleMessageId(),
+      unitIndex: 0,
+      start: 0,
+    };
+    const fromRow = this.rows.findIndex(
+      (row) => row.messageId === from.messageId,
+    );
+    let first: number | null = null;
     for (const [index, stop] of this.stops.entries()) {
       if (stop.kind !== "client") continue;
-      start = index;
-      if (stop.match.rowIndex >= seenRow) break;
+      first = index;
+      const { rowIndex, unitIndex, start } = stop.match;
+      const ahead =
+        rowIndex - fromRow || unitIndex - from.unitIndex || start - from.start;
+      if (ahead >= 0) break;
     }
-    return start;
+    return first;
   }
 
   next(): void {
@@ -506,7 +523,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.followOlderFrom = null;
     if (this.awaitsFirstStep) {
       this.awaitsFirstStep = false;
-      this.activeStopIndex = this.firstStopFromReader();
+      this.activeStopIndex = this.firstStop();
       if (this.activeStopIndex !== null) {
         this.publishMatchState({ requestId, query, matchCase, navigate: true });
         return;
@@ -772,6 +789,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.unreadable = 0;
     this.coverage = null;
     this.activeStopIndex = null;
+    this.matchBefore = null;
     this.followOlderFrom = null;
     this.snapshot = createChatFindSnapshot({
       requestId,
