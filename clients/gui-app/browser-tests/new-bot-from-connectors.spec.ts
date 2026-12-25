@@ -45,6 +45,7 @@ declare global {
 interface FixtureState {
   readonly settingsOpen: boolean;
   readonly windowOpen: boolean;
+  readonly taskRead: boolean;
   readonly pathname: string;
 }
 
@@ -145,6 +146,7 @@ test("a Send for a task that cannot be read keeps the text and the window, and a
   await page.getByRole("button", { name: TASK }).click();
   const box = page.getByRole("textbox", { name: "First message" });
   await box.fill(`${MESSAGE} today`);
+  await expect.poll(async () => (await fixtureState(page)).taskRead).toBe(true);
   await page.evaluate("window.__newBotFromConnectors.failTaskRead(true)");
 
   await page.getByRole("button", { name: "Send" }).click();

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import { MessageSquare, Plus } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type {
@@ -6,6 +6,7 @@ import type {
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { ListeningTriggers } from "@/components/task-bots/bot-triggers/listening-triggers";
 import { StandingList } from "@/components/task-bots/bot-triggers/standing-list";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
@@ -16,6 +17,10 @@ import {
   bindingDirty,
   removedDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  useListeningTriggers,
+  type ListeningTriggersRead,
+} from "@/hooks/bot-triggers/use-listening-triggers";
 import {
   serviceDraftKey,
   type BotTriggersController,
@@ -28,6 +33,8 @@ import { botConnectorQueryKeys } from "@/lib/query-keys";
 export function BotTriggersSection(props: {
   readonly onAsk?: (() => void) | null;
   readonly controller: BotTriggersController;
+  /** The bot's computer. */
+  readonly hostId: string;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
   /** Whether a trigger's GitLab project is off the Connectors list. */
@@ -48,11 +55,7 @@ export function BotTriggersSection(props: {
     formKey: form === null ? null : openFormKey(form),
   });
   const viewer = useBotConnectorViewer();
-  const changed = controller.bindings.some((binding) =>
-    controller.drafts.some(
-      (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
-    ),
-  );
+  const listening = useListeningTriggers(bot, "slack");
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
@@ -70,17 +73,13 @@ export function BotTriggersSection(props: {
         addButton={addButton}
         onAsk={props.onAsk}
         controller={controller}
+        empty={controller.bindings.length === 0 && listening.none}
         canAdd={!sandboxRemoved}
         choosing={adding === "choose"}
         onToggle={() => setAdding(adding === "choose" ? null : "choose")}
       />
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {controller.loadFailed ? (
-        <LoadFailed
-          fetching={controller.loadFetching}
-          onRetry={controller.retryLoad}
-        />
-      ) : null}
+      <LoadFailed controller={controller} listening={listening} />
       {controller.phase === "loading" ? (
         <AgentSpinningDots
           className={undefined}
@@ -109,6 +108,7 @@ export function BotTriggersSection(props: {
                   : cardKey(service)
               }
               service={service}
+              hostId={props.hostId}
               bot={bot}
               controller={controller}
               sandboxRemoved={sandboxRemoved}
@@ -122,42 +122,18 @@ export function BotTriggersSection(props: {
             />
           ))
         : null}
-      {controller.saveFailed && form === null ? (
-        <p className="text-ui-xs text-destructive">
-          Couldn't save Triggers. Save again to retry.
-        </p>
-      ) : null}
-      {changed && form === null ? (
-        <SaveTriggersButton controller={controller} />
-      ) : null}
       {bot === null ? null : (
-        <StandingList bot={bot} disabled={!controller.canEdit} />
+        <div hidden={form !== null} className="contents">
+          <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
+        </div>
+      )}
+      {form === null ? <HeldEdits controller={controller} /> : null}
+      {bot === null ? null : (
+        <div hidden={form !== null} className="contents">
+          <StandingList bot={bot} disabled={!controller.canEdit} />
+        </div>
       )}
     </section>
-  );
-}
-
-function SaveTriggersButton(props: {
-  readonly controller: BotTriggersController;
-}): ReactNode {
-  const { controller } = props;
-  return (
-    <Button
-      type="button"
-      size="sm"
-      className="self-end"
-      disabled={!controller.canSave || controller.saving}
-      onClick={() => void controller.save()}
-    >
-      Save
-      {controller.saving ? (
-        <AgentSpinningDots
-          className="ml-1"
-          testId="bot-triggers-save-spinner"
-          variant={undefined}
-        />
-      ) : null}
-    </Button>
   );
 }
 
@@ -167,8 +143,9 @@ function openFormKey(form: OpenTriggerForm): string {
 
 /**
  * What was pressed to open a form is gone or hidden once it is open, and the
- * form is gone once it closes, so focus moves with them. A person who is
- * somewhere else in the window by then stays there.
+ * form is gone once it closes, so focus moves with them: into the form, then
+ * to its trigger's Edit, or to Add by hand where there is none. A person who
+ * is somewhere else in the window by then stays there.
  */
 function useFormFocus(input: {
   readonly section: RefObject<HTMLElement | null>;
@@ -177,28 +154,68 @@ function useFormFocus(input: {
   readonly formKey: string | null;
 }): void {
   const { section, formRoot, addButton, formKey } = input;
-  const opener = useRef<HTMLElement | null>(null);
   const seen = useRef(formKey);
   useLayoutEffect(() => {
-    if (seen.current === formKey) return;
+    const closed = seen.current;
+    if (closed === formKey) return;
     seen.current = formKey;
     const { activeElement } = document;
     const lost = activeElement === null || activeElement === document.body;
-    const here = section.current?.contains(activeElement) === true;
     if (formKey !== null) {
-      opener.current =
-        here && activeElement instanceof HTMLElement ? activeElement : null;
+      const here = section.current?.contains(activeElement) === true;
       if (lost || here) formRoot.current?.focus();
       return;
     }
     if (!lost) return;
-    const back = opener.current;
-    (back?.isConnected === true ? back : addButton.current)?.focus();
+    // The row is drawn anew, so its button is another one than was pressed.
+    const edit = [
+      ...(section.current?.querySelectorAll<HTMLButtonElement>(
+        "button[data-trigger-edit]",
+      ) ?? []),
+    ].find((button) => button.dataset.triggerEdit === closed);
+    (edit?.disabled === false ? edit : addButton.current)?.focus();
   }, [formKey, section, formRoot, addButton]);
 }
 
 function cardKey({ provider, installKey }: PickedTriggerService): string {
   return serviceDraftKey(provider, installKey ?? provider);
+}
+
+/** The held changes of the list, which no open form saves. */
+function HeldEdits(props: { readonly controller: BotTriggersController }) {
+  const { controller } = props;
+  const changed = controller.bindings.some((binding) =>
+    controller.drafts.some(
+      (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
+    ),
+  );
+  return (
+    <>
+      {controller.saveFailed ? (
+        <p className="text-ui-xs text-destructive">
+          Couldn't save Triggers. Save again to retry.
+        </p>
+      ) : null}
+      {changed ? (
+        <Button
+          type="button"
+          size="sm"
+          className="self-end"
+          disabled={!controller.canSave || controller.saving}
+          onClick={() => void controller.save()}
+        >
+          Save
+          {controller.saving ? (
+            <AgentSpinningDots
+              className="ml-1"
+              testId="bot-triggers-save-spinner"
+              variant={undefined}
+            />
+          ) : null}
+        </Button>
+      ) : null}
+    </>
+  );
 }
 
 function UnavailableEdits(props: {
@@ -225,9 +242,12 @@ function UnavailableEdits(props: {
 }
 
 function LoadFailed(props: {
-  readonly fetching: boolean;
-  readonly onRetry: () => void;
+  readonly controller: BotTriggersController;
+  readonly listening: ListeningTriggersRead;
 }) {
+  const { controller, listening } = props;
+  if (!controller.loadFailed && !listening.failed) return null;
+  const fetching = controller.loadFetching || listening.fetching;
   return (
     <div className="flex items-center gap-2">
       <span className="text-ui-xs text-destructive">
@@ -237,11 +257,14 @@ function LoadFailed(props: {
         type="button"
         variant="ghost"
         size="xs"
-        disabled={props.fetching}
-        onClick={props.onRetry}
+        disabled={fetching}
+        onClick={() => {
+          if (controller.loadFailed) controller.retryLoad();
+          if (listening.failed) listening.retry();
+        }}
       >
         Retry
-        {props.fetching ? (
+        {fetching ? (
           <AgentSpinningDots
             className="ml-1"
             testId={undefined}
@@ -258,6 +281,7 @@ function TriggerHeading({
   addButton,
   onAsk,
   controller,
+  empty,
   canAdd,
   choosing,
   onToggle,
@@ -266,6 +290,7 @@ function TriggerHeading({
   readonly addButton: RefObject<HTMLButtonElement | null>;
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
+  readonly empty: boolean;
   readonly canAdd: boolean;
   readonly choosing: boolean;
   readonly onToggle: () => void;
@@ -276,9 +301,7 @@ function TriggerHeading({
       className="flex flex-wrap items-center justify-between gap-2"
     >
       <h2 className="text-ui-sm font-medium text-foreground">
-        {onAsk !== undefined &&
-        controller.phase === "ready" &&
-        controller.bindings.length === 0
+        {onAsk !== undefined && controller.phase === "ready" && empty
           ? "No triggers"
           : "Event triggers"}
       </h2>
@@ -290,7 +313,7 @@ function TriggerHeading({
             <Button
               type="button"
               size="sm"
-              variant={controller.bindings.length === 0 ? "default" : "outline"}
+              variant={empty ? "default" : "outline"}
               disabled={onAsk === null || controller.saving}
               onClick={onAsk ?? undefined}
             >

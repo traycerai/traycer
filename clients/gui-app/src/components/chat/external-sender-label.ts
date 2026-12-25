@@ -1,4 +1,14 @@
+import type {
+  ExternalMessageNote,
+  ExternalMessagePlace,
+  OutsidePlace,
+  OutsidePostCount,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { formatAbsoluteDateTime, formatClockTime } from "@/lib/relative-time";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { LEVEL_LABELS } from "@/components/task-bots/bot-channels/listening/listening-levels";
+import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import {
   connectorHeaderLabel,
@@ -6,6 +16,8 @@ import {
 } from "@traycer/protocol/environment/connector-provider-labels";
 
 type SlackMessage = NonNullable<ChatMessage["slackMessage"]>;
+type ExternalMessage = NonNullable<ChatMessage["externalMessage"]>;
+export type ExternalEvent = NonNullable<ExternalMessage["event"]>;
 
 /** The name a Slack message's row shows. */
 export function slackSenderName({ author }: SlackMessage): string {
@@ -22,13 +34,209 @@ export function omittedSlackFileNames({ omitted }: SlackMessage): string {
  * The name an external row shows: the sender's sanitized display name, or
  * "<Provider> · Event" when that name is blank.
  */
-export function externalSenderName(
-  sender: NonNullable<ChatMessage["externalMessage"]>["sender"],
-): string {
+export function externalSenderName(sender: ExternalMessage["sender"]): string {
   const displayName = connectorHeaderLabel(sender.displayName ?? "");
   if (displayName.length > 0) return displayName;
   const provider = connectorHeaderLabel(
     connectorProviderLabel(sender.provider),
   );
   return `${provider} · ${BOT_CONNECTION_COPY.event}`;
+}
+
+/** The event a row draws as its card. Any other outside message has its text. */
+export function drawnExternalEvent(message: ChatMessage): ExternalEvent | null {
+  const event = message.externalMessage?.event;
+  return event === undefined ||
+    event.batch !== null ||
+    connectorHeaderLabel(event.title).length === 0
+    ? null
+    : event;
+}
+
+/**
+ * The line a row draws for several events told in one message, "4 issues ·
+ * 9:10 AM to 11:40 AM", which opens to the message's text. `null` for any
+ * other message.
+ */
+export function externalBatchLine(message: ChatMessage): string | null {
+  const event = message.externalMessage?.event;
+  if (event === undefined || event.batch === null) return null;
+  const title = connectorHeaderLabel(event.title);
+  return title.length === 0
+    ? null
+    : `${title} · ${timeSpan(event.batch.firstAt, event.batch.lastAt)}`;
+}
+
+function timeSpan(firstAt: number, lastAt: number): string {
+  const oneDay =
+    new Date(firstAt).toDateString() === new Date(lastAt).toDateString();
+  const format = oneDay ? formatClockTime : formatAbsoluteDateTime;
+  const [first, last] = [format(firstAt), format(lastAt)];
+  return first === last ? first : `${first} to ${last}`;
+}
+
+/** The two lines an event's card shows, each on one line of plain text. */
+export function externalEventLines(event: ExternalEvent): {
+  readonly title: string;
+  readonly facts: string;
+} {
+  return {
+    title: connectorHeaderLabel(event.title),
+    facts: event.facts
+      .map(connectorHeaderLabel)
+      .filter((fact) => fact.length > 0)
+      .join(" · "),
+  };
+}
+
+/** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
+export function outsidePlaceLabel(
+  place: Pick<OutsidePlace, "kind" | "name">,
+): string {
+  return place.kind === "direct"
+    ? "direct message"
+    : connectorHeaderLabel(place.name);
+}
+
+/** The writer and the place, "Priya Shah · #eng". */
+export function externalWriterAndPlace(external: ExternalMessage): string {
+  const { sender, place } = external;
+  return [
+    externalSenderName(sender),
+    place === undefined ? "" : outsidePlaceLabel(place),
+  ]
+    .filter((part) => part.length > 0)
+    .join(" · ");
+}
+
+/** What follows the writer's name on a message's row: the place, then the service's line about the writer. */
+export function externalHeadDetail(external: ExternalMessage): string {
+  return [
+    external.place === undefined ? "" : outsidePlaceLabel(external.place),
+    connectorHeaderLabel(external.sender.detail ?? ""),
+  ]
+    .filter((part) => part.length > 0)
+    .map((part) => ` · ${part}`)
+    .join("");
+}
+
+/** Whether a row is one quiet line: a note with no words of a person's under it. */
+export function isExternalNoteLine(message: ChatMessage): boolean {
+  const note = message.externalMessage?.note;
+  return note !== undefined && note.kind !== "edited";
+}
+
+/** A note as its row says it: who did it, where a person did, and the words after their name. */
+export interface ExternalNoteSentence {
+  readonly who: string | null;
+  readonly words: string;
+}
+
+/** `content` is the message's own text, the whole line of a `told` note. */
+export function externalNoteSentence(
+  external: ExternalMessage,
+  note: ExternalMessageNote,
+  botName: string,
+  content: string,
+): ExternalNoteSentence {
+  const { place } = external;
+  const who = externalSenderName(external.sender);
+  switch (note.kind) {
+    case "paused":
+      return {
+        who: null,
+        words: `${connectorProviderLabel(external.sender.provider)} paused messages from ${courierClockLabel(note.from)} to ${courierClockLabel(note.to)}. Mentions in between may be missing.`,
+      };
+    case "given_back":
+      return {
+        who: null,
+        words: `${heardPlaceFirst(place)} is ${botName}’s again`,
+      };
+    case "told":
+      return { who: null, words: content };
+    case "edited":
+      return { who, words: `edited ${messageIn(place)}` };
+    case "deleted":
+      return { who, words: `deleted ${messageIn(place)}` };
+    case "reaction":
+      return {
+        who,
+        words: note.removed
+          ? `removed ${note.emoji} from ${botName}’s post${inPlace(place)}`
+          : `reacted ${note.emoji} to ${botName}’s post${inPlace(place)}`,
+      };
+    case "press": {
+      const label = connectorHeaderLabel(note.label);
+      const button = label.length === 0 ? "a button" : `“${label}”`;
+      return { who, words: `pressed ${button}${inPlace(place)}` };
+    }
+    case "added":
+      return { who, words: `added ${botName} to ${heardPlace(place)}` };
+    case "removed":
+      return { who, words: `removed ${botName} from ${heardPlace(place)}` };
+    case "stopped":
+      return { who, words: `stopped the thread${inPlace(place)}` };
+    case "level":
+      return { who, words: levelWords(note, place) };
+  }
+}
+
+function levelWords(
+  note: Extract<ExternalMessageNote, { readonly kind: "level" }>,
+  place: ExternalMessagePlace | undefined,
+): string {
+  return note.level === null
+    ? `set ${heardPlace(place)} back to the default`
+    : `set ${heardPlace(place)} to ${LEVEL_LABELS[note.level]}`;
+}
+
+/** " in #eng", or nothing where the message names no place. */
+function inPlace(
+  place: Pick<OutsidePlace, "kind" | "name"> | undefined,
+): string {
+  if (place === undefined) return "";
+  if (place.kind === "direct") return " in a direct message";
+  return ` in ${placeName(outsidePlaceLabel(place), place.kind)}`;
+}
+
+function messageIn(place: ExternalMessagePlace | undefined): string {
+  return place?.kind === "direct"
+    ? "a direct message"
+    : `a message${inPlace(place)}`;
+}
+
+/** What came in where a bot hears everything: "214 posts in 24 h". */
+export function postsIn24h(posts: OutsidePostCount): string {
+  const { count, more } = posts;
+  if (count === 1 && !more) return "1 post in 24 h";
+  return `${count.toLocaleString()}${more ? "+" : ""} posts in 24 h`;
+}
+
+type HeardPlace = Pick<
+  ExternalMessagePlace,
+  "kind" | "name" | "thread" | "threadTitle"
+>;
+
+/** The place a level is set for: the thread by its first message, else the channel. */
+export function heardPlace(place: HeardPlace | undefined): string {
+  if (place === undefined) return placeName("", null);
+  if (place.thread !== null) {
+    const title = connectorHeaderLabel(place.threadTitle ?? "");
+    return `${title.length === 0 ? "a thread" : `“${title}”`}${inPlace(place)}`;
+  }
+  return place.kind === "direct"
+    ? "direct messages"
+    : placeName(outsidePlaceLabel(place), place.kind);
+}
+
+/** {@link heardPlace} where it begins its line. A name stays as it is written. */
+export function heardPlaceFirst(place: HeardPlace | undefined): string {
+  const words = heardPlace(place);
+  return place !== undefined && words === outsidePlaceLabel(place)
+    ? words
+    : capitalized(words);
+}
+
+export function capitalized(words: string): string {
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }

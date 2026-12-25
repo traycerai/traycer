@@ -60,9 +60,11 @@ export interface BotSettingsTarget {
   readonly taskId: string;
   readonly botChatId: string;
   readonly view: BotSettingsView;
-  readonly initialTab?: "channels" | "triggers";
+  readonly initialTab?: "profile" | "channels" | "triggers";
   /** Null for the tab without a form. */
   readonly triggersOn: TriggersOpening | null;
+  /** The service whose "Listening in" opens with Channels, until it has. */
+  readonly listening?: ConnectorProviderId;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** Opened over Settings, which holds its task open under this id. */
@@ -177,6 +179,22 @@ export function settleUsageBotSettings(
   });
 }
 
+/** The bot's settings on one of their tabs, from its chat. */
+export function openBotTab(
+  taskId: string,
+  botChatId: string,
+  tab: "profile" | "channels",
+): void {
+  openBotView({
+    taskId,
+    botChatId,
+    view: "settings",
+    initialTab: tab,
+    opener: null,
+    releaseAnchor: null,
+  });
+}
+
 export function openBotTriggers(
   taskId: string,
   botChatId: string,
@@ -200,10 +218,12 @@ export function openBotOverSettings(request: {
   readonly bot: ConnectorUsageBot;
   readonly initialTab: "channels" | "triggers";
   readonly triggersOn: TriggersOpening | null;
-  readonly opener: HTMLElement;
+  readonly opener: HTMLElement | null;
+  /** Called once the bot has closed and given focus back. */
+  readonly releaseAnchor: (() => void) | null;
 }): void {
   if (useBotSettingsDialogStore.getState().target !== null) return;
-  const { bot, initialTab, triggersOn, opener } = request;
+  const { bot, initialTab, triggersOn, opener, releaseAnchor } = request;
   openBotView({
     taskId: bot.taskId,
     botChatId: bot.botChatId,
@@ -213,7 +233,35 @@ export function openBotOverSettings(request: {
     initialTab,
     triggersOn,
     opener,
+    releaseAnchor,
+  });
+}
+
+/** The bot's Channels, with what it hears in `provider` open beside them. */
+export function openBotListening(
+  taskId: string,
+  botChatId: string,
+  provider: ConnectorProviderId,
+  opener: HTMLElement,
+): void {
+  if (useBotSettingsDialogStore.getState().target !== null) return;
+  openBotView({
+    taskId,
+    botChatId,
+    view: "settings",
+    initialTab: "channels",
+    listening: provider,
+    opener,
     releaseAnchor: null,
+  });
+}
+
+/** Coming back to Channels later does not open the panel again. */
+export function settleBotListening(): void {
+  useBotSettingsDialogStore.setState(({ target }) => {
+    if (target?.listening === undefined) return {};
+    const { listening: _opened, ...rest } = target;
+    return { target: rest };
   });
 }
 
@@ -222,8 +270,9 @@ interface BotViewRequest {
   readonly taskId: string;
   readonly botChatId: string;
   readonly view: BotSettingsView;
-  readonly initialTab?: "channels" | "triggers";
+  readonly initialTab?: "profile" | "channels" | "triggers";
   readonly triggersOn?: TriggersOpening | null;
+  readonly listening?: ConnectorProviderId;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   readonly holderId?: string;
@@ -262,6 +311,9 @@ function openBotView(request: BotViewRequest): void {
         ? {}
         : { initialTab: request.initialTab }),
       triggersOn: request.triggersOn ?? null,
+      ...(request.listening === undefined
+        ? {}
+        : { listening: request.listening }),
       opener,
       anchor: anchorLease(
         request.usageTabId === undefined

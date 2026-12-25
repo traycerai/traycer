@@ -15,7 +15,9 @@ import type {
   BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
 import {
-  storedChoices,
+  choiceLabel,
+  choicesAtPlace,
+  projectsNote,
   useListedChoices,
 } from "@/hooks/bot-triggers/use-listed-choices";
 import {
@@ -89,12 +91,14 @@ export function ListedChoiceField(
   props: ChoiceFieldProps & {
     readonly choices: ListedChoices;
     readonly source: TriggerCountSource;
+    /** Where the trigger listens; null while no place is chosen. */
+    readonly scopeKey: string | null;
   },
 ) {
   const { choices, stored } = props;
   const openLink = useOpenLink();
   const list = useListedChoices(props.source, choices, true);
-  const { manageUrl, whole } = list;
+  const { manageUrl } = list;
   const { unsent } = choices;
   const read = listRead(list, choices.plural);
   const fix =
@@ -104,17 +108,26 @@ export function ListedChoiceField(
           label: unsent.fix,
           open: () => void openLink(manageUrl, "account", null),
         };
-  const entries = storedChoices(choices, stored ?? [], whole);
+  const { shown, entries } = choicesAtPlace(
+    choices,
+    stored ?? [],
+    list.whole,
+    props.scopeKey,
+  );
   const options = [
-    ...(whole ?? []).map((option): PickManyOption => {
+    ...(shown ?? []).map((option, _index, all): PickManyOption => {
       const blocked = unsent !== null && option.sendsToTraycer === false;
+      const notes = [
+        projectsNote(props.source.provider, choices, option, all),
+        blocked ? unsent.note : null,
+      ].filter((note) => note !== null);
       return {
         value:
           entries.find((entry) => entry.option === option)?.stored ??
           choices.store(option),
-        label: option.label,
+        label: choiceLabel(choices, option),
         detail: null,
-        note: blocked ? unsent.note : null,
+        note: notes.length === 0 ? null : notes.join(" · "),
         fix: blocked ? fix : null,
       };
     }),
@@ -122,15 +135,23 @@ export function ListedChoiceField(
       .filter((entry) => entry.option === null)
       .map((entry): PickManyOption => ({
         value: entry.stored,
-        label: entry.label ?? (entry.gone ? choices.gone : entry.stored),
+        label:
+          entry.label ??
+          (entry.gone ? choices.gone : choices.unnamed(entry.stored)),
         detail: null,
         note: entry.gone && entry.label !== null ? choices.gone : null,
         fix: null,
       })),
   ];
+  // As a place does, one stored without its name waits for the list to name it.
+  const unread =
+    read.status === "loading" &&
+    entries.some(({ option, label }) => option === null && label === null)
+      ? read.text
+      : null;
   const none =
-    unsent !== null && whole !== null && whole.length > 0
-      ? whole.every((option) => option.sendsToTraycer === false)
+    unsent !== null && shown !== null && shown.length > 0
+      ? shown.every((option) => option.sendsToTraycer === false)
       : false;
   return (
     <ChoiceRow label={props.label}>
@@ -138,8 +159,8 @@ export function ListedChoiceField(
         label={props.label}
         summary={
           stored === null
-            ? anySummary(choices, whole, none)
-            : tickedLabels(options, stored)
+            ? anySummary(choices, shown, none)
+            : (unread ?? tickedLabels(options, stored))
         }
         any={choices.any}
         // Until the list is read, only what is ticked is known to be in it.
@@ -160,7 +181,7 @@ export function ListedChoiceField(
           type="button"
           variant="link"
           size="inline"
-          className="col-start-2 justify-self-start"
+          className="col-start-2 justify-self-start pointer-coarse:min-h-11"
           onClick={fix.open}
         >
           {fix.label}
@@ -199,17 +220,17 @@ function tickedLabels(
 /** "Any rule", and how many of them can start the bot when not all can. */
 function anySummary(
   { any, unsent }: ListedChoices,
-  whole: readonly BotTriggerScopeOption[] | null,
+  shown: readonly BotTriggerScopeOption[] | null,
   none: boolean,
 ): string {
-  if (unsent === null || whole === null) return any;
+  if (unsent === null || shown === null) return any;
   if (none) return unsent.none;
   // One choice the service says nothing about leaves the number unknown.
-  if (whole.some((option) => option.sendsToTraycer === undefined)) return any;
-  const sending = whole.filter((option) => option.sendsToTraycer).length;
-  return sending === whole.length
+  if (shown.some((option) => option.sendsToTraycer === undefined)) return any;
+  const sending = shown.filter((option) => option.sendsToTraycer).length;
+  return sending === shown.length
     ? any
-    : `${any} · ${sending} of ${whole.length}`;
+    : `${any} · ${sending} of ${shown.length}`;
 }
 
 function listRead(list: BotTriggerScopeOptions, plural: string): PickManyRead {

@@ -26,6 +26,10 @@ import {
   type SlackAppState,
 } from "@traycer/protocol/environment/connector-slack-app";
 import type {
+  ConnectorPlaceRow,
+  ConnectorPlacesResponse,
+} from "@traycer/protocol/environment/connector-places";
+import type {
   BotChannel,
   ConnectedBotChannel,
   ConnectorBindingDetails,
@@ -73,7 +77,9 @@ import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-tas
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { createPageQueryClient } from "./page-query-client";
+import { signInTriggerRunner, triggerFormWorld } from "./trigger-form-world";
 
 /**
  * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
@@ -107,6 +113,15 @@ export interface BotRowProbe {
   readonly clickedControls: () => ReadonlyArray<string>;
   /** Bot connector operations sent through the fixture client. */
   readonly connectorOperations: () => ReadonlyArray<string>;
+  /** Each `counts.list` request sent for `?settings-triggers`, oldest first. */
+  readonly countRequests: () => ReadonlyArray<{
+    readonly want: string;
+    readonly scopeKeys: ReadonlyArray<string>;
+  }>;
+  /** What `?settings-triggers=projects-held` answers for the projects. */
+  readonly answerProjects: (outcome: "listed" | "failed" | null) => void;
+  /** Answers the channel writes `settings-slow-writes` holds. */
+  readonly releaseWrites: () => void;
   /** Retitles the surface's bot (`?surface`) in the open task's store, while it is drawn. */
   readonly renameSurfaceBot: (title: string) => void;
   readonly reset: () => void;
@@ -583,7 +598,9 @@ const INDICATORS = {
 };
 
 const queryClient = createPageQueryClient();
-const runnerHost = createFixtureRunnerHost();
+const runnerHost = PARAMS.has("settings-triggers")
+  ? signInTriggerRunner(HOST_ID)
+  : createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-row",
   extra: {
@@ -592,6 +609,8 @@ const messengerFactory = createFixtureMessengerFactory({
       complete: true,
       copyDelta: null,
     }),
+    "environment.status": () =>
+      environmentStatusFixture({ principal: { kind: "personal" } }),
     "host.status": () => ({
       ready: true,
       hostVersion: "2.0.0",
@@ -860,6 +879,12 @@ const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
  * `&settings-slack-app-name=<name>` is what a connected app is called.
  */
 const SETTINGS_SLACK_APP = PARAMS.get("settings-slack-app");
+/**
+ * `&settings-listening=<set|long|none>` answers what the bot hears in Slack:
+ * a channel with a worker and a thread, the same with long names, or nothing
+ * set. Without it the server has no such list.
+ */
+const SETTINGS_LISTENING = PARAMS.get("settings-listening");
 const SETTINGS_NAME_TAKEN = PARAMS.has("settings-name-taken");
 const SETTINGS_NAME_UPDATE_TAKEN = PARAMS.has("settings-name-update-taken");
 const SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
@@ -985,6 +1010,124 @@ function slackAppOf(name: string | null): SlackAppState {
     }
   );
 }
+function placeRow(over: Partial<ConnectorPlaceRow>): ConnectorPlaceRow {
+  return {
+    place: "C1",
+    thread: null,
+    name: "#general",
+    kind: "public",
+    inPlace: null,
+    level: "mentions",
+    receiverChatId: null,
+    posts: null,
+    setBy: null,
+    updatedAt: null,
+    ...over,
+  };
+}
+function placesOf(view: "set" | "all"): ConnectorPlacesResponse {
+  const long = SETTINGS_LISTENING === "long";
+  const alerts = placeRow({
+    place: "C2",
+    name: long
+      ? "#production-sentry-alerts-for-the-payments-and-billing-services"
+      : "#sentry-alerts",
+    level: "everything",
+    receiverChatId: "bot-row-idle-worker",
+    posts: { count: long ? 1_214 : 214, more: false },
+    setBy: {
+      how: "set",
+      name: long ? "Maximiliana Featherstonehaugh-Cholmondeley" : "Mia Chen",
+    },
+    updatedAt: CONNECTOR_STAMP,
+  });
+  const deploy = placeRow({
+    place: "C3",
+    thread: "1.1",
+    name: long
+      ? "Deploy failed on main after the third retry and nobody knows why"
+      : "Deploy failed on main",
+    inPlace: long ? "#engineering-platform-and-infrastructure" : "#eng",
+    level: "replies",
+    receiverChatId: "bot-row-idle-thread",
+    setBy: { how: "asked", name: "Dana Reed" },
+    updatedAt: CONNECTOR_STAMP,
+  });
+  const none = SETTINGS_LISTENING === "none";
+  const set = {
+    places: none ? [] : [alerts],
+    threads: none ? [] : [deploy],
+    counts: none ? { places: 0, threads: 0 } : { places: 5, threads: 12 },
+    levels: {
+      place: ["mentions", "replies", "everything"],
+      thread: ["mentions", "replies"],
+    },
+    nextCursor: null,
+  } satisfies ConnectorPlacesResponse;
+  if (view === "set") return set;
+  return {
+    ...set,
+    places: [
+      alerts,
+      ...["#general", "#eng", "#incidents", "#releases"].map((name, index) =>
+        placeRow({ place: `C${String(index + 4)}`, name }),
+      ),
+    ],
+    threads: [
+      deploy,
+      ...Array.from({ length: 11 }, (_, index) =>
+        placeRow({
+          place: "C5",
+          thread: `2.${String(index)}`,
+          name: `Which release has fix ${String(index + 1)}?`,
+          inPlace: "#eng",
+          level: "replies",
+        }),
+      ),
+    ],
+  };
+}
+function connectorPlacesAnswer(
+  view: "set" | "all",
+): BotConnectorSettingsResult {
+  const page = SETTINGS_LISTENING === null ? null : placesOf(view);
+  return { kind: "ok", answer: { op: "places.list", page } };
+}
+/**
+ * Who can message in Slack. `settings-listening=refused`: to someone the server
+ * keeps it from.
+ */
+function connectorPeopleAnswer(
+  op: "service-audience.get" | "people.list",
+): BotConnectorSettingsResult {
+  if (SETTINGS_LISTENING === "refused") return { kind: "not_found" };
+  const long = SETTINGS_LISTENING === "long";
+  if (op === "service-audience.get")
+    return {
+      kind: "ok",
+      answer: {
+        op,
+        audience: { audience: long ? "approved" : "anyone", updatedAt: null },
+      },
+    };
+  return {
+    kind: "ok",
+    answer: {
+      op,
+      people: long
+        ? [
+            {
+              person: "U1",
+              displayName: "Maximiliana Featherstonehaugh-Cholmondeley",
+              username: "maximiliana.featherstonehaugh",
+              answer: "yes",
+              answeredAt: CONNECTOR_STAMP,
+            },
+          ]
+        : [],
+    },
+  };
+}
 const SLACK_CONNECTED: SlackConnectedChannel = {
   provider: "slack",
   state: "connected",
@@ -1097,6 +1240,26 @@ const SLACK_BINDINGS: ConnectorBindingDetails[] = SLACK_CHANNEL_OPTIONS.map(
   }),
 ).slice(0, SLACK_BINDING_COUNT);
 const connectorOperations: string[] = [];
+/** `&settings-triggers=<scene>` gives the bot Sentry triggers, see the world. */
+const SETTINGS_TRIGGERS = PARAMS.get("settings-triggers");
+const TRIGGER_WORLD =
+  SETTINGS_TRIGGERS === null
+    ? null
+    : triggerFormWorld({
+        scene: SETTINGS_TRIGGERS,
+        long: PARAMS.has("settings-triggers-long"),
+        botKey: {
+          taskId: EPIC_ID,
+          botOwnerKey: OWNER_ID,
+          botChatId: IDLE_BOT_ID,
+        },
+        viewerId: VIEWER_ID,
+      });
+/** The Slack rules as the server holds them: the dialog sends each change. */
+let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
+/** `&settings-slow-writes` holds each channel write until the probe lets it go. */
+const SETTINGS_SLOW_WRITES = PARAMS.has("settings-slow-writes");
+const heldWrites: Array<() => void> = [];
 
 type MentionFixtureRequest = Extract<
   BotConnectorSettingsRequest,
@@ -1206,6 +1369,41 @@ function connectorChannels(): BotChannel[] {
     : [SLACK_CONNECTED, TEAMS_DISABLED];
 }
 
+function connectorBindings(): ConnectorBindingDetails[] {
+  return SETTINGS_CHANNELS === null ? [] : slackBindings;
+}
+
+function connectorBindingAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "bindings.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          bindings: connectorBindings(),
+          supportsPause: true,
+        },
+      };
+    case "bindings.create":
+    case "bindings.update": {
+      const stored: ConnectorBindingDetails = {
+        ...request.binding,
+        paused: false,
+        origin: "manual",
+      };
+      slackBindings = [
+        ...slackBindings.filter((binding) => binding.id !== stored.id),
+        stored,
+      ];
+      return { kind: "ok", answer: { op: request.op, binding: stored } };
+    }
+    default:
+      return { kind: "unavailable" };
+  }
+}
+
 /**
  * The bot's connector settings as the server answers them for a bot whose
  * Slack is not connected yet, on a server without the trigger descriptors
@@ -1221,15 +1419,6 @@ function connectorAnswer(
         answer: {
           op: request.op,
           channels: connectorChannels(),
-        },
-      };
-    case "bindings.list":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          bindings: SETTINGS_CHANNELS === null ? [] : SLACK_BINDINGS,
-          supportsPause: true,
         },
       };
     case "options.list":
@@ -1250,6 +1439,11 @@ function connectorAnswer(
         kind: "ok",
         answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
       };
+    case "places.list":
+      return connectorPlacesAnswer(request.query.view);
+    case "service-audience.get":
+    case "people.list":
+      return connectorPeopleAnswer(request.op);
     case "descriptors.list":
       return connectorDescriptorAnswer(request);
     case "mentions.list":
@@ -1259,7 +1453,7 @@ function connectorAnswer(
     case "mention-name.update":
       return connectorMentionAnswer(request);
     default:
-      return { kind: "unavailable" };
+      return connectorBindingAnswer(request);
   }
 }
 
@@ -1281,7 +1475,14 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     connectorOperations.push(request.op);
+    const sentry = TRIGGER_WORLD?.answer(request) ?? null;
+    if (sentry !== null) return sentry;
     const answer = connectorAnswer(request);
+    if (SETTINGS_SLOW_WRITES && request.op === "channels.update") {
+      return new Promise((resolve) => {
+        heldWrites.push(() => resolve(answer));
+      });
+    }
     if (request.op !== "mention-name.check") return Promise.resolve(answer);
     // A real check takes longer than a frame, and a frame is when Chrome
     // drops the focus of the input that turned off for it.
@@ -1295,7 +1496,7 @@ const CONNECTOR_CLIENT = new FixtureConnectorClient();
 
 // Signed in, so the dialog reads the bot's connector settings and draws its
 // Channels section.
-if (WITH_SETTINGS_DIALOG) {
+if (WITH_SETTINGS_DIALOG && SETTINGS_TRIGGERS === null) {
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
@@ -1343,6 +1544,9 @@ if (WITH_SETTINGS_DIALOG) {
           hostId: HOST_ID,
           userId: OWNER_ID,
           parentId: SETTINGS_THREAD_ID,
+          ...(SETTINGS_LISTENING === "long"
+            ? { title: "Payments and billing alerts, first look" }
+            : {}),
         }),
       },
     },
@@ -1359,6 +1563,9 @@ if (WITH_SETTINGS_DIALOG) {
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   "epic.setChatArchived": { major: 1, minor: 1 },
+  ...(SETTINGS_TRIGGERS === null
+    ? {}
+    : { "environment.status": { major: 1, minor: 4 } }),
   ...(WITH_SETTINGS_DIALOG
     ? {
         "epic.setChatAppearance": { major: 1, minor: 0 },
@@ -1412,6 +1619,11 @@ function buildProbe(): BotRowProbe {
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
     clickedControls: () => [...clickedControls],
     connectorOperations: () => [...connectorOperations],
+    countRequests: () => TRIGGER_WORLD?.countRequests() ?? [],
+    answerProjects: (outcome) => TRIGGER_WORLD?.answerProjects(outcome),
+    releaseWrites: () => {
+      for (const release of heldWrites.splice(0)) release();
+    },
     renameSurfaceBot: (title) => {
       SESSION.store.setState((state) => {
         if (!Object.hasOwn(state.chats.byId, SURFACE_BOT_ID)) return state;

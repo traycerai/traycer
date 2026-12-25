@@ -1089,4 +1089,77 @@ describe("JudgeTab against the real query stack", () => {
       expect(faceText()).toContain("Claude Opus");
     });
   });
+
+  describe("a provider the host never judges on", () => {
+    beforeEach(() => {
+      judgeCatalog.harnesses = [
+        harness({ id: "claude", label: "Claude Code", nativeAutoJudge: true }),
+        harness({ id: "codex", label: "Codex", canJudge: false }),
+      ];
+      setModels("codex", {
+        kind: "ready",
+        models: [model("codex", "gpt-mini", "GPT Mini", {})],
+      });
+    });
+
+    function search(text: string): void {
+      fireEvent.change(screen.getByRole("textbox", { name: /^Search/ }), {
+        target: { value: text },
+      });
+    }
+
+    it("has no rail entry and its models do not come up in a search", async () => {
+      const fixture = createFixture();
+      renderTab(fixture);
+      await storedJudgeShown();
+      const user = userEvent.setup();
+
+      await openPicker(user);
+
+      expect(screen.getByRole("tab", { name: /Claude Code/ })).not.toBeNull();
+      expect(screen.queryByRole("tab", { name: /Codex/ })).toBeNull();
+      search("GPT Mini");
+      expect(screen.queryByRole("option", { name: /GPT Mini/ })).toBeNull();
+      search("Sonnet");
+      expect(
+        screen.getByRole("option", { name: /Claude Sonnet/ }),
+      ).not.toBeNull();
+    });
+
+    it("still names it when it is the stored judge, says why, and saves nothing on open and close", async () => {
+      const fixture = createFixture();
+      fixture.setStored({
+        harnessId: "codex",
+        model: "gpt-mini",
+        profileId: null,
+        reasoningEffort: null,
+      });
+      fixture.setBlocked({ reason: "unsupported-harness" });
+      renderTab(fixture);
+      await waitFor(() => expect(faceText()).toContain("GPT Mini"));
+      expect(screen.getByTestId("auto-judge-warning").textContent).toContain(
+        "This host can't run a judge on Codex. Pick another provider.",
+      );
+      const user = userEvent.setup();
+
+      await openPicker(user);
+      expect(screen.queryByRole("tab", { name: /Codex/ })).toBeNull();
+      search("GPT Mini");
+      expect(screen.queryByRole("option", { name: /GPT Mini/ })).toBeNull();
+      await user.keyboard("{Escape}");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(pickerOpen()).toBe(false));
+      expect(faceText()).toContain("GPT Mini");
+
+      // A write from opening or closing would have been sent ahead of this
+      // pick's.
+      await openPicker(user);
+      await user.click(
+        await screen.findByRole("option", { name: /Claude Sonnet/ }),
+      );
+      await waitFor(() => expect(fixture.held).toHaveLength(1));
+
+      expect(sentModels(fixture)).toEqual(["sonnet"]);
+    });
+  });
 });

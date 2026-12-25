@@ -46,6 +46,8 @@ export type ListedChoices = {
     readonly key: string | null;
     readonly label: string | null;
   };
+  /** What to call an option whose name isn't known, by its key. */
+  readonly unnamed: (key: string) => string;
 };
 
 export type TriggerParameterChoices = FixedChoices | ListedChoices;
@@ -95,11 +97,16 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
             fix: "Add Traycer in Sentry",
             none: "No rule sends to Traycer",
           },
-          store: ({ key, label }) => sentryRuleById(key, label),
+          // The server lists a rule under `id:<id>`, a saved entry without its name.
+          store: ({ key, label }) => {
+            const { id } = readSentryRule(key);
+            return id === null ? label : sentryRuleById(id, label);
+          },
           read: (entry) => {
             const { id, name } = readSentryRule(entry);
-            return { key: id, label: name };
+            return { key: id === null ? null : `id:${id}`, label: name };
           },
+          unnamed: (key) => `Rule ${readSentryRule(key).id ?? key}`,
         },
       },
       counted: { kind: "issue.created", parameter: "levels" },
@@ -144,4 +151,37 @@ export function triggerServiceForm(
   provider: ConnectorProviderId,
 ): TriggerServiceForm {
   return SERVICE_FORMS[provider] ?? PLAIN_FORM;
+}
+
+/**
+ * Stored triggers with each fixed choice in the case the service compares it
+ * by: a value typed as "Error" is the choice "error".
+ */
+export function withKnownChoices(
+  provider: ConnectorProviderId,
+  triggers: readonly TriggerDraft[],
+): readonly TriggerDraft[] {
+  const { choices } = triggerServiceForm(provider);
+  return triggers.map((trigger) => ({
+    ...trigger,
+    parameters: Object.fromEntries(
+      Object.entries(trigger.parameters).map(([key, stored]) => {
+        const known = Object.hasOwn(choices, key) ? choices[key] : null;
+        return known?.source === "fixed" && Array.isArray(stored)
+          ? [key, [...new Set(stored.map((value) => knownValue(known, value)))]]
+          : [key, stored];
+      }),
+    ),
+  }));
+}
+
+type TriggerScalar = string | number | boolean | null;
+
+function knownValue(
+  { items }: FixedChoices,
+  value: TriggerScalar,
+): TriggerScalar {
+  if (typeof value !== "string") return value;
+  const typed = value.trim().toLowerCase();
+  return items.find((item) => item.value === typed)?.value ?? value;
 }

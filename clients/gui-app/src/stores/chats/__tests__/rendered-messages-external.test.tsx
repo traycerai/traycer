@@ -478,6 +478,62 @@ describe("rendered external messages", () => {
     ]);
   });
 
+  it.each<{
+    readonly kind: string;
+    readonly block: (answered: boolean) => ContentBlock;
+  }>([
+    {
+      kind: "text",
+      block: (answered) => ({
+        ...externalReplyTextBlock({
+          blockId: "settled",
+          timestamp: 7_200,
+          text: "Nobody got this.",
+          externalReply: undefined,
+        }),
+        ...(answered ? { answersEvent: { messageId: "ask" } } : {}),
+      }),
+    },
+    {
+      kind: "interview",
+      block: (answered) => ({
+        type: "interview",
+        blockId: "settled",
+        status: "completed",
+        timestamp: 7_200,
+        toolName: "AskUserQuestion",
+        title: null,
+        description: null,
+        questions: [],
+        answers: [],
+        error: null,
+        metadata: null,
+        outcome: "answered",
+        draftAnswers: [],
+        settlement: null,
+        diagnostics: [],
+        delivery: null,
+        settlementExtensions: {},
+        ...(answered ? { answersEvent: { messageId: "ask" } } : {}),
+      }),
+    },
+  ])(
+    "hands a settled $kind block the message it answers, stamped later",
+    ({ block }) => {
+      const { result, rerender } = renderHook(
+        ({ message }) =>
+          useRenderedMessages(renderedMessagesInput([message]), DISPLAY),
+        { initialProps: { message: assistantMessage([block(false)]) } },
+      );
+
+      rerender({ message: assistantMessage([block(true)]) });
+
+      expect(
+        result.current.find((row) => row.role === "assistant")?.segments,
+      ).toMatchObject([{ id: "settled", answersEvent: { messageId: "ask" } }]);
+    },
+  );
+
   it("updates only reply status at the same text block timestamp", () => {
     const messageWithStatus = (
       status: ExternalReplyStamp["status"],

@@ -75,7 +75,7 @@ export function PickManyList(props: {
       <SelectTrigger
         popup="menu"
         size="sm"
-        className="w-full"
+        className="w-full pointer-coarse:min-h-11"
         disabled={props.disabled}
         aria-label={`${props.label}: ${props.summary}`}
         data-testid={props.testId}
@@ -125,10 +125,11 @@ function stayOpen(event: Event): void {
 
 function OptionText({ option }: { readonly option: PickManyOption }) {
   return (
-    <span className="flex min-w-0 flex-1 flex-col">
+    // Wide enough for a short name; a narrow menu puts what follows below it.
+    <span className="flex min-w-0 grow basis-40 flex-col">
       <span className="truncate">{option.label}</span>
       {option.note === null ? null : (
-        <span className="truncate text-ui-xs text-muted-foreground">
+        <span className="text-ui-xs wrap-anywhere text-muted-foreground">
           {option.note}
         </span>
       )}
@@ -144,6 +145,7 @@ function FixItem(props: {
     <DropdownMenuItem
       inset
       variant="muted"
+      className="flex-wrap"
       onSelect={(event) => {
         stayOpen(event);
         props.fix.open();

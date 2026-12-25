@@ -476,6 +476,7 @@ function PlanStatusBadge(props: {
   const Icon = STATUS_ICONS[props.planStatus];
   return (
     <span
+      data-find-skip=""
       className={cn(
         "inline-flex min-w-0 items-center gap-1 rounded-full border px-2 py-0.5 text-ui-xs",
         statusBadgeTone(props.planStatus),

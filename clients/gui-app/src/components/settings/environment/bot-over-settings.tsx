@@ -12,7 +12,9 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { useUsageBotStatus } from "@/components/task-bots/use-usage-bot-status";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { HeldTaskSession } from "./held-task-session";
+import { HELD_TASK_DEADLINE_MS } from "./held-task-deadline";
 
 interface HeldBot {
   readonly taskId: string;
@@ -24,17 +26,8 @@ interface HeldBot {
 
 /** Draws the bot that was opened over this Settings page. */
 export function BotOverSettings(): ReactNode {
-  // A bot's window can open a Settings page over itself. That page leaves the
-  // window to the one below.
-  const [aboveBot] = useState(
-    () => useBotSettingsDialogStore.getState().target !== null,
-  );
   const target = useBotSettingsDialogStore((state) => state.target);
-  if (
-    aboveBot ||
-    target?.holderId === undefined ||
-    target.botOwnerKey === undefined
-  )
+  if (target?.holderId === undefined || target.botOwnerKey === undefined)
     return null;
   const { taskId, holderId, botChatId, botOwnerKey, opening } = target;
   return (
@@ -72,7 +65,11 @@ function BotOnceReady({ bot }: { readonly bot: HeldBot }): ReactNode {
   // Once drawn, the window itself says what becomes of the bot.
   const [ready, setReady] = useState(false);
   if (status === "ready" && !ready) setReady(true);
-  const failed = status === "failed" && !ready;
+  const late = useLoadDeadline(
+    status === "pending" && !ready ? bot.holderId : null,
+    HELD_TASK_DEADLINE_MS,
+  );
+  const failed = (status === "failed" || late) && !ready;
   useEffect(() => {
     if (!failed) return;
     toast("Couldn't open this bot");

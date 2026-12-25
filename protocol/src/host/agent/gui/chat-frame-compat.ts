@@ -9,7 +9,7 @@ import {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
-  CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -22,7 +22,7 @@ export {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
-  CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -2471,14 +2471,15 @@ function projectHeldRecordsFrame(
 }
 
 /**
- * Block stamps and the first minor that carries each. A peer below it
- * receives rows and `tool_call.completed` events without the stamp.
+ * Block stamps and the first minor that carries each. A peer below it receives
+ * rows and block events without the stamp.
  */
 const BLOCK_STAMP_MINORS = [
   ["connectorProposal", CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR],
   ["nextSteps", CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR],
-  ["connectorLine", CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR],
-  ["answersEvent", CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR],
+  ["connectorPost", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
+  ["connectorLine", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
+  ["answersEvent", CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR],
 ] as const;
 
 function withoutKeys(
@@ -2491,7 +2492,7 @@ function withoutKeys(
   );
 }
 
-function projectBlockStampsFrame(
+function projectToolCallStampsFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
@@ -2506,7 +2507,7 @@ function projectBlockStampsFrame(
       stampsTheLineLacks.includes("connectorLine")
     ) {
       throw new Error(
-        `connector_line.stamped requires chat.subscribe@1.${CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR} or newer`,
+        `connector_line.stamped requires chat.subscribe@1.${CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR} or newer`,
       );
     }
     const event = withoutKeys(frame.event, stampsTheLineLacks);
@@ -2593,7 +2594,7 @@ export function projectChatServerFrameForVersion(
             projectSandboxSetupProposalFrame(
               projectSandboxFrame(
                 projectRemoteShellsFrame(
-                  projectBlockStampsFrame(
+                  projectToolCallStampsFrame(
                     projectHostCardFrame(
                       projectHeldRecordsFrame(
                         projectHistoryFactFrame(

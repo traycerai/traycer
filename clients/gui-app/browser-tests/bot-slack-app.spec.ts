@@ -3,29 +3,28 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A bot's own Slack app in the Channels tab, in each shape its row takes, in the
-// dialog and in the phone's sheet: the row fits, on one line in the dialog, and
-// its last control stands at the row's right edge. A picture of each is saved with the
-// test's output path.
+// dialog and in the phone's sheet: the row fits and its last control stands at
+// the row's right edge. A picture of each is saved with the test's output path.
 
 const BOT_ID = "bot-row-idle";
 
-type LastControl = "switch" | "cancel";
+/** The control at the row's right end: its "⋯", or its ✕ by what it does. */
+type LastControl = "More for Slack" | "Cancel" | "Dismiss";
 
 const STATES: ReadonlyArray<{
   readonly name: string;
-  readonly shows: string | null;
+  readonly shows: string;
   readonly last: LastControl;
 }> = [
-  { name: "none", shows: null, last: "switch" },
   {
     name: "app_limit",
     shows: "This workspace has reached Slack's app limit.",
-    last: "switch",
+    last: "Dismiss",
   },
-  { name: "creating", shows: null, last: "cancel" },
-  { name: "waiting", shows: "Waiting for approval in Slack", last: "cancel" },
-  { name: "install", shows: "Install in Slack", last: "cancel" },
-  { name: "connected", shows: "@Relay Check", last: "switch" },
+  { name: "creating", shows: "Adding @", last: "Cancel" },
+  { name: "waiting", shows: "Waiting for approval", last: "Cancel" },
+  { name: "install", shows: "Install in Slack", last: "Cancel" },
+  { name: "connected", shows: "@Relay Check", last: "More for Slack" },
 ];
 
 async function openChannels(page: Page, state: string): Promise<Locator> {
@@ -44,46 +43,60 @@ async function openChannels(page: Page, state: string): Promise<Locator> {
 }
 
 function lastControl(dialog: Locator, last: LastControl): Locator {
-  return last === "switch"
-    ? dialog.getByRole("switch", { name: "Slack" })
-    : dialog
-        .getByRole("region", { name: "Channels" })
-        .getByRole("button", { name: "Cancel" });
+  return dialog
+    .getByRole("region", { name: "Channels" })
+    .getByRole("button", { name: last, exact: true });
 }
 
-/** The row is no taller than `limit` and `last` stands at its right edge. */
+/**
+ * The row `last` is in is no taller than `limit`, nothing in it spills or
+ * covers the words, and `last` stands at its right edge.
+ */
 async function expectRowFits(last: Locator, limit: number): Promise<void> {
   const sizes = await last.evaluate((control) => {
-    const list = control.closest(".divide-y");
-    const row = list?.firstElementChild;
-    if (!row) return null;
+    const row = control.closest("div.grid");
+    const words = row?.querySelector('[role="status"]');
+    if (!row || !words) return null;
     const box = row.getBoundingClientRect();
-    const cell = control.parentElement;
-    if (!cell) return null;
-    const cellLeft = cell.getBoundingClientRect().left;
+    const controls = Array.from(row.querySelectorAll("button"));
+    const line = words.getBoundingClientRect();
     return {
       height: box.height,
       overflow: row.scrollWidth - row.clientWidth,
       gap: box.right - control.getBoundingClientRect().right,
-      // Content that does not fit spills left, over the row's name.
-      spill: Math.max(
-        ...Array.from(
-          cell.querySelectorAll("*"),
-          (part) => cellLeft - part.getBoundingClientRect().left,
-        ),
+      // A control beside the words starts where they end.
+      covered: Math.max(
+        0,
+        ...controls
+          .map((button) => button.getBoundingClientRect())
+          .filter((other) => other.top < line.bottom && other.bottom > line.top)
+          .map((other) => line.right - other.left),
       ),
     };
   });
   expect(sizes).not.toBeNull();
-  expect(sizes?.overflow).toBeLessThanOrEqual(0);
+  // The phone's "⋯" reaches 2px past its row, around an icon inside it.
+  expect(sizes?.overflow).toBeLessThanOrEqual(2);
   expect(sizes?.gap).toBeLessThanOrEqual(14);
-  expect(sizes?.spill).toBeLessThanOrEqual(1);
+  expect(sizes?.covered).toBeLessThanOrEqual(1);
   expect(sizes?.height).toBeLessThanOrEqual(limit);
 }
 
+async function removeFromSlack(page: Page, dialog: Locator): Promise<Locator> {
+  await lastControl(dialog, "More for Slack").click();
+  // A menu in the dialog, a sheet on a phone.
+  await page
+    .getByRole("menuitem", { name: "Remove from Slack" })
+    .or(page.getByRole("button", { name: "Remove from Slack" }))
+    .click();
+  return page.getByTestId("confirm-destructive-dialog");
+}
+
 for (const form of [
-  { width: 1280, height: 800, label: "dialog", rowLimit: 56 },
-  { width: 390, height: 844, label: "sheet", rowLimit: 88 },
+  // A long line beside its button takes two.
+  { width: 1280, height: 800, label: "dialog", rowLimit: 92 },
+  // A phone puts the words' buttons on a line of their own.
+  { width: 390, height: 844, label: "sheet", rowLimit: 132 },
 ]) {
   test.describe(`a bot's own Slack app in the ${form.label}`, () => {
     test.use({
@@ -96,8 +109,7 @@ for (const form of [
         const dialog = await openChannels(page, state.name);
         const last = lastControl(dialog, state.last);
         await expect(last).toBeVisible();
-        if (state.shows !== null)
-          await expect(dialog.getByText(state.shows)).toBeVisible();
+        await expect(dialog.getByText(state.shows)).toBeVisible();
         await nextFrames(page, 6);
 
         const path = testInfo.outputPath(`${form.label}-${state.name}.png`);
@@ -107,49 +119,59 @@ for (const form of [
       });
     }
 
-    for (const failure of [
-      { from: "none", line: "Couldn't connect. Try again.", on: false },
-      {
-        from: "connected",
-        line: "Couldn't disconnect. Try again.",
-        on: true,
-      },
-    ]) {
-      // The page's server answers neither write.
-      test(`fits its row after a press fails from ${failure.from}`, async ({
-        page,
-      }, testInfo) => {
-        const dialog = await openChannels(page, failure.from);
-        const control = dialog.getByRole("switch", { name: "Slack" });
-        await control.click();
-        if (failure.on)
-          await page
-            .getByTestId("confirm-destructive-dialog")
-            .getByRole("button", { name: "Disconnect" })
-            .click();
-        await expect(dialog.getByText(failure.line)).toBeVisible();
-        await expect(control).toBeChecked({ checked: failure.on });
-        await nextFrames(page, 6);
-        await page.screenshot({
-          path: testInfo.outputPath(
-            `${form.label}-${failure.on ? "disconnect" : "connect"}_failed.png`,
-          ),
-        });
-        // On a phone the line takes one more under the name and the button.
-        await expectRowFits(control, form.rowLimit + (failure.on ? 24 : 0));
+    test("is a tile to add while the bot has no app", async ({
+      page,
+    }, testInfo) => {
+      const dialog = await openChannels(page, "none");
+      const channels = dialog.getByRole("region", { name: "Channels" });
+      await expect(
+        channels.getByRole("button", { name: "Add to Slack" }),
+      ).toBeVisible();
+      await expect(lastControl(dialog, "More for Slack")).toHaveCount(0);
+      await page.screenshot({
+        path: testInfo.outputPath(`${form.label}-none.png`),
       });
-    }
+    });
 
-    // The page's server does not answer this write either.
+    // The page's server answers none of these writes.
+    test("fits its row after Add to Slack fails", async ({
+      page,
+    }, testInfo) => {
+      const dialog = await openChannels(page, "none");
+      const channels = dialog.getByRole("region", { name: "Channels" });
+      await channels.getByRole("button", { name: "Add to Slack" }).click();
+      await expect(dialog.getByText("Couldn't connect.")).toBeVisible();
+      await nextFrames(page, 6);
+      await page.screenshot({
+        path: testInfo.outputPath(`${form.label}-connect_failed.png`),
+      });
+      await expectRowFits(lastControl(dialog, "Dismiss"), form.rowLimit);
+    });
+
+    test("fits its row after a removal fails", async ({ page }, testInfo) => {
+      const dialog = await openChannels(page, "connected");
+      const question = await removeFromSlack(page, dialog);
+      await question.getByRole("button", { name: "Remove" }).click();
+      await expect(
+        dialog.getByText("Couldn't remove it. Try again."),
+      ).toBeVisible();
+      await expect(question).toBeHidden();
+      await nextFrames(page, 6);
+      await page.screenshot({
+        path: testInfo.outputPath(`${form.label}-remove_failed.png`),
+      });
+      await expectRowFits(lastControl(dialog, "More for Slack"), form.rowLimit);
+    });
+
     for (const from of ["creating", "waiting", "install"]) {
       test(`fits its row after a Cancel fails from ${from}`, async ({
         page,
       }, testInfo) => {
         const dialog = await openChannels(page, from);
-        const cancel = lastControl(dialog, "cancel");
+        const cancel = lastControl(dialog, "Cancel");
         await cancel.click();
         await expect(
-          dialog.getByText("Couldn't disconnect. Try again."),
+          dialog.getByText("Couldn't cancel. Try again."),
         ).toBeVisible();
         await expect(cancel).toBeEnabled();
         await nextFrames(page, 6);
@@ -160,20 +182,19 @@ for (const form of [
       });
     }
 
-    test("asks before it disconnects, and stays on", async ({
+    test("asks before it removes, and stays in Slack", async ({
       page,
     }, testInfo) => {
       const dialog = await openChannels(page, "connected");
-      await dialog.getByRole("switch", { name: "Slack" }).click();
-      const question = page.getByTestId("confirm-destructive-dialog");
-      await expect(question).toContainText("Disconnect Slack?");
+      const question = await removeFromSlack(page, dialog);
+      await expect(question).toContainText("Remove @Relay Check from Slack?");
       await nextFrames(page, 6);
       await page.screenshot({
-        path: testInfo.outputPath(`${form.label}-disconnect.png`),
+        path: testInfo.outputPath(`${form.label}-remove.png`),
       });
       await question.getByRole("button", { name: "Cancel" }).click();
       await expect(question).toBeHidden();
-      await expect(dialog.getByRole("switch", { name: "Slack" })).toBeChecked();
+      await expect(lastControl(dialog, "More for Slack")).toBeVisible();
     });
   });
 }
@@ -183,9 +204,9 @@ test("a failed Cancel beside Install fits a 360-wide phone", async ({
 }, testInfo) => {
   await page.setViewportSize({ width: 360, height: 800 });
   const dialog = await openChannels(page, "install");
-  const cancel = lastControl(dialog, "cancel");
+  const cancel = lastControl(dialog, "Cancel");
   await cancel.click();
-  const line = dialog.getByText("Couldn't disconnect. Try again.");
+  const line = dialog.getByText("Couldn't cancel. Try again.");
   await expect(line).toBeVisible();
   await nextFrames(page, 6);
   await page.screenshot({
@@ -195,7 +216,7 @@ test("a failed Cancel beside Install fits a 360-wide phone", async ({
     (element) => element.scrollWidth - element.clientWidth,
   );
   expect(cut).toBeLessThanOrEqual(0);
-  await expectRowFits(cancel, 88);
+  await expectRowFits(cancel, 132);
 });
 
 test("a 35-letter name is whole on a 360-wide phone", async ({
@@ -219,5 +240,5 @@ test("a 35-letter name is whole on a 360-wide phone", async ({
     () => document.documentElement.scrollWidth - window.innerWidth,
   );
   expect(sideways).toBeLessThanOrEqual(0);
-  await expectRowFits(dialog.getByRole("switch", { name: "Slack" }), 112);
+  await expectRowFits(lastControl(dialog, "More for Slack"), 132);
 });

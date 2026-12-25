@@ -49,10 +49,14 @@ import {
   mount,
   renderTriggers,
   signOut,
-  openCombobox,
-  chooseOption,
   githubCards,
+  choosePlace,
+  openEdit,
+  openPlaces,
+  placeControl,
+  cancelForm,
   saveButton,
+  nothingCanBeSent,
   branchInput,
   isChecked,
   branchValue,
@@ -138,19 +142,14 @@ describe("trigger row origin and pause state", () => {
     mount(server, {
       ...BASE,
       services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
-      editStoredRows: false,
     });
     const service = await screen.findByTestId("bot-trigger-service-linear");
-    await user.click(within(service).getByRole("button", { name: "Edit" }));
-    fireEvent.change(within(service).getByRole("textbox", { name: "Branch" }), {
-      target: { value: "release" },
-    });
     await user.click(
-      within(service).getByRole("switch", { name: "Pause Repo One" }),
+      await within(service).findByRole("switch", { name: "Pause Repo One" }),
     );
-    expect(
-      within(service).queryByRole("checkbox", { name: "Mention" }),
-    ).toBeNull();
+    await openEdit(user, "Repo One");
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    expect(screen.queryByRole("checkbox", { name: "Mention" })).toBeNull();
     await user.click(saveButton());
 
     await waitFor(() =>
@@ -183,22 +182,17 @@ describe("trigger row origin and pause state", () => {
     mount(server, {
       ...BASE,
       services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
-      editStoredRows: false,
     });
     const service = await screen.findByTestId("bot-trigger-service-linear");
-    await user.click(within(service).getByRole("button", { name: "Edit" }));
-    expect(
-      within(service).queryByRole("checkbox", { name: "Mention" }),
-    ).toBeNull();
-    fireEvent.change(within(service).getByRole("textbox", { name: "Branch" }), {
-      target: { value: "release" },
-    });
     await user.click(
-      within(service).getByRole("switch", { name: "Resume Repo One" }),
+      await within(service).findByRole("switch", { name: "Resume Repo One" }),
     );
     expect(
       within(service).queryByRole("checkbox", { name: "Mention" }),
     ).toBeNull();
+    await openEdit(user, "Repo One");
+    expect(screen.queryByRole("checkbox", { name: "Mention" })).toBeNull();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
     await user.click(saveButton());
 
     await waitFor(() => expect(only(server, "bindings.state")).toHaveLength(1));
@@ -231,18 +225,15 @@ describe("trigger row origin and pause state", () => {
     mount(server, {
       ...BASE,
       services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
-      editStoredRows: false,
     });
     const service = await screen.findByTestId("bot-trigger-service-linear");
-    await user.click(within(service).getByRole("button", { name: "Edit" }));
-    fireEvent.change(within(service).getByRole("textbox", { name: "Branch" }), {
-      target: { value: "release" },
-    });
     await user.click(
-      within(service).getByRole("switch", { name: "Pause Repo One" }),
+      await within(service).findByRole("switch", { name: "Pause Repo One" }),
     );
+    await openEdit(user, "Repo One");
+    fireEvent.change(branchInput(), { target: { value: "release" } });
     await user.click(saveButton());
-    await screen.findByText("Couldn't save Triggers. Save again to retry.");
+    await screen.findByText("Couldn't save");
     expect(only(server, "bindings.state")).toHaveLength(1);
     expect(only(server, "bindings.update")).toHaveLength(1);
 
@@ -268,18 +259,15 @@ describe("trigger row origin and pause state", () => {
     mount(server, {
       ...BASE,
       services: [{ ...LINEAR, descriptor: PUSH_WITH_MENTION_DESCRIPTOR }],
-      editStoredRows: false,
     });
     const service = await screen.findByTestId("bot-trigger-service-linear");
-    await user.click(within(service).getByRole("button", { name: "Edit" }));
-    fireEvent.change(within(service).getByRole("textbox", { name: "Branch" }), {
-      target: { value: "release" },
-    });
     await user.click(
-      within(service).getByRole("switch", { name: "Resume Repo One" }),
+      await within(service).findByRole("switch", { name: "Resume Repo One" }),
     );
+    await openEdit(user, "Repo One");
+    fireEvent.change(branchInput(), { target: { value: "release" } });
     await user.click(saveButton());
-    await screen.findByText("Couldn't save Triggers. Save again to retry.");
+    await screen.findByText("Couldn't save");
     expect(only(server, "bindings.update")).toHaveLength(1);
     expect(only(server, "bindings.state")).toHaveLength(1);
 
@@ -315,13 +303,11 @@ describe("trigger row origin and pause state", () => {
     mount(server, BASE);
 
     const service = await screen.findByTestId("bot-trigger-service-linear");
-    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(screen.queryByTestId("bot-trigger-scope-linear")).toBeNull();
     expect(within(service).getByText("By hand · Priya Shah")).not.toBeNull();
     expect(within(service).getByText("From chat · Priya Shah")).not.toBeNull();
     expect(screen.queryByRole("list", { name: "Services" })).toBeNull();
-    await scopeLoaded("Linear");
-
-    const pause = within(service).getByRole("switch", {
+    const pause = await within(service).findByRole("switch", {
       name: "Pause Repo Two",
     });
     await user.click(pause);
@@ -383,7 +369,7 @@ describe("Triggers reads", () => {
     const server = createServer({ bindings: [MULTI, SLACK_ROW] });
     const queryClient = mount(server, BASE);
 
-    await scopeLoaded("Linear");
+    await screen.findByRole("button", { name: "Edit Repo One" });
 
     expect(queryClient.getQueryData(bindingsKey(server))).toStrictEqual({
       op: "bindings.list",
@@ -392,7 +378,7 @@ describe("Triggers reads", () => {
     });
     expect(screen.queryByText("channel:C1")).toBeNull();
     expect(screen.queryByText("Slack")).toBeNull();
-    expect(screen.getAllByRole("checkbox", { name: "Push" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(1);
   });
 
   it("offers GitHub and Sentry beside Linear, without Webhook, and reads each one's scope options", async () => {
@@ -424,12 +410,12 @@ describe("Triggers reads", () => {
   });
 
   it.each([
-    { label: "All projects", key: "all", later: false },
-    { label: "Inbox", key: "project:123", later: false },
-    { label: "Project 456", key: "project:456", later: true },
+    { label: "All projects", key: "all" },
+    { label: "Inbox", key: "project:123" },
+    { label: "Project 456", key: "project:456" },
   ])(
     "Sentry saves $label with its advertised scope key, then starts over on All",
-    async ({ label, key, later }) => {
+    async ({ label, key }) => {
       const server = createServer({
         options: [
           { key: "project:123", label: "Inbox" },
@@ -445,25 +431,19 @@ describe("Triggers reads", () => {
       });
       const scope = await scopeLoaded("Sentry");
       expect(scope.textContent).toContain("All projects");
-      await screen.findByTestId("bot-trigger-more-sentry");
       expect(single(only(server, "options.list")).query).toMatchObject({
         provider: "sentry",
         scopeKind: "project",
       });
-      if (later) {
-        await user.click(screen.getByTestId("bot-trigger-more-sentry"));
-        await waitFor(() => {
-          expect(screen.queryByTestId("bot-trigger-more-sentry")).toBeNull();
-        });
-      }
-      openCombobox("Scope");
+      await openPlaces(user, "sentry");
+      await screen.findByRole("option", { name: "Project 456" });
       expect(
         screen
           .getAllByRole("option")
           .slice(0, 2)
           .map((option) => option.textContent),
       ).toEqual(["All projects", "Inbox"]);
-      chooseOption(label);
+      await choosePlace(user, "sentry", label);
       await user.click(
         screen.getByRole("checkbox", { name: "Issue resolved" }),
       );
@@ -479,14 +459,16 @@ describe("Triggers reads", () => {
       });
       await waitFor(() => {
         expect(
-          isChecked(
-            screen.getByTestId("bot-trigger-kind-new-sentry-issue.resolved"),
-          ),
-        ).toBe(false);
+          screen.queryByRole("group", { name: "New Sentry trigger" }),
+        ).toBeNull();
       });
+      const next = await openService("Sentry");
       expect(
-        screen.getByRole("combobox", { name: "Scope" }).textContent,
-      ).toContain("All projects");
+        isChecked(
+          within(next).getByRole("checkbox", { name: "Issue resolved" }),
+        ),
+      ).toBe(false);
+      expect(placeControl("sentry").textContent).toContain("All projects");
       expect(saveButton().disabled).toBe(true);
     },
   );
@@ -515,37 +497,31 @@ describe("Triggers reads", () => {
 
     const [cardG1, cardG2] = await githubCards();
     expect(within(cardG1).getByText("acme-org")).toBeTruthy();
-    const branchG1 = within(cardG1).getByDisplayValue("g1-branch");
-    expect(within(cardG1).queryByDisplayValue("g2-branch")).toBeNull();
+    await within(cardG1).findByRole("button", { name: "Edit Repo One" });
+    expect(within(cardG1).queryByText("Repo Two")).toBeNull();
     expect(within(cardG2).getByText("octo-org")).toBeTruthy();
-    const branchG2 = within(cardG2).getByDisplayValue("g2-branch");
-    expect(within(cardG2).queryByDisplayValue("g1-branch")).toBeNull();
+    await within(cardG2).findByRole("button", { name: "Edit Repo Two" });
+    expect(within(cardG2).queryByText("Repo One")).toBeNull();
 
-    fireEvent.change(branchG1, {
-      target: { value: "held-from-g1" },
-    });
+    await openEdit(user, "Repo One");
+    expect(branchInput().value).toBe("g1-branch");
+    fireEvent.change(branchInput(), { target: { value: "held-from-g1" } });
     server.state.optionsClosed = ["G1"];
     await act(async () => {
       await invalidateOptions(queryClient, server);
     });
-    await waitFor(() => {
-      expect(
-        controlDisabled(screen.getByTestId("bot-trigger-kind-g1-binding-push")),
-      ).toBe(true);
-    });
+    await screen.findByRole("button", { name: "Connect GitHub (acme-org)" });
+    expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
     expect(
-      within(cardG1).getByRole("button", {
-        name: "Connect GitHub (acme-org)",
-      }).textContent,
-    ).toContain("Connect");
+      controlDisabled(
+        await screen.findByRole("button", { name: "Edit repo:1" }),
+      ),
+    ).toBe(true);
     expect(saveButton().disabled).toBe(true);
 
-    expect(
-      controlDisabled(screen.getByTestId("bot-trigger-kind-g2-binding-push")),
-    ).toBe(false);
-    fireEvent.change(branchG2, {
-      target: { value: "updated-by-g2" },
-    });
+    await openEdit(user, "Repo Two");
+    expect(branchInput().value).toBe("g2-branch");
+    fireEvent.change(branchInput(), { target: { value: "updated-by-g2" } });
     await user.click(saveButton());
 
     await waitFor(() => {
@@ -560,21 +536,25 @@ describe("Triggers reads", () => {
 
   it("draws a stored GitHub binding and a stored Sentry binding under their cards with their triggers checked", async () => {
     const server = createServer({ bindings: [GITHUB_ROW, SENTRY_ROW] });
+    const user = userEvent.setup();
     mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR] });
 
-    const githubKind = await screen.findByTestId("bot-trigger-kind-g1-push");
-    const sentryKind = await screen.findByTestId("bot-trigger-kind-sn1-push");
-
-    expect(isChecked(githubKind)).toBe(true);
-    expect(isChecked(sentryKind)).toBe(true);
-    expect(branchValue("bot-trigger-param-g1-push-branch")).toBe("main");
-    expect(branchValue("bot-trigger-param-sn1-push-branch")).toBe("prod");
-    expect(
-      screen.getByTestId("bot-trigger-service-github").contains(githubKind),
-    ).toBe(true);
-    expect(
-      screen.getByTestId("bot-trigger-service-sentry").contains(sentryKind),
-    ).toBe(true);
+    for (const [provider, place, id, branch] of [
+      ["github", "Repo One", "g1", "main"],
+      ["sentry", "Repo Two", "sn1", "prod"],
+    ]) {
+      const card = await screen.findByTestId(`bot-trigger-service-${provider}`);
+      expect(
+        await within(card).findByRole("button", { name: `Edit ${place}` }),
+      ).toBeTruthy();
+      expect(within(card).getByText("Push")).toBeTruthy();
+      await openEdit(user, place);
+      expect(isChecked(screen.getByTestId(`bot-trigger-kind-${id}-push`))).toBe(
+        true,
+      );
+      expect(branchValue(`bot-trigger-param-${id}-push-branch`)).toBe(branch);
+      await cancelForm(user);
+    }
   });
 
   it("draws one place control and lists places by the first scope kind that is not all", async () => {
@@ -593,11 +573,11 @@ describe("Triggers reads", () => {
     });
     await scopeLoaded("Linear");
 
-    expect(screen.getAllByRole("combobox")).toHaveLength(1);
+    expect(screen.getAllByTestId(/^bot-trigger-scope-/)).toHaveLength(1);
     expect(single(only(server, "options.list")).query.scopeKind).toBe("org");
   });
 
-  it("pages More through consecutive empty pages with distinct cursors before finding a repository", async () => {
+  it("loads later pages by itself through consecutive empty ones until it finds a repository", async () => {
     const server = createServer({
       optionsPages: {
         root: { options: [], nextCursor: "page-2" },
@@ -612,54 +592,25 @@ describe("Triggers reads", () => {
     mount(server, { ...BASE, services: [GITHUB] });
 
     await openService("GitHub (acme-org)");
-    await screen.findByTestId("bot-trigger-more-github");
-    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
-    expect(
-      screen.queryByText("No repositories available. Check your access."),
-    ).toBeNull();
-
     await user.click(screen.getByTestId("bot-trigger-kind-new-github-push"));
     fireEvent.change(
       screen.getByTestId("bot-trigger-param-new-github-push-branch"),
       { target: { value: "release" } },
     );
+    await openPlaces(user, "github");
 
-    await user.click(screen.getByTestId("bot-trigger-more-github"));
     await waitFor(() => {
-      expect(only(server, "options.list")).toHaveLength(2);
-      expect(
-        screen.queryByTestId("bot-trigger-more-spinner-github"),
-      ).toBeNull();
+      expect(placeControl("github").textContent).toContain("Repo Eleven");
     });
-    expect(screen.getByTestId("bot-trigger-more-github")).toBeTruthy();
-    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
-    expect(
-      screen.queryByText("No repositories available. Check your access."),
-    ).toBeNull();
-    expect(
-      isChecked(screen.getByTestId("bot-trigger-kind-new-github-push")),
-    ).toBe(true);
-    expect(branchValue("bot-trigger-param-new-github-push-branch")).toBe(
-      "release",
-    );
-
-    await user.click(screen.getByTestId("bot-trigger-more-github"));
-    const scope = await screen.findByRole("combobox", { name: "Scope" });
-    expect(screen.queryByTestId("bot-trigger-more-github")).toBeNull();
     expect(
       only(server, "options.list").map((request) => request.query.cursor),
     ).toEqual([undefined, "page-2", "page-3"]);
-
-    await waitFor(() => {
-      expect(scope.textContent).toContain("Repo Eleven");
-    });
     expect(
       isChecked(screen.getByTestId("bot-trigger-kind-new-github-push")),
     ).toBe(true);
     expect(branchValue("bot-trigger-param-new-github-push-branch")).toBe(
       "release",
     );
-    expect(saveButton().disabled).toBe(false);
 
     await user.click(saveButton());
     await waitFor(() => {
@@ -673,7 +624,7 @@ describe("Triggers reads", () => {
     });
   });
 
-  it("stops offering More when a later empty page returns a terminal null cursor", async () => {
+  it("reads a stored trigger's place to the last page, keeps it savable and says a new one has nothing to watch", async () => {
     const server = createServer({
       bindings: [GITHUB_ROW],
       optionsPages: {
@@ -684,30 +635,14 @@ describe("Triggers reads", () => {
     const user = userEvent.setup();
     mount(server, { ...BASE, services: [GITHUB] });
 
-    await openService("GitHub (acme-org)");
-    await screen.findByTestId("bot-trigger-more-github");
-    await screen.findByTestId("bot-trigger-kind-g1-push");
-    expect(
-      screen.queryByText("No repositories available. Check your access."),
-    ).toBeNull();
-
-    fireEvent.change(screen.getByTestId("bot-trigger-param-g1-push-branch"), {
-      target: { value: "hotfix" },
+    await openEdit(user, "repo:1");
+    await waitFor(() => {
+      expect(placeControl("github").textContent).toBe("repo:1");
     });
-
-    await user.click(screen.getByTestId("bot-trigger-more-github"));
-    await screen.findByText("No repositories available. Check your access.");
-    expect(screen.queryByTestId("bot-trigger-more-github")).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
     expect(
       only(server, "options.list").map((request) => request.query.cursor),
     ).toEqual([undefined, "page-2"]);
-    expect(isChecked(screen.getByTestId("bot-trigger-kind-g1-push"))).toBe(
-      true,
-    );
-    expect(branchValue("bot-trigger-param-g1-push-branch")).toBe("hotfix");
-    expect(saveButton().disabled).toBe(false);
-
+    fireEvent.change(branchInput(), { target: { value: "hotfix" } });
     await user.click(saveButton());
     await waitFor(() => {
       expect(only(server, "bindings.update")).toHaveLength(1);
@@ -717,6 +652,11 @@ describe("Triggers reads", () => {
       installKey: "G1",
       triggers: [{ kind: "push", parameters: { branch: "hotfix" } }],
     });
+
+    await openService("GitHub (acme-org)");
+    expect(
+      await screen.findByText("No repositories available. Check your access."),
+    ).toBeTruthy();
   });
 });
 
@@ -805,74 +745,33 @@ const TEAMS = [
 ];
 
 describe("Add by hand", () => {
-  it("opens one service at a time, keeps a ticked one, and writes both drafts on one Save", async () => {
+  it("opens one service's form at a time and saves only that one", async () => {
     const server = createServer({});
     const user = userEvent.setup();
     mount(server, { ...BASE, services: [GITHUB, GITHUB_G2, LINEAR] });
-    const add = await screen.findByRole("button", { name: "Add by hand" });
 
     const linear = await openService("Linear");
     expect(document.activeElement).toBe(linear);
-    expect(add.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("list", { name: "Services" })).toBeNull();
-    expect(screen.queryAllByRole("group", { name: /^New / })).toHaveLength(1);
-    expect(screen.getAllByRole("checkbox", { name: "Push" })).toHaveLength(1);
-    await user.click(add);
-    expect(add.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.queryByRole("group", { name: /^New / })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
+    await user.click(within(linear).getByRole("checkbox", { name: "Push" }));
+    await cancelForm(user);
 
     const github = await openService("GitHub (octo-org)");
-    expect(document.activeElement).toBe(github);
-    await within(github).findByRole("combobox", { name: "Scope" });
-    openCombobox("Scope");
-    chooseOption("Repo Two");
+    expect(screen.queryAllByRole("group", { name: /^New / })).toEqual([github]);
+    await choosePlace(user, "github", "Repo Two");
     await user.click(within(github).getByRole("checkbox", { name: "Push" }));
     fireEvent.change(branchInput(), { target: { value: "g2-branch" } });
-    const second = await openService("Linear");
-    expect(document.activeElement).toBe(second);
-    expect(screen.getAllByRole("group", { name: /^New / })).toHaveLength(2);
-    fireEvent.keyDown(within(second).getByRole("combobox", { name: "Scope" }), {
-      key: "ArrowDown",
-    });
-    chooseOption("Repo One");
-    await user.click(within(second).getByRole("checkbox", { name: "Push" }));
-    fireEvent.change(within(second).getByRole("textbox", { name: "Branch" }), {
-      target: { value: "main" },
-    });
     await user.click(saveButton());
 
     await waitFor(() => {
-      expect(only(server, "bindings.create")).toHaveLength(2);
-      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+      expect(screen.queryByRole("group", { name: /^New / })).toBeNull();
     });
-    expect(
-      only(server, "bindings.create").map(({ binding }) => ({
-        provider: binding.provider,
-        installKey: binding.installKey,
-        scopeKey: binding.scopeKey,
-      })),
-    ).toEqual(
-      expect.arrayContaining([
-        { provider: "github", installKey: "G2", scopeKey: "repo:2" },
-        { provider: "linear", installKey: "L1", scopeKey: "repo:1" },
-      ]),
-    );
-  });
-
-  it("keeps a service open when its last event is unticked after another was opened", async () => {
-    const server = createServer({});
-    const user = userEvent.setup();
-    mount(server, { ...BASE, services: [GITHUB, LINEAR] });
-    const github = await openService("GitHub (acme-org)");
-    const push = within(github).getByRole("checkbox", { name: "Push" });
-    await user.click(push);
-    await openService("Linear");
-
-    await user.click(push);
-
-    expect(isChecked(push)).toBe(false);
-    expect(screen.getAllByRole("group", { name: /^New / })).toEqual([github]);
-    expect(saveButton().disabled).toBe(true);
+    expect(single(only(server, "bindings.create")).binding).toMatchObject({
+      provider: "github",
+      installKey: "G2",
+      scopeKey: "repo:2",
+    });
   });
 
   it.each([
@@ -908,18 +807,14 @@ describe("Add by hand", () => {
       const user = userEvent.setup();
       mount(server, { ...BASE, services: [{ ...LINEAR, descriptor }] });
       const scope = await scopeLoaded("Linear");
-      await waitFor(() => {
-        expect(
-          screen.queryByTestId("bot-trigger-scope-loading-linear"),
-        ).toBeNull();
-      });
-      expect(scope.textContent).toBe(label);
+      await waitFor(() => expect(scope.textContent).toBe(label));
       expect(single(only(server, "options.list")).query.scopeKind).toBe("team");
-      openCombobox("Scope");
+      await openPlaces(user, "linear");
+      await screen.findByRole("option", { name: "Web" });
       expect(
         screen.getAllByRole("option").map((option) => option.textContent),
       ).toEqual([label, "Core", "Web"]);
-      chooseOption(label);
+      await choosePlace(user, "linear", label);
 
       await user.click(
         screen.getByRole("checkbox", { name: "Issue resolved" }),
@@ -947,13 +842,12 @@ describe("Add by hand", () => {
       const user = userEvent.setup();
       mount(server, { ...BASE, services: [LINEAR_ALL] });
       const scope = await scopeLoaded("Linear");
-      if (read === "loading") {
-        expect(
-          screen.getByTestId("bot-trigger-scope-loading-linear"),
-        ).toBeTruthy();
-      } else {
-        await screen.findByText("Couldn't load teams.");
-      }
+      await openPlaces(user, "linear");
+      expect(
+        await screen.findByText(
+          read === "loading" ? "Loading teams" : "Couldn't load teams",
+        ),
+      ).toBeTruthy();
       expect(scope.textContent).toBe("All teams");
 
       await user.click(
@@ -985,7 +879,7 @@ describe("Add by hand", () => {
     });
     await user.click(event);
     expect(saveGateText()).toBe("blocked");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
 
     await user.click(event);
     expect(saveGateText()).toBe("open");
@@ -997,25 +891,22 @@ describe("Add by hand", () => {
       name: "ends up empty",
       change: { options: [] },
       status: "No teams available. Check your access.",
-      picker: undefined,
+      control: null,
     },
     {
       name: "fails to load",
       change: { optionsFailure: { kind: "unavailable" } },
-      status: "Couldn't load teams.",
-      picker: "Choose a team",
+      status: "Couldn't load teams",
+      control: "team:1",
     },
   ] as const)(
     "keeps Save off for a chosen place when the list then $name",
-    async ({ change, status, picker }) => {
+    async ({ change, status, control }) => {
       const server = createServer({ options: TEAMS });
       const user = userEvent.setup();
       const queryClient = mount(server, { ...BASE, services: [LINEAR_ALL] });
       await scopeLoaded("Linear");
-      await waitFor(() => {
-        openCombobox("Scope");
-        chooseOption("Core");
-      });
+      await choosePlace(user, "linear", "Core");
       await user.click(
         screen.getByRole("checkbox", { name: "Issue resolved" }),
       );
@@ -1028,12 +919,18 @@ describe("Add by hand", () => {
         });
       });
 
-      await screen.findByText(status);
-      expect(
-        screen.queryByRole("combobox", { name: "Scope" })?.textContent,
-      ).toBe(picker);
+      if (control === null) {
+        expect(await screen.findByText(status)).toBeTruthy();
+        expect(screen.queryByTestId("bot-trigger-scope-linear")).toBeNull();
+      } else {
+        await waitFor(() => {
+          expect(placeControl("linear").textContent).toBe(control);
+        });
+        await openPlaces(user, "linear");
+        expect(screen.getByText(status)).toBeTruthy();
+      }
       expect(saveGateText()).toBe("blocked");
-      expect(saveButton().disabled).toBe(true);
+      expect(nothingCanBeSent()).toBe(true);
     },
   );
 
@@ -1059,7 +956,7 @@ describe("Add by hand", () => {
 
     await waitFor(() => expect(scope.textContent).toBe(shown));
     expect(saveGateText()).toBe("open");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.create")).toHaveLength(0);
   });
 
@@ -1084,32 +981,24 @@ describe("Triggers reconnect", () => {
     const { rerender } = renderTriggers(server, {
       ...BASE,
       services: [LINEAR_DISCONNECTED],
-      editStoredRows: false,
     });
 
     const service = await screen.findByTestId("bot-trigger-service-linear");
     expect(within(service).getByText("Push")).not.toBeNull();
     expect(
-      controlDisabled(within(service).getByRole("button", { name: "Edit" })),
+      controlDisabled(
+        within(service).getByRole("button", { name: "Edit repo:1" }),
+      ),
     ).toBe(true);
     expect(screen.getByRole("button", { name: "Connect Linear" })).toBeTruthy();
-    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
-    expect(saveButton().disabled).toBe(true);
+    expect(screen.queryByTestId("bot-trigger-scope-linear")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(only(server, "options.list")).toHaveLength(0);
     expect(only(server, "bindings.create")).toHaveLength(0);
 
-    rerender({ ...BASE, editStoredRows: false });
+    rerender(BASE);
 
-    const reconnectedService = await screen.findByTestId(
-      "bot-trigger-service-linear",
-    );
-    const editAfterReconnect = within(reconnectedService).getByRole("button", {
-      name: "Edit",
-    });
-    await waitFor(() =>
-      expect(controlDisabled(editAfterReconnect)).toBe(false),
-    );
-    await user.click(editAfterReconnect);
+    await openEdit(user, "Repo One");
     const retained = await screen.findByTestId("bot-trigger-kind-b1-push");
     expect(isChecked(retained)).toBe(true);
     expect(controlDisabled(retained)).toBe(false);
@@ -1130,7 +1019,7 @@ describe("Triggers reconnect", () => {
     const service = await screen.findByTestId("bot-trigger-service-linear");
     expect(within(service).getByText("Push")).not.toBeNull();
     expect(
-      controlDisabled(within(service).getByRole("button", { name: "Edit" })),
+      controlDisabled(within(service).getByRole("button", { name: /^Edit / })),
     ).toBe(true);
     server.state.bindings = [];
     await act(async () => {
@@ -1159,22 +1048,18 @@ describe("Triggers reconnect", () => {
     readonly service: BotTriggerServiceAdvertisement;
     readonly binding: ConnectorBindingDetails;
     readonly visible: boolean;
-    /** The row of the list pressed to draw the card; null presses none. */
-    readonly opens: string | null;
   }>([
     {
       name: "a Sentry row from S1 is hidden under connected S2",
       service: { ...SENTRY, installKey: "S2" },
       binding: SENTRY_ROW,
       visible: false,
-      opens: "Sentry",
     },
     {
       name: "a server-returned Sentry row stays disabled on its disconnected card",
       service: { ...SENTRY, installKey: null, connected: false },
       binding: SENTRY_ROW,
       visible: true,
-      opens: null,
     },
     {
       name: "an old GitHub row stays hidden on its disconnected card",
@@ -1186,29 +1071,24 @@ describe("Triggers reconnect", () => {
       },
       binding: GITHUB_ROW,
       visible: false,
-      opens: null,
     },
-  ])("$name", async ({ service, binding, visible, opens }) => {
+  ])("$name", async ({ service, binding, visible }) => {
     const server = createServer({ bindings: [binding] });
     mount(server, { ...BASE, services: [service] });
 
-    const list = await showServices();
-    if (opens !== null) {
-      fireEvent.click(within(list).getByRole("button", { name: opens }));
-    }
+    await showServices();
     const card = screen.queryByTestId(
       `bot-trigger-service-${service.provider}`,
     );
-    const row = screen.queryByTestId(`bot-trigger-kind-${binding.id}-push`);
     if (!visible) {
-      expect(card === null).toBe(opens === null);
-      expect(row).toBeNull();
+      expect(card).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
       return;
     }
     if (card === null) throw new Error("expected the stored row's card");
     expect(within(card).getByText("Push")).not.toBeNull();
     expect(
-      controlDisabled(within(card).getByRole("button", { name: "Edit" })),
+      controlDisabled(within(card).getByRole("button", { name: /^Edit / })),
     ).toBe(true);
   });
 
@@ -1231,28 +1111,18 @@ describe("Triggers reconnect", () => {
     const user = userEvent.setup();
     const { queryClient, rerender } = renderTriggers(server, {
       ...BASE,
-      editStoredRows: false,
     });
     const channelsKey = botConnectorQueryKeys.channels(
       readScope(server.client),
       BOT,
     );
     queryClient.setQueryData(channelsKey, []);
-    const service = await screen.findByTestId("bot-trigger-service-linear");
-    const editBeforeDisconnect = within(service).getByRole("button", {
-      name: "Edit",
-    });
-    await waitFor(() =>
-      expect(controlDisabled(editBeforeDisconnect)).toBe(false),
-    );
-    await user.click(editBeforeDisconnect);
-    await screen.findByTestId("bot-trigger-kind-b1-push");
+    await openEdit(user, "Repo One");
     expect(only(server, "bindings.list")).toHaveLength(1);
     fireEvent.change(branchInput(), { target: { value: "topic" } });
 
     rerender({
       ...BASE,
-      editStoredRows: false,
       services: [LINEAR_DISCONNECTED],
     });
 
@@ -1260,12 +1130,7 @@ describe("Triggers reconnect", () => {
       expect(only(server, "bindings.list")).toHaveLength(2);
     });
     expect(
-      controlDisabled(
-        within(screen.getByTestId("bot-trigger-service-linear")).getByRole(
-          "button",
-          { name: "Edit" },
-        ),
-      ),
+      controlDisabled(screen.getByRole("button", { name: /^Edit / })),
     ).toBe(true);
     expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
     expect(queryClient.getQueryState(channelsKey)?.isInvalidated).toBe(true);
@@ -1273,15 +1138,8 @@ describe("Triggers reconnect", () => {
     expect(only(server, "bindings.create")).toHaveLength(0);
     expect(only(server, "bindings.remove")).toHaveLength(0);
 
-    rerender({ ...BASE, editStoredRows: false });
-    const reconnectedService = await screen.findByTestId(
-      "bot-trigger-service-linear",
-    );
-    const edit = within(reconnectedService).getByRole("button", {
-      name: "Edit",
-    });
-    await waitFor(() => expect(controlDisabled(edit)).toBe(false));
-    await user.click(edit);
+    rerender(BASE);
+    await screen.findByRole("group", { name: "Edit Linear trigger" });
     expect(branchInput().value).toBe("topic");
   });
 
@@ -1290,53 +1148,32 @@ describe("Triggers reconnect", () => {
     const user = userEvent.setup();
     const { rerender } = renderTriggers(server, {
       ...BASE,
-      editStoredRows: false,
     });
-    const service = await screen.findByTestId("bot-trigger-service-linear");
-    const edit = within(service).getByRole("button", { name: "Edit" });
-    await waitFor(() => expect(controlDisabled(edit)).toBe(false));
-    await user.click(edit);
-    await screen.findByTestId("bot-trigger-kind-b1-push");
+    await openEdit(user, "Repo One");
     fireEvent.change(branchInput(), { target: { value: "topic" } });
     expect(saveButton().disabled).toBe(false);
 
     rerender({
       ...BASE,
-      editStoredRows: false,
       services: [LINEAR_DISCONNECTED],
     });
 
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
     });
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(0);
     expect(
-      controlDisabled(
-        within(screen.getByTestId("bot-trigger-service-linear")).getByRole(
-          "button",
-          { name: "Edit" },
-        ),
-      ),
+      controlDisabled(screen.getByRole("button", { name: /^Edit / })),
     ).toBe(true);
     expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
 
     rerender({
       ...BASE,
-      editStoredRows: false,
       services: [LINEAR_L2],
     });
 
-    const reconnectedService = await screen.findByTestId(
-      "bot-trigger-service-linear",
-    );
-    const editAfterReconnect = within(reconnectedService).getByRole("button", {
-      name: "Edit",
-    });
-    await waitFor(() =>
-      expect(controlDisabled(editAfterReconnect)).toBe(false),
-    );
-    await user.click(editAfterReconnect);
+    await screen.findByRole("group", { name: "Edit Linear trigger" });
     expect(branchInput().value).toBe("topic");
     await waitFor(() => {
       expect(saveButton().disabled).toBe(false);
@@ -1358,8 +1195,7 @@ describe("Triggers reconnect", () => {
     const user = userEvent.setup();
     const { rerender } = renderTriggers(server, BASE);
     await scopeLoaded("Linear");
-    openCombobox("Scope");
-    chooseOption("Repo One");
+    await choosePlace(user, "linear", "Repo One");
     expect(saveButton().disabled).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: "Push" }));
     fireEvent.change(branchInput(), { target: { value: "main" } });
@@ -1370,8 +1206,7 @@ describe("Triggers reconnect", () => {
     expect(saveGateText()).toBe("open");
     await scopeLoaded("Linear");
     expect(saveButton().disabled).toBe(true);
-    openCombobox("Scope");
-    chooseOption("Repo One");
+    await choosePlace(user, "linear", "Repo One");
     expect(saveButton().disabled).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: "Push" }));
     fireEvent.change(branchInput(), { target: { value: "main" } });
@@ -1397,7 +1232,7 @@ describe("Triggers reconnect", () => {
       BOT,
     );
     queryClient.setQueryData(channelsKey, []);
-    await screen.findByTestId("bot-trigger-kind-b1-push");
+    await screen.findByRole("button", { name: "Edit Repo One" });
     server.state.listHold = hold;
 
     rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
@@ -1508,27 +1343,31 @@ describe("Triggers parameter labels", () => {
     const user = userEvent.setup();
     mount(server, { ...BASE, services });
 
+    await openEdit(user, "project:ENG");
     expect(
-      await screen.findByRole("textbox", { name: "Assignee account IDs" }),
+      screen.getByRole("textbox", { name: "Assignee account IDs" }),
     ).toHaveProperty("value", "acc-1");
     expect(screen.getByRole("textbox", { name: "New status" })).toHaveProperty(
       "value",
       "Done",
     );
+    await cancelForm(user);
 
-    // A ticked event keeps its service on screen while the next one is opened.
-    for (const [service, event] of [
-      ["Linear", "Issue updated"],
-      ["PagerDuty", "Incident triggered"],
-      ["Sentry", "Issue created"],
+    for (const [service, event, label] of [
+      ["Linear", "Issue updated", "State type"],
+      ["PagerDuty", "Incident triggered", "Urgency"],
     ]) {
       const trigger = await openService(service);
       await user.click(within(trigger).getByRole("checkbox", { name: event }));
+      expect(screen.getByRole("textbox", { name: label })).toBeTruthy();
+      await cancelForm(user);
     }
 
-    for (const label of ["State type", "Urgency", "Level", "Rule", "Emoji"]) {
-      expect(screen.getByRole("textbox", { name: label })).toBeTruthy();
-    }
+    // Sentry's new trigger starts with "Issue created" ticked.
+    await openService("Sentry");
+    expect(screen.getByRole("button", { name: /^Level: / })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Rule: / })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Emoji" })).toBeTruthy();
   });
 
   it("formats unknown parameter keys into words without uppercasing substrings of words", async () => {

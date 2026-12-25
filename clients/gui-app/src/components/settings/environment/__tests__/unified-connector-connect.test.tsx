@@ -49,6 +49,7 @@ import {
   type ConnectorRuntime,
   type ReturnView,
 } from "../connector-return-broker";
+import { ConnectorAttempt } from "../connector-attempt";
 import { ConnectorReturnControls } from "../connector-return-controls";
 import type { GithubChoice } from "../connector-selection";
 import { useConnectorReturn } from "../use-connector-return";
@@ -70,6 +71,7 @@ const AUTHORIZE_URLS = new Map<string, string>([
     "https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=1",
   ],
   ["github", GITHUB_AUTHORIZE_URL],
+  ["sentry", "https://sentry.io/oauth/authorize/?client_id=1"],
 ]);
 
 /** The provider's own supported authorization page; MCP names its vetted endpoint. */
@@ -208,6 +210,8 @@ interface WireState {
   attemptId: string;
   phaseId: string;
   phaseNumber: number;
+  /** Whose authorization page a new launch link names. */
+  provider: string;
   serviceReads: number;
   previewRequests: number;
   previewCompletions: number;
@@ -426,6 +430,7 @@ const routeStart: WireRoute = ({ path }, state) => {
   if (unreadable)
     return { status: unreadable.status, text: JSON.stringify(unreadable.body) };
   const provider = path.split("/").at(-2) ?? "";
+  state.provider = provider;
   return envelope(
     state,
     state.options.startResults?.get(provider) ??
@@ -513,14 +518,14 @@ const routeRelaunch: WireRoute = ({ path }, state) => {
   const { relaunchAnswer, relaunchGate } = state.options;
   if (relaunchGate)
     return relaunchGate.then(() =>
-      envelope(state, authorizeFor("slack"), state.phaseId),
+      envelope(state, authorizeFor(state.provider), state.phaseId),
     );
   if (relaunchAnswer)
     return {
       status: relaunchAnswer.status,
       text: JSON.stringify(relaunchAnswer.body),
     };
-  return envelope(state, authorizeFor("slack"), state.phaseId);
+  return envelope(state, authorizeFor(state.provider), state.phaseId);
 };
 
 const routeChoose: WireRoute = ({ path }, state) =>
@@ -600,6 +605,7 @@ function harness(options: Partial<HarnessOptions>): Harness {
     attemptId: ATTEMPT_ID,
     phaseId: PHASE_ID,
     phaseNumber: 0,
+    provider: "slack",
     serviceReads: 0,
     previewRequests: 0,
     previewCompletions: 0,
@@ -2640,6 +2646,23 @@ describe("unified connector return broker", () => {
       test.requests.filter(({ path }) => path.endsWith("/start")),
     ).toHaveLength(1);
   });
+
+  it("resolves cancelAndWait false when Cancel fails, and true once the attempt is cancelled", async () => {
+    const options = { cancelFails: true };
+    const test = harness(options);
+    await beginConnector(test.press, test.runtime);
+    const first = returnView(key);
+    if (first === null) throw new Error("attempt was not started");
+
+    expect(await returnActions(first).cancelAndWait()).toBe(false);
+    expect(returnView(key)?.state).toEqual({ kind: "cancel-retry" });
+
+    options.cancelFails = false;
+    const retry = returnView(key);
+    if (retry === null) throw new Error("attempt disappeared");
+    expect(await returnActions(retry).cancelAndWait()).toBe(true);
+    expect(returnView(key)).toBeNull();
+  });
 });
 
 describe("a claim the server has yet to decide", () => {
@@ -2829,6 +2852,169 @@ describe("a claim the server has yet to decide", () => {
     await advance(3_000);
     expect(screen.getByRole("status").textContent).toBe("Waiting for Slack");
     expect(statusSeconds(test)).toEqual([3, 6, 9]);
+  });
+});
+
+describe("Sentry's second approval in the same browser trip", () => {
+  const WAITING = { kind: "waiting" };
+  const APPROVED_ONCE = { kind: "waiting", workspaceLabel: "Acme" };
+  const FIRST = "Waiting for Sentry";
+  const SECOND = "One more approval in your browser · Acme";
+  const sentry: EnvironmentConnectorSummary = {
+    ...row,
+    catalogueId: "sentry",
+  };
+
+  function SentryRow() {
+    const view = useConnectorReturn(ENVIRONMENT_ID, "sentry", null);
+    return view === null ? null : (
+      <ConnectorAttempt
+        view={view}
+        title="Sentry"
+        catalogueId="sentry"
+        bots={null}
+      />
+    );
+  }
+
+  function line(): string | null {
+    return (
+      document.querySelector('[data-connector-status="Sentry"]')?.textContent ??
+      null
+    );
+  }
+
+  function expectWaysOn(): void {
+    screen.getByRole("button", { name: "Having trouble?" });
+    screen.getByRole("button", { name: "Cancel" });
+  }
+
+  /** Picks one of the other ways on, and lets what it sends be answered. */
+  async function fromTroubleMenu(item: string): Promise<void> {
+    fireEvent.keyDown(screen.getByRole("button", { name: "Having trouble?" }), {
+      key: "Enter",
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: item }));
+    await advance(0);
+  }
+
+  /** A started Sentry attempt and its row, with the clock at zero. */
+  async function startedSentry(
+    wire: { -readonly [K in keyof HarnessOptions]?: HarnessOptions[K] },
+    copyLaunch: ConnectorRuntime["copyLaunch"] | null,
+  ) {
+    vi.useFakeTimers({ now: 0 });
+    wire.row = sentry;
+    wire.capabilities = { ...DEFAULT_CAPABILITIES, providers: ["sentry"] };
+    const test = harness(wire);
+    await beginConnector(
+      { ...test.press, name: "Sentry" },
+      copyLaunch === null ? test.runtime : { ...test.runtime, copyLaunch },
+    );
+    render(<SentryRow />);
+    return test;
+  }
+
+  it("says one more approval once a read by itself names the workspace, until the phase moves on", async () => {
+    const wire: { -readonly [K in keyof HarnessOptions]?: HarnessOptions[K] } =
+      { statusResult: WAITING };
+    const test = await startedSentry(wire, null);
+
+    await advance(3_000);
+    expect(line()).toBe(FIRST);
+    expectWaysOn();
+
+    wire.statusResult = APPROVED_ONCE;
+    await advance(3_000);
+    expect(line()).toBe(SECOND);
+    expectWaysOn();
+    expect(statusSeconds(test)).toEqual([3, 6]);
+
+    // A status that names a new phase and no workspace.
+    wire.statusResult = WAITING;
+    wire.statusPhaseId = "99999999-9999-4999-8999-999999999999";
+    await advance(3_000);
+    expect(line()).toBe(FIRST);
+  });
+
+  it("keeps the second approval's line when Open again names a new phase", async () => {
+    const test = await startedSentry({ statusResult: APPROVED_ONCE }, null);
+    await advance(3_000);
+    expect(line()).toBe(SECOND);
+
+    await fromTroubleMenu("Open again");
+
+    expect(line()).toBe(SECOND);
+    expect(
+      test.writes.filter((write) => write.startsWith("open:")),
+    ).toHaveLength(2);
+    // No read has followed the one before the press.
+    expect(statusSeconds(test)).toEqual([3]);
+  });
+
+  it("keeps the line through a status read that fails, and reads again", async () => {
+    const statusFailures: Array<"lost" | "unavailable"> = [];
+    const test = await startedSentry(
+      { statusResult: APPROVED_ONCE, statusFailures },
+      null,
+    );
+    await advance(3_000);
+    expect(line()).toBe(SECOND);
+
+    statusFailures.push("lost", "unavailable");
+    await advance(3_000);
+    expect(line()).toBe(SECOND);
+    await advance(3_000);
+    expect(line()).toBe(SECOND);
+    await advance(3_000);
+
+    expect(statusSeconds(test)).toEqual([3, 6, 9, 12]);
+    expectWaysOn();
+  });
+
+  it("reads nothing by itself while the line about a failed copy stands", async () => {
+    const test = await startedSentry(
+      { statusResult: APPROVED_ONCE },
+      async (nonce) => {
+        await nonce;
+        throw new Error("The clipboard refused.");
+      },
+    );
+
+    await fromTroubleMenu("Copy link");
+    const failed = "Couldn't connect. Try again.";
+    expect(screen.getByRole("alert").textContent).toBe(failed);
+    await advance(60_000);
+
+    expect(screen.getByRole("alert").textContent).toBe(failed);
+    expect(statusSeconds(test)).toEqual([]);
+  });
+
+  it("shows the second approval at once on a trip restored after a restart", async () => {
+    const test = harness({ row: sentry, statusResult: APPROVED_ONCE });
+    const saved = slackRecord(ATTEMPT_ID, expiry());
+    test.store.records.set(ATTEMPT_ID, {
+      ...saved,
+      provider: "sentry",
+      selection: { ...saved.selection, catalogueId: "sentry" },
+    });
+
+    await restoreConnectorReturns(test.runtime, test.press.cloud);
+    render(<SentryRow />);
+
+    expect(line()).toBe(SECOND);
+  });
+
+  it("leaves a waiting Slack trip unread until a press or a focus", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const test = harness({ statusResult: APPROVED_ONCE });
+    await beginConnector(test.press, test.runtime);
+    render(<ReturnPanel catalogueId="slack" />);
+
+    await advance(60_000);
+
+    expect(screen.getByRole("status").textContent).toBe("Waiting for Slack");
+    expect(statusSeconds(test)).toEqual([]);
   });
 });
 
@@ -4005,6 +4191,27 @@ async function startedSlack(options: Partial<HarnessOptions>) {
   };
   return { test, wire, attemptId, view, startedOnce };
 }
+
+describe("a trip that a waiting bot started", () => {
+  it("names the bot to the server and leaves it out of the saved attempt", async () => {
+    const test = harness({});
+    await beginConnector(
+      {
+        ...test.press,
+        target: { kind: "service", row, waitingBot: "bot-chat" },
+      },
+      test.runtime,
+    );
+
+    expect(sentTo(test, "/prepare")[0].body).toHaveProperty(
+      "selection.botChatId",
+      "bot-chat",
+    );
+    // An older app must still read its saved list after a rollback.
+    const [saved] = test.store.records.values();
+    expect(saved.selection).not.toHaveProperty("botChatId");
+  });
+});
 
 describe("Not an admin? and Start again", () => {
   it("cancels this attempt and starts exactly one new one", async () => {

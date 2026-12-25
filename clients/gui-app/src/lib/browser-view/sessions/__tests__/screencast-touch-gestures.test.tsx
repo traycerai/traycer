@@ -1582,6 +1582,118 @@ describe("copies in flight", () => {
   );
 });
 
+describe("a cut sent before another viewer took the tab", () => {
+  /**
+   * A cut and then a copy are sent, and the tab is taken. The copy fails there
+   * and then; its report is the signal that the takeover has been handled.
+   */
+  async function takenWhileCutting() {
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    const writes: ClipboardItem[] = [];
+    stubClipboard({
+      write: async (items) => {
+        writes.push(...items);
+        await items[0].getType("text/plain");
+      },
+    });
+    let toasted: () => void = () => undefined;
+    const nextTold = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        toasted = resolve;
+      });
+    const error = vi.spyOn(toast, "error").mockImplementation(() => {
+      toasted();
+      return "toast";
+    });
+    const mounted = mountPhone();
+    mounted.controller.chooseTouchMenuAction("cut");
+    mounted.controller.chooseTouchMenuAction("copy");
+    const [cut] = framesOf(mounted, "touchMenuAction");
+
+    const copyFailed = nextTold();
+    mounted.controller.noteArmDisplaced();
+    await copyFailed;
+    await expect(writes[1].getType("text/plain")).rejects.toThrow();
+    expect(error).toHaveBeenCalledExactlyOnceWith("Could not copy text");
+
+    const cutText = async (): Promise<string> =>
+      (await writes[0].getType("text/plain")).text();
+    return { mounted, cut, cutText, error, nextTold };
+  }
+
+  it("writes the text the host still answers with, and tells nobody", async () => {
+    const { mounted, cut, cutText, error } = await takenWhileCutting();
+
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(cut, "word"));
+
+    expect(await cutText()).toBe("word");
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(mounted.fieldConflicts.filter(Boolean)).toEqual([]);
+  });
+
+  it("tells the person once when the host answers null", async () => {
+    const { mounted, cut, cutText, error, nextTold } =
+      await takenWhileCutting();
+    const told = nextTold();
+
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(cut, null));
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(cut, null));
+    await told;
+
+    await expect(cutText()).rejects.toThrow();
+    expect(error).toHaveBeenCalledTimes(2);
+  });
+
+  it("still writes the text, once, after the viewer took the tab back", async () => {
+    const { mounted, cut, cutText, error } = await takenWhileCutting();
+    armViaGesture(mounted, 2);
+
+    mounted.controller.noteTouchGestureFrame(clipboardAnswer(cut, "word"));
+
+    expect(await cutText()).toBe("word");
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      ending: "the host ends the viewer",
+      end: (mounted: MountedController) => {
+        mounted.controller.noteViewerEnded();
+      },
+    },
+    {
+      ending: "a new stream opens over the open one",
+      end: (mounted: MountedController) => {
+        mounted.controller.noteStreamOpened(false);
+      },
+    },
+    {
+      ending: "the stream is lost and redials",
+      end: (mounted: MountedController) => {
+        mounted.controller.noteStreamLost(true);
+      },
+    },
+    {
+      ending: "the stream is lost for good",
+      end: (mounted: MountedController) => {
+        mounted.controller.noteStreamLost(false);
+      },
+    },
+  ])(
+    "stops waiting and tells the person once when $ending",
+    async ({ end }) => {
+      const { mounted, cutText, error, nextTold } = await takenWhileCutting();
+      const told = nextTold();
+
+      end(mounted);
+      await told;
+
+      await expect(cutText()).rejects.toThrow();
+      expect(error).toHaveBeenCalledTimes(2);
+    },
+  );
+});
+
 describe("a host without 2.8", () => {
   it("sends no touch frame and touches no clipboard", () => {
     const mounted = mountPhone();

@@ -235,6 +235,7 @@ function mountSubmit(args: {
       queueEditTargetId: null,
       // The gate is off by default in these fixtures: most predate it and
       // assert the inline behaviour, which is what `false` preserves exactly.
+      supplyFiles: () => null,
       getDraftBlobBridgeSupported: () => args.draftBlobBridgeSupported ?? false,
     }),
   );
@@ -722,6 +723,7 @@ function mountSubmitRerenderable(initial: {
         // the getter from the render it started in, and read that render's
         // value forever. The point of a store-bound getter is that its
         // identity never changes and its ANSWER does.
+        supplyFiles: () => null,
         getDraftBlobBridgeSupported: bridgeSource.read,
       }),
     {
@@ -1082,6 +1084,7 @@ describe("useChatComposerSubmit draft images - /btw re-inlines before forking", 
         onSideChat,
         targetHostId: GATE_HOST,
         queueEditTargetId: null,
+        supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => true,
       }),
     );

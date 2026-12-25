@@ -427,13 +427,10 @@ function rootByteCost(hash: string, declared: Map<string, number>): number {
 }
 
 /**
- * Current usage: every hash the sweep would REFUSE to collect, charged once.
- *
- * The root union and the usage sum have to be the same set, and for a long time
- * they were not: roots included the extra registrants, usage counted only
- * landing drafts and live runtimes. So bytes an extra root was protecting were
- * free, and admission - which skips a candidate that is already a root - handed
- * out the same allowance twice.
+ * Current usage: every image hash the sweep would REFUSE to collect, charged
+ * once. An image root left out of this sum would be free, and admission - which
+ * skips a candidate that is already a root - would hand out the same allowance
+ * twice. Attached files are kept and not charged.
  */
 function referencedBytesOverRoots(
   liveRoots: ReadonlySet<string>,

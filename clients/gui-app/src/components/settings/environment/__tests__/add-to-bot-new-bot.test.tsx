@@ -250,6 +250,7 @@ describe("making a new bot from Add to a bot", () => {
           title="Add Linear to a bot"
           environmentId="env-linear"
           newBotMessage={newBotMessage("linear")}
+          triggersOn={null}
           variant="default"
           size="default"
         />

@@ -38,6 +38,7 @@ import {
 } from "../../src/framework/versioned-stream-rpc";
 import { authRecordRegistry } from "../../src/auth/registry";
 import { commonRecordRegistry } from "../../src/common/registry";
+import { desktopMainStreamRpcRegistry } from "../../src/host/desktop-main-streams";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
@@ -89,6 +90,14 @@ export const STATIC_REGISTRIES: readonly StaticRegistry[] = [
     name: "hostStreamRpcRegistry",
     sourceFile: "src/host/registry.ts",
     registry: hostStreamRpcRegistry,
+  },
+  {
+    // The streams the desktop's main process opens itself, from the same
+    // definitions `hostStreamRpcRegistry` holds.
+    kind: "stream-rpc",
+    name: "desktopMainStreamRpcRegistry",
+    sourceFile: "src/host/desktop-main-streams.ts",
+    registry: desktopMainStreamRpcRegistry,
   },
   {
     kind: "record",

@@ -85,6 +85,15 @@ function createForegroundNotificationDisplayChannel(): ForegroundNotificationDis
   };
 }
 
+function reportNotificationClickListening(listening: boolean): void {
+  void invokeRunnerHost(
+    RunnerHostInvoke.notificationClickListening,
+    listening,
+  ).catch(() => {
+    console.warn("[preload] notification click listening report failed");
+  });
+}
+
 export interface SupportBridgeSurface {
   openExternalLink(url: string): Promise<void>;
   getRegisteredUrlSchemes(
@@ -204,8 +213,19 @@ export function buildSupportBridge(
           feedOccurrences,
           senderMark,
         ) as Promise<DesktopNotificationShowOutcome>,
-      onClick: (handler) =>
-        subscribe<unknown>(RunnerHostEvent.notificationClick, handler),
+      onClick: (handler) => {
+        const subscription = subscribe<unknown>(
+          RunnerHostEvent.notificationClick,
+          handler,
+        );
+        reportNotificationClickListening(true);
+        return {
+          dispose: () => {
+            subscription.dispose();
+            reportNotificationClickListening(false);
+          },
+        };
+      },
       onForegroundDisplay: (handler) =>
         foregroundNotificationDisplays.subscribe(handler),
     },

@@ -8,20 +8,19 @@ export interface BotConnectorOptionsScope {
   readonly scopeKind: string;
 }
 
-/** One or more places' numbers in a counts read. */
-export type BotConnectorCountsScope =
-  | {
-      readonly provider: string;
-      readonly installKey: string;
-      readonly want: string;
-      readonly scopeKey: string;
-    }
-  | {
-      readonly provider: string;
-      readonly installKey: string;
-      readonly want: string;
-      readonly scopeKeys: readonly string[];
-    };
+/** What a counts read asks: one number for some scopes of one install. */
+export interface BotConnectorCountsScope {
+  readonly provider: string;
+  readonly installKey: string;
+  readonly scopeKeys: readonly string[];
+  readonly want: string;
+  readonly levels?: readonly string[] | undefined;
+}
+
+function compareText(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
+}
 
 /**
  * Whose reads a key holds: the client they went through (a session's client
@@ -51,6 +50,10 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
+const taskChatServicesPrefix = [
+  "bot-connector-settings",
+  "task-chat-services",
+] as const;
 
 /**
  * Keys for a bot's connector settings on traycer-server. Every read is keyed
@@ -109,16 +112,19 @@ export const botConnectorQueryKeys = {
   counts: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
-    counts: BotConnectorCountsScope,
+    asked: BotConnectorCountsScope,
   ): readonly unknown[] => [
     "bot-connector-settings",
     "counts",
     ...scopeParts(scope),
     ...botParts(bot),
-    counts.provider,
-    counts.installKey,
-    counts.want,
-    "scopeKey" in counts ? counts.scopeKey : counts.scopeKeys,
+    asked.provider,
+    asked.installKey,
+    asked.want,
+    asked.scopeKeys,
+    asked.levels === undefined || asked.levels.length === 0
+      ? null
+      : [...new Set(asked.levels)].sort(compareText),
   ],
   mentions: (
     scope: BotConnectorReadScope,
@@ -164,6 +170,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  /** The chat services of every bot of a task. */
+  taskChatServices: (
+    scope: BotConnectorReadScope,
+    taskId: string,
+  ): readonly unknown[] => [
+    ...taskChatServicesPrefix,
+    ...scopeParts(scope),
+    taskId,
+  ],
   slackApp: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -172,6 +187,29 @@ export const botConnectorQueryKeys = {
     "slack-app",
     ...scopeParts(scope),
     ...botParts(bot),
+  ],
+  chatServices: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "chat-services",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  /** `set`: what somebody set or asked for. `all`: every place and thread. */
+  places: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    view: "set" | "all",
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "places",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
+    view,
   ],
   /** Every service's audience, which an older server answers as one. */
   audiences: (
@@ -240,14 +278,25 @@ export function isBotConnectorRead(
   scope: BotConnectorReadScope,
   bot: ConnectorBotKey,
 ): boolean {
-  const owner =
-    queryKey[1] === usagePrefix[1]
-      ? scopeParts(scope)
-      : [...scopeParts(scope), ...botParts(bot)];
   return (
     queryKey[0] === "bot-connector-settings" &&
-    owner.every((part, index) => queryKey[index + 2] === part)
+    readOwner(queryKey[1], scope, bot).every(
+      (part, index) => queryKey[index + 2] === part,
+    )
   );
+}
+
+/** What a read of `kind` that shows `bot` names after its kind. */
+function readOwner(
+  kind: unknown,
+  scope: BotConnectorReadScope,
+  bot: ConnectorBotKey,
+): readonly unknown[] {
+  if (kind === usagePrefix[1]) return scopeParts(scope);
+  if (kind === taskChatServicesPrefix[1]) {
+    return [...scopeParts(scope), bot.taskId];
+  }
+  return [...scopeParts(scope), ...botParts(bot)];
 }
 
 /** The reads that show which GitLab projects reach a bot, for every bot. */
@@ -311,6 +360,11 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.slackApp",
       hashAppQueryKey(botConnectorQueryKeys.slackApp(scope, bot)),
     ] as const,
+  writeChatService: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.writeChatService",
+      hashAppQueryKey(botConnectorQueryKeys.chatServices(scope, bot)),
+    ] as const,
   saveAudience: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -335,6 +389,20 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.standing",
       hashAppQueryKey(botConnectorQueryKeys.standing(scope, bot)),
+    ] as const,
+  savePlaceLevel: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    at: { readonly place: string; readonly thread: string | null },
+  ) =>
+    [
+      "bot-connector-settings.savePlaceLevel",
+      hashAppQueryKey(
+        botConnectorQueryKeys.places(scope, bot, provider, "all"),
+      ),
+      at.place,
+      at.thread,
     ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>

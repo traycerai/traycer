@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { SentryWaitingReason } from "@traycer/protocol/environment/connector-installs";
 import type {
   ConnectorAttemptRecord,
   ConnectorReturnDelivery,
@@ -27,7 +28,8 @@ import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The real Connectors page and the real connect flow over fake server
- * answers. `?scene=` picks what is connected, `?role=viewer` who looks.
+ * answers. `?scene=` picks what is connected, `?role=viewer` who looks, and
+ * `?asked=teammate` that somebody else asked Sentry's admin.
  */
 interface ConnectorListProbe {
   readonly answer: (operation: string, answer: AttemptAnswer) => void;
@@ -75,6 +77,15 @@ const ACME_FILES = {
   args: ["-y", "@acme/files-mcp"],
   authType: "NO_AUTH",
 } as const;
+
+/** Sentry waits for Acme's admin. The link ends `hours` from now. */
+function askAdmin(reason: SentryWaitingReason, hours: number): void {
+  world.connect("slack", "Acme", 1);
+  world.askSentryAdmin(reason, "Acme", {
+    yours: query.get("asked") !== "teammate",
+    endsInMs: hours * 3_600_000,
+  });
+}
 
 /** Three services with bots that say what they listen to. */
 function listening(lastEvent: ConnectorUsageBot["lastEvent"]): void {
@@ -180,6 +191,17 @@ const SCENES: Readonly<Record<string, () => void>> = {
   },
   twoTrips: () => {
     world.oneTrip = false;
+  },
+  sentryAsked: () => askAdmin("sentry_admin_requested", 24),
+  sentryLinkEnded: () => askAdmin("sentry_admin_link_ended", -1),
+  sentryApproved: () => askAdmin("sentry_admin_approved", 0),
+  sentryLost: () => {
+    world.connect("slack", "Acme", 1);
+    world.loseSentry("Acme", 1);
+  },
+  sentryApprovalEnded: () => {
+    world.connect("slack", "Acme", 1);
+    world.endSentryApproval("Acme", 1);
   },
   unreadBots: () => {
     world.connect("slack", "Acme", 3);

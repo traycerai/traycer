@@ -1,19 +1,26 @@
 import type { ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import {
   CONNECTOR_COUNT_LIMIT,
   CONNECTOR_COUNT_SCOPES,
+  type ConnectorBindingDetails,
   type ConnectorBotKey,
   type ConnectorScopeCounts,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { Button } from "@/components/ui/button";
-import { useConnectorCounts } from "@/hooks/bot-connectors/use-connector-counts-query";
+import {
+  useConnectorCountsList,
+  type ConnectorCountsAsked,
+} from "@/hooks/bot-connectors/use-connector-counts-query";
 import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { useMessageTime } from "@/lib/relative-time";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 /** Every project of a Sentry organization, which the others are part of. */
 const ALL_PROJECTS = "all";
+const MAX_COUNT_LEVELS = 10;
+const MAX_IDENTIFIER_LENGTH = 255;
 
 /**
  * What a connector last sent a bot. Before the first event, how much of what
@@ -75,17 +82,9 @@ function OpenNow(props: {
 }): ReactNode {
   const { bot, installKey, bindingIds } = props;
   const bindings = useBotConnectorBindings(bot).data?.bindings ?? [];
-  const scopeKeys = countedScopes(
-    bindings
-      .filter(({ id }) => bindingIds.includes(id))
-      .map(({ scopeKey }) => scopeKey),
-  );
-  const { data: counts } = useConnectorCounts(
-    bot,
-    { provider: "sentry", installKey, scopeKeys, want: "open" },
-    scopeKeys.length <= CONNECTOR_COUNT_SCOPES,
-  );
-  const open = counts === undefined ? null : openTotal(counts);
+  const requests = countRequests(bindings, bindingIds, installKey);
+  const results = useConnectorCountsList(bot, requests, requests.length > 0);
+  const open = openTotal(results, requests);
   return open === null ? null : (
     <ChatLink taskId={bot.taskId} chatId={bot.botChatId}>
       {`${open.toLocaleString()}${open >= CONNECTOR_COUNT_LIMIT ? "+" : ""} open now`}
@@ -93,20 +92,139 @@ function OpenNow(props: {
   );
 }
 
-/** The scopes to add up: each project once, or all of them as one. */
-function countedScopes(scopeKeys: readonly string[]): string[] {
-  return scopeKeys.includes(ALL_PROJECTS)
-    ? [ALL_PROJECTS]
-    : [...new Set(scopeKeys)];
+function compareText(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
+}
+
+function triggerLevels(
+  trigger: ConnectorBindingDetails["triggers"][number],
+): readonly string[] | null {
+  const raw = trigger.parameters.levels;
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const valid = raw.filter(
+    (item): item is string =>
+      typeof item === "string" &&
+      item.length > 0 &&
+      item.length <= MAX_IDENTIFIER_LENGTH,
+  );
+  return valid.length > 0 ? valid : null;
+}
+
+function bindingLevels(
+  binding: ConnectorBindingDetails,
+): ReadonlySet<string> | null {
+  if (binding.triggers.length === 0) return null;
+  const levels = new Set<string>();
+  for (const trigger of binding.triggers) {
+    const only = triggerLevels(trigger);
+    if (only === null) return null;
+    for (const level of only) levels.add(level);
+  }
+  return levels;
+}
+
+function scopeLevelsMap(
+  bindings: readonly ConnectorBindingDetails[],
+  bindingIds: readonly string[],
+): Map<string, ReadonlySet<string> | null> {
+  const wanted = new Set(bindingIds);
+  const byScope = new Map<string, ReadonlySet<string> | null>();
+  for (const binding of bindings) {
+    if (!wanted.has(binding.id)) continue;
+    const next = bindingLevels(binding);
+    const current = byScope.get(binding.scopeKey);
+    if (current === undefined) {
+      byScope.set(binding.scopeKey, next);
+      continue;
+    }
+    if (current === null || next === null) {
+      byScope.set(binding.scopeKey, null);
+      continue;
+    }
+    byScope.set(binding.scopeKey, new Set([...current, ...next]));
+  }
+  return byScope;
+}
+
+function resolveAllScopeOverlap(
+  byScope: Map<string, ReadonlySet<string> | null>,
+): boolean {
+  if (!byScope.has(ALL_PROJECTS)) return true;
+  const allLevels = byScope.get(ALL_PROJECTS) ?? null;
+  if (allLevels === null) {
+    byScope.clear();
+    byScope.set(ALL_PROJECTS, null);
+    return true;
+  }
+  for (const [scopeKey, levels] of [...byScope.entries()]) {
+    if (scopeKey === ALL_PROJECTS) continue;
+    // Cannot subtract `all`'s levels from an unfiltered project scope without knowing every server level.
+    if (levels === null) return false;
+    const extra = new Set([...levels].filter((level) => !allLevels.has(level)));
+    if (extra.size === 0) byScope.delete(scopeKey);
+    else byScope.set(scopeKey, extra);
+  }
+  return true;
+}
+
+function countRequests(
+  bindings: readonly ConnectorBindingDetails[],
+  bindingIds: readonly string[],
+  installKey: string,
+): readonly ConnectorCountsAsked[] {
+  const byScope = scopeLevelsMap(bindings, bindingIds);
+  if (
+    !resolveAllScopeOverlap(byScope) ||
+    byScope.size === 0 ||
+    byScope.size > CONNECTOR_COUNT_SCOPES
+  ) {
+    return [];
+  }
+  const groups = new Map<
+    string,
+    { readonly levels: string[] | null; readonly scopeKeys: string[] }
+  >();
+  for (const [scopeKey, levelSet] of byScope.entries()) {
+    const levels = levelSet === null ? null : [...levelSet].sort(compareText);
+    if (levels !== null && levels.length > MAX_COUNT_LEVELS) return [];
+    const key = levels === null ? "" : JSON.stringify(levels);
+    const group = groups.get(key);
+    if (group === undefined) {
+      groups.set(key, { levels, scopeKeys: [scopeKey] });
+    } else {
+      group.scopeKeys.push(scopeKey);
+    }
+  }
+  return [...groups.values()].map(
+    ({ levels, scopeKeys }): ConnectorCountsAsked =>
+      levels === null
+        ? { provider: "sentry", installKey, scopeKeys, want: "open" }
+        : { provider: "sentry", installKey, scopeKeys, want: "open", levels },
+  );
 }
 
 /** Null while any part of it isn't known. A count stops at the limit. */
-function openTotal(counts: readonly ConnectorScopeCounts[]): number | null {
-  if (counts.length === 0) return null;
+function openTotal(
+  results: readonly UseQueryResult<readonly ConnectorScopeCounts[]>[],
+  requests: readonly ConnectorCountsAsked[],
+): number | null {
+  if (requests.length === 0 || results.length !== requests.length) {
+    return null;
+  }
   let total = 0;
-  for (const { open } of counts) {
-    if (open === null) return null;
-    total += open;
+  for (let index = 0; index < results.length; index += 1) {
+    const counts = results[index].data;
+    if (
+      counts === undefined ||
+      counts.length !== requests[index].scopeKeys.length
+    ) {
+      return null;
+    }
+    for (const { open } of counts) {
+      if (open === null) return null;
+      total += open;
+    }
   }
   return Math.min(total, CONNECTOR_COUNT_LIMIT);
 }

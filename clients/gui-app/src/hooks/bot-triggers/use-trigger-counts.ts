@@ -5,21 +5,16 @@ import {
 } from "@tanstack/react-query";
 import {
   CONNECTOR_COUNT_LIMIT,
-  CONNECTOR_COUNT_SCOPES,
   type ConnectorBotKey,
   type ConnectorCountsQuery,
   type ConnectorScopeCounts,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
-  retryBotConnectorRead,
-  sendBotConnectorRead,
-  useBotConnectorViewer,
-  type BotConnectorViewer,
-} from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { signInReadMeta } from "@/lib/auth/sign-in-moves";
-import { hashAppQueryKey } from "@/lib/query/query-key-hash";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
+  connectorCountsQueryOptions,
+  COUNTS_STALE_MS,
+} from "@/hooks/bot-connectors/use-connector-counts-query";
 
 /** The connection whose numbers are asked for, by the bot that asks. */
 export type TriggerCountSource = {
@@ -28,60 +23,13 @@ export type TriggerCountSource = {
   readonly installKey: string;
 };
 
-/** How long the server keeps a number itself. */
-const COUNT_FRESH_MS = 5 * 60_000;
-
 type CountsWant = ConnectorCountsQuery["want"];
 
-type Batch = {
-  readonly scopeKeys: string[];
-  readonly answer: Promise<ReadonlyArray<ConnectorScopeCounts>>;
-};
-
-/** The requests still taking places, by who asks and for what. */
-const openBatches = new Map<string, Batch>();
-
-/** One place's numbers, asked together with every place asked for at once. */
-async function readScopeCounts(
-  viewer: BotConnectorViewer,
-  { bot, provider, installKey }: TriggerCountSource,
-  want: CountsWant,
-  scopeKey: string,
-): Promise<ConnectorScopeCounts | null> {
-  const of = { provider, installKey, want };
-  const id = hashAppQueryKey(
-    botConnectorQueryKeys.counts(viewer, bot, { ...of, scopeKey: "" }),
-  );
-  let batch = openBatches.get(id);
-  if (
-    batch === undefined ||
-    batch.scopeKeys.length === CONNECTOR_COUNT_SCOPES
-  ) {
-    const scopeKeys: string[] = [];
-    const opened: Batch = {
-      scopeKeys,
-      answer: Promise.resolve().then(async () => {
-        if (openBatches.get(id) === opened) openBatches.delete(id);
-        const { counts } = await sendBotConnectorRead(viewer, {
-          op: "counts.list",
-          query: { ...bot, ...of, scopeKeys },
-        });
-        return counts;
-      }),
-    };
-    openBatches.set(id, opened);
-    batch = opened;
-  }
-  batch.scopeKeys.push(scopeKey);
-  const counts = await batch.answer;
-  return counts.find((row) => row.scopeKey === scopeKey) ?? null;
-}
-
 function known(
-  counts: ConnectorScopeCounts | null | undefined,
+  counts: ConnectorScopeCounts | undefined,
   want: CountsWant,
 ): boolean {
-  if (counts === null || counts === undefined) return false;
+  if (counts === undefined) return false;
   switch (want) {
     case "week":
       return counts.week !== null;
@@ -93,18 +41,20 @@ function known(
 }
 
 function combineCounts(
-  results: ReadonlyArray<UseQueryResult<ConnectorScopeCounts | null>>,
+  results: ReadonlyArray<UseQueryResult<readonly ConnectorScopeCounts[]>>,
 ): ReadonlyMap<string, ConnectorScopeCounts> {
   return new Map(
     results.flatMap(({ data }) =>
-      data === undefined || data === null ? [] : [[data.scopeKey, data]],
+      (data ?? []).map((counts) => [counts.scopeKey, counts] as const),
     ),
   );
 }
 
 /**
  * How much a service saw in each of `scopeKeys`. A place whose numbers aren't
- * known, or not yet, is missing. Without a source nothing is asked.
+ * known, or not yet, is missing. Without a source nothing is asked. Each place
+ * asks for itself: a number takes a second or two, and none waits for the
+ * slowest.
  */
 export function useTriggerCounts(input: {
   readonly source: TriggerCountSource | null;
@@ -117,20 +67,22 @@ export function useTriggerCounts(input: {
     source === null ? [] : scopeKeys.map((scopeKey) => ({ source, scopeKey }));
   return useQueries({
     queries: asked.map(({ source: { bot, ...of }, scopeKey }) =>
-      queryOptions<ConnectorScopeCounts | null>({
-        queryKey: botConnectorQueryKeys.counts(viewer, bot, {
-          ...of,
-          want,
-          scopeKey,
-        }),
-        meta: signInReadMeta(viewer.userId, null),
-        queryFn: () => readScopeCounts(viewer, { bot, ...of }, want, scopeKey),
-        enabled: viewer.ready,
-        retry: retryBotConnectorRead,
+      queryOptions({
+        ...connectorCountsQueryOptions(
+          viewer,
+          bot,
+          { ...of, want, scopeKeys: [scopeKey] },
+          true,
+        ),
         refetchOnWindowFocus: false,
         // A number the service refused is asked for again.
         staleTime: ({ state }) =>
-          known(state.data, want) ? COUNT_FRESH_MS : 0,
+          known(
+            state.data?.find((counts) => counts.scopeKey === scopeKey),
+            want,
+          )
+            ? COUNTS_STALE_MS
+            : 0,
       }),
     ),
     combine: combineCounts,

@@ -179,9 +179,11 @@ export function servicesReads(harness: TeamPageHarness): number {
  * exactly one entry is how a changed epoch shows up as a second one.
  */
 export function environmentARead(harness: TeamPageHarness) {
-  const reads = harness.queryClient
-    .getQueryCache()
-    .findAll({ queryKey: connectorServicesEnvironmentKey("env-a") });
+  const reads = harness.queryClient.getQueryCache().findAll({
+    queryKey: connectorServicesEnvironmentKey("env-a"),
+    // What Slack's row adds is a read of its own under the same key.
+    predicate: ({ queryKey }) => queryKey.at(-1) !== "slack",
+  });
   expect(reads).toHaveLength(1);
   return reads[0];
 }

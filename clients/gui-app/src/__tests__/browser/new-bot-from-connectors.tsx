@@ -74,9 +74,10 @@ import "@/index.css";
 /**
  * MAKING A NEW BOT FROM SETTINGS, in real Chrome: the real Settings modal over
  * the real tab navigation, canvas, draft tile, Bots list and chat. The window
- * opens when the spec says (`window.__newBotFromConnectors`), because nothing
- * in the app opens it yet. The one task it lists is the open one; its
- * environment is the fixture directory's Personal.
+ * opens when the spec says (`window.__newBotFromConnectors`), not from
+ * Connectors' "Add to a bot", so the page needs no connected service. The one
+ * task it lists is the open one; its environment is the fixture directory's
+ * Personal.
  */
 
 declare global {
@@ -90,6 +91,7 @@ declare global {
       readonly state: () => {
         readonly settingsOpen: boolean;
         readonly windowOpen: boolean;
+        readonly taskRead: boolean;
         readonly pathname: string;
       };
     };
@@ -148,6 +150,12 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> =
       localRows: "none" as const,
     }),
     "worktree.listAllForHost": () => ({ worktrees: [], nextCursor: null }),
+    "epic.listChatRecords": () => ({
+      kind: "snapshot",
+      listStamp: null,
+      chats: [],
+      publicationRedirectRevision: null,
+    }),
     "epic.listTasks": () => ({ tasks: [TASK_ROW], hasMore: false }),
     "organization.history": () => ({
       tasks: [TASK_ROW],
@@ -198,8 +206,8 @@ function TaskView(): ReactNode {
 }
 
 /**
- * Settings and the window over it. The window belongs to Settings, as it will
- * in the app: it goes when Settings does.
+ * Settings and the window over it. The window belongs to Settings, as in the
+ * app: it goes when Settings does.
  */
 function Layers(): ReactNode {
   const overlayOpen = useSystemOverlayActive("settings");
@@ -235,6 +243,7 @@ function Layers(): ReactNode {
         state: () => ({
           settingsOpen: settingsDrawn.current,
           windowOpen: windowDrawn.current,
+          taskRead: OPEN_SESSION.store.getState().chatRecordListAuthoritative,
           pathname: router.state.location.pathname,
         }),
       };
@@ -349,6 +358,9 @@ await seedListedTasks({
   includeTeam: false,
   teamLabel: null,
 });
+
+// Nothing has read this task's chats yet: the window over Settings must.
+OPEN_SESSION.store.setState({ chatRecordListAuthoritative: false });
 
 window.__newBotProbe = newBotProbe;
 const container = document.getElementById("root");

@@ -67,6 +67,7 @@ export function TriggerRow(props: {
               variant="outline"
               disabled={props.disabled}
               aria-label={`Edit ${label}`}
+              data-trigger-edit={binding.id}
               onClick={props.onEdit}
             >
               Edit

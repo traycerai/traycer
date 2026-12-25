@@ -12,6 +12,7 @@ import type {
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { sentBoxText } from "@/lib/bots-in-tasks/sent-draft-box";
+import { contentHasInput } from "@/lib/composer/composer-content";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { ThreadFork } from "@/lib/bots-in-tasks/start-thread";
 import type { LocalDraftFile } from "@/lib/composer/file-attachment-upload";
@@ -20,11 +21,13 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import { browserTabId } from "@/lib/browser-tab-identity";
+import { boundAccountPreferences } from "@/lib/persist/preference-storage";
 import { closedTabChatDraftIds } from "@/lib/tab-recovery/history";
 import {
   epicsOpenInOtherWindows,
   getDesktopEpicOwnershipBridge,
 } from "@/lib/windows/desktop-epic-ownership";
+import { markDraftOnSandbox } from "@/stores/host/in-use-sandboxes";
 import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 
@@ -45,11 +48,24 @@ interface DraftBody {
   overrideMask: ChatSettingsOverrideMask;
 }
 
+/**
+ * Who chose a new bot's computer. With `rule` it follows `newBotHost`; a
+ * `hold` keeps that rule's answer once the draft has something in it; a
+ * `person`'s pick never moves by itself.
+ */
+export type DraftHostChooser = "rule" | "hold" | "person";
+
 interface DraftTarget {
   userId: string;
   epicId: string;
-  /** The computer the chat is created on. A fork's is fixed; any other can change until Send. */
+  /**
+   * The computer the chat is created on. A fork's is fixed; any other can
+   * change until Send. `POOL_HOST_ID` in a new bot's draft that no computer
+   * can take.
+   */
   hostId: string;
+  /** Absent for a thread, and in a draft saved by an earlier build: it stays. */
+  hostChosenBy?: DraftHostChooser;
   thread: CreateChatThread | null;
   fork: ThreadFork | null;
   /**
@@ -108,12 +124,24 @@ export const useChatDrafts = create<ReadonlyMap<string, ChatDraft>>(
 );
 
 function publish(id: string, draft: ChatDraft | undefined): void {
+  if (
+    draft === undefined ||
+    boundAccountPreferences()?.accountId === draft.userId
+  )
+    markDraftOnSandbox(id, draft === undefined ? null : keptHostId(draft));
   useChatDrafts.setState((state) => {
     const next = new Map(state);
     if (draft === undefined) next.delete(id);
     else next.set(id, draft);
     return next;
   }, true);
+}
+
+/** The host an unsent draft keeps, `null` while it follows or once it is sent. */
+function keptHostId(draft: ChatDraft): string | null {
+  return draft.destination !== null || draft.hostChosenBy === "rule"
+    ? null
+    : draft.hostId;
 }
 
 export function createChatDraft(
@@ -295,22 +323,30 @@ export function choosesPlace(
   );
 }
 
+/** Only a person's choice changes a host that a person chose. */
 export async function setChatDraftHost(
   draft: Pick<ChatDraft, "userId" | "id">,
   hostId: string,
+  chosenBy: DraftHostChooser,
 ): Promise<ChatDraft | undefined> {
   return changeChatDraft(draft, (current) => {
+    const chosenByPerson = (current.hostChosenBy ?? "person") === "person";
     if (
       !choosesPlace(current) ||
       current.submission !== null ||
       current.destination !== null ||
-      current.hostId === hostId
+      (chosenByPerson && chosenBy !== "person")
     ) {
       return current;
     }
+    if (current.hostId === hostId)
+      return current.hostChosenBy === chosenBy
+        ? current
+        : { ...current, hostChosenBy: chosenBy };
     return {
       ...current,
       ...withoutAccountPick(current),
+      hostChosenBy: chosenBy,
       botHostId:
         current.thread === null
           ? undefined
@@ -394,6 +430,33 @@ function clearDraftWorkspaceStaging(draft: ChatDraft): void {
   };
   useWorktreeIntentStagingStore.getState().clearForAllHosts(key);
   useSeededWorkspaceSnapshotStore.getState().clear(key);
+}
+
+/** Whether anything is typed or attached. */
+export function draftHasInput(
+  draft: Pick<ChatDraft, "content" | "files" | "crops" | "browserAnnotations">,
+): boolean {
+  return (
+    draft.files.length > 0 ||
+    draft.crops.length > 0 ||
+    draft.browserAnnotations.length > 0 ||
+    contentHasInput(draft.content)
+  );
+}
+
+/**
+ * Whether a new bot's draft holds anything: typed, attached, or a model or
+ * folder chosen. `content` is its box, which can be ahead of the saved draft.
+ */
+export function chatDraftOccupied(
+  draft: ChatDraft,
+  content: JsonContent,
+): boolean {
+  return (
+    draft.settings !== null ||
+    draft.workspace !== null ||
+    draftHasInput({ ...draft, content })
+  );
 }
 
 /** A lost answer, retry or an edit waiting for its destination still owns its bytes. */

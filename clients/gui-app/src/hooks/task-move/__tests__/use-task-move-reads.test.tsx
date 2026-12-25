@@ -44,6 +44,8 @@ const harness = vi.hoisted(() => ({
   extraChats: [] as ReadonlyArray<object>,
   // The list gave up, as an older host's refusal does.
   chatListFailed: false,
+  // The destination's secrets reach its computers.
+  secretsReachComputers: false,
 }));
 
 vi.mock("@/hooks/host/use-host-lease", () => ({
@@ -209,7 +211,8 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 vi.mock("@/hooks/task-move/use-task-move-destination-setup", () => ({
   useTaskMoveDestinationSetup: () => ({
     access: { canEdit: true, transportReadOnly: false },
-    secrets: { status: "ok", names: new Set() },
+    secrets: { status: "ok", names: new Set(), computerNames: new Set() },
+    secretsReachComputers: harness.secretsReachComputers,
     connectors: {
       services: { status: "ok", services: [] },
       servers: { status: "ok", servers: [] },
@@ -299,6 +302,7 @@ beforeEach(() => {
   harness.projectedTitles = null;
   harness.extraChats = [];
   harness.chatListFailed = false;
+  harness.secretsReachComputers = false;
 });
 
 afterEach(() => {
@@ -371,6 +375,15 @@ describe("useTaskMoveReads for a team's task", () => {
     ).toEqual({ hostId: "host-dana", label: "Dana Whitfield", state: "off" });
   });
 });
+
+it.each([true, false])(
+  "gives the review the destination's own word on secrets reaching computers (%s)",
+  (reach) => {
+    harness.secretsReachComputers = reach;
+    const { result } = openReads(newClient());
+    expect(result.current.inputs.secretsReachComputers).toBe(reach);
+  },
+);
 
 describe("useTaskMoveReads for a person's task", () => {
   it("asks the target team's computer that runs the person's own agent", async () => {

@@ -31,6 +31,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
@@ -38,6 +39,7 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { DEFAULT_HISTORY_SEARCH } from "@/lib/history-search";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { HELD_TASK_DEADLINE_MS } from "./held-task-deadline";
 import { HeldTaskSession } from "./held-task-session";
 import { OpenNewBotContext, type NewBotRequest } from "./new-bot-context";
 import { sendNewBotInNewTask, sendNewBotInTask } from "./send-new-bot";
@@ -192,7 +194,7 @@ function useNewTaskHostId(environmentId: string): string | null {
   const reachable = (environmentReadData(hosts)?.hosts ?? []).filter(
     (host) => host.reachable,
   );
-  const composerHostId = readComposerHostIdSnapshot();
+  const composerHostId = readComposerHostIdSnapshot(null);
   const own = reachable.find((host) => host.hostId === composerHostId);
   return (own ?? reachable.at(0))?.hostId ?? null;
 }
@@ -393,7 +395,11 @@ function TaskMessageStep(props: {
       drawn.current = false;
     };
   }, []);
-  if (asked && status === "failed") {
+  const late = useLoadDeadline(
+    asked && status === "pending" ? taskId : null,
+    HELD_TASK_DEADLINE_MS,
+  );
+  if (asked && (status === "failed" || late)) {
     setAsked(false);
     setFailed(true);
   }

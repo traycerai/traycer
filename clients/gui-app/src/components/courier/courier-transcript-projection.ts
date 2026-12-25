@@ -7,7 +7,12 @@ import {
   isSendToPerson,
   personMessageOf,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
-import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import {
+  assistantRowId,
+  assistantRowTurnKey,
+  chatTranscriptEventRowId,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   skeletonOrdinalByRowId,
@@ -17,10 +22,11 @@ import type {
   ToolCallQuotedPersonMessage,
   ToolCallSkillChange,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import { agentSkillChange } from "@/components/chat/segments/worker-skills";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
-import { isSkillSettlingToolName } from "@/lib/chat/skill-change-tools";
 import { isBotGreetingRow } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {
   courierExchangeOf,
@@ -37,12 +43,27 @@ import {
   markCourierDocuments,
   withDocumentChanges,
 } from "@/components/courier/courier-documents";
+import {
+  courierConnectorLineOf,
+  drawnConnectorLine,
+  markCourierConnectorLine,
+  type DrawnConnectorLine,
+} from "@/components/courier/courier-connector-lines";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
+import {
+  courierPlaceOf,
+  drawnPlaceLine,
+  markCourierPlace,
+} from "@/components/courier/courier-places";
 import {
   courierSkillChangesOf,
   joinedSkillChanges,
   markCourierSkillChanges,
 } from "@/components/courier/courier-skills";
+import {
+  stampedEvent,
+  unpostedOutsideTexts,
+} from "@/components/courier/outside-events";
 import type {
   ApprovalSegment,
   ArtifactOperationSegment,
@@ -80,6 +101,13 @@ export interface CourierTranscriptInput {
  *   requests (the message Traycer delivered each answer in);
  * - each send the agent or one of its subagents addressed to the person that
  *   finished cleanly, as a text segment under the send's own segment id;
+ * - each message the agent or one of its subagents posted into a service
+ *   outside, whatever became of it, as a text segment under the call's own id
+ *   carrying its stamp;
+ * - its last words on a message from outside it is done with and posted
+ *   nothing for, which nobody there got (`unpostedOutsideTexts`);
+ * - each place outside the agent gave to a worker or a thread, as a quiet line
+ *   (`courierPlaceOf`);
  * - each send the agent made to a bot or a thread of the task that went out
  *   or is known not to have arrived, as a copy of its segment marked with the
  *   chat its line names (`courierExchangeOf`) and whether it arrived, timed
@@ -104,6 +132,12 @@ export interface CourierTranscriptInput {
  *   segment (a copy, timed by that change, marked with every change:
  *   `courierSkillChangesOf`); across turns, and what draws nothing, as the
  *   documents line;
+ * - a call the host stamped with a line about one of the bot's services (a
+ *   change it made without asking, what it listens to, who gets its events),
+ *   as that line (a copy of its segment marked with it:
+ *   `courierConnectorLineOf`), one each; a change that asked first draws its
+ *   line in the question's card, and the last two stand under the message that
+ *   tells of them ({@link triggerLinesUnderMessages});
  * - the settled routing card (its error and the notice it absorbs), the error
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
@@ -121,6 +155,8 @@ export interface CourierTranscriptInput {
  *   lifted from subagents, with the live cards' original identities;
  * - connector and trigger proposals, including settled ones and those under
  *   a subagent, as requests at their original position;
+ * - a call that answered a dashboard request with a preview, for the card with
+ *   its Keep and Discard, those under a subagent too;
  * - a tool call stamped with a request (a question raised for the person),
  *   and a file change stamped with one (an edit's permission), open or
  *   settled, drawn by the request card.
@@ -129,7 +165,7 @@ export interface CourierTranscriptInput {
  * notice of its own: the bot's empty start is drawn in its place, and the
  * error stays in the Detailed view. A warning that a command ran unchecked is kept.
  *
- * Dropped: everything else, including plain text with no external reply stamp,
+ * Dropped: everything else, including the rest of the agent's plain text,
  * reasoning, subagent cards, every other tool call, a question or an approval
  * still open (the lower surface draws those), an approval still with the
  * judge, and messages workers and Traycer sent this chat. An assistant row left with
@@ -150,15 +186,19 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
 ) => {
   const { exchangePeers } = input;
   const judging = input.judgingApprovalIds;
+  const unpostedTexts = unpostedOutsideTexts(input.messages);
   const projectedRows = projectedRowsFor(exchangePeers);
   const projected: ChatMessage[] = [];
   let inGreetingTurn = false;
   for (const row of input.messages) {
     if (row.role === "user") inGreetingTurn = isBotGreetingRow(row);
-    const decisionKey = rowDecisionKey(row, judging);
+    const decisionKey = rowDecisionKey(row, judging, unpostedTexts);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
-      entry = { row: projectRow(row, { judging, exchangePeers }), decisionKey };
+      entry = {
+        row: projectRow(row, { judging, exchangePeers, unpostedTexts }),
+        decisionKey,
+      };
       projectedRows.set(row, entry);
     }
     if (entry.row === null) continue;
@@ -276,6 +316,8 @@ function courierDayStarts(
  * name yet takes its place from its block. A live row neither names is drawn
  * after every row they do, so it follows one of those rows when every row
  * after that one is loaded; nothing is known to be next to anything after it.
+ * While the index is replaced, a place past the old one that has no name yet is
+ * such a live row too: the new count already has it.
  * Asked only for rows that could join, so the loaded rows are listed once, at
  * the first question.
  */
@@ -284,7 +326,9 @@ export function courierRowsAdjacent(
   transcriptWindow: TranscriptWindow | null,
 ): (earlier: ChatMessage, later: ChatMessage) => boolean {
   if (transcriptWindow === null) return () => true;
-  const { rowCount } = transcriptWindow;
+  const { rowCount, carriedSkeleton } = transcriptWindow;
+  const addedSince = (ordinal: number): boolean =>
+    carriedSkeleton.length > 0 && ordinal >= carriedSkeleton.length;
   let loaded: ReadonlySet<string> | null = null;
   const { ordinalOf, rowIdAt } = courierRowPlaces(transcriptWindow);
   return (earlier, later) => {
@@ -296,7 +340,8 @@ export function courierRowsAdjacent(
     loaded ??= new Set(messages.map((message) => message.id));
     for (let ordinal = from + 1; ordinal < to; ordinal += 1) {
       const rowId = rowIdAt(ordinal);
-      if (rowId === undefined || !loaded.has(rowId)) return false;
+      if (rowId === undefined ? !addedSince(ordinal) : !loaded.has(rowId))
+        return false;
     }
     return true;
   };
@@ -308,19 +353,43 @@ export interface CourierRowPlaces {
   readonly rowIdAt: (ordinal: number) => string | undefined;
 }
 
-/** By the index, and by the loaded blocks for a row it does not name yet. */
+/**
+ * By the index, and by the loaded blocks for a row it does not name yet. While
+ * the index is replaced, a place neither names is still what the old one says,
+ * as the list draws it: else every line over several turns would fall apart
+ * until the new index arrives.
+ */
 export function courierRowPlaces(
   transcriptWindow: TranscriptWindow,
 ): CourierRowPlaces {
-  const { skeleton, spans } = transcriptWindow;
+  const { skeleton, carriedSkeleton, spans } = transcriptWindow;
   let blocks: LoadedBlockRows | null = null;
   const blockRows = (): LoadedBlockRows => (blocks ??= loadedBlockRows(spans));
+  const rowIdAt = (ordinal: number): string | undefined =>
+    skeleton[ordinal]?.rowId ??
+    blockRows().rowIdByOrdinal.get(ordinal) ??
+    carriedSkeleton[ordinal]?.rowId;
+  const carriedOrdinalOf = (rowId: string): number | undefined => {
+    const ordinal = skeletonOrdinalByRowId(carriedSkeleton).get(rowId);
+    return ordinal !== undefined && rowIdAt(ordinal) === rowId
+      ? ordinal
+      : undefined;
+  };
+  const namedAt = (rowId: string): number | undefined =>
+    skeletonOrdinalByRowId(skeleton).get(rowId) ??
+    blockRows().ordinalByRowId.get(rowId) ??
+    carriedOrdinalOf(rowId);
   return {
-    ordinalOf: (rowId) =>
-      skeletonOrdinalByRowId(skeleton).get(rowId) ??
-      blockRows().ordinalByRowId.get(rowId),
-    rowIdAt: (ordinal) =>
-      skeleton[ordinal]?.rowId ?? blockRows().rowIdByOrdinal.get(ordinal),
+    ordinalOf: (rowId) => {
+      const turnKey = assistantRowTurnKey(rowId);
+      return (
+        namedAt(rowId) ??
+        // A message that steers a running turn cuts it at once, and only the
+        // next index names the pieces: until then they stand where it stood.
+        (turnKey === null ? undefined : namedAt(assistantRowId(turnKey)))
+      );
+    },
+    rowIdAt,
   };
 }
 
@@ -682,12 +751,14 @@ export function courierHidesUnloadedRow(
 interface RowDecision {
   readonly judging: ReadonlySet<string>;
   readonly exchangePeers: CourierExchangePeers;
+  readonly unpostedTexts: ReadonlySet<string>;
 }
 
 /**
  * Rendered rows are immutable and an unchanged row keeps its identity across
  * renders. A row's projection reads that row, which of its approvals the
- * judge holds, and the chats its sends' lines name, so it is decided once
+ * judge holds, which of its texts an outside message was left with, and the
+ * chats its sends' lines name, so it is decided once
  * per row, decision and set of chats: each set of chats has its cache, kept
  * while that set is, so a reader with none (a thread's reply count) and the
  * list never evict each other's rows. A streamed token then re-projects only
@@ -717,10 +788,17 @@ function projectedRowsFor(
 function rowDecisionKey(
   row: ChatMessage,
   judging: ReadonlySet<string>,
+  unpostedTexts: ReadonlySet<string>,
 ): string {
-  if (judging.size === 0 || row.role !== "assistant") return "";
+  if (judging.size + unpostedTexts.size === 0 || row.role !== "assistant") {
+    return "";
+  }
   const held = row.segments
-    .filter((segment) => segment.kind === "approval" && judging.has(segment.id))
+    .filter(
+      ({ kind, id }) =>
+        (kind === "approval" && judging.has(id)) ||
+        (kind === "text" && unpostedTexts.has(id)),
+    )
     .map((segment) => segment.id);
   return held.length === 0 ? "" : JSON.stringify(held);
 }
@@ -805,11 +883,13 @@ function projectRow(
         );
   }
   if (row.role === "system") return isUnsettledSetupLine(row) ? row : null;
-  const segments = joinedExchangeLines(
-    skillLines(
-      documentLines(
-        row.segments.flatMap((segment) =>
-          projectSegment(segment, row, decision.exchangePeers),
+  const segments = triggerLinesUnderMessages(
+    joinedExchangeLines(
+      skillLines(
+        documentLines(
+          row.segments.flatMap((segment) =>
+            projectSegment(segment, row, decision),
+          ),
         ),
       ),
     ),
@@ -959,17 +1039,17 @@ function skillLines(
 function projectSegment(
   segment: MessageSegment,
   row: ChatMessage,
-  exchangePeers: CourierExchangePeers,
+  decision: RowDecision,
 ): ReadonlyArray<MessageSegment> {
   switch (segment.kind) {
     case "tool":
-      return projectToolSegment(segment, exchangePeers);
+      return projectToolSegment(segment, decision.exchangePeers);
     case "artifact_operation":
       return [segment];
     case "subagent":
       return nestedKeptCalls(segment.children, segment.id);
     case "text":
-      return projectStampedRecoveryText(segment);
+      return projectText(segment, decision.unpostedTexts);
     case "interview":
       return isSettledQuestion(segment) ? [segment] : [];
     case "approval":
@@ -985,6 +1065,39 @@ function projectSegment(
     default:
       return [];
   }
+}
+
+/**
+ * A line about what the bot listens to stands under the message that tells of
+ * it, the next one the turn sends the person: the bot sets a trigger first and
+ * writes after it. With no such message it stays where its call is.
+ */
+function triggerLinesUnderMessages(
+  segments: ReadonlyArray<MessageSegment>,
+): ReadonlyArray<MessageSegment> {
+  const lastMessage = segments.findLastIndex(({ kind }) => kind === "text");
+  if (!segments.slice(0, Math.max(lastMessage, 0)).some(isTriggerLine)) {
+    return segments;
+  }
+  const placed: MessageSegment[] = [];
+  let waiting: MessageSegment[] = [];
+  segments.forEach((segment, index) => {
+    if (index < lastMessage && isTriggerLine(segment)) {
+      waiting.push(segment);
+      return;
+    }
+    placed.push(segment);
+    if (segment.kind === "text") {
+      placed.push(...waiting);
+      waiting = [];
+    }
+  });
+  return placed;
+}
+
+function isTriggerLine(segment: MessageSegment): boolean {
+  const kind = courierConnectorLineOf(segment)?.kind;
+  return kind === "watching" || kind === "receiver";
 }
 
 /**
@@ -1004,13 +1117,17 @@ function isDecidedApproval(segment: ApprovalSegment): boolean {
 }
 
 /**
- * The agent's own prose stays out of Courier. A recovery stamp stays, at the
- * block's own time, so a later status does not move the bubble.
+ * The agent's own prose stays out of Courier, but for a recovery stamp and the
+ * words an outside message was left with. Each stands at the block's own time,
+ * so a later status does not move the bubble.
  */
-function projectStampedRecoveryText(
+function projectText(
   segment: TextSegment,
+  unpostedTexts: ReadonlySet<string>,
 ): ReadonlyArray<MessageSegment> {
-  if (segment.externalReply === undefined) return [];
+  if (segment.externalReply === undefined && !unpostedTexts.has(segment.id)) {
+    return [];
+  }
   return segment.sentAt === undefined
     ? [segment]
     : [timed(segment, segment.sentAt)];
@@ -1059,33 +1176,67 @@ function projectToolSegment(
   }
   const message = personMessageOf(segment);
   if (message !== null) {
-    return message.reached
-      ? [
-          quoting(
-            timed(
-              {
-                id: segment.id,
-                kind: "text",
-                markdown: message.text,
-                isStreaming: false,
-                ...(message.externalReply === undefined
-                  ? {}
-                  : { externalReply: message.externalReply }),
-                ...(message.nextSteps === undefined
-                  ? {}
-                  : { nextSteps: message.nextSteps }),
-              },
-              segment.startedAt,
-            ),
-            message.quote,
-          ),
-        ]
-      : [];
+    if (!message.reached) return [];
+    const sent = answering(
+      quoting(
+        timed(
+          {
+            id: segment.id,
+            kind: "text",
+            markdown: message.text,
+            isStreaming: false,
+            ...(message.externalReply === undefined
+              ? {}
+              : { externalReply: message.externalReply }),
+            ...(message.nextSteps === undefined
+              ? {}
+              : { nextSteps: message.nextSteps }),
+          },
+          segment.startedAt,
+        ),
+        message.quote,
+      ),
+      segment,
+    );
+    personSends.add(sent);
+    return [sent];
   }
-  if (segment.skillChange !== undefined) {
-    return [skillLine(segment, segment.skillChange)];
+  const line = stampedLine(segment);
+  if (line !== null) return [line];
+  return outsideCall(segment) ?? projectToolCard(segment, false);
+}
+
+/** What a call that posted into a service, or gave a place there away, draws; `null` for any other. */
+function outsideCall(
+  segment: ToolSegment,
+): ReadonlyArray<MessageSegment> | null {
+  if (segment.connectorPost !== undefined) {
+    return [postedText(segment, segment.connectorPost)];
   }
-  return projectToolCard(segment, false);
+  const place = drawnPlaceLine(segment.connectorLine);
+  return place === null
+    ? null
+    : [timed(markCourierPlace({ ...segment }, place), segment.startedAt)];
+}
+
+/** A message the bot posted, as the text a person reads there, at its call's start. */
+function postedText(
+  segment: ToolSegment,
+  connectorPost: ConnectorPostStamp,
+): TextSegment {
+  return answering(
+    timed(
+      {
+        id: segment.id,
+        kind: "text",
+        markdown: connectorPost.text ?? "",
+        isStreaming: false,
+        connectorPost,
+      },
+      segment.startedAt,
+    ),
+    segment,
+  );
 }
 
 function projectToolCard(
@@ -1098,7 +1249,8 @@ function projectToolCard(
     unclaimed &&
     (segment.deferredTriggerProposal !== undefined ||
       segment.triggerProposal !== undefined ||
-      segment.connectorProposal !== undefined)
+      segment.connectorProposal !== undefined ||
+      dashboardPreviewRequestId(segment) !== null)
   ) {
     return [timed(segment, segment.startedAt)];
   }
@@ -1110,29 +1262,48 @@ function projectToolCard(
   return [nested ? segment : timed(segment, segment.startedAt)];
 }
 
-/** A copy of a skill card's segment, marked to draw as a line, at its call's start. */
+/** The line a call draws for what the host stamped it changed, or `null`. */
+function stampedLine(segment: ToolSegment): ToolSegment | null {
+  if (segment.skillChange !== undefined) {
+    return skillLine(segment, segment.skillChange);
+  }
+  const line = drawnConnectorLine(segment.connectorLine);
+  return line === null ? null : connectorLine(segment, line);
+}
+
+/**
+ * A copy of a skill card's segment, marked to draw as a line, at its call's
+ * start. The line does not say which worker made a change, so neither does it.
+ */
 function skillLine(
   segment: ToolSegment,
   change: ToolCallSkillChange,
 ): ToolSegment {
   return timed(
-    markCourierSkillChanges({ ...segment }, [
-      {
-        ...change,
-        settles: isSkillSettlingToolName(segment.toolName),
-        blockId: segment.id,
-      },
+    markCourierSkillChanges({ ...segment, skillChangeBy: undefined }, [
+      { ...agentSkillChange(segment, change, null), blockId: segment.id },
     ]),
+    segment.startedAt,
+  );
+}
+
+/** A copy of a call's segment, marked to draw as its line, at its start. */
+function connectorLine(
+  segment: ToolSegment,
+  line: DrawnConnectorLine,
+): ToolSegment {
+  return timed(
+    markCourierConnectorLine({ ...segment }, line),
     segment.startedAt,
   );
 }
 
 /**
  * When each projected segment was sent or decided, for those whose data says:
- * sends, artifacts, proposals and sandbox cards by the call's start, a
- * documents or a skills line by its first change, and the person's file-edit
- * decision by its event. A segment without a time is absent, and its turn's
- * other times stand around it.
+ * sends, artifacts, proposals, dashboard previews and sandbox cards by the
+ * call's start, a documents or a skills line by its first change, and the
+ * person's file-edit decision by its event. A segment without a time is
+ * absent, and its turn's other times stand around it.
  */
 const segmentTimes = new WeakMap<MessageSegment, number>();
 
@@ -1259,6 +1430,31 @@ function quoting<T extends MessageSegment>(
   return segment;
 }
 
+/** The outside message the call of each projected text answers, where it names one. */
+const answeredEvents = new WeakMap<MessageSegment, string>();
+
+/** The id of the outside message a segment answers, or `null` when it names none. */
+export function courierAnsweredEvent(segment: MessageSegment): string | null {
+  return answeredEvents.get(segment) ?? stampedEvent(segment);
+}
+
+function answering<T extends MessageSegment>(segment: T, call: ToolSegment): T {
+  const event = stampedEvent(call);
+  if (event !== null) answeredEvents.set(segment, event);
+  return segment;
+}
+
+/** The projected texts the bot sent to the person, in Traycer. */
+const personSends = new WeakSet<MessageSegment>();
+
+/**
+ * Whether the bot sent this text to the person, unlike a post into a service
+ * and its own words nobody outside got.
+ */
+export function isCourierPersonSend(segment: MessageSegment): boolean {
+  return personSends.has(segment);
+}
+
 function sameData<T>(a: T, b: T): boolean {
   return a === b || replaceEqualDeep(a, b) === a;
 }
@@ -1268,11 +1464,15 @@ const KEPT_BESIDE_SEGMENT: ReadonlyArray<(segment: MessageSegment) => unknown> =
   [
     courierSegmentTime,
     courierSegmentQuote,
+    courierAnsweredEvent,
+    isCourierPersonSend,
     courierLiftedSendCard,
     courierLineOpensRun,
     courierExchangeOf,
     courierDocumentsOf,
     courierSkillChangesOf,
+    courierConnectorLineOf,
+    courierPlaceOf,
   ];
 
 /**
@@ -1292,7 +1492,7 @@ export function sameProjectedSegment(
 }
 
 /**
- * For each send to the person a subagent made, the id of the turn's own
+ * For each send to the person or post outside a subagent made, the id of the turn's own
  * subagent card it was lifted out of: the card the full transcript draws it
  * in, the outermost one when subagents nest.
  */
@@ -1307,9 +1507,10 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 }
 
 /**
- * A subagent's artifact calls, proposals, sandbox cards, skill cards and
- * clean sends to the person, at any depth, in block order, each send as
- * the text the person reads.
+ * A subagent's artifact calls, proposals, dashboard previews, sandbox cards,
+ * skill cards, lines about a service, clean sends to the person and posts into
+ * a service, at any depth, in block order, each message as the text the person
+ * reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.
  */
@@ -1327,8 +1528,14 @@ function nestedKeptCalls(
       for (const send of sends) liftedSendCards.set(send, cardId);
       return sends;
     }
-    if (child.skillChange !== undefined) {
-      return [skillLine(child, child.skillChange)];
+    const line = stampedLine(child);
+    if (line !== null) return [line];
+    if (child.request === undefined) {
+      const outside = outsideCall(child);
+      if (outside !== null) {
+        for (const post of outside) liftedSendCards.set(post, cardId);
+        return outside;
+      }
     }
     return projectToolCard(child, true);
   });

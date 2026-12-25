@@ -17,6 +17,7 @@ import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-g
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type { HostNotificationFeedEntry } from "@/stores/notifications/host-notifications-store";
 import { collabInviteRow } from "./collab-invite-row-fixture";
+import { CONNECTOR_APPROVED_ROW } from "./connector-approved-row-fixture";
 
 function hostEntry(
   id: string,
@@ -361,6 +362,37 @@ describe("merged notifications feed", () => {
       messageId: undefined,
       eventId: undefined,
       scrollToEnd: true,
+    });
+  });
+
+  it("opens the bot's own chat from a bot.service row", () => {
+    const entry: HostNotificationFeedEntry = {
+      id: "notification-bot-service",
+      updatedAt: 10,
+      readAt: null,
+      kind: "bot.service",
+      sourceRef: null,
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "bot_service",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        chatTitle: "Triage bot",
+        taskTitle: "Checkout",
+        service: "slack",
+        cause: "credits",
+        account: null,
+      },
+    };
+
+    expect(rowFromHostEntry(entry).payload).toEqual({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
     });
   });
 
@@ -1544,6 +1576,93 @@ describe("merged notifications feed", () => {
       expect(row.body).toBe(
         "build_bot_1 • #6215 squash-merged as c41184a3ba. Browser checks are running.",
       );
+    });
+  });
+
+  describe("bot.told and connector.approved rows", () => {
+    function botToldEntry(
+      blockId: string | undefined,
+    ): HostNotificationsCloudFeedRowV115["entry"] {
+      return {
+        id: "told-1",
+        updatedAt: 320,
+        readAt: null,
+        kind: "bot.told",
+        sourceRef: "told-1",
+        severity: "done",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: "bot-1",
+        payload: {
+          kind: "bot_told",
+          epicId: "epic-1",
+          chatId: "bot-1",
+          messageId: "answer-1",
+          ...(blockId === undefined ? {} : { blockId }),
+          title: "Incident triage found a cause",
+          message: "Carts reach the summary page without a total.",
+        },
+      };
+    }
+
+    it.each([
+      {
+        where: "the message alone",
+        blockId: undefined,
+        told: {},
+      },
+      {
+        where: "the answer block",
+        blockId: "block-7",
+        told: { blockId: "block-7" },
+      },
+    ])(
+      "projects bot.told to $where and keeps the bot's own title over the task's",
+      ({ blockId, told }) => {
+        const entry = botToldEntry(blockId);
+        const expectedPayload = {
+          kind: "chat",
+          epicId: "epic-1",
+          chatId: "bot-1",
+          messageId: "answer-1",
+          told,
+        };
+
+        const hostRow = rowFromHostEntry(entry);
+        const cloudRow = rowFromCloudFeedRow({
+          entryId: "cloud-told-1",
+          originHostId: "host-a",
+          coalesceKey: "bot.told:told-1",
+          entry,
+          presentation: {
+            epicTitle: "Checkout reliability",
+            chatTitle: "Incident triage",
+          },
+        });
+
+        for (const row of [hostRow, cloudRow]) {
+          expect(row).toMatchObject({
+            title: "Incident triage found a cause",
+            body: "Carts reach the summary page without a total.",
+          });
+          expect(row.payload).toEqual(expectedPayload);
+        }
+      },
+    );
+
+    it("projects connector.approved to that environment's Connectors service", () => {
+      const row = rowFromCloudFeedRow(CONNECTOR_APPROVED_ROW);
+
+      expect(row).toMatchObject({
+        title: "A Sentry admin approved Acme",
+        body: "Sentry",
+        category: "collaboration",
+      });
+      expect(row.payload).toEqual({
+        kind: "connectors",
+        environmentId: "env-1",
+        catalogueId: "sentry",
+      });
     });
   });
 });

@@ -9,6 +9,11 @@ import {
   type GithubChoice,
 } from "@/hooks/environment/use-github-connect";
 import { GithubAccountsStatus, GithubVisitRow } from "./github-connector-row";
+import {
+  CANCEL_APPROVAL_FAILED,
+  useCancelConnectorApproval,
+} from "@/hooks/environment/use-cancel-connector-approval";
+import { useSlackServiceQuery } from "@/hooks/environment/use-slack-service-query";
 import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
@@ -21,7 +26,6 @@ import { useConfigurationKey } from "@/components/settings/environment/use-confi
 import {
   useCallback,
   useEffect,
-  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -38,12 +42,10 @@ import {
 import {
   isManagedElsewhere,
   ownedCatalogueId,
-  reconnectConnectStep,
-  sameInstallSnapshot,
   unifiedConnectStep,
 } from "./connector-selection";
+import { AddToTeamButton } from "./add-to-team-button";
 import { connectFromSettings } from "./unified-connector-connect";
-import type { ConnectorReconnect } from "./use-connector-reconnect";
 import { useConnectorReturn } from "./use-connector-return";
 import {
   ConnectorReturnCancel,
@@ -100,11 +102,16 @@ import {
   useConfigurationIsPersonal,
   useConfigurationSource,
 } from "./configuration-source";
+import { BotOverSettings } from "./bot-over-settings";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { StoppingBots } from "./connector-bots";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
 import { NewBotWindowHost } from "./new-bot-window";
+import {
+  connectorApprovalWait,
+  type ConnectorApprovalWait,
+} from "./connector-approval";
 import {
   botsStopping,
   attemptFailure,
@@ -127,6 +134,7 @@ import {
   type ListedConnectorModel,
   type RenderedConnectorRows,
 } from "./connector-list-model";
+import { subscribeConnectorReveal } from "@/stores/settings/connectors-page-store";
 import { CONNECT_FAILED, connectRefusalLine } from "./connector-refusal";
 import type { ConnectorRowPage } from "./connector-settled-row";
 import {
@@ -159,12 +167,22 @@ import { DISCONNECT_FAILED } from "./use-server-writes";
 interface ConnectorVisit {
   readonly catalogueId: string;
   readonly environmentId: string;
-  readonly reconnect?: ConnectorReconnect;
   readonly onReturn: (connected: boolean) => void;
   readonly onConnected?: (
     eventsInstallKey: string | null,
     github: GithubChoice | null,
   ) => void;
+}
+
+function waitsForSomeoneElse(row: EnvironmentConnectorSummary): boolean {
+  const wait = connectorApprovalWait(row);
+  if (wait !== null) return wait.phase !== "approved";
+  return (
+    "github" in row &&
+    row.github.accounts.some(
+      (account) => githubAccountStart(account)?.kind === "open",
+    )
+  );
 }
 
 export function EnvironmentMcpServersPage(props: {
@@ -175,13 +193,12 @@ export function EnvironmentMcpServersPage(props: {
   const services = useConnectorServices(
     source.kind === "pool" ? source.environmentId : null,
   );
-  // An owner lifts a suspension on GitHub, so the row changes behind this page.
+  // An owner lifts a suspension on GitHub, and an admin approves in the
+  // service, so the row changes behind this page.
   // A Connect view doesn't reread: its Connect is out of reach during a read.
-  const suspended = services.data?.connectors
-    .flatMap((row) => ("github" in row ? row.github.accounts : []))
-    .some((account) => githubAccountStart(account)?.kind === "open");
+  const changesElsewhere = services.data?.connectors.some(waitsForSomeoneElse);
   useRereadOnReturn(
-    props.visit === undefined && suspended === true,
+    props.visit === undefined && changesElsewhere === true,
     services.refetch,
   );
   if (props.visit?.catalogueId === "github") {
@@ -204,10 +221,15 @@ export function EnvironmentMcpServersPage(props: {
       visit={props.visit}
     />
   );
-  return props.visit === undefined ? (
-    <NewBotWindowHost>{page}</NewBotWindowHost>
-  ) : (
-    page
+  if (props.visit !== undefined) return page;
+  return (
+    <>
+      <NewBotWindowHost>{page}</NewBotWindowHost>
+      {/* Beside the list, which is drawn anew when the sign-in is renewed: what
+          the person has typed in a bot's window must outlive that. A page the
+          window opens itself is a visit. */}
+      <BotOverSettings />
+    </>
   );
 }
 
@@ -442,19 +464,20 @@ function changingConnectors(
     readonly isPending: boolean;
     readonly variables: ConnectorAction | undefined;
   },
-  direct: {
+  endings: ReadonlyArray<{
     readonly isPending: boolean;
     readonly variables: { readonly catalogueId: string } | undefined;
-  },
+  }>,
 ): {
   readonly writing: boolean;
   readonly disconnectingKey: string | null;
   readonly addingKey: string | null;
 } {
-  if (direct.isPending)
+  const ending = endings.find(({ isPending }) => isPending);
+  if (ending !== undefined)
     return {
       writing: true,
-      disconnectingKey: direct.variables?.catalogueId ?? null,
+      disconnectingKey: ending.variables?.catalogueId ?? null,
       addingKey: null,
     };
   const running = action.isPending ? action.variables : undefined;
@@ -823,6 +846,7 @@ function EnvironmentMcpServers({
     useState<ExistingTokenConnector | null>(null);
   const disconnectSlot = useWriteSlot<"disconnect">();
   const [search, setSearch] = useState("");
+  useEffect(() => subscribeConnectorReveal(() => setSearch("")), []);
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const [connectRefusal, setConnectRefusal] =
     useState<SavedConnectRefusal | null>(null);
@@ -839,12 +863,13 @@ function EnvironmentMcpServers({
     rememberConnectRefusal(connectRefusalLine(reason), origin),
   );
   const direct = useDirectConnectorDisconnect();
+  const cancelApproval = useCancelConnectorApproval();
   const openLink = useOpenLink();
   const [findingCreatedServer, setFindingCreatedServer] = useState(false);
-  const { writing, disconnectingKey, addingKey } = changingConnectors(
-    action,
+  const { writing, disconnectingKey, addingKey } = changingConnectors(action, [
     direct,
-  );
+    cancelApproval,
+  ]);
   const actionsHeld = writing || findingCreatedServer;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const latestPress = useRef(0);
@@ -890,6 +915,7 @@ function EnvironmentMcpServers({
     environmentId,
   );
   const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
+  const slack = useSlackServiceQuery(usageEnvId);
   const github = useGithubConnect(
     services,
     canEdit,
@@ -1255,21 +1281,6 @@ function EnvironmentMcpServers({
       opener,
     );
   };
-  const reconnectService = (
-    service: EnvironmentConnectorSummary,
-    entry: ConnectorCatalogueEntry | undefined,
-  ): void => {
-    if (environmentId === null || service.catalogueId === "github") return;
-    if (reconnectConnectStep(service).kind !== "start") return;
-    begin(
-      { kind: "service", row: service, reconnect: true },
-      connectorCatalogueName(service.catalogueId) ??
-        entry?.name ??
-        service.catalogueId,
-      entry,
-      null,
-    );
-  };
   const pressListedConnector = (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
@@ -1470,7 +1481,7 @@ function EnvironmentMcpServers({
           }}
           pageCurrent={pageCurrent}
           runService={runService}
-          reconnectService={reconnectService}
+          onAddToTeam={openedAddToTeam}
           pressListedConnector={pressListedConnector}
         />
         {writeDialogs}
@@ -1481,14 +1492,38 @@ function EnvironmentMcpServers({
     ...rowPage,
     environmentId,
     rows: combined,
+    slack,
     disconnectingKey,
     onPress: pressConnector,
+    onReconnect: (service: EnvironmentConnectorSummary): void =>
+      begin(
+        { kind: "service", row: service, reconnect: true },
+        connectorCatalogueName(service.catalogueId) ?? service.catalogueId,
+        CONNECTOR_CATALOGUE.find((item) => item.id === service.catalogueId),
+        null,
+      ),
     onDisconnect: (
       service: EnvironmentConnectorSummary,
       opener: HTMLElement,
     ): void => {
       if (environmentId !== null)
         disconnectService(service, environmentId, opener);
+    },
+    onCancelApproval: (
+      catalogueId: string,
+      { cancel }: ConnectorApprovalWait,
+    ): void => {
+      if (environmentId === null) return;
+      const release = disconnectSlot.take("disconnect");
+      if (release === null) return;
+      startPress();
+      void cancelApproval
+        .mutateAsync({ environmentId, catalogueId, cancel })
+        .then(() => setIssue(null))
+        .catch(() =>
+          setIssue({ kind: "refused", line: CANCEL_APPROVAL_FAILED }),
+        )
+        .finally(release);
     },
     onEdit: (
       server: ConfigurationConnectorServer,
@@ -1630,10 +1665,7 @@ function VisitTarget(props: {
     entry: ConnectorCatalogueEntry | undefined,
     opener: HTMLElement | null,
   ) => void;
-  readonly reconnectService: (
-    service: EnvironmentConnectorSummary,
-    entry: ConnectorCatalogueEntry | undefined,
-  ) => void;
+  readonly onAddToTeam: () => void;
   readonly pressListedConnector: (
     server: ConfigurationConnectorServer,
     model: ListedConnectorModel,
@@ -1671,17 +1703,14 @@ function VisitTarget(props: {
       disabled={!props.canEdit || unavailable}
       pending={props.pending}
       onRetry={props.onRetry}
+      onAddToTeam={props.onAddToTeam}
       onPress={() => {
         if (
           service === undefined ||
           !props.pageCurrent() ||
-          (!visit.reconnect && unifiedConnectStep(service).kind === "done")
+          unifiedConnectStep(service).kind === "done"
         )
           return;
-        if (visit.reconnect) {
-          props.reconnectService(service, entry);
-          return;
-        }
         // A visit never disconnects, so its press has no button to return to.
         if (server === undefined) props.runService(service, entry, null);
         else {
@@ -1711,15 +1740,13 @@ function connectorVisitState(input: {
   readonly connection: ReturnView | null;
   readonly service: EnvironmentConnectorSummary | undefined;
   readonly ready: boolean;
-  readonly reconnected: boolean;
   readonly pending: boolean;
   readonly disabled: boolean;
 }) {
-  const { connection, service, ready, reconnected, pending, disabled } = input;
+  const { connection, service, ready, pending, disabled } = input;
   const complete =
     !connection &&
     ready &&
-    reconnected &&
     service !== undefined &&
     connectorServiceConnection(service) === "connected";
   return {
@@ -1729,55 +1756,6 @@ function connectorVisitState(input: {
     showRefresh: !ready || service === undefined,
     continueDisabled: !ready || disabled || pending || complete,
   };
-}
-
-/** Whether the install changed since a `reconnect` began; true without one. */
-function useReconnected(
-  visit: ConnectorVisit,
-  ready: boolean,
-  service: EnvironmentConnectorSummary | undefined,
-): boolean {
-  const { reconnect } = visit;
-  const unread = ready && reconnect?.before === "unread";
-  const keepInstall = useEffectEvent(() => {
-    reconnect?.update({
-      before:
-        service !== undefined &&
-        connectorServiceConnection(service) === "connected"
-          ? service.actionSnapshot.install
-          : "unconnected",
-    });
-  });
-  useLayoutEffect(() => {
-    if (unread) keepInstall();
-  }, [unread]);
-  if (reconnect === undefined || reconnect.before === "unconnected")
-    return true;
-  return (
-    reconnect.before !== "unread" &&
-    !sameInstallSnapshot(service?.actionSnapshot.install, reconnect.before)
-  );
-}
-
-/**
- * The press that asked for a `reconnect` opens the service's page itself, once;
- * the visit's own button is for opening it again.
- */
-function useOpenedByReconnect(
-  visit: ConnectorVisit,
-  state: { readonly active: boolean; readonly continueDisabled: boolean },
-  open: () => void,
-): void {
-  const { reconnect } = visit;
-  const mayOpen =
-    reconnect?.opened === false && !state.active && !state.continueDisabled;
-  const openPage = useEffectEvent(() => {
-    reconnect?.update({ opened: true });
-    open();
-  });
-  useEffect(() => {
-    if (mayOpen) openPage();
-  }, [mayOpen]);
 }
 
 /** A focused Connect visit must never run the row's Disconnect action. */
@@ -1790,9 +1768,9 @@ function ConnectorVisitStep(props: {
   readonly pending: boolean;
   readonly onPress: () => void;
   readonly onRetry: () => void;
+  readonly onAddToTeam: () => void;
 }): ReactNode {
   const { visit, ready, service, pending } = props;
-  const reconnected = useReconnected(visit, ready, service);
   const connection = useConnectorReturn(
     visit.environmentId,
     visit.catalogueId,
@@ -1802,7 +1780,6 @@ function ConnectorVisitStep(props: {
     connection,
     service,
     ready,
-    reconnected,
     pending,
     disabled: props.disabled,
   });
@@ -1839,10 +1816,14 @@ function ConnectorVisitStep(props: {
     if (!ready) return;
     button.current?.focus();
   }, [complete, ready, queries]);
-  useOpenedByReconnect(visit, state, () => {
-    held.current = true;
-    props.onPress();
-  });
+  // Connect stays beside it: a lapsed Microsoft sign-in reads the same as no
+  // team yet, and only Connect repairs that.
+  const addToTeam =
+    service !== undefined &&
+    "teamsAddUrl" in service &&
+    service.events?.status === "awaiting_approval"
+      ? service.teamsAddUrl
+      : undefined;
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-ring/50 bg-foreground/5 p-3">
       <div className="flex items-center gap-3">
@@ -1877,9 +1858,20 @@ function ConnectorVisitStep(props: {
               Refresh
             </Button>
           ) : null}
+          {addToTeam === undefined ? null : (
+            <AddToTeamButton
+              url={addToTeam}
+              disabled={state.continueDisabled}
+              size="sm"
+              variant="default"
+              className={undefined}
+              onOpen={props.onAddToTeam}
+            />
+          )}
           <Button
             type="button"
             size="sm"
+            variant={addToTeam === undefined ? "default" : "outline"}
             ref={button}
             disabled={state.continueDisabled}
             onClick={() => {

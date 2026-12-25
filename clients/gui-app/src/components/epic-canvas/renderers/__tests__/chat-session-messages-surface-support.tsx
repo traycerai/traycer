@@ -1,5 +1,6 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
 import { ChatSessionMessagesSurface } from "@/components/epic-canvas/renderers/chat-tile";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
@@ -68,6 +69,7 @@ export function SurfaceHarness(props: {
               {props.frame(
                 <ChatSessionMessagesSurface
                   oldHistory={null}
+                  workerSkillChanges={NO_WORKER_SKILL_CHANGES}
                   snapshotLoaded={props.snapshotLoaded}
                   messageInput
                   layoutHandleRef={null}

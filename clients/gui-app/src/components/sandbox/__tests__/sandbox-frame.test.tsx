@@ -1,5 +1,8 @@
+import type { ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HOSTED_TILE_INSTANCE_ID_ATTRIBUTE } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
+import { hasTileSurfaceLiveFrame } from "@/components/epic-canvas/surface-host/tile-surface-holds";
 import {
   SandboxFrame,
   type SandboxFrameProps,
@@ -28,6 +31,30 @@ function fromFrame(data: unknown): void {
       new MessageEvent("message", { data, source: frameWindow() }),
     );
   });
+}
+
+function frame(html: string, onStatus: (status: SandboxStatus) => void) {
+  return (
+    <SandboxFrame
+      source={{ kind: "html", html }}
+      kind="page"
+      title="Page"
+      appName={null}
+      networkPolicy="open"
+      appCsp={null}
+      permissions={[]}
+      appRequests={null}
+      className=""
+      height={null}
+      onSize={() => undefined}
+      onStatus={onStatus}
+      onRequestTeardown={() => undefined}
+      displayMode="inline"
+      pageNavigation={null}
+      onBridge={null}
+      ref={null}
+    />
+  );
 }
 
 const PROXY_READY = {
@@ -81,30 +108,6 @@ describe("<SandboxFrame /> link confirm", () => {
 });
 
 describe("<SandboxFrame /> unexpected disposal", () => {
-  function frame(html: string, onStatus: (status: SandboxStatus) => void) {
-    return (
-      <SandboxFrame
-        source={{ kind: "html", html }}
-        kind="page"
-        title="Page"
-        appName={null}
-        networkPolicy="open"
-        appCsp={null}
-        permissions={[]}
-        appRequests={null}
-        className=""
-        height={null}
-        onSize={() => undefined}
-        onStatus={onStatus}
-        onRequestTeardown={() => undefined}
-        displayMode="inline"
-        pageNavigation={null}
-        onBridge={null}
-        ref={null}
-      />
-    );
-  }
-
   it("reports crashed when the loader comes back while mounted", () => {
     const statuses: SandboxStatus[] = [];
     render(frame("<p>page</p>", (status) => statuses.push(status)));
@@ -177,5 +180,20 @@ describe("<SandboxFrame /> allow attribute", () => {
   it("delegates nothing to a loader page", () => {
     render(frame("page", []));
     expect(screen.getByTitle("Page").getAttribute("allow")).toBe("");
+  });
+});
+
+describe("<SandboxFrame /> in a hosted chat", () => {
+  it("is a live frame of that chat, as is the one that replaces it, until it unmounts", () => {
+    const chat = (page: ReactNode) => (
+      <div {...{ [HOSTED_TILE_INSTANCE_ID_ATTRIBUTE]: "chat-1" }}>{page}</div>
+    );
+    const page = (html: string) => chat(frame(html, () => undefined));
+    const { rerender } = render(page("<p>one</p>"));
+    expect(hasTileSurfaceLiveFrame("chat-1")).toBe(true);
+    rerender(page("<p>two</p>"));
+    expect(hasTileSurfaceLiveFrame("chat-1")).toBe(true);
+    rerender(chat(null));
+    expect(hasTileSurfaceLiveFrame("chat-1")).toBe(false);
   });
 });

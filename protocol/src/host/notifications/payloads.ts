@@ -440,6 +440,38 @@ export type HostNotificationAgentRequestPayload = z.infer<
 >;
 
 /**
+ * `bot.service` payload: the bot's own chat, the service it can't answer in,
+ * and why. For `sign_in`, `account` is the signed-out account's name as the
+ * person knows it, and `providerId` with `profileId` say which sign-in to open.
+ *
+ * `post_failed` asks nothing of the person: a message of the bot, or of a
+ * thread or worker of it, did not reach the service, and nobody has sent it
+ * again or closed it. Such a row is born read, and shows the bot as failed.
+ */
+export const hostNotificationBotServicePayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("bot_service"),
+      epicId: idSchema,
+      chatId: idSchema,
+      chatTitle: z.string(),
+      taskTitle: z.string(),
+      /** The connector's provider id, such as `slack`. */
+      service: idSchema,
+      cause: z.enum(["credits", "sign_in", "post_failed"]),
+      account: z.string().nullable(),
+      providerId: z.string().optional(),
+      profileId: z.string().optional(),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationBotServicePayload = z.infer<
+  typeof hostNotificationBotServicePayloadSchema
+>;
+
+/**
  * The common field convention EVERY `host.operation.finished` payload arm
  * must satisfy, read leniently as an open record.
  *
@@ -1583,7 +1615,8 @@ export type HostNotificationSetupProposalSentPayload = z.infer<
 /**
  * `bot.told` payload: the answer a bot thought worth telling, which the row
  * opens. `title` is the bot's name and its own few words ("Incident triage
- * found a cause"), `message` the start of the answer.
+ * found a cause"), `message` the start of the answer. Both are plain text: a
+ * reader shows them as they come, so the writer takes the Markdown out.
  */
 export const hostNotificationBotToldPayloadSchema = lazySchema(() =>
   z
@@ -1660,6 +1693,7 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationHooksRemovedPayloadSchema,
     hostNotificationFeedbackDraftPayloadSchema,
     hostNotificationAgentRequestPayloadSchema,
+    hostNotificationBotServicePayloadSchema,
     hostNotificationCollabInvitedPayloadSchema,
     hostNotificationCollabRoleChangedPayloadSchema,
     hostNotificationCollabRevokedPayloadSchema,
@@ -1786,6 +1820,8 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "feedback_draft";
     case "request.opened":
       return payloadKind === "agent_request";
+    case "bot.service":
+      return payloadKind === "bot_service";
     case "collab.invited":
       return payloadKind === "collab_invited";
     case "collab.role.changed":

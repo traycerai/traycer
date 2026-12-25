@@ -5,16 +5,17 @@ import {
   useEpicCollaboratorsQuery,
   type EpicCollaboratorView,
 } from "@/hooks/epics/use-epic-collaborators-query";
+import { displayPersonName } from "@/lib/identity/person-name";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
 /**
- * A collaborator's name as a transcript's sender label prints it - their
- * display name, else their email - or `null` when the task's collaborator
- * list does not name them. The list's last fallback is the bare user id,
- * which names nobody a reader knows, so it reads `null` too.
+ * A collaborator's display name, or `null` when the task's collaborator list
+ * does not name them. Without a name the list falls back to their email
+ * address, which is not shown to others, and last to the bare user id, which
+ * names nobody a reader knows, so both read `null`.
  */
 export function collaboratorDisplayName(
   rows: ReadonlyArray<EpicCollaboratorView>,
@@ -23,15 +24,14 @@ export function collaboratorDisplayName(
   if (userId === null) return null;
   const row = rows.find((collaborator) => collaborator.userId === userId);
   if (row === undefined) return null;
-  const name = row.displayName.trim();
-  return name.length === 0 || name === userId ? null : name;
+  const name = displayPersonName(row.displayName);
+  return name === userId ? null : name;
 }
 
 /**
  * {@link collaboratorDisplayName} over the task's `epic.listCollaborators`,
  * asked of the Epic session's host behind the cloud verdict exactly as the
- * Agents tree asks it, so every surface shares that one cache entry and the
- * name agrees with the sender label on the same person's messages. Under a
+ * Agents tree asks it, so every surface shares that one cache entry. Under a
  * surface that holds this task's collaborators, they are read from it.
  */
 export function useCollaboratorDisplayName(

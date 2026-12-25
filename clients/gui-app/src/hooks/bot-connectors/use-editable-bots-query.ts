@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  isBotConnectorNotFound,
   retryBotConnectorRead,
   sendBotConnectorRead,
   useBotConnectorViewer,
@@ -12,24 +13,30 @@ import {
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
-/** The bots of an environment this person may change. */
+/** The bots of an environment this person may change. An older server has no list, which reads as empty. */
 export function useEditableBots(
   environmentId: string,
+  enabled: boolean,
 ): UseQueryResult<readonly ConnectorEditableBot[]> {
   const viewer = useBotConnectorViewer();
   return useQuery(
     queryOptions<readonly ConnectorEditableBot[]>({
       queryKey: botConnectorQueryKeys.editableBots(viewer, environmentId),
       meta: signInReadMeta(viewer.userId, null),
-      enabled: viewer.ready,
+      enabled: enabled && viewer.ready,
       retry: retryBotConnectorRead,
       staleTime: 0,
       queryFn: async () => {
-        const { bots } = await sendBotConnectorRead(viewer, {
-          op: "bots.list",
-          query: { environmentId },
-        });
-        return bots;
+        try {
+          const { bots } = await sendBotConnectorRead(viewer, {
+            op: "bots.list",
+            query: { environmentId },
+          });
+          return bots;
+        } catch (error) {
+          if (isBotConnectorNotFound(error)) return [];
+          throw error;
+        }
       },
     }),
   );

@@ -14,18 +14,14 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
-  SAVED_CREATOR_USER_ID,
   TEAM_ENVIRONMENT_OWNER_ID,
   emitOriginSignInChange,
-  environmentListTestState,
-  hostDirectoryTestState,
   originSignInTestState,
 } from "./chat-tile-evicted-send-mock-state";
 import {
   CHAT_ADDRESS,
   FIRST_TEXT,
   HOST_VIEWER_ACCESS,
-  PERSONAL_AND_TEAM_VIEWER_ENVIRONMENT_LIST_RESPONSE,
   POOL_VIEWER_ACCESS,
   TEAM_CREATOR_CHAT_SOURCE,
   answerHydrate,
@@ -178,29 +174,6 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     await mountOnThePool(POOL_VIEWER_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
 
     expect(screen.getByText("Read-only viewer.")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    putInComposer(FIRST_TEXT);
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(
-      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
-        ?.content,
-    ).toEqual(draftOf(FIRST_TEXT));
-    expect(streams.flatMap(sendFramesOf)).toEqual([]);
-    expect(hydrates).toEqual([]);
-  });
-
-  it("does not use a person-owned V15 fallback row to park on a team host", async () => {
-    environmentListTestState.data =
-      PERSONAL_AND_TEAM_VIEWER_ENVIRONMENT_LIST_RESPONSE;
-    hostDirectoryTestState.teamSandboxForCurrentChat = true;
-    await mountOnThePool(POOL_VIEWER_ACCESS, {
-      ownerUserId: SAVED_CREATOR_USER_ID,
-      starterUserId: SAVED_CREATOR_USER_ID,
-    });
-
-    expect(await screen.findByText("Read-only viewer.")).not.toBeNull();
-    expect(screen.getByText(/Team sandbox is suspended/)).not.toBeNull();
     expect(screen.getByRole("button", { name: "Clone" })).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     putInComposer(FIRST_TEXT);

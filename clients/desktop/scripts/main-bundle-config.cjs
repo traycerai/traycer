@@ -6,6 +6,7 @@ const path = require("node:path");
 const esbuild = require("esbuild");
 
 const workspaceRoot = path.resolve(__dirname, "..");
+const protocolRoot = path.resolve(workspaceRoot, "../../protocol");
 
 /**
  * Every bundle the main process and its windows load: `entry` from the
@@ -32,6 +33,39 @@ const desktopBundles = [
   },
 ];
 
+const zodLanguage = /[\\/]zod[\\/](?:.*[\\/])?locales[\\/]([^\\/]+)\.[cm]?js$/;
+
+/**
+ * Leaves zod's error texts in English only. zod reaches its list of about
+ * fifty languages through namespace exports, which esbuild keeps whole and
+ * runs at start, and no desktop code selects a language.
+ */
+const zodInEnglish = {
+  name: "zod-in-english",
+  setup(build) {
+    build.onLoad(
+      { filter: /[\\/]zod[\\/]v4[\\/]locales[\\/]index\.js$/ },
+      (args) => ({
+        contents: 'export { default as en } from "./en.js";\n',
+        loader: "js",
+        resolveDir: path.dirname(args.path),
+      }),
+    );
+  },
+};
+
+/** Refuses a bundle that still holds one of zod's other languages. */
+function assertZodInEnglish(metafile, file) {
+  const others = Object.keys(metafile.inputs).filter((input) => {
+    const language = zodLanguage.exec(input)?.[1];
+    return language !== undefined && !["en", "index"].includes(language);
+  });
+  if (others.length === 0) return;
+  throw new Error(
+    `${file} holds ${others.length} of zod's languages besides English, such as ${others[0]}; the file \`zodInEnglish\` replaces has moved.`,
+  );
+}
+
 /**
  * The esbuild options shared by the main-process and preload bundles.
  *
@@ -53,9 +87,16 @@ const bundleOptions = {
   format: "cjs",
   tsconfig: path.resolve(workspaceRoot, "tsconfig.main.json"),
   external: ["electron", "*.node", "font-list"],
-  // Its CommonJS entry is a UMD wrapper that loads its siblings through a
-  // `require` parameter, which esbuild cannot follow.
-  alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
+  alias: {
+    // Its CommonJS entry is a UMD wrapper that loads its siblings through a
+    // `require` parameter, which esbuild cannot follow.
+    "jsonc-parser": "jsonc-parser/lib/esm/main.js",
+    // The CommonJS build, which esbuild wraps in a function of its own. The ES
+    // build fills a table of 32,768 entries in the bundle's start code, and one
+    // long loop there makes V8 compile that whole function to machine code,
+    // about 4 MB it never frees.
+    fflate: require.resolve("fflate", { paths: [protocolRoot] }),
+  },
   // Source maps are useful when the packaged app surfaces a stack trace
   // through electron-log; "external" keeps them out of app.asar.
   sourcemap: "external",
@@ -72,6 +113,7 @@ const bundleOptions = {
   // Sentry's proxy module emits this warning for entry points with no
   // default export. The proxy is never imported for its default.
   logOverride: { "import-is-undefined": "silent" },
+  metafile: true,
   define: {
     "process.env.VITE_TRAYCER_DESKTOP_UPDATE_REPO": JSON.stringify(
       process.env.VITE_TRAYCER_DESKTOP_UPDATE_REPO ?? "",
@@ -106,16 +148,22 @@ function assertAsciiBundle(file) {
   );
 }
 
-/** Builds one bundle with the shared options, then refuses it unless ASCII. */
+/**
+ * Builds one bundle with the shared options, refuses it unless ASCII and
+ * without zod's other languages, and answers esbuild's account of what is in
+ * it.
+ */
 async function buildDesktopBundle({ entry, outfile, plugins }) {
-  await esbuild.build({
+  const { metafile } = await esbuild.build({
     ...bundleOptions,
     entryPoints: [entry],
     outfile,
     absWorkingDir: workspaceRoot,
-    plugins,
+    plugins: [zodInEnglish, ...plugins],
   });
   assertAsciiBundle(outfile);
+  assertZodInEnglish(metafile, outfile);
+  return metafile;
 }
 
 module.exports = { desktopBundles, buildDesktopBundle };

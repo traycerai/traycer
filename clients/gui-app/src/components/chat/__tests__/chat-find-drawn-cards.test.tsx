@@ -8,8 +8,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useEffect, type ReactNode } from "react";
-import { findTextMatches } from "@traycer/protocol/common/find-text";
+import type { ReactNode } from "react";
 import type {
   ChatRequestSettlement,
   ChatRequestStamp,
@@ -17,15 +16,13 @@ import type {
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
-import {
-  deriveInterviewCollapsibleKey,
-  type ChatCollapsibleKey,
-} from "@/components/chat/chat-collapsible-key";
+import { deriveInterviewCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import {
   buildChatFindRows,
   chatFindMessageContentUnitId,
   chatFindSegmentUnitId,
   type ChatFindUnit,
+  chatFindConnectorLineUnitId,
 } from "@/components/chat/chat-find";
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
@@ -40,11 +37,13 @@ import {
   questionLabelFindUnitId,
   questionTitleFindUnitId,
 } from "@/components/chat/segments/question-find-units";
+import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import { DetailedBotContext } from "@/components/courier/detailed-bot-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
-import { useSetChatFindForcedOpen } from "@/stores/chats/chat-find-force-store-context";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import type {
   ChatMessage as ChatMessageModel,
@@ -68,6 +67,11 @@ import { makeMessage } from "./chat-message-fixtures";
 import { sendTool } from "./chat-messages-old-history-helpers";
 import { PLAIN_FIND_RENDERING } from "./chat-find-rendering-fixture";
 import { answerRow } from "./request-answer-fixtures";
+import {
+  expectUnits,
+  ForceOpenHandle,
+  type ForceOpen,
+} from "./chat-find-drawn-units";
 
 const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
   () => ({ handle: null }),
@@ -109,7 +113,7 @@ const TILE_INSTANCE_ID = "drawn-cards-tile";
 const WORKSPACE = "/home/me/project";
 
 let session: RequestSession;
-let forceOpen: (key: ChatCollapsibleKey, open: boolean) => void;
+let forceOpen: ForceOpen;
 
 beforeEach(() => {
   session = openRequestSession(true);
@@ -122,12 +126,8 @@ afterEach(() => {
   mockSession.handle = null;
 });
 
-function ForceOpenHandle(): null {
-  const setForcedOpen = useSetChatFindForcedOpen();
-  useEffect(() => {
-    forceOpen = setForcedOpen;
-  }, [setForcedOpen]);
-  return null;
+function holdForceOpen(next: ForceOpen): void {
+  forceOpen = next;
 }
 
 function draw(body: ReactNode, isBotConversation: boolean): void {
@@ -148,7 +148,7 @@ function draw(body: ReactNode, isBotConversation: boolean): void {
               }}
             >
               <CourierSkinContext value={isBotConversation}>
-                <ForceOpenHandle />
+                <ForceOpenHandle onReady={holdForceOpen} />
                 {body}
               </CourierSkinContext>
             </ChatAttachmentScopeContext>
@@ -215,43 +215,6 @@ function openForMatches(units: ReadonlyArray<ChatFindUnit>): void {
       for (const key of unit.owningChain) forceOpen(key, true);
     }
   });
-}
-
-/**
- * The counted units are exactly `expected`, each line of each is drawn in its
- * unit's element as often as it is counted, and `left` is neither.
- */
-function expectUnits(
-  units: ReadonlyArray<ChatFindUnit>,
-  expected: Readonly<Record<string, string>>,
-  left: ReadonlyArray<string>,
-): void {
-  expect(
-    Object.fromEntries(units.map((unit) => [unit.unitId, unit.text])),
-  ).toEqual(expected);
-  for (const [unitId, text] of Object.entries(expected)) {
-    const element = queryMountedChatFindUnit(document.body, unitId);
-    if (element === null) throw new Error(`no element for ${unitId}`);
-    for (const line of text.split("\n")) {
-      expect({
-        unitId,
-        line,
-        drawn: drawnTextMatches(element, line, false).length,
-      }).toEqual({
-        unitId,
-        line,
-        drawn: findTextMatches(text, line, false).length,
-      });
-    }
-    for (const words of left) {
-      expect({
-        unitId,
-        words,
-        counted: findTextMatches(text, words, false).length,
-        drawn: drawnTextMatches(element, words, false).length,
-      }).toEqual({ unitId, words, counted: 0, drawn: 0 });
-    }
-  }
 }
 
 const ALLOWED = settlement({ outcome: "allowedOnce" });
@@ -551,6 +514,49 @@ describe("a proposal card's counted words and its drawn ones", () => {
     ]);
   });
 
+  it.each([
+    {
+      dismissed: false,
+      isBot: false,
+      counted: "Sentry\nAcme web\nError, Fatal",
+    },
+    {
+      dismissed: false,
+      isBot: true,
+      counted: "Sentry\nAcme web\nError, Fatal",
+    },
+    {
+      dismissed: true,
+      isBot: true,
+      counted: "Sentry\nAcme web · Sentry issue created\nError, Fatal",
+    },
+  ])(
+    "agree on a trigger to resume (dismissed: $dismissed, bot conversation: $isBot)",
+    ({ dismissed, isBot, counted }) => {
+      const message = assistant([
+        tool({
+          triggerProposal: {
+            ...rule,
+            filters: { levels: ["error", "fatal"] },
+            heldBecause: "paused",
+            scopeLabel: "Acme web",
+            installSnapshot: { state: "disconnected" },
+            dismissed,
+          },
+        }),
+      ]);
+      drawAssistant(message, isBot);
+      const units = unitsOf([message], isBot);
+      openForMatches(units);
+
+      expectUnits(units, { [unitId]: counted }, [
+        "Resume trigger",
+        "Dismissed",
+        "Level",
+      ]);
+    },
+  );
+
   // Only its provider knows what such a card calls the event.
   it.each([false, true])(
     "leave out the event of a trigger the person can act on (bot conversation: %o)",
@@ -584,6 +590,97 @@ describe("a proposal card's counted words and its drawn ones", () => {
   );
 });
 
+describe("a trigger line's counted words and its drawn ones", () => {
+  it.each(
+    [false, true].flatMap((isBot) => [
+      {
+        isBot,
+        line: {
+          kind: "watching" as const,
+          provider: "sentry",
+          bindingId: "binding-1",
+          line: "Watching new issues in Sentry",
+        },
+        counted: "Watching new issues in Sentry",
+      },
+      {
+        isBot,
+        line: {
+          kind: "receiver" as const,
+          provider: "sentry",
+          receiver: { chatId: "worker-1", name: "Sentry triage" },
+        },
+        counted: "Sentry › Sentry triage",
+      },
+      {
+        isBot,
+        line: {
+          kind: "receiver" as const,
+          provider: "sentry",
+          receiver: null,
+        },
+        counted: "Sentry › Incident triage",
+      },
+    ]),
+  )("agree on “$counted” (bot conversation: $isBot)", (input) => {
+    // A line stands under its reply; one that leads a turn is drawn by the row.
+    const message = assistant([
+      personSend("reply", "Done", 1),
+      tool({ connectorLine: input.line }),
+    ]);
+    const shown = input.isBot
+      ? projectCourierTranscript({
+          messages: [message],
+          judgingApprovalIds: new Set(),
+          exchangePeers: new Map(),
+        })
+      : [message];
+    // With a bot to open, the line is the button a bot's conversation draws.
+    draw(
+      <DetailedBotContext.Provider
+        value={{
+          chatId: REQUEST_IDS.chatId,
+          botChatId: REQUEST_IDS.chatId,
+          botName: "Incident triage",
+        }}
+      >
+        <TriggerProposalContext.Provider
+          value={{
+            bot: {
+              taskId: REQUEST_IDS.epicId,
+              botOwnerKey: "owner-1",
+              botChatId: REQUEST_IDS.chatId,
+            },
+            hostId: "host-a",
+            canEdit: true,
+            connecting: false,
+            connect: () => undefined,
+            confirmation: () => null,
+          }}
+        >
+          {assistantBody(shown[0])}
+        </TriggerProposalContext.Provider>
+      </DetailedBotContext.Provider>,
+      input.isBot,
+    );
+    const lineUnitId = chatFindConnectorLineUnitId("tool-1");
+    const units = buildChatFindRows(shown, TILE_INSTANCE_ID, new Set(), {
+      ...PLAIN_FIND_RENDERING,
+      isBotConversationRow: () => input.isBot,
+      shownPath: (path) => path.replace(`${WORKSPACE}/`, ""),
+      courierNames: {
+        ...PLAIN_FIND_RENDERING.courierNames,
+        botName: "Incident triage",
+      },
+    })
+      .flatMap((row) => row.units)
+      .filter((unit) => unit.unitId === lineUnitId);
+    openForMatches(units);
+
+    expectUnits(units, { [lineUnitId]: input.counted }, []);
+  });
+});
+
 describe("a decided approval's counted words and its drawn ones", () => {
   const decided: MessageSegment = {
     id: "approval-1",
@@ -598,9 +695,7 @@ describe("a decided approval's counted words and its drawn ones", () => {
   it("agree on the call and the reason, which a match opens", () => {
     const message = assistant([decided]);
     drawAssistant(message, false);
-    // The line stands in an activity group, whose summary is a unit too.
-    const [summary, line, reason] = unitsOf([message], false);
-    expect(summary.text).toBe("Denied 1 request");
+    const [line, reason] = unitsOf([message], false);
     const isLineOpen = () =>
       queryMountedChatFindUnit(document.body, line.unitId)?.getAttribute(
         "aria-expanded",
