@@ -61,6 +61,7 @@ import { MobileFileSave, supportsDirectDownload } from "../file-save";
 import { MobileLinkCodeScanner } from "../link-code-scanner";
 import { MobileChatLinks } from "../chat-links";
 import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
+import { MobileWebhookLinks } from "../webhook-links";
 import { MobileHaptics, TouchFeedback } from "../haptics";
 import { MobileStatusBarTap } from "../status-bar-tap";
 import { MobileSystemBack } from "../system-back";
@@ -333,6 +334,9 @@ function bootstrap(): void {
   const connectorReturns = Capacitor.isNativePlatform()
     ? new MobileConnectorReturns(config)
     : null;
+  const webhookLinks = Capacitor.isNativePlatform()
+    ? new MobileWebhookLinks(config.returnScheme)
+    : null;
   const connectorLinks = Capacitor.isNativePlatform()
     ? new MobileConnectorLinks(config.returnScheme)
     : null;
@@ -342,7 +346,11 @@ function bootstrap(): void {
       : new MobileChatLinks(config.returnScheme, (link) =>
           pushRegistration.emitClick(link),
         );
-  linkLoginDeepLinks?.start(connectorReturns, connectorLinks, chatLinks);
+  linkLoginDeepLinks?.start(
+    [connectorReturns, webhookLinks, connectorLinks, chatLinks].filter(
+      (taker) => taker !== null,
+    ),
+  );
   // The probe gates connector returns only. Sign-in and mounting the GUI
   // must still work if the native bridge never answers.
   void connectorReturns?.checkRegistration(AuthSession);
@@ -350,6 +358,7 @@ function bootstrap(): void {
     pushRegistration,
     linkLoginDeepLinks,
     connectorReturns,
+    webhookLinks,
     connectorLinks,
   });
 }
@@ -367,6 +376,7 @@ function bootstrap(): void {
 async function mount(input: {
   readonly pushRegistration: MobilePushRegistration | null;
   readonly linkLoginDeepLinks: MobileLinkLoginDeepLinks | null;
+  readonly webhookLinks: MobileWebhookLinks | null;
   readonly connectorReturns: MobileConnectorReturns | null;
   readonly connectorLinks: MobileConnectorLinks | null;
 }): Promise<void> {
@@ -437,6 +447,7 @@ async function mount(input: {
       ? new MobileDeviceDescriber()
       : null,
     linkLoginDeepLinks,
+    webhookLinks: input.webhookLinks,
     connectorReturns: input.connectorReturns,
     connectorLinks: input.connectorLinks,
     // Native-only, like the two above: the share sheet is the OS surface a

@@ -102,6 +102,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       () => undefined,
       () => undefined,
       () => undefined,
+      () => undefined,
     );
     expect(electron.app.setAsDefaultProtocolClient).toHaveBeenCalled();
   });
@@ -113,6 +114,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     mod.registerDeepLinkHandling(
       authReturn,
       connectorReturn,
+      () => undefined,
       () => undefined,
       () => undefined,
     );
@@ -131,6 +133,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     mod.registerDeepLinkHandling(
       authReturn,
       connectorReturn,
+      () => undefined,
       () => undefined,
       () => undefined,
     );
@@ -152,6 +155,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       () => undefined,
       () => undefined,
       () => undefined,
+      () => undefined,
     );
 
     fireOpenUrl("traycer://auth/callback/");
@@ -166,6 +170,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     mod.registerDeepLinkHandling(
       authReturn,
       connectorReturn,
+      () => undefined,
       () => undefined,
       () => undefined,
     );
@@ -188,6 +193,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       connectorReturn,
       () => undefined,
       () => undefined,
+      () => undefined,
     );
 
     fireOpenUrl(fakeConnectorLink("traycer"));
@@ -208,6 +214,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     mod.registerDeepLinkHandling(
       authReturn,
       connectorReturn,
+      () => undefined,
       () => undefined,
       () => undefined,
     );
@@ -237,6 +244,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       connectorReturn,
       connectorLink,
       chatLink,
+      () => undefined,
     );
 
     fireOpenUrl(
@@ -281,6 +289,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
         connectorReturn,
         connectorLink,
         chatLink,
+        () => undefined,
       );
 
       deliver(chatLinkUrl("traycer"));
@@ -291,6 +300,42 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       expect(connectorLink).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["Webhook's address", "traycer://settings/connectors/webhook", "webhook"],
+    [
+      "another connector's address",
+      "traycer://settings/connectors/gitlab",
+      "connectorLink",
+    ],
+    ["a chat link", chatLinkUrl("traycer"), "chatLink"],
+    ["a connector return", fakeConnectorLink("traycer"), "connectorReturn"],
+    ["a sign-in return", "traycer://auth/callback", "authReturn"],
+  ])("hands %s to its own handler alone, once", async (_name, url, own) => {
+    const mod = await import("../deep-link");
+    const handlers = {
+      authReturn: vi.fn(),
+      connectorReturn: vi.fn(),
+      connectorLink: vi.fn(),
+      chatLink: vi.fn(),
+      webhook: vi.fn(),
+    };
+    mod.registerDeepLinkHandling(
+      handlers.authReturn,
+      handlers.connectorReturn,
+      handlers.connectorLink,
+      handlers.chatLink,
+      handlers.webhook,
+    );
+
+    fireOpenUrl(url);
+
+    expect(
+      Object.entries(handlers).flatMap(([name, handler]) =>
+        handler.mock.calls.map(() => name),
+      ),
+    ).toEqual([own]);
+  });
 
   it("delivers a chat link in the start's own argv", async () => {
     const mod = await import("../deep-link");
@@ -306,6 +351,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
         connectorReturn,
         connectorLink,
         chatLink,
+        () => undefined,
       );
       // The start's argv is read once the app is ready.
       await Promise.resolve();
@@ -330,6 +376,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       connectorReturn,
       connectorLink,
       chatLink,
+      () => undefined,
     );
 
     fireOpenUrl(`${chatLinkUrl("traycer")}/`);
@@ -344,6 +391,92 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
 
     expect(authReturn).toHaveBeenCalledTimes(1);
     expect(chatLink).not.toHaveBeenCalled();
+  });
+
+  const webhookAddress = "traycer://settings/connectors/webhook";
+  const pressedAddress = `${webhookAddress}?press=press-1&environment=env-1`;
+
+  it.each([
+    {
+      arrival: "open-url",
+      deliver: () => fireOpenUrl(pressedAddress),
+      argv: [],
+      live: true,
+    },
+    {
+      arrival: "second-instance",
+      deliver: () =>
+        appListeners.get("second-instance")?.({}, [pressedAddress]),
+      argv: [],
+      live: true,
+    },
+    {
+      arrival: "a cold start's argv",
+      deliver: () => undefined,
+      argv: [pressedAddress],
+      live: false,
+    },
+  ])(
+    "gives the Webhook address from $arrival to its own handler only",
+    async ({ deliver, argv, live }) => {
+      const electron = await import("electron");
+      const mod = await import("../deep-link");
+      const authReturn = vi.fn();
+      const connectorReturn = vi.fn();
+      const connectorLink = vi.fn();
+      const chatLink = vi.fn();
+      const webhookLink = vi.fn();
+      const originalArgv = process.argv;
+      process.argv = [...originalArgv, ...argv];
+      try {
+        mod.registerDeepLinkHandling(
+          authReturn,
+          connectorReturn,
+          connectorLink,
+          chatLink,
+          webhookLink,
+        );
+        deliver();
+        // A cold start's argv is read once the app is ready.
+        await electron.app.whenReady();
+      } finally {
+        process.argv = originalArgv;
+      }
+
+      expect(webhookLink).toHaveBeenCalledExactlyOnceWith(
+        { press: "press-1", environmentId: "env-1" },
+        live,
+      );
+      expect(authReturn).not.toHaveBeenCalled();
+      expect(connectorReturn).not.toHaveBeenCalled();
+      expect(connectorLink).not.toHaveBeenCalled();
+      expect(chatLink).not.toHaveBeenCalled();
+    },
+  );
+
+  it("gives a changed Webhook address to no handler", async () => {
+    const mod = await import("../deep-link");
+    const authReturn = vi.fn();
+    const connectorReturn = vi.fn();
+    const connectorLink = vi.fn();
+    const chatLink = vi.fn();
+    const webhookLink = vi.fn();
+    mod.registerDeepLinkHandling(
+      authReturn,
+      connectorReturn,
+      connectorLink,
+      chatLink,
+      webhookLink,
+    );
+
+    fireOpenUrl(`${webhookAddress}?bot=a`);
+    fireOpenUrl("traycer-dev://settings/connectors/webhook");
+
+    expect(authReturn).not.toHaveBeenCalled();
+    expect(connectorReturn).not.toHaveBeenCalled();
+    expect(connectorLink).not.toHaveBeenCalled();
+    expect(chatLink).not.toHaveBeenCalled();
+    expect(webhookLink).not.toHaveBeenCalled();
   });
 
   it("exposes the return scheme only when packaged and registered with the OS", async () => {
@@ -364,6 +497,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const logger = await import("electron-log");
     const mod = await import("../deep-link");
     mod.registerDeepLinkHandling(
+      () => undefined,
       () => undefined,
       () => undefined,
       () => undefined,
@@ -405,6 +539,7 @@ describe("registerDeepLinkHandling under a dev-desktop slot", () => {
     mod.registerDeepLinkHandling(
       authReturn,
       connectorReturn,
+      () => undefined,
       () => undefined,
       () => undefined,
     );

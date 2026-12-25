@@ -230,12 +230,32 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
-  webhook: (
+  webhooks: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
   ): readonly unknown[] => [
     "bot-connector-settings",
-    "webhook",
+    "webhooks",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  webhookRequests: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    bindingId: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "webhook-requests",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    bindingId,
+  ],
+  inUse: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "in-use",
     ...scopeParts(scope),
     ...botParts(bot),
   ],
@@ -291,14 +311,7 @@ export function isGitlabProjectCount(queryKey: readonly unknown[]): boolean {
 }
 
 // Mutation keys use TanStack's structural comparison. Match the same client
-// instance and session as the address read without walking the live client.
-function webhookWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
-  return [
-    "bot-connector-settings.webhook",
-    hashAppQueryKey(botConnectorQueryKeys.webhook(scope, bot)),
-  ] as const;
-}
-
+// instance and session as the read without walking the live client.
 function channelWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
   return [
     "bot-connector-settings.updateChannel",
@@ -361,6 +374,21 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.gitlab",
       hashAppQueryKey(botConnectorQueryKeys.gitlab(scope, bot)),
     ] as const,
+  writeWebhooks: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.webhooks",
+      hashAppQueryKey(botConnectorQueryKeys.webhooks(scope, bot)),
+    ] as const,
+  sendWebhookRequest: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.sendWebhookRequest",
+      hashAppQueryKey(botConnectorQueryKeys.webhooks(scope, bot)),
+    ] as const,
+  removeInUse: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.removeInUse",
+      hashAppQueryKey(botConnectorQueryKeys.inUse(scope, bot)),
+    ] as const,
   savePlaceLevel: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -375,9 +403,4 @@ export const botConnectorMutationKeys = {
       at.place,
       at.thread,
     ] as const,
-  webhookWrites,
-  createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
-    [...webhookWrites(scope, bot), "create"] as const,
-  removeWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
-    [...webhookWrites(scope, bot), "remove"] as const,
 };

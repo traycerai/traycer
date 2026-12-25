@@ -21,6 +21,8 @@ export function parseConnectorLink(
   if (scheme === null || !url.startsWith(prefix)) return null;
   const [catalogueId, query] = url.slice(prefix.length).split("?", 2);
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(catalogueId)) return null;
+  // Webhook has an address of its own, `parseWebhookConnectorLink`.
+  if (catalogueId === "webhook") return null;
   const environmentId = new URLSearchParams(query ?? "").get("environment");
   if (environmentId !== null && !/^[A-Za-z0-9_-]{1,128}$/.test(environmentId))
     return null;

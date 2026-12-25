@@ -40,9 +40,7 @@ import {
   useBotConnectorBindings,
   type BotBindingsList,
 } from "@/hooks/bot-triggers/use-bot-connector-bindings";
-import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
-  botConnectorMutationKeys,
   botConnectorQueryKeys,
   isGitlabProjectCount,
   isGitlabProjectRead,
@@ -119,14 +117,11 @@ export type BotTriggersController = {
   readonly drafts: readonly ExistingBindingDraft[];
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
   readonly saving: boolean;
-  readonly webhookPending: boolean;
-  readonly setWebhookAwaitingDisplay: (waiting: boolean) => void;
   /** An edit has not been sent, whether or not it can be yet. */
   readonly held: boolean;
   readonly canSave: boolean;
   /**
-   * Webhook issuance has not finished, or an edit is incomplete or waiting on
-   * a read.
+   * An edit is incomplete or waiting on a read.
    */
   readonly saveBlocked: boolean;
   readonly discardUnavailableEdits: (() => void) | null;
@@ -219,11 +214,6 @@ export function useBotTriggers(input: {
   const keyed = bot !== null && isBotKey(bot);
   const queryBot = bot ?? UNKEYED_BOT;
   const descriptors = useBotTriggerDescriptorsQuery(queryBot, keyed);
-  const webhookPending =
-    useIsMutatingOf({
-      mutationKey: botConnectorMutationKeys.webhookWrites(viewer, queryBot),
-    }) > 0;
-  const [webhookAwaitingDisplay, setWebhookAwaitingDisplay] = useState(false);
   const offered = offeredTriggerServices(services, descriptors);
   useConnectionRefresh(offered.services, bot, viewer, queryClient);
   const bindingsQuery = useBotConnectorBindings(bot);
@@ -305,8 +295,6 @@ export function useBotTriggers(input: {
     allowed,
     ready,
     saving,
-    webhookPending,
-    webhookAwaitingDisplay,
     owned: read.owned,
     held: draft,
     shown,
@@ -361,8 +349,6 @@ export function useBotTriggers(input: {
     drafts: shown,
     newDrafts: read.phase === "ready" ? draft.newDrafts : {},
     saving,
-    webhookPending,
-    setWebhookAwaitingDisplay,
     held: holdsEdit(draft, read.owned),
     canSave,
     saveBlocked,
@@ -679,12 +665,6 @@ function triggerRead(input: {
     const loadFailed = input.descriptorOutage || !refused;
     return {
       ...idleRead(),
-      // Keep only this opening's read-only webhook through a failed refresh.
-      // A bindings refusal overrides a simultaneous descriptor outage.
-      visible:
-        !refused && bindings.data !== undefined
-          ? visible.filter((service) => service.provider === "webhook")
-          : [],
       loadFailed,
       loadFetching:
         loadFailed && (input.descriptorFetching || bindings.isFetching),
@@ -707,10 +687,7 @@ function ownedBindings(
   return data.filter((binding) =>
     visible.some(
       (service) =>
-        bindingBelongsToCard(binding, service) &&
-        (showsStoredTriggers(service) ||
-          (service.provider === "webhook" &&
-            service.installKey === binding.installKey)),
+        bindingBelongsToCard(binding, service) && showsStoredTriggers(service),
     ),
   );
 }
@@ -811,17 +788,12 @@ function sectionSaveState(input: {
   readonly allowed: boolean;
   readonly ready: boolean;
   readonly saving: boolean;
-  readonly webhookPending: boolean;
-  readonly webhookAwaitingDisplay: boolean;
   readonly owned: readonly ConnectorBindingDetails[];
   readonly held: Held;
   readonly shown: readonly ExistingBindingDraft[];
   readonly planned: readonly BotTriggerServiceAdvertisement[];
   readonly scopeUnavailable: Readonly<Record<string, true>>;
 }): Pick<BotTriggersController, "canSave" | "saveBlocked"> {
-  if (input.webhookPending || input.webhookAwaitingDisplay) {
-    return { canSave: false, saveBlocked: true };
-  }
   const { ready, owned, held, shown, planned } = input;
   const scopeRetryBlocking = Object.entries(held.newDrafts).some(
     ([key, draft]) =>
@@ -1407,8 +1379,7 @@ function planDraftWrites(input: {
     const content = changed
       ? bindingWrite(binding, draft.scopeKey, draft.triggers)
       : null;
-    if (changed && (content === null || service.provider === "webhook"))
-      return "unavailable";
+    if (changed && content === null) return "unavailable";
     if (
       draft.paused !== binding.paused &&
       (!canPauseBinding(service, binding.triggers) ||

@@ -475,6 +475,8 @@ export function readRows(stateOf: (service: string) => string): Reading {
   for (const row of items) {
     // An account's line is an item of its row's own list, not a row.
     if (row.parentElement?.closest("li")) continue;
+    // Webhook belongs to a bot: the environment has nothing of it to connect.
+    if (row.dataset.connector === "webhook") continue;
     const service = serviceOf(row);
     services.add(service);
     const standing = standingKind(row);

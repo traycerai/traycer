@@ -12,6 +12,7 @@ import {
   shownCommandLine,
   type ConnectorFailure,
   type ConnectorFailureLine,
+  CONNECTOR_LIST_SERVICES,
 } from "../connector-list";
 import {
   HEX_ID,
@@ -395,6 +396,17 @@ const CASES: ReadonlyArray<
   [failure("broker_unavailable", {}), SLACK, retriable(UNKNOWN)],
   [failure("a_code_added_later", {}), SLACK, retriable(UNKNOWN)],
 ];
+
+describe("CONNECTOR_LIST_SERVICES", () => {
+  it("offers Webhook under Development and no Telegram", () => {
+    expect(
+      CONNECTOR_LIST_SERVICES.find(({ id }) => id === "webhook")?.category,
+    ).toBe("Development");
+    expect(CONNECTOR_LIST_SERVICES.map(({ id }) => id)).not.toContain(
+      "telegram",
+    );
+  });
+});
 
 describe("the line of a connector whose access ended", () => {
   it.each([
