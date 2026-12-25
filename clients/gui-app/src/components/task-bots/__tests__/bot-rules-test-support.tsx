@@ -1,0 +1,305 @@
+/**
+ * The fake connector server, task session and mount the suites about what a
+ * bot's rules do on archive and delete share. It mocks nothing: a suite that
+ * renders a bot dialog repeats the `vi.mock` of the host runtime and assigns
+ * its `spineRef` from {@link createSpine}.
+ */
+import { act, render, type RenderResult } from "@testing-library/react";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import {
+  MockHostMessenger,
+  type MockHandlerMap,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type {
+  BotConnectorSettingsFailure,
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorInUseItem,
+  ConnectorInUseRemove,
+} from "@traycer/protocol/environment/connector-in-use";
+import {
+  hostRpcRegistry,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/index";
+import {
+  FakeClient,
+  stored,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { fixtureTreeSlice } from "@/__tests__/browser/chat-tree-fixture-session";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { createAppQueryClient } from "@/lib/query-client";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+} from "@/lib/registries/epic-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import type { LaneServedSession } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+
+/** The two calls about what a service keeps in a bot. */
+export const IN_USE_LIST = "in-use.list";
+export const IN_USE_REMOVE = "in-use.remove";
+
+export const BOT_OWNER = "owner-1";
+
+/** The bot chat an item names; no window reads it. */
+const ITEM_BOT_CHAT = "bot-chat";
+
+export function webhookRule(
+  bindingId: string,
+  name: string,
+): ConnectorInUseItem {
+  return {
+    botChatId: ITEM_BOT_CHAT,
+    provider: "webhook",
+    bindingId,
+    name,
+    kind: "trigger",
+  };
+}
+
+export function githubRule(
+  bindingId: string,
+  name: string,
+): ConnectorInUseItem {
+  return {
+    botChatId: ITEM_BOT_CHAT,
+    provider: "github",
+    bindingId,
+    name,
+    kind: "trigger",
+  };
+}
+
+/** A name another service's members reach the bot by: it has no rule. */
+export function nameOnly(name: string): ConnectorInUseItem {
+  return {
+    botChatId: ITEM_BOT_CHAT,
+    provider: "slack",
+    bindingId: null,
+    name,
+    kind: "channel",
+  };
+}
+
+/** What a removal names of each item. */
+export function removedItems(
+  items: ReadonlyArray<ConnectorInUseItem>,
+): ConnectorInUseRemove["items"] {
+  return items.map(({ provider, bindingId, kind }) => ({
+    provider,
+    bindingId,
+    kind,
+  }));
+}
+
+/**
+ * A webhook rule as the bindings list carries it, received by `receiver`;
+ * undefined leaves the field out.
+ */
+export function receivedBinding(
+  id: string,
+  receiver: string | null | undefined,
+): ConnectorBindingDetails {
+  const binding = stored({
+    id,
+    provider: "webhook",
+    installKey: "W1",
+    scopeKey: `hook:${id}`,
+    triggers: [],
+  });
+  return receiver === undefined
+    ? binding
+    : { ...binding, receiverChatId: receiver };
+}
+
+/** The archive's and delete's read-back of the record they changed. */
+export function emptyChatRecords() {
+  return {
+    kind: "snapshot" as const,
+    publicationRedirectRevision: null,
+    listStamp: null,
+    chats: [],
+  };
+}
+
+export interface RulesServer {
+  rules: ConnectorInUseItem[];
+  bindings: ConnectorBindingDetails[];
+  inUseFailure: BotConnectorSettingsFailure | null;
+  bindingsFailure: BotConnectorSettingsFailure | null;
+  /** What the next removals answer, one each; once empty they succeed. */
+  removeFailures: BotConnectorSettingsFailure[];
+  /** Holds the in-use read until it settles. */
+  inUseHold: Promise<void> | null;
+  readonly requests: BotConnectorSettingsRequest[];
+  /** Calls in the order they arrived; a suite appends the host's own. */
+  readonly events: string[];
+  readonly client: FakeClient;
+  /** What each removal wrote, in the order sent. */
+  removals(): ReadonlyArray<ConnectorInUseRemove>;
+  count(op: string): number;
+}
+
+export function createRulesServer(rules: ConnectorInUseItem[]): RulesServer {
+  const requests: BotConnectorSettingsRequest[] = [];
+  const events: string[] = [];
+  const respond = async (
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> => {
+    requests.push(request);
+    events.push(request.op);
+    switch (request.op) {
+      case IN_USE_LIST: {
+        if (server.inUseHold !== null) await server.inUseHold;
+        return (
+          server.inUseFailure ?? {
+            kind: "ok",
+            answer: { op: IN_USE_LIST, items: [...server.rules] },
+          }
+        );
+      }
+      case IN_USE_REMOVE:
+        return (
+          server.removeFailures.shift() ?? {
+            kind: "ok",
+            answer: { op: IN_USE_REMOVE },
+          }
+        );
+      case "bindings.list":
+        return (
+          server.bindingsFailure ?? {
+            kind: "ok",
+            answer: {
+              op: "bindings.list",
+              bindings: [...server.bindings],
+              supportsPause: true,
+            },
+          }
+        );
+      default:
+        return { kind: "unavailable" };
+    }
+  };
+  const server: RulesServer = {
+    rules,
+    bindings: [],
+    inUseFailure: null,
+    bindingsFailure: null,
+    removeFailures: [],
+    inUseHold: null,
+    requests,
+    events,
+    client: new FakeClient(respond),
+    removals: () =>
+      requests.flatMap((request) =>
+        request.op === IN_USE_REMOVE ? [request.write] : [],
+      ),
+    count: (op) => requests.filter((request) => request.op === op).length,
+  };
+  return server;
+}
+
+/** The app's own client, so its `staleTime` applies; retries come at once. */
+export function rulesQueryClient(): QueryClient {
+  const client = createAppQueryClient();
+  const defaults = client.getDefaultOptions();
+  client.setDefaultOptions({
+    queries: { ...defaults.queries, retryDelay: 0 },
+    mutations: { ...defaults.mutations, retryDelay: 0 },
+  });
+  return client;
+}
+
+export function createSpine(
+  queryClient: QueryClient,
+  handlers: MockHandlerMap<HostRpcRegistry>,
+): HostClient<HostRpcRegistry> {
+  let requestCount = 0;
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (id) =>
+      id === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => `bot-rules-req-${String((requestCount += 1))}`,
+      handlers,
+    }),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "bot-rules-token",
+    }),
+  );
+  return spine;
+}
+
+export interface MountedBotTask {
+  readonly view: RenderResult;
+  readonly epic: LaneServedSession["handle"];
+  /** Draws `dialog` in place of the one shown; null closes it. */
+  show(dialog: ReactNode): void;
+}
+
+export function mountBotTask(input: {
+  readonly taskId: string;
+  readonly chats: ReadonlyArray<ChatProjection>;
+  readonly queryClient: QueryClient;
+  readonly spine: HostClient<HostRpcRegistry>;
+  readonly server: RulesServer;
+  readonly dialog: ReactNode;
+}): MountedBotTask {
+  const { taskId, chats, queryClient, spine, server } = input;
+  const epic = newEmptyEpicSession(taskId, mockLocalHostEntry.hostId).handle;
+  act(() => {
+    epic.store.setState({
+      chats: {
+        allIds: chats.map((chat) => chat.id),
+        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+      tree: fixtureTreeSlice(
+        chats.map((chat) => ({
+          id: chat.id,
+          parentId: chat.parentId,
+          title: chat.title,
+          type: "chat",
+          createdAt: 0,
+          updatedAt: 0,
+        })),
+      ),
+      chatRecordListAuthoritative: true,
+    });
+  });
+  const viewTabId = useEpicCanvasStore.getState().openEpicTab(taskId, "Task");
+  const tree = (dialog: ReactNode): ReactNode => (
+    <QueryClientProvider client={queryClient}>
+      <BotConnectorSettingsClientContext value={server.client}>
+        <EpicSessionContext value={epic}>
+          <EpicSessionHostClientContext
+            value={spine.createRequester(mockLocalHostEntry)}
+          >
+            <EpicViewTabContext value={viewTabId}>{dialog}</EpicViewTabContext>
+          </EpicSessionHostClientContext>
+        </EpicSessionContext>
+      </BotConnectorSettingsClientContext>
+    </QueryClientProvider>
+  );
+  const view = render(tree(input.dialog));
+  return {
+    view,
+    epic,
+    show: (dialog) => view.rerender(tree(dialog)),
+  };
+}

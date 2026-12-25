@@ -352,12 +352,23 @@ export interface ConnectorServiceOnlyEntry {
   category: string | null;
 }
 
+const SERVICE_ONLY_PLACES = {
+  discord: { connectScope: "environment", category: "Productivity" },
+  telegram: { connectScope: "bot", category: "Productivity" },
+  teams: { connectScope: "environment", category: "Productivity" },
+  webhook: { connectScope: "bot", category: "Development" },
+} as const satisfies Partial<
+  Record<
+    ConnectorProviderId,
+    Pick<ConnectorServiceOnlyEntry, "connectScope" | "category">
+  >
+>;
+
 export const CONNECTOR_SERVICE_ONLY_CATALOGUE: readonly ConnectorServiceOnlyEntry[] =
   (["discord", "telegram", "teams", "webhook"] as const).map((id) => ({
     id,
     name: connectorProviderLabel(id),
-    connectScope: id === "webhook" || id === "telegram" ? "bot" : "environment",
-    category: id === "webhook" ? null : "Productivity",
+    ...SERVICE_ONLY_PLACES[id],
   }));
 
 /** The direct-install provider behind each catalogue id that has one. */

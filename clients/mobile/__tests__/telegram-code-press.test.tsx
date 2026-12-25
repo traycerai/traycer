@@ -75,6 +75,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   deviceDescriber: null,
   linkLoginDeepLinks: null,
   connectorReturns: null,
+  webhookLinks: null,
   connectorAppLinks: null,
   fileSave: null,
   canCopyImages: true,

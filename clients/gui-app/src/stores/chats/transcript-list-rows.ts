@@ -141,14 +141,23 @@ const NO_PART_CUTS: readonly string[] = [];
  * the skeleton and the host's own row projection - is untouched.
  */
 
-/** The divider a finished outside exchange folds into. */
+/** The divider an outside exchange folds into. */
 export interface OutsideFoldHead {
   /** The outside messages it stands for, by id, oldest first. */
   readonly events: ReadonlyArray<string>;
   readonly label: string;
   /** How many messages it stands for. */
   readonly count: number;
+  /**
+   * Whether someone wrote one of them, rather than each being a note of what
+   * happened or a webhook's request.
+   */
+  readonly written: boolean;
+  /** It counts a webhook's requests under the webhook's name alone. */
+  readonly requests?: boolean;
   readonly open: boolean;
+  /** When the bot sent the person each message the fold holds. */
+  readonly sentAt: ReadonlyArray<number>;
 }
 
 export interface OutsideFoldEdges {
@@ -156,6 +165,18 @@ export interface OutsideFoldEdges {
   readonly head: OutsideFoldHead | null;
   /** The item is the last of an open fold, which a rule closes under it. */
   readonly end: boolean;
+  /** Under that last item the line of the next open fold stands, not a rule. */
+  readonly endsAtLine: boolean;
+  /** The box it is drawn in, one for what a webhook's turn took in and answered. */
+  readonly box?: OutsideFoldBox;
+}
+
+/** Where in its open fold's box an item stands. */
+export interface OutsideFoldBox {
+  readonly first: boolean;
+  readonly last: boolean;
+  /** The divider does not name the box's requests, so each says its own title. */
+  readonly titled: boolean;
 }
 
 export type TranscriptListRow =
@@ -179,7 +200,7 @@ export type TranscriptListRow =
        * assistant turn with at most one text block.
        */
       readonly part: TranscriptRowPart | null;
-      /** What the fold of a finished outside exchange draws around this item. */
+      /** What the fold of an outside exchange draws around this item. */
       readonly outsideFold?: OutsideFoldEdges;
     }
   | {

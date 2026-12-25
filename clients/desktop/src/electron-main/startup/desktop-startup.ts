@@ -1,5 +1,4 @@
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
-import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
@@ -43,6 +42,10 @@ import {
 } from "../app/jumplist-commands";
 import { ConnectorAppLinkInbox } from "../ipc/connector-app-link-ipc";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
+import { WebhookLinkInbox } from "../ipc/webhook-link-ipc";
+import { webhookLinkPressStorage } from "../app/webhook-link-presses";
+import type { WindowLink } from "@traycer-clients/shared/platform/app-link";
+import { WebhookLinkPresses } from "@traycer-clients/shared/platform/webhook-link";
 import { registerDeepLinkHandling } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
 import {
@@ -405,15 +408,16 @@ export async function runDesktopStartup(): Promise<void> {
 interface BootState {
   readonly connectorReturns: ConnectorReturnInbox;
   readonly connectorAppLinks: ConnectorAppLinkInbox;
+  readonly webhookLinks: WebhookLinkInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
   // Set when a browser-return deep link arrives before the bridge is installed;
   // drained once the window phase exposes a renderer. Coalesced - the signal is
   // a payload-free nudge, so repeated cold-start arrivals collapse.
   pendingAuthReturnSignal: boolean;
-  /** The newest chat link that arrived before `openChatLink` was set. */
-  pendingChatLink: ChatLink | null;
-  openChatLink: ((link: ChatLink) => void) | null;
+  /** The newest link that arrived before `openAppLink` was set. */
+  pendingAppLink: WindowLink | null;
+  openAppLink: ((link: WindowLink) => void) | null;
   bridge: RunnerIpcBridge | null;
 }
 
@@ -499,9 +503,10 @@ async function runTestStartupPhases(
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
     connectorAppLinks: new ConnectorAppLinkInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
-    pendingChatLink: null,
-    openChatLink: null,
+    pendingAppLink: null,
+    openAppLink: null,
     bridge: null,
   };
   testHooks.runPreReady();
@@ -526,9 +531,10 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     config,
     connectorReturns: new ConnectorReturnInbox(),
     connectorAppLinks: new ConnectorAppLinkInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
-    pendingChatLink: null,
-    openChatLink: null,
+    pendingAppLink: null,
+    openAppLink: null,
     bridge: null,
   };
 
@@ -698,10 +704,12 @@ export function runPreReady(state: BootState): void {
     () => deliverAuthReturnSignal(state),
     (delivery) => state.connectorReturns.receive(delivery),
     (link) => {
-      if (link.kind !== "chatLink") state.connectorAppLinks.receive(link);
-      else if (state.openChatLink === null) state.pendingChatLink = link;
-      else state.openChatLink(link);
+      if (link.kind !== "chatLink" && link.kind !== "connectorLink")
+        state.connectorAppLinks.receive(link);
+      else if (state.openAppLink === null) state.pendingAppLink = link;
+      else state.openAppLink(link);
     },
+    (link, live) => state.webhookLinks.receive(link, live),
   );
 }
 
@@ -2029,16 +2037,22 @@ function wireAppLifecycle(
   };
   for (const inbox of [state.connectorReturns, state.connectorAppLinks])
     inbox.install(services.bridge, services.windowRegistry, reopenWindow);
-  const openChatLink = (link: ChatLink): void => {
-    services.bridge.deliverChatLink(link);
+  state.webhookLinks.install(
+    services.bridge,
+    services.windowRegistry,
+    reopenWindow,
+    new WebhookLinkPresses(webhookLinkPressStorage()),
+  );
+  const openAppLink = (link: WindowLink): void => {
+    services.bridge.deliverAppLink(link);
     if (services.windowRegistry.windowIdsByRecency().length === 0) {
       reopenWindow();
     }
   };
-  state.openChatLink = openChatLink;
-  if (state.pendingChatLink !== null) {
-    openChatLink(state.pendingChatLink);
-    state.pendingChatLink = null;
+  state.openAppLink = openAppLink;
+  if (state.pendingAppLink !== null) {
+    openAppLink(state.pendingAppLink);
+    state.pendingAppLink = null;
   }
 
   app.on("window-all-closed", () => {

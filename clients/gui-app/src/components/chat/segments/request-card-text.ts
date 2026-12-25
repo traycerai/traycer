@@ -12,7 +12,10 @@ import type {
   ChatRequestSettlement,
   ToolInputDetail,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { ChatRequestListening } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  ChatRequestChange,
+  ChatRequestListening,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   heardPlace,
   postsIn24h,
@@ -169,7 +172,7 @@ export function denialNote(
 }
 
 /**
- * Find's units in a permission or secret card: what is asked for, what stands
+ * Find's units in a permission, change or secret card: what is asked for, what stands
  * under it, and the person's note. The card marks them and the projection
  * counts them, so what is counted is what can be lit; the card's fixed words
  * are in none.
@@ -198,6 +201,23 @@ export function permissionCardFindTexts(
     {
       unitId: requestCardFindUnitId(requestId, "note"),
       text: searchableLine(denialNote(settlement) ?? ""),
+    },
+  ];
+}
+
+/** The question before a change in a service, as its card draws it. */
+export function changeCardFindTexts(
+  requestId: string,
+  change: ChatRequestChange,
+): ReadonlyArray<FindUnitText> {
+  return [
+    {
+      unitId: requestCardFindUnitId(requestId, "asked"),
+      text: change.question,
+    },
+    {
+      unitId: requestCardFindUnitId(requestId, "details"),
+      text: change.subject,
     },
   ];
 }

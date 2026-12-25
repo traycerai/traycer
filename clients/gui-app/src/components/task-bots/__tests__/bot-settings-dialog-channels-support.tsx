@@ -337,16 +337,6 @@ export function addTriggerButton(scope: HTMLElement): HTMLButtonElement {
   return buttonOf(within(scope).getByRole("button", { name: "Add" }));
 }
 
-/** The Triggers section's "Save", drawn only while a stored trigger differs. */
-export function saveTriggersButton(): HTMLButtonElement {
-  return buttonOf(
-    within(screen.getByRole("region", { name: "Triggers" })).getByRole(
-      "button",
-      { name: "Save" },
-    ),
-  );
-}
-
 export function setupDialogChannelsHooks(): void {
   beforeEach(() => {
     dialogState.queryClient = new QueryClient({

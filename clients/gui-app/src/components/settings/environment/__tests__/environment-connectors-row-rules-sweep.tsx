@@ -475,6 +475,8 @@ export function readRows(stateOf: (service: string) => string): Reading {
     if (row.parentElement?.closest("li")) continue;
     // Each bot is in Telegram by itself: the environment connects nothing.
     if (row.dataset.connector === "telegram") continue;
+    // Webhook belongs to a bot: the environment has nothing of it to connect.
+    if (row.dataset.connector === "webhook") continue;
     const service = serviceOf(row);
     services.add(service);
     const standing = standingKind(row);

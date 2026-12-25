@@ -289,7 +289,7 @@ function expectFoundOnce(segment: ToolSegment): void {
     `[data-chat-find-unit="${proposalFindUnitId(BLOCK_ID)}"]`,
   );
   expect([...marked].map((unit) => unit.textContent)).toEqual([
-    proposalFindText(segment, true),
+    proposalFindText(segment, true, () => null),
   ]);
 }
 
@@ -657,6 +657,7 @@ describe("a request to add the bot to Slack", () => {
       copyLimit: false,
       line: null,
       workspace: null,
+      approvedPlace: null,
       asksForEvents: true,
     };
     const server = new SlackChatServer({

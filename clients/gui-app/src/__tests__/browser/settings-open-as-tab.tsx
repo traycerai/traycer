@@ -1,6 +1,5 @@
-import { useEffect, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { Dialog as DialogPrimitive } from "radix-ui";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -15,10 +14,8 @@ import {
 import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
-import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { SettingsSurface } from "@/components/settings/settings-surface";
 import { HistorySurface } from "@/components/epics/history-surface";
@@ -37,15 +34,10 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
-import {
-  setSystemModalsAvailable,
-  setSystemTabModalApi,
-} from "@/stores/tabs/system-tab-modal-bridge";
-import {
-  useSystemModalPromotion,
-  useSystemPageBecomesModal,
-  useSystemTabModalController,
-} from "@/stores/tabs/use-system-tab-modal";
+import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import type { SystemTabModalApi } from "@/stores/tabs/use-system-tab-modal";
+import { settingsHostHandlers } from "./settings-modal-handlers";
+import { SettingsModalLayer } from "./settings-modal-support";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import {
@@ -82,44 +74,13 @@ const runnerHost = new MockRunnerHost({
   traycerCli: undefined,
 });
 
-const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
-  providers: [],
-  native: null,
-});
-
 let requestCounter = 0;
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => `settings-open-as-tab-${String(++requestCounter)}`,
     handlers: {
-      "host.status": () => ({
-        ready: true,
-        hostVersion: "2.0.0",
-        protocolVersion: { major: 1, minor: 2 },
-        busy: false,
-        busySessionCount: 0,
-        updateProgress: null,
-        busyBreakdown: null,
-        updateOperation: null,
-        updateTransaction: null,
-        storeFormats: null,
-        install: null,
-        processMemory: null,
-        crossHostMessaging: null,
-        sessions: null,
-        updatesExternallyManaged: null,
-        previousExit: null,
-        recordsHub: false,
-      }),
-      "host.notifications.indicatorState": () => ({
-        epics: {},
-        chats: {},
-        complete: true,
-        copyDelta: null,
-      }),
-      "epic.getTaskContexts": () => ({ tasks: {} }),
-      "providers.list": () => FIXTURE_PROVIDERS,
+      ...settingsHostHandlers,
     },
   });
 
@@ -144,72 +105,55 @@ export function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-/** The modal as the host draws it, with the real controller and promotion. */
+/** The modal as the host draws it, with the probe this fixture's spec reads. */
 export function ModalLayer(): ReactNode {
-  useSystemPageBecomesModal();
-  const modal = useSystemTabModalController();
   const navigate = useNavigate();
   const router = useRouter();
-  const promote = useSystemModalPromotion(modal.active);
-  useEffect(() => {
-    setSystemTabModalApi(modal);
-    window.__settingsOpenAsTab = {
-      ready: true,
-      openSettings: () => {
-        modal.openSettings({
-          section: "general",
-          resetToGeneral: true,
-          tab: null,
-          draft: null,
-          hostId: null,
-        });
-      },
-      openHistory: () => {
-        modal.openHistory();
-      },
-      navigateToAlpha: () => {
-        void router.navigate({
-          to: "/epics/$epicId/$tabId",
-          params: { epicId: "fixture-alpha", tabId: "fixture-alpha" },
-          search: {
-            focusedAt: undefined,
-            focusArtifactId: undefined,
-            focusAgentPublicId: undefined,
-            focusThreadId: undefined,
-            migrationSource: undefined,
-            focusPaneId: undefined,
-            focusTileInstanceId: undefined,
-          },
-        });
-      },
-      navigateToSettingsIndex: () => {
-        void navigate({ to: "/settings" });
-      },
-      state: () => ({
-        settings: useTabsStore.getState().systemTabs.settings,
-        history: useTabsStore.getState().systemTabs.history,
-        pathname: router.state.location.pathname,
-        search: router.state.location.search,
-      }),
-    };
-  }, [modal, navigate, router]);
-  return (
-    <DialogPrimitive.Root
-      open={modal.active !== null}
-      onOpenChange={(next) => {
-        if (!next) modal.close();
-      }}
-    >
-      {modal.active === null ? null : (
-        <SystemTabModalSurface
-          active={modal.active}
-          editingTheme={false}
-          onClose={modal.close}
-          onPromote={promote}
-        />
-      )}
-    </DialogPrimitive.Root>
+  const publish = useCallback(
+    (modal: SystemTabModalApi) => {
+      window.__settingsOpenAsTab = {
+        ready: true,
+        openSettings: () => {
+          modal.openSettings({
+            section: "general",
+            resetToGeneral: true,
+            tab: null,
+            draft: null,
+            hostId: null,
+          });
+        },
+        openHistory: () => {
+          modal.openHistory();
+        },
+        navigateToAlpha: () => {
+          void router.navigate({
+            to: "/epics/$epicId/$tabId",
+            params: { epicId: "fixture-alpha", tabId: "fixture-alpha" },
+            search: {
+              focusedAt: undefined,
+              focusArtifactId: undefined,
+              focusAgentPublicId: undefined,
+              focusThreadId: undefined,
+              migrationSource: undefined,
+              focusPaneId: undefined,
+              focusTileInstanceId: undefined,
+            },
+          });
+        },
+        navigateToSettingsIndex: () => {
+          void navigate({ to: "/settings" });
+        },
+        state: () => ({
+          settings: useTabsStore.getState().systemTabs.settings,
+          history: useTabsStore.getState().systemTabs.history,
+          pathname: router.state.location.pathname,
+          search: router.state.location.search,
+        }),
+      };
+    },
+    [navigate, router],
   );
+  return <SettingsModalLayer onController={publish} />;
 }
 
 declare global {

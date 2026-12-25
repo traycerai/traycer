@@ -59,8 +59,8 @@ const shell = vi.hoisted(() => ({
   // null for the quit's capture of every window).
   verdicts: [] as string[],
   stopRequests: [] as unknown[],
-  launchLink: null as AppLink | null,
-  linkHandler: null as ((link: AppLink) => void) | null,
+  launchAppLink: null as AppLink | null,
+  appLinkHandler: null as ((link: AppLink) => void) | null,
   modeWrites: [] as unknown[],
   serviceRefreshes: 0,
   soundtrackFinishes: 0,
@@ -188,15 +188,15 @@ vi.mock("../../app/jumplist-commands", () => ({
 }));
 vi.mock("../../auth/deep-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auth/deep-link")>()),
-  // Keeps the link handler the boot registers, and hands it the link that
+  // Keeps the app link handler the boot registers, and hands it the link that
   // started the app, as the real registration does.
   registerDeepLinkHandling: (
     _onAuthReturn: unknown,
     _onConnectorReturn: unknown,
     onAppLink: (link: AppLink) => void,
   ) => {
-    shell.linkHandler = onAppLink;
-    if (shell.launchLink !== null) onAppLink(shell.launchLink);
+    shell.appLinkHandler = onAppLink;
+    if (shell.launchAppLink !== null) onAppLink(shell.launchAppLink);
   },
 }));
 vi.mock("../../ipc/connector-attempt-ipc", () => ({
@@ -833,8 +833,8 @@ export function useBootHarness(): void {
     shell.profileCaptures.length = 0;
     shell.profileCaptureHeld = null;
     shell.pageLoad = null;
-    shell.launchLink = null;
-    shell.linkHandler = null;
+    shell.launchAppLink = null;
+    shell.appLinkHandler = null;
   });
 
   afterEach(() => {

@@ -94,6 +94,7 @@ function hostAt(authnBaseUrl: string): MobileRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
     connectorAppLinks: null,
     fileSave: null,

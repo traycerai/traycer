@@ -23,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import { ConnectorListMark } from "./connector-mark";
 
 /**
@@ -46,6 +47,7 @@ export function ConnectorRow(props: {
   return (
     <li
       data-connector={props.connector}
+      data-settings-anchor={connectorAnchor(props.connector)}
       tabIndex={-1}
       className={cn("min-w-0 outline-none", fresh && "connector-row-connected")}
     >
@@ -182,18 +184,6 @@ export function ConnectorStatus(props: {
   );
 }
 
-/** What follows a standing in its line, "· 3 bots". It breaks before the dot. */
-export function ConnectorStatusCount(props: {
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <>
-      {" "}
-      <span className="whitespace-nowrap">· {props.children}</span>
-    </>
-  );
-}
-
 export interface ConnectorMenuItem {
   readonly label: string;
   /** Whether it opens a panel in this row, which then takes focus. */
@@ -211,6 +201,35 @@ export interface ConnectorMenuList {
 }
 
 export type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuList;
+
+/** A row's "⋯" itself, for whichever menu it opens. */
+export function ConnectorMenuButton({
+  name,
+  pending,
+  inert,
+  ...button
+}: {
+  readonly name: string;
+  readonly pending: boolean;
+  /** Through `aria-disabled`, so it keeps the focus it has. */
+  readonly inert: boolean;
+} & Omit<ComponentProps<typeof Button>, "name">): ReactNode {
+  return (
+    <Button
+      {...button}
+      type="button"
+      variant="muted"
+      size="icon"
+      disabled={false}
+      aria-disabled={inert || undefined}
+      aria-label={COPY.more(name)}
+      className="aria-disabled:opacity-50 @max-[560px]:-ml-1"
+      data-connector-menu=""
+    >
+      {pending ? <MutedAgentSpinner /> : <MoreHorizontal />}
+    </Button>
+  );
+}
 
 /** A row's "⋯", absent where it would hold nothing. */
 export function ConnectorMenu(props: {
@@ -231,21 +250,12 @@ export function ConnectorMenu(props: {
         if (open) openedPanel.current = false;
       }}
     >
-      <DropdownMenuTrigger asChild disabled={inert}>
-        {/* Inert through `aria-disabled`, so it keeps the focus it has. */}
-        <Button
-          ref={trigger}
-          type="button"
-          variant="muted"
-          size="icon"
-          disabled={false}
-          aria-disabled={inert || undefined}
-          aria-label={COPY.more(props.name)}
-          className="aria-disabled:opacity-50 @max-[560px]:-ml-1"
-          data-connector-menu=""
-        >
-          {props.pending ? <MutedAgentSpinner /> : <MoreHorizontal />}
-        </Button>
+      <DropdownMenuTrigger ref={trigger} asChild disabled={inert}>
+        <ConnectorMenuButton
+          name={props.name}
+          pending={props.pending}
+          inert={inert}
+        />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
@@ -295,7 +305,11 @@ export function ConnectorTile(props: {
 }): ReactNode {
   const { name, onPress, held } = props;
   return (
-    <li data-connector={props.connector} className="min-w-0">
+    <li
+      data-connector={props.connector}
+      data-settings-anchor={connectorAnchor(props.connector)}
+      className="min-w-0"
+    >
       <ConnectorTileButton
         connector={props.connector}
         name={name}

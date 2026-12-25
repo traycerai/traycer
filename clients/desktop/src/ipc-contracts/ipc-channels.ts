@@ -554,6 +554,7 @@ export const RunnerHostEvent = {
   authCallback: "runnerHost:event:authCallback",
   connectorReturnAvailable: "runnerHost:event:connectorReturnAvailable",
   connectorAppLinkAvailable: "runnerHost:event:connectorAppLinkAvailable",
+  webhookLinkAvailable: "runnerHost:event:webhookLinkAvailable",
   // Credentials-file change broadcast (tech plan §3/§4). Fired by the main
   // `FileTokenStore`'s owned watcher on every observed change (external writes
   // AND self-writes) so each renderer's reconcile worker re-reads the file. The
@@ -750,6 +751,7 @@ export const RunnerHostSync = {
   connectorReturnOwners: "runnerHost:sync:connectorReturnOwners",
   takeConnectorReturn: "runnerHost:sync:takeConnectorReturn",
   takeConnectorAppLink: "runnerHost:sync:takeConnectorAppLink",
+  takeWebhookLink: "runnerHost:sync:takeWebhookLink",
   windowId: "runnerHost:sync:windowId",
   initialRoute: "runnerHost:sync:initialRoute",
   sentryRendererDsn: "runnerHost:sync:sentryRendererDsn",

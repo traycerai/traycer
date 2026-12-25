@@ -6,6 +6,10 @@ import {
   parseConnectorReturn,
   type ConnectorReturnDelivery,
 } from "@traycer-clients/shared/platform/connector-return";
+import {
+  parseWebhookConnectorLink,
+  type WebhookConnectorLink,
+} from "@traycer/protocol/environment/connector-app-link";
 import { app } from "electron";
 import { config, DESKTOP_PROTOCOL_SCHEME } from "../../config";
 import { log } from "../app/logger";
@@ -100,13 +104,16 @@ export function connectorReturnScheme(): string | null {
  * The protocol registration is unchanged from the redirect era; only the
  * handler is demoted. A `traycer://auth/callback` deep link fires the
  * payload-free `AuthReturnSignalHandler` (focus + poll-nudge); it parses no
- * payload and drives no exchange. Connector returns and links to a place in the
- * app each have their own handler.
+ * payload and drives no exchange. Connector returns, links to a place in the
+ * app and the address that opens Settings at Webhook each use a separate
+ * handler. The last is told whether it arrived while the app runs (`live`) or
+ * is among the arguments it started with.
  */
 export function registerDeepLinkHandling(
   handler: AuthReturnSignalHandler,
   onConnectorReturn: (delivery: ConnectorReturnDelivery) => void,
   onAppLink: (link: AppLink) => void,
+  onWebhookLink: (link: WebhookConnectorLink, live: boolean) => void,
 ): void {
   if (process.defaultApp) {
     if (process.argv.length >= 2) {
@@ -118,7 +125,7 @@ export function registerDeepLinkHandling(
     app.setAsDefaultProtocolClient(PROTOCOL_SCHEME);
   }
 
-  const deliver = (uri: string): void => {
+  const deliver = (uri: string, live: boolean): void => {
     if (isAuthCallbackUri(uri)) {
       log.info("[deep-link] auth return signal - nudging the device poll");
       handler();
@@ -129,24 +136,31 @@ export function registerDeepLinkHandling(
       onAppLink(link);
       return;
     }
+    const webhookLink = parseWebhookConnectorLink(uri, PROTOCOL_SCHEME);
+    if (webhookLink !== null) {
+      onWebhookLink(webhookLink, live);
+      return;
+    }
     const delivery = parseConnectorReturn(uri, connectorReturnScheme());
     if (delivery !== null) onConnectorReturn(delivery);
   };
 
   app.on("open-url", (event, url) => {
     event.preventDefault();
-    deliver(url);
+    deliver(url, true);
   });
 
   app.on("second-instance", (_event, argv) => {
     for (const uri of argv) {
-      if (isTraycerUrl(uri)) deliver(uri);
+      if (isTraycerUrl(uri)) deliver(uri, true);
     }
   });
 
   const initial = process.argv.filter(isTraycerUrl);
   if (initial.length > 0) {
-    void app.whenReady().then(() => initial.forEach(deliver));
+    void app
+      .whenReady()
+      .then(() => initial.forEach((uri) => deliver(uri, false)));
   }
 }
 

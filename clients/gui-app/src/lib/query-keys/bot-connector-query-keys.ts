@@ -8,6 +8,20 @@ export interface BotConnectorOptionsScope {
   readonly scopeKind: string;
 }
 
+/** What a counts read asks: one number for some scopes of one install. */
+export interface BotConnectorCountsScope {
+  readonly provider: string;
+  readonly installKey: string;
+  readonly scopeKeys: readonly string[];
+  readonly want: string;
+  readonly levels?: readonly string[] | undefined;
+}
+
+function compareText(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
+}
+
 /**
  * Whose reads a key holds: the client they went through (a session's client
  * is one class instance, which `hashAppQueryKey` keys by identity) and the
@@ -104,6 +118,23 @@ export const botConnectorQueryKeys = {
     options.provider,
     options.installKey,
     options.scopeKind,
+  ],
+  counts: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    asked: BotConnectorCountsScope,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "counts",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    asked.provider,
+    asked.installKey,
+    asked.want,
+    asked.scopeKeys,
+    asked.levels === undefined || asked.levels.length === 0
+      ? null
+      : [...new Set(asked.levels)].sort(compareText),
   ],
   mentions: (
     scope: BotConnectorReadScope,
@@ -243,6 +274,15 @@ export const botConnectorQueryKeys = {
     ...botParts(bot),
     provider,
   ],
+  standing: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "standing",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   descriptors: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -252,12 +292,32 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
-  webhook: (
+  webhooks: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
   ): readonly unknown[] => [
     "bot-connector-settings",
-    "webhook",
+    "webhooks",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  webhookRequests: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    bindingId: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "webhook-requests",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    bindingId,
+  ],
+  inUse: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "in-use",
     ...scopeParts(scope),
     ...botParts(bot),
   ],
@@ -316,14 +376,7 @@ export function isGitlabProjectCount(queryKey: readonly unknown[]): boolean {
 }
 
 // Mutation keys use TanStack's structural comparison. Match the same client
-// instance and session as the address read without walking the live client.
-function webhookWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
-  return [
-    "bot-connector-settings.webhook",
-    hashAppQueryKey(botConnectorQueryKeys.webhook(scope, bot)),
-  ] as const;
-}
-
+// instance and session as the read without walking the live client.
 function channelWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
   return [
     "bot-connector-settings.updateChannel",
@@ -342,6 +395,12 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
     ] as const,
   updateChannel: channelWrites,
+  /** Every press on the bot's triggers. One adds the ids it changes. */
+  changeTriggers: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.changeTriggers",
+      hashAppQueryKey(botConnectorQueryKeys.bindings(scope, bot)),
+    ] as const,
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
   claimTelegram: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
@@ -394,6 +453,26 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
     ] as const,
+  standingWrites: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.standing",
+      hashAppQueryKey(botConnectorQueryKeys.standing(scope, bot)),
+    ] as const,
+  writeWebhooks: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.webhooks",
+      hashAppQueryKey(botConnectorQueryKeys.webhooks(scope, bot)),
+    ] as const,
+  sendWebhookRequest: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.sendWebhookRequest",
+      hashAppQueryKey(botConnectorQueryKeys.webhooks(scope, bot)),
+    ] as const,
+  removeInUse: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.removeInUse",
+      hashAppQueryKey(botConnectorQueryKeys.inUse(scope, bot)),
+    ] as const,
   savePlaceLevel: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -408,9 +487,4 @@ export const botConnectorMutationKeys = {
       at.place,
       at.thread,
     ] as const,
-  webhookWrites,
-  createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
-    [...webhookWrites(scope, bot), "create"] as const,
-  removeWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
-    [...webhookWrites(scope, bot), "remove"] as const,
 };

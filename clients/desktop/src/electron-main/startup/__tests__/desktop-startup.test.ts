@@ -35,6 +35,7 @@ import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admiss
 import { systemDesktopStateClock } from "../../desktop-state/desktop-state-service";
 import { ConnectorAppLinkInbox } from "../../ipc/connector-app-link-ipc";
 import { ConnectorReturnInbox } from "../../ipc/connector-return-ipc";
+import { WebhookLinkInbox } from "../../ipc/webhook-link-ipc";
 import type { DraftImageLedger } from "../../draft-images/draft-image-store";
 import { appIconBadgeWindows } from "../../windows/app-icon-badge-windows";
 import { PerWindowState } from "../../windows/per-window-state";
@@ -771,10 +772,11 @@ describe("runPreReady - scheme/crash-reporter ordering", () => {
         authnBaseUrl: "",
       },
       pendingAuthReturnSignal: false,
-      pendingChatLink: null,
-      openChatLink: null,
+      pendingAppLink: null,
+      openAppLink: null,
       connectorReturns: new ConnectorReturnInbox(),
       connectorAppLinks: new ConnectorAppLinkInbox(),
+      webhookLinks: new WebhookLinkInbox(),
       bridge: null,
     });
 

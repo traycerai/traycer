@@ -223,7 +223,7 @@ describe("a bot's request to be added to Telegram", () => {
 
     const add = await addButton();
     expect(card().textContent).toContain("Add Triage Bot to Telegram");
-    expect(buttonNames()).toEqual(["Add to Telegram", "Dismiss"]);
+    expect(buttonNames()).toEqual(["Not now", "Add to Telegram"]);
 
     fireEvent.click(add);
 
@@ -237,7 +237,7 @@ describe("a bot's request to be added to Telegram", () => {
     expect(
       screen.queryByRole("button", { name: "Add to Telegram" }),
     ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
     await waitFor(() =>
       expect(
         opsOf(server, "telegram.claim").map((claim) => claim.write),
@@ -247,7 +247,7 @@ describe("a bot's request to be added to Telegram", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
     expect(await addButton()).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expect(screen.queryByText("Waiting for Telegram")).toBeNull();
     expect(opsOf(server, "telegram.claim")).toHaveLength(1);
     expect(dismissals).toEqual([]);
@@ -323,7 +323,7 @@ describe("a bot's request to be added to Telegram", () => {
   it.each([
     ["the server is unavailable", "unavailable", 3],
     ["the server answers 404", "not_found", 1],
-  ] as const)("offers only Dismiss when %s", async (_name, kind, reads) => {
+  ] as const)("offers only Not now when %s", async (_name, kind, reads) => {
     const server = createTelegramServer({ telegramReadFailure: { kind } });
     const queryClient = renderCard(server, BOTS_OWN);
 
@@ -332,9 +332,9 @@ describe("a bot's request to be added to Telegram", () => {
     );
     await settled(queryClient);
     expect(card().textContent).toContain("Add Triage Bot to Telegram");
-    expect(buttonNames()).toEqual(["Dismiss"]);
+    expect(buttonNames()).toEqual(["Not now"]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
 
     await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
   });
@@ -482,7 +482,7 @@ describe("a bot's request to be added to Telegram", () => {
     renderCard(createTelegramServer({}), BOTS_OWN);
     await addButton();
 
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
 
     await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
   });
@@ -587,7 +587,7 @@ describe("a bot's request to be added to a Telegram group", () => {
     const choose = await chooseGroupButton(queryClient);
 
     expect(card().textContent).toContain("Add Triage Bot to Launch team");
-    expect(buttonNames()).toEqual(["Choose the group", "Dismiss"]);
+    expect(buttonNames()).toEqual(["Not now", "Choose the group"]);
     expect(heldRows()).toBe("");
 
     fireEvent.click(choose);
@@ -652,7 +652,7 @@ describe("a bot's request to be added to a Telegram group", () => {
       () => serverWith(telegramRead(telegramConnected({ enabled: false }))),
       1,
     ],
-  ])("offers only Dismiss when %s", async (_name, buildServer, reads) => {
+  ])("offers only Not now when %s", async (_name, buildServer, reads) => {
     const server = buildServer();
     const queryClient = renderCard(server, GROUP_OWN);
 
@@ -661,9 +661,9 @@ describe("a bot's request to be added to a Telegram group", () => {
     );
     await settled(queryClient);
     expect(card().textContent).toContain("Add Triage Bot to Launch team");
-    expect(buttonNames()).toEqual(["Dismiss"]);
+    expect(buttonNames()).toEqual(["Not now"]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
 
     await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
   });
@@ -672,7 +672,7 @@ describe("a bot's request to be added to a Telegram group", () => {
     [
       "in a bot's conversation",
       true,
-      "Add Triage Bot to Launch team",
+      "Add Triage Bot to Launch teamAdded",
       ["AddedLaunch team"],
     ],
     ["outside one", false, "Add Triage Bot to Launch teamAdded", []],
@@ -683,7 +683,7 @@ describe("a bot's request to be added to a Telegram group", () => {
       renderCard(server, { ...GROUP_OWN, place: ADDED, focused });
 
       expect(card().textContent).toBe(text);
-      expect(screen.getByText("Added")).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toBe("Added");
       expect(buttonNames()).toEqual(buttons);
       expect(server.requests).toEqual([]);
     },
@@ -711,7 +711,7 @@ describe("a bot's request to be added to a Telegram group", () => {
 
     await waitFor(() => expect(heldRows()).toBe(""));
     expect(screen.queryByText(GROUP_SCAN)).toBeNull();
-    expect(screen.getByText("Added")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("Added");
     expect(buttonNames()).toEqual([]);
   });
 
@@ -773,7 +773,7 @@ describe("a bot's request to be added to a Telegram group", () => {
   );
 
   it.each([
-    ["in a bot's conversation", true, "Launch team", ["AddedLaunch team"]],
+    ["in a bot's conversation", true, "Launch teamAdded", ["AddedLaunch team"]],
     ["outside one", false, "Launch teamAdded", []],
   ] as const)(
     "shows Added and the group's name in a chat without a bot, %s",
@@ -787,7 +787,7 @@ describe("a bot's request to be added to a Telegram group", () => {
       });
 
       expect(card().textContent).toBe(text);
-      expect(screen.getByText("Added")).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toBe("Added");
       expect(buttonNames()).toEqual(buttons);
       expect(server.requests).toEqual([]);
     },
@@ -836,6 +836,7 @@ describe("a bot's request to be added to a Telegram group", () => {
             },
           },
           isBotConversation,
+          () => null,
         ),
       ).toBe(expected);
     },

@@ -398,6 +398,12 @@ describe("CONNECTOR_LIST_SERVICES", () => {
 
     expect(ids[ids.indexOf("discord") + 1]).toBe("telegram");
   });
+
+  it("offers Webhook under Development", () => {
+    expect(
+      CONNECTOR_LIST_SERVICES.find(({ id }) => id === "webhook")?.category,
+    ).toBe("Development");
+  });
 });
 
 describe("the message for someone who can connect", () => {

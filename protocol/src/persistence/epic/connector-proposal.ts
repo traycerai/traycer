@@ -87,6 +87,7 @@ export function canCarryDeferredTrigger(
   value: Record<string, unknown>,
 ): boolean {
   return (
+    value.webhook === undefined &&
     value.triggerProposal === undefined &&
     value.connectorProposal === undefined &&
     value.skillChange === undefined &&

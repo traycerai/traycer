@@ -165,13 +165,14 @@ const SESSION_COOKIE_PATTERN =
  * user-typed intent text matches none of the patterns above, since there is
  * no key around it at all. Every alternative anchors on a real provider's
  * fixed, published prefix (Anthropic, OpenAI-style, GitHub, Slack, AWS,
- * Google, Stripe, JWT, npm) - never a bare long hex/base64 run, which is too
- * false-positive-prone. `\b` on both ends keeps this from firing inside an
- * ordinary word containing one of these short prefixes, and the `{n,}`
- * minimum on every open-ended alternative rules out short coincidental hits.
+ * Google, Stripe, JWT, npm, our webhooks) - never a bare long hex/base64 run,
+ * which is too false-positive-prone. `\b` on both ends keeps this from firing
+ * inside an ordinary word containing one of these short prefixes, and the
+ * `{n,}` minimum on every open-ended alternative rules out short coincidental
+ * hits.
  */
 const TOKEN_SHAPE_PATTERN =
-  /\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|npm_[A-Za-z0-9]{20,})\b/gi;
+  /\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|npm_[A-Za-z0-9]{20,}|whk_[A-Za-z0-9_-]{20,})\b/gi;
 
 /**
  * Whether `value` contains a token with a real provider's published prefix

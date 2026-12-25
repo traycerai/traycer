@@ -281,6 +281,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
         [false, "Linear"],
         [false, "GitHub"],
         [true, "Telegram"],
+        [true, "Webhook"],
       ],
     },
     {
@@ -291,6 +292,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
         [true, "GitHub"],
         [true, "Linear"],
         [true, "Telegram"],
+        [true, "Webhook"],
       ],
     },
   ] as const)(
@@ -322,7 +324,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
       expect(
         without.rows.map((row) => [
           row.tile,
-          ["GitHub", "Linear", "Telegram"].find((name) =>
+          ["GitHub", "Linear", "Telegram", "Webhook"].find((name) =>
             row.text.startsWith(name),
           ),
         ]),

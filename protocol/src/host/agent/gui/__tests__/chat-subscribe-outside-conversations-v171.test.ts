@@ -278,9 +278,19 @@ describe("a permission request about a service", () => {
     };
   }
 
-  it("carries the change and what it asks to hear", () => {
-    const frame = opened({ change, listening });
-    expect(chatSubscribeV171.serverFrameSchema.parse(frame)).toEqual(frame);
+  it("carries the change (with and without acceptsAlways) and what it asks to hear", () => {
+    for (const nextChange of [change, { ...change, acceptsAlways: true }]) {
+      const frame = opened({ change: nextChange, listening });
+      expect(chatSubscribeV171.serverFrameSchema.parse(frame)).toEqual(frame);
+    }
+  });
+
+  it("drops an invalid acceptsAlways without dropping the change", () => {
+    expect(
+      chatSubscribeV171.serverFrameSchema.parse(
+        opened({ change: { ...change, acceptsAlways: "yes" }, listening }),
+      ),
+    ).toEqual(opened({ change, listening }));
   });
 
   it.each([
@@ -326,6 +336,7 @@ describe("the cards and answers 1.71 adds keys to", () => {
       answers: [],
       note: null,
       byName: "Mia Chen",
+      byUserId: "user-mia",
     },
   };
 

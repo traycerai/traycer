@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
+import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -26,6 +27,17 @@ const LINK: ChatLink = {
   chatId: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
 };
 
+const CONNECTOR_LINK: ConnectorLink = {
+  kind: "connectorLink",
+  environmentId: "env_01M58F897MYSJ077J7VCBWSRW2",
+  catalogueId: "sentry",
+};
+
+const APP_LINKS = [
+  { name: "a chat link", link: LINK },
+  { name: "a connector link", link: CONNECTOR_LINK },
+];
+
 async function listen(window: BootWindow): Promise<void> {
   await invoke(RunnerHostInvoke.notificationClickListening, window, true);
 }
@@ -35,27 +47,30 @@ const linksSentTo = (window: BootWindow): unknown[] =>
     .messagesOn(RunnerHostEvent.notificationClick)
     .map((message) => message.payload);
 
-it("hands a link that arrived before the window phase to the bridge once", async () => {
-  const { RunnerIpcBridge } = await import("../../ipc/runner-ipc-bridge");
-  const deliver = vi.spyOn(RunnerIpcBridge.prototype, "deliverChatLink");
-  shell.launchLink = LINK;
+it.each(APP_LINKS)(
+  "hands $name that arrived before the window phase to the bridge once",
+  async ({ link }) => {
+    const { RunnerIpcBridge } = await import("../../ipc/runner-ipc-bridge");
+    const deliver = vi.spyOn(RunnerIpcBridge.prototype, "deliverAppLink");
+    shell.launchAppLink = link;
 
-  const { window } = await bootOneWindow([]);
-  await listen(window);
-  await listen(window);
+    const { window } = await bootOneWindow([]);
+    await listen(window);
+    await listen(window);
 
-  expect(deliver.mock.calls).toEqual([[LINK]]);
-  expect(linksSentTo(window)).toEqual([LINK]);
-  expect(bootWindows()).toHaveLength(1);
-});
+    expect(deliver.mock.calls).toEqual([[link]]);
+    expect(linksSentTo(window)).toEqual([link]);
+    expect(bootWindows()).toHaveLength(1);
+  },
+);
 
 it("keeps a place the website opens for the window that asks for it", async () => {
   const { RunnerIpcBridge } = await import("../../ipc/runner-ipc-bridge");
   const { ConnectorAppLinkInbox } =
     await import("../../ipc/connector-app-link-ipc");
-  const deliver = vi.spyOn(RunnerIpcBridge.prototype, "deliverChatLink");
+  const deliver = vi.spyOn(RunnerIpcBridge.prototype, "deliverAppLink");
   const receive = vi.spyOn(ConnectorAppLinkInbox.prototype, "receive");
-  shell.launchLink = { kind: "telegram-settings" };
+  shell.launchAppLink = { kind: "telegram-settings" };
 
   const { window } = await bootOneWindow([]);
   await listen(window);
@@ -65,29 +80,35 @@ it("keeps a place the website opens for the window that asks for it", async () =
   expect(linksSentTo(window)).toEqual([]);
 });
 
-it("reopens a window for a link that arrives with none live", async () => {
-  const { window } = await bootOneWindow([]);
-  await listen(window);
-  window.destroy();
-  if (shell.linkHandler === null) throw new Error("no link handler");
+it.each(APP_LINKS)(
+  "reopens a window for $name that arrives with none live",
+  async ({ link }) => {
+    const { window } = await bootOneWindow([]);
+    await listen(window);
+    window.destroy();
+    if (shell.appLinkHandler === null) throw new Error("no app link handler");
 
-  shell.linkHandler(LINK);
+    shell.appLinkHandler(link);
 
-  await vi.waitFor(() => expect(bootWindows()).toHaveLength(2), UNTIL_SETTLED);
-  const reopened = bootWindows()[1];
-  await listen(reopened);
-  expect(linksSentTo(reopened)).toEqual([LINK]);
-  expect(linksSentTo(window)).toEqual([]);
-});
+    await vi.waitFor(
+      () => expect(bootWindows()).toHaveLength(2),
+      UNTIL_SETTLED,
+    );
+    const reopened = bootWindows()[1];
+    await listen(reopened);
+    expect(linksSentTo(reopened)).toEqual([link]);
+    expect(linksSentTo(window)).toEqual([]);
+  },
+);
 
 it("sends a link to the live window when the most recent one has crashed", async () => {
   const { a, b } = await bootTwoWindows([], []);
   await listen(a.window);
   await listen(b.window);
   b.window.crashRenderer();
-  if (shell.linkHandler === null) throw new Error("no link handler");
+  if (shell.appLinkHandler === null) throw new Error("no app link handler");
 
-  shell.linkHandler(LINK);
+  shell.appLinkHandler(LINK);
 
   expect(linksSentTo(a.window)).toEqual([LINK]);
   expect(linksSentTo(b.window)).toEqual([]);
@@ -108,9 +129,9 @@ it("sends a link to a live window when the one that owns its task has crashed", 
   );
   expect(claim).toEqual({ ok: true });
   a.window.crashRenderer();
-  if (shell.linkHandler === null) throw new Error("no link handler");
+  if (shell.appLinkHandler === null) throw new Error("no app link handler");
 
-  shell.linkHandler(LINK);
+  shell.appLinkHandler(LINK);
 
   expect(linksSentTo(a.window)).toEqual([]);
   expect(linksSentTo(b.window)).toEqual([LINK]);

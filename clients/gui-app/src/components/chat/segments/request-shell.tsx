@@ -32,12 +32,18 @@ export type RequestKindLabel =
   | "Question"
   | "Secret"
   | "Trigger"
+  | "Resume trigger"
   | "Connector"
   | "Telegram"
   | "Dashboard";
 
 interface ProposalRequest {
-  readonly kind: "Trigger" | "Connector" | "Telegram" | "Dashboard";
+  readonly kind:
+    | "Trigger"
+    | "Resume trigger"
+    | "Connector"
+    | "Telegram"
+    | "Dashboard";
   readonly readOnly: boolean;
   readonly subject: string;
   readonly verdict: string | null;
@@ -51,6 +57,7 @@ interface ProposalRequest {
 
 const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
   Trigger: "Proposed trigger",
+  "Resume trigger": "Proposed trigger",
   Connector: "Proposed connector",
   Telegram: "Telegram request",
   Dashboard: "Dashboard request",
@@ -132,7 +139,10 @@ export interface RequestSettledHead {
  * {@link RequestAsk}, {@link RequestCommand} and {@link RequestWhy}.
  */
 export function RequestShell(props: {
-  /** A proposal whose decision the viewer cannot read is informational. */
+  /**
+   * Drawn without "Needs you": a proposal whose decision the viewer cannot
+   * read, or a request that was answered and stays open.
+   */
   readonly readOnly?: boolean;
   /** The section's accessible name. */
   readonly label: string;
@@ -273,7 +283,9 @@ function SettledShell(props: {
               // A verdict that names who answered gives way to a long name.
               "max-w-2/3 shrink-0 truncate font-medium transition-colors",
               // The trigger notice spells out the verdict below the toggle.
-              props.kind === "Trigger" && settled.notice !== null && "sr-only",
+              (props.kind === "Trigger" || props.kind === "Resume trigger") &&
+                settled.notice !== null &&
+                "sr-only",
               open
                 ? "text-foreground"
                 : "text-foreground/80 group-hover/settled:text-foreground group-focus-within/settled:text-foreground",

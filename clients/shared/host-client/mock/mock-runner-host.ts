@@ -679,6 +679,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly linkCodeScanner = null;
   readonly deviceDescriber = null;
   readonly linkLoginDeepLinks = null;
+  readonly webhookLinks = null;
 
   async verifyStepUpChallenge(
     bearerToken: string,

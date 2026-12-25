@@ -694,6 +694,49 @@ describe("connector counts, standing permissions and bots", () => {
     expect(connectorCountsResponseSchema.safeParse(answer).success).toBe(false);
   });
 
+  it("names the counts that are a lower bound, and never none", () => {
+    const answer = (orMore: readonly string[]) => ({
+      counts: [
+        { scopeKey: "service:P1", week: 100, byLevel: null, open: 4, orMore },
+      ],
+    });
+
+    for (const schema of [
+      connectorCountsResponseSchema,
+      connectorCountsResponseReaderSchema,
+    ])
+      expect(schema.parse(answer(["week", "open"]))).toEqual(
+        answer(["week", "open"]),
+      );
+    expect(connectorCountsResponseSchema.safeParse(answer([])).success).toBe(
+      false,
+    );
+    expect(
+      connectorCountsResponseSchema.safeParse(answer(["month"])).success,
+    ).toBe(false);
+  });
+
+  it.each([
+    { sent: ["month", "week"], read: ["week"] },
+    { sent: ["month"], read: undefined },
+    { sent: [], read: undefined },
+    { sent: "week", read: undefined },
+    { sent: undefined, read: undefined },
+  ])("keeps the counts whatever orMore holds: $sent", ({ sent, read }) => {
+    const counts = {
+      scopeKey: "service:P1",
+      week: 100,
+      byLevel: null,
+      open: null,
+    };
+
+    expect(
+      connectorCountsResponseReaderSchema.parse({
+        counts: [{ ...counts, orMore: sent }],
+      }),
+    ).toEqual({ counts: [{ ...counts, orMore: read }] });
+  });
+
   it("drops fields a newer server adds", () => {
     const counts = {
       scopeKey: "project:web",

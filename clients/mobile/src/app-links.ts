@@ -3,8 +3,8 @@ import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-a
 import {
   parseAppLink,
   type AppLink,
+  type WindowLink,
 } from "@traycer-clients/shared/platform/app-link";
-import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 
 /** Long enough to sign in first; a link nobody took by then is forgotten. */
@@ -20,6 +20,7 @@ interface OpenedRecord {
 function openedRecord(link: AppLink, url: string): OpenedRecord {
   switch (link.kind) {
     case "chatLink":
+    case "connectorLink":
       // After the page reloads in a running app, Capacitor reports a URL this
       // run already opened as the launch again (the first one on Android, the
       // last one on iOS). Session storage ends with the run.
@@ -45,8 +46,9 @@ function openedRecord(link: AppLink, url: string): OpenedRecord {
 }
 
 /**
- * The places in this app that the OS hands it a link to. A chat opens at once;
- * the last of the others is held until the signed-in app listens.
+ * The places in this app that the OS hands it a link to. One that opens as a
+ * notification does goes on at once; the last of the others is held until the
+ * signed-in app listens.
  */
 export class MobileAppLinks {
   private pending: {
@@ -58,7 +60,7 @@ export class MobileAppLinks {
 
   constructor(
     private readonly scheme: string | null,
-    private readonly openChat: (link: ChatLink) => void,
+    private readonly open: (link: WindowLink) => void,
   ) {}
 
   /** Whether `url` was such a link; a launch opened before is not opened again. */
@@ -71,9 +73,9 @@ export class MobileAppLinks {
       opened.storage.getItem(opened.key) === opened.value
     )
       return true;
-    if (link.kind === "chatLink") {
+    if (link.kind === "chatLink" || link.kind === "connectorLink") {
       opened.storage.setItem(opened.key, opened.value);
-      this.openChat(link);
+      this.open(link);
     } else if (this.handler === null) {
       this.pending = { link, opened, until: performance.now() + HOLD_MS };
     } else {

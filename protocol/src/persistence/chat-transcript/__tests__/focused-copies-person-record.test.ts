@@ -826,6 +826,45 @@ describe("focused-copies external person records", () => {
     expect(JSON.stringify(copy)).not.toContain("writer");
   });
 
+  it("copies a webhook's request drawing whole, sharing none of it", () => {
+    const webhook = {
+      bindingId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+      name: "Deploys",
+      title: "build 42 passed",
+      fields: [{ label: "status", value: "passed" }],
+      raw: '{"status":"passed"}',
+      cut: true,
+      test: false,
+    };
+    const record = userMessageWith("m-hook", PERSON_SENDER, externalContent, {
+      message: {
+        kind: "external",
+        content: externalContent,
+        sender: { displayName: null, provider: "webhook" },
+        replyable: false,
+        late: false,
+        webhook,
+      },
+    });
+
+    const copy = assertParsesAsUserMessage(personRecordCopy(record));
+
+    if (
+      record.message.kind !== "external" ||
+      copy.message.kind !== "external"
+    ) {
+      throw new Error("expected external messages");
+    }
+    expect(copy.message.webhook).toEqual(webhook);
+    expect(copy.message.webhook).not.toBe(record.message.webhook);
+    expect(copy.message.webhook?.fields).not.toBe(
+      record.message.webhook?.fields,
+    );
+    expect(copy.message.webhook?.fields[0]).not.toBe(
+      record.message.webhook?.fields[0],
+    );
+  });
+
   it("leaves occurredAt unset when the original has none", () => {
     const copy = assertParsesAsUserMessage(
       personRecordCopy(externalRecord(false)),

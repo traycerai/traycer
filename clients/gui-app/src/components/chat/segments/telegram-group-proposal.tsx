@@ -77,13 +77,14 @@ export function TelegramGroupProposal(props: {
     <>
       <ConnectorProposalCard
         blockId={blockId}
+        catalogueId="telegram"
         readOnly={!canEdit}
         renderRequest={props.renderRequest}
         name={place.name}
         addedBot={displayTitle(chat?.title ?? "", "bot")}
         place={{ service: "Telegram", press: CHOOSE_GROUP }}
         environmentLabel={undefined}
-        returnControls={null}
+        standing={null}
         waiting={false}
         workspace={null}
         connected={place.state === "added"}

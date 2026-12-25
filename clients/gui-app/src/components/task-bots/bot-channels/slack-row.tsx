@@ -44,7 +44,12 @@ export function SlackServiceRow(
   const waysOn = <SlackWaysOn {...props} onEnterCode={code.open} />;
   const entry =
     code.view === null ? null : (
-      <ReturnCodeEntry view={code.view} name="Slack" onBack={code.close} />
+      <ReturnCodeEntry
+        view={code.view}
+        look="row"
+        name="Slack"
+        onBack={code.close}
+      />
     );
   return (
     <ServiceRow
@@ -112,6 +117,7 @@ export function SlackWaysOn(props: {
   return attempt === null ? null : (
     <AttemptWaysOn
       view={attempt}
+      look="row"
       onEnterCode={props.onEnterCode}
       onCancel={props.slack.leave}
     />

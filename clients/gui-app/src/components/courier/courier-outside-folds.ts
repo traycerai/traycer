@@ -1,22 +1,38 @@
+import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
+  drawsExternalEvent,
+  externalEventName,
   externalWriterAndPlace,
   isExternalNoteLine,
 } from "@/components/chat/external-sender-label";
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import { webhookRequestLabel } from "@/components/chat/segments/webhook/webhook-request-label";
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { isCourierLine } from "@/components/courier/courier-lines";
 import {
   courierAnsweredEvent,
+  courierItemTime,
   courierLocalDay,
   courierRowTime,
   isCourierPersonSend,
+  projectCourierTranscript,
+  waitsOnPerson,
 } from "@/components/courier/courier-transcript-projection";
 import {
+  isFinishedOutside,
   NO_EVENTS,
+  stampedEvent,
   type OutsideTurnEvents,
 } from "@/components/courier/outside-events";
 import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
-import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import type { MessageSegment } from "@/stores/composer/chat-store";
+import type {
+  OutsideFoldHead,
+  TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
+import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 type HydratedRow = Extract<TranscriptListRow, { readonly kind: "hydrated" }>;
 
@@ -26,18 +42,51 @@ export interface FoldedOutsideRows {
   readonly closedOver: ReadonlyMap<string, string>;
   /** The rows a closed fold leaves with nothing drawn, by id. */
   readonly hiddenRowIds: ReadonlySet<string>;
+  /** What the next draw goes by, `null` when nothing from outside can fold. */
+  readonly drawnIssues: DrawnIssues | null;
+}
+
+/** How the issues triggers brought were drawn, each by its message's id. */
+export interface DrawnIssues {
+  readonly folding: ReadonlySet<string>;
+  /** Those of `folding` that stand open though the reader opened none of them. */
+  readonly keptOpen: ReadonlySet<string>;
+  /** The list keys of each issue drawn in full: its card, then what the bot did. */
+  readonly rowKeys: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** The last message the reader sent, by id. */
+  readonly lastSent: string | null;
 }
 
 const NO_CLOSED_ROWS: ReadonlyMap<string, string> = new Map();
 const NO_HIDDEN_ROWS: ReadonlySet<string> = new Set();
+const NONE_WAITING: ReadonlySet<string> = new Set();
+const NONE_KEPT: ReadonlySet<string> = new Set();
+const NONE_CLOSED: ReadonlySet<string> = new Set();
+const NO_APPROVALS: ReadonlySet<string> = new Set();
 
-/** A message from outside whose work is over, and what the bot did with it. */
+/** A message from outside that can fold, and what the bot did with it. */
 interface Exchange {
   readonly event: HydratedRow;
+  /** An event a trigger brought: its answers are messages to the person. */
+  readonly issue: boolean;
   readonly label: string;
   readonly placeKey: string;
   readonly asked: boolean;
   readonly items: HydratedRow[];
+  readonly webhook: WebhookExchange | null;
+}
+
+/** What folding a webhook's request reads beyond any other message's. */
+interface WebhookExchange {
+  /** The webhook's name alone, the divider's label over different requests. */
+  readonly name: string;
+  readonly titled: boolean;
+  /** The turn that took the request in, by its key. */
+  readonly turnKey: string | null;
+  /** What the turn drew after the request, up to its end. */
+  readonly followedBy: HydratedRow[];
+  /** A row of that turn may stand after the request that is not loaded. */
+  partlyLoaded: boolean;
 }
 
 /**
@@ -51,63 +100,307 @@ interface Exchange {
  * for the person, while a post of it is not confirmed or did not go out, when
  * the bot wrote to the person in it, and when it acted by itself on a message
  * it only heard. A row that is not loaded ends what stands before it.
+ *
+ * An issue a trigger brought folds instead once a message to the person names
+ * it and something newer follows, so the latest answer is never folded away. A
+ * message to the person that does not name it is never part of it. One the
+ * reader has on the screen when it would fold gets its divider and stays open,
+ * until something newer finds it off the screen or, following the chat's end,
+ * they send a message.
+ *
+ * A webhook's request folds under the webhook's name and its own title, and
+ * stays in full when the bot did anything on it a person is shown but quiet
+ * lines and its own words. Equal ones one after another share a divider, and so
+ * do those one turn answered together, whatever they say.
  */
 export function foldOutsideExchanges(input: {
   readonly rows: ReadonlyArray<TranscriptListRow>;
   readonly turnEvents: OutsideTurnEvents;
-  /** The messages whose folds the reader opened, by id. */
+  readonly waitingEvents: ReadonlySet<string>;
+  /** The messages whose folds the reader opened, and closed, by id. */
   readonly openEvents: ReadonlySet<string>;
+  readonly closedEvents: ReadonlySet<string>;
+  /** The issues as last drawn, `null` before the first draw. */
+  readonly before: DrawnIssues | null;
+  readonly isOnScreen: (rowKey: string) => boolean;
+  /** Whether the reader follows the chat's end, not reading further up. */
+  readonly followsEnd: boolean;
 }): FoldedOutsideRows {
-  const { rows, turnEvents, openEvents } = input;
-  const exchanges = finishedExchanges(rows);
+  const { rows, turnEvents, waitingEvents } = input;
+  const exchanges = foldableExchanges(rows);
   if (exchanges.size === 0) return unfoldedOutsideRows(rows);
   const owners = itemOwners(rows, exchanges, turnEvents);
+  const latest = owners.at(-1) ?? null;
   const folding = new Set(
-    [...exchanges.values()].filter((exchange) => folds(exchange)),
+    [...exchanges.values()].filter((exchange) =>
+      exchange.issue
+        ? exchange !== latest &&
+          !waitingEvents.has(exchange.event.model.id) &&
+          issueFolds(exchange)
+        : folds(exchange),
+    ),
   );
-  if (folding.size === 0) return unfoldedOutsideRows(rows);
+  const keptOpen = issuesKeptOpen({ ...input, folding });
+  const issues = { exchanges, folding, keptOpen };
+  if (folding.size === 0) {
+    return {
+      ...unfoldedOutsideRows(rows),
+      drawnIssues: drawnIssues({ ...issues, rows, closedOver: NO_CLOSED_ROWS }),
+    };
+  }
 
+  const openEvents = new Set([...input.openEvents, ...keptOpen]);
   const drawn: TranscriptListRow[] = [];
   const closedOver = new Map<string, string>();
   let group: Exchange[] = [];
-  const closeGroup = (): void => {
-    if (group.length > 0) drawGroup(group, openEvents, drawn, closedOver);
+  const closeGroup = (next: Exchange | null): void => {
+    // The rules of the divider that follows an open issue close it.
+    const closingLine = group[0]?.issue ? next : null;
+    const closingRule = closingLine === null;
+    const endsAtLine =
+      closingLine !== null && openEvents.has(closingLine.event.model.id);
+    for (const divider of dividersOver(group)) {
+      drawGroup(
+        { divider, closingRule, endsAtLine, openEvents },
+        drawn,
+        closedOver,
+      );
+    }
     group = [];
   };
   for (const [index, row] of rows.entries()) {
     const owner = owners[index];
     if (owner === null || !folding.has(owner)) {
-      closeGroup();
+      closeGroup(null);
       drawn.push(row);
       continue;
     }
     if (owner.event !== row) continue;
     const last = group.at(-1);
-    if (last !== undefined && !sharesDivider(last, owner)) closeGroup();
+    if (
+      last !== undefined &&
+      (keptOpen.has(last.event.model.id) !==
+        keptOpen.has(owner.event.model.id) ||
+        !sharesDivider(last, owner))
+    ) {
+      closeGroup(owner);
+    }
     group.push(owner);
   }
-  closeGroup();
-  return { rows: drawn, closedOver, hiddenRowIds: hiddenRows(rows, drawn) };
+  closeGroup(null);
+  return {
+    rows: drawn,
+    closedOver,
+    hiddenRowIds: hiddenRows(rows, drawn),
+    drawnIssues: drawnIssues({ ...issues, rows, closedOver }),
+  };
+}
+
+/**
+ * `rows` of a worker's chat, which draws all of its work, with each webhook's
+ * finished request folded as {@link foldOutsideExchanges} folds it in a bot's
+ * conversation. A request the worker wrote to another agent about, its bot
+ * above all, stays in full too.
+ */
+export function foldWorkerRequests(input: {
+  readonly rows: ReadonlyArray<TranscriptListRow>;
+  readonly turnEvents: OutsideTurnEvents;
+  readonly openEvents: ReadonlySet<string>;
+}): FoldedOutsideRows {
+  const { rows, turnEvents, openEvents } = input;
+  if (!rows.some(isWebhookRow)) return unfoldedOutsideRows(rows);
+  const sources = new Map(rows.map((row) => [row.key, row]));
+  const folded = foldOutsideExchanges({
+    rows: rows.map(workerRowAsToldToPerson),
+    turnEvents,
+    openEvents,
+    // A worker's chat folds no issues, the only ones that go by these.
+    waitingEvents: NONE_WAITING,
+    closedEvents: NONE_CLOSED,
+    before: null,
+    isOnScreen: () => false,
+    followsEnd: true,
+  });
+  return {
+    ...folded,
+    rows: folded.rows.map((row) => {
+      const source = sources.get(row.key) ?? row;
+      return row.kind === "hydrated" &&
+        source.kind === "hydrated" &&
+        row.outsideFold !== undefined
+        ? { ...source, outsideFold: row.outsideFold }
+        : source;
+    }),
+  };
+}
+
+function isWebhookRow(row: TranscriptListRow): boolean {
+  return (
+    row.kind === "hydrated" && row.model.externalMessage?.webhook !== undefined
+  );
+}
+
+/**
+ * A worker's row as the fold's rules read one: of its work only what a bot's
+ * conversation would draw, and what it wrote to other agents.
+ */
+function workerRowAsToldToPerson(row: TranscriptListRow): TranscriptListRow {
+  if (row.kind !== "hydrated" || isWebhookRow(row)) return row;
+  const { model } = row;
+  if (model.role !== "assistant") {
+    return { ...row, model: { ...model, externalMessage: undefined } };
+  }
+  const drawn = projectCourierTranscript({
+    messages: [model],
+    judgingApprovalIds: NO_APPROVALS,
+    exchangePeers: NO_EXCHANGE_PEERS,
+  });
+  const segments = [
+    ...drawn.flatMap((shown) => shown.segments),
+    ...model.segments.filter(
+      (segment) => segment.kind === "tool" && segment.agentMessageSend !== null,
+    ),
+  ];
+  // Every part of a split turn reads the whole of it.
+  return { ...row, part: null, model: { ...model, segments } };
 }
 
 /** `rows` with none of them folded. */
 export function unfoldedOutsideRows(
   rows: ReadonlyArray<TranscriptListRow>,
 ): FoldedOutsideRows {
-  return { rows, closedOver: NO_CLOSED_ROWS, hiddenRowIds: NO_HIDDEN_ROWS };
+  return {
+    rows,
+    closedOver: NO_CLOSED_ROWS,
+    hiddenRowIds: NO_HIDDEN_ROWS,
+    drawnIssues: null,
+  };
 }
 
-function finishedExchanges(
+/**
+ * The folding issues that stay open by themselves. Each time another issue
+ * starts to fold, these are the ones drawn in full and on the screen. What the
+ * reader closes folds, and so does what stands before a message they have now
+ * sent, unless they have scrolled up from the chat's end.
+ */
+function issuesKeptOpen(input: {
+  readonly rows: ReadonlyArray<TranscriptListRow>;
+  readonly folding: ReadonlySet<Exchange>;
+  readonly closedEvents: ReadonlySet<string>;
+  readonly before: DrawnIssues | null;
+  readonly isOnScreen: (rowKey: string) => boolean;
+  readonly followsEnd: boolean;
+}): ReadonlySet<string> {
+  const { rows, folding, closedEvents, before, isOnScreen, followsEnd } = input;
+  if (before === null) return NONE_KEPT;
+  const issues = [...folding].filter(({ issue }) => issue);
+  const another = issues.some(
+    ({ event }) => !before.folding.has(event.model.id),
+  );
+  const sent = lastSentRow(rows);
+  const foldsAbove =
+    followsEnd && sent !== null && sent.id !== before.lastSent
+      ? sent.index
+      : -1;
+  return new Set(
+    issues
+      .filter(({ event }) => rows.indexOf(event) > foldsAbove)
+      .map(({ event }) => event.model.id)
+      .filter((id) => !closedEvents.has(id))
+      .filter((id) =>
+        another
+          ? before.rowKeys.get(id)?.some(isOnScreen) === true
+          : before.keptOpen.has(id),
+      ),
+  );
+}
+
+/** The last message the reader sent, but for an answer to a request. */
+function lastSentRow(
+  rows: ReadonlyArray<TranscriptListRow>,
+): { readonly id: string; readonly index: number } | null {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (row.kind === "hydrated" && isReadersMessage(row.model)) {
+      return { id: row.model.id, index };
+    }
+  }
+  return null;
+}
+
+function isReadersMessage(message: ChatMessage): boolean {
+  return (
+    message.role === "user" &&
+    message.externalMessage === undefined &&
+    message.slackMessage === undefined &&
+    message.agentSenderInfo === null &&
+    message.senderUserId === undefined &&
+    message.questionAnswers === undefined &&
+    requestIdOfAnswerMessage(message.id) === null
+  );
+}
+
+function drawnIssues(input: {
+  readonly rows: ReadonlyArray<TranscriptListRow>;
+  readonly exchanges: ReadonlyMap<string, Exchange>;
+  readonly folding: ReadonlySet<Exchange>;
+  readonly keptOpen: ReadonlySet<string>;
+  readonly closedOver: ReadonlyMap<string, string>;
+}): DrawnIssues {
+  const { rows, exchanges, folding, keptOpen, closedOver } = input;
+  return {
+    folding: new Set([...folding].map(({ event }) => event.model.id)),
+    keptOpen,
+    rowKeys: new Map(
+      [...exchanges]
+        .filter(([, { issue, event }]) => issue && !closedOver.has(event.key))
+        .map(([id, { event, items }]) => [
+          id,
+          [event, ...items].map(({ key }) => key),
+        ]),
+    ),
+    lastSent: lastSentRow(rows)?.id ?? null,
+  };
+}
+
+function foldableExchanges(
   rows: ReadonlyArray<TranscriptListRow>,
 ): ReadonlyMap<string, Exchange> {
   const exchanges = new Map<string, Exchange>();
   for (const row of rows) {
     if (row.kind !== "hydrated") continue;
     const external = row.model.externalMessage;
-    if (external?.ended !== true) continue;
-    const label = externalWriterAndPlace(external);
+    if (external === undefined) continue;
+    const { event, webhook } = external;
+    if (event === undefined && !isFinishedOutside(row.model)) continue;
+    if (webhook !== undefined) {
+      const { bindingId, name, title } = webhook;
+      const webhookName = webhookRequestLabel(name, null);
+      const label = webhookRequestLabel(name, title);
+      exchanges.set(row.model.id, {
+        event: row,
+        issue: false,
+        label,
+        placeKey: JSON.stringify(["webhook", bindingId, webhookName]),
+        asked: false,
+        items: [],
+        webhook: {
+          name: webhookName,
+          titled: label !== webhookName,
+          turnKey: row.model.finishedInTurn ?? null,
+          followedBy: [],
+          partlyLoaded: false,
+        },
+      });
+      continue;
+    }
+    const label =
+      event === undefined
+        ? externalWriterAndPlace(external)
+        : externalEventName(external.sender, event);
     exchanges.set(row.model.id, {
       event: row,
+      issue: event !== undefined,
       label,
       placeKey: JSON.stringify([
         external.sender.provider,
@@ -116,16 +409,19 @@ function finishedExchanges(
       ]),
       asked: external.place?.asked !== false,
       items: [],
+      webhook: null,
     });
   }
   return exchanges;
 }
 
 /**
- * The finished exchange each row belongs to, `null` for none; what the bot did
- * is added to its exchange. A block that names no message belongs to the only
- * one its turn holds, and in a turn that holds several, to the exchange before
- * it when the one after it is of the same writer and place.
+ * The exchange each row belongs to, `null` for none; what the bot did is added
+ * to its exchange. A block that names no message belongs to the only one its
+ * turn holds, and in a turn that holds several, to the exchange before it when
+ * the one after it is of the same writer and place. In a turn that took in a
+ * webhook's requests it belongs to the last one before it. A row with a message
+ * to the person belongs to an issue only when that message names it.
  */
 function itemOwners(
   rows: ReadonlyArray<TranscriptListRow>,
@@ -133,12 +429,14 @@ function itemOwners(
   turnEvents: OutsideTurnEvents,
 ): ReadonlyArray<Exchange | null> {
   const owners: (Exchange | null)[] = [];
+  let requests: ReadonlyArray<Exchange> = [];
   for (const [index, row] of rows.entries()) {
     let owner: Exchange | null = null;
+    requests = webhookRequestsBefore(row, requests);
     if (row.kind === "hydrated" && row.model.role === "assistant") {
       const held = turnEvents.get(row.model.id) ?? NO_EVENTS;
-      const event =
-        answeredEvent(rowSegments(row)) ?? (held.length === 1 ? held[0] : null);
+      const segments = rowSegments(row);
+      const event = itemEvent(segments, requests, held);
       if (event !== null) owner = exchanges.get(event) ?? null;
       else if (held.length > 1) {
         owner = exchangeAround(
@@ -147,13 +445,55 @@ function itemOwners(
           exchanges,
         );
       }
+      if (holdsOtherSend(segments, owner)) owner = null;
       owner?.items.push(row);
     } else if (row.kind === "hydrated") {
       owner = exchanges.get(row.model.id) ?? null;
+      if (owner?.webhook) requests = [...requests, owner];
     }
     owners.push(owner);
   }
   return owners;
+}
+
+/** The message an item is on: the one it names, the last request before it, or its turn's only one. */
+function itemEvent(
+  segments: ReadonlyArray<MessageSegment>,
+  requests: ReadonlyArray<Exchange>,
+  held: ReadonlyArray<string>,
+): string | null {
+  return (
+    answeredEvent(segments) ??
+    requests.at(-1)?.event.model.id ??
+    (held.length === 1 ? held[0] : null)
+  );
+}
+
+/**
+ * Those of `requests` whose turn `row` may still be of, each told what `row` is
+ * to it. The rows of a turn stand together, with the messages it took in
+ * between them.
+ */
+function webhookRequestsBefore(
+  row: TranscriptListRow,
+  requests: ReadonlyArray<Exchange>,
+): ReadonlyArray<Exchange> {
+  if (requests.length === 0 || row.kind === "fold") return [];
+  if (row.kind === "hydrated" && row.model.role !== "assistant") {
+    return requests;
+  }
+  const rowId = row.kind === "hydrated" ? row.model.id : row.entry?.rowId;
+  const turnKey = rowId === undefined ? null : assistantRowTurnKey(rowId);
+  return requests.filter(({ webhook }) => {
+    if (webhook === null) return false;
+    const ofTurn = turnKey !== null && turnKey === webhook.turnKey;
+    if (row.kind === "hydrated") {
+      if (ofTurn) webhook.followedBy.push(row);
+      return ofTurn;
+    }
+    if (ofTurn || rowId === undefined) webhook.partlyLoaded = true;
+    return ofTurn || turnKey === null;
+  });
 }
 
 /** `before`, when the next message or answer in `following` is of its writer and place. */
@@ -175,6 +515,19 @@ function exchangeAround(
   return null;
 }
 
+/** Whether `segments` hold a message to the person that does not name the issue `owner`. */
+function holdsOtherSend(
+  segments: ReadonlyArray<MessageSegment>,
+  owner: Exchange | null,
+): boolean {
+  return (
+    owner?.issue === true &&
+    segments
+      .filter(isCourierPersonSend)
+      .some((send) => courierAnsweredEvent(send) !== owner.event.model.id)
+  );
+}
+
 function rowSegments(row: HydratedRow): ReadonlyArray<MessageSegment> {
   return assistantTurnPartSegments(row.model.segments, row.part);
 }
@@ -192,11 +545,109 @@ function answeredEvent(segments: ReadonlyArray<MessageSegment>): string | null {
 }
 
 function folds(exchange: Exchange): boolean {
+  if (exchange.webhook !== null) {
+    return webhookRequestFolds(exchange, exchange.webhook);
+  }
   const segments = exchange.items.flatMap(rowSegments);
   if (segments.some(isCourierPersonSend) || segments.some(waitsForPerson)) {
     return false;
   }
   return exchange.asked || !segments.some(isPost);
+}
+
+/** Whether the bot answered an issue, and nothing among its rows waits. */
+function issueFolds({ event, items }: Exchange): boolean {
+  const { id } = event.model;
+  const segments = items.flatMap(rowSegments);
+  return (
+    !segments.some(waitsForPerson) &&
+    segments.some(
+      (segment) =>
+        (isCourierPersonSend(segment) || isPost(segment)) &&
+        courierAnsweredEvent(segment) === id,
+    )
+  );
+}
+
+/**
+ * The messages from outside, by id, that a question or a card for the person
+ * still waits over: the one it names, else all its turn held before the person
+ * wrote in it. `messages` are all of the chat's loaded rows, as a bot's
+ * conversation leaves an open question to the message box.
+ */
+export function waitingOutsideEvents(input: {
+  readonly messages: ReadonlyArray<ChatMessage>;
+  readonly turnEvents: OutsideTurnEvents;
+  readonly judgingApprovalIds: ReadonlySet<string>;
+}): ReadonlySet<string> {
+  const { messages, turnEvents, judgingApprovalIds } = input;
+  if (turnEvents.size === 0) return NONE_WAITING;
+  return new Set(
+    messages.flatMap(({ id, segments }) =>
+      segments
+        .flatMap(withChildren)
+        .filter(
+          (segment) =>
+            waitsForPerson(segment) ||
+            waitsOnPerson(segment, judgingApprovalIds),
+        )
+        .flatMap((segment) => {
+          const named = stampedEvent(segment);
+          return named === null ? eventsOfTurn(id, turnEvents) : [named];
+        }),
+    ),
+  );
+}
+
+/** A segment, or what a subagent did in its place. */
+function withChildren(segment: MessageSegment): ReadonlyArray<MessageSegment> {
+  return segment.kind === "subagent"
+    ? segment.children.flatMap(withChildren)
+    : [segment];
+}
+
+function eventsOfTurn(
+  rowId: string,
+  turnEvents: OutsideTurnEvents,
+): ReadonlyArray<string> {
+  const turn = assistantRowTurnKey(rowId);
+  return [...turnEvents].flatMap(([id, events]) =>
+    assistantRowTurnKey(id) === turn ? events : [],
+  );
+}
+
+/**
+ * Whether the bot did nothing on a webhook's request that a person is shown:
+ * nothing it drew after it in its turn, but quiet lines, its own words, and
+ * what names another message.
+ */
+function webhookRequestFolds(
+  { event, items }: Exchange,
+  { followedBy, partlyLoaded }: WebhookExchange,
+): boolean {
+  if (partlyLoaded) return false;
+  return [...new Set([...items, ...followedBy])].every(
+    (row) =>
+      row.model.stopped === null &&
+      rowSegments(row).every((segment) => {
+        const named = courierAnsweredEvent(segment);
+        return (
+          (named !== null && named !== event.model.id) ||
+          isCourierLine(segment) ||
+          isOwnWords(segment)
+        );
+      }),
+  );
+}
+
+/** The bot's own words, which it sent to nobody. */
+function isOwnWords(segment: MessageSegment): boolean {
+  return (
+    segment.kind === "text" &&
+    segment.connectorPost === undefined &&
+    segment.externalReply === undefined &&
+    !isCourierPersonSend(segment)
+  );
 }
 
 function isPost(segment: MessageSegment): boolean {
@@ -212,15 +663,35 @@ function waitsForPerson(segment: MessageSegment): boolean {
   const request = requestStampOf(segment);
   if (request !== null) return request.settlement === null;
   if (segment.kind !== "tool") return false;
-  const { connectorProposal, triggerProposal, deferredTriggerProposal } =
-    segment;
+  const {
+    connectorProposal,
+    triggerProposal,
+    deferredTriggerProposal,
+    webhook,
+  } = segment;
   return (
     segment.sandboxSetupProposal !== undefined ||
+    (webhook !== undefined && webhookAsksPerson(webhook)) ||
     triggerProposal?.dismissed === false ||
     deferredTriggerProposal?.state === "waiting" ||
-    (connectorProposal?.dismissed === false &&
-      connectorProposal.channel?.state !== "added" &&
-      connectorProposal.place?.state !== "added")
+    (connectorProposal !== undefined && connectorAsksPerson(connectorProposal))
+  );
+}
+
+/** Whether a service, or a place in one, is still to be added by the person. */
+function connectorAsksPerson(proposal: ConnectorProposalStamp): boolean {
+  return (
+    !proposal.dismissed &&
+    proposal.channel?.state !== "added" &&
+    proposal.place?.state !== "added"
+  );
+}
+
+/** Whether a webhook's card has a button for the person: Allow, or Try again. */
+function webhookAsksPerson(webhook: WebhookStamp): boolean {
+  return (
+    webhook.forkedWithoutAnswer !== true &&
+    (webhook.state === "waiting" || webhook.state === "failed")
   );
 }
 
@@ -235,13 +706,85 @@ function sharesDivider(earlier: Exchange, later: Exchange): boolean {
   );
 }
 
+/** The exchanges one divider stands for, and what it says. */
+interface FoldDivider {
+  readonly exchanges: ReadonlyArray<Exchange>;
+  readonly label: string;
+  /** It counts a webhook's requests under the webhook's name alone. */
+  readonly requests: boolean;
+}
+
+/**
+ * The dividers over exchanges next to each other of one writer and place. A
+ * webhook's requests share one when a turn answered them together, or when
+ * those next to each other are equal.
+ */
+function dividersOver(
+  group: ReadonlyArray<Exchange>,
+): ReadonlyArray<FoldDivider> {
+  if (group.length === 0) return [];
+  if (group[0].webhook === null) {
+    return [{ exchanges: group, label: group[0].label, requests: false }];
+  }
+  const dividers: FoldDivider[] = [];
+  for (const exchanges of webhookTurns(group)) {
+    const { label, webhook } = exchanges[0];
+    const equal = exchanges.every((exchange) => exchange.label === label);
+    if (
+      webhook !== null &&
+      exchanges.length > 1 &&
+      !(equal && webhook.titled)
+    ) {
+      dividers.push({ exchanges, label: webhook.name, requests: true });
+      continue;
+    }
+    const last = dividers.at(-1);
+    if (last !== undefined && !last.requests && last.label === label) {
+      dividers.pop();
+      dividers.push({ ...last, exchanges: [...last.exchanges, ...exchanges] });
+    } else {
+      dividers.push({ exchanges, label, requests: false });
+    }
+  }
+  return dividers;
+}
+
+/** `exchanges` of a webhook, those one turn took in one after another together. */
+function webhookTurns(
+  exchanges: ReadonlyArray<Exchange>,
+): ReadonlyArray<ReadonlyArray<Exchange>> {
+  const turns: Exchange[][] = [];
+  for (const exchange of exchanges) {
+    const turnKey = exchange.webhook?.turnKey ?? null;
+    const last = turns.at(-1);
+    if (
+      last !== undefined &&
+      turnKey !== null &&
+      last[0].webhook?.turnKey === turnKey
+    ) {
+      last.push(exchange);
+    } else {
+      turns.push([exchange]);
+    }
+  }
+  return turns;
+}
+
 /** Draws one divider's exchanges, or their messages alone where each is a quiet line already. */
 function drawGroup(
-  group: ReadonlyArray<Exchange>,
-  openEvents: ReadonlySet<string>,
+  input: {
+    readonly divider: FoldDivider;
+    /** Whether a rule closes the group when it is open. */
+    readonly closingRule: boolean;
+    /** Whether the line of the next open fold does. */
+    readonly endsAtLine: boolean;
+    readonly openEvents: ReadonlySet<string>;
+  },
   drawn: TranscriptListRow[],
   closedOver: Map<string, string>,
 ): void {
+  const { divider, closingRule, openEvents } = input;
+  const group = divider.exchanges;
   const messages = group.filter(
     ({ event, items }) => items.length > 0 || !isExternalNoteLine(event.model),
   );
@@ -254,12 +797,24 @@ function drawGroup(
   const open = events.some((event) => openEvents.has(event));
   const head = {
     events,
-    label: group[0].label,
+    label: divider.label,
     count: messages.length,
+    // Nobody writes a webhook's request.
+    written: group.some(
+      ({ event: { model }, webhook }) =>
+        webhook === null &&
+        !isExternalNoteLine(model) &&
+        !drawsExternalEvent(model),
+    ),
+    ...(divider.requests ? { requests: true } : {}),
     open,
+    sentAt: group.flatMap(({ items }) => items.flatMap(sendTimes)),
   };
   if (!open) {
-    drawn.push({ ...rows[0], outsideFold: { head, end: false } });
+    drawn.push({
+      ...rows[0],
+      outsideFold: { head, end: false, endsAtLine: false },
+    });
     for (const { event, items } of group) {
       for (const { key } of [event, ...items]) {
         closedOver.set(key, event.model.id);
@@ -267,15 +822,56 @@ function drawGroup(
     }
     return;
   }
+  if (group[0].webhook !== null) {
+    drawn.push(...boxedRows(group, head, divider.requests));
+    return;
+  }
   for (const [index, row] of rows.entries()) {
     const first = index === 0;
-    const end = index === rows.length - 1;
+    const last = index === rows.length - 1;
+    const end = last && closingRule;
+    const endsAtLine = last && input.endsAtLine;
     drawn.push(
-      first || end
-        ? { ...row, outsideFold: { head: first ? head : null, end } }
+      first || end || endsAtLine
+        ? {
+            ...row,
+            outsideFold: { head: first ? head : null, end, endsAtLine },
+          }
         : row,
     );
   }
+}
+
+function sendTimes(row: HydratedRow): ReadonlyArray<number> {
+  return rowSegments(row)
+    .filter(isCourierPersonSend)
+    .map((send) => courierItemTime(send, courierRowTime(row.model)));
+}
+
+/** The rows of a webhook's open fold, in one box for each turn it stands for. */
+function boxedRows(
+  group: ReadonlyArray<Exchange>,
+  head: OutsideFoldHead,
+  titled: boolean,
+): ReadonlyArray<TranscriptListRow> {
+  const boxes = webhookTurns(group).map((turn) =>
+    turn.flatMap(({ event, items }) => [event, ...items]),
+  );
+  return boxes.flatMap((rows, boxIndex) =>
+    rows.map((row, index) => {
+      const first = index === 0;
+      const last = index === rows.length - 1;
+      return {
+        ...row,
+        outsideFold: {
+          head: first && boxIndex === 0 ? head : null,
+          end: last && boxIndex === boxes.length - 1,
+          endsAtLine: false,
+          box: { first, last, titled },
+        },
+      };
+    }),
+  );
 }
 
 function hiddenRows(

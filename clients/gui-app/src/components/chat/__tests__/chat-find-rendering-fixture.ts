@@ -23,8 +23,10 @@ export const PLAIN_FIND_RENDERING: Parameters<typeof buildChatFindRows>[3] = {
   markdownText: drawnMarkdownText,
   shownPath: (path) => path,
   courierNames: {
+    botName: null,
     ofChat: (chatId) => chatId,
     ofDocument: (document) => document.title ?? "",
     threadsFrom: () => [],
   },
+  webhookWords: () => null,
 };

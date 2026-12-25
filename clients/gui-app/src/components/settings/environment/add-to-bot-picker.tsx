@@ -36,12 +36,7 @@ export type PickableBot = ConnectorUsageBot & { readonly taskTitle: string };
 export type PickableBots =
   | { readonly kind: "loading" }
   | { readonly kind: "failed"; readonly retry: () => void }
-  | {
-      readonly kind: "ready";
-      readonly bots: readonly PickableBot[];
-      /** Shown when `bots` is empty and no new bot can be made here. */
-      readonly empty?: string;
-    };
+  | { readonly kind: "ready"; readonly bots: readonly PickableBot[] };
 
 interface PickProps {
   readonly bots: PickableBots;
@@ -49,14 +44,8 @@ interface PickProps {
   readonly onNewBot: (() => void) | null;
 }
 
-function emptyText(bots: PickableBots): string | null {
-  return bots.kind === "ready" && bots.bots.length === 0
-    ? (bots.empty ?? "No bots you can edit.")
-    : null;
-}
-
 function noneToPick(bots: PickableBots): boolean {
-  return emptyText(bots) !== null;
+  return bots.kind === "ready" && bots.bots.length === 0;
 }
 
 /**
@@ -143,12 +132,11 @@ export function AddToBotPicker(props: {
 }
 
 function PickerMenu({ bots, onPick, onNewBot }: PickProps): ReactNode {
-  const empty = emptyText(bots);
   return (
     <>
-      {empty !== null && onNewBot === null ? (
+      {noneToPick(bots) && onNewBot === null ? (
         <div className="px-1.5 py-1 text-ui-sm text-muted-foreground">
-          {empty}
+          No bots you can edit.
         </div>
       ) : null}
       {bots.kind === "ready" ? (
@@ -190,11 +178,10 @@ function PickerMenu({ bots, onPick, onNewBot }: PickProps): ReactNode {
 }
 
 function PickerRows({ bots, onPick, onNewBot }: PickProps): ReactNode {
-  const empty = emptyText(bots);
   return (
     <ul className="flex min-w-0 flex-col divide-y rounded-lg border">
-      {empty !== null && onNewBot === null ? (
-        <li className="p-3 text-muted-foreground">{empty}</li>
+      {noneToPick(bots) && onNewBot === null ? (
+        <li className="p-3 text-muted-foreground">No bots you can edit.</li>
       ) : null}
       {bots.kind === "ready" ? (
         bots.bots.map((bot) => (

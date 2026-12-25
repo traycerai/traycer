@@ -29,6 +29,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   chatDraftOccupied,
   createChatDraft,
+  createWrittenChatDraft,
   draftHasInput,
   closeChatDraft,
   readChatDraft,
@@ -50,6 +51,7 @@ import {
   openThread,
   taskChatTileRef,
 } from "./open-task-pane";
+import { firstHostForNewBot } from "./new-bot-host";
 import { olderComputerCreateRefusal } from "./older-computer";
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
@@ -134,8 +136,10 @@ function openDraft(
     readonly anchorTitle: string | null;
     readonly anchorText: string | null;
     readonly startMessage: ThreadStartMessage | null;
+    /** The computers a new bot may open on, best first and never none; null for any. */
+    readonly hostIds: readonly string[] | null;
   },
-  quote: JsonContent | null,
+  start: JsonContent | null,
 ): void {
   const { thread, fork, anchorTitle, anchorText, startMessage } = target;
   const handle = getOpenEpicRegistry().peek(epicId);
@@ -151,7 +155,7 @@ function openDraft(
     toast.error("Open this task and sign in to start a conversation.");
     return;
   }
-  const hostId = draftHostOf(handle, thread);
+  const hostId = draftHostOf(handle, thread, target.hostIds);
   if (hostId === null) return;
   const stillOpen = (): boolean => {
     const canvas = useEpicCanvasStore.getState();
@@ -171,14 +175,16 @@ function openDraft(
         epicId,
         userId,
         hostId,
-        ...(thread === null && { hostChosenBy: "rule" }),
+        ...(thread === null && {
+          hostChosenBy: target.hostIds === null ? "rule" : "person",
+        }),
         thread,
         fork,
         anchorTitle,
         anchorText,
         startMessage,
       },
-      quote,
+      start,
     ).then((draft) => {
       if (!stillOpen()) return closeChatDraft(userId, draft.id);
       const initialTitle =
@@ -201,7 +207,7 @@ function openDraft(
   // is still opening its tab does nothing.
   const reusable =
     fork === null &&
-    quote === null &&
+    start === null &&
     (thread === null || thread.anchorMessageId === null);
   const key = JSON.stringify([epicId, thread?.botChatId ?? null]);
   if (reusable && openingDrafts.has(key)) return;
@@ -242,14 +248,22 @@ const openingDrafts = new Set<string>();
 
 /**
  * The computer a new draft starts on: for a top-level bot, the one the task's
- * next bot goes to (`newBotHost`), or none; for a thread, its bot's computer.
+ * next bot goes to (`newBotHost`), or none, and with `hostIds` that one only
+ * when it is among them, else the first of them that can take it; for a
+ * thread, its bot's computer.
  * `null`, having said why, when the bot cannot take a thread.
  */
 function draftHostOf(
   handle: OpenEpicStoreHandle,
   thread: CreateChatThread | null,
+  hostIds: readonly string[] | null,
 ): string | null {
-  if (thread === null) return readNextBotHostId(handle.epicId) ?? POOL_HOST_ID;
+  if (thread === null) {
+    const next = readNextBotHostId(handle.epicId);
+    if (hostIds === null) return next ?? POOL_HOST_ID;
+    const allowed = next !== null && hostIds.includes(next) ? next : null;
+    return firstHostForNewBot([allowed, ...hostIds]) ?? hostIds[0];
+  }
   const chats = handle.store.getState().chats.byId;
   const bot = Object.hasOwn(chats, thread.botChatId)
     ? chats[thread.botChatId]
@@ -324,17 +338,67 @@ function untouchedBotDraft(draft: ChatDraft): boolean {
   );
 }
 
-export function createTaskBot(taskId: string): void {
-  openDraft(
-    taskId,
+const NEW_BOT = {
+  thread: null,
+  fork: null,
+  anchorTitle: null,
+  anchorText: null,
+  startMessage: null,
+  hostIds: null,
+} as const;
+
+/**
+ * Saves a new bot of `taskId` with its first message written and returns its
+ * tab. The task needs a session in this window, not a tab.
+ */
+export async function draftTaskBot(
+  taskId: string,
+  message: JsonContent,
+): Promise<ChatDraftTileRef> {
+  const userId = useAuthStore.getState().profile?.userId;
+  if (getOpenEpicRegistry().peek(taskId) === null || !userId)
+    throw new Error("A new bot needs an open task and a signed-in person.");
+  const hostId = readNextBotHostId(taskId) ?? POOL_HOST_ID;
+  const draft = await createWrittenChatDraft(
     {
+      epicId: taskId,
+      userId,
+      hostId,
+      hostChosenBy: "rule",
       thread: null,
       fork: null,
       anchorTitle: null,
       anchorText: null,
       startMessage: null,
     },
-    null,
+    message,
+  );
+  return {
+    type: "chat-draft",
+    id: draft.id,
+    instanceId: uuidv4(),
+    hostId,
+    name: displayTitle("", "bot"),
+  };
+}
+
+export function createTaskBot(taskId: string): void {
+  openDraft(taskId, NEW_BOT, null);
+}
+
+/**
+ * {@link createTaskBot} on one of `hostIds`, best first, with `text` in its box
+ * for the person to finish and send.
+ */
+export function createTaskBotWithDraft(
+  taskId: string,
+  text: string,
+  hostIds: readonly string[],
+): void {
+  openDraft(
+    taskId,
+    { ...NEW_BOT, hostIds },
+    { type: "paragraph", content: [{ type: "text", text }] },
   );
 }
 
@@ -466,6 +530,7 @@ export function createBotThreadWithDraft(
       anchorTitle: anchorTitle(anchor),
       anchorText: anchor?.text ?? null,
       startMessage: shownStartMessage(start.startMessage),
+      hostIds: null,
     },
     start.draft,
   );

@@ -51,6 +51,7 @@ export function TelegramProposal(props: TelegramProposalProps): ReactNode {
     return (
       <ConnectorProposalCard
         blockId={props.blockId}
+        catalogueId="telegram"
         readOnly
         renderRequest={props.renderRequest}
         name={name}
@@ -59,7 +60,7 @@ export function TelegramProposal(props: TelegramProposalProps): ReactNode {
           place === undefined ? undefined : { service: "Telegram", press: null }
         }
         environmentLabel={undefined}
-        returnControls={null}
+        standing={null}
         waiting={false}
         workspace={null}
         connected={place?.state === "added"}
@@ -105,13 +106,14 @@ function OpenTelegramProposal(
   return (
     <ConnectorProposalCard
       blockId={blockId}
+      catalogueId="telegram"
       readOnly={!row.canEdit}
       renderRequest={props.renderRequest}
       name={NAME}
       addedBot={displayTitle(chat?.title ?? "", "bot")}
       place={undefined}
       environmentLabel={undefined}
-      returnControls={row.setup}
+      standing={row.setup}
       waiting={row.setup !== null}
       workspace={row.name}
       connected={row.name !== null}
