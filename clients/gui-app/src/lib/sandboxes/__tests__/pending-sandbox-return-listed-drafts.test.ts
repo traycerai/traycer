@@ -256,7 +256,7 @@ it.each([
     content: EMPTY_DOCUMENT,
   },
   {
-    listed: "another draft with text fills it",
+    listed: "another draft with text leaves its own text",
     sameDraft: false,
     content: OTHER_TEXT,
   },
@@ -273,7 +273,6 @@ it.each([
   if (own === null || own === undefined) throw new Error("expected a draft");
   first.release();
   const draftId = sameDraft ? own : "other-draft";
-  if (!sameDraft) computer.rows.delete(own);
   putNewChatDraft(computer, {
     draftId,
     epicId: "epic-1",
@@ -283,6 +282,6 @@ it.each([
 
   await mirrorComputer(mirror, computer).listed;
 
-  expect(box()?.draftId).toBe(draftId);
-  expect(box()?.content).toEqual(content);
+  expect(box()?.draftId).toBe(own);
+  expect(box()?.content).toEqual(sameDraft ? content : MESSAGE_CONTENT);
 });

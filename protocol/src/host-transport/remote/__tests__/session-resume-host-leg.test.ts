@@ -84,6 +84,7 @@ import type {
 } from "../../websocket";
 import type { RemoteSessionAuth } from "../auth";
 import {
+  NOISE_HANDSHAKE_TIMEOUT_MS,
   RESUME_ACK_MS,
   RESUME_HOLD_MS,
   RESUME_MASK_MS,
@@ -1938,6 +1939,91 @@ describe("RemoteSession host-leg resume", () => {
       expect(spies.sessionLost).toHaveBeenCalledTimes(1);
       expect(spies.sessionEstablished).toHaveBeenCalledTimes(1);
       expect(session.isReady()).toBe(false);
+    });
+
+    it("starts the parkedRefusal cadence at mask expiry (5 s) and reaches 3 refusals in 35 s while keeping the socket parked", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { host, session, spies } = fixture;
+
+      host.detach();
+      await step(RESUME_MASK_MS - 1);
+      expect(spies.evidence.reportDialHostAbsent).not.toHaveBeenCalled();
+
+      await step(1);
+      expect(spies.evidence.reportDialHostAbsent).toHaveBeenCalledTimes(1);
+      const [hostId1, attempt1, parkId1] = vi.mocked(
+        spies.evidence.reportDialHostAbsent,
+      ).mock.calls[0]!;
+      expect(hostId1).toBe("host-resume");
+      expect(attempt1).toMatch(/-no-host-1$/);
+
+      await step(NOISE_HANDSHAKE_TIMEOUT_MS);
+      expect(spies.evidence.reportDialHostAbsent).toHaveBeenCalledTimes(2);
+      expect(
+        vi.mocked(spies.evidence.reportDialHostAbsent).mock.calls[1]![1],
+      ).toMatch(/-no-host-2$/);
+      expect(
+        vi.mocked(spies.evidence.reportDialHostAbsent).mock.calls[1]![2],
+      ).toBe(parkId1);
+
+      await step(NOISE_HANDSHAKE_TIMEOUT_MS);
+      expect(spies.evidence.reportDialHostAbsent).toHaveBeenCalledTimes(3);
+      expect(
+        vi.mocked(spies.evidence.reportDialHostAbsent).mock.calls[2]![1],
+      ).toMatch(/-no-host-3$/);
+      // Socket stays parked on the same connection for fast resume.
+      expect(host.connections).toHaveLength(1);
+      expect(session.isReady()).toBe(false);
+    });
+
+    it("stops the parkedRefusal cadence and ends the park when host_attached resumes within RESUME_HOLD_MS", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { host, session, spies } = fixture;
+
+      host.detach();
+      await step(RESUME_MASK_MS);
+      expect(spies.evidence.reportDialHostAbsent).toHaveBeenCalledTimes(1);
+      const parkId = vi.mocked(spies.evidence.reportDialHostAbsent).mock
+        .calls[0]![2];
+
+      await step(NOISE_HANDSHAKE_TIMEOUT_MS);
+      expect(spies.evidence.reportDialHostAbsent).toHaveBeenCalledTimes(2);
+
+      // Host returns within RESUME_HOLD_MS and resumes on the parked socket.
+      host.attach();
+      await until(() => session.isReady());
+      expect(spies.evidence.reportHostAbsenceEnded).toHaveBeenCalledTimes(1);
+      expect(spies.evidence.reportHostAbsenceEnded).toHaveBeenCalledWith(
+        "host-resume",
+        parkId,
+        "remote-relay",
+      );
+      expect(host.connections).toHaveLength(1);
+
+      await step(NOISE_HANDSHAKE_TIMEOUT_MS * 2);
+      expect(spies.evidence.reportDialHostAbsent).toHaveBeenCalledTimes(2);
+    });
+
+    it("resumes the parkedRefusal cadence if a second host_detached cancels a resume exchange begun from down", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { host, session, spies } = fixture;
+
+      host.detach();
+      await step(RESUME_MASK_MS);
+      expect(spies.evidence.reportDialHostAbsent).toHaveBeenCalledTimes(1);
+
+      host.resumeReply = "silent";
+      await step(5_000);
+      host.attach();
+      await until(() => host.resumes.length === 1);
+
+      // Second detach cancels the resume exchange while already down.
+      host.control("host_detached");
+      expect(session.isReady()).toBe(false);
+
+      await step(NOISE_HANDSHAKE_TIMEOUT_MS);
+      expect(spies.evidence.reportDialHostAbsent).toHaveBeenCalledTimes(2);
+      expect(host.connections).toHaveLength(1);
     });
   });
 

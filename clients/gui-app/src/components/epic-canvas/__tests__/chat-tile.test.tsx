@@ -1,3 +1,6 @@
+// First, so that it takes the mocked `useHostBinding` below: loaded from inside
+// the runtime's own mock, through the runtime provider, it would get the real one.
+import "@/hooks/use-write-press";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { HIDDEN_FLUSH_INTERVAL_MS } from "@/stores/chats/stream-flush-coordinator";
 import { resetPendingHydrationRestoreForTesting } from "@/stores/chats/chat-tab-pending-hydration-restore";

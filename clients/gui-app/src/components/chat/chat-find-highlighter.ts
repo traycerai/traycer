@@ -11,6 +11,7 @@ import { findTextMatches } from "@traycer/protocol/common/find-text";
 import {
   getHighlights,
   RangeHighlighter,
+  THEME_HIGHLIGHT,
 } from "@/lib/find-engine/range-highlighter";
 
 // Inside a block's visible region the drawing itself is the text worth
@@ -111,7 +112,7 @@ export function queryMountedChatBlock(
  * labels are supplementary highlights, never mapped to source ordinals.
  */
 export class ChatFindHighlighter {
-  private readonly highlighter = new RangeHighlighter();
+  private readonly highlighter = new RangeHighlighter(THEME_HIGHLIGHT);
   private markedBlocks: HTMLElement[] = [];
   private wholeLines: ReadonlyArray<HTMLElement> = [];
   private lastNavigatedBlock: HTMLElement | null = null;

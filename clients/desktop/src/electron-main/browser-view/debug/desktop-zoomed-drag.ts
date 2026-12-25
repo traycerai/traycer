@@ -125,6 +125,8 @@ interface ZoomedDrag {
   readonly under: Promise<NodeUnderFinger | null>;
   /** From the finger to the tab's own page. Null when part of it is hidden. */
   readonly ways: Promise<readonly SureWay[] | null>;
+  /** An embedded page that let the landing go on, and has yet to tell `ways`. */
+  isSilent: boolean;
   readonly viewport: DesktopTouchViewportMetrics | null;
   /** It landed on a glide, so lifting it where it landed clicks nothing. */
   readonly stopsGlide: boolean;
@@ -463,9 +465,12 @@ export class DesktopZoomedDrag {
       ? this.watchNodeUnder(input, plan)
       : Promise.resolve(null);
     // The landing goes on without the answer. The drag can still use it.
-    await within(ANSWER_LIMIT_MS, under);
+    const inTime = await within(
+      ANSWER_LIMIT_MS,
+      under.then(() => true),
+    );
     if (!this.port.isTouchApplied()) return;
-    this.drag = {
+    const drag: ZoomedDrag = {
       startMs,
       start: finger,
       isOnZoomedPage: zoomed,
@@ -473,6 +478,7 @@ export class DesktopZoomedDrag {
       ways: under.then((node) =>
         node === null ? null : this.lookOutward(node, plan),
       ),
+      isSilent: inTime === null && plan.sessionId !== undefined,
       viewport: plan.viewport,
       stopsGlide,
       isOnSlider: false,
@@ -489,6 +495,10 @@ export class DesktopZoomedDrag {
       aim: null,
       shownScale: 1,
     };
+    this.drag = drag;
+    void drag.ways.then(() => {
+      drag.isSilent = false;
+    });
   }
 
   /**
@@ -525,10 +535,10 @@ export class DesktopZoomedDrag {
     drag.phase = "judging";
     drag.judgedAt = point;
     const way = { x: finger.x - drag.start.x, y: finger.y - drag.start.y };
-    const isHandedOn = await within(
-      ANSWER_LIMIT_MS,
-      this.isHandedOn(drag, drag.line.way),
-    );
+    // A second wait for a page that busy would only make the drag begin later.
+    const isHandedOn = drag.isSilent
+      ? null
+      : await within(ANSWER_LIMIT_MS, this.isHandedOn(drag, drag.line.way));
     if (!this.isJudging(drag)) return input;
     if (isHandedOn !== true) {
       this.leaveWithPage(drag);

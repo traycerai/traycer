@@ -65,6 +65,7 @@ export function AgentPicker(props: {
                 <BotMascot
                   chatId={recipient.chatId}
                   appearance={recipient.appearance}
+                  taskId={props.epicId}
                   size="xs"
                 />
               ) : (

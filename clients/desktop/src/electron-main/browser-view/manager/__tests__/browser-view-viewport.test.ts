@@ -27,6 +27,7 @@ import type { BrowserDebugLease } from "../../debug/browser-debug-session";
 import {
   commandKey,
   FakeWebContents,
+  type RecordedCommand,
 } from "../../debug/__tests__/browser-debug-session-test-support";
 import { isRecord } from "../../guards";
 import {
@@ -3104,47 +3105,105 @@ describe("BrowserViewViewport phone density", () => {
   async function failASizeChange(request: {
     readonly remoteHolder: boolean;
     readonly touch: boolean;
+    readonly dpr: number;
   }) {
     vi.useFakeTimers();
     const harness = createPhoneDensityViewportHarness({
       initialDisplayScale: 2,
       pageKind: "responsive",
     });
-    const held = { ...PHONE_INPUT, touch: true };
+    const held = {
+      ...PHONE_INPUT,
+      touch: true,
+      geometry: { ...PHONE_INPUT.geometry, dpr: request.dpr },
+    };
     await harness.viewport.apply(harness.entry, held);
     const { mainFrame } = harness.entry.webContents;
     if (!mainFrame) throw new Error("expected a main frame");
     vi.spyOn(mainFrame, "executeJavaScript").mockImplementation(
       () => new Promise(() => {}),
     );
+    const before = harness.webContents.debugger.commands.length;
     const failed = expect(
       harness.viewport.apply(harness.entry, {
         ...held,
-        ...request,
+        remoteHolder: request.remoteHolder,
+        touch: request.touch,
         geometry: { ...held.geometry, width: 400 },
         revision: held.revision + 1,
       }),
     ).rejects.toThrow();
     await vi.advanceTimersByTimeAsync(30_000);
     await failed;
-    return harness.webContents.debugger.commands.filter(
+    return harness.webContents.debugger.commands.slice(before);
+  }
+
+  function touchSwitches(commands: readonly RecordedCommand[]) {
+    return commands.filter(
       ({ method }) => method === "Emulation.setTouchEmulationEnabled",
     );
   }
 
   it("turns touch off when the desktop takes the tab back from a page that does not answer", async () => {
-    const switches = await failASizeChange({
+    const commands = await failASizeChange({
       remoteHolder: false,
       touch: false,
+      dpr: PHONE_INPUT.geometry.dpr,
     });
 
-    expect(switches.at(-1)?.params).toMatchObject({ enabled: false });
+    expect(touchSwitches(commands).at(-1)?.params).toMatchObject({
+      enabled: false,
+    });
   });
 
   it("leaves touch on when the phone's own new size is not answered", async () => {
-    const switches = await failASizeChange({ remoteHolder: true, touch: true });
+    const commands = await failASizeChange({
+      remoteHolder: true,
+      touch: true,
+      dpr: PHONE_INPUT.geometry.dpr,
+    });
 
-    expect(switches.at(-1)?.params).toMatchObject({ enabled: true });
+    expect(touchSwitches(commands)).not.toContainEqual(
+      expect.objectContaining({
+        params: expect.objectContaining({ enabled: false }),
+      }),
+    );
+  });
+
+  it("takes the phone's zoom off, too, when the phone's screen is no sharper than the computer's", async () => {
+    const commands = await failASizeChange({
+      remoteHolder: false,
+      touch: false,
+      dpr: 2,
+    });
+
+    const zoomOff = commands.findIndex(
+      ({ method, params }) =>
+        method === "Emulation.setPageScaleFactor" &&
+        params?.pageScaleFactor === 1,
+    );
+    const touchOff = commands.findIndex(
+      ({ method, params }) =>
+        method === "Emulation.setTouchEmulationEnabled" &&
+        params?.enabled === false,
+    );
+    expect(zoomOff).toBeGreaterThanOrEqual(0);
+    expect(touchOff).toBeGreaterThan(zoomOff);
+  });
+
+  it("leaves the zoom alone when the phone's own new size is not answered", async () => {
+    const commands = await failASizeChange({
+      remoteHolder: true,
+      touch: true,
+      dpr: 2,
+    });
+
+    expect(commands).not.toContainEqual(
+      expect.objectContaining({
+        method: "Emulation.setPageScaleFactor",
+        params: { pageScaleFactor: 1 },
+      }),
+    );
   });
 
   it("asks the next page for its size when a change of page loses the answer", async () => {

@@ -21,7 +21,8 @@ import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { ArtifactToolbar } from "@/editor-core/toolbar/artifact-toolbar";
 
 interface AttachmentBlobState {
-  readonly status: "loading" | "ready" | "unavailable";
+  readonly status: "loading" | "computer-offline" | "ready" | "unavailable";
+  readonly message?: string;
   readonly src: string | null;
 }
 
@@ -99,6 +100,8 @@ beforeEach(() => {
   useAttachmentBlobSrcMock.mockClear();
 });
 
+const COMPUTER_OFFLINE = `"Ada's Mac" is offline. This image loads when it's back online.`;
+
 describe("ArtifactImageNodeView", () => {
   it("renders the loading chip while attachment bytes are syncing", async () => {
     blobSrcState.value = { status: "loading", src: null };
@@ -113,7 +116,7 @@ describe("ArtifactImageNodeView", () => {
         <EditorContent editor={editor} />
       </EditorContext.Provider>,
     );
-    const loading = await screen.findByText(/waiting for image sync/i);
+    const loading = await screen.findByText("Loading image…");
     expect(loading).toBeTruthy();
     expect(loading.style.maxWidth).toBe("");
     expect(screen.queryByRole("img")).toBeNull();
@@ -122,6 +125,28 @@ describe("ArtifactImageNodeView", () => {
       "image/png",
       null,
     );
+    editor.destroy();
+  });
+
+  it("says that the image's computer is offline", async () => {
+    blobSrcState.value = {
+      status: "computer-offline",
+      src: null,
+      message: COMPUTER_OFFLINE,
+    };
+    const editor = mountImageEditor({
+      src: "images/hash.png",
+      alt: "away",
+      attachmentHash: "hash",
+      mediaType: "image/png",
+    });
+    renderWithQueryClient(
+      <EditorContext.Provider value={{ editor }}>
+        <EditorContent editor={editor} />
+      </EditorContext.Provider>,
+    );
+    expect(await screen.findByText(COMPUTER_OFFLINE)).toBeTruthy();
+    expect(screen.queryByText("Loading image…")).toBeNull();
     editor.destroy();
   });
 
@@ -138,7 +163,7 @@ describe("ArtifactImageNodeView", () => {
         <EditorContent editor={editor} />
       </EditorContext.Provider>,
     );
-    expect(await screen.findByText(/image is unavailable/i)).toBeTruthy();
+    expect(await screen.findByText("Image unavailable")).toBeTruthy();
     expect(screen.queryByRole("img")).toBeNull();
     expect(useAttachmentBlobSrcMock).toHaveBeenCalledWith(
       "missing",

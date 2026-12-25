@@ -1441,6 +1441,8 @@ function CourierTimelineRow({
         CHAT_TRANSCRIPT_COLUMN_CLASS,
         "flex flex-col rounded-lg [contain:layout_paint_style]",
         courierRowPaddingClassName(marks.afterRunEnd.has(rowKey), phone),
+        // A skills line that has nothing to tell yet leaves no gap for it.
+        "empty:p-0",
         readingWidth.className,
         highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
       )}

@@ -1066,7 +1066,6 @@ describe("<SettingsSidebar /> Environment pick", () => {
     "Host",
     "Worktrees",
     "Providers",
-    "Connectors",
     "Skills",
     "Permissions",
     "Agents",
@@ -1084,7 +1083,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
     expect(present("credits")).toBe(true);
   });
 
-  it("keeps Connectors and Skills visible under a Local pick, and hides Secrets, Sandboxes, Storage and Members", async () => {
+  it("keeps Skills visible under a Local pick, and hides Connectors, Secrets, Sandboxes, Storage and Members", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "local", hostId: "host-old", hostName: "Old laptop" },
     });

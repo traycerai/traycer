@@ -39,7 +39,8 @@ const AXIS_RATIO = 1.25;
  * Chromium looks up where in the window only one finger of a step is, the
  * lowest number that changes. It puts the others as far from that one as they
  * are on the page, which is too far in a tab the window draws smaller. So each
- * step changes the lowest number, and tells the others nearer to it.
+ * step changes the lowest number, and tells the others nearer to it. A lift
+ * changes only the finger that leaves. See `take`.
  */
 export class TouchFingers {
   /** The number Chromium keeps, by page. It outlives the viewer's hold. */
@@ -188,11 +189,22 @@ export class TouchFingers {
     const stays = [...this.down.keys()].find((id) => !lifts.has(id));
     // A lift that names no finger is of all of them.
     if (stays === undefined || lifts.size === 0) return null;
-    // The only one that changes, so Chromium places all fingers by it.
-    const touchPoints = [...this.down.values()].map(({ place, told }) =>
-      place.id === stays ? { ...place, x: place.x + NUDGE_PX } : told,
-    );
-    this.moved = { page: this.page, id: stays };
+    const fingers = [...this.down.values()];
+    const places = fingers.map(({ place }) => place);
+    const lowest = lowestOf(places);
+    // The lowest number changes too, so that Chromium places all by that one. By
+    // another the scroll would jump in a tab the window draws at another size.
+    const touchPoints = this.canJump()
+      ? nearer(places, this.scale).map((point) => {
+          if (point.id === stays) return { ...point, x: point.x + NUDGE_PX };
+          return point.id === lowest.id
+            ? this.beside(lowest, this.down.get(lowest.id)?.told)
+            : point;
+        })
+      : fingers.map(({ place, told }) =>
+          place.id === stays ? { ...place, x: place.x + NUDGE_PX } : told,
+        );
+    this.noteMoved(this.down, touchPoints);
     return { type: "touchMove", touchPoints: this.tell(touchPoints) };
   }
 
@@ -227,7 +239,14 @@ export class TouchFingers {
       points.length === 0 &&
       scale !== 1 &&
       fingers.some(({ place, told }) => !isNear(place, told));
-    const lifted = isMisplaced ? fingers.map(({ place }) => place) : points;
+    const places = fingers.map(({ place }) => place);
+    let lifted = isMisplaced ? places : points;
+    // Chromium places those that stay by the finger that leaves, as far from it as
+    // they were told. From there the scroll would jump with their next move. They
+    // were told by the lowest, so by its place they are right. A page that has the
+    // fingers itself hears where they lift.
+    if (type === "touchEnd" && next.size > 0 && this.canJump())
+      lifted = points.map(({ id }) => ({ ...lowestOf(places), id }));
     this.down = next;
     // The next finger with its number lands somewhere else.
     this.landed = new Map([...this.landed].filter(([id]) => next.has(id)));
@@ -359,14 +378,36 @@ export class TouchFingers {
     }
     const places = [...next.values()].map(({ place }) => place);
     const lowest = lowestOf(places);
-    const isSame = isNear(before.get(lowest.id)?.told, lowest);
     const touchPoints = nearer(places, scale).map((point) =>
-      isSame && point.id === lowest.id
-        ? { ...point, [this.along]: point[this.along] + TINY_NUDGE_PX }
+      point.id === lowest.id
+        ? this.beside(lowest, before.get(lowest.id)?.told)
         : point,
     );
     this.noteMoved(before, touchPoints);
     return this.tell(touchPoints);
+  }
+
+  /**
+   * Whether a scroll goes on that jumps if Chromium misplaces the finger that
+   * stays. An embedded page's fingers are told at their true places, whatever
+   * size the window draws it at. A page that has the fingers itself hears the
+   * one that stays at its true place before the lift.
+   */
+  private canJump(): boolean {
+    return (
+      (this.scale !== 1 || this.page !== undefined) &&
+      (this.hasStepped || this.isTaken)
+    );
+  }
+
+  /** Where to tell a finger that has to change, though it may be at `place` still. */
+  private beside(
+    place: DesktopTouchPoint,
+    told: DesktopTouchPoint | undefined,
+  ): DesktopTouchPoint {
+    return isNear(told, place)
+      ? { ...place, [this.along]: place[this.along] + TINY_NUDGE_PX }
+      : place;
   }
 
   /** Chromium takes a step's fingers by number, without those that stay. */
