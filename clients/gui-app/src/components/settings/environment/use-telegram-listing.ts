@@ -19,6 +19,8 @@ export interface TelegramListing {
   readonly offered: boolean;
   /** How many of the environment's bots are in Telegram, as far as is known. */
   readonly connected: number;
+  /** The first count has answered or failed. */
+  readonly settled: boolean;
   readonly setup: TelegramSetupBot | null;
   readonly read: UseQueryResult<TelegramBotsResponse>;
   readonly pick: (bot: PickableBot) => void;
@@ -47,6 +49,7 @@ export function useTelegramListing(
   return {
     offered: !(read.isError && isBotConnectorNotFound(read.error)),
     connected: read.data?.connected ?? 0,
+    settled: environmentId === null || !read.isPending,
     setup,
     read,
     pick: ({ taskId, botOwnerKey, botChatId, title, appearance }) => {

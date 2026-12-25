@@ -242,11 +242,14 @@ function drawnPage() {
         controls: controlsIn(row),
       })),
     controls: controlsIn(section),
-    // Generated ids differ between two mounts of one page.
-    markup: section.innerHTML.replace(
-      / (id|for|aria-controls|aria-labelledby|aria-describedby)="[^"]*"/g,
-      "",
-    ),
+    // Generated ids differ between two mounts of one page, and the open part's
+    // panel carries a style only until it has drawn once.
+    markup: section.innerHTML
+      .replace(
+        / (id|for|aria-controls|aria-labelledby|aria-describedby)="[^"]*"/g,
+        "",
+      )
+      .replace(/ style="(animation-duration: 0s;)?"/g, ""),
   };
 }
 
@@ -280,8 +283,6 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
       rows: [
         [false, "Linear"],
         [false, "GitHub"],
-        [true, "Telegram"],
-        [true, "Webhook"],
       ],
     },
     {

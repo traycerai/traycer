@@ -63,7 +63,8 @@ export function ConnectorPageHarness(props: {
             <TooltipProvider>
               {props.beside}
               <ConfigurationSourceContext value={props.source}>
-                <main>
+                {/* Scrolls as the settings' own pane does. */}
+                <main className="relative h-dvh overflow-x-hidden overflow-y-auto bg-background text-foreground">
                   <EnvironmentMcpServersPage />
                 </main>
               </ConfigurationSourceContext>

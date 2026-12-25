@@ -9,6 +9,7 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type { TelegramState } from "@traycer/protocol/environment/connector-telegram";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
@@ -38,6 +39,7 @@ import {
 import {
   defaultSlackDisconnectedService,
   searchDrawn,
+  sentryServiceRow,
   settled,
 } from "./environment-connectors-plain-row-support";
 import {
@@ -91,6 +93,8 @@ const UNFINISHED: TelegramState = {
   setupId: TELEGRAM_SETUP_ID,
   username: "triage_bot",
 };
+const YOURS = /^Your connectors/u;
+const ADD = /^Add a connector/u;
 const SCAN = "Scan to create your Telegram bot";
 const INITIAL_WIDTH = window.innerWidth;
 
@@ -120,6 +124,8 @@ vi.mock("../held-task-session", () => ({
 }));
 
 interface TelegramServerState {
+  /** The connectors besides Telegram. */
+  services: readonly EnvironmentConnectorSummary[];
   editableBots: readonly ConnectorEditableBot[];
   readonly states: Map<string, TelegramState>;
   /** Bots whose own read says this person may not change them. */
@@ -150,6 +156,7 @@ interface TelegramServer extends TelegramServerState {
 /** One Telegram state per bot, which every Telegram read and write goes by. */
 function telegramServer(): TelegramServer {
   const server: TelegramServerState = {
+    services: [defaultSlackDisconnectedService()],
     editableBots: BOTS,
     states: new Map(),
     lockedChats: new Set(),
@@ -307,7 +314,7 @@ interface Page {
   readonly reread: (read: "telegram" | "telegram-bots") => Promise<void>;
 }
 
-/** The Connectors page over Slack, not yet connected, and `server`'s bots. */
+/** The Connectors page over `server`'s connectors and bots. */
 function mountPage(server: TelegramServer, role: "editor" | "viewer"): Page {
   negotiateMethods(ALL_METHODS);
   const harness = mountSignedInTeamPage(poolSource(role), {
@@ -320,7 +327,7 @@ function mountPage(server: TelegramServer, role: "editor" | "viewer"): Page {
   }));
   harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
     status: 200,
-    text: JSON.stringify({ connectors: [defaultSlackDisconnectedService()] }),
+    text: JSON.stringify({ connectors: server.services }),
   }));
   const defaults = harness.queryClient.getDefaultOptions();
   harness.queryClient.setDefaultOptions({
@@ -353,6 +360,11 @@ async function openPage(server: TelegramServer, role: "editor" | "viewer") {
 
 function telegramTile(): HTMLElement {
   return screen.getByRole("button", { name: "Connect Telegram" });
+}
+
+/** The switch for the part of the list that is open, or not. */
+function partTab(name: RegExp, selected: boolean): HTMLElement {
+  return screen.getByRole("tab", { name, selected });
 }
 
 function telegramLine(): string {
@@ -466,6 +478,77 @@ describe("Telegram in the list of connectors", () => {
     expect(await addButton("1 bot")).toBeTruthy();
     expect(tileDrawn()).toBe(false);
     expect(server.sent("telegram.claim")).toHaveLength(1);
+  });
+
+  it("waits for Telegram's count before it opens on the connectors there are", async () => {
+    const server = telegramServer();
+    server.states.set(BUILD.botChatId, telegramConnected({}));
+    const gate = Promise.withResolvers<undefined>();
+    server.listGate = gate.promise;
+    const { harness } = mountPage(server, "editor");
+    await waitFor(() => {
+      expect(connectorsNamed("Slack")).toHaveLength(1);
+      expect(server.sent("bots.telegram")).toHaveLength(1);
+      expect(harness.queryClient.isFetching()).toBe(1);
+    });
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await settled(harness);
+
+    expect(await screen.findByRole("button", { name: "1 bot" })).toBeTruthy();
+    expect(partTab(YOURS, true)).toBeTruthy();
+  });
+
+  it("opens the connectors there are for a picked bot, and goes back to Telegram's tile on Cancel", async () => {
+    const server = telegramServer();
+    server.services = [
+      defaultSlackDisconnectedService(),
+      sentryServiceRow({
+        status: "connected",
+        statusReason: null,
+        approval: null,
+        tools: null,
+      }),
+    ];
+    const page = await openPage(server, "editor");
+    await userEvent.click(partTab(ADD, false));
+
+    await pickFrom(telegramTile(), /Build bot/u);
+
+    await screen.findByText(SCAN);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close Telegram" }),
+    );
+    expect(partTab(YOURS, true)).toBeTruthy();
+    expect(telegramLine()).toBe("Waiting for Telegram · Build bot");
+
+    await pressCancel();
+    await waitFor(() => expect(server.sent("telegram.cancel")).toHaveLength(1));
+    await settled(page.harness);
+
+    await waitFor(() => expect(partTab(ADD, true)).toBeTruthy());
+    await waitFor(() => expect(document.activeElement).toBe(telegramTile()));
+  });
+
+  it("asks for no code while a search hides a setup that waits", async () => {
+    const server = telegramServer();
+    const page = await openPage(server, "editor");
+    await pickFrom(telegramTile(), /Build bot/u);
+    await screen.findByText(SCAN);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close Telegram" }),
+    );
+    expect(screen.queryByText(SCAN)).toBeNull();
+
+    await userEvent.type(screen.getByRole("searchbox"), "slack");
+    await settled(page.harness);
+
+    expect(listedConnectors()).toEqual({ rows: [], tiles: ["Slack"] });
+    expect(server.sent("telegram.claim")).toHaveLength(1);
+    expect(screen.queryByText(SCAN)).toBeNull();
   });
 
   it("sends the listed look's picture of a picked bot, whose task isn't open, before it asks for the code", async () => {
@@ -817,6 +900,8 @@ describe("Telegram in the list of connectors", () => {
       screen.getByRole("button", { name: "Connect Hugging Face" }),
     );
     await reached.promise;
+    // Adding Hugging Face opened the other part.
+    await userEvent.click(await screen.findByRole("tab", { name: ADD }));
     await waitFor(() =>
       expect(telegramTile().getAttribute("aria-disabled")).toBe("true"),
     );
