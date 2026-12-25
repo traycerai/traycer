@@ -77,8 +77,10 @@ function timeSpan(firstAt: number, lastAt: number): string {
 
 /** Whether a row draws what a trigger brought, which no person here wrote. */
 export function drawsExternalEvent(message: ChatMessage): boolean {
+  const external = message.externalMessage;
   return (
-    drawnExternalEvent(message) !== null || externalBatchLine(message) !== null
+    external !== undefined &&
+    (external.event !== undefined || external.sender.displayName === null)
   );
 }
 

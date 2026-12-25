@@ -400,7 +400,13 @@ function ExternalMessageView(props: ExternalMessageProps): ReactNode {
     );
   }
   const line = externalBatchLine(message);
-  if (line === null) return <ExternalMessageDisplayView {...props} />;
+  if (line === null) {
+    return (
+      <CourierOtherPersonContext value>
+        <ExternalMessageDisplayView {...props} />
+      </CourierOtherPersonContext>
+    );
+  }
   return (
     <ExternalBatchDisplayView
       message={message}
