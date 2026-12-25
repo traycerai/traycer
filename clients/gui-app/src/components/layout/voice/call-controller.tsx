@@ -37,6 +37,7 @@ import { appLogger, describeLogError } from "@/lib/logger";
 import { useFollowedChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { watchAudioLevel, type AudioLevelWatch } from "@/lib/voice/audio-level";
 import {
+  CALL_AWAY_LIMIT_MS,
   CALL_HOLD_DELAY_MS,
   CALL_HOLD_LINE,
   MAX_SHORT_SESSIONS,
@@ -311,16 +312,24 @@ export function CallController(): ReactNode {
     [ensureSpeech],
   );
 
+  /** What the person waits on now; one wait for as long as there is any. */
+  const waitsRef = useRef(new Set<"reply" | "chat">());
   const holdTimerRef = useRef<number | null>(null);
   /** The hold line given to the voice for the wait going on, if any. */
   const holdItemRef = useRef<string | null>(null);
   /**
-   * The bot's turn began or stopped running with something said unanswered:
-   * one hold line once it has run past the delay, taken back if it is not
-   * said by the time the wait is over.
+   * The person began or stopped waiting: for the reply of a turn that runs, or
+   * for a chat that is away to take their words. One hold line once a wait has
+   * run past the delay, taken back if it is not said by the time it is over.
    */
   const followWait = useCallback(
-    (waiting: boolean): void => {
+    (on: "reply" | "chat", began: boolean): void => {
+      const waits = waitsRef.current;
+      const before = waits.size > 0;
+      if (began) waits.add(on);
+      else waits.delete(on);
+      const waiting = waits.size > 0;
+      if (waiting === before) return;
       if (holdTimerRef.current !== null) {
         window.clearTimeout(holdTimerRef.current);
         holdTimerRef.current = null;
@@ -369,6 +378,8 @@ export function CallController(): ReactNode {
    * off, nothing more is sent, and that is being said before the end.
    */
   const closingRef = useRef(false);
+  /** Runs while words wait for a chat that is away. */
+  const awayTimerRef = useRef<number | null>(null);
   const pumpRef = useRef<() => void>(() => undefined);
   const unreachableRef = useRef<() => void>(() => undefined);
   const endRef = useRef<(reason: VoiceEndReason) => void>(() => undefined);
@@ -382,13 +393,34 @@ export function CallController(): ReactNode {
     [],
   );
 
+  /** Words began or stopped waiting for a chat that is away. */
+  const followAway = useCallback(
+    (away: boolean): void => {
+      followWait("chat", away);
+      if (away === (awayTimerRef.current !== null)) return;
+      if (awayTimerRef.current !== null) {
+        window.clearTimeout(awayTimerRef.current);
+        awayTimerRef.current = null;
+        return;
+      }
+      awayTimerRef.current = window.setTimeout(
+        () => unreachableRef.current(),
+        CALL_AWAY_LIMIT_MS,
+      );
+    },
+    [followWait],
+  );
+
   const pump = useCallback(() => {
     const chat = conversationRef.current;
     const authority = callAuthorityRef.current;
     const userId = callAccountRef.current;
     if (chat === null || authority === null || userId === null) return;
+    followAway(
+      outboxRef.current.length > 0 && !closingRef.current && !chat.takesWords(),
+    );
     // Each send can end the call or begin its closing, so every turn of the
-    // loop looks again. Words said before the chat has loaded wait for it.
+    // loop looks again. Words said while the chat is away wait for it.
     while (
       outboxRef.current.length > 0 &&
       !closingRef.current &&
@@ -409,7 +441,7 @@ export function CallController(): ReactNode {
         return;
       }
     }
-  }, [auth, speakerOf]);
+  }, [auth, followAway, speakerOf]);
   useEffect(() => {
     pumpRef.current = pump;
   }, [pump]);
@@ -418,7 +450,8 @@ export function CallController(): ReactNode {
     const opened = createCallConversation({
       onReady: () => pumpRef.current(),
       onReply: sayReply,
-      onWaiting: followWait,
+      onWaiting: (waiting) =>
+        followWait("reply", waiting && !closingRef.current),
       onTurnFailed: () => {
         sayLine("failed", callFailureLine(calledName()), null);
       },
@@ -599,7 +632,8 @@ export function CallController(): ReactNode {
   const releaseLocal = useCallback(() => {
     releaseAudio();
     clearTimers();
-    followWait(false);
+    followWait("reply", false);
+    followAway(false);
     conversationRef.current?.close();
     conversationRef.current = null;
     setConversation(null);
@@ -607,7 +641,7 @@ export function CallController(): ReactNode {
     outboxRef.current = [];
     closingRef.current = false;
     setShellVoiceLive(false);
-  }, [clearTimers, followWait, releaseAudio, setShellVoiceLive]);
+  }, [clearTimers, followAway, followWait, releaseAudio, setShellVoiceLive]);
   /**
    * A live call's end, here: the microphone stops, what the call left unsent
    * goes, and then everything else is let go.
@@ -701,6 +735,9 @@ export function CallController(): ReactNode {
     unreachableRef.current = () => {
       if (closingRef.current) return;
       closingRef.current = true;
+      // A hold line still unsaid would promise what the next line takes back.
+      followWait("reply", false);
+      followAway(false);
       applyCapture();
       const token = useVoiceSessionStore.getState().sessionToken;
       sayLine("unreachable", callUnreachableLine(calledName()), () => {
@@ -716,7 +753,7 @@ export function CallController(): ReactNode {
       outboxRef.current.push(said);
       pumpRef.current();
     };
-  }, [applyCapture, sayLine]);
+  }, [applyCapture, followAway, followWait, sayLine]);
 
   /**
    * Why a call whose session was lost ends: its sign-in session changing,

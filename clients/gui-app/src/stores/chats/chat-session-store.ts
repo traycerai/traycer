@@ -400,6 +400,7 @@ import {
   registerContentRootSource,
   registerExtraImageRootSource,
 } from "@/lib/composer/landing-image-budget";
+import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { addWithFifoEviction } from "@/lib/bounded-set";
 import type { RuntimeApprovalDecision } from "@traycer/protocol/host/agent/gui/agent-runtime";
@@ -4765,6 +4766,43 @@ export function createChatSessionStoreWithNotificationDependencies(
   const namedOwner =
     servingHostId === options.hostId && servingHostId !== POOL_HOST_ID;
   const refusalAddress = { hostId: servingHostId, epicId: options.epicId };
+  const noteClosedQuestions = (
+    closed: (blockId: string) => boolean,
+    listedOnly: boolean,
+  ): void => {
+    notifyDraftTargetsGone({
+      hostId: options.hostId,
+      includes: ({ epicId, chatId, blockId }, computer) =>
+        epicId === options.epicId &&
+        chatId === options.chatId &&
+        blockId !== null &&
+        closed(blockId) &&
+        (computer === null || computer === options.hostId),
+      ...(listedOnly ? { listedOnly: true } : {}),
+    });
+  };
+  // A snapshot is authoritative for which interviews are still pending, so any
+  // stored draft whose block has left the set is an orphan (its interview
+  // resolved, possibly while this window was offline). Prune those keys;
+  // currently-pending drafts survive. Runs on every accepted snapshot, so cold
+  // start and reconnect both reap orphans. One that the pool serves lists no question,
+  // whether or not one is open.
+  const pruneClosedQuestionDrafts = (frame: ChatSnapshotFrame): void => {
+    if (servingHostId === POOL_HOST_ID) return;
+    const open = frame.snapshot.pendingInterviews.map(
+      (interview) => interview.blockId,
+    );
+    noteClosedQuestions((blockId) => !open.includes(blockId), true);
+    useInterviewDraftStore
+      .getState()
+      .pruneChatDrafts(
+        { epicId: options.epicId, chatId: options.chatId },
+        new Set(open),
+        options.userId === null
+          ? null
+          : { hostId: options.hostId, accountId: options.userId },
+      );
+  };
   const readServingHostVersion =
     options.readServingHostVersion ??
     (() => readHostDirectoryEntry(servingHostId)?.version ?? null);
@@ -7419,7 +7457,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
     };
 
-    /** What was said while the chat was away, by message id. */
+    /**
+     * What was said while the chat was away, by message id: until the
+     * connection it now has delivers its snapshot.
+     */
     const spokenWhileAway = new Map<string, SendableContent>();
     const keepSpokenMessage = (input: SendChatSessionMessageInput): void => {
       const messageId = uuidv4();
@@ -7438,7 +7479,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         sentAt: Date.now(),
         reason: null,
       });
-      if (!canSendAction(get)) spokenWhileAway.set(messageId, input.content);
+      const { transcriptBaselineEpoch, connectionEpoch } = get();
+      if (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch) {
+        spokenWhileAway.set(messageId, input.content);
+      }
     };
     const sendSpokenWhileAway = (): void => {
       for (const [messageId, content] of spokenWhileAway) {
@@ -7879,12 +7923,14 @@ export function createChatSessionStoreWithNotificationDependencies(
       authFailureTurnKey: string | null,
       evidence: {
         readonly proof: SnapshotProof | null;
+        /** Its own transcript was taken: the open questions it lists are current. */
+        readonly accepted: boolean;
         /** See `ReconcileSnapshotInput.tailMessageIds`. */
         readonly tailMessageIds: ReadonlySet<string> | null;
         readonly flushPendingDeltas: "before" | "after";
       },
     ): void => {
-      const { proof, tailMessageIds, flushPendingDeltas } = evidence;
+      const { proof, accepted, tailMessageIds, flushPendingDeltas } = evidence;
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
       }
@@ -8480,24 +8526,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       // what says the session can act again, and whether the view still
       // wants one.
       flushUnacknowledgedDeliveryRestore(set, get);
-      // This snapshot is authoritative for which interviews are still
-      // pending, so any stored draft whose block has left the set is an
-      // orphan (its interview resolved, possibly while this window was
-      // offline). Prune those keys; currently-pending drafts survive. Runs on
-      // every snapshot, so cold start and reconnect both reap orphans.
-      useInterviewDraftStore
-        .getState()
-        .pruneChatDrafts(
-          { epicId: options.epicId, chatId: options.chatId },
-          new Set(
-            frame.snapshot.pendingInterviews.map(
-              (interview) => interview.blockId,
-            ),
-          ),
-          options.userId === null
-            ? null
-            : { hostId: options.hostId, accountId: options.userId },
-        );
+      // One whose transcript was refused is older than what is held here.
+      if (accepted) pruneClosedQuestionDrafts(frame);
     };
 
     let provenOwnerUserId: string | null = null;
@@ -8555,6 +8585,8 @@ export function createChatSessionStoreWithNotificationDependencies(
      */
     let deferredWindowedSnapshot: ChatWindowedSnapshotFrame | null = null;
     let deferredWindowedSnapshotProof: SnapshotProof | null = null;
+    /** False for a straggler, which only borrows the proof held before it. */
+    let deferredWindowedSnapshotAccepted = false;
 
     /**
      * The held snapshot's AUX state, advanced by every frame that arrives while
@@ -8598,6 +8630,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const forgetDeferredWindowedSnapshot = (): void => {
       deferredWindowedSnapshot = null;
       deferredWindowedSnapshotProof = null;
+      deferredWindowedSnapshotAccepted = false;
       deferredWindowedSnapshotAux = null;
     };
 
@@ -12847,6 +12880,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           deferredWindowedSnapshot = frame;
           deferredWindowedSnapshotProof =
             proof ?? deferredWindowedSnapshotProof;
+          deferredWindowedSnapshotAccepted = proof !== null;
           deferredWindowedSnapshotAux = seatedAux;
         }
         return;
@@ -12854,6 +12888,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       const superseded =
         frame === deferredWindowedSnapshot ? deferredWindowedSnapshotAux : null;
       const baselineProof = proof ?? deferredWindowedSnapshotProof;
+      const accepted =
+        frame === deferredWindowedSnapshot
+          ? deferredWindowedSnapshotAccepted
+          : proof !== null;
       forgetDeferredWindowedSnapshot();
       // The adapted snapshot's records ARE `hydratedRecords(window)`, so its
       // context has to ride the same apply. Left out, a snapshot would seat
@@ -12875,6 +12913,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         frame.snapshot.derived.latestAssistantAuthFailureTurnKey,
         {
           proof: baselineProof,
+          accepted,
           // The records are the hydrated subset; the tail is the stretch that
           // reaches the newest row.
           tailMessageIds: new Set(
@@ -13135,7 +13174,12 @@ export function createChatSessionStoreWithNotificationDependencies(
             codexGoal: frame.snapshot.codexGoal ?? null,
           },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-          { proof, tailMessageIds: null, flushPendingDeltas: "before" },
+          {
+            proof,
+            accepted: true,
+            tailMessageIds: null,
+            flushPendingDeltas: "before",
+          },
         );
         commitLegacyTranscriptBudget();
         return;
@@ -13210,7 +13254,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A downgrade frame is a LEGACY snapshot - full records - so the
         // scan is again the whole-transcript answer.
         latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-        { proof, tailMessageIds: null, flushPendingDeltas: "before" },
+        {
+          proof,
+          accepted: true,
+          tailMessageIds: null,
+          flushPendingDeltas: "before",
+        },
       );
       commitLegacyTranscriptBudget();
     };
@@ -16575,6 +16624,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ],
         }));
         if (resolvedPendingOwner) {
+          noteClosedQuestions((blockId) => blockId === frame.blockId, false);
           settleInterviewDraft(
             { epicId: options.epicId, chatId: options.chatId },
             frame.blockId,
@@ -16642,6 +16692,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ],
         }));
         if (resolvedPendingOwner) {
+          noteClosedQuestions((blockId) => blockId === frame.blockId, false);
           settleInterviewDraft(
             { epicId: options.epicId, chatId: options.chatId },
             frame.blockId,

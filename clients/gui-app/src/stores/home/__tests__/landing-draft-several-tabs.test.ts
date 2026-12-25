@@ -540,7 +540,7 @@ describe("several landing draft tabs", () => {
         "restart-predecessor",
         3,
         predecessor.generation,
-        OWNER_HOST_ID,
+        { ownerHostId: OWNER_HOST_ID },
       );
       await reloadBrowserState();
       await listDraftsOnHost(
@@ -695,12 +695,9 @@ describe("several landing draft tabs", () => {
     expect(tabIds()).toEqual(["ancestor", "front"]);
     await listDraftsOnHost([replacement(3)], [], THIRD_HOST);
     expect(tabIds()).toEqual(["ancestor", "front"]);
-    landingDraftRememberSynced(
-      "ancestor",
-      3,
-      ancestor.generation,
-      OWNER_HOST_ID,
-    );
+    landingDraftRememberSynced("ancestor", 3, ancestor.generation, {
+      ownerHostId: OWNER_HOST_ID,
+    });
     await listDraftsOnHost([replacement(4)], [], FOURTH_HOST);
 
     expect(tabIds()).toEqual(["ancestor", "front"]);

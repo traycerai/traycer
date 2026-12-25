@@ -252,6 +252,7 @@ describe("one call in one chat", () => {
     expect(sentTexts(server)).toEqual([]);
 
     openChat(server);
+    await settle();
 
     expect(sentTexts(server)).toEqual(["first thing", "second thing"]);
   });
@@ -289,12 +290,6 @@ describe("a send the chat cannot take", () => {
     rejectSend(server, sentMessages(server)[0]);
   }
 
-  async function connectionDown(): Promise<void> {
-    await dialLive(CALL);
-    disconnect(chat(CALL.chatId));
-    await say("deploy it");
-  }
-
   /** Said during a turn, so the app draws it as queued before the host has it. */
   async function lostWithTheConnection(): Promise<ChatServer> {
     await dialLive(CALL);
@@ -314,17 +309,15 @@ describe("a send the chat cannot take", () => {
   }
 
   it.each([
-    { how: "the host refuses it", run: refusedByHost, sends: 1, unsent: 1 },
+    { how: "the host refuses it", run: refusedByHost, sends: 1 },
     {
       how: "the host refuses it on the resend",
       run: refusedOnTheResend,
       sends: 2,
-      unsent: 1,
     },
-    { how: "the connection is down", run: connectionDown, sends: 0, unsent: 1 },
   ])(
     "switches the microphone off, says why, and ends unreachable once said, when $how",
-    async ({ run, sends, unsent }) => {
+    async ({ run, sends }) => {
       await run();
 
       expect(track.enabled).toBe(false);
@@ -333,12 +326,7 @@ describe("a send the chat cannot take", () => {
       const frames = sentMessages(chat(CALL.chatId));
       expect(frames).toHaveLength(sends);
       const kept = Object.keys(useUnsentMessageStore.getState().messages);
-      expect(kept).toHaveLength(unsent);
-      expect(kept).toEqual(
-        expect.arrayContaining(
-          frames.slice(0, 1).map((frame) => frame.messageId),
-        ),
-      );
+      expect(kept).toEqual([frames[0].messageId]);
       expect(phase()).toBe("live");
 
       voiceSays(UNREACHABLE);

@@ -1182,7 +1182,6 @@ describe.each(paths)(
     }
 
     it.each([
-      ["a copy of the old one", "ship it"],
       ["a copy written on", "ship it now"],
       ["a copy with words in front", "please ship it"],
       ["one that resembles it", "ship this"],
@@ -1194,40 +1193,71 @@ describe.each(paths)(
       expect(placed.at(-1)).toBe(html(P("Last")));
     });
 
-    it("put a retyped line below the old one where it had not arrived", () => {
-      expect(place(retyped("ask first"), [P("ship it"), P("Last")])).toEqual(
-        [P("ship it"), P("ask first"), P("Last")].map(html),
+    it("replace an identical copy of the old line where no record names the earlier retype (accepted cost)", () => {
+      const lines = [P("ask first"), P("ship it"), P("Last")];
+      expect(place(retyped("ask first"), lines)).toEqual(
+        [P("ask first"), P("ask first"), P("Last")].map(html),
       );
     });
 
-    it.each<readonly [string, (writer: Writer) => void]>([
-      ["letters", (writer) => writer.backspace([0])],
+    it("replace an unchanged line in place where the retype had not arrived", () => {
+      expect(place(retyped("ask first"), [P("ship it"), P("Last")])).toEqual(
+        [P("ask first"), P("Last")].map(html),
+      );
+    });
+
+    it.each<readonly [string, (writer: Writer) => void, readonly Node[]]>([
+      ["letters", (writer) => writer.backspace([0]), [P("ship i"), P("Last")]],
       [
         "a word",
         (writer) =>
           writer.edit(() =>
             withLeaf(writer.doc, [0], (leaf) => leaf.delete(0, 5)),
           ),
+        [P("it"), P("Last")],
       ],
       [
         "the line",
         (writer) =>
           writer.edit(() => writer.doc.getXmlFragment(bodyName).delete(0, 1)),
+        [P("Last")],
       ],
-    ])("delete nothing again where the writer deleted %s", (_name, change) => {
-      const lines = [P("ship it"), P("Last")];
-      const writer = writerOf(lines);
-      change(writer);
-      expect(place(writer, lines)).toEqual(lines.map(html));
+    ])(
+      "apply deleting %s when the served line is unchanged",
+      (_name, change, expected) => {
+        const lines = [P("ship it"), P("Last")];
+        const writer = writerOf(lines);
+        change(writer);
+        expect(place(writer, lines)).toEqual(expected.map(html));
+      },
+    );
+
+    it("apply only the remaining Backspace when the first of two had already arrived", () => {
+      const writer = writerOf([P("ship it"), P("Last")]);
+      writer.backspace([0]);
+      writer.backspace([0]);
+      expect(place(writer, [P("ship i"), P("Last")])).toEqual(
+        [P("ship "), P("Last")].map(html),
+      );
     });
 
-    it("leave a list alone from which the writer deleted an item", () => {
+    it("delete nothing where someone else changed the same line", () => {
+      const writer = writerOf([P("ship it"), P("Last")]);
+      writer.backspace([0]);
+      expect(place(writer, [P("ship it colleague"), P("Last")])).toEqual(
+        [P("ship it colleague"), P("Last")].map(html),
+      );
+    });
+
+    it("delete a list item when the served list is unchanged", () => {
       const lines = [list("alpha", "bravo"), P("Last")];
       const writer = writerOf(lines);
       writer.edit(() =>
         withParagraph(writer.doc, [0], (items) => items.delete(1, 1)),
       );
-      expect(place(writer, lines)).toEqual(lines.map(html));
+      expect(place(writer, lines)).toEqual(
+        [list("alpha"), P("Last")].map(html),
+      );
     });
 
     it("type on at the end of a line as the writer knew it", () => {
@@ -1249,9 +1279,9 @@ describe.each(paths)(
       );
     });
 
-    it("delete nothing where the app was closed since and may have placed them", () => {
+    it("leave a modified old line alone where the app was closed since and may have placed them", () => {
       const { held } = retyped("ask first");
-      const later = [P("ask first"), P("ship it"), P("Last")];
+      const later = [P("ask first"), P("ship it now"), P("Last")];
       const notArrived = named(readBack(held), 0);
       const { after } = stage(
         path,
@@ -1259,7 +1289,7 @@ describe.each(paths)(
         notArrived,
         new OwedBodyWork(),
       );
-      expect(shape(after)).toContain(html(P("ship it")));
+      expect(shape(after)).toContain(html(P("ship it now")));
       expect(shape(after)).toContain(html(P("ask first")));
     });
 
@@ -1719,26 +1749,24 @@ describe.each(paths)(
         ],
         own: null,
       },
-    ])("stays out of the line where the writer $name", ({ edits, own }) => {
-      const typing = new Writer(replica(101, [P(line), P("Last")]), 1);
-      for (const edit of edits) edit(typing);
-      const { after, update } = stage(
-        path,
-        replica(301, [P(line), P("Last")]),
-        typing.held,
-        new OwedBodyWork(),
-      );
-      const written = shape(typing.doc).slice(0, -1);
-      expect(shape(after)).toEqual([
-        html(P(line)),
-        ...written,
-        html(P("Last")),
-      ]);
-      if (own !== null) expect(written).toEqual(own.map(html));
-      expect(update && Y.decodeUpdate(update).ds.clients.has(301)).toBe(false);
-    });
+    ])(
+      "updates the unchanged line in place where the writer $name",
+      ({ edits, own }) => {
+        const typing = new Writer(replica(101, [P(line), P("Last")]), 1);
+        for (const edit of edits) edit(typing);
+        const { after } = stage(
+          path,
+          replica(301, [P(line), P("Last")]),
+          typing.held,
+          new OwedBodyWork(),
+        );
+        const written = shape(typing.doc).slice(0, -1);
+        expect(shape(after)).toEqual([...written, html(P("Last"))]);
+        if (own !== null) expect(written).toEqual(own.map(html));
+      },
+    );
 
-    it("stays out of the line where someone else deleted in it between two keys", () => {
+    it("keeps both the untouched prefix and the writer's later edit where someone else deleted in the line between two keys", () => {
       const typing = new Writer(replica(101, [P(line)]), 1);
       typing.typeAt([0], "alpha zwei ".length, "Zu");
       first(typing.doc, (leaf) => leaf.delete(0, "alpha ".length));
@@ -1749,11 +1777,13 @@ describe.each(paths)(
         typing.held,
         new OwedBodyWork(),
       );
-      expect(shape(after)[0]).toBe(html(P(line)));
-      expect(shape(after).join().split("Zu")).toHaveLength(2);
+      expect(shape(after)).toEqual([
+        html(P("alpha zwei Zuone")),
+        html(P("zwei Zug one")),
+      ]);
     });
 
-    it("stands in the line where the writer deleted in another line", () => {
+    it("stands in the line and applies the writer's deletions in another unchanged line", () => {
       const typing = new Writer(replica(101, [P(line), P("other words")]), 1);
       typing.typeAt([0], "alpha zwei ".length, word);
       for (let count = 0; count < 6; count++) typing.backspace([1]);
@@ -1764,7 +1794,7 @@ describe.each(paths)(
         new OwedBodyWork(),
       );
       expect(shape(after)).toEqual(
-        [P("alpha zwei Zug one"), P("other words")].map(html),
+        [P("alpha zwei Zug one"), P("other")].map(html),
       );
     });
 

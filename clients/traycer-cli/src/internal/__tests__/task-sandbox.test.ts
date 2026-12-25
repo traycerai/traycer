@@ -1800,21 +1800,48 @@ describe("readyTaskSandbox", () => {
     [
       "stopped",
       "start:firecracker-node-slot-unavailable",
+      false,
       "No room to start this sandbox right now. Its files are safe.",
     ],
     [
       "stopped",
+      "start:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "stopped",
+      "start:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+    ],
+    [
+      "stopped",
       "start:provider-timeout",
+      false,
       "couldn't wake the sandbox (start:provider-timeout).",
     ],
     [
       "suspended",
       "resume:firecracker-node-slot-unavailable",
+      false,
       "No room to start this sandbox right now. Its files are safe.",
     ],
+    [
+      "suspended",
+      "resume:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "suspended",
+      "resume:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+    ],
   ] as const)(
-    "reports a typed wake refusal to task-sandbox for a %s sandbox with %s",
-    async (state, failureCode, expected) => {
+    "reports a typed wake refusal to task-sandbox for a %s sandbox with %s (saving: %s)",
+    async (state, failureCode, filesStillSaving, expected) => {
       const accepted = summary({ state, hostId: "host-sbx-1" });
       verbMock.mockResolvedValue({
         kind: "refused",
@@ -1822,6 +1849,7 @@ describe("readyTaskSandbox", () => {
         code: "provider_failed",
         reason: null,
         failureCode,
+        ...(filesStillSaving ? { filesStillSaving: true as const } : {}),
         shortfallMc: null,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,

@@ -56,7 +56,7 @@ function loading(
 ): () => ReactElement {
   return () => (
     <AttachmentImageLoading
-      label="Waiting for image sync"
+      label="Loading image…"
       fullWidth={false}
       width={width}
       height={height}
