@@ -17,6 +17,7 @@ type MessageFrame = {
   readonly frame: number;
   readonly painted: boolean;
   readonly rect: MessageRect | null;
+  readonly sheetMidFlight: boolean;
 };
 
 type MessageFrameRecord = {
@@ -40,11 +41,8 @@ async function armMessageFrameRecorder(page: Page): Promise<void> {
       stopped: false,
     };
     window.__taskEntranceMessageFrames = record;
-    const sample = (): void => {
-      const message = document.querySelector<HTMLElement>(
-        "[data-user-message-display]",
-      );
-      let painted = message !== null;
+    const messageIsVisible = (message: HTMLElement | null): boolean => {
+      if (message === null) return false;
       for (
         let node: Element | null = message;
         node !== null;
@@ -55,17 +53,34 @@ async function armMessageFrameRecorder(page: Page): Promise<void> {
           style.opacity === "0" ||
           style.visibility === "hidden" ||
           style.display === "none"
-        ) {
-          painted = false;
-          break;
-        }
+        )
+          return false;
       }
+      return true;
+    };
+    const sheetIsMidFlight = (): boolean => {
+      const sheet = (window.__taskEntranceAnimations ?? []).find(
+        ({ target }) =>
+          target.getAttribute("data-testid") === "task-entrance-sheet",
+      )?.animation;
+      if (sheet === undefined) return false;
+      const sheetTime = Number(sheet.currentTime);
+      const sheetDuration = Number(sheet.effect?.getTiming().duration);
+      return sheetTime > 0 && sheetTime < sheetDuration;
+    };
+    const sample = (): void => {
+      const message = document.querySelector<HTMLElement>(
+        "[data-user-message-display]",
+      );
       const box = message?.getBoundingClientRect();
-      if (box === undefined || box.width === 0 || box.height === 0)
-        painted = false;
       record.frames.push({
         frame: record.frames.length + 1,
-        painted,
+        painted:
+          messageIsVisible(message) &&
+          box !== undefined &&
+          box.width > 0 &&
+          box.height > 0,
+        sheetMidFlight: sheetIsMidFlight(),
         rect:
           box === undefined
             ? null
@@ -125,6 +140,10 @@ function expectMessagePaintedFromFirstFrame(
     frames.filter((frame) => !frame.painted).map((frame) => frame.frame),
     "sent message remains painted through entrance completion",
   ).toEqual([]);
+  expect(
+    frames.filter((frame) => frame.sheetMidFlight).length,
+    "message rect is recorded during the sheet animation",
+  ).toBeGreaterThan(0);
   const firstRect = frames[0]?.rect;
   expect(firstRect).not.toBeNull();
   expect(
@@ -212,6 +231,20 @@ async function finishAll(page: Page) {
   });
 }
 
+async function playAll(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const animations = (window.__taskEntranceAnimations ?? []).map(
+      ({ animation }) => animation,
+    );
+    for (const animation of animations) {
+      // Slower playback keeps enough sampled frames on a busy machine.
+      animation.playbackRate = 0.25;
+      animation.play();
+    }
+    await Promise.all(animations.map((animation) => animation.finished));
+  });
+}
+
 async function switchAwayAndBack(page: Page, taskTabId: string): Promise<void> {
   await page.keyboard.press("ControlOrMeta+N");
   await expect(
@@ -274,10 +307,11 @@ test("desktop entrance uses the measured outline and restores the column's norma
   });
   expect(outline?.rect).toEqual(sent);
 
-  await finishAll(page);
+  await playAll(page);
   await expect(page.getByTestId("task-entrance")).toHaveCount(0);
   await nextFrames(page, 1);
-  expectMessagePaintedFromFirstFrame(await stopMessageFrameRecorder(page));
+  const frames = await stopMessageFrameRecorder(page);
+  expectMessagePaintedFromFirstFrame(frames);
   const finalColumn = await page
     .locator("[data-epic-sidebar-panel]")
     .boundingBox();
@@ -373,10 +407,11 @@ test.describe("touch phone", () => {
       targetId: "task-entrance-sheet",
       duration: 140,
     });
-    await finishAll(page);
+    await playAll(page);
     await expect(page.getByTestId("task-entrance")).toHaveCount(0);
     await nextFrames(page, 1);
-    expectMessagePaintedFromFirstFrame(await stopMessageFrameRecorder(page));
+    const frames = await stopMessageFrameRecorder(page);
+    expectMessagePaintedFromFirstFrame(frames);
   });
 });
 
