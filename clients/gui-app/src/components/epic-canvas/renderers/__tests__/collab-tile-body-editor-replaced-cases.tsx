@@ -94,26 +94,6 @@ async function recoverAfterReplacementEnding(
   await rig.firstComputerServesTaskAgain();
 }
 
-async function waitForSavedAndRetired(
-  rig: TwoComputerRig,
-  targetComputer: "first" | "second",
-  expected: string,
-  save: () => Promise<number>,
-): Promise<void> {
-  const settleDeadline = Date.now() + 3000;
-  while (Date.now() < settleDeadline) {
-    await save();
-    const kept = rig.kept();
-    const clean =
-      !kept.unsynced &&
-      kept.keptSessions === 0 &&
-      kept.keptAsSources === 0 &&
-      kept.heldDocuments.length === 0;
-    if (rig.holds(targetComputer)[0] === expected && clean) return;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
-
 /** The rows of one kind of copies; each suite runs one kind, to stay within the time one test file may take. */
 export function describeEditorReplaced(copies: DocumentCopies): void {
   describe(`typing in a document whose editor the app replaces, when the computers' copies of the document ${copies}`, () => {
@@ -268,12 +248,8 @@ export function describeEditorReplaced(copies: DocumentCopies): void {
             movesToSecond
               ? rig.secondComputerSaves()
               : rig.firstComputerSaves();
-          const deadline = Date.now() + 3000;
-          while (Date.now() < deadline) {
-            await save();
-            if (onScreen()?.includes("ab") === true) break;
-            await new Promise((resolve) => setTimeout(resolve, 25));
-          }
+          await save();
+          await waitFor(() => expect(onScreen()).toContain("ab"));
           tile.look("after waiting for held letters");
           if (typedSince === "") placeCaretBehind(caretAnchorOnScreen());
           await userEvent.keyboard("!");
@@ -281,7 +257,7 @@ export function describeEditorReplaced(copies: DocumentCopies): void {
           const typed = `ab${cEnteredEditor ? "c" : ""}${typedSince}!`;
           const expected = `published${typed} words`;
           const targetComputer = movesToSecond ? "second" : "first";
-          await waitForSavedAndRetired(rig, targetComputer, expected, save);
+          await save();
           tile.look("at the end");
           expect(onScreen(), "the document on screen").toBe(expected);
           expect(
@@ -325,13 +301,8 @@ export function describeEditorReplaced(copies: DocumentCopies): void {
           await waitFor(() => expect(onScreen()).not.toBeNull());
           tile.look("the second computer has served the document");
           if (typedSince === "") {
-            const deadline = Date.now() + 5000;
-            while (Date.now() < deadline) {
-              await rig.secondComputerSaves();
-              if (onScreen()?.includes("ab") === true) break;
-              await new Promise((resolve) => setTimeout(resolve, 25));
-            }
-            expect(onScreen()).toContain("ab");
+            await rig.secondComputerSaves();
+            await waitFor(() => expect(onScreen()).toContain("ab"));
             tile.look("the letters are back");
             placeCaretBehind("ab");
           } else {
@@ -339,13 +310,8 @@ export function describeEditorReplaced(copies: DocumentCopies): void {
             // stopped.
             placeCaretBehind(onScreen()?.includes("ab") === true ? "ab" : "a");
             await userEvent.keyboard(typedSince);
-            const deadline = Date.now() + 5000;
-            while (Date.now() < deadline) {
-              await rig.secondComputerSaves();
-              if (onScreen()?.includes("ab") === true) break;
-              await new Promise((resolve) => setTimeout(resolve, 25));
-            }
-            expect(onScreen()).toContain("ab");
+            await rig.secondComputerSaves();
+            await waitFor(() => expect(onScreen()).toContain("ab"));
             tile.look("the letters are back");
           }
           await userEvent.keyboard("!");

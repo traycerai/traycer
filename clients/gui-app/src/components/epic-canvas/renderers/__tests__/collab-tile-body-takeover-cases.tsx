@@ -131,11 +131,13 @@ export function describeTakeover(copies: DocumentCopies): void {
           await rig.secondComputerOpensTask();
           await rig.secondComputerServesBody();
           await waitFor(() => expect(onScreen()).not.toBeNull());
+          // The whole line: "published" has a "b" of its own.
+          const restored = `publishedabc${typedSince} words`;
           if (typedSince === "")
-            await waitFor(() => expect(onScreen()).toContain("b"));
+            await waitFor(() => expect(onScreen()).toBe(restored));
           else await userEvent.keyboard(typedSince);
           await rig.secondComputerSaves();
-          await waitFor(() => expect(onScreen()).toContain("b"));
+          await waitFor(() => expect(onScreen()).toBe(restored));
           await userEvent.keyboard("!");
           await rig.secondComputerSaves();
           const typed = `abc${typedSince}!`;
