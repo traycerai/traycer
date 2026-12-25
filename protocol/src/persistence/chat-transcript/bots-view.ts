@@ -41,9 +41,26 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting, the old-history cut) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 12;
+export const BOTS_VIEW_RULE_VERSION = 13;
 
 type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
+
+/**
+ * Whether a call draws the card of the request it raised: a form, a secret, a
+ * change in a service, or more to hear in a place. Any other permission's card
+ * is drawn from the approval or the edit that asked.
+ */
+export function drawsRequestCard(call: Pick<ToolBlock, "request">): boolean {
+  const request = call.request ?? null;
+  return (
+    request !== null &&
+    (request.input !== null ||
+      request.secret !== null ||
+      request.change !== undefined ||
+      request.listening !== undefined)
+  );
+}
+
 type SandboxCardSource = Pick<
   ToolBlock,
   | "toolName"
