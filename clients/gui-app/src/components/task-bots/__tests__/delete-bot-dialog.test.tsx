@@ -1,11 +1,23 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
+import type { ReactNode } from "react";
+import {
+  act,
   cleanup,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
+import { toast, Toaster } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -20,16 +32,28 @@ import {
   createRulesServer,
   createSpine,
   emptyChatRecords,
+  IN_USE_LIST,
   mountBotTask,
   nameOnly,
   rulesQueryClient,
+  unaskedPress,
   webhookRule,
+  type MountedBotTask,
   type RulesServer,
 } from "@/components/task-bots/__tests__/bot-rules-test-support";
+import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useBotLeavingStore } from "@/stores/task-bots/bot-leaving-store";
+import {
+  botConfirmSkipped,
+  useBotRulesListStore,
+} from "@/stores/task-bots/bot-rules-list-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { UnaskedBotLeave } from "@/stores/task-bots/unasked-bot-leave-store";
 
-/** The Delete bot confirm: what it says goes with the bot. */
+/**
+ * The Delete bot confirm: what it says goes with the bot, and "Don't ask
+ * again", after which it deletes with no window.
+ */
 
 const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
   () => ({ value: null }),
@@ -58,6 +82,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 const TASK_ID = "delete-bot-task";
 const BOT_ID = "delete-bot-bot";
 const WORKER_ID = "delete-bot-worker";
+const THREAD_ID = "delete-bot-thread";
 const HOST_ID = mockLocalHostEntry.hostId;
 
 const BOT = chatProjection(BOT_ID, {
@@ -72,6 +97,17 @@ const WORKER = chatProjection(WORKER_ID, {
   userId: BOT_OWNER,
   parentId: BOT_ID,
 });
+const THREAD = chatProjection(THREAD_ID, {
+  title: "Changelog thread",
+  hostId: HOST_ID,
+  userId: BOT_OWNER,
+  parentId: BOT_ID,
+  threadOf: BOT_ID,
+  chatKind: "thread",
+});
+
+/** The host refuses every delete. */
+let deleteRefused = false;
 
 beforeEach(() => {
   signIn(BOT_OWNER);
@@ -80,109 +116,148 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   signOut();
+  deleteRefused = false;
   useBotLeavingStore.setState({ leaving: {} });
+  useBotRulesListStore.setState({ seen: {} });
+  window.localStorage.clear();
+  __setAgentActivityStateForTests({}, "local", null);
+  act(() => {
+    toast.dismiss();
+  });
 });
+
+interface Mounted extends MountedBotTask {
+  readonly onOpenChange: Mock<(open: boolean) => void>;
+  /** The window again, as the one `mountDialog` drew. */
+  readonly dialog: ReactNode;
+}
 
 function mountDialog(
   chats: ReadonlyArray<ChatProjection>,
   server: RulesServer,
   onDeleted: () => void,
-): void {
+): Mounted {
+  return mountDelete(chats, server, onDeleted, null);
+}
+
+/** A press on the bot's Delete by a person who skips the window. */
+function pressedAt(time: number): UnaskedBotLeave {
+  return unaskedPress({
+    taskId: TASK_ID,
+    botChatId: BOT_ID,
+    view: "delete",
+    pressedAt: time,
+  });
+}
+
+function mountDelete(
+  chats: ReadonlyArray<ChatProjection>,
+  server: RulesServer,
+  onDeleted: () => void,
+  unasked: UnaskedBotLeave | null,
+): Mounted {
+  const bot = chats.find((chat) => chat.id === BOT_ID);
+  if (bot === undefined) throw new Error("no bot among the chats");
   const queryClient = rulesQueryClient();
   const spine = createSpine(queryClient, {
-    "epic.deleteChat": () => ({
-      deleted: true,
-      publicationChatId: null,
-      outcome: "applied" as const,
-    }),
+    "epic.deleteChat": (request) => {
+      if (deleteRefused) throw new Error("refused");
+      server.events.push(`delete:${request.chatId}`);
+      return {
+        deleted: true,
+        publicationChatId: null,
+        outcome: "applied" as const,
+      };
+    },
     "epic.listChatRecords": emptyChatRecords,
   });
   spineRef.value = spine;
-  mountBotTask({
+  const onOpenChange = vi.fn<(open: boolean) => void>();
+  const dialog = (
+    <DeleteBotDialog
+      epicId={TASK_ID}
+      bot={bot}
+      unasked={unasked}
+      onOpenChange={onOpenChange}
+      onDeleted={onDeleted}
+      returnFocusTo={null}
+      onFocusReturnComplete={undefined}
+      onPresent={undefined}
+    />
+  );
+  const mounted = mountBotTask({
     taskId: TASK_ID,
     chats,
     queryClient,
     spine,
     server,
-    dialog: (
-      <DeleteBotDialog
-        epicId={TASK_ID}
-        bot={BOT}
-        onOpenChange={() => undefined}
-        onDeleted={onDeleted}
-        returnFocusTo={null}
-        onFocusReturnComplete={undefined}
-        onPresent={undefined}
-      />
-    ),
+    dialog,
   });
+  render(<Toaster />);
+  return { ...mounted, onOpenChange, dialog };
+}
+
+function dontAskBox(): HTMLElement {
+  return screen.getByRole("checkbox", { name: "Don't ask again" });
+}
+
+function expectNoWindow(): void {
+  expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+}
+
+/** What the host was asked to delete, in order. */
+function deletes(server: RulesServer): string[] {
+  return server.events.filter((event) => event.startsWith("delete:"));
 }
 
 function confirmButton(): HTMLButtonElement {
   return screen.getByTestId<HTMLButtonElement>("confirm-action");
 }
 
+/** The rows of one group of what is removed, each as it reads. */
+function removedRows(group: "Channels" | "Triggers"): string[] {
+  return within(screen.getByRole("list", { name: group }))
+    .getAllByRole("listitem")
+    .map((item) => item.textContent);
+}
+
 describe("<DeleteBotDialog /> what goes with the bot", () => {
-  it("counts its worker and its webhooks, and lists them", async () => {
+  it("counts its thread and its worker, and lists what is removed", async () => {
     mountDialog(
-      [BOT, WORKER],
+      [BOT, THREAD, WORKER],
       createRulesServer([
         webhookRule("rule-1", "Alerts"),
         webhookRule("rule-2", "Deploys"),
+        nameOnly("@releasebot"),
       ]),
       () => undefined,
     );
+    await screen.findByRole("list", { name: "Triggers" });
     expect(
-      await screen.findByText(
-        "It is deleted for good, with its 1 worker and 2 webhooks. This can't be undone.",
-      ),
-    ).not.toBeNull();
-    expect(
-      within(screen.getByTestId("bot-rules-list"))
-        .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual(["Alerts", "Deploys"]);
-  });
-
-  it("lists and counts a name that has no rule", async () => {
-    mountDialog(
-      [BOT],
-      createRulesServer([
-        webhookRule("rule-1", "Alerts"),
-        nameOnly("releasebot"),
-      ]),
-      () => undefined,
-    );
-    expect(
-      await screen.findByText(
-        "It is deleted for good, with its 2 triggers. This can't be undone.",
-      ),
-    ).not.toBeNull();
-    expect(
-      within(screen.getByTestId("bot-rules-list"))
-        .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual(["Alerts", "releasebot"]);
+      screen.getByText("Deleted with it").nextElementSibling?.textContent,
+    ).toBe("1 thread, 1 worker");
+    expect(removedRows("Triggers")).toEqual([
+      "WebhookAlerts",
+      "WebhookDeploys",
+    ]);
+    expect(removedRows("Channels")).toEqual(["Slack@releasebot"]);
+    expect(screen.getByText("This can't be undone.")).not.toBeNull();
   });
 
   it.each([
-    {
-      chats: [BOT, WORKER],
-      sentence: "It is deleted for good, with its 1 worker.",
-    },
-    {
-      chats: [BOT],
-      sentence: "It is deleted for good. It has no threads or workers.",
-    },
+    { chats: [BOT, WORKER], counts: "1 worker" },
+    { chats: [BOT], counts: undefined },
   ])(
-    "keeps today's sentence with nothing in use: $sentence",
-    async ({ chats, sentence }) => {
+    "lists nothing with nothing in use, beside it: $counts",
+    async ({ chats, counts }) => {
       mountDialog(chats, createRulesServer([]), () => undefined);
       await waitFor(() => expect(confirmButton().disabled).toBe(false));
       expect(
-        screen.getByText(`${sentence} This can't be undone.`),
-      ).not.toBeNull();
-      expect(screen.queryByTestId("bot-rules-list")).toBeNull();
+        screen.queryByText("Deleted with it")?.nextElementSibling?.textContent,
+      ).toBe(counts);
+      expect(screen.getByText("This can't be undone.")).not.toBeNull();
+      expect(screen.queryByText("Removed for good")).toBeNull();
+      expect(dontAskBox()).not.toBeNull();
     },
   );
 
@@ -190,7 +265,7 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
     const server = createRulesServer([webhookRule("rule-1", "Alerts")]);
     const onDeleted = vi.fn<() => void>();
     mountDialog([BOT], server, onDeleted);
-    await screen.findByTestId("bot-rules-list");
+    await screen.findByRole("list", { name: "Triggers" });
     fireEvent.click(confirmButton());
     await waitFor(() => expect(onDeleted).toHaveBeenCalled());
     expect(server.removals()).toEqual([]);
@@ -204,10 +279,121 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
     expect(
       await screen.findByText("Its triggers are deleted too."),
     ).not.toBeNull();
-    expect(screen.queryByTestId("bot-rules-list")).toBeNull();
+    expect(screen.queryByText("Removed for good")).toBeNull();
     await waitFor(() => expect(confirmButton().disabled).toBe(false));
     fireEvent.click(confirmButton());
     await waitFor(() => expect(onDeleted).toHaveBeenCalled());
     expect(server.removals()).toEqual([]);
+  });
+});
+
+describe("<DeleteBotDialog /> Don't ask again", () => {
+  it("is kept for Delete alone once ticked and confirmed", async () => {
+    const onDeleted = vi.fn<() => void>();
+    mountDialog([BOT], createRulesServer([]), onDeleted);
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+    fireEvent.click(dontAskBox());
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(onDeleted).toHaveBeenCalled());
+    expect(botConfirmSkipped(BOT_OWNER, "delete")).toBe(true);
+    expect(botConfirmSkipped(BOT_OWNER, "archive")).toBe(false);
+  });
+
+  it("keeps nothing when the ticked window is cancelled", async () => {
+    const server = createRulesServer([]);
+    const mounted = mountDialog([BOT], server, () => undefined);
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+    fireEvent.click(dontAskBox());
+    fireEvent.click(screen.getByTestId("confirm-cancel"));
+    mounted.show(null);
+    mounted.show(mounted.dialog);
+    expect(dontAskBox().getAttribute("aria-checked")).toBe("false");
+    expect(botConfirmSkipped(BOT_OWNER, "delete")).toBe(false);
+    expect(deletes(server)).toEqual([]);
+  });
+});
+
+describe("<DeleteBotDialog /> with no window", () => {
+  it("deletes once, at once, reading nothing about the services", async () => {
+    const server = createRulesServer([webhookRule("rule-1", "Alerts")]);
+    const onDeleted = vi.fn<() => void>();
+    const mounted = mountDelete(
+      [BOT, WORKER],
+      server,
+      onDeleted,
+      pressedAt(Date.now()),
+    );
+    expectNoWindow();
+    await waitFor(() => expect(onDeleted).toHaveBeenCalled());
+    mounted.show(mounted.dialog);
+    expect(server.count(IN_USE_LIST)).toBe(0);
+    expect(deletes(server)).toEqual([
+      `delete:${WORKER_ID}`,
+      `delete:${BOT_ID}`,
+    ]);
+    expect(onDeleted).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      name: "something is working",
+      bot: BOT,
+      working: [BOT_ID],
+      age: 0,
+      reason: "“Release helper” is working. Stop it first.",
+    },
+    {
+      name: "the viewer is not the owner",
+      bot: { ...BOT, ownedByViewer: false },
+      working: [],
+      age: 0,
+      reason: "Only the bot's owner can delete it.",
+    },
+    {
+      name: "the press is older than a minute",
+      bot: BOT,
+      working: [],
+      age: 61_000,
+      reason: "Couldn't delete Release helper. Try again.",
+    },
+  ])(
+    "toasts why and closes, deleting nothing, where $name",
+    async ({ bot, working, age, reason }) => {
+      __setAgentActivityStateForTests(
+        { [TASK_ID]: { working, turn: [] } },
+        "local",
+        null,
+      );
+      const server = createRulesServer([]);
+      const onDeleted = vi.fn<() => void>();
+      const { onOpenChange } = mountDelete(
+        [bot],
+        server,
+        onDeleted,
+        pressedAt(Date.now() - age),
+      );
+      expect(await screen.findByText(reason)).not.toBeNull();
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(onDeleted).not.toHaveBeenCalled();
+      expect(deletes(server)).toEqual([]);
+      expectNoWindow();
+    },
+  );
+
+  it("toasts the step a delete failed at, and closes", async () => {
+    deleteRefused = true;
+    const onDeleted = vi.fn<() => void>();
+    const { onOpenChange } = mountDelete(
+      [BOT],
+      createRulesServer([]),
+      onDeleted,
+      pressedAt(Date.now()),
+    );
+    expect(
+      await screen.findByText(/stopped at “Release helper”/),
+    ).not.toBeNull();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onDeleted).not.toHaveBeenCalled();
+    expectNoWindow();
   });
 });

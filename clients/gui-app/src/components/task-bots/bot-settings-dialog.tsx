@@ -115,6 +115,16 @@ import {
   useBotSettingsDialogStore,
   type BotSettingsAnchorLease,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import {
+  actingPermissionRole,
+  taskRefusesAccess,
+} from "@/stores/epics/open-epic/task-access";
+import {
+  endUnaskedLeave,
+  useUnaskedBotLeaveStore,
+  type UnaskedBotLeave,
+} from "@/stores/task-bots/unasked-bot-leave-store";
 import { useRenameCanvasTabCommit } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -192,11 +202,42 @@ function PendingUsageEditor({
 }
 
 /**
- * The bot settings dialog for the task this surface shows. Mounted once per
- * task surface; it draws while `openBotSettings` names a bot of this task, or
- * Archive bot's or Delete bot's confirm alone while `openBotConfirm` does.
+ * The bot settings dialog for the task this surface shows, and beside it the
+ * bots leaving the task with no window to ask. Mounted once per task surface.
  */
 export function BotSettingsDialogMount(props: {
+  readonly usageActive?: boolean;
+  readonly epicId: string;
+}): ReactNode {
+  const { epicId } = props;
+  const leaves = useUnaskedBotLeaveStore((state) => state.leaves);
+  const mounted = useMaybeOpenEpicHandle() !== null;
+  return (
+    <>
+      <OpenBotWindow {...props} />
+      {leaves.map((leave) =>
+        mounted && leave.taskId === epicId ? (
+          <BotLeaveConfirm
+            key={leave.id}
+            epicId={epicId}
+            botChatId={leave.botChatId}
+            view={leave.view}
+            unasked={leave}
+            opener={null}
+            anchor={null}
+            onClose={() => endUnaskedLeave(leave.id)}
+          />
+        ) : null,
+      )}
+    </>
+  );
+}
+
+/**
+ * Draws while `openBotSettings` names a bot of this task, or Archive bot's or
+ * Delete bot's confirm alone while `openBotConfirm` does.
+ */
+function OpenBotWindow(props: {
   readonly usageActive?: boolean;
   readonly epicId: string;
 }): ReactNode {
@@ -227,9 +268,12 @@ export function BotSettingsDialogMount(props: {
         epicId={props.epicId}
         botChatId={target.botChatId}
         view={target.view}
-        opening={target.opening}
+        unasked={null}
         opener={target.opener}
         anchor={target.anchor}
+        onClose={() =>
+          closeSettingsOf(props.epicId, target.botChatId, target.opening)
+        }
       />
     );
   }
@@ -268,11 +312,7 @@ function BotSettingsDialog(props: {
   const chat = useEpicStore((state) =>
     chatRow(state.chats.byId, props.botChatId),
   );
-  const unavailable = useEpicStore(
-    (state) =>
-      state.chatRecordListFailed ||
-      (state.snapshotLoaded && state.chatRecordListAuthoritative),
-  );
+  const unavailable = useEpicStore(chatRecordsKnown);
   const unavailableBot =
     props.botOwnerKey !== undefined &&
     (chat === null ? unavailable : props.botOwnerKey !== chat.userId);
@@ -337,6 +377,14 @@ function BotSettingsEditor(props: {
   );
 }
 
+/** Whether a chat the task doesn't list isn't there, or is only not read yet. */
+function chatRecordsKnown(state: OpenEpicState): boolean {
+  return (
+    state.chatRecordListFailed ||
+    (state.snapshotLoaded && state.chatRecordListAuthoritative)
+  );
+}
+
 /**
  * Archive bot's or Delete bot's confirm, opened from the bot's row: the same
  * confirm, with the same rules, its settings open, here without the settings.
@@ -351,11 +399,14 @@ function BotLeaveConfirm(props: {
   readonly epicId: string;
   readonly botChatId: string;
   readonly view: "archive" | "delete";
-  readonly opening: number;
+  /** The press that confirms by itself, for a person who skips this window. */
+  readonly unasked: UnaskedBotLeave | null;
   readonly opener: HTMLElement | null;
-  readonly anchor: BotSettingsAnchorLease;
+  readonly anchor: BotSettingsAnchorLease | null;
+  /** Ends this opening only. */
+  readonly onClose: () => void;
 }): ReactNode {
-  const { epicId, botChatId, opening, anchor } = props;
+  const { epicId, botChatId, anchor, unasked, onClose } = props;
   const sessionHostId = useEpicSessionHostId();
   const chat = useEpicStore((state) => chatRow(state.chats.byId, botChatId));
   const canEditTask = isEditableRole(useEpicPermissionRole());
@@ -370,34 +421,43 @@ function BotLeaveConfirm(props: {
     chat.ownedByViewer &&
     canEditTask &&
     powers !== "set-aside";
+  // A press with no window outlives its task's surface, and a task opened
+  // again says who may edit it, and which bots it has, a little later.
+  const waits = useEpicStore(
+    (state) =>
+      unasked !== null &&
+      ((actingPermissionRole(state) === null && !taskRefusesAccess(state)) ||
+        (chat === null && !chatRecordsKnown(state))),
+  );
+  const over = !eligible && !waits;
+  const closeNow = useEffectEvent(onClose);
   useEffect(() => {
-    if (!eligible) closeSettingsOf(epicId, botChatId, opening);
-  }, [eligible, epicId, botChatId, opening]);
+    if (over) closeNow();
+  }, [over]);
   const completion = useRef<(() => void) | null>(null);
   const present = (): void => {
-    if (completion.current === null) completion.current = anchor.present();
+    if (anchor === null || completion.current !== null) return;
+    completion.current = anchor.present();
   };
   const completeFocusReturn = (): void => {
     completion.current?.();
     completion.current = null;
   };
-  const close = (): void => {
-    closeSettingsOf(epicId, botChatId, opening);
-  };
   if (!eligible) return null;
   const onOpenChange = (open: boolean): void => {
-    if (!open) close();
+    if (!open) onClose();
   };
   if (props.view === "delete") {
     return (
       <DeleteBotDialog
         epicId={epicId}
         bot={chat}
+        unasked={unasked}
         returnFocusTo={props.opener}
         onPresent={present}
         onFocusReturnComplete={completeFocusReturn}
         onOpenChange={onOpenChange}
-        onDeleted={close}
+        onDeleted={onClose}
       />
     );
   }
@@ -406,11 +466,12 @@ function BotLeaveConfirm(props: {
       epicId={epicId}
       bot={chat}
       hostId={hostId}
+      unasked={unasked}
       returnFocusTo={props.opener}
       onPresent={present}
       onFocusReturnComplete={completeFocusReturn}
       onOpenChange={onOpenChange}
-      onArchived={close}
+      onArchived={onClose}
     />
   );
 }

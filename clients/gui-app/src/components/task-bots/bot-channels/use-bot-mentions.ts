@@ -11,6 +11,7 @@ import {
   retryBotConnectorRead,
   sendBotConnectorRead,
   useBotConnectorViewer,
+  type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -107,6 +108,36 @@ function factsOf(
   };
 }
 
+/** `GET /api/connector-bindings/mentions`: how the bot is named on each service. */
+export function botMentionsQueryOptions(
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+  enabled: boolean,
+) {
+  return queryOptions({
+    queryKey: botConnectorQueryKeys.mentions(viewer, bot),
+    meta: signInReadMeta(viewer.userId, null),
+    enabled: viewer.ready && enabled,
+    retry: retryBotConnectorRead,
+    queryFn: async (): Promise<MentionListing> => {
+      const {
+        mentions,
+        gitlabProjects,
+        chatMentions,
+        gitlabConnected,
+        canEdit,
+      } = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
+      return {
+        mentions,
+        gitlabProjects,
+        chatMentions,
+        gitlabConnected,
+        canEdit,
+      };
+    },
+  });
+}
+
 function useMentionReads(bot: ConnectorBotKey) {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
@@ -120,30 +151,7 @@ function useMentionReads(bot: ConnectorBotKey) {
         row.bindingSchema.mentionScope !== undefined &&
         connectorMentionProviderSchema.safeParse(row.provider).success,
     ) === true;
-  const mentions = useQuery(
-    queryOptions({
-      queryKey,
-      meta: signInReadMeta(viewer.userId, null),
-      enabled: viewer.ready && supported,
-      retry: retryBotConnectorRead,
-      queryFn: async (): Promise<MentionListing> => {
-        const {
-          mentions,
-          gitlabProjects,
-          chatMentions,
-          gitlabConnected,
-          canEdit,
-        } = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
-        return {
-          mentions,
-          gitlabProjects,
-          chatMentions,
-          gitlabConnected,
-          canEdit,
-        };
-      },
-    }),
-  );
+  const mentions = useQuery(botMentionsQueryOptions(viewer, bot, supported));
   const rows =
     descriptors.isSuccess && supported && mentions.isSuccess
       ? mentionServices(descriptors.data.providers, mentions.data)

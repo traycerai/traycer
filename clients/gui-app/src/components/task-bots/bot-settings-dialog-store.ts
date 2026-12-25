@@ -2,10 +2,13 @@ import type { ConnectorProviderId } from "@traycer/protocol/environment/connecto
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { create } from "zustand";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useEpicCanvasStore,
   type EpicCanvasStore,
 } from "@/stores/epics/canvas/store";
+import { botConfirmSkipped } from "@/stores/task-bots/bot-rules-list-store";
+import { leaveBotUnasked } from "@/stores/task-bots/unasked-bot-leave-store";
 
 export interface BotSettingsAnchorLease {
   readonly present: () => () => void;
@@ -435,10 +438,19 @@ export interface BotViewRequest {
   readonly releaseAnchor: (() => void) | null;
 }
 
-/** Archive bot's or Delete bot's confirm, without the settings around it. */
+/**
+ * Archive bot's or Delete bot's confirm, without the settings around it. For a
+ * person who ticked its "Don't ask again" the press itself confirms.
+ */
 export function openBotConfirm(
   request: BotViewRequest & { readonly view: "archive" | "delete" },
 ): void {
+  const viewerId = useAuthStore.getState().contextMetadata?.userId ?? null;
+  if (viewerId !== null && botConfirmSkipped(viewerId, request.view)) {
+    leaveBotUnasked(request);
+    request.releaseAnchor?.();
+    return;
+  }
   openBotView(request);
 }
 

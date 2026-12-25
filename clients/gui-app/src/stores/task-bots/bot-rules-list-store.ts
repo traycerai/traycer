@@ -1,33 +1,35 @@
 import {
   createKeyedSeenStore,
   keyedSeen,
-  type SeenRecord,
 } from "@/lib/persist/keyed-seen-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
 
 /** Bounded, like every per-person seen record: the oldest person drops first. */
-const BOT_RULES_LIST_HIDDEN_CAP = 500;
+const BOT_CONFIRMS_SKIPPED_CAP = 500;
 
-/** The archive and delete windows share one choice. */
-const BOT_RULES_LIST = "archive-and-delete";
+/** The two windows that ask before a bot goes, each with a choice of its own. */
+export type BotLeaveWindow = "archive" | "delete";
 
 /**
- * Who chose "Don't ask again" under the list of what a bot's archive or
- * delete removes, on this device. Both windows still ask, and still say how
- * much is removed.
+ * Who chose "Don't ask again" in the Archive or the Delete bot window, on this
+ * device. That window no longer comes for them: the press does it at once.
  */
 export const useBotRulesListStore = createKeyedSeenStore(
   persistKey(STORE_KEYS.botRulesListHidden),
-  BOT_RULES_LIST_HIDDEN_CAP,
+  BOT_CONFIRMS_SKIPPED_CAP,
 );
 
-export function botRulesListHidden(
-  seen: SeenRecord,
+export function botConfirmSkipped(
   viewerUserId: string,
+  window: BotLeaveWindow,
 ): boolean {
-  return keyedSeen(seen, viewerUserId, BOT_RULES_LIST);
+  const { seen } = useBotRulesListStore.getState();
+  return keyedSeen(seen, viewerUserId, window);
 }
 
-export function hideBotRulesList(viewerUserId: string): void {
-  useBotRulesListStore.getState().markSeen(viewerUserId, BOT_RULES_LIST);
+export function skipBotConfirm(
+  viewerUserId: string,
+  window: BotLeaveWindow,
+): void {
+  useBotRulesListStore.getState().markSeen(viewerUserId, window);
 }

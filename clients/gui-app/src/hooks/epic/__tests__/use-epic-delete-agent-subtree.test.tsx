@@ -216,14 +216,16 @@ describe("useEpicDeleteAgentSubtree", () => {
       wrapper,
     });
 
-    let deleted = false;
+    let deletion: Promise<SubtreeDeleteResult> | null = null;
     await act(async () => {
-      deleted = (
-        await result.current.deleteSubtree("root", CONFIRMED_IDS, null)
-      ).complete;
+      deletion = result.current.deleteSubtree("root", CONFIRMED_IDS, null);
+      await deletion;
     });
 
-    expect(deleted).toBe(true);
+    await expect(deletion).resolves.toMatchObject({
+      complete: true,
+      error: null,
+    });
     expect(deletionRuntime.calls).toEqual([
       { kind: "chat", id: "chat-grandchild", hostId: "host-grandchild" },
       { kind: "chat", id: "chat-child", hostId: "host-child" },
@@ -432,11 +434,10 @@ describe("useEpicDeleteAgentSubtree", () => {
       wrapper,
     });
 
-    let deleted = true;
+    let deletion: Promise<SubtreeDeleteResult> | null = null;
     await act(async () => {
-      deleted = (
-        await result.current.deleteSubtree("root", CONFIRMED_IDS, null)
-      ).complete;
+      deletion = result.current.deleteSubtree("root", CONFIRMED_IDS, null);
+      await deletion;
     });
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain(
@@ -444,7 +445,10 @@ describe("useEpicDeleteAgentSubtree", () => {
       ),
     );
 
-    expect(deleted).toBe(false);
+    await expect(deletion).resolves.toMatchObject({
+      complete: false,
+      error: result.current.mutation.error,
+    });
     expect(deletionRuntime.calls).toEqual([
       { kind: "chat", id: "chat-grandchild", hostId: "host-grandchild" },
       { kind: "chat", id: "chat-child", hostId: "host-child" },
