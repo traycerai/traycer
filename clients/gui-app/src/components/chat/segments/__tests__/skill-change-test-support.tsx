@@ -109,7 +109,7 @@ function AfterEnvironmentsRead(props: {
  * cache, where nothing else would (the test client drops an unobserved query
  * at once).
  */
-export function BellKeepingLists(props: {
+function BellKeepingLists(props: {
   readonly environmentIds: readonly string[];
 }): ReactNode {
   const { auth, userId } = useSkillStoreViewer();
@@ -120,6 +120,11 @@ export function BellKeepingLists(props: {
     })),
   });
   return null;
+}
+
+/** {@link BellKeepingLists} of `environmentIds`, for a chat a case draws itself. */
+export function bellKeepingLists(environmentIds: readonly string[]): ReactNode {
+  return <BellKeepingLists environmentIds={environmentIds} />;
 }
 
 /**
