@@ -11,7 +11,8 @@ import { cn } from "@/lib/utils";
 const GAP = 8;
 const GUTTER = 12;
 
-// Radix positions against the editor's sides but follows the row as it scrolls.
+// In a bot's window the menu stands beside the window and follows the row as it
+// scrolls. Anywhere else, `editor` is the pressed control itself.
 function submenuAnchor(row: HTMLElement, editor: HTMLElement) {
   return {
     current: {
@@ -51,10 +52,14 @@ export function ChannelSubmenu(props: {
   readonly tall?: boolean;
 }): ReactNode {
   const { anchor, name, onClose } = props;
-  const editor = anchor.closest<HTMLElement>('[data-slot="dialog-content"]');
+  const dialog = anchor.closest<HTMLElement>('[data-slot="dialog-content"]');
   const reference = useMemo(
-    () => submenuAnchor(anchor, editor ?? anchor),
-    [anchor, editor],
+    () =>
+      submenuAnchor(
+        anchor,
+        anchor.closest<HTMLElement>("[data-bot-editor]") ?? anchor,
+      ),
+    [anchor],
   );
   const outside = useRef(false);
   return (
@@ -66,7 +71,7 @@ export function ChannelSubmenu(props: {
     >
       <PopoverAnchor virtualRef={reference} />
       <PopoverContent
-        container={editor}
+        container={dialog}
         data-channel-submenu=""
         aria-label={name}
         layout="panel"
@@ -116,7 +121,7 @@ export function ChannelSubmenu(props: {
           if (
             !outside.current &&
             anchor.isConnected &&
-            !editor?.querySelector("[data-channel-submenu]")
+            !dialog?.querySelector("[data-channel-submenu]")
           )
             anchor.focus({ preventScroll: true });
         }}

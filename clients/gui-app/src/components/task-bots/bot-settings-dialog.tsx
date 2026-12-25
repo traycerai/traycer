@@ -424,6 +424,7 @@ function BotSettingsSurface(props: {
         ref={markPresented}
         onFocusReturnComplete={completeFocusReturn}
         returnFocusTo={props.opener}
+        data-bot-editor=""
         layout="padded"
         className="h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)] overflow-visible sm:max-w-xl"
         onPointerDownOutside={(event) => {
