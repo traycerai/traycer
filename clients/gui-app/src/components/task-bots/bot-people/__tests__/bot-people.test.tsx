@@ -140,6 +140,21 @@ describe("who can message the bot in one service", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("saves nothing for a letter typed on the closed control", async () => {
+    const server = createServer({
+      serviceAudience: { audience: "approved", updatedAt: STAMP },
+    });
+    const user = userEvent.setup();
+    mountPeople(server);
+    await screen.findByRole("combobox", { name: "Who can message" });
+
+    control().focus();
+    await user.keyboard("a");
+
+    expect(control().textContent).toBe(APPROVED);
+    expect(opsOf(server, "service-audience.update")).toEqual([]);
+  });
+
   it("puts the old choice back when the save fails, and says so until one lands", async () => {
     const server = createServer({
       audienceUpdateFailure: { kind: "unavailable" },

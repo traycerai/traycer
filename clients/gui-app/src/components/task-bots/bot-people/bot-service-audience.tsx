@@ -125,6 +125,17 @@ export function BotServiceAudience(props: {
             aria-disabled={saving !== null}
             aria-busy={saving !== null}
             className="min-w-0 pointer-coarse:min-h-11"
+            // A closed list picks by a typed letter, which would save here
+            // without the choices ever showing.
+            onKeyDown={(event) => {
+              if (
+                event.key.length === 1 &&
+                event.key !== " " &&
+                !event.ctrlKey &&
+                !event.metaKey
+              )
+                event.preventDefault();
+            }}
           >
             <SelectValue />
           </SelectTrigger>
