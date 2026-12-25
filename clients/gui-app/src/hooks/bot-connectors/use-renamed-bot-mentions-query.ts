@@ -5,8 +5,10 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   mentionNamesFollow,
+  mentionServices,
   type MentionListing,
 } from "@/components/task-bots/bot-channels/mention-model";
 import {
@@ -24,12 +26,6 @@ import {
 const RENAMED_MENTIONS_POLL_MS = 1_000;
 /** How long a name being registered is waited for. A pass takes a minute. */
 const NAMING_WAITED_MS = 60_000;
-
-function providersOf(listing: MentionListing | undefined): string {
-  return JSON.stringify(
-    listing?.mentions.map((choice) => choice.provider).sort() ?? null,
-  );
-}
 
 interface NamingRead {
   readonly client: QueryClient;
@@ -62,16 +58,18 @@ async function readMentionsAgain(
   try {
     listing = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
   } catch (error) {
-    if (!naming || signal.aborted || cached === undefined) throw error;
+    // After a rename the new name is still to come: the reads go on.
+    if (rename !== null || signal.aborted || cached === undefined) throw error;
     return stopNaming(cached);
   }
   // A refresh drops this read, whose answer may predate a write.
   signal.throwIfAborted();
-  // A service connected or gone since: the rows read both answers.
-  if (providersOf(listing) !== providersOf(cached))
-    void client.invalidateQueries({
-      queryKey: botConnectorQueryKeys.descriptors(viewer, bot),
-    });
+  // A service connected, moved or gone since: the rows read both answers.
+  const descriptorsKey = botConnectorQueryKeys.descriptors(viewer, bot);
+  const descriptors =
+    client.getQueryData<ConnectorTriggerDescriptors>(descriptorsKey);
+  if (descriptors && mentionServices(descriptors.providers, listing) === null)
+    void client.invalidateQueries({ queryKey: descriptorsKey });
   if (listing.waitingNames.length > 0 && Date.now() - since >= NAMING_WAITED_MS)
     return stopNaming(listing);
   client.setQueryData<MentionListing>(mentionsKey, listing);
@@ -84,7 +82,7 @@ async function readMentionsAgain(
 /**
  * Reads the bot's mentions again each second, after a rename until its names
  * are the new ones, and for up to a minute while a service is `naming` it.
- * Then, or when a read fails while naming, the name shows as unavailable. It is
+ * Then, or when a read fails with no rename, the name shows as unavailable. It is
  * a read of its own because the settings lock while theirs is in flight. Each
  * answer replaces theirs.
  */

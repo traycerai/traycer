@@ -385,6 +385,31 @@ describe("Linear's row", () => {
       expect(screen.getByText(HANDLE)).toBeTruthy();
     });
 
+    it("reads the services again when the service moves to another install during the wait", async () => {
+      const server = linearServer({ ...ADDED, choice: UNNAMED });
+      server.state.waitingNames = ["linear"];
+      await showOnFakeTime(server);
+
+      const installKey = "linear-install-2";
+      server.state.descriptors = [
+        {
+          ...INSTALLED,
+          installs: [{ installKey, accountDisplayName: "Acme" }],
+        },
+      ];
+      server.state.mentions = [
+        {
+          ...EVERYWHERE,
+          names: EVERYWHERE.names?.map((name) => ({ ...name, installKey })),
+        },
+      ];
+      server.state.waitingNames = [];
+      await advance(1_000);
+
+      expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+      expect(screen.getByText(HANDLE)).toBeTruthy();
+    });
+
     it("says the name is unavailable when none is being registered", async () => {
       const server = linearServer({ ...ADDED, choice: UNNAMED });
       await showOnFakeTime(server);
@@ -392,6 +417,26 @@ describe("Linear's row", () => {
       const before = reads(server);
       await advance(20_000);
       expect(reads(server)).toBe(before);
+    });
+
+    it("still reads the new name after one read fails following a rename", async () => {
+      const server = linearServer({ ...ADDED, choice: named("Reviewer") });
+      await showOnFakeTime(server);
+      act(() => {
+        useBotRenameStore
+          .getState()
+          .note(BOT.taskId, BOT.botChatId, "Release Bot");
+      });
+      await advance(1_100);
+      const before = reads(server);
+      server.state.mentionsFailure = { kind: "unavailable" };
+      await advance(1_000);
+      expect(reads(server)).toBeGreaterThan(before);
+
+      server.state.mentionsFailure = null;
+      server.state.mentions = [named("Release Bot")];
+      await advance(2_000);
+      expect(screen.getByText("@traycerai Release Bot")).toBeTruthy();
     });
 
     it("waits for the new name after a rename of the bot", async () => {
