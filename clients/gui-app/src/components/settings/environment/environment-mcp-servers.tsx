@@ -340,11 +340,13 @@ function connectorGateRead(input: {
     connectRefusal,
   } = input;
   // Cached success during a refresh can still turn into a read error on either query.
+  // The page draws every row again as the list's read begins once it asks for
+  // that state, so it asks only while a refusal waits for the read.
   const rowsSettled =
     services.isSuccess &&
     services.fetchStatus === "idle" &&
     serverList.isSuccess &&
-    serverList.fetchStatus === "idle";
+    (gateFailure === null || serverList.fetchStatus === "idle");
   return {
     settledSequence: rowsSettled ? services.answer?.sequence : undefined,
     refusal:

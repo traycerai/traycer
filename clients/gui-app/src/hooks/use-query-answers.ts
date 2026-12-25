@@ -34,15 +34,6 @@ export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
   const queries = useQueryClient();
   // Hashed by the client so it is spelled the way the cache files the entry.
   const entryHash = queries.defaultQueryOptions({ queryKey }).queryHash;
-  const subscribe = useCallback(
-    (onChange: () => void) => {
-      const notify = notifyManager.batchCalls(onChange);
-      return queries.getQueryCache().subscribe((event) => {
-        if (event.query.queryHash === entryHash) notify();
-      });
-    },
-    [queries, entryHash],
-  );
   const answersNow = useCallback(
     () => queries.getQueryCache().get(entryHash)?.state.dataUpdateCount ?? 0,
     [queries, entryHash],
@@ -50,6 +41,23 @@ export function useQueryAnswers(queryKey: QueryKey): QueryAnswers & {
   const failuresNow = useCallback(
     () => queries.getQueryCache().get(entryHash)?.state.errorUpdateCount ?? 0,
     [queries, entryHash],
+  );
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const notify = notifyManager.batchCalls(onChange);
+      let answered = answersNow();
+      let failed = failuresNow();
+      return queries.getQueryCache().subscribe((event) => {
+        if (event.query.queryHash !== entryHash) return;
+        // A notice of any other step can arrive late, after the next answer,
+        // and would draw that answer's count before its data is drawn.
+        if (answered === answersNow() && failed === failuresNow()) return;
+        answered = answersNow();
+        failed = failuresNow();
+        notify();
+      });
+    },
+    [queries, entryHash, answersNow, failuresNow],
   );
   const answers = useSyncExternalStore(subscribe, answersNow, answersNow);
   const failures = useSyncExternalStore(subscribe, failuresNow, failuresNow);

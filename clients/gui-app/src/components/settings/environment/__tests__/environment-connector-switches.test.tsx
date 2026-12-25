@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
+import { answersShown } from "@/lib/query/answers-shown";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
@@ -252,7 +253,7 @@ describe("a connector's switch", () => {
     },
   );
 
-  it("draws the other rows only as the page reads its list again", async () => {
+  it("draws the other rows once, with the list that has the save", async () => {
     const { harness, service, answerReread } = mountConnector(PLAIN, true);
     const off = Promise.withResolvers<void>();
     service.offGate = off.promise;
@@ -271,14 +272,23 @@ describe("a connector's switch", () => {
     expect(rowDraws.has(PLAIN.label)).toBe(true);
     expect(rowDraws.has(NEIGHBOUR.name)).toBe(false);
     off.resolve();
+    await waitFor(() => {
+      expect(
+        harness.queryClient.isFetching({
+          predicate: ({ queryKey }) =>
+            queryKey.includes("environment.configuration.mcpServers.list"),
+        }),
+      ).toBe(1);
+    });
+    await answersShown();
+    expect(rowDraws.has(NEIGHBOUR.name)).toBe(false);
     answerReread();
     await waitFor(() => {
       expect(connectorSwitch(PLAIN)).toHaveProperty("disabled", false);
       expect(harness.queryClient.isFetching()).toBe(0);
     });
 
-    // Once as the read begins, and once with its answer.
-    expect(rowDraws.get(NEIGHBOUR.name)).toBeLessThanOrEqual(2);
+    expect(rowDraws.get(NEIGHBOUR.name)).toBe(1);
   });
 
   it.each([
