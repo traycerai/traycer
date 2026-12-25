@@ -655,7 +655,8 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         body: null,
       };
     case "counts.list": {
-      const { scopeKeys, levels, ...rest } = request.query;
+      const { scopeKeys, levels, serviceIds, priorityIds, ...rest } =
+        request.query;
       return {
         root: "connector-bindings",
         method: "GET",
@@ -664,6 +665,8 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
           ...rest,
           scopeKey: scopeKeys,
           ...(levels === undefined ? {} : { level: levels }),
+          ...(serviceIds === undefined ? {} : { serviceId: serviceIds }),
+          ...(priorityIds === undefined ? {} : { priorityId: priorityIds }),
         },
         body: null,
       };

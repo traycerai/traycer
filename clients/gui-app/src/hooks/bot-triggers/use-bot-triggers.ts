@@ -48,6 +48,12 @@ import {
   useBotConnectorBindings,
   type BotBindingsList,
 } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import {
+  sharedValues,
+  shownDraft,
+  withFiltersShared,
+} from "@/hooks/bot-triggers/shared-trigger-filters";
+import { chosenPlaces } from "@/hooks/bot-triggers/shared-trigger-places";
 import { triggerServiceForm } from "@/hooks/bot-triggers/trigger-form-services";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
@@ -59,7 +65,6 @@ import {
 import {
   ALL_SCOPE,
   advertisementsFromDescriptors,
-  applyBindingTouch,
   bindingBelongsToCard,
   bindingDirty,
   contentDirty,
@@ -70,6 +75,7 @@ import {
   installReady,
   isBotKey,
   isIdentifier,
+  retouch,
   touchFromEdit,
   sameTriggers,
   selectionComplete,
@@ -167,6 +173,11 @@ export type BotTriggersController = {
     triggers: readonly TriggerDraft[],
   ) => void;
   readonly setExisting: (draft: ExistingBindingDraft) => void;
+  /**
+   * Saves the trigger a new form starts with, without opening the form. It
+   * opens where that trigger can't be saved, or is there already.
+   */
+  readonly addAtOnce: (picked: PickedTriggerService) => Promise<void>;
   /**
    * Records that `serviceKey`'s options read answered `not_connected`, or
    * cleared that. Write planning treats the card as disconnected.
@@ -330,6 +341,7 @@ export function useBotTriggers(input: {
     planned,
     setHeld,
   });
+  const form = openForm(draft, read, planned, shown);
   const { canSave, saveBlocked, unsaved } = sectionSaveState({
     allowed,
     ready,
@@ -342,12 +354,16 @@ export function useBotTriggers(input: {
     shown,
     planned,
     scopeUnavailable,
+    placesHoldSave: placesHoldSave(form, scopeUnavailable),
   });
   const update = (change: (current: Held) => Held): void => {
     setHeld((current) => change(ownsHeld(current, stamp, viewer.client)));
   };
-  const save = async (): Promise<BotTriggerSaveResult> => {
-    const result = await runSave({
+  const send = (
+    touches: Held["touches"],
+    newDrafts: Held["newDrafts"],
+  ): Promise<BotTriggerSaveResult> =>
+    runSave({
       savingRef,
       saveOwnerRef,
       saveGenerationRef,
@@ -361,17 +377,36 @@ export function useBotTriggers(input: {
       queryClient,
       bot,
       owned: read.owned,
-      touches: draft.touches,
+      touches,
       pruned: draft.pruned,
-      newDrafts: open,
+      newDrafts,
       planned,
       phase: read.phase,
       currentServices,
       now,
       newId,
     });
+  const save = async (): Promise<BotTriggerSaveResult> => {
+    const result = await send(draft.touches, open);
     void rereadGitlabProjects(queryClient, draft.touches, open);
     return result;
+  };
+  const addAtOnce = async (picked: PickedTriggerService): Promise<void> => {
+    if (savingRef.current) return;
+    setSaveFailed(false);
+    const start = Object.entries(draft.newDrafts).find(
+      ([, { provider, installKey }]) =>
+        provider === picked.provider && installKey === picked.installKey,
+    );
+    const landed =
+      start !== undefined &&
+      !hasSameTrigger(read.owned, start[1]) &&
+      (await send({}, Object.fromEntries([start]))) === "saved";
+    setHeld((current) =>
+      current.stamp === stamp && current.client === viewer.client
+        ? { ...withoutForms(current), adding: landed ? null : picked }
+        : current,
+    );
   };
   const reopen = (change: (closed: Held) => Held): void => {
     setSaveFailed(false);
@@ -389,8 +424,10 @@ export function useBotTriggers(input: {
     supportsPause: bindingsQuery.data?.supportsPause === true,
     adding: openedOn(draft.adding, read.visible),
     setAdding: (adding) => reopen((closed) => ({ ...closed, adding })),
-    setEditing: (editing) => reopen((closed) => ({ ...closed, editing })),
-    form: openForm(draft, read, planned, shown),
+    setEditing: (editing) =>
+      reopen((closed) => withSharedForm({ ...closed, editing }, read.owned)),
+    addAtOnce,
+    form,
     services: read.visible,
     bindings: read.owned,
     drafts: shown,
@@ -886,7 +923,7 @@ function shownDrafts(
   pruned: Readonly<Record<string, true>>,
 ): readonly ExistingBindingDraft[] {
   return owned.map((binding) =>
-    applyBindingTouch(binding, activeTouch(touches, pruned, binding.id)),
+    shownDraft(binding, activeTouch(touches, pruned, binding.id)),
   );
 }
 
@@ -913,6 +950,8 @@ function sectionSaveState(input: {
   readonly shown: readonly ExistingBindingDraft[];
   readonly planned: readonly BotTriggerServiceAdvertisement[];
   readonly scopeUnavailable: Readonly<Record<string, true>>;
+  /** Whether the places of the stored trigger being edited hold Save. */
+  readonly placesHoldSave: boolean;
 }): Pick<BotTriggersController, "canSave" | "saveBlocked"> & {
   /** Whether Save would send something a person set, not only what was laid. */
   readonly unsaved: boolean;
@@ -921,10 +960,12 @@ function sectionSaveState(input: {
   if (input.webhookPending || input.webhookAwaitingDisplay) {
     return { canSave: false, saveBlocked: true, unsaved: false };
   }
-  const scopeRetryBlocking = Object.entries(newDrafts).some(
-    ([key, draft]) =>
-      Object.hasOwn(input.scopeUnavailable, key) && hasNewDraftEdit(draft),
-  );
+  const scopeRetryBlocking =
+    input.placesHoldSave ||
+    Object.entries(newDrafts).some(
+      ([key, draft]) =>
+        Object.hasOwn(input.scopeUnavailable, key) && hasNewDraftEdit(draft),
+    );
   const edited = holdsEdit(touches, newDrafts, ready ? owned : []);
   if (
     !scopeRetryBlocking &&
@@ -936,6 +977,25 @@ function sectionSaveState(input: {
     return { canSave, saveBlocked: false, unsaved: canSave && edited };
   }
   return { canSave: false, saveBlocked: edited, unsaved: false };
+}
+
+/**
+ * A person picks several places by name, so the list has to be read, and a
+ * trigger holds only so many.
+ */
+function placesHoldSave(
+  form: OpenTriggerForm | null,
+  scopeUnavailable: Readonly<Record<string, true>>,
+): boolean {
+  if (form?.kind !== "edit") return false;
+  const { shared } = triggerServiceForm(form.binding.provider);
+  if (shared === undefined) return false;
+  const { scopeKey, triggers } = form.draft;
+  const places = chosenPlaces(shared, scopeKey, sharedValues(shared, triggers));
+  return (
+    Object.hasOwn(scopeUnavailable, form.serviceKey) ||
+    (places !== null && places.length > shared.places.most)
+  );
 }
 
 /** A row that is not listed may still take its edit, so the edit counts. */
@@ -950,7 +1010,7 @@ function holdsEdit(
       const binding = listed.find((row) => row.id === id);
       return (
         binding === undefined ||
-        bindingDirty(applyBindingTouch(binding, touch), binding)
+        bindingDirty(shownDraft(binding, touch), binding)
       );
     })
   );
@@ -988,7 +1048,7 @@ function discardUnavailableAction(
     return (
       (service === undefined ||
         (touch.removed && unsafeRemoval(binding, service))) &&
-      bindingDirty(applyBindingTouch(binding, touch), binding)
+      bindingDirty(shownDraft(binding, touch), binding)
     );
   });
   const open = openDrafts(held);
@@ -1054,7 +1114,7 @@ function withExistingTouch(
 ): Held {
   const binding = owned.find((item) => item.id === next.bindingId);
   if (binding === undefined) return current;
-  const shown = applyBindingTouch(
+  const shown = shownDraft(
     binding,
     activeTouch(current.touches, current.pruned, next.bindingId),
   );
@@ -1067,7 +1127,12 @@ function withExistingTouch(
   ) {
     return current;
   }
-  const touch = touchFromEdit(draftFromBinding(binding), shown, next);
+  const baseline = draftFromBinding(binding);
+  // An event ticked again takes the form's filters, not the ones it had.
+  const touch =
+    triggerServiceForm(binding.provider).shared === undefined
+      ? touchFromEdit(baseline, shown, next)
+      : retouch(baseline, next);
   if (touch === null) return dropTouch(current, next.bindingId);
   const { id, provider, installKey } = binding;
   return {
@@ -1075,6 +1140,23 @@ function withExistingTouch(
     touches: { ...current.touches, [id]: { ...touch, provider, installKey } },
     pruned: withoutId(current.pruned, id),
   };
+}
+
+/** A form that shows filters once opens with what all the events will store. */
+function withSharedForm(
+  held: Held,
+  owned: readonly ConnectorBindingDetails[],
+): Held {
+  const binding = owned.find((row) => row.id === held.editing);
+  if (binding === undefined) return held;
+  const shown = shownDraft(
+    binding,
+    activeTouch(held.touches, held.pruned, binding.id),
+  );
+  return withExistingTouch(held, owned, {
+    ...shown,
+    triggers: withFiltersShared(binding.provider, shown.triggers),
+  });
 }
 
 function dropTouch(current: Held, bindingId: string): Held {
@@ -1146,6 +1228,27 @@ function rememberProviderClosed(
 /** A place alone starts nothing: only a ticked event makes a trigger. */
 function hasNewDraftEdit(draft: NewTriggerDraft): boolean {
   return draft.triggers.length > 0;
+}
+
+/** The server refuses a second trigger that listens to the same. */
+function hasSameTrigger(
+  owned: readonly ConnectorBindingDetails[],
+  { provider, installKey, scopeKey, triggers }: NewTriggerDraft,
+): boolean {
+  return owned.some(
+    (row) =>
+      row.provider === provider &&
+      row.installKey === installKey &&
+      row.scopeKey === scopeKey &&
+      row.triggers.some(
+        ({ kind, parameters }) =>
+          triggers.some((trigger) => trigger.kind === kind) &&
+          Object.values(parameters).every(
+            (value) =>
+              value === null || (Array.isArray(value) && value.length === 0),
+          ),
+      ),
+  );
 }
 
 /** Whether a person set something in it, beyond what the form opens with. */

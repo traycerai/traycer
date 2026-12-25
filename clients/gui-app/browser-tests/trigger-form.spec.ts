@@ -675,3 +675,140 @@ test.describe("trigger form, by keyboard", () => {
     }
   });
 });
+
+function services(form: Locator): Locator {
+  return form.getByTestId("bot-trigger-scope-pagerduty");
+}
+
+async function openPagerDuty(
+  page: Page,
+  size: Size,
+  scene: string,
+): Promise<Locator> {
+  const dialog = await openTriggers(page, size, scene);
+  await dialog.getByRole("button", { name: /^Edit / }).click();
+  const form = dialog.getByRole("group", { name: "Edit PagerDuty trigger" });
+  await expect(form.getByText("acme", { exact: true })).toBeVisible();
+  return form;
+}
+
+for (const size of [WIDE, PHONE]) {
+  const prefix = size.touch ? "phone-pagerduty" : "pagerduty";
+  test.describe(`PagerDuty trigger form, ${size.name}`, () => {
+    test.use({ viewport: { width: size.width, height: size.height } });
+
+    test("the form, its services and its filters", async ({ page }, info) => {
+      const form = await openPagerDuty(page, size, "pagerduty-stored");
+      const week = form.getByText("Last 7 days: 31 incidents, 4 high");
+      await expect(week).toBeVisible();
+      await expect(form.getByRole("checkbox", { name: "P5" })).toBeChecked();
+      await shoot(page, info, `${prefix}-form`);
+      await expectInside(form);
+      await expectWhole(week);
+      if (size.touch) {
+        await expectTouchHeights(eventRows(form));
+        await expectTouchHeights(services(form));
+        await expectShareTheRow(form);
+      }
+
+      await services(form).click();
+      const list = page.getByRole("dialog", { name: "Choose a service" });
+      await expect(list.getByRole("option")).toHaveCount(5);
+      for (const name of ["checkout-api", "payments"])
+        await list.getByRole("option", { name }).click();
+      await expect(
+        form.getByText("Last 7 days: 9 incidents, 3 high"),
+      ).toBeVisible();
+      await shoot(page, info, `${prefix}-services`);
+      await expectInside(list);
+      const [control, box] = await Promise.all([
+        boxOf(services(form)),
+        boxOf(list),
+      ]);
+      expect(Math.abs(box.width - control.width)).toBeLessThanOrEqual(1);
+      if (size.touch) await expectTouchHeights(list.getByRole("option"));
+
+      await list.getByRole("combobox").fill("billing");
+      await expect(list.getByText("No services match “billing”")).toBeVisible();
+      await shoot(page, info, `${prefix}-search-none`);
+      await page.keyboard.press("Escape");
+      await expect(list).toHaveCount(0);
+      await expect(services(form)).toBeFocused();
+      await expect(services(form)).toHaveText("checkout-api, payments");
+    });
+
+    test("Add makes the trigger at once", async ({ page }, info) => {
+      const dialog = await openTriggers(page, size, "pagerduty");
+      await dialog.getByRole("button", { name: "Add by hand" }).click();
+      const add = dialog.getByRole("button", { name: "Add PagerDuty" });
+      await expect(add).toBeVisible();
+      await shoot(page, info, `${prefix}-add`);
+      if (size.touch) await expectTouchHeights(add);
+      await add.click();
+      const row = dialog.getByRole("group", { name: "PagerDuty" });
+      await expect(row.getByText("High and low urgency")).toBeVisible();
+      await shoot(page, info, `${prefix}-added`);
+      await expectInside(row);
+    });
+
+    for (const [scene, line] of [
+      ["high", "High urgency"],
+      ["priorities", "High and low urgency · P1 and P2"],
+    ])
+      test(`a row says its filters: ${scene}`, async ({ page }, info) => {
+        const dialog = await openTriggers(page, size, `pagerduty-${scene}`);
+        const text = dialog.getByText(line, { exact: true });
+        await expect(text).toBeVisible();
+        await shoot(page, info, `${prefix}-row-${scene}`);
+        await expectWhole(text);
+      });
+
+    for (const [scene, line] of [
+      ["unread", "A priority filter is on"],
+      ["gone", "A chosen service is no longer in PagerDuty"],
+      ["differ", "Urgency and priority now apply to every event"],
+      ["loading", "Loading services"],
+      ["load-failed", "Couldn't load services from PagerDuty"],
+    ])
+      test(`the form says it: ${scene}`, async ({ page }, info) => {
+        const form = await openPagerDuty(page, size, `pagerduty-${scene}`);
+        await expect(form.getByText(line)).toBeVisible();
+        await expect(form.getByText(/^Last 7 days: /)).toBeVisible();
+        await expect(
+          form.getByRole("button", { name: "Try again" }),
+        ).toHaveCount(scene === "load-failed" ? 1 : 0);
+        await shoot(page, info, `${prefix}-${scene}`);
+        await expectInside(form);
+        if (size.touch) await expectShareTheRow(form);
+      });
+
+    test("64 services are the most", async ({ page }, info) => {
+      const form = await openPagerDuty(page, size, "pagerduty-full");
+      await services(form).click();
+      const list = page.getByRole("dialog", { name: "Choose a service" });
+      await expect(list.getByRole("option")).toHaveCount(71);
+      await expect(list.getByText("64 services at most")).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(
+        list.getByRole("option", { name: "service-65" }),
+      ).toBeDisabled();
+      await shoot(page, info, `${prefix}-full`);
+      await expectInside(list);
+    });
+
+    for (const [scene, shown] of [
+      ["saving", "[data-testid=bot-triggers-save-spinner]"],
+      ["save-failed", "text=Couldn't save"],
+    ])
+      test(`a save: ${scene}`, async ({ page }, info) => {
+        const form = await openPagerDuty(page, size, `pagerduty-${scene}`);
+        await expect(form.getByText("Last 7 days: 3 incidents")).toBeVisible();
+        await event(form, "Incident reopened").click();
+        await form.getByRole("button", { name: "Save" }).click();
+        await expect(form.locator(shown)).toBeVisible();
+        await shoot(page, info, `${prefix}-${scene}`);
+        await expectInside(form);
+      });
+  });
+}

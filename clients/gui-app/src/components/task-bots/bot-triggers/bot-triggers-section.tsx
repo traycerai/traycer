@@ -48,6 +48,7 @@ export function BotTriggersSection(props: {
     formRoot,
     addButton,
     formKey: form === null ? null : openFormKey(form),
+    choosing: adding === "choose",
   });
   const viewer = useBotConnectorViewer();
   const listKey = controller.bindings
@@ -92,6 +93,7 @@ export function BotTriggersSection(props: {
           services={controller.services}
           disabled={controller.saving}
           onPick={setAdding}
+          onAdd={controller.addAtOnce}
           onConnect={props.onConnectors}
         />
       ) : null}
@@ -137,21 +139,24 @@ function openFormKey(form: OpenTriggerForm): string {
 /**
  * What was pressed to open a form is gone or hidden once it is open, and the
  * form is gone once it closes, so focus moves with them: into the form, then
- * to its trigger's Edit, or to Add by hand where there is none. A person who
- * is somewhere else in the window by then stays there.
+ * to its trigger's Edit, or to Add by hand where there is none. That is also
+ * where it goes from a service that was added at once. A person who is
+ * somewhere else in the window by then stays there.
  */
 function useFormFocus(input: {
   readonly section: RefObject<HTMLElement | null>;
   readonly formRoot: RefObject<HTMLElement | null>;
   readonly addButton: RefObject<HTMLElement | null>;
   readonly formKey: string | null;
+  /** The list of services is open. */
+  readonly choosing: boolean;
 }): void {
-  const { section, formRoot, addButton, formKey } = input;
-  const seen = useRef(formKey);
+  const { section, formRoot, addButton, formKey, choosing } = input;
+  const seen = useRef({ formKey, choosing });
   useLayoutEffect(() => {
-    const closed = seen.current;
-    if (closed === formKey) return;
-    seen.current = formKey;
+    const { formKey: closed, choosing: chose } = seen.current;
+    seen.current = { formKey, choosing };
+    if (closed === formKey && (choosing || !chose)) return;
     const { activeElement } = document;
     const lost = activeElement === null || activeElement === document.body;
     if (formKey !== null) {
@@ -167,7 +172,7 @@ function useFormFocus(input: {
       ) ?? []),
     ].find((button) => button.dataset.triggerEdit === closed);
     (edit?.disabled === false ? edit : addButton.current)?.focus();
-  }, [formKey, section, formRoot, addButton]);
+  }, [formKey, choosing, section, formRoot, addButton]);
 }
 
 function cardKey({ provider, installKey }: PickedTriggerService): string {

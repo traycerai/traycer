@@ -527,12 +527,26 @@ export const connectorCountsQuerySchema = lazySchema(() =>
     want: z.enum(["week", "levels", "open"]),
     /** Counts only these levels for `week` and `open`. Left out: every level. */
     levels: z.array(identifier).min(1).max(10).optional(),
+    /**
+     * PagerDuty: counts only these services of each scope, and these
+     * priorities. Its levels are the urgencies. Left out: all of them.
+     */
+    serviceIds: z.array(identifier).min(1).max(64).optional(),
+    priorityIds: z.array(identifier).min(1).max(64).optional(),
   }),
 );
 export type ConnectorCountsQuery = z.infer<typeof connectorCountsQuerySchema>;
 
 const countSchema = lazySchema(() =>
   z.number().int().min(0).max(CONNECTOR_COUNT_LIMIT),
+);
+/** The numbers that are only what was found: there can be more. */
+const orMoreSchema = lazySchema(() =>
+  z
+    .array(z.enum(["week", "byLevel", "open"]))
+    .min(1)
+    .max(3)
+    .optional(),
 );
 /** A number is null when it wasn't asked for or couldn't be read, never 0. */
 const connectorScopeCountsSchema = lazySchema(() =>
@@ -541,6 +555,7 @@ const connectorScopeCountsSchema = lazySchema(() =>
     week: countSchema.nullable(),
     byLevel: z.record(identifier, countSchema.nullable()).nullable(),
     open: countSchema.nullable(),
+    orMore: orMoreSchema,
   }),
 );
 export type ConnectorScopeCounts = z.infer<typeof connectorScopeCountsSchema>;
@@ -559,6 +574,7 @@ export const connectorCountsResponseReaderSchema = lazySchema(() => {
         week: count,
         byLevel: z.record(identifier, count).nullable(),
         open: count,
+        orMore: orMoreSchema,
       }),
     ),
   });
