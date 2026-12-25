@@ -94,6 +94,14 @@ export interface ArtifactServerOptions {
   readonly readSpan: ArtifactReadSpan;
   readonly document: ArtifactDocumentOptions;
   readonly resolveOutsideReference?: ArtifactOutsideReferenceResolver;
+  /**
+   * A file of the artifact's own folder that the page asked for and did not
+   * get, by its path there. The entry is null when the manifest has none.
+   */
+  readonly onFileUnavailable?: (
+    path: string,
+    entry: ArtifactManifestEntry | null,
+  ) => void;
 }
 
 export interface ArtifactServeRequest {
@@ -301,7 +309,11 @@ export class ArtifactServer {
     if (resolved === null) return this.outsideMissing(request);
     const missing = "kind" in resolved;
     const isCurrent = missing ? resolved.isCurrent : this.currencyOf(resolved);
-    if (isCurrent?.() === false) return this.outsideUnavailable(request);
+    if (isCurrent?.() === false) {
+      if (!missing && !resolved.compose)
+        this.reportUnavailable(path, resolved.entry);
+      return this.outsideUnavailable(request);
+    }
     const reply = missing
       ? this.outsideMissing(request)
       : await this.serveFile(request, resolved, lifetime);
@@ -343,7 +355,10 @@ export class ArtifactServer {
     const bytes = await this.rangeBytes(file, offset, length, signal);
     signal.throwIfAborted();
     if (bound?.isCurrent() === false) return this.outsideUnavailable(request);
-    if (!(bytes instanceof Uint8Array)) return bytes;
+    if (!(bytes instanceof Uint8Array)) {
+      this.reportUnavailable(request.path, entry);
+      return bytes;
+    }
     return {
       kind: "bytes",
       bytes,
@@ -457,17 +472,30 @@ export class ArtifactServer {
   }
 
   private outsideMissing(request: ArtifactServeRequest): ArtifactServeResult {
-    return /\.html?$/i.test(request.path)
-      ? this.missingPage(request.offset, request.length)
-      : unavailable("missing", 404);
+    if (/\.html?$/i.test(request.path))
+      return this.missingPage(request.offset, request.length);
+    this.reportUnavailable(request.path, null);
+    return unavailable("missing", 404);
   }
 
+  /** Nobody could say whether there is such a file, so nothing is reported. */
   private outsideUnavailable(
     request: ArtifactServeRequest,
   ): ArtifactServeResult {
     return /\.html?$/i.test(request.path)
       ? this.unreachablePage(request.offset, request.length)
       : unavailable("failed", 503);
+  }
+
+  private reportUnavailable(
+    path: string,
+    entry: ArtifactManifestEntry | null,
+  ): void {
+    if (!path.startsWith(this.treePrefix)) return;
+    const own = path.slice(this.treePrefix.length);
+    // Not a file that only the outside resolver knows.
+    if (entry === null || Object.hasOwn(this.manifest.files, own))
+      this.options.onFileUnavailable?.(own, entry);
   }
 
   private resolve(

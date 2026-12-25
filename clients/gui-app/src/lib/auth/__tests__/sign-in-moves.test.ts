@@ -384,6 +384,60 @@ describe("sign-in read re-asking", () => {
     expect(query?.state.errorUpdatedAt).toBe(0);
   });
 
+  it("keeps a disabled observer's data and lets the next mount read at once when sign-in moves", async () => {
+    const { move } = install();
+    if (queryClient === null) throw new Error("query client not installed");
+    const queryKey = ["auth", "disabled-observer-with-data"];
+    const reads = readCounter();
+    const options = {
+      queryKey,
+      queryKeyHashFn: hashAppQueryKey,
+      meta: signInReadMeta("viewer", null),
+      retry: false,
+      staleTime: Infinity,
+      queryFn: () => {
+        const read = reads.record();
+        return read === 2
+          ? Promise.reject(new Error("401"))
+          : Promise.resolve(`read ${String(read)}`);
+      },
+    };
+    const passive = new QueryObserver(queryClient, {
+      ...options,
+      enabled: false,
+    });
+    observerCleanup.push(passive.subscribe(() => undefined));
+    await queryClient.fetchQuery(options);
+    await expect(
+      queryClient.fetchQuery({ ...options, staleTime: 0 }),
+    ).rejects.toThrow("401");
+    expect(passive.getCurrentResult()).toMatchObject({
+      status: "error",
+      data: "read 1",
+    });
+
+    move("bearer");
+
+    expect(passive.getCurrentResult()).toMatchObject({
+      status: "success",
+      data: "read 1",
+      error: null,
+    });
+    expect(reads.count()).toBe(2);
+
+    // A reader that pauses after a failure, as the environment list does.
+    const unlessFailed = (query: { state: { status: string } }): boolean =>
+      query.state.status !== "error";
+    const next = new QueryObserver(queryClient, {
+      ...options,
+      retryOnMount: unlessFailed,
+      refetchOnMount: unlessFailed,
+    });
+    observerCleanup.push(next.subscribe(() => undefined));
+    await observerResultWhen(next, (result) => result.data === "read 3");
+    expect(reads.count()).toBe(3);
+  });
+
   it("removes an in-flight read that finishes failed after sign-in moved while unobserved", async () => {
     const { move } = install();
     const firstRead = Promise.withResolvers<string>();

@@ -1440,8 +1440,12 @@ Activity (`skill-store/activity-tab.tsx`) is one table: a row for each thing tha
 happened in the period, a change to a skill, a change an admin accepted or
 declined, or a pull request raised, merged or closed, newest first by time only
 (`whatHappened`). Saves one bot or person made of one skill in a row on one day
-are one row. A dot marks what is new to the person and moves nothing. A decision
-names the admin, and muted behind its words whose change it was.
+are one row. While something is new to the person, the headings "New since you
+last looked" and "Earlier" part the rows by time; the person's own changes stand
+with the new ones but call for no heading. A row is one button: it opens what
+changed, or its pull request on GitHub. One with nothing to compare opens
+nothing. A decision names the admin, and muted behind its words whose change it
+was.
 Every row of a pull request names who proposed it, since nobody knows who merged
 or closed it. Needs approval (`skill-store/needs-approval.tsx`) holds no heading
 or count of its own: its tab says both.

@@ -1,5 +1,3 @@
-import { MANAGED_PROFILE_IDENTITY_CAPABILITY } from "@traycer-clients/shared/environment/authn-environment-schemas";
-import { normaliseConfigurationItemsResponse } from "@traycer-clients/shared/environment/configuration-item-os";
 import type {
   AuthnSecretsCreateResponse,
   AuthnSecretsReplaceValueResponse,
@@ -22,7 +20,6 @@ import {
   putConfigurationItem,
   type ConfigurationItemPutRefusal,
   putConfigurationPolicy,
-  readConfigurationItems,
   readConfigurationRevision,
   setConfigurationMcpServerEnabled,
   unlinkConfigurationPlan,
@@ -61,7 +58,6 @@ import type { HostRpcRegistry } from "@/lib/host";
 /** Reads: each answers what authn holds and changes nothing. */
 type EnvironmentCloudReadMethod =
   | "environment.configuration.revision"
-  | "environment.configuration.items"
   | "environment.configuration.mcpServers.list"
   | "environment.members.seats"
   | "environment.plans.list"
@@ -149,14 +145,6 @@ const READ_CALLS: {
 } = {
   "environment.configuration.revision": (cloud, request) =>
     readConfigurationRevision(cloud, request.environmentId),
-  // Settings resolves a folded profile to the item its account record reads, as authn does.
-  // A kind with no per-OS rows answers os null; readers match that as the all-OS row.
-  "environment.configuration.items": async (cloud, request) =>
-    normaliseConfigurationItemsResponse(
-      await readConfigurationItems(cloud, request.environmentId, [
-        MANAGED_PROFILE_IDENTITY_CAPABILITY,
-      ]),
-    ),
   "environment.configuration.mcpServers.list": (cloud, request) =>
     listConfigurationMcpServers(cloud, request.environmentId),
   "environment.members.seats": (cloud, request) =>
