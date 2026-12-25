@@ -8,6 +8,7 @@ import {
   hideSecrets,
   hideSecretsWith,
   holdsBrokenMark,
+  mistakesMark,
   isCommandLine,
   isPlaceholder,
   keyEnding,
@@ -129,6 +130,8 @@ export interface CustomConnectorForm {
   /** The box as shown: each secret in it is a mark. */
   readonly box: string;
   readonly marks: SecretMarks;
+  /** The box as it was when its marks were made. */
+  readonly shown: string;
   /** The last change put more into the box at once than a person types. */
   readonly arrived: boolean;
   /** The box's real text when it was last read. */
@@ -184,6 +187,7 @@ const NO_KEY: CustomConnectorKey = {
 const EMPTY_FORM: Omit<CustomConnectorForm, "mode" | "services"> = {
   box: "",
   marks: {},
+  shown: "",
   arrived: false,
   read: "",
   target: null,
@@ -259,6 +263,7 @@ export function openEditForm(saved: SavedCustomConnector): CustomConnectorForm {
     services: [],
     box: text,
     marks,
+    shown: text,
     read: line,
     asCommand: saved.url === null,
     target:
@@ -302,7 +307,10 @@ function savedKey({ signIn }: SavedCustomConnector): CustomConnectorKey {
 
 /** What stands for the box: each mark in it back as its secret. */
 export function boxText(form: CustomConnectorForm): string {
-  return revealSecrets(form.box, form.marks).trim();
+  const { box, marks, shown } = form;
+  return (
+    mistakesMark(box, shown, marks) ? box : revealSecrets(box, marks)
+  ).trim();
 }
 
 export function sameHeaderName(a: string, b: string): boolean {
@@ -470,7 +478,7 @@ function showText(
   whole: boolean,
 ): CustomConnectorForm {
   const { text: box, marks } = whole ? hideSecrets(text, true) : hidden(text);
-  return { ...form, box, marks };
+  return { ...form, box, marks, shown: box };
 }
 
 /**
@@ -752,7 +760,7 @@ function takeKey(
     signInChosen: web || form.signInChosen,
   };
   return form.target === null || form.target.kind === "service"
-    ? { ...next, target: null, read: "", box: "", marks: {} }
+    ? { ...next, target: null, read: "", box: "", marks: {}, shown: "" }
     : showText(next, form.read, false);
 }
 

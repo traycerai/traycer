@@ -1166,6 +1166,41 @@ describe("a command's password, in the list and in Edit", () => {
   });
 });
 
+describe("an erased part of a hidden value", () => {
+  /** Made up, and put together here so the secret scan sees no whole token. */
+  const TOKEN = `--token=${["abcd", "1234", "efgh"].join("")}`;
+  const LONG = ["acme", "--password=hunter2", TOKEN];
+  const SHORT = ["acme", "--password=hunter2", "--token=p4ssw0rd"];
+
+  it.each<[string, readonly string[], string, string]>([
+    ["the last character of an ending", LONG, "••••efgh", "••••efg"],
+    ["a character inside an ending", LONG, "••••efgh", "••••efh"],
+    ["the first character of an ending", LONG, "••••efgh", "••••fgh"],
+    ["a dot of the longer of two marks", SHORT, "=•••••", "=••••"],
+  ])("stops a save: %s", (_name, args, shown, left) => {
+    const form = editCommand("npx", args);
+    expect(form.box).toContain(shown);
+    const { step, form: stopped } = submit(
+      typed(form, form.box.replace(shown, left)),
+    );
+    expect(step).toBe("stopped");
+    expect(stopped.errors).toEqual({ box: "Paste an address or a command" });
+  });
+
+  it("is not seen when a whole option goes with its value", () => {
+    const form = editCommand("npx", LONG);
+    const without = typed(form, form.box.replace(" --password=••••", ""));
+    expect(savedAtOnce(without)).toMatchObject({
+      args: ["acme", TOKEN],
+    });
+  });
+
+  it("is not seen when only the name changes", () => {
+    const renamed = typeName(editCommand("npx", LONG), "Acme work");
+    expect(savedAtOnce(renamed)).toMatchObject({ args: LONG });
+  });
+});
+
 describe("a variable in a saved command", () => {
   const notSaved = (name: string) =>
     `${name} not saved: commands can’t use keys`;

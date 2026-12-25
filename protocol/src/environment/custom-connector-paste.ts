@@ -473,6 +473,39 @@ export function revealSecrets(text: string, marks: SecretMarks): string {
     .reduce((shown, [mark, secret]) => shown.split(mark).join(secret), text);
 }
 
+/** How often each mark stands in a text. Part of a longer one is not a mark. */
+function markCounts(
+  text: string,
+  marks: SecretMarks,
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  Object.keys(marks)
+    .sort((a, b) => b.length - a.length)
+    .reduce((left, mark) => {
+      const parts = left.split(mark);
+      counts.set(mark, parts.length - 1);
+      return parts.join(" ");
+    }, text);
+  return counts;
+}
+
+/**
+ * Half of an erased mark can read as another one: `••••efgh` without its `e`
+ * holds `••••`. Then one mark is gone and another stands more often than shown.
+ */
+export function mistakesMark(
+  text: string,
+  shown: string,
+  marks: SecretMarks,
+): boolean {
+  const before = markCounts(shown, marks);
+  const now = [...markCounts(text, marks)];
+  return (
+    now.some(([mark, count]) => count < (before.get(mark) ?? 0)) &&
+    now.some(([mark, count]) => count > (before.get(mark) ?? 0))
+  );
+}
+
 /** Part of a mark is left where someone edited one: the secret is gone. */
 export function holdsBrokenMark(revealed: string): boolean {
   return revealed.includes(MARK);
