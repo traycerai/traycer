@@ -1,0 +1,164 @@
+import { useState } from "react";
+import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import type {
+  WebhookActions,
+  WebhookOutcome,
+} from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
+import { WebhookKeyDialog } from "@/components/task-bots/bot-triggers/webhook/webhook-key-dialog";
+import { webhookFailure } from "@/components/task-bots/bot-triggers/webhook/webhook-status";
+import { WebhookWords } from "@/components/task-bots/bot-triggers/webhook/webhook-status-line";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+
+/** What a webhook's ⋯ menu opens over the page. */
+export type WebhookDialog = "key" | "replace-address" | "remove";
+
+interface WebhookDialogsProps {
+  readonly webhook: ConnectorWebhook;
+  readonly actions: WebhookActions;
+  readonly dialog: WebhookDialog | null;
+  /** The control that opened it, which closing returns focus to. */
+  readonly opener: HTMLElement | null;
+  readonly onClose: () => void;
+  /** After a new key or address, which its Copy then offers first. */
+  readonly onReplaced: () => void;
+  readonly onRemoved: () => void;
+  /** For an opener that left the page with the webhook. */
+  readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
+}
+
+/**
+ * The Key window and the questions of one webhook, one at a time: "Replace
+ * key?" takes the Key window's place, and Cancel gives it back.
+ */
+export function WebhookDialogs(props: WebhookDialogsProps) {
+  const { webhook, actions, dialog, opener, onClose, onCloseAutoFocus } = props;
+  const [replacing, setReplacing] = useState<"no" | "asking" | "back">("no");
+  const closeKey = (): void => {
+    setReplacing("no");
+    onClose();
+  };
+  const asking = dialog === "key" && replacing === "asking";
+  const shared = { actions, opener, onCloseAutoFocus };
+  // While one of the two takes the other's place, the focus is the new one's.
+  const onSwapAutoFocus = (event: Event): void => {
+    if (dialog === "key") event.preventDefault();
+    else onCloseAutoFocus?.(event);
+  };
+  return (
+    <>
+      <WebhookKeyDialog
+        webhook={webhook}
+        actions={actions}
+        open={dialog === "key" && !asking}
+        focusReplace={replacing === "back"}
+        returnFocusTo={opener}
+        onClose={closeKey}
+        onReplace={() => setReplacing("asking")}
+        onCloseAutoFocus={onSwapAutoFocus}
+      />
+      <WebhookQuestion
+        {...shared}
+        onCloseAutoFocus={onSwapAutoFocus}
+        open={asking}
+        pending={actions.writing === "key"}
+        title="Replace key?"
+        line="The old key stops working."
+        action="Replace"
+        failed="Couldn’t replace · the old key still works"
+        ask={() => actions.changeKey({ keyKind: "key" })}
+        onCancel={() => setReplacing("back")}
+        onDone={() => {
+          closeKey();
+          props.onReplaced();
+        }}
+      />
+      <WebhookQuestion
+        {...shared}
+        open={dialog === "replace-address"}
+        pending={actions.writing === "address"}
+        title="Replace address?"
+        line="The old address stops working."
+        action="Replace"
+        failed="Couldn’t replace · the old address still works"
+        ask={actions.replaceAddress}
+        onCancel={onClose}
+        onDone={() => {
+          onClose();
+          props.onReplaced();
+        }}
+      />
+      <WebhookQuestion
+        {...shared}
+        open={dialog === "remove"}
+        pending={actions.writing === "remove"}
+        title={`Remove ${webhook.name}?`}
+        line="Its address stops working."
+        action="Remove"
+        failed={null}
+        ask={actions.remove}
+        onCancel={onClose}
+        onDone={() => {
+          onClose();
+          props.onRemoved();
+        }}
+      />
+    </>
+  );
+}
+
+function WebhookQuestion(props: {
+  readonly open: boolean;
+  readonly pending: boolean;
+  readonly opener: HTMLElement | null;
+  readonly title: string;
+  /** What stops working. A failure takes its place. */
+  readonly line: string;
+  readonly action: "Replace" | "Remove";
+  readonly failed: string | null;
+  readonly ask: () => Promise<WebhookOutcome>;
+  readonly onCancel: () => void;
+  readonly onDone: () => void;
+  readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
+}) {
+  const [failure, setFailure] = useState<string | null>(null);
+  const close = (then: () => void): void => {
+    setFailure(null);
+    then();
+  };
+  return (
+    <ConfirmDestructiveDialog
+      open={props.open}
+      onOpenChange={(open) => {
+        if (!open) close(props.onCancel);
+      }}
+      returnFocusTo={props.opener}
+      onCloseAutoFocus={props.onCloseAutoFocus}
+      title={props.title}
+      description={
+        failure === null ? (
+          props.line
+        ) : (
+          <span role="alert">
+            <WebhookWords tone="bad">{failure}</WebhookWords>
+          </span>
+        )
+      }
+      cascadeSummary={null}
+      actionLabel={props.action}
+      isPending={props.pending}
+      blockedReason={null}
+      onConfirm={() => {
+        setFailure(null);
+        void props.ask().then((outcome) => {
+          if (outcome === "done") close(props.onDone);
+          else if (outcome !== "held") {
+            setFailure(
+              props.failed ??
+                webhookFailure("Couldn’t remove", outcome === "offline"),
+            );
+          }
+        });
+      }}
+    />
+  );
+}

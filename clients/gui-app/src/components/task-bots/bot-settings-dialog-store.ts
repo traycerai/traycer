@@ -43,12 +43,18 @@ function anchorLease(release: (() => void) | null): BotSettingsAnchorLease {
  */
 export type BotSettingsView = "settings" | "archive" | "delete";
 
+/** Where in Triggers the settings open: at one webhook, or adding one. */
+export type BotWebhookOpening =
+  | { readonly kind: "add" }
+  | { readonly kind: "edit" | "requests"; readonly bindingId: string };
+
 /** The bot whose settings are open, and the task it is in. */
 export interface BotSettingsTarget {
   readonly taskId: string;
   readonly botChatId: string;
   readonly view: BotSettingsView;
   readonly initialTab?: "channels" | "triggers";
+  readonly webhook?: BotWebhookOpening;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened the settings, which closing returns focus to. */
@@ -177,12 +183,32 @@ export function openBotTriggers(
   });
 }
 
+/** Opens Triggers at one webhook, at its recent requests, or adding one. */
+export function openBotWebhook(
+  taskId: string,
+  botChatId: string,
+  webhook: BotWebhookOpening,
+  opener: HTMLElement | null,
+): void {
+  if (useBotSettingsDialogStore.getState().target !== null) return;
+  openBotView({
+    taskId,
+    botChatId,
+    view: "settings",
+    initialTab: "triggers",
+    webhook,
+    opener,
+    releaseAnchor: null,
+  });
+}
+
 /** An opening of the bot's settings, or of one of their confirms alone. */
 interface BotViewRequest {
   readonly taskId: string;
   readonly botChatId: string;
   readonly view: BotSettingsView;
   readonly initialTab?: "channels" | "triggers";
+  readonly webhook?: BotWebhookOpening;
   readonly botOwnerKey?: string;
   readonly usageTabId?: string;
   /** The control that opened it, which closing returns focus to. */
@@ -218,6 +244,7 @@ function openBotView(request: BotViewRequest): void {
       ...(request.initialTab === undefined
         ? {}
         : { initialTab: request.initialTab }),
+      ...(request.webhook === undefined ? {} : { webhook: request.webhook }),
       opener,
       anchor: anchorLease(
         request.usageTabId === undefined

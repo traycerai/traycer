@@ -46,6 +46,8 @@ export interface ConfirmDestructiveDialogProps {
    * word rather than a count because the word is all the sentence needs.
    */
   cascadeNestedUnder?: "it" | "them";
+  /** Omitted means "Cancel"; for a question where staying is the answer, its words. */
+  cancelLabel?: string;
   /** Label for the destructive action button (e.g. "Delete" or "Remove"). */
   actionLabel: string;
   isPending: boolean;
@@ -241,7 +243,9 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           >
             {/* Once dispatched there is nothing left to cancel: the action
                 runs regardless and this button only closes the dialog. */}
-            {isPending && !closeLocked ? "Close" : "Cancel"}
+            {isPending && !closeLocked
+              ? "Close"
+              : (props.cancelLabel ?? "Cancel")}
           </Button>
           <Button
             type="button"
