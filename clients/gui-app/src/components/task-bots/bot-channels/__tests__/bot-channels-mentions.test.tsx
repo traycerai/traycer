@@ -33,24 +33,24 @@ import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
 
-const LINEAR_INSTALL = "linear-install-1";
+const JIRA_INSTALL = "jira-install-1";
 const WORKSPACE_KEY = "a".repeat(64);
 const MENTION_DESCRIPTOR: ConnectorTriggerDescriptor = {
-  provider: "linear",
+  provider: "jira",
   bindingSchema: {
     triggers: [],
-    scopeKinds: ["team"],
-    mentionScope: { key: "all", label: "All teams", narrowKind: "team" },
+    scopeKinds: ["project"],
+    mentionScope: { key: "all", label: "All projects", narrowKind: "project" },
   },
-  installs: [{ installKey: LINEAR_INSTALL, accountDisplayName: "Traycer" }],
+  installs: [{ installKey: JIRA_INSTALL, accountDisplayName: "Traycer" }],
 };
-const LINEAR_CHOICE: ConnectorMentionChoice = {
-  provider: "linear",
+const JIRA_CHOICE: ConnectorMentionChoice = {
+  provider: "jira",
   state: "everywhere",
   scopes: [],
   names: [
     {
-      installKey: LINEAR_INSTALL,
+      installKey: JIRA_INSTALL,
       scopeKey: null,
       mentionName: "Triage Bot 2",
       workspaceKey: WORKSPACE_KEY,
@@ -120,7 +120,7 @@ const GITLAB_CHOICE: ConnectorMentionChoice = {
 };
 
 function serverFor(choice: ConnectorMentionChoice | undefined) {
-  const selected = choice ?? LINEAR_CHOICE;
+  const selected = choice ?? JIRA_CHOICE;
   return createServer({
     channels: [NOT_CONNECTED_SLACK],
     descriptors: [MENTION_DESCRIPTOR],
@@ -230,13 +230,13 @@ describe("bot mention settings", () => {
     expect(screen.getByText("@traycerai Triage Bot 2")).toBeTruthy();
     expect(opsOf(server, "mention-name.get")).toHaveLength(0);
 
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     expect(
       within(submenu).getByRole("button", {
         name: "Copy @traycerai Triage Bot 2",
       }),
     ).toBeTruthy();
-    expect(within(submenu).getByText("All teams")).toBeTruthy();
+    expect(within(submenu).getByText("All projects")).toBeTruthy();
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
@@ -264,8 +264,8 @@ describe("bot mention settings", () => {
       op: "mention-name.update",
       write: {
         ...BOT,
-        provider: "linear",
-        installKey: LINEAR_INSTALL,
+        provider: "jira",
+        installKey: JIRA_INSTALL,
         mentionName: "Triage Bot 3",
       },
     });
@@ -278,7 +278,7 @@ describe("bot mention settings", () => {
     mount(server, EDITABLE);
     await sectionLoaded();
 
-    await user.click(await screen.findByRole("switch", { name: "Linear" }));
+    await user.click(await screen.findByRole("switch", { name: "Jira" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
@@ -288,8 +288,8 @@ describe("bot mention settings", () => {
       op: "mentions.update",
       write: {
         ...BOT,
-        provider: "linear",
-        installKey: LINEAR_INSTALL,
+        provider: "jira",
+        installKey: JIRA_INSTALL,
         scopeKeys: [],
       },
     });
@@ -525,10 +525,10 @@ describe("bot mention settings", () => {
 
   it("uses the versioned workspace name and followsDisplayName returned by the name read", async () => {
     const stale = {
-      ...LINEAR_CHOICE,
+      ...JIRA_CHOICE,
       names: [
         {
-          installKey: LINEAR_INSTALL,
+          installKey: JIRA_INSTALL,
           scopeKey: null,
           mentionName: "Reviewer 2",
           workspaceKey: WORKSPACE_KEY,
@@ -550,7 +550,7 @@ describe("bot mention settings", () => {
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
     expect(screen.getByText("@traycerai Reviewer 2")).toBeTruthy();
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
@@ -564,7 +564,7 @@ describe("bot mention settings", () => {
     expect(opsOf(server, "mention-name.update")).toHaveLength(0);
     expect(screen.queryByText("@traycerai Reviewer 2")).toBeNull();
     await user.keyboard("{Escape}");
-    const reopened = await openService("Linear");
+    const reopened = await openService("Jira");
     expect(within(reopened).getByText("@traycerai Reviewer 3")).toBeTruthy();
   });
 
@@ -574,7 +574,7 @@ describe("bot mention settings", () => {
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
@@ -588,14 +588,14 @@ describe("bot mention settings", () => {
     await user.clear(input);
     await user.type(input, "Occupied");
     await user.keyboard("{Escape}");
-    await screen.findByText("Taken in Linear · Traycer");
-    expect(screen.getByRole("dialog", { name: "Linear" })).toBeTruthy();
+    await screen.findByText("Taken in Jira · Traycer");
+    expect(screen.getByRole("dialog", { name: "Jira" })).toBeTruthy();
 
     await user.keyboard("{Escape}");
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Linear" })).toBeNull(),
+      expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull(),
     );
-    const reopened = await openService("Linear");
+    const reopened = await openService("Jira");
     expect(within(reopened).getByText("@traycerai Triage Bot 2")).toBeTruthy();
     expect(opsOf(server, "mention-name.check")).toHaveLength(1);
     expect(opsOf(server, "mention-name.update")).toHaveLength(0);
@@ -607,14 +607,14 @@ describe("bot mention settings", () => {
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
     await within(submenu).findByRole("textbox", { name: "Mention name" });
     await user.keyboard("{Escape}");
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Linear" })).toBeNull(),
+      expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull(),
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
 
@@ -629,7 +629,7 @@ describe("bot mention settings", () => {
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
@@ -654,7 +654,7 @@ describe("bot mention settings", () => {
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
@@ -686,15 +686,15 @@ describe("bot mention settings", () => {
     const server = createServer({
       channels: [NOT_CONNECTED_SLACK],
       descriptors: [MENTION_DESCRIPTOR],
-      mentions: [LINEAR_CHOICE],
-      options: [{ key: "team:core", label: "Core" }],
-      moreOptions: [{ key: "team:operations", label: "Operations team" }],
+      mentions: [JIRA_CHOICE],
+      options: [{ key: "project:core", label: "Core" }],
+      moreOptions: [{ key: "project:operations", label: "Operations team" }],
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       await within(submenu).findByRole("button", { name: "Show more" }),
     );
@@ -717,15 +717,15 @@ describe("bot mention settings", () => {
     const server = createServer({
       channels: [NOT_CONNECTED_SLACK],
       descriptors: [MENTION_DESCRIPTOR],
-      mentions: [LINEAR_CHOICE],
-      options: [{ key: "team:core", label: "Core" }],
-      moreOptions: [{ key: "team:operations", label: "Operations team" }],
+      mentions: [JIRA_CHOICE],
+      options: [{ key: "project:core", label: "Core" }],
+      moreOptions: [{ key: "project:operations", label: "Operations team" }],
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       await within(submenu).findByRole("button", { name: "Show more" }),
     );
@@ -734,17 +734,17 @@ describe("bot mention settings", () => {
       within(submenu).getByRole("button", { name: "Operations team" }),
     );
     await user.click(
-      within(submenu).getByRole("button", { name: "All teams" }),
+      within(submenu).getByRole("button", { name: "All projects" }),
     );
     await waitFor(() =>
       expect(
         within(submenu)
-          .getByRole("button", { name: "All teams" })
+          .getByRole("button", { name: "All projects" })
           .getAttribute("aria-pressed"),
       ).toBe("true"),
     );
     await user.keyboard("{Escape}");
-    const reopened = await openService("Linear");
+    const reopened = await openService("Jira");
     const showMore = within(reopened).queryByRole("button", {
       name: "Show more",
     });
@@ -768,9 +768,9 @@ describe("bot mention settings", () => {
 
     expect(opsOf(server, "mentions.update")[0]).toMatchObject({
       write: {
-        provider: "linear",
-        installKey: LINEAR_INSTALL,
-        scopeKeys: ["team:operations"],
+        provider: "jira",
+        installKey: JIRA_INSTALL,
+        scopeKeys: ["project:operations"],
       },
     });
   });

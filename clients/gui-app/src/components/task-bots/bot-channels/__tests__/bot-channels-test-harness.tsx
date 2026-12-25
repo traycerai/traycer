@@ -80,11 +80,13 @@ function Harness(props: HarnessOptions): ReactNode {
   return (
     <>
       <BotChannelsSection
+        hostId={props.hostId}
         slack={slack}
         form={form}
         mentions={mentions}
         profile={props.botName}
         disabled={props.saving}
+        sandboxRemoved={props.sandboxRemoved}
         onConnect={(provider, success) => {
           connectRequests.push(provider);
           if (props.onConnect !== undefined) {

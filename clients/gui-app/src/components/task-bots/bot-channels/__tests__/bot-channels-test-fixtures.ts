@@ -1426,6 +1426,7 @@ export interface HarnessOptions {
   readonly botName: string;
   readonly canEdit: boolean;
   readonly saving: boolean;
+  readonly sandboxRemoved: boolean;
   readonly onConnect?: (
     provider: BotChannelProvider | ConnectorMentionChoice["provider"],
     success: () => void,
@@ -1510,6 +1511,7 @@ export const EDITABLE: HarnessOptions = {
   botName: "Triage Bot",
   canEdit: true,
   saving: false,
+  sandboxRemoved: false,
 };
 
 /** The Channels section once the channels read has answered, not while it spins. */

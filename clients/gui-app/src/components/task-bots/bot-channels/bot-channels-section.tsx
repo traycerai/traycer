@@ -67,6 +67,7 @@ import {
 } from "./channel-row";
 import { MentionDetails, MentionPanel } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
+import { useLinearChannel } from "./use-linear-channel";
 import type { MentionProvider, MentionService } from "./mention-model";
 import { ChannelSubmenu } from "./channel-submenu";
 import { AddServices, type AddableService } from "./add-services";
@@ -481,6 +482,8 @@ function ChannelSheet(props: {
 }
 
 interface ChannelSectionProps {
+  /** The bot's own computer. */
+  readonly hostId: string;
   /** The bot's own app in Slack. */
   readonly slack: SlackRow;
   readonly mentions: BotMentionsForm;
@@ -636,6 +639,12 @@ function ChannelList(
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => form.setPanel(next));
   }
+  function leaveOthers(then: () => void) {
+    mentions.leave(() => {
+      form.setPanel(null);
+      then();
+    });
+  }
   const slackState = form.slackApp.query.data?.state;
   const listening = useBotListening({
     bot: form.bot,
@@ -643,11 +652,19 @@ function ChannelList(
     connected: slackState === undefined ? null : slackState === "connected",
     disabled: props.disabled,
     locked,
-    leaveOthers: (then) =>
-      mentions.leave(() => {
-        form.setPanel(null);
-        then();
-      }),
+    leaveOthers,
+  });
+  const linear = useLinearChannel({
+    bot: form.bot,
+    botName: props.profile ?? "",
+    hostId: props.hostId,
+    mentions,
+    disabled: props.disabled,
+    locked,
+    removeLocked,
+    sandboxRemoved,
+    leaveOthers,
+    onConnect: () => props.onConnect("linear", mentions.retry),
   });
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
@@ -728,6 +745,7 @@ function ChannelList(
     service: MentionService,
   ): ListedService | AddableService | null {
     const { provider, choice } = service;
+    if (provider === "linear") return linear;
     if (choice === null)
       return addable(provider, mentionRowLocked, () =>
         props.onConnect(provider, mentions.retry),

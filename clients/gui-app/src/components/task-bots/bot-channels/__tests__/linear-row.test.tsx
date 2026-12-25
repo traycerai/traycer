@@ -1,0 +1,570 @@
+/**
+ * Linear in a bot's Channels: its row, its tile, and what "Linear settings"
+ * opens. Over the fake connector server.
+ */
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import {
+  LINEAR_CONNECTED,
+  linearService,
+} from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
+import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import {
+  BOT,
+  DISABLED_SLACK,
+  EDITABLE,
+  UNCONNECTED_GITHUB,
+  connectRequests,
+  createServer,
+  mountInTask,
+  opsOf,
+  slackService,
+  sectionLoaded,
+  type HarnessOptions,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  ADDED,
+  ENGINEERING,
+  HANDLE,
+  ISSUE,
+  NOT_INSTALLED,
+  linearServer,
+  type Linear,
+} from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
+import {
+  closeBotSettings,
+  openBotListening,
+} from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  chooseOption,
+  openCombobox,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { setupBotChannelsHooks } from "./bot-channels-support";
+
+// Which environment the bot's computer is in, and what that environment's
+// connector read answers.
+const workspace = vi.hoisted(
+  (): { key: string | null; allowed: boolean; read: boolean } => ({
+    key: null,
+    allowed: true,
+    read: true,
+  }),
+);
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/hooks/environment/use-host-own-environment", () => ({
+  useHostOwnEnvironment: () => ({ environmentId: "env-a", resolved: true }),
+}));
+vi.mock("@/hooks/environment/use-connector-services", () => ({
+  useConnectorServices: () => ({
+    isViewAllowed: () => workspace.allowed,
+    data: workspace.read
+      ? {
+          connectors: [
+            {
+              ...linearService(
+                {
+                  environmentId: "env-a",
+                  tools: {
+                    serverId: "server-1",
+                    updatedAt: "2026-12-12T08:30:00.000Z",
+                  },
+                  install: {
+                    installKey: "linear-install-1",
+                    ownershipGeneration: "generation-1",
+                    credentialRevision: 1,
+                  },
+                },
+                LINEAR_CONNECTED,
+              ),
+              linear: { workspaceUrlKey: workspace.key, adminWait: null },
+            },
+          ],
+        }
+      : undefined,
+  }),
+}));
+
+setupBotChannelsHooks();
+
+const writeText = vi.fn<(text: string) => Promise<void>>();
+
+afterEach(() => {
+  closeBotSettings();
+  coolAllEpics();
+  workspace.key = null;
+  workspace.allowed = true;
+  workspace.read = true;
+  writeText.mockReset();
+  Reflect.deleteProperty(navigator, "clipboard");
+});
+
+async function show(linear: Linear, options: HarnessOptions) {
+  const server = linearServer(linear);
+  const task = warmTask(BOT.taskId, [
+    chatProjection(BOT.botChatId, { title: "Reviewer", chatKind: "bot" }),
+    chatProjection("worker-1", {
+      title: "Issue triage",
+      chatKind: "agent",
+      parentId: BOT.botChatId,
+    }),
+    chatProjection("thread-1", {
+      title: "Checkout",
+      chatKind: "thread",
+      threadOf: BOT.botChatId,
+    }),
+  ]);
+  const view = mountInTask(server, { ...options, botName: "Reviewer" }, task);
+  await sectionLoaded();
+  return { server, ...view };
+}
+
+async function openPanel(user: UserEvent): Promise<HTMLElement> {
+  await user.click(
+    await screen.findByRole("button", { name: "Linear settings" }),
+  );
+  const panel = await screen.findByRole("dialog", { name: "Linear" });
+  await within(panel).findByRole("list", { name: "What it hears" });
+  return panel;
+}
+
+function openMenu(): void {
+  fireEvent.keyDown(screen.getByRole("button", { name: "More for Linear" }), {
+    key: "Enter",
+  });
+}
+
+function rowsOf(panel: HTMLElement): readonly string[] {
+  return within(within(panel).getByRole("list", { name: "What it hears" }))
+    .getAllByRole("listitem")
+    .map((row) => row.textContent);
+}
+
+describe("Linear's row", () => {
+  it("offers its settings, its page and its menu, and no switch", async () => {
+    await show(ADDED, EDITABLE);
+
+    expect(await screen.findByText(HANDLE)).not.toBeNull();
+    expect(
+      await screen.findByRole("button", { name: "Linear settings" }),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Open in Linear" }),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "More for Linear" }),
+    ).not.toBeNull();
+    expect(screen.queryByRole("switch", { name: "Linear" })).toBeNull();
+  });
+
+  it.each([
+    {
+      heard: "one team",
+      services: [
+        slackService({ provider: "linear", everything: ["Engineering"] }),
+      ],
+      line: `${HANDLE} · all comments in Engineering`,
+    },
+    {
+      heard: "two teams",
+      services: [
+        slackService({
+          provider: "linear",
+          everything: ["Engineering", "Design"],
+        }),
+      ],
+      line: `${HANDLE} · all comments in 2 teams`,
+    },
+    {
+      heard: "a team with no name",
+      services: [slackService({ provider: "linear", everything: [""] })],
+      line: `${HANDLE} · all comments in a team`,
+    },
+    {
+      heard: "no team",
+      services: [slackService({ provider: "linear", everything: [] })],
+      line: HANDLE,
+    },
+    { heard: "no such read", services: null, line: HANDLE },
+  ])("says one line with $heard", async ({ services, line }) => {
+    const { server } = await show({ ...ADDED, services }, EDITABLE);
+
+    await waitFor(() =>
+      expect(opsOf(server, "chat-services.list")).not.toHaveLength(0),
+    );
+    expect(await screen.findByText(line)).not.toBeNull();
+  });
+
+  it.each([
+    {
+      when: "the workspace is known",
+      key: "acme",
+      allowed: true,
+      read: true,
+      url: "https://linear.app/acme",
+    },
+    {
+      when: "the workspace has no address",
+      key: null,
+      allowed: true,
+      read: true,
+      url: "https://linear.app",
+    },
+    {
+      when: "the viewer may not read the environment",
+      key: "acme",
+      allowed: false,
+      read: true,
+      url: "https://linear.app",
+    },
+    {
+      when: "the read has no data yet",
+      key: "acme",
+      allowed: true,
+      read: false,
+      url: "https://linear.app",
+    },
+  ])("opens $url when $when", async ({ key, allowed, read, url }) => {
+    Object.assign(workspace, { key, allowed, read });
+    const user = userEvent.setup();
+    const { runnerHost } = await show(ADDED, EDITABLE);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Open in Linear" }),
+    );
+
+    await waitFor(() => expect(runnerHost.openedExternalLinks).toEqual([url]));
+  });
+
+  it("copies the bot's name there", async () => {
+    await show(ADDED, EDITABLE);
+    await screen.findByText(HANDLE);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeText.mockResolvedValue(undefined) },
+    });
+    openMenu();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: `Copy ${HANDLE}` }));
+
+    await waitFor(() => expect(writeText.mock.calls).toEqual([[HANDLE]]));
+  });
+
+  it("can only be looked at by someone who may not change it", async () => {
+    const user = userEvent.setup();
+    const { runnerHost } = await show(
+      { ...ADDED, rows: [ENGINEERING] },
+      { ...EDITABLE, canEdit: false },
+    );
+    await screen.findByText(HANDLE);
+
+    await user.click(screen.getByRole("button", { name: "Open in Linear" }));
+    await waitFor(() => expect(runnerHost.openedExternalLinks).toHaveLength(1));
+    openMenu();
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Remove from Linear" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("menuitem", { name: `Copy ${HANDLE}` })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    const panel = await openPanel(user);
+
+    expect(
+      within(panel)
+        .getByRole("combobox", { name: "What it hears in Engineering" })
+        .matches(":disabled"),
+    ).toBe(true);
+    expect(
+      within(panel)
+        .getByRole("button", { name: "Teams All teams" })
+        .matches(":disabled"),
+    ).toBe(true);
+  });
+
+  it("stays removable once the bot's sandbox is gone, and offers no tile after", async () => {
+    await show(ADDED, { ...EDITABLE, sandboxRemoved: true });
+    await screen.findByText(HANDLE);
+    openMenu();
+
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Remove from Linear" }),
+    );
+
+    await waitFor(() => expect(screen.queryByText(HANDLE)).toBeNull());
+    expect(screen.queryByRole("button", { name: "Add to Linear" })).toBeNull();
+  });
+});
+
+describe("Linear's tile", () => {
+  it("asks to connect Linear where it isn't, and sends nothing", async () => {
+    const user = userEvent.setup();
+    const { server } = await show(
+      { choice: null, services: [], rows: null },
+      EDITABLE,
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: "Add to Linear" }),
+    );
+
+    expect(connectRequests).toEqual(["linear"]);
+    expect(opsOf(server, "mentions.update")).toEqual([]);
+  });
+
+  it("waits behind Add once the bot is in a chat service", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: {
+        state: "connected",
+        installKey: "22222222-2222-4222-8222-222222222222",
+        name: "Triage Bot",
+        openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+      } satisfies SlackAppState,
+      descriptors: [NOT_INSTALLED],
+    });
+    const user = userEvent.setup();
+    mountInTask(server, EDITABLE, warmTask(BOT.taskId, []));
+    await sectionLoaded();
+    const add = await screen.findByRole("button", { name: "Add" });
+    expect(screen.queryByRole("button", { name: "Add to Linear" })).toBeNull();
+
+    await user.click(add);
+
+    expect(
+      screen.getByRole("button", { name: "Add to Linear" }),
+    ).not.toBeNull();
+  });
+
+  it("shows below the list without Add when only GitHub is connected", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [
+        {
+          ...UNCONNECTED_GITHUB,
+          installs: [{ installKey: "github-1", accountDisplayName: "Acme" }],
+        },
+        NOT_INSTALLED,
+      ],
+      mentions: [{ provider: "github", state: "everywhere", scopes: [] }],
+    });
+    mountInTask(server, EDITABLE, warmTask(BOT.taskId, []));
+    await sectionLoaded();
+
+    expect(
+      await screen.findByRole("button", { name: "Add to Linear" }),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
+  });
+
+  async function askDana(requestText: string | null): Promise<void> {
+    const user = userEvent.setup();
+    await show(
+      {
+        choice: null,
+        services: [
+          slackService({
+            provider: "linear",
+            whoCanConnect: "Dana Reed",
+            requestText,
+          }),
+        ],
+        rows: null,
+      },
+      EDITABLE,
+    );
+    const tile = await screen.findByRole("button", { name: "Add to Linear" });
+    await waitFor(() => expect(tile.matches(":disabled")).toBe(false));
+
+    await user.click(tile);
+
+    expect(
+      await screen.findByText("Dana Reed can connect Linear"),
+    ).not.toBeNull();
+    expect(connectRequests).toEqual([]);
+  }
+
+  it("names who can connect Linear, with what to ask them", async () => {
+    const requestText = "Please connect Linear for Acme.";
+    await askDana(requestText);
+    expect(
+      screen.queryByRole("button", { name: "More for Linear" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Linear settings" }),
+    ).toBeNull();
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeText.mockResolvedValue(undefined) },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy request" }));
+
+    await waitFor(() => expect(writeText.mock.calls).toEqual([[requestText]]));
+  });
+
+  it("offers no request to copy where the server words none", async () => {
+    await askDana(null);
+
+    expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
+  });
+});
+
+describe("Linear's panel", () => {
+  it("says, with nothing set, who hears what, then Teams, then who can message", async () => {
+    const user = userEvent.setup();
+    await show(ADDED, EDITABLE);
+    const panel = await openPanel(user);
+
+    expect(rowsOf(panel)).toEqual(["Mentions and repliesReviewer"]);
+    const list = within(panel).getByRole("list", { name: "What it hears" });
+    const teams = within(panel).getByRole("button", {
+      name: "Teams All teams",
+    });
+    const people = within(panel).getByRole("heading", {
+      name: "Who can message",
+    });
+    expect(list.compareDocumentPosition(teams)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(teams.compareDocumentPosition(people)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(panel.textContent).not.toContain("In no channels yet");
+    expect(panel.textContent).not.toContain("Everywhere");
+  });
+
+  it("names a team and an issue, their receivers and levels", async () => {
+    const user = userEvent.setup();
+    await show({ ...ADDED, rows: [ENGINEERING, ISSUE] }, EDITABLE);
+    const panel = await openPanel(user);
+
+    expect(rowsOf(panel)).toEqual([
+      "EngineeringIssue triage · 12 todayAll comments",
+      "ENG-42 Checkout fails on expired cardsIts own threadEvery reply",
+      "Everywhere elseReviewer · Mentions and replies",
+    ]);
+  });
+
+  it.each([
+    {
+      shows: "that there were more posts",
+      row: { ...ENGINEERING, posts: { count: 12, more: true } },
+      text: "12+ today",
+    },
+    {
+      shows: "an issue without a title",
+      row: { ...ISSUE, name: "" },
+      text: "An issue",
+    },
+  ])("says $shows", async ({ row, text }) => {
+    const user = userEvent.setup();
+    await show({ ...ADDED, rows: [row] }, EDITABLE);
+    const panel = await openPanel(user);
+
+    expect(rowsOf(panel)[0]).toContain(text);
+  });
+
+  it.each([
+    {
+      name: "Engineering",
+      choices: ["All comments", "Mentions and replies"],
+      picked: "Mentions and replies",
+      row: ENGINEERING,
+      level: "mentions",
+    },
+    {
+      name: ISSUE.name,
+      choices: ["All comments", "Every reply", "Mentions only"],
+      picked: "Mentions only",
+      row: ISSUE,
+      level: "mentions",
+    },
+  ])(
+    "saves the level picked for $name against the row it read",
+    async ({ name, choices, picked, row, level }) => {
+      const user = userEvent.setup();
+      const { server } = await show({ ...ADDED, rows: [row] }, EDITABLE);
+      await openPanel(user);
+
+      openCombobox(`What it hears in ${name}`);
+      expect(
+        screen.getAllByRole("option").map((option) => option.textContent),
+      ).toEqual(choices);
+      chooseOption(picked);
+
+      await waitFor(() =>
+        expect(opsOf(server, "places.update")).toMatchObject([
+          {
+            write: {
+              place: row.place,
+              thread: row.thread,
+              level,
+              updatedAt: row.updatedAt,
+            },
+          },
+        ]),
+      );
+    },
+  );
+
+  it("opens on a server without the list", async () => {
+    const user = userEvent.setup();
+    await show({ ...ADDED, rows: null }, EDITABLE);
+    const panel = await openPanel(user);
+
+    expect(rowsOf(panel)).toEqual(["Mentions and repliesReviewer"]);
+    expect(
+      within(panel).getByRole("button", { name: "Teams All teams" }),
+    ).not.toBeNull();
+    expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    {
+      how: "Escape",
+      close: (user: UserEvent) => user.keyboard("{Escape}"),
+    },
+    {
+      how: "a press beside it",
+      close: (user: UserEvent) =>
+        user.click(screen.getByRole("heading", { name: "Who can message" })),
+    },
+  ])("stays open when $how closes the team list", async ({ close }) => {
+    const user = userEvent.setup();
+    await show(ADDED, EDITABLE);
+    const panel = await openPanel(user);
+    await user.click(
+      within(panel).getByRole("button", { name: "Teams All teams" }),
+    );
+    await screen.findByRole("dialog", { name: "Teams" });
+
+    await close(user);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Teams" })).toBeNull(),
+    );
+    expect(screen.getByRole("dialog", { name: "Linear" })).not.toBeNull();
+  });
+
+  it("is open when the bot's settings were opened for Linear", async () => {
+    openBotListening(BOT.taskId, BOT.botChatId, "linear", document.body);
+
+    await show(ADDED, EDITABLE);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Linear" }),
+    ).not.toBeNull();
+  });
+});

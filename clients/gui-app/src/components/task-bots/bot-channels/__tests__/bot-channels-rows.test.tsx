@@ -106,16 +106,16 @@ describe("the channel list", () => {
         NOT_CONNECTED_SLACK,
       ],
       descriptors: [
-        { ...GITLAB_DESCRIPTOR, provider: "jira", installs: [] },
+        { ...GITLAB_DESCRIPTOR, provider: "linear", installs: [] },
         {
           ...GITHUB_DESCRIPTOR,
-          provider: "linear",
+          provider: "jira",
         },
         GITLAB_DESCRIPTOR,
         UNCONNECTED_GITHUB,
       ],
       mentions: [
-        { ...GITHUB_CHOICE, provider: "linear" },
+        { ...GITHUB_CHOICE, provider: "jira" },
         { ...GITHUB_CHOICE, provider: "gitlab" },
       ],
       chatMentions: [chatMention("teams")],
@@ -131,7 +131,7 @@ describe("the channel list", () => {
           /^(Slack|Discord|Teams|Telegram|GitHub|GitLab|Linear|Jira)$/,
         )
         .map((title) => title.textContent),
-    ).toEqual(["Teams", "Telegram", "GitLab", "Linear"]);
+    ).toEqual(["Teams", "Telegram", "GitLab", "Jira"]);
     await addTile(user, "Slack");
     expect(
       within(screen.getByRole("group", { name: "Add" }))
@@ -140,7 +140,7 @@ describe("the channel list", () => {
     ).toEqual([
       "Add to Slack",
       "Add to GitHub",
-      "Add to Jira",
+      "Add to Linear",
       "Add to Discord",
     ]);
     expect(screen.queryByRole("switch", { name: "Telegram" })).toBeNull();
