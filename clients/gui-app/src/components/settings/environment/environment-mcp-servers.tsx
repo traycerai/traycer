@@ -133,6 +133,7 @@ import {
   type ListedConnectorModel,
   type RenderedConnectorRows,
 } from "./connector-list-model";
+import { subscribeConnectorReveal } from "@/stores/settings/connectors-page-store";
 import { CONNECT_FAILED, connectRefusalLine } from "./connector-refusal";
 import type { ConnectorRowPage } from "./connector-settled-row";
 import {
@@ -840,6 +841,7 @@ function EnvironmentMcpServers({
     useState<ExistingTokenConnector | null>(null);
   const disconnectSlot = useWriteSlot<"disconnect">();
   const [search, setSearch] = useState("");
+  useEffect(() => subscribeConnectorReveal(() => setSearch("")), []);
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const [connectRefusal, setConnectRefusal] =
     useState<SavedConnectRefusal | null>(null);
