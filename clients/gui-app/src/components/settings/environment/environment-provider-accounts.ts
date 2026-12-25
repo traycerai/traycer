@@ -4,6 +4,7 @@ import type {
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { providerDisplayName } from "@/lib/provider-ordering";
+import { hasUsableCredential } from "@/lib/rate-limit-providers";
 import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
 
 export type ComputerProviderState = ProvidersListResponse["providers"][number];
@@ -59,9 +60,11 @@ export function environmentProviderAccounts(
           localSignIns.push({ computer, state, profile });
       }
     } else if (
-      signIn.status === "disabled" &&
-      signIn.disabledProfile !== undefined
+      signIn.disabledProfile !== undefined &&
+      hasUsableCredential(signIn.disabledProfile.auth.status)
     ) {
+      // The computer's own page keeps the switch of an Off sign-in with nobody
+      // signed in behind it.
       localSignIns.push({ computer, state, profile: signIn.disabledProfile });
     } else if (signIn.needsSignIn) {
       localSignIns.push({ computer, state, profile: null });

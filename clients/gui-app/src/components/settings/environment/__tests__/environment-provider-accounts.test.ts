@@ -1,9 +1,32 @@
 import { describe, expect, it } from "vitest";
-import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
-import { environmentLocalSignInStatus } from "@/components/settings/environment/environment-provider-accounts";
+import type {
+  ProviderAuth,
+  ProviderProfile,
+  ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
+import {
+  environmentLocalSignInStatus,
+  environmentProviderAccounts,
+} from "@/components/settings/environment/environment-provider-accounts";
 import type { EnvironmentProviderComputer } from "@/components/settings/environment/use-environment-provider-computers";
 import { providerState } from "./mcp-skills-test-support";
-import { providerComputer } from "./team-providers-test-support";
+import {
+  providerComputer,
+  teamProviderProfile,
+} from "./team-providers-test-support";
+
+function ambientRow(authStatus: ProviderAuth["status"]): ProviderProfile {
+  return {
+    ...teamProviderProfile({
+      profileId: "ambient",
+      label: "Local sign-in",
+      authStatus,
+      personNotice: null,
+      apiKeyConfigured: false,
+    }),
+    kind: "ambient",
+  };
+}
 
 type ProviderRow = ProvidersListResponse["providers"][number];
 
@@ -97,4 +120,35 @@ describe("environmentLocalSignInStatus", () => {
       expected,
     );
   });
+});
+
+describe("environmentProviderAccounts", () => {
+  function listedRows(claude: Partial<ProviderRow>) {
+    return environmentProviderAccounts(
+      [computer("Studio", claude)],
+      "claude-code",
+      new Map(),
+    ).localSignIns.map((row) => row.profile);
+  }
+
+  it.each([
+    { found: "authenticated", shown: 1 },
+    { found: "configured", shown: 1 },
+    { found: "unauthenticated", shown: 0 },
+    { found: "unavailable", shown: 0 },
+    { found: "unknown", shown: 0 },
+  ] as const)(
+    "shows $shown rows for an Off local sign-in found $found",
+    ({ found, shown }) => {
+      expect(
+        listedRows({
+          localSignIn: {
+            status: "disabled",
+            needsSignIn: false,
+            disabledProfile: { ...ambientRow(found), enabled: false },
+          },
+        }),
+      ).toHaveLength(shown);
+    },
+  );
 });
