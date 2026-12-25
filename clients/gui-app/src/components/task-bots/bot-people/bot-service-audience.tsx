@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import type { ConnectorServiceAudienceQuery } from "@traycer/protocol/environment/connector-bot-audience";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
+import { ignoreTypedLetter } from "@/components/task-bots/ignore-typed-letter";
 import { ReadFailed } from "@/components/task-bots/bot-people/read-failed";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -125,17 +126,7 @@ export function BotServiceAudience(props: {
             aria-disabled={saving !== null}
             aria-busy={saving !== null}
             className="min-w-0 pointer-coarse:min-h-11"
-            // A closed list picks by a typed letter, which would save here
-            // without the choices ever showing.
-            onKeyDown={(event) => {
-              if (
-                event.key.length === 1 &&
-                event.key !== " " &&
-                !event.ctrlKey &&
-                !event.metaKey
-              )
-                event.preventDefault();
-            }}
+            onKeyDown={ignoreTypedLetter}
           >
             <SelectValue />
           </SelectTrigger>

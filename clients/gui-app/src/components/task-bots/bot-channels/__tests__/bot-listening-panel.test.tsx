@@ -369,6 +369,20 @@ describe("picking a level", () => {
     },
   );
 
+  it("saves nothing for a letter typed on the closed list", async () => {
+    const server = slackServer([ENG]);
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await loadedPanel(user);
+    const shown = levelOf("#eng").textContent;
+
+    levelOf("#eng").focus();
+    await user.keyboard("m");
+
+    expect(levelOf("#eng").textContent).toBe(shown);
+    expect(opsOf(server, "places.update")).toEqual([]);
+  });
+
   it("sends one write for two quick picks", async () => {
     const server = slackServer([ENG]);
     const user = userEvent.setup();
