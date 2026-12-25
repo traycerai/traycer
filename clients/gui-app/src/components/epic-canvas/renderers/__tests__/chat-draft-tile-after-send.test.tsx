@@ -926,6 +926,16 @@ describe("ChatDraftTile after Send", () => {
     expect(sent()).toBeUndefined();
   });
 
+  it("draws the message on when its turn is over before the task lists the chat", async () => {
+    const { draft, creates } = await sendWords();
+    await answerCreated(creates.answers[0], draft.chatId);
+
+    reportTurns([draft.chatId]);
+    reportTurns([]);
+
+    expect(screen.getByText("sent words")).toBeDefined();
+  });
+
   it("keeps another window's edit of a refused message when Retry sends the original", async () => {
     const { draft, creates } = await refusedThenEditedElsewhere();
 
