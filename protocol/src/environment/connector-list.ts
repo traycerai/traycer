@@ -474,3 +474,17 @@ export function githubOwnerMessage(login: string | null): string {
 export function githubFinishMessage(login: string | null): string {
   return `Can you finish connecting ${login ?? "our GitHub account"} in Traycer?`;
 }
+
+/** What a person sends to the owner who has to connect it for a team. */
+export function githubTeamMessage(
+  login: string,
+  environment: string,
+  ownerLink: string,
+): string {
+  return `Can you connect ${login} on GitHub for ${environment}? ${ownerLink}`;
+}
+
+/** What a person sends when only an owner can connect the account. */
+export function githubConnectMessage(login: string): string {
+  return `Can you connect ${login} on GitHub from Traycer?`;
+}

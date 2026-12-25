@@ -2,6 +2,8 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 export const GITHUB_CONNECT_CAPABILITY = "github-connect";
+/** This app draws the list of GitHub accounts and the Switch question. */
+export const GITHUB_ACCOUNT_LIST_CAPABILITY = "github-account-list";
 /** This app opens a Microsoft sign-in that asks for the organization. */
 export const TEAMS_SIGN_IN_FIRST_CAPABILITY = "teams-sign-in-first";
 /** The app uses connector returns. The dashboard can still offer its token form. */
@@ -87,12 +89,52 @@ function hasOrigin(value: string, origin: string): boolean {
   }
 }
 
-const githubUrl = lazySchema(() =>
+export const githubUrlSchema = lazySchema(() =>
   authorizationUrl.refine((value) => hasOrigin(value, "https://github.com")),
 );
-const githubSelectionVersion = lazySchema(() =>
+export const githubSelectionVersionSchema = lazySchema(() =>
   z.string().regex(/^[a-f0-9]{64}$/),
 );
+export const githubNumericIdSchema = lazySchema(() =>
+  z
+    .string()
+    .refine(
+      (value) =>
+        /^[1-9][0-9]{0,15}$/.test(value) && Number.isSafeInteger(Number(value)),
+    ),
+);
+/** Users of an enterprise have an underscore in their login. */
+const githubTripLogin = lazySchema(() =>
+  z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/),
+);
+/**
+ * What the browser is sent to GitHub for.
+ * - `connect`: approve Traycer, then the account list, or straight on to the
+ *   install page when no account has Traycer yet.
+ * - `install`: the install page, on the account named here if there is one.
+ * - `switch`: GitHub asks which user.
+ * - `look`: the settings of the account named here, for a person with several
+ *   GitHub users. The browser stays on GitHub and nothing comes back.
+ */
+export const githubConnectTripSchema = lazySchema(() =>
+  z
+    .strictObject({
+      trip: z.enum(["connect", "install", "switch", "look"]),
+      /** GitHub's own id of the account. */
+      accountId: githubNumericIdSchema.optional(),
+      accountLogin: githubTripLogin.optional(),
+      /** The account's line in the list, for one that has a line. */
+      linkId: z.string().uuid().optional(),
+    })
+    .refine(
+      ({ trip, accountId, accountLogin, linkId }) =>
+        trip !== "look" ||
+        accountId !== undefined ||
+        accountLogin !== undefined ||
+        linkId !== undefined,
+    ),
+);
+export type GithubConnectTrip = z.infer<typeof githubConnectTripSchema>;
 const githubInstallKey = lazySchema(() =>
   z.string().regex(/^github:[a-f0-9]{64}$/),
 );
@@ -102,7 +144,7 @@ const githubSnapshotSchema = lazySchema(() =>
 const githubDashboardStart = lazySchema(() =>
   z.strictObject({
     origin: z.literal("dashboard"),
-    selectionVersion: githubSelectionVersion,
+    selectionVersion: githubSelectionVersionSchema,
   }),
 );
 export const githubConnectorInstallStartBodySchema = lazySchema(() =>
@@ -110,14 +152,15 @@ export const githubConnectorInstallStartBodySchema = lazySchema(() =>
     actionSnapshot: githubSnapshotSchema,
     /** Connects this link's account or refuses. Without it, any account. */
     linkId: z.string().uuid().optional(),
+    github: githubConnectTripSchema.optional(),
   }),
 );
 export const githubPersonLinkStartBodySchema = githubDashboardStart;
 export const githubConnectorInstallStartResponseSchema = lazySchema(() =>
-  z.strictObject({ url: githubUrl }),
+  z.strictObject({ url: githubUrlSchema }),
 );
 export const githubPersonUnlinkBodySchema = lazySchema(() =>
-  z.strictObject({ selectionVersion: githubSelectionVersion }),
+  z.strictObject({ selectionVersion: githubSelectionVersionSchema }),
 );
 export const githubPersonUnlinkResponseSchema = lazySchema(() =>
   z.strictObject({ status: z.literal("unlinked") }),
@@ -137,7 +180,7 @@ export const githubPersonLinkResponseReaderSchema = lazySchema(() =>
     link: z
       .object({
         login: z.string().min(1).nullable(),
-        version: githubSelectionVersion,
+        version: githubSelectionVersionSchema,
         /** Where bots and sandboxes lose GitHub with it. Older servers don't
          * send it. */
         environments: githubUnlinkEnvironmentsReaderSchema
@@ -515,6 +558,56 @@ export const GITHUB_ACCOUNT_STATUS_REASONS = [
 export type GithubAccountStatusReason =
   (typeof GITHUB_ACCOUNT_STATUS_REASONS)[number];
 
+/** Why an account needs somebody. A healthy account has none. */
+export const githubAccountReasonSchema = lazySchema(() =>
+  z.enum([
+    /** An owner of the account suspended Traycer, and can lift it. */
+    "suspended",
+    /** Traycer suspended itself there. Nobody can lift it on GitHub. */
+    "suspended_by_traycer",
+    "removed",
+    /** Also on an approved request that only waits for the sign-in. */
+    "sign_in_ended",
+    /** The viewer ended their own sign-in here. */
+    "unlinked",
+    /** Whoever connected it left the team. `personName` says who. */
+    "person_left",
+    /** The account works. Traycer asks for more than it was given. */
+    "new_permissions",
+    "declined",
+    "installed_not_connected",
+    /** Approved on GitHub, and an owner has to connect it here. */
+    "owner_can_finish",
+  ]),
+);
+export type GithubAccountReason = z.infer<typeof githubAccountReasonSchema>;
+
+/** What an account's line says beyond its status. */
+function githubAccountDetailShape(reader: boolean) {
+  function shown<T extends z.ZodType>(schema: T) {
+    return reader ? schema.optional().catch(undefined) : schema.optional();
+  }
+  return {
+    reason: shown(githubAccountReasonSchema),
+    /** Only with `person_left`. */
+    personName: shown(z.string().min(1)),
+    /** The viewer's other environments on the same installation, by name. */
+    alsoIn: shown(z.array(z.string().min(1))),
+    /** How many repositories the viewer reaches, when that is fewer. */
+    viewerRepositoryCount: shown(z.number().int().nonnegative()),
+    /** What an owner opens to connect it, for a team's request. */
+    ownerLink: shown(authorizationUrl),
+    /**
+     * Only when the viewer's own GitHub sign-in reaches the installation: they
+     * may read its repository names and connect it without a browser.
+     */
+    installationId: shown(githubNumericIdSchema),
+  };
+}
+export const githubAccountDetailSchema = lazySchema(() =>
+  z.strictObject(githubAccountDetailShape(false)),
+);
+
 export const githubConnectorAccountSchema = lazySchema(() =>
   githubConnectorDisconnectBodySchema.extend({
     linkId: z.string().uuid(),
@@ -526,8 +619,9 @@ export const githubConnectorAccountSchema = lazySchema(() =>
     statusReason: z.string().nullable(),
     repositorySelection: z.enum(["all", "selected"]).nullable(),
     repositoryCount: z.number().int().nonnegative().nullable(),
-    manageUrl: githubUrl.nullable(),
+    manageUrl: githubUrlSchema.nullable(),
     toolsServerId: z.string().uuid().nullable(),
+    ...githubAccountDetailSchema.shape,
   }),
 );
 export type GithubConnectorAccount = z.infer<
@@ -535,6 +629,15 @@ export type GithubConnectorAccount = z.infer<
 >;
 
 const THIS_ACCOUNT = "this account";
+
+function andMore(count: number): string {
+  return `and ${count} more`;
+}
+
+function environmentNames(names: readonly string[]): string {
+  const list = names.slice(0, 2).join(", ");
+  return names.length > 2 ? `${list} ${andMore(names.length - 2)}` : list;
+}
 
 export const GITHUB_ACCOUNT_COPY = {
   connect: "Connect",
@@ -567,6 +670,96 @@ export const GITHUB_ACCOUNT_COPY = {
   reserved: "Connect GitHub in Connectors.",
   cancelRequest: "Cancel request",
   cancel: (login: string) => `Cancel request for ${login}`,
+
+  addAccount: "Add account",
+  chooseAccount: "Choose an account",
+  signIn: "Sign in",
+  signInEnded: "Your GitHub sign-in ended",
+  cancelled: "Cancelled on GitHub",
+  expired: "GitHub request expired",
+  wrongCode:
+    "This code doesn’t match this connection. Check the code in your browser.",
+  connecting: "Connecting",
+  disconnecting: "Disconnecting",
+  tryAgain: "Try again",
+  done: "Done",
+
+  newPermissions: "New permissions to approve",
+  review: "Review on GitHub",
+  suspended: "Suspended on GitHub",
+  unsuspend: "Unsuspend on GitHub",
+  removed: "Removed on GitHub",
+  noAnswer: "GitHub didn’t answer",
+  declined: "Not approved on GitHub",
+  askAgain: "Ask again",
+  stopWaiting: "Stop waiting",
+  approvedOnGithub: "Approved on GitHub",
+  ownerCanFinish: (account: string) =>
+    `An owner of ${account} can finish connecting`,
+  installedNotConnected: "Installed on GitHub, not connected",
+  personLeft: (person: string, environment: string) =>
+    `${person} left ${environment}`,
+
+  changeRepositories: "Change repositories",
+  alsoChanges: (environments: readonly string[]) =>
+    `Also changes ${environmentNames(environments)}`,
+  repositoriesOf: (login: string) => `${login} repositories`,
+  andMore,
+
+  agents: "Agents",
+  agentsFor: (login: string) => `Agents that can use ${login}`,
+  allAgents: "All agents",
+  chooseAgents: "Choose agents",
+  useForAllAgents: "Use for all agents",
+
+  disconnectFrom: (environment: string) => `Disconnect from ${environment}`,
+  disconnectTitle: (login: string, environment: string) =>
+    `Disconnect ${login} from ${environment}?`,
+  disconnectCost: (login: string) =>
+    `Bots and sandboxes stop working with ${login} on GitHub.`,
+
+  signedInAs: (login: string) => `Signed in as ${login}`,
+  switchUser: "Switch GitHub user",
+  switchTitle: (login: string) => `Switch GitHub user to ${login}?`,
+  switchConfirm: "Switch",
+  keepUser: (login: string) => `Keep ${login}`,
+  unlinkUser: (login: string) => `Unlink ${login}`,
+  unlinkUserTitle: (login: string) => `Unlink ${login}?`,
+  youLose: "You lose",
+  loseRequest: (account: string) => `Request for ${account}`,
+  loseRepositories: (lost: number, total: number, account: string) =>
+    `${lost} of ${total} ${account} repositories`,
+  loseRecognition: (login: string) => `Bots recognizing ${login} on GitHub`,
+
+  yourAccount: "Your account",
+  organization: "Organization",
+  alsoIn: (environments: readonly string[]) =>
+    `Also in ${environmentNames(environments)}`,
+  checkOnGithub: "Check on GitHub",
+  useDifferent: "Use a different account",
+  ownerOnly: "Only an owner can connect it",
+  loadingAccounts: "Loading accounts",
+  accountsFailed: "Couldn’t load GitHub accounts",
+
+  /** The names of buttons that read the same beside every account. */
+  named: {
+    check: (login: string) => `Check ${login} on GitHub`,
+    connect: (login: string) => `Connect ${login}`,
+    reconnect: (login: string) => `Reconnect ${login}`,
+    tryAgain: (login: string) => `Try again with ${login}`,
+    copyMessage: (login: string) => `Copy message for an owner of ${login}`,
+  },
+
+  /** The notification when a request to an owner ends, and its second line. */
+  notifyConnected: (account: string) => `${account} is connected`,
+  notifyDeclined: (account: string) => `${account} wasn’t approved`,
+  notifyPlace: (environment: string) => `GitHub · ${environment}`,
+
+  /** The chat's card for a repository the bot can't reach. */
+  cardTitle: (repository: string, account: string) =>
+    `Add ${repository} to ${account}`,
+  cardPlace: "GitHub",
+  cardDone: "Added",
 } as const;
 
 export const GITHUB_UNLINK_COST =
@@ -781,13 +974,31 @@ export const githubCommittedLinkSchema = lazySchema(() =>
   }),
 );
 
+/**
+ * The viewer's own GitHub user in this environment. `known`: there is none
+ * here, and `login` is the one that works in another environment of theirs, so
+ * the account list opens without a browser. Only `linked` and `ended` can be
+ * switched or unlinked here.
+ */
+export const githubSignInSchema = lazySchema(() =>
+  z.strictObject({
+    status: z.enum(["none", "known", "linked", "ended"]),
+    login: z.string().min(1).nullable(),
+    version: githubSelectionVersionSchema,
+    /** The person has used two GitHub users in Traycer. */
+    severalUsers: z.boolean(),
+  }),
+);
+export type GithubSignIn = z.infer<typeof githubSignInSchema>;
+
 const githubAccountsSchema = lazySchema(() =>
   z.strictObject({
-    selectionVersion: githubSelectionVersion,
+    selectionVersion: githubSelectionVersionSchema,
     personLinked: z.boolean(),
     viewerLogin: z.string().min(1).optional(),
     /** A start may name the account to connect. Older servers refuse one. */
     connectsAccount: z.literal(true).optional(),
+    signIn: githubSignInSchema.optional(),
     accounts: z.array(githubConnectorAccountSchema),
   }),
 );
@@ -843,7 +1054,12 @@ const environmentConnectorSummaryReaderSchema = lazySchema(() =>
         actionSnapshot: githubSnapshotSchema.strip(),
         github: githubAccountsSchema.strip().extend({
           connectsAccount: z.literal(true).optional().catch(undefined),
-          accounts: z.array(githubConnectorAccountSchema.strip()),
+          signIn: githubSignInSchema.strip().optional().catch(undefined),
+          accounts: z.array(
+            githubConnectorAccountSchema
+              .strip()
+              .extend(githubAccountDetailShape(true)),
+          ),
         }),
       })
       .refine(hasConsistentGithubStatus),
