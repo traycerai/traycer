@@ -25,6 +25,11 @@ import {
 } from "@/hooks/chats/__tests__/title-search-host-fixture";
 
 const redials = vi.hoisted(() => ({ hostIds: [] as string[] }));
+// The switch is a constant of the build; title searches are sent only with it on.
+vi.mock("@/hooks/chats/unarchived-first-list-switch", () => ({
+  UNARCHIVED_FIRST_LIST_ENABLED: true,
+}));
+
 vi.mock("@/lib/host/session-connectivity", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/host/session-connectivity")>();

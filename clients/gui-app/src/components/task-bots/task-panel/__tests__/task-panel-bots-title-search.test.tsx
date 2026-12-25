@@ -80,6 +80,14 @@ const cloudList = vi.hoisted(() => ({
   fetchStatus: "idle" as "idle" | "fetching",
 }));
 
+// The switch is a constant of the build; this file reads it both ways.
+const listSwitch = vi.hoisted(() => ({ on: true }));
+vi.mock("@/hooks/chats/unarchived-first-list-switch", () => ({
+  get UNARCHIVED_FIRST_LIST_ENABLED() {
+    return listSwitch.on;
+  },
+}));
+
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
@@ -108,6 +116,7 @@ function handleOfTask() {
 }
 
 beforeEach(() => {
+  listSwitch.on = true;
   cloudList.isPending = false;
   cloudList.fetchStatus = "idle";
   signInLookupViewer(OWNER_ID);
@@ -2590,5 +2599,35 @@ describe("a Team bot the host's search gives no role", () => {
     await waitFor(() => {
       expect(names()).toEqual(["Bot: Needle helper", `Bot: ${ORPHAN_TITLE}`]);
     });
+  });
+});
+
+describe("with the unarchived-first list off, on a computer that serves 1.18", () => {
+  beforeEach(() => {
+    listSwitch.on = false;
+    serveListVersion(18);
+    handleOfTask().store.setState({
+      requestedChatListCoverage: "whole",
+      chatListCoverage: "whole",
+    });
+  });
+
+  it("finds a held bot by its title, and sends no title search", async () => {
+    holdChat(
+      chatProjection("held-bot", {
+        title: "Needle held",
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+        chatKind: "bot",
+      }),
+    );
+
+    await search("needle");
+
+    await waitFor(() => {
+      expect(names()).toContain("Bot: Needle held");
+    });
+    await messagesAsked(1);
+    expect(titleRequests).toEqual([]);
   });
 });

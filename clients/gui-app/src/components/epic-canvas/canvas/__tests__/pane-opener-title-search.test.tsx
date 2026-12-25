@@ -78,6 +78,14 @@ const held = vi.hoisted(() => ({
   fence: 1,
 }));
 
+// The switch is a constant of the build; this file reads it both ways.
+const listSwitch = vi.hoisted(() => ({ on: true }));
+vi.mock("@/hooks/chats/unarchived-first-list-switch", () => ({
+  get UNARCHIVED_FIRST_LIST_ENABLED() {
+    return listSwitch.on;
+  },
+}));
+
 vi.mock("@/lib/host/session-connectivity", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/host/session-connectivity")>();
@@ -349,6 +357,7 @@ function selectedText(): string {
 }
 
 beforeEach(() => {
+  listSwitch.on = true;
   vi.useFakeTimers();
   negotiateListChatRecords(17);
   host = createTitleSearchHost();
@@ -2281,5 +2290,66 @@ describe("a Team bot the host's search gives no role", () => {
     await openPage("Bots");
 
     expect(listed("Alpha team")).toBe(1);
+  });
+});
+
+describe("with the unarchived-first list off, on a computer that serves 1.18", () => {
+  beforeEach(() => {
+    listSwitch.on = false;
+    negotiateListChatRecords(18);
+  });
+
+  it("finds a held chat by its title on a page, and sends no title search", async () => {
+    holdChats([heldChat("held", { title: "Alpha held" })]);
+    await openPage("Bots");
+
+    await typeInto("alpha");
+
+    expect(optionWith("Alpha held")).not.toBeNull();
+    expect(recordedSearches(host)).toEqual([]);
+  });
+
+  it("lists a held chat on a page with nothing typed, and sends no title search", async () => {
+    holdChats([heldChat("held", { title: "Alpha held" })]);
+
+    await openPage("Bots");
+
+    expect(optionWith("Alpha held")).not.toBeNull();
+    expect(recordedSearches(host)).toEqual([]);
+  });
+
+  it("finds a held chat from the root search, and sends no title search", async () => {
+    holdChats([heldChat("held", { title: "Alpha held" })]);
+    mountOpener();
+
+    await typeInto("alpha");
+
+    expect(optionWith("Alpha held")).not.toBeNull();
+    expect(recordedSearches(host)).toEqual([]);
+  });
+
+  it("lists every archived held chat after the unarchived ones, with no row that loads more", async () => {
+    const archived = Array.from({ length: 30 }, (_, index) =>
+      heldChat(`old-${String(index)}`, {
+        title: `Old ${String(index)}.`,
+        archivedAt: 5,
+      }),
+    );
+    holdChats([
+      ...archived,
+      heldChat("new-1", { title: "Fresh one" }),
+      heldChat("new-2", { title: "Fresh two" }),
+    ]);
+
+    await openPage("Bots");
+
+    const texts = optionTexts();
+    const at = (fragment: string): number[] =>
+      texts.flatMap((text, index) => (text.includes(fragment) ? [index] : []));
+    expect(at("Old ")).toHaveLength(30);
+    expect(at("Fresh ")).toHaveLength(2);
+    expect(Math.max(...at("Fresh "))).toBeLessThan(Math.min(...at("Old ")));
+    expect(optionWith("Show more")).toBeNull();
+    expect(recordedSearches(host)).toEqual([]);
   });
 });

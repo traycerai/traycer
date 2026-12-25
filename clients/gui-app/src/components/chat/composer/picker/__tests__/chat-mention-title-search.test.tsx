@@ -69,6 +69,14 @@ const held = vi.hoisted(() => ({
   directory: [] as Array<{ hostId: string; label: string; kind: string }>,
 }));
 
+// The switch is a constant of the build; this file reads it both ways.
+const listSwitch = vi.hoisted(() => ({ on: true }));
+vi.mock("@/hooks/chats/unarchived-first-list-switch", () => ({
+  get UNARCHIVED_FIRST_LIST_ENABLED() {
+    return listSwitch.on;
+  },
+}));
+
 vi.mock("@/lib/host/session-connectivity", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/host/session-connectivity")>();
@@ -289,6 +297,7 @@ function asked() {
 }
 
 beforeEach(() => {
+  listSwitch.on = true;
   vi.useFakeTimers();
   negotiateListChatRecords(17);
   host = createTitleSearchHost();
@@ -2358,5 +2367,22 @@ describe("a Team bot the host's search gives no role, on the Bots step", () => {
     await inBotsStep("alpha", true, "bot");
 
     expect(labels()).toEqual([BACK, "Alpha bot held", "Alpha team"]);
+  });
+});
+
+describe("with the unarchived-first list off, on a computer that serves 1.18", () => {
+  beforeEach(() => {
+    listSwitch.on = false;
+    negotiateListChatRecords(18);
+  });
+
+  it("finds a held chat by its title, and sends no title search", async () => {
+    holdChats([heldChat("b-held", { title: "Alpha held" })]);
+    mountPicker(null);
+
+    await typeMention("alpha");
+
+    expect(labels()).toEqual(["Alpha held"]);
+    expect(recordedSearches(host)).toEqual([]);
   });
 });

@@ -46,6 +46,11 @@ import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/o
 const LONE_THREAD = "task-search-lone-thread";
 const OTHER_CHATS = "Other bots and threads in this task";
 
+// The switch is a constant of the build; title searches are sent only with it on.
+vi.mock("@/hooks/chats/unarchived-first-list-switch", () => ({
+  UNARCHIVED_FIRST_LIST_ENABLED: true,
+}));
+
 let session: OpenedStoreForTest;
 let host: LookupHost;
 let detach: () => void;

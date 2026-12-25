@@ -24,6 +24,7 @@ import {
   type ChatRecordSummaryV116,
   type TaskChatRole,
 } from "@traycer/protocol/host/epic/chat-records";
+import { UNARCHIVED_FIRST_LIST_ENABLED } from "@/hooks/chats/unarchived-first-list-switch";
 import {
   useHostQueriesWithResponseMap,
   type HostRequestSpec,
@@ -43,9 +44,14 @@ const SELECT_FLOOR: RequiredHostMethodVersion = {
   version: { major: 1, minor: CHAT_RECORD_SELECT_LIST_MINOR },
 };
 
-/** Whether a peer that negotiated `version` answers a title search. */
+/**
+ * Whether the app asks a peer that negotiated `version` for title searches.
+ * With `UNARCHIVED_FIRST_LIST_ENABLED` off a task holds its whole list, so
+ * each surface matches the titles it holds and asks no peer.
+ */
 export function servesChatTitleSearch(version: SchemaVersion | null): boolean {
   return (
+    UNARCHIVED_FIRST_LIST_ENABLED &&
     version !== null &&
     (version.major > 1 || version.minor >= CHAT_RECORD_SELECT_LIST_MINOR)
   );
