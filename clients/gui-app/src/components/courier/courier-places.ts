@@ -19,11 +19,14 @@ export function markCourierPlace<T extends object>(
 }
 
 /**
- * The place a call's line draws: one given to a worker or a thread. A place the
- * bot hears itself has no line; its own message says so.
+ * The place a call's line draws: one given to a worker or a thread, and a
+ * Discord channel the bot now reads all of itself. Any other place it hears
+ * itself has no line; its own message says so.
  */
 export function drawnPlaceLine(
   line: ConnectorLine | undefined,
 ): CourierPlace | null {
-  return line?.kind === "place" && line.receiver !== null ? line : null;
+  if (line?.kind !== "place") return null;
+  const readsAll = line.provider === "discord" && line.level === "everything";
+  return line.receiver !== null || readsAll ? line : null;
 }

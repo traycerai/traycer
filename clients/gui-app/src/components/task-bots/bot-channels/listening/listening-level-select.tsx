@@ -33,19 +33,31 @@ function failureText(error: Error): string {
 export function ListeningLevelSelect(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  readonly installKey: string | null;
+  /** Discord keeps messages that mention no bot from Traycer. */
+  readonly mentionsOnly: boolean;
   readonly row: ConnectorPlaceRow;
   readonly offered: readonly ListeningLevel[];
   readonly locked: boolean;
 }): ReactNode {
-  const { row } = props;
+  const { mentionsOnly, row } = props;
   const phone = useBotEditorSheet();
-  const save = useBotPlaceLevelSave(props.bot, props.provider, row);
+  const save = useBotPlaceLevelSave(
+    props.bot,
+    props.provider,
+    props.installKey,
+    row,
+  );
   // Holds the level being saved, which is drawn until its save has settled.
   const slot = useWriteSlot<ListeningLevel>();
   const [open, setOpen] = useState(false);
   const saving = slot.holder !== null;
   const level = slot.holder ?? row.level;
-  const choices = levelChoices(props.offered, row.level);
+  const choices = levelChoices(
+    // Named all the same, with the reason it is off.
+    mentionsOnly ? ["everything", "mentions"] : props.offered,
+    row.level,
+  );
   function pick(value: string): void {
     const picked = choices.find((choice) => choice === value);
     if (picked === undefined) return;
@@ -75,11 +87,20 @@ export function ListeningLevelSelect(props: {
           <SelectValue />
         </SelectTrigger>
         <SelectContent align="end">
-          {choices.map((choice) => (
-            <SelectItem key={choice} value={choice}>
-              {LEVEL_LABELS[choice]}
-            </SelectItem>
-          ))}
+          {choices.map((choice) =>
+            mentionsOnly && choice !== "mentions" ? (
+              <SelectItem key={choice} value={choice} align="start" disabled>
+                <span className="flex flex-col">
+                  {LEVEL_LABELS[choice]}
+                  <span className="text-ui-xs">Not allowed by Discord</span>
+                </span>
+              </SelectItem>
+            ) : (
+              <SelectItem key={choice} value={choice}>
+                {LEVEL_LABELS[choice]}
+              </SelectItem>
+            ),
+          )}
         </SelectContent>
       </Select>
       {save.isError && !saving && save.variables !== row.level ? (

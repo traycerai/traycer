@@ -71,6 +71,9 @@ import type { BotMentionsForm } from "./use-bot-mentions";
 import type { MentionProvider, MentionService } from "./mention-model";
 import { ChannelSubmenu } from "./channel-submenu";
 import { AddServices, type AddableService } from "./add-services";
+import { DiscordServerDialog } from "./discord/discord-choice-dialog";
+import { DiscordChannel, DiscordUnreadRow } from "./discord/discord-row";
+import type { DiscordRows } from "./discord/use-discord-rows";
 import { ServiceRow } from "./service-row";
 import { SlackServiceRow } from "./slack-row";
 import { TelegramChannel } from "./telegram-channel";
@@ -485,6 +488,8 @@ function ChannelSheet(props: {
 interface ChannelSectionProps {
   /** The bot's own app in Slack. */
   readonly slack: SlackRow;
+  /** The bot in its Discord servers. */
+  readonly discord: DiscordRows;
   readonly mentions: BotMentionsForm;
   readonly profile?: string;
   readonly sandboxRemoved?: boolean;
@@ -521,6 +526,18 @@ function offersNothing({ channels, slackApp }: BotChannelsForm): boolean {
   return !slackApp.own && channels.data?.length === 0;
 }
 
+/** Whether a read other than the channels one has something to draw. */
+function drawsOtherChats({ discord, mentions }: ChannelSectionProps): boolean {
+  return (
+    discord.read.kind === "answered" ||
+    discord.read.kind === "failed" ||
+    mentions.services.length > 0 ||
+    mentions.unavailable ||
+    mentions.failed ||
+    mentions.pending
+  );
+}
+
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { form, mentions } = props;
   const { channels } = form;
@@ -531,12 +548,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   // Slack and Telegram draw from the channels read, the rest from the
   // mentions read, so neither hides the other by failing.
   const chats = channels.isError ? null : (channels.data ?? null);
-  const mentionPart =
-    mentions.services.length > 0 ||
-    mentions.unavailable ||
-    mentions.failed ||
-    mentions.pending;
-  if (!mentionPart && (chats === null || offersNothing(form)))
+  if (!drawsOtherChats(props) && (chats === null || offersNothing(form)))
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
         {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
@@ -622,7 +634,7 @@ function ChannelList(
     readonly chatsRead: boolean;
   },
 ): ReactNode {
-  const { form, slack, channels, mentions, chatsRead } = props;
+  const { form, slack, discord, channels, mentions, chatsRead } = props;
   const { panel } = form;
   useSlackAppArrivalRefresh(form.slackApp);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -640,18 +652,22 @@ function ChannelList(
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => form.setPanel(next));
   }
+  const leaveOthers = (then: () => void): void =>
+    mentions.leave(() => {
+      form.setPanel(null);
+      then();
+    });
   const slackState = form.slackApp.query.data?.state;
   const listening = useBotListening({
     bot: form.bot,
     provider: "slack",
+    installKey: null,
+    mentionsOnly: false,
+    first: true,
     connected: slackState === undefined ? null : slackState === "connected",
     disabled: props.disabled,
     locked,
-    leaveOthers: (then) =>
-      mentions.leave(() => {
-        form.setPanel(null);
-        then();
-      }),
+    leaveOthers,
   });
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
@@ -793,11 +809,41 @@ function ChannelList(
       ),
     };
   }
+  function ownDiscord(): ListedService | AddableService | null {
+    const { read, rows, tile } = discord;
+    if (read.kind === "failed")
+      return {
+        provider: "discord",
+        row: <DiscordUnreadRow fetching={read.fetching} onRetry={read.retry} />,
+      };
+    if (read.kind !== "answered") return null;
+    if (rows.length === 0)
+      return addable("discord", locked || tile.busy, tile.onPress);
+    return {
+      provider: "discord",
+      row: rows.map((row) => (
+        <DiscordChannel
+          key={row.id}
+          bot={form.bot}
+          row={row}
+          botName={props.profile ?? ""}
+          disabled={props.disabled}
+          locked={locked}
+          removeLocked={removeLocked}
+          leaveOthers={leaveOthers}
+        />
+      )),
+    };
+  }
+  // The two older reads know only one Discord server, and none of its states.
+  const older = ({ provider }: Pick<ListedService, "provider">): boolean =>
+    provider !== "discord" || discord.read.kind === "absent";
   const own = ownSlack();
   const services = [
     own,
-    ...channels.map(chatRow),
-    ...mentions.services.map(mentionRow),
+    ownDiscord(),
+    ...channels.filter(older).map(chatRow),
+    ...mentions.services.filter(older).map(mentionRow),
   ].filter((service) => service !== null);
   const rows = services
     .filter((service) => "row" in service)
@@ -820,7 +866,9 @@ function ChannelList(
       <AddServices
         services={services.filter((service) => "onPress" in service)}
         inChatService={
-          (own !== null && "row" in own) || inChatService(channels, mentions)
+          (own !== null && "row" in own) ||
+          discord.rows.length > 0 ||
+          inChatService(channels, mentions)
         }
       >
         {rows.map(({ provider, row }) => (
@@ -842,6 +890,7 @@ function ChannelList(
       {listening.panel === null ? null : (
         <BotListeningPanel {...listening.panel} />
       )}
+      <DiscordServerDialog {...discord.picker} />
       {active === undefined ? null : (
         <ChannelSheet
           key={active.provider}

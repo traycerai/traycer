@@ -36,6 +36,11 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
+const discordPrefix = ["bot-connector-settings", "discord"] as const;
+const discordServersPrefix = [
+  "bot-connector-settings",
+  "discord-servers",
+] as const;
 const taskChatServicesPrefix = [
   "bot-connector-settings",
   "task-chat-services",
@@ -52,6 +57,16 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  /** The bots of an environment this person may change. */
+  editableBots: (
+    scope: BotConnectorReadScope,
+    environmentId: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "editable-bots",
+    ...scopeParts(scope),
+    environmentId,
+  ],
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -156,18 +171,40 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
-  /** `set`: what somebody set or asked for. `all`: every place and thread. */
+  /** An environment's Discord servers, with every bot in them. */
+  discordServers: (
+    scope: BotConnectorReadScope,
+    environmentId: string | null,
+  ): readonly unknown[] => [
+    ...discordServersPrefix,
+    ...scopeParts(scope),
+    environmentId,
+  ],
+  /** The Discord servers of the bot's environment, and the bot in them. */
+  discord: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    ...discordPrefix,
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  /**
+   * `set`: what somebody set or asked for. `all`: every place and thread.
+   * `installKey` names one of several connections, null all of the service.
+   */
   places: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
-    provider: string,
+    source: { readonly provider: string; readonly installKey: string | null },
     view: "set" | "all",
   ): readonly unknown[] => [
     "bot-connector-settings",
     "places",
     ...scopeParts(scope),
     ...botParts(bot),
-    provider,
+    source.provider,
+    source.installKey,
     view,
   ],
   /** Every service's audience, which an older server answers as one. */
@@ -198,6 +235,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
     provider,
+  ],
+  standing: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "standing",
+    ...scopeParts(scope),
+    ...botParts(bot),
   ],
   descriptors: (
     scope: BotConnectorReadScope,
@@ -236,13 +282,21 @@ export function isBotConnectorRead(
   );
 }
 
+/** Whether a bot connector read is of Discord's servers. */
+export function isDiscordServersRead(queryKey: readonly unknown[]): boolean {
+  return (
+    queryKey[1] === discordPrefix[1] || queryKey[1] === discordServersPrefix[1]
+  );
+}
+
 /** What a read of `kind` that shows `bot` names after its kind. */
 function readOwner(
   kind: unknown,
   scope: BotConnectorReadScope,
   bot: ConnectorBotKey,
 ): readonly unknown[] {
-  if (kind === usagePrefix[1]) return scopeParts(scope);
+  if (kind === usagePrefix[1] || kind === discordServersPrefix[1])
+    return scopeParts(scope);
   if (kind === taskChatServicesPrefix[1]) {
     return [...scopeParts(scope), bot.taskId];
   }
@@ -309,6 +363,14 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.writeChatService",
       hashAppQueryKey(botConnectorQueryKeys.chatServices(scope, bot)),
     ] as const,
+  /** Any bot of an environment: the environment's servers are one list. */
+  writeDiscord: (scope: BotConnectorReadScope, environmentId: string | null) =>
+    [
+      "bot-connector-settings.writeDiscord",
+      hashAppQueryKey(
+        botConnectorQueryKeys.discordServers(scope, environmentId),
+      ),
+    ] as const,
   saveAudience: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -329,6 +391,11 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
     ] as const,
+  standingWrites: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.standing",
+      hashAppQueryKey(botConnectorQueryKeys.standing(scope, bot)),
+    ] as const,
   savePlaceLevel: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -338,7 +405,12 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.savePlaceLevel",
       hashAppQueryKey(
-        botConnectorQueryKeys.places(scope, bot, provider, "all"),
+        botConnectorQueryKeys.places(
+          scope,
+          bot,
+          { provider, installKey: null },
+          "all",
+        ),
       ),
       at.place,
       at.thread,

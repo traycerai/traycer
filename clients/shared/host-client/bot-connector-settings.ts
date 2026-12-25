@@ -81,6 +81,18 @@ import {
   type ChatServicesOfBot,
 } from "@traycer/protocol/environment/connector-chat-services";
 import {
+  discordBotAddResponseReaderSchema,
+  discordBotAddSchema,
+  discordBotRemoveResponseReaderSchema,
+  discordBotRemoveSchema,
+  discordDisconnectSchema,
+  discordServersQuerySchema,
+  discordServersResponseReaderSchema,
+  type DiscordBotAddResponse,
+  type DiscordBotRemoveResponse,
+  type DiscordServersResponse,
+} from "@traycer/protocol/environment/connector-discord-bots";
+import {
   connectorPlaceAnswerReaderSchema,
   connectorPlaceRefusalBodySchema,
   connectorPlacesQuerySchema,
@@ -239,6 +251,22 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("slack-app.disconnect"),
     write: slackAppDisconnectSchema,
+  }),
+  z.strictObject({
+    op: z.literal("discord.servers"),
+    query: discordServersQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("discord.add"),
+    write: discordBotAddSchema,
+  }),
+  z.strictObject({
+    op: z.literal("discord.remove"),
+    write: discordBotRemoveSchema,
+  }),
+  z.strictObject({
+    op: z.literal("discord.disconnect"),
+    write: discordDisconnectSchema,
   }),
   z.strictObject({
     op: z.literal("chat-services.list"),
@@ -414,6 +442,16 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "slack-app.disconnect";
       readonly slackApp: SlackAppState;
+    }
+  | {
+      readonly op: "discord.servers";
+      /** Null when this server puts no bots into Discord servers. */
+      readonly discord: DiscordServersResponse | null;
+    }
+  | { readonly op: "discord.add"; readonly added: DiscordBotAddResponse }
+  | {
+      readonly op: "discord.remove" | "discord.disconnect";
+      readonly state: DiscordBotRemoveResponse["state"];
     }
   | {
       readonly op: "chat-services.list";
@@ -737,6 +775,38 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         root: "connector-bindings",
         method: "POST",
         path: "channels/slack-app/disconnect",
+        query: null,
+        body: request.write,
+      };
+    case "discord.servers":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/discord/servers",
+        query: request.query,
+        body: null,
+      };
+    case "discord.add":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/discord/add",
+        query: null,
+        body: request.write,
+      };
+    case "discord.remove":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/discord/remove",
+        query: null,
+        body: request.write,
+      };
+    case "discord.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/discord/disconnect",
         query: null,
         body: request.write,
       };
@@ -1071,6 +1141,21 @@ function answerOf(
         ? { op: request.op, slackApp: parsed.data.slackApp }
         : null;
     }
+    case "discord.servers": {
+      const parsed = discordServersResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, discord: parsed.data } : null;
+    }
+    case "discord.add": {
+      const parsed = discordBotAddResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, added: parsed.data } : null;
+    }
+    case "discord.remove":
+    case "discord.disconnect": {
+      const parsed = discordBotRemoveResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, state: parsed.data.state }
+        : null;
+    }
     case "chat-services.list": {
       const parsed = chatServicesResponseReaderSchema.safeParse(body);
       return parsed.success
@@ -1313,6 +1398,8 @@ function notOfferedAnswer(
   switch (request.op) {
     case "slack-app.get":
       return { op: request.op, slackApp: { state: "unavailable" } };
+    case "discord.servers":
+      return { op: request.op, discord: null };
     case "chat-services.list":
       return { op: request.op, services: null };
     case "chat-services.task":

@@ -465,6 +465,7 @@ export class ConnectorListWorld {
           (entry) => entry.signIn === "browser_fixed_client",
         ).map((entry) => entry.id),
         continuesToEvents: this.oneTrip,
+        discordBots: true,
       });
     const [subject, operation] = route;
     this.requests.push(operation);

@@ -9,6 +9,7 @@ import {
   ArrowUpRight,
   Check,
   ChevronRight,
+  CircleAlert,
   Clock,
   MoreHorizontal,
   type LucideIcon,
@@ -37,6 +38,7 @@ export interface ServiceRowStatus {
   /**
    * `waiting` for the service itself, `asked` where a person has to act next.
    * `attention`: the bot works there, but something about it needs a look.
+   * `blocked`: it isn't there, and the service says why.
    */
   readonly tone:
     | "plain"
@@ -44,12 +46,13 @@ export interface ServiceRowStatus {
     | "asked"
     | "done"
     | "attention"
+    | "blocked"
     | "failed";
 }
 
 const STATUS_ICONS: Readonly<
   Partial<Record<ServiceRowStatus["tone"], LucideIcon>>
-> = { asked: Clock, done: Check };
+> = { asked: Clock, done: Check, blocked: CircleAlert };
 
 const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
   plain: "text-muted-foreground",
@@ -57,6 +60,7 @@ const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
   asked: "text-muted-foreground",
   done: "text-muted-foreground",
   attention: "text-warning-foreground",
+  blocked: "text-muted-foreground",
   failed: "text-destructive",
 };
 

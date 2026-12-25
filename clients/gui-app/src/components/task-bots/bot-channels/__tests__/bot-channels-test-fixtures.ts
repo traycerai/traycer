@@ -317,6 +317,10 @@ interface ServerState extends PlacesState {
   onSlackAppDisconnect:
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
+  /** Answers every `discord.*` request. Null: a server without those routes. */
+  onDiscord:
+    | ((request: DiscordRequest) => Promise<BotConnectorSettingsResult>)
+    | null;
   /** What `chat-services.list` answers. Null: a server without the route. */
   chatServices: readonly ChatService[] | null;
   chatServicesGate: Promise<void> | null;
@@ -1063,6 +1067,33 @@ function isMentionSettingsRequest(
   );
 }
 
+export type DiscordRequest = Extract<
+  BotConnectorSettingsRequest,
+  {
+    op:
+      | "discord.servers"
+      | "discord.add"
+      | "discord.remove"
+      | "discord.disconnect";
+  }
+>;
+
+const NO_DISCORD: BotConnectorSettingsResult = {
+  kind: "ok",
+  answer: { op: "discord.servers", discord: null },
+};
+
+function isDiscordRequest(
+  request: BotConnectorSettingsRequest,
+): request is DiscordRequest {
+  return (
+    request.op === "discord.servers" ||
+    request.op === "discord.add" ||
+    request.op === "discord.remove" ||
+    request.op === "discord.disconnect"
+  );
+}
+
 function isWebhookRequest(
   request: BotConnectorSettingsRequest,
 ): request is Extract<
@@ -1295,6 +1326,7 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    onDiscord: null,
     chatServices: null,
     chatServicesGate: null,
     chatServiceUpdateFailure: null,
@@ -1312,6 +1344,9 @@ export function createServer(init: Partial<ServerState>): Server {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
     requests.push(request);
+    if (isDiscordRequest(request)) {
+      return state.onDiscord === null ? NO_DISCORD : state.onDiscord(request);
+    }
     if (request.op === "bindings.list") {
       // The answer is what the server held when the read was asked.
       const asked = answer(request);
