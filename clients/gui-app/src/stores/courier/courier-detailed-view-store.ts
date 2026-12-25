@@ -1,6 +1,10 @@
+import { use } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { useResolvedChatHistoryFact } from "@/components/courier/chat-history-fact";
+import {
+  PublishedCloudChatHistoryContext,
+  useResolvedChatHistoryFact,
+} from "@/components/courier/chat-history-fact";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -276,7 +280,9 @@ function viewChoiceOf(
 /**
  * Whether this chat shows the Detailed view on this device: the person's own
  * choice when they made one, even while its history is `pending`; else
- * neither view for a `pending` history; else this device's default. An
+ * neither view for a `pending` history; else Detailed where the full
+ * transcript was on screen before the chat was known to be a bot's, so that
+ * the reader keeps their place; else this device's default. An
  * `unavailable` history selects neither view. It does not ask whether the
  * chat is a bot's or a thread: only those draw the conversation at all
  * (`useIsCourierChat`), so a worker's chat is the same whatever this says.
@@ -285,10 +291,23 @@ export function useCourierDetailedView(chatId: string): boolean {
   const choice = useCourierViewChoice(chatId);
   const byDefault = useDefaultDetailedView();
   const history = useResolvedChatHistoryFact(chatId);
+  const cloudChat = use(PublishedCloudChatHistoryContext);
   if (history?.state === "unavailable") return false;
   if (choice !== null) return choice === "detailed";
   if (history?.state === "pending") return false;
+  if (cloudChat?.chatId === chatId && cloudChat.drawnBefore === true)
+    return true;
   return byDefault;
+}
+
+/** Calls `onPick` when a view is picked for this chat, before it is drawn. */
+export function subscribeCourierViewPick(
+  chatId: string,
+  onPick: () => void,
+): () => void {
+  return useCourierDetailedViewStore.subscribe((state, before) => {
+    if (viewChoiceOf(state, chatId) !== viewChoiceOf(before, chatId)) onPick();
+  });
 }
 
 /** The view the person chose for this chat on this device, or `null` for none. */

@@ -79,7 +79,7 @@ export function accountProfileRows<Item extends ConfigurationItem>(
     ids.add(profileIdOf(key));
     profileIds.set(row, ids);
   }
-  return profiles.flatMap((item) =>
+  const rows = profiles.flatMap((item) =>
     rowOf(item.key) === item.key &&
     !entryOf.has(item.key) &&
     !removed.has(item.key)
@@ -92,6 +92,18 @@ export function accountProfileRows<Item extends ConfigurationItem>(
         ]
       : [],
   );
+  // The record list's order, which each computer's own lists follow too. The
+  // items come sorted by their random ids.
+  const positions = new Map(
+    (records?.providers ?? [])
+      .flatMap((provider) => provider.profiles)
+      .map((record, index) => [record.profileId, index]),
+  );
+  const position = (row: AccountProfileRow<Item>): number =>
+    (row.recordProfileId === null
+      ? undefined
+      : positions.get(row.recordProfileId)) ?? positions.size;
+  return rows.sort((a, b) => position(a) - position(b));
 }
 
 /** Maps each listed record's item keys to its displayed entry key and live record id. */

@@ -10,8 +10,8 @@ import {
   parseCanvasElement,
   parseCanvasPageActivity,
   parseCanvasPageError,
-  parseCanvasPoint,
   parseCanvasRelativeLink,
+  parseCanvasScroll,
   parseCanvasTextSelection,
   type CanvasBox,
   type CanvasElement,
@@ -19,7 +19,7 @@ import {
   type CanvasMode,
   type CanvasPageActivity,
   type CanvasPageError,
-  type CanvasPoint,
+  type CanvasScroll,
   type CanvasTextSelection,
 } from "./canvas-bridge";
 import type { ResolvedTheme } from "@/lib/theme-applier";
@@ -28,6 +28,10 @@ import {
   type ForwardedShortcut,
 } from "@/lib/sandbox/forwarded-shortcuts";
 import type { SandboxNetworkPolicy } from "@/lib/sandbox/mcp-csp";
+import type {
+  PageFindCommand,
+  PageFindReport,
+} from "@/lib/sandbox/page-find-prelude";
 import type { SandboxPermission } from "@/lib/sandbox/sandbox-url";
 import type { SandboxTheme } from "@/lib/sandbox/theme-map";
 import { MAX_EMBEDDED_DOWNLOAD_BYTES } from "@/lib/sandbox/download-limits";
@@ -167,6 +171,7 @@ export interface SandboxBridgeEvents {
   /** The canvas document's first paint is on the screen. */
   readonly onPainted?: () => void;
   readonly onHtmlZoom?: (scale: number) => void;
+  readonly onHtmlTitle?: (title: string) => void;
   readonly onHtmlScroll?: (scroll: SandboxHtmlScroll) => void;
   readonly onDoubleClick?: (element: CanvasElement) => void;
   readonly onTextSelection?: (selection: CanvasTextSelection | null) => void;
@@ -460,6 +465,17 @@ function parseHtmlScroll(params: unknown): SandboxHtmlScroll | null {
   };
 }
 
+function parseFindReport(params: unknown): PageFindReport | null {
+  if (!isRecord(params)) return null;
+  const requestId = finiteSize(params.requestId);
+  const current = finiteSize(params.current);
+  const total = finiteSize(params.total);
+  const shownAt = typeof params.shownAt === "number" ? params.shownAt : null;
+  return requestId === null || current === null || total === null
+    ? null
+    : { requestId, current, total, shownAt };
+}
+
 function finiteSize(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? value
@@ -576,6 +592,24 @@ export class SandboxBridgeHost {
     CanvasPageActivity
   >();
   private pageActivityFrame: number | null = null;
+  private readonly findReportListeners = new Set<
+    (report: PageFindReport) => void
+  >();
+
+  /**
+   * Hears the finder of whichever page is on show; returns the way to stop
+   * listening.
+   */
+  onFindReport(listener: (report: PageFindReport) => void): () => void {
+    this.findReportListeners.add(listener);
+    return () => this.findReportListeners.delete(listener);
+  }
+
+  /** Every served page carries the finder. */
+  find(command: PageFindCommand): void {
+    if (this.phase !== "ready") return;
+    this.post({ jsonrpc: "2.0", method: "traycer/find", params: command });
+  }
 
   /**
    * Hears what a commentable html page reports while the app has it in Edit;
@@ -766,16 +800,19 @@ export class SandboxBridgeHost {
     );
   }
 
-  /** How far the page itself is scrolled, `null` when it does not answer. */
-  scrollPosition(): Promise<CanvasPoint | null> {
+  /**
+   * How far the page and the lists inside it are scrolled, `null` when it does
+   * not answer.
+   */
+  scrollPosition(): Promise<CanvasScroll | null> {
     return this.canvasRequestWithin(
       "scroll-position",
       {},
       SCROLL_POSITION_TIMEOUT_MS,
-    ).then(parseCanvasPoint);
+    ).then(parseCanvasScroll);
   }
 
-  scrollTo(position: CanvasPoint): Promise<boolean> {
+  scrollTo(position: CanvasScroll): Promise<boolean> {
     return this.canvasRequest("scroll-to", position).then(
       (result) => result !== null,
     );
@@ -1382,7 +1419,7 @@ export class SandboxBridgeHost {
     }
   }
 
-  /** The viewer script's one notification carries a scroll or a zoom. */
+  /** The viewer script's one notification carries a scroll, or a zoom and the page's title. */
   private relayHtmlView(params: unknown): void {
     const scroll = isRecord(params) ? parseHtmlScroll(params.scroll) : null;
     if (scroll !== null) {
@@ -1392,8 +1429,16 @@ export class SandboxBridgeHost {
     const scale = parseHtmlZoom(params);
     if (scale === null) return;
     this.options.events.onHtmlZoom?.(scale);
+    if (isRecord(params) && typeof params.title === "string")
+      this.options.events.onHtmlTitle?.(params.title.trim().slice(0, 200));
     // A zoom moves every box on the page, whether or not it also scrolled.
     if (this.canvasEnabled()) this.receivePageActivity({ kind: "layout" });
+  }
+
+  private relayFindReport(params: unknown): void {
+    const report = parseFindReport(params);
+    if (report === null) return;
+    for (const listener of this.findReportListeners) listener(report);
   }
 
   /**
@@ -1475,6 +1520,9 @@ export class SandboxBridgeHost {
         return;
       case "traycer/notifications/html-view":
         this.relayHtmlView(params);
+        return;
+      case "traycer/notifications/find":
+        this.relayFindReport(params);
         return;
       case "ui/notifications/initialized":
         this.onInitialized();

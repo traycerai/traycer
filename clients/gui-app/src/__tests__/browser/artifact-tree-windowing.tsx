@@ -15,6 +15,10 @@ import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider"
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import {
+  ArtifactTreeSurfaceContext,
+  type ArtifactTreeSurface,
+} from "@/components/epic-canvas/sidebar/artifact-tree-surface";
+import {
   openSeededArtifactStore,
   seededFile,
   seededSpec,
@@ -56,7 +60,8 @@ import { createPageQueryClient } from "./page-query-client";
  * captures at the top. `?files=N` sets how many files
  * the checkout holds (default 2400), `?specs=N` how many specs (default 60),
  * and `?fontSize=N` the UI font size, as the Appearance setting does (10-20;
- * the app's default when absent).
+ * the app's default when absent). `?touch` draws the tree as the phone's
+ * drawer asks for it under a finger.
  *
  * Load it by hand at `/src/__tests__/browser/artifact-tree-windowing.html`
  * (with `bun run dev`, or the browser tests' dev server), then scroll, rename
@@ -189,6 +194,11 @@ function seedArtifacts(files: number): SeededArtifact[] {
 }
 
 const INDEX = new URLSearchParams(window.location.search).has("index");
+const SURFACE: ArtifactTreeSurface | null = new URLSearchParams(
+  window.location.search,
+).has("touch")
+  ? { onRowActivated: () => undefined, revealRowControls: true }
+  : null;
 const ARTIFACTS = INDEX
   ? []
   : seedArtifacts(countParam("files", DEFAULT_FILE_COUNT));
@@ -345,11 +355,13 @@ export function Page(): ReactNode {
                   <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
                     <Toolbar />
                     <div className="flex min-h-0 flex-1">
-                      <EpicSidebarColumn
-                        epicId={EPIC_ID}
-                        tabId={VIEW_TAB_ID}
-                        side="left"
-                      />
+                      <ArtifactTreeSurfaceContext value={SURFACE}>
+                        <EpicSidebarColumn
+                          epicId={EPIC_ID}
+                          tabId={VIEW_TAB_ID}
+                          side="left"
+                        />
+                      </ArtifactTreeSurfaceContext>
                       <main className="min-w-0 flex-1" />
                     </div>
                   </div>

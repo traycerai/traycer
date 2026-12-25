@@ -51,7 +51,7 @@ const NO_LABELS: ReadonlyArray<string> = [];
 
 export interface MobileHistoryProps extends Omit<
   MobileHistoryListProps,
-  "endsAtScreenEdge" | "filteredLabels" | "foldsPinned" | "messages" | "query"
+  "endsAtScreenEdge" | "filteredLabels" | "messages" | "query"
 > {
   readonly searchBox: HistorySearchBoxProps;
   /** Null where History shows no message results. */
@@ -148,7 +148,6 @@ export function MobileHistory(props: MobileHistoryProps): ReactNode {
           {...list}
           filteredLabels={search.labelNames ?? NO_LABELS}
           query={search.query}
-          foldsPinned={!picking && !searching && !hasFilters}
           messages={
             picking || messageHits === null ? null : (
               // Its own rows are sized for a mouse.

@@ -10,6 +10,7 @@ import {
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -77,6 +78,7 @@ import {
   chatSubscribeV168,
   chatSubscribeV169,
   chatSubscribeV170,
+  chatSubscribeV171,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -103,14 +105,20 @@ import {
   organizationReadUpgradeV10ToV11,
   organizationReadV12,
   organizationReadUpgradeV11ToV12,
+  organizationReadV13,
+  organizationReadUpgradeV12ToV13,
   organizationRefreshV10,
   organizationRefreshV11,
   organizationRefreshUpgradeV10ToV11,
   organizationRefreshV12,
   organizationRefreshUpgradeV11ToV12,
+  organizationRefreshV13,
+  organizationRefreshUpgradeV12ToV13,
   organizationCommandV10,
   organizationCommandV11,
   organizationCommandUpgradeV10ToV11,
+  organizationCommandV12,
+  organizationCommandUpgradeV11ToV12,
   organizationHistoryV10,
   organizationHistoryV11,
   organizationHistoryV12,
@@ -123,6 +131,7 @@ import {
   organizationSubscribeV10,
   organizationSubscribeV11,
   organizationSubscribeV12,
+  organizationSubscribeV13,
 } from "./organization/contracts";
 import {
   defineDowngradePath,
@@ -780,8 +789,10 @@ import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/cont
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
 import {
   chatFindUpgradeV10ToV11,
+  chatFindUpgradeV11ToV12,
   chatFindV10,
   chatFindV11,
+  chatFindV12,
 } from "@traycer/protocol/host/chat-find/contracts";
 import {
   chatSearchUpgradeV10ToV11,
@@ -837,6 +848,7 @@ import {
   draftsDeleteForHostV10,
   draftsListForHostV10,
   draftsSaveForHostV10,
+  draftsSubscribeChangesV10,
 } from "@traycer/protocol/host/drafts/for-host";
 import {
   chatLocateRowV10,
@@ -867,17 +879,27 @@ import {
 import {
   hostFactoryDashboardCopyLayoutV10,
   hostFactoryDashboardEditV10,
-  hostFactoryDashboardGetDowngradeV20ToV10,
+  hostFactoryDashboardEditV11,
+  hostFactoryDashboardEditUpgradeV10ToV11,
+  hostFactoryDashboardGetDowngradeV21ToV10,
   hostFactoryDashboardGetUpgradeV10ToV20,
   hostFactoryDashboardGetV10,
   hostFactoryDashboardGetV20,
+  hostFactoryDashboardGetV21,
+  hostFactoryDashboardGetUpgradeV20ToV21,
   hostFactoryDashboardLayoutDefaultV10,
   hostFactoryDashboardRequestV10,
-  hostFactoryDashboardResetDowngradeV20ToV10,
+  hostFactoryDashboardRequestV11,
+  hostFactoryDashboardRequestUpgradeV10ToV11,
+  hostFactoryDashboardResetDowngradeV21ToV10,
   hostFactoryDashboardResetUpgradeV10ToV20,
   hostFactoryDashboardResetV10,
   hostFactoryDashboardResetV20,
+  hostFactoryDashboardResetV21,
+  hostFactoryDashboardResetUpgradeV20ToV21,
   hostFactoryDashboardUndoV10,
+  hostFactoryDashboardUndoV11,
+  hostFactoryDashboardUndoUpgradeV10ToV11,
   hostFactoryMetricsCustomV10,
   hostFactoryMetricsPublishV10,
   hostFactoryMetricsV10,
@@ -1173,6 +1195,7 @@ import {
   epicStateSubscribeV16,
   epicStateSubscribeV17,
   epicStateSubscribeV18,
+  epicStateSubscribeV19,
   epicStateSubscribeV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
@@ -1195,6 +1218,7 @@ import {
   artifactSubscribeV17,
   artifactSubscribeV18,
   artifactSubscribeV19,
+  artifactSubscribeV110,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   canvasSubscribeV10,
@@ -1283,6 +1307,8 @@ import {
   browserScreencastV29,
   browserScreencastV210,
   browserScreencastV211,
+  browserScreencastV212,
+  browserScreencastV213,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   BROWSER_SESSIONS_STREAM_DEFINITION,
@@ -9081,13 +9107,18 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.find": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: chatFindV10, upgradeFromPreviousVersion: null },
         // A request names the text to match.
         1: {
           contract: chatFindV11,
           upgradeFromPreviousVersion: chatFindUpgradeV10ToV11,
+        },
+        // A request can name ids to match too.
+        2: {
+          contract: chatFindV12,
+          upgradeFromPreviousVersion: chatFindUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -10366,7 +10397,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.read": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: { contract: organizationReadV10, upgradeFromPreviousVersion: null },
         1: {
@@ -10377,6 +10408,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: organizationReadV12,
           upgradeFromPreviousVersion: organizationReadUpgradeV11ToV12,
         },
+        3: {
+          contract: organizationReadV13,
+          upgradeFromPreviousVersion: organizationReadUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10384,7 +10419,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.refresh": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: organizationRefreshV10,
@@ -10398,6 +10433,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: organizationRefreshV12,
           upgradeFromPreviousVersion: organizationRefreshUpgradeV11ToV12,
         },
+        3: {
+          contract: organizationRefreshV13,
+          upgradeFromPreviousVersion: organizationRefreshUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10405,7 +10444,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "organization.command": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: organizationCommandV10,
@@ -10414,6 +10453,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         1: {
           contract: organizationCommandV11,
           upgradeFromPreviousVersion: organizationCommandUpgradeV10ToV11,
+        },
+        2: {
+          contract: organizationCommandV12,
+          upgradeFromPreviousVersion: organizationCommandUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -16035,15 +16078,19 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
     },
     // Every tab. `@1` stays the Work tab alone, without the new sources.
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardGetV20,
           upgradeFromPreviousVersion: hostFactoryDashboardGetUpgradeV10ToV20,
         },
+        1: {
+          contract: hostFactoryDashboardGetV21,
+          upgradeFromPreviousVersion: hostFactoryDashboardGetUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostFactoryDashboardGetDowngradeV20ToV10,
+        1: hostFactoryDashboardGetDowngradeV21ToV10,
       },
     },
   },
@@ -16061,15 +16108,19 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
     },
     // A MAJOR: the request is `.strict()`. `@1` resets the Work tab.
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardResetV20,
           upgradeFromPreviousVersion: hostFactoryDashboardResetUpgradeV10ToV20,
         },
+        1: {
+          contract: hostFactoryDashboardResetV21,
+          upgradeFromPreviousVersion: hostFactoryDashboardResetUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostFactoryDashboardResetDowngradeV20ToV10,
+        1: hostFactoryDashboardResetDowngradeV21ToV10,
       },
     },
   },
@@ -16129,14 +16180,22 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+} as const;
+
+/** The rest of the dashboard's methods, cut once more for TS7056. */
+const HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION = {
   "host.factory.dashboard.edit": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardEditV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFactoryDashboardEditV11,
+          upgradeFromPreviousVersion: hostFactoryDashboardEditUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -16145,11 +16204,15 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
   "host.factory.dashboard.undo": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardUndoV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFactoryDashboardUndoV11,
+          upgradeFromPreviousVersion: hostFactoryDashboardUndoUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -16158,11 +16221,16 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
   "host.factory.dashboard.request": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardRequestV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFactoryDashboardRequestV11,
+          upgradeFromPreviousVersion:
+            hostFactoryDashboardRequestUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -16681,6 +16749,9 @@ type HostRpcBaseMethods = typeof HOST_RPC_REGISTRY_BASE_DEFINITION &
   typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION &
   typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION;
 
+type HostRpcDashboardMethods = typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION &
+  typeof HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION;
+
 type DuplicateHostRpcMethodNames =
   | Extract<
       keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
@@ -16693,6 +16764,10 @@ type DuplicateHostRpcMethodNames =
     >
   | Extract<
       keyof typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
+      keyof typeof HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION
+    >
+  | Extract<
+      keyof HostRpcDashboardMethods,
       | keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION
       | keyof HostRpcEnvironmentRedesignMethods
       | keyof HostRpcEnvironmentMethods
@@ -16821,7 +16896,7 @@ type HostRpcRegistryDefinition = HostRpcBaseMethods &
   typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION &
   typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION &
   typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION &
-  typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION &
+  HostRpcDashboardMethods &
   HostRpcNotificationMethodMap &
   Record<AssertNever<DuplicateHostRpcMethodNames>, never>;
 
@@ -16838,6 +16913,7 @@ const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION,
   ...HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
   ...HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
+  ...HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION,
   ...HOST_RPC_NOTIFICATION_METHODS,
 };
 
@@ -17091,11 +17167,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   },
   "organization.subscribe": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: { contract: organizationSubscribeV10 },
         1: { contract: organizationSubscribeV11 },
         2: { contract: organizationSubscribeV12 },
+        3: { contract: organizationSubscribeV13 },
       },
     },
   },
@@ -17189,7 +17266,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 8,
+      latestMinor: 9,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -17217,6 +17294,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         7: { contract: epicStateSubscribeV17 },
         // 1.8's thread rows gain the drawn item a comment is on.
         8: { contract: epicStateSubscribeV18 },
+        // 1.9's tombstones gain optional removal attribution and takeover pointers;
+        // the host strips both for subscribers below 1.9.
+        9: { contract: epicStateSubscribeV19 },
       },
     },
     // `@2` drops the artifact rows and tombstones, which ride
@@ -17302,8 +17382,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // @1.7 ask what saved revisions hold of its earlier documents. @1.8 lets
       // it state what it placed again, and the server refuse such a placing.
       // @1.9 carries the identity guard on the open and adds the
-      // `identityChanged` code that refuses it.
-      latestMinor: 9,
+      // `identityChanged` code that refuses it. @1.10 lets the server name the
+      // earlier documents whose records it could not read.
+      latestMinor: 10,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -17334,6 +17415,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         9: {
           contract: artifactSubscribeV19,
+        },
+        10: {
+          contract: artifactSubscribeV110,
         },
       },
     },
@@ -17454,7 +17538,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 11,
+      latestMinor: 13,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17482,6 +17566,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         9: { contract: browserScreencastV29 },
         10: { contract: browserScreencastV210 },
         11: { contract: browserScreencastV211 },
+        12: { contract: browserScreencastV212 },
+        13: { contract: browserScreencastV213 },
       },
     },
   },
@@ -18040,6 +18126,12 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
+  "drafts.subscribeChanges": {
+    1: {
+      latestMinor: 0,
+      versions: { 0: { contract: draftsSubscribeChangesV10 } },
+    },
+  },
 } as const;
 
 // Keep declaration inference below TypeScript's serialization limit without
@@ -18085,7 +18177,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -18390,6 +18482,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.70: a secret request answered by the app's own save (`requestSecretSaved`), and the snapshot's `environmentSecretsUsable` (stripped below).
         [CHAT_SUBSCRIBE_SECRET_SAVED_MINOR]: {
           contract: chatSubscribeV170,
+        },
+        // @1.71: a send whose words were spoken on a call (`spoken`), and the same mark on a queued prompt (stripped below in both directions).
+        [CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR]: {
+          contract: chatSubscribeV171,
         },
       },
     },

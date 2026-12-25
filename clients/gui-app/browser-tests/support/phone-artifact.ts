@@ -27,6 +27,7 @@ interface PhoneArtifactWindow extends Window {
     readonly keyboard: (heightPx: number) => void;
     readonly back: () => boolean;
     readonly showTile: (artifact: string) => void;
+    readonly addNote: (at: Point) => void;
     readonly showBeside: (artifact: string) => void;
     readonly reopenTile: (artifact: string) => void;
   };
@@ -80,6 +81,13 @@ export async function showTile(page: Page, artifact: Artifact): Promise<void> {
   await page.evaluate((id) => {
     (window as PhoneArtifactWindow).__phoneArtifactProbe?.showTile(id);
   }, artifact);
+}
+
+/** Another person's title, at a place in the canvas's own coordinates. */
+export async function addNote(page: Page, at: Point): Promise<void> {
+  await page.evaluate((place) => {
+    (window as PhoneArtifactWindow).__phoneArtifactProbe?.addNote(place);
+  }, at);
 }
 
 /** Shows the second five-page artifact in a tile beside the first. */

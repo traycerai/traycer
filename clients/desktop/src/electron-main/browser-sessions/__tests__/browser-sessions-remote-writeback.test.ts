@@ -1153,7 +1153,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     const session = await openRemoteStream(harness, registry, {
       windowId: "win-1",
       hostId: "remote-used",
-      minor: 13,
+      minor: 14,
       scope: OPEN_BASE.scope,
     });
     await acceptRemoteDesktop(session, "win-1", true);

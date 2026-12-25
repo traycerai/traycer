@@ -48,6 +48,7 @@ import {
   type OrganizationCommandAction,
   type OrganizationContextValue,
 } from "@/hooks/organization/organization-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { organizationViewSource } from "@/__tests__/organization-view-source";
 
@@ -74,7 +75,6 @@ const [, YELLOW] = COLORS[3];
 const [, GREEN] = COLORS[4];
 const [, PINK] = COLORS[5];
 const [, PURPLE] = COLORS[6];
-const [, CYAN] = COLORS[7];
 
 interface TabRights {
   readonly canEdit: boolean;
@@ -98,10 +98,7 @@ const state = vi.hoisted(() => {
     register: vi.fn(
       (_key: string, _taskIds: readonly string[]) => () => undefined,
     ),
-    collaboratorRows: [] as Array<{
-      readonly userId: string;
-      readonly displayName: string;
-    }>,
+    createsTeamLabels: true,
     mobile: false,
     setTaskKind: vi.fn<(request: unknown) => Promise<void>>(),
     /** What a press on the command row beside the task's rows would run. */
@@ -126,12 +123,6 @@ const state = vi.hoisted(() => {
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
-
-vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
-  useEpicCollaboratorsQuery: () => ({
-    data: { flatRows: state.collaboratorRows },
-  }),
-}));
 
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
@@ -174,6 +165,11 @@ vi.mock("@/components/task-bots/listed-task", () => ({
     hostId: "host-1",
   }),
   useNextFactoryBadgeColor: () => "blue",
+}));
+// The avatar sheet entry reads the task's computer and environment, which are
+// not stood up here either; its own cases are in task-avatar-sheet-menu.test.tsx.
+vi.mock("@/components/task-bots/task-avatar-sheet-menu", () => ({
+  TaskAvatarSheetMenu: () => null,
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => true,
@@ -221,21 +217,12 @@ function ownLabel(
   };
 }
 
-/** A label another person put on the task. */
-function otherPersonsLabel(
-  ownerId: string,
+function teamLabel(
+  teamId: string,
   labelId: string,
   name: string,
 ): LabelDefinition {
-  return {
-    ownerId,
-    labelId,
-    kind: "custom",
-    systemKey: null,
-    name,
-    color: CYAN,
-    version: "0",
-  };
+  return { ...ownLabel(labelId, name, PURPLE), ownerId: teamId };
 }
 
 function systemLabel(
@@ -260,7 +247,7 @@ function onTask(definition: LabelDefinition): TaskLabel {
 const BUG = ownLabel("bug", "Bug", BLUE);
 const DOCS = ownLabel("docs", "Docs", RED);
 const BACKEND = ownLabel("backend", "Backend", YELLOW);
-const ROADMAP = otherPersonsLabel("user-2", "roadmap", "Roadmap");
+const ROADMAP = teamLabel("team-1", "roadmap", "Roadmap");
 
 /**
  * The organization view with `catalog`, and the labels on the task: `null`
@@ -286,6 +273,20 @@ function viewOf(
   };
 }
 
+/** The view of a task that takes its labels from team-1's catalog. */
+function teamViewOf(
+  catalog: readonly LabelDefinition[],
+  onTheTask: readonly LabelDefinition[],
+): OrganizationView {
+  const view = viewOf(catalog, onTheTask);
+  return {
+    ...view,
+    taskLabels: {
+      [TASK_ID]: { ...view.taskLabels[TASK_ID], catalogOwnerId: "team-1" },
+    },
+  };
+}
+
 /** The view as the host holds it once it has taken `action`. */
 function viewAfter(
   view: OrganizationView,
@@ -298,7 +299,10 @@ function viewAfter(
         ...view,
         catalog: [
           ...view.catalog,
-          ownLabel(command.labelId, command.name, command.color),
+          {
+            ...ownLabel(command.labelId, command.name, command.color),
+            ownerId: command.ownerId ?? "user-1",
+          },
         ],
       };
     if (command.operation === "update")
@@ -398,6 +402,7 @@ function organizationValue(): OrganizationContextValue {
     supported: state.supported,
     hostSupport: true,
     userId: "user-1",
+    createsTeamLabels: state.createsTeamLabels,
     readView: viewSource.readView,
     subscribeView: viewSource.subscribeView,
     register: state.register,
@@ -454,7 +459,8 @@ beforeEach(() => {
     Promise.reject(new Error("refused")),
   );
   state.mobile = false;
-  state.collaboratorRows.length = 0;
+  state.createsTeamLabels = true;
+  useAuthStore.setState({ shareableTeams: [] });
   state.tabRights.set({
     canEdit: false,
     rightsUnknown: false,
@@ -771,16 +777,12 @@ describe("the Labels panel in a task's menu", () => {
       expect(state.command).not.toHaveBeenCalled();
     });
 
-    it("filters labels from others and system labels with the same search", async () => {
-      seedLabels(
-        [BUG, ROADMAP],
-        [ROADMAP, systemLabel("imported", "Imported")],
-      );
+    it("filters the system labels with the same search", async () => {
+      seedLabels([BUG], [systemLabel("imported", "Imported")]);
       const user = openPanel(EDITOR);
-      expect(groupNames()).toEqual(["Labels from others", "System labels"]);
 
-      await user.type(searchField(), "road");
-      expect(groupNames()).toEqual(["Labels from others"]);
+      await user.type(searchField(), "bug");
+      expect(groupNames()).toEqual([]);
 
       await user.clear(searchField());
       await user.type(searchField(), "imp");
@@ -789,10 +791,6 @@ describe("the Labels panel in a task's menu", () => {
       expect(
         screen.queryByRole("menuitemcheckbox", { name: /^Factory/ }),
       ).toBeNull();
-
-      await user.clear(searchField());
-      await user.type(searchField(), "bug");
-      expect(groupNames()).toEqual([]);
     });
 
     it("highlights no first match, and ticks nothing on Enter, while a label is being edited", async () => {
@@ -850,34 +848,14 @@ describe("the Labels panel in a task's menu", () => {
       expect(listedNames()).toEqual(["Backend", "Chores", "Docs"]);
     });
 
-    it("lists labels from others by owner id, then by name, whatever their display names, and the sidebar bar draws them in that order", () => {
-      // Priya Shah's account id sorts before Alex Kim's, and her name after.
-      const priyasAlpha = {
-        ...otherPersonsLabel("user-2", "alpha", "Alpha"),
-        color: RED,
-      };
-      const priyasRoadmap = { ...ROADMAP, color: GREEN };
-      const alexsZeta = {
-        ...otherPersonsLabel("user-3", "zeta", "Zeta"),
-        color: YELLOW,
-      };
-      seedLabels([BUG], [priyasRoadmap, alexsZeta, priyasAlpha]);
-      state.collaboratorRows.push(
-        { userId: "user-2", displayName: "Priya Shah" },
-        { userId: "user-3", displayName: "Alex Kim" },
-      );
+    it("draws the sidebar bar in the order it lists the labels", () => {
+      const cherry = ownLabel("c", "cherry", YELLOW);
+      const banana = ownLabel("b", "Banana", GREEN);
+      const apple = ownLabel("a", "apple", RED);
+      seedLabels([cherry, banana, apple], [cherry, apple, banana]);
       openPanel(EDITOR);
       render(<TaskRowBar />, null);
 
-      expect(
-        within(screen.getByRole("group", { name: "Labels from others" }))
-          .getAllByRole("menuitem")
-          .map((row) => row.getAttribute("aria-label")),
-      ).toEqual([
-        "Copy Alpha from Priya Shah to my labels",
-        "Copy Roadmap from Priya Shah to my labels",
-        "Copy Zeta from Alex Kim to my labels",
-      ]);
       expect(
         Array.from(
           screen
@@ -886,31 +864,6 @@ describe("the Labels panel in a task's menu", () => {
           (piece) => piece.style.getPropertyValue("--side-tab-accent"),
         ),
       ).toEqual([RED, GREEN, YELLOW]);
-    });
-
-    it("tells two people's labels of one name apart by their owner", () => {
-      seedLabels(
-        [BUG],
-        [
-          otherPersonsLabel("user-2", "urgent-2", "Urgent"),
-          otherPersonsLabel("user-3", "urgent-3", "Urgent"),
-        ],
-      );
-      state.collaboratorRows.push(
-        { userId: "user-2", displayName: "Priya Shah" },
-        { userId: "user-3", displayName: "Alex Kim" },
-      );
-      openPanel(EDITOR);
-
-      expect(
-        screen.getByRole("menuitem", {
-          name: "Copy Urgent from Priya Shah to my labels",
-        }),
-      ).not.toBe(
-        screen.getByRole("menuitem", {
-          name: "Copy Urgent from Alex Kim to my labels",
-        }),
-      );
     });
   });
 
@@ -1292,12 +1245,12 @@ describe("the Labels panel in a task's menu", () => {
       [
         "a name the person uses, in other case",
         "bug",
-        "You already have a label named “Bug”.",
+        "A label named “Bug” already exists.",
       ],
       [
         "a name the person uses, with an accent",
         "BÜG",
-        "You already have a label named “Bug”.",
+        "A label named “Bug” already exists.",
       ],
       ["a system label's name with an accent", "ÍMPORTED", SYSTEM_NAME_REFUSAL],
     ] as const)("%s on a new label", async (_title, typed, message) => {
@@ -1343,7 +1296,7 @@ describe("the Labels panel in a task's menu", () => {
         await user.type(nameField(form), "🐛 BUGS{Enter}");
 
         expect(within(form).getByRole("alert").textContent).toBe(
-          "You already have a label named “🐛 bugs”.",
+          "A label named “🐛 bugs” already exists.",
         );
         expect(state.command).not.toHaveBeenCalled();
       });
@@ -1368,7 +1321,7 @@ describe("the Labels panel in a task's menu", () => {
       await user.type(nameField(form), "BACKEND{Enter}");
 
       expect(within(form).getByRole("alert").textContent).toBe(
-        "You already have a label named “Backend”.",
+        "A label named “Backend” already exists.",
       );
       expect(state.command).not.toHaveBeenCalled();
     });
@@ -1435,47 +1388,30 @@ describe("the Labels panel in a task's menu", () => {
     });
   });
 
-  describe("system labels and labels from others", () => {
-    function seedSharedImportedTask(): void {
-      seedLabels(
-        [
-          BUG,
-          ROADMAP,
-          otherPersonsLabel("user-2", "elsewhere", "Elsewhere"),
-          systemLabel("imported", "Imported"),
-          systemLabel("automation", "Automation"),
-        ],
-        [
-          ROADMAP,
-          systemLabel("imported", "Imported"),
-          systemLabel("automation", "Automation"),
-        ],
-      );
-      state.collaboratorRows.push({
-        userId: "user-2",
-        displayName: "Priya Shah",
-      });
+  describe("system labels", () => {
+    function seedImportedTask(): void {
+      const system = [
+        systemLabel("imported", "Imported"),
+        systemLabel("automation", "Automation"),
+      ];
+      seedLabels([BUG, ...system], system);
     }
 
-    it("puts the system labels last, after the labels from others", () => {
-      seedSharedImportedTask();
+    it("puts them last, after New label", () => {
+      seedImportedTask();
       openPanel(EDITOR);
 
-      expect(groupNames()).toEqual(["Labels from others", "System labels"]);
-      const newLabel = screen.getByRole("button", { name: "New label" });
-      const [others, system] = screen.getAllByRole("group");
+      expect(groupNames()).toEqual(["System labels"]);
       expect(
-        newLabel.compareDocumentPosition(others) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        others.compareDocumentPosition(system) &
+        screen
+          .getByRole("button", { name: "New label" })
+          .compareDocumentPosition(screen.getByRole("group")) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     });
 
     it("shows Imported there and never Factory", async () => {
-      seedSharedImportedTask();
+      seedImportedTask();
       const user = openPanel(EDITOR);
       const system = screen.getByRole("group", { name: "System labels" });
       const imported = within(system).getByRole("menuitemcheckbox", {
@@ -1499,68 +1435,121 @@ describe("the Labels panel in a task's menu", () => {
       openPanel(EDITOR);
       expect(screen.queryByRole("group", { name: "System labels" })).toBeNull();
     });
+  });
 
-    it("lists what others put on the task read-only, with the owner's name", () => {
-      seedSharedImportedTask();
-      openPanel(EDITOR);
-      const others = screen.getByRole("group", { name: "Labels from others" });
+  describe("a team's task", () => {
+    const ELSEWHERE = teamLabel("team-2", "elsewhere", "Elsewhere");
 
-      expect(within(others).getByText("Roadmap")).toBeTruthy();
-      expect(within(others).getByText("Priya Shah")).toBeTruthy();
-      expect(
-        screen.queryByRole("menuitemcheckbox", { name: /Roadmap/ }),
-      ).toBeNull();
-      expect(screen.queryByRole("button", { name: "Edit Roadmap" })).toBeNull();
-      // Another person's label that is not on this task is not listed.
-      expect(screen.queryByText("Elsewhere")).toBeNull();
-    });
-
-    it("names an owner the task's people list lacks by their account", () => {
-      seedSharedImportedTask();
-      state.collaboratorRows.length = 0;
+    it("lists the team's catalog alone, not the person's labels or another team's", () => {
+      viewSource.publish(teamViewOf([BUG, ROADMAP, ELSEWHERE], []));
       openPanel(EDITOR);
 
-      expect(
-        screen.getByRole("menuitem", {
-          name: "Copy Roadmap from Shared · user-2 to my labels",
-        }),
-      ).toBeTruthy();
+      expect(listedNames()).toEqual(["Roadmap"]);
     });
 
-    it("copies another person's label through the copy window, and closes the menu", async () => {
-      seedSharedImportedTask();
+    it("creates a label in the team's catalog, naming its owner, and ticks it", async () => {
+      hostTakesCommands();
+      viewSource.publish(teamViewOf([ROADMAP], []));
       const user = openPanel(EDITOR);
+      const form = await openNewLabelEditor(user);
 
-      await user.click(
-        screen.getByRole("menuitem", {
-          name: "Copy Roadmap from Priya Shah to my labels",
-        }),
+      await user.type(nameField(form), "Chores{Enter}");
+
+      expect(commands()).toEqual([
+        {
+          kind: "catalog",
+          command: {
+            operation: "create",
+            labelId: NEW_LABEL_ID,
+            name: "Chores",
+            color: BLUE,
+            ownerId: "team-1",
+          },
+        },
+        {
+          kind: "labels",
+          taskId: TASK_ID,
+          operations: [{ operation: "attach", labelId: NEW_LABEL_ID }],
+        },
+      ]);
+      expect(ownRow("Chores").getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("refuses a name the team's catalog holds, and takes one only the person's holds", async () => {
+      viewSource.publish(teamViewOf([BUG, ROADMAP], []));
+      const user = openPanel(EDITOR);
+      const form = await openNewLabelEditor(user);
+
+      await user.type(nameField(form), "roadmap{Enter}");
+      expect(within(form).getByRole("alert").textContent).toBe(
+        "A label named “Roadmap” already exists.",
       );
+      expect(state.command).not.toHaveBeenCalled();
 
-      expect(state.openDialog).toHaveBeenCalledExactlyOnceWith({
-        kind: "copy-label",
-        taskId: TASK_ID,
-        label: onTask(ROADMAP),
+      await user.clear(nameField(form));
+      await user.type(nameField(form), "Bug{Enter}");
+      expect(commands()[0]).toMatchObject({
+        kind: "catalog",
+        command: { operation: "create", name: "Bug", ownerId: "team-1" },
       });
-      expect(screen.queryByRole("menu")).toBeNull();
-      expect(
-        screen.getByRole("dialog", { name: "Copy to my labels" }),
-      ).toBeTruthy();
+    });
+
+    it.each([
+      {
+        who: "a member of a team with no label yet",
+        catalog: [],
+        member: true,
+        createsTeamLabels: true,
+        offered: true,
+      },
+      {
+        who: "someone outside a team with no label",
+        catalog: [],
+        member: false,
+        createsTeamLabels: true,
+        offered: false,
+      },
+      {
+        who: "a member on a host that cannot create a team's label",
+        catalog: [ROADMAP],
+        member: true,
+        createsTeamLabels: false,
+        offered: false,
+      },
+    ])(
+      "offers New label to $who: $offered",
+      ({ catalog, member, createsTeamLabels, offered }) => {
+        state.createsTeamLabels = createsTeamLabels;
+        useAuthStore.setState({
+          shareableTeams: member
+            ? [{ teamId: "team-1", slug: "Acme", avatarUrl: null }]
+            : [],
+        });
+        viewSource.publish(teamViewOf(catalog, []));
+        openPanel(EDITOR);
+
+        expect(
+          screen.queryByRole("button", { name: "New label" }) !== null,
+        ).toBe(offered);
+      },
+    );
+
+    it("keeps a label on the task listed, with no pencil, for a person whose catalogs do not hold it", () => {
+      viewSource.publish(teamViewOf([BUG], [ROADMAP]));
+      openPanel(EDITOR);
+
+      expect(ownRow("Roadmap").getAttribute("aria-checked")).toBe("true");
+      expect(screen.queryByRole("button", { name: "Edit Roadmap" })).toBeNull();
     });
   });
 
   describe("keyboard", () => {
     it("walks the field and the rows with Up and Down, skipping pencils, and wraps", async () => {
-      seedLabels([BUG, DOCS, BACKEND, ROADMAP], [ROADMAP]);
-      state.collaboratorRows.push({
-        userId: "user-2",
-        displayName: "Priya Shah",
-      });
       const user = openPanel(EDITOR);
       searchField().focus();
       const seen: Array<string | null> = [];
 
-      for (let step = 0; step < 6; step += 1) {
+      for (let step = 0; step < 5; step += 1) {
         seen.push(focused());
         await user.keyboard("{ArrowDown}");
       }
@@ -1571,11 +1560,10 @@ describe("the Labels panel in a task's menu", () => {
         "Bug",
         "Docs",
         "New label",
-        "Copy Roadmap from Priya Shah to my labels",
       ]);
       expect(focused()).toBe("Search labels");
       await user.keyboard("{ArrowUp}");
-      expect(focused()).toBe("Copy Roadmap from Priya Shah to my labels");
+      expect(focused()).toBe("New label");
     });
 
     it("sends a character typed on a row to the search field", async () => {
@@ -1744,31 +1732,10 @@ describe("the Labels panel in a task's menu", () => {
       expect(state.command).not.toHaveBeenCalled();
     });
 
-    it("still copies another person's label", async () => {
-      seedLabels([BUG, ROADMAP], [ROADMAP]);
-      const user = openPanel(READ_ONLY);
-
-      await user.click(
-        screen.getByRole("menuitem", {
-          name: /^Copy Roadmap from .* to my labels$/,
-        }),
-      );
-
-      expect(state.openDialog).toHaveBeenCalledOnce();
-    });
-
-    it("cannot change or copy anything while the host does not take organization commands", () => {
-      seedLabels([BUG, ROADMAP], [ROADMAP]);
+    it("cannot change anything while the host does not take organization commands", () => {
       state.supported = false;
       openPanel(EDITOR);
 
-      expect(
-        screen
-          .getByRole("menuitem", {
-            name: /^Copy Roadmap from .* to my labels$/,
-          })
-          .getAttribute("aria-disabled"),
-      ).toBe("true");
       expect(ownRow("Bug").hasAttribute("disabled")).toBe(true);
       expect(screen.queryByRole("button", { name: "New label" })).toBeNull();
     });
@@ -1860,6 +1827,23 @@ describe("the Labels panel in a task's menu", () => {
         "catalog",
         "labels",
       ]);
+    });
+
+    it.each([
+      { who: "a person in no team", member: false, offered: true },
+      { who: "a person in a team", member: true, offered: false },
+    ])("offers New label to $who: $offered", ({ member, offered }) => {
+      useAuthStore.setState({
+        shareableTeams: member
+          ? [{ teamId: "team-1", slug: "Acme", avatarUrl: null }]
+          : [],
+      });
+      seedLabels([BUG, DOCS, BACKEND], null);
+      openPanel(EDITOR);
+
+      expect(screen.queryByRole("button", { name: "New label" }) !== null).toBe(
+        offered,
+      );
     });
   });
 
@@ -2062,52 +2046,5 @@ describe("the Labels sheet on a phone", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Task row" }),
     );
-  });
-
-  it("turns the sheet into the copy window when another person's label is copied", async () => {
-    seedLabels([BUG, ROADMAP], [ROADMAP]);
-    render(null, sheet);
-
-    await userEvent.setup().click(
-      screen.getByRole("button", {
-        name: /^Copy Roadmap from .* to my labels$/,
-      }),
-    );
-
-    expect(
-      screen.getByRole("dialog", { name: "Copy to my labels" }),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
-  });
-});
-
-describe("the copy window a labels-from-others row opens", () => {
-  it("copies the label into the person's own, under its own name", async () => {
-    render(null, {
-      kind: "copy-label",
-      taskId: TASK_ID,
-      label: onTask(ROADMAP),
-    });
-    expect(
-      screen.getByRole("dialog", { name: "Copy to my labels" }),
-    ).toBeTruthy();
-
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Copy label" }));
-
-    expect(commands()).toEqual([
-      {
-        kind: "catalog",
-        command: {
-          operation: "copy",
-          taskId: TASK_ID,
-          sourceOwnerId: "user-2",
-          sourceLabelId: "roadmap",
-          choice: { kind: "create", labelId: NEW_LABEL_ID, name: "Roadmap" },
-        },
-      },
-    ]);
-    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

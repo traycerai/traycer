@@ -22,7 +22,9 @@ import {
   MobileSecondaryTileClose,
   MobileTileSplitButton,
 } from "@/components/epic-canvas/mobile/mobile-tile-header-actions";
+import { TileBarSlotContext } from "@/components/epic-canvas/mobile/tile-bar-slot-context";
 import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
+import { TileScreenContext } from "@/components/epic-canvas/mobile/tile-screen-context";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import {
   tileChatId,
@@ -215,6 +217,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
         form={form}
         keyboardInset={keyboardInset}
         keyboardOpen={keyboardOpen}
+        alone={chooser.oneTile}
         engaged={secondary === null || engagedSlot === "primary"}
         onEngage={setEngagedSlot}
         trailing={
@@ -247,6 +250,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
           form={form}
           keyboardInset={keyboardInset}
           keyboardOpen={keyboardOpen}
+          alone={false}
           engaged={engagedSlot === "secondary"}
           onEngage={setEngagedSlot}
           trailing={<MobileSecondaryTileClose tabId={tabId} />}
@@ -328,6 +332,8 @@ function usePublishEngagedTile(args: {
 interface SplitChooser {
   /** Whether the second pane shows the list right now. */
   readonly drawn: boolean;
+  /** Whether the first tile has the row to itself. */
+  readonly oneTile: boolean;
   /** Opens it; `null` where it is not offered: two tiles show, or only one fits. */
   readonly onSplit: (() => void) | null;
   readonly close: () => void;
@@ -351,7 +357,12 @@ function useSplitChooser(
   const close = useCallback(() => setChoosing(false), []);
   const offered = splitFits && secondary === null;
   const drawn = choosing && offered;
-  return { drawn, onSplit: offered && !drawn ? open : null, close };
+  return {
+    drawn,
+    oneTile: secondary === null && !drawn,
+    onSplit: offered && !drawn ? open : null,
+    close,
+  };
 }
 
 function SplitChooserPane(props: {
@@ -415,6 +426,8 @@ function MobileTilePane(props: {
   readonly form: MobileTileListForm;
   readonly keyboardInset: number;
   readonly keyboardOpen: boolean;
+  /** Whether no other tile, nor the list for a second one, shows beside it. */
+  readonly alone: boolean;
   readonly engaged: boolean;
   readonly onEngage: (slot: MobileTileSlot) => void;
   readonly trailing: ReactNode;
@@ -451,24 +464,28 @@ function MobileTilePane(props: {
     isTerminalTile || dockFilled,
     keyboardInset,
   );
-  const fillsScreen = useDockFillsScreen(dockFilled);
+  const { dockFillsScreen, barHidden, askForWholeScreen } = useWholeScreenOwner(
+    { dockFilled, form, alone: props.alone },
+  );
+  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   return (
     <div
       ref={tileRef}
       data-mobile-tile=""
       className={cn(
-        "flex h-full min-h-0 min-w-0 flex-1 flex-col",
+        "group/tile flex h-full min-h-0 min-w-0 flex-1 flex-col",
         slot === "secondary" && "border-l border-canvas-border/70",
       )}
       data-testid={
         slot === "primary" ? "mobile-epic-tile-view" : "mobile-epic-second-tile"
       }
+      data-dock-fills-screen={dockFillsScreen}
       onPointerDownCapture={() => onEngage(slot)}
       onFocusCapture={() => onEngage(slot)}
       style={coveredPx > 0 ? { paddingBottom: coveredPx } : undefined}
     >
       <div inert={readOnly}>{children}</div>
-      <div inert={readOnly} hidden={fillsScreen}>
+      <div inert={readOnly} hidden={barHidden}>
         <MobileCurrentTileBar
           epicId={epicId}
           tabId={tabId}
@@ -476,6 +493,7 @@ function MobileTilePane(props: {
           inHeader={false}
           onSwitch={form === "pane" ? openTaskPanel : null}
           railEngaged={paneVisible && !readOnly ? engaged : undefined}
+          onSlotElement={setBarSlot}
           // Split and close stay with the tile they affect.
           trailing={trailing}
         />
@@ -501,20 +519,24 @@ function MobileTilePane(props: {
           <TabBodySelectedContext.Provider value>
             <MobileTileOpenTargetContext value={openTarget}>
               <TileDockContext value={dock}>
-                <ActiveTabBody
-                  activeTab={selection.ref}
-                  epicId={epicId}
-                  groupId={selection.paneId}
-                  tabId={tabId}
-                  selected
-                  // The tile the person is in IS the epic's active surface, so it is
-                  // globally active (drives focused-composer registration). Unlike
-                  // desktop it is not gated on `activePaneId`, which can lag the
-                  // shown tile in the fallback-pane case. This is a pure render prop
-                  // - no store write - so flipping back to desktop re-derives
-                  // activation from the real `activePaneId`.
-                  globallyActive={engaged}
-                />
+                <TileBarSlotContext value={barSlot}>
+                  <TileScreenContext value={askForWholeScreen}>
+                    <ActiveTabBody
+                      activeTab={selection.ref}
+                      epicId={epicId}
+                      groupId={selection.paneId}
+                      tabId={tabId}
+                      selected
+                      // The tile the person is in IS the epic's active surface, so it is
+                      // globally active (drives focused-composer registration). Unlike
+                      // desktop it is not gated on `activePaneId`, which can lag the
+                      // shown tile in the fallback-pane case. This is a pure render prop
+                      // - no store write - so flipping back to desktop re-derives
+                      // activation from the real `activePaneId`.
+                      globallyActive={engaged}
+                    />
+                  </TileScreenContext>
+                </TileBarSlotContext>
               </TileDockContext>
             </MobileTileOpenTargetContext>
           </TabBodySelectedContext.Provider>
@@ -543,16 +565,30 @@ function MobileTilePane(props: {
 }
 
 /**
- * On a phone held sideways the keyboard can leave as little as 110 px: room
- * for what the dock holds and a few lines of what it is about, and no row more.
+ * What takes the phone's whole screen from the app's header and the tile's own
+ * bar, if anything does:
+ *
+ * - The dock, on a phone held sideways with the keyboard up. That can leave as
+ *   little as 110 px: room for what the dock holds and a few lines of what it
+ *   is about, and no row more.
+ * - What the tile shows, where it asks for it. A phone shows one tile and has
+ *   no height to spare for the rows above it. A wider pane keeps them.
  */
-function useDockFillsScreen(dockFilled: boolean): boolean {
+function useWholeScreenOwner(tile: {
+  readonly dockFilled: boolean;
+  readonly form: MobileTileListForm;
+  readonly alone: boolean;
+}) {
+  const [asked, askForWholeScreen] = useState(false);
   const shortLandscape = useShortLandscape();
   const shortKeyboardViewport = useShortKeyboardViewport();
   const paneVisible = usePaneVisible();
-  const fillsScreen = dockFilled && shortLandscape && shortKeyboardViewport;
-  useFillScreen(fillsScreen && paneVisible);
-  return fillsScreen;
+  const dockFillsScreen =
+    tile.dockFilled && shortLandscape && shortKeyboardViewport;
+  const onPhone = tile.form === "bar" || shortLandscape;
+  const barHidden = dockFillsScreen || (asked && tile.alone && onPhone);
+  useFillScreen(barHidden && paneVisible);
+  return { dockFillsScreen, barHidden, askForWholeScreen };
 }
 
 /**

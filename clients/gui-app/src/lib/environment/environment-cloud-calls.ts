@@ -1,5 +1,3 @@
-import { MANAGED_PROFILE_IDENTITY_CAPABILITY } from "@traycer-clients/shared/environment/authn-environment-schemas";
-import { normaliseConfigurationItemsResponse } from "@traycer-clients/shared/environment/configuration-item-os";
 import type {
   AuthnSecretsCreateResponse,
   AuthnSecretsReplaceValueResponse,
@@ -22,10 +20,12 @@ import {
   putConfigurationItem,
   type ConfigurationItemPutRefusal,
   putConfigurationPolicy,
-  readConfigurationItems,
   readConfigurationRevision,
   setConfigurationMcpServerEnabled,
   unlinkConfigurationPlan,
+  type ConfigurationItemWriteProof,
+  type McpServerSwitchAnswer,
+  type PolicyPutAnswer,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   inviteConfigurationMember,
@@ -58,7 +58,6 @@ import type { HostRpcRegistry } from "@/lib/host";
 /** Reads: each answers what authn holds and changes nothing. */
 type EnvironmentCloudReadMethod =
   | "environment.configuration.revision"
-  | "environment.configuration.items"
   | "environment.configuration.mcpServers.list"
   | "environment.members.seats"
   | "environment.plans.list"
@@ -93,8 +92,9 @@ export type EnvironmentCloudMethod =
 
 /**
  * Authn's value writes answer no host-side pending-upload arm. A put's
- * refusal also says which row it named, which a rename needs. The secrets
- * list carries what only the app asks authn for.
+ * refusal also says which row it named, which a rename needs, and its answer
+ * how far it moved the environment, as a server's switch and the policy's do.
+ * The secrets list carries what only the app asks authn for.
  */
 export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
   Method extends "environment.secrets.list"
@@ -107,12 +107,29 @@ export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
           ? AuthnSecretsReplaceValueResponse
           : unknown) &
         (Method extends "environment.configuration.items.put"
-          ? ConfigurationItemPutRefusal
+          ? ConfigurationItemPutRefusal & ConfigurationItemWriteProof
+          : unknown) &
+        (Method extends "environment.configuration.mcpServers.setEnabled"
+          ? McpServerSwitchAnswer
+          : unknown) &
+        (Method extends "environment.configuration.policy.put"
+          ? PolicyPutAnswer
           : unknown);
+
+/**
+ * The query a read answers. TanStack aborts `signal` when it cancels the
+ * query, and only once a read has touched `signal`: a read that never does is
+ * not cancelled.
+ */
+export interface EnvironmentCloudOwnReadQuery {
+  readonly signal: AbortSignal;
+}
 
 type EnvironmentCloudCall<Method extends EnvironmentCloudMethod> = (
   cloud: EnvironmentCloud,
   request: RequestOfMethod<HostRpcRegistry, Method>,
+  /** Null for a send of an operation: nothing cancels one. */
+  query: EnvironmentCloudOwnReadQuery | null,
 ) => Promise<EnvironmentCloudResponse<Method>>;
 
 /** A null environment is refused here, unsent, as a host with no environment refused it. */
@@ -128,22 +145,19 @@ const READ_CALLS: {
 } = {
   "environment.configuration.revision": (cloud, request) =>
     readConfigurationRevision(cloud, request.environmentId),
-  // Settings resolves a folded profile to the item its account record reads, as authn does.
-  // A kind with no per-OS rows answers os null; readers match that as the all-OS row.
-  "environment.configuration.items": async (cloud, request) =>
-    normaliseConfigurationItemsResponse(
-      await readConfigurationItems(cloud, request.environmentId, [
-        MANAGED_PROFILE_IDENTITY_CAPABILITY,
-      ]),
-    ),
   "environment.configuration.mcpServers.list": (cloud, request) =>
     listConfigurationMcpServers(cloud, request.environmentId),
   "environment.members.seats": (cloud, request) =>
     readConfigurationSeats(cloud, request.environmentId),
   "environment.plans.list": (cloud, request) =>
     listConfigurationPlans(cloud, request.environmentId),
-  "environment.secrets.list": (cloud, request) =>
-    askSecretsList(cloud, namedEnvironment(request.environmentId)),
+  // The one read big enough to be worth stopping when a newer one replaces it.
+  "environment.secrets.list": (cloud, request, query) =>
+    askSecretsList(
+      cloud,
+      namedEnvironment(request.environmentId),
+      query?.signal ?? null,
+    ),
   "environment.secrets.versions": (cloud, request) =>
     readSecretVersions(cloud, namedEnvironment(request.environmentId), request),
   "environment.secrets.rotation": (cloud, request) =>
@@ -329,6 +343,17 @@ interface EnvironmentCloudFollowUp<Method extends EnvironmentCloudMethod> {
   ) => Promise<void> | void;
 }
 
+/** Answers one page's `query` with what authn answered. */
+export function readEnvironmentCloud<Method extends EnvironmentCloudMethod>(
+  cloud: EnvironmentCloud,
+  method: Method,
+  request: RequestOfMethod<HostRpcRegistry, Method>,
+  query: EnvironmentCloudOwnReadQuery,
+): Promise<EnvironmentCloudResponse<Method>> {
+  const call: EnvironmentCloudCall<Method> = CALLS[method];
+  return call(cloud, request, query);
+}
+
 /** Answers what authn answered, once its `followUp` has settled. */
 export async function callEnvironmentCloud<
   Method extends EnvironmentCloudMethod,
@@ -341,7 +366,7 @@ export async function callEnvironmentCloud<
   const call: EnvironmentCloudCall<Method> = CALLS[method];
   let answer: EnvironmentCloudResponse<Method>;
   try {
-    answer = await call(cloud, request);
+    answer = await call(cloud, request, null);
   } catch (error) {
     throw environmentCloudHostError(method, error);
   }

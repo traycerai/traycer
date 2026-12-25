@@ -167,10 +167,13 @@ vi.mock("@/components/settings/panels/providers-settings-panel", async () => {
     });
   return {
     ProvidersSettingsPanel: Panel,
-    McpServersSettingsPanel: Panel,
     SkillsSettingsPanel: Panel,
   };
 });
+
+vi.mock("@/components/settings/environment/environment-mcp-servers", () => ({
+  McpServersSettingsPanel: (): null => null,
+}));
 
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 

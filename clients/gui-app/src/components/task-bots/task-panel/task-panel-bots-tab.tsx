@@ -1498,6 +1498,7 @@ function ArchivedBotRow(props: {
       <BotMascot
         chatId={bot.chat.id}
         appearance={bot.chat.appearance ?? null}
+        taskId={epicId}
         size="sm"
       />
       <div className="flex min-w-0 flex-1 flex-col gap-px">
@@ -1814,6 +1815,7 @@ function TaskBotRow(props: {
           <BotMascot
             chatId={bot.chat.id}
             appearance={bot.chat.appearance ?? null}
+            taskId={epicId}
             size="sm"
           />
           <div

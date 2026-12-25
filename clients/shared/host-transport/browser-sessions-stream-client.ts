@@ -41,6 +41,9 @@ import type {
 } from "./i-stream-session";
 import type { IHostStreamClient } from "./host-stream-client";
 
+/** From this minor on a host sends two fingers that move together in one step. */
+const BROWSER_SESSIONS_FINGER_PAIR_MINOR = 13;
+
 export interface BrowserSessionsStreamCallbacks {
   /**
    * One validated `browser.sessions` server frame. Handed over whole rather
@@ -251,6 +254,11 @@ export class BrowserSessionsStreamClient {
 
   supportsDesktopTouch(): boolean {
     return this.supportsV2Minor(BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR);
+  }
+
+  /** Whether the host sends two fingers that move together in one step. */
+  sendsFingerPairs(): boolean {
+    return this.supportsV2Minor(BROWSER_SESSIONS_FINGER_PAIR_MINOR);
   }
 
   supportsHybridIdentity(): boolean {

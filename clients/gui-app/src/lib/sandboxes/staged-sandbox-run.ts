@@ -209,7 +209,7 @@ export interface StagedSandboxRunDeps {
 const running = new Map<string, string>();
 
 /**
- * The no-room sentence for an attempt's own refused wake, while its sandbox
+ * The sentence for an attempt's own refused wake, while its sandbox
  * still rests with that refusal's code. A code the row kept from an earlier
  * attempt does not speak for this one.
  */
@@ -226,7 +226,10 @@ export function wakeRefusalMessage(
   ) {
     return null;
   }
-  return sandboxWakeRefusalMessage(attemptFailureCode);
+  return sandboxWakeRefusalMessage(
+    attemptFailureCode,
+    row.operation?.filesStillSaving === true,
+  );
 }
 
 export function stagedWakeRefusalMessage(

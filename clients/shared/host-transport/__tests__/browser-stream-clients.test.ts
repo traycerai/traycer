@@ -30,6 +30,7 @@ import type {
 } from "../ws-stream-factory";
 import { BrowserScreencastStreamClient } from "../browser-screencast-stream-client";
 import { BrowserSessionsStreamClient } from "../browser-sessions-stream-client";
+import { FakeStreamClient } from "../__testing__/fake-stream-client";
 import type {
   StreamCloseReason,
   StreamConnectionStatus,
@@ -343,6 +344,29 @@ describe("BrowserSessionsStreamClient", () => {
     stream.close();
     stream.sendClientFrame(CLOSE_TAB_FRAME);
     expect(sockets[0].textSent).toHaveLength(beforeClose + 1);
+  });
+
+  it("reports sendsFingerPairs only from browser.sessions 2.13, and not before a version is negotiated", () => {
+    const wsStreamClient = new FakeStreamClient(false);
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient,
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    const session = wsStreamClient.sessions[0];
+    if (session === undefined) throw new Error("expected a subscribed session");
+
+    expect(stream.sendsFingerPairs()).toBe(false);
+
+    session.negotiatedSchemaVersion = { major: 2, minor: 12 };
+    expect(stream.sendsFingerPairs()).toBe(false);
+
+    session.negotiatedSchemaVersion = { major: 2, minor: 13 };
+    expect(stream.sendsFingerPairs()).toBe(true);
+    stream.close();
   });
 });
 
@@ -895,7 +919,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 13 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 14 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -1091,7 +1115,7 @@ describe("browser.sessions epic scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 13 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 14 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -1647,7 +1671,7 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
       ...deltaPayload,
       justUsed: false,
     };
-    const { justUsed: _justUsed, ...deltaFrameBefore213 } = deltaFrame;
+    const { justUsed: _justUsed, ...deltaFrameBefore214 } = deltaFrame;
     const forgetFrame: BrowserSessionsClientFrame = {
       kind: "forgetRemotePartitionCookies",
       hasBinaryPayload: false,
@@ -1899,7 +1923,7 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
     );
     expect(stream27.sendForgetRemotePartitionCookies(forgetPayload)).toBe(true);
     expect(sockets27[0].textSent.slice(sentBefore27).map(parseSent)).toEqual([
-      deltaFrameBefore213,
+      deltaFrameBefore214,
       forgetFrame,
     ]);
     stream27.close();
@@ -1930,13 +1954,13 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
         removedKeys: [{ domain: "example.com", name: "later", path: "/" }],
       },
     ]);
-    const { justUsed: _justUsed, ...primaryDeltaBefore213 } =
+    const { justUsed: _justUsed, ...primaryDeltaBefore214 } =
       PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL;
-    expect(sentAtMinor(7)).toEqual([primaryDeltaBefore213]);
+    expect(sentAtMinor(7)).toEqual([primaryDeltaBefore214]);
   });
 });
 
-describe("browser.sessions@2.13 field gate", () => {
+describe("browser.sessions@2.14 field gate", () => {
   const frames: ReadonlyArray<{
     readonly frame: BrowserSessionsClientFrame;
     readonly field: string;
@@ -2008,10 +2032,10 @@ describe("browser.sessions@2.13 field gate", () => {
   }
 
   it.each(frames)(
-    "sends $field on $frame.kind to a 2.13 home and not to a 2.12 one",
+    "sends $field on $frame.kind to a 2.14 home and not to a 2.13 one",
     ({ frame, field }) => {
-      expect(sentAtMinor(13, frame)).toHaveProperty(field);
-      const older = sentAtMinor(12, frame);
+      expect(sentAtMinor(14, frame)).toHaveProperty(field);
+      const older = sentAtMinor(13, frame);
       expect(older).toMatchObject({ kind: frame.kind });
       expect(older).not.toHaveProperty(field);
     },

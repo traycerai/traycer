@@ -344,6 +344,41 @@ describe("a task's sandboxes", () => {
     );
   });
 
+  it.each([
+    { drawn: "table" as const, open: () => Promise.resolve() },
+    {
+      drawn: "stat" as const,
+      open: async (): Promise<void> =>
+        userEvent.click(
+          await screen.findByTestId("dashboard-sandboxes-toggle"),
+        ),
+    },
+  ])(
+    "are read again as a $drawn once their charges could not be",
+    async ({ drawn, open }) => {
+      charge([2, 7]);
+      host.sandboxes = () => {
+        throw new Error("no answer");
+      };
+      openDashboard([
+        tabOf("usage", [
+          sandboxesWidget(
+            { visualization: drawn, query: { sortBy: "charge", limit: 10 } },
+            0,
+          ),
+        ]),
+      ]);
+      await open();
+      const retry = await screen.findByRole("button", { name: "Try again" });
+      host.sandboxes = (answer) => answer;
+
+      await userEvent.click(retry);
+
+      await waitFor(() => expect(sandboxRows()).toHaveLength(2));
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    },
+  );
+
   it("are loading in a table until the list that names them is read", async () => {
     mocks.sandboxListPending = true;
     const { sandboxes } = openDashboard([tabOf("usage", [SANDBOX_TABLE])]);

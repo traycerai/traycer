@@ -9,8 +9,8 @@ import {
   isRequestAnswerMessageId,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import {
-  dashboardPreviewCallOf,
-  dashboardPreviewRequestId,
+  dashboardPreviewCallCopy,
+  dashboardPreviewCall,
 } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type {
@@ -240,7 +240,7 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
   }
   if ((block.artifact ?? null) !== null) return "artifact";
   return (block.agentMessageSend ?? null) === null &&
-    dashboardPreviewRequestId(block) !== null
+    dashboardPreviewCall(block) !== null
     ? "dashboardPreview"
     : null;
 }
@@ -281,10 +281,10 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
   const skillChange = block.skillChange;
   const reaction = personReactionOf(block);
   const previewed =
-    payload === "dashboardPreview" ? dashboardPreviewRequestId(block) : null;
+    payload === "dashboardPreview" ? dashboardPreviewCall(block) : null;
   return {
     ...neutralToolCallCopy(block),
-    ...(previewed === null ? {} : dashboardPreviewCallOf(previewed)),
+    ...(previewed === null ? {} : dashboardPreviewCallCopy(previewed)),
     error:
       payload === "failedSend" && block.error !== null ? SEND_FAILED : null,
     agentMessageSend:
