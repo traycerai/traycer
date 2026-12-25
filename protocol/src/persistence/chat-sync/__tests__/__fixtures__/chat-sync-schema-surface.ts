@@ -2599,6 +2599,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                           }
                                         ]
                                       },
+                                      "answerIn": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      },
                                       "message": {
                                         "anyOf": [
                                           {
@@ -2946,6 +2951,28 @@ export const chatSyncSchemaSurfaceBaseline = {
                                             "type": "null"
                                           }
                                         ]
+                                      },
+                                      "waited": {
+                                        "type": "object",
+                                        "properties": {
+                                          "computer": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 1000
+                                          },
+                                          "offAt": {
+                                            "type": "number"
+                                          },
+                                          "onAt": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "computer",
+                                          "offAt",
+                                          "onAt"
+                                        ],
+                                        "additionalProperties": false
                                       }
                                     },
                                     "required": [

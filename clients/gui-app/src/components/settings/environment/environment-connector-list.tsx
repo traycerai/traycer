@@ -22,7 +22,9 @@ import {
   connectorSwitchedOff,
   matchesSearch,
   repairedBots,
+  slackStanding,
   type ConnectorListing,
+  type SlackStanding,
 } from "./connector-list-model";
 import {
   ConnectorRow,
@@ -275,9 +277,11 @@ function listingEntry(
     standing === "connected" && !connectorApprovalEnded(listing.service);
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";
-  // A failed attempt took nothing from a connector that is still connected.
+  const slack = slackStanding(listing, page.slack);
   const shown =
-    failed && (connected || standing === "stopped") ? null : attempt;
+    failed && standsWithoutAttempt(attempt, { connected, standing }, slack)
+      ? null
+      : attempt;
   const entry = {
     key,
     name,
@@ -321,34 +325,54 @@ function listingEntry(
       },
     };
   }
-  if (standing === "absent") return { ...entry, row: null };
-  const wait = connectorApprovalWait(listing.service);
-  if (standing === "approval" && wait !== null) {
-    const approved = wait.phase === "approved";
-    return {
-      ...entry,
-      row: {
-        rank: NEEDS_THE_PERSON,
-        // The admin's yes lights the row up, as a finished connection does.
-        connecting: !approved,
-        connected: approved,
-        attempted: false,
-        content: (
-          <ConnectorApprovalRow listing={listing} page={page} wait={wait} />
-        ),
-      },
-    };
-  }
+  const approval = approvalRow(listing, page);
+  if (approval !== null) return { ...entry, row: approval };
+  const asked = slack.request !== null;
+  if (standing === "absent" && !asked && slack.leftBehind.length === 0)
+    return { ...entry, row: null };
   return {
     ...entry,
     row: {
-      rank: standingRank(listing),
+      rank: asked ? NEEDS_THE_PERSON : standingRank(listing),
       connecting: false,
       connected,
       attempted: false,
       content: <SettledConnector listing={listing} page={page} />,
     },
   };
+}
+
+/** The row of a connection that waits for the service's own admin. */
+function approvalRow(
+  listing: ConnectorListing,
+  page: ConnectorListPage,
+): Entry["row"] {
+  const wait = connectorApprovalWait(listing.service);
+  if (listing.standing !== "approval" || wait === null) return null;
+  const approved = wait.phase === "approved";
+  return {
+    rank: NEEDS_THE_PERSON,
+    // The admin's yes lights the row up, as a finished connection does.
+    connecting: !approved,
+    connected: approved,
+    attempted: false,
+    content: <ConnectorApprovalRow listing={listing} page={page} wait={wait} />,
+  };
+}
+
+/** Whether a failed attempt has nothing to add to how its connector stands. */
+function standsWithoutAttempt(
+  attempt: ReturnView,
+  now: Pick<ConnectorListing, "standing"> & { readonly connected: boolean },
+  slack: SlackStanding,
+): boolean {
+  // It took nothing from a connector that is still connected.
+  if (now.connected || now.standing === "stopped") return !slack.connectAgain;
+  // Slack's request page never sends the person back, so their trip runs out.
+  return (
+    attempt.failure?.code === "connector_state_expired" &&
+    slack.request !== null
+  );
 }
 
 function standingRank({ standing, service }: ConnectorListing): number {

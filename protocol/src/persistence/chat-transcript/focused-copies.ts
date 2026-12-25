@@ -499,6 +499,7 @@ function messagePlaceCopy(
     shared: place.shared,
     thread: place.thread,
     threadTitle: place.threadTitle,
+    answerIn: place.answerIn,
     message: place.message,
     asked: place.asked,
     botsInARow: place.botsInARow,
@@ -554,6 +555,7 @@ function messageNoteCopy(note: ExternalMessageNote): ExternalMessageNote {
 
 type EventTrigger = ExternalMessageEvent["triggers"][number];
 type EventBatch = NonNullable<ExternalMessageEvent["batch"]>;
+type EventWait = NonNullable<ExternalMessageEvent["waited"]>;
 
 function messageEventCopy(
   event: ExternalMessageEvent,
@@ -566,6 +568,11 @@ function messageEventCopy(
           firstAt: event.batch.firstAt,
           lastAt: event.batch.lastAt,
         };
+  const waited: Every<EventWait> | undefined = event.waited && {
+    computer: event.waited.computer,
+    offAt: event.waited.offAt,
+    onAt: event.waited.onAt,
+  };
   return {
     title: event.title,
     url: event.url,
@@ -575,6 +582,7 @@ function messageEventCopy(
       ({ bindingId, line }): Every<EventTrigger> => ({ bindingId, line }),
     ),
     batch,
+    waited,
   };
 }
 

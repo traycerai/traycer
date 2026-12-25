@@ -24,12 +24,26 @@ import {
 import {
   placeKind,
   scopeLabels,
+  storedList,
+  triggerServiceForm,
+  type SharedTriggerFilters,
 } from "@/hooks/bot-triggers/trigger-form-services";
 import {
   useBotTriggerScopeOptions,
+  useNextPages,
   type BotTriggerScopeOption,
   type BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
+import { sharedValues } from "@/hooks/bot-triggers/shared-trigger-filters";
+import {
+  chosenPlaces,
+  namedPlaces,
+} from "@/hooks/bot-triggers/shared-trigger-places";
+import { sharedRowText } from "@/hooks/bot-triggers/trigger-row-text";
+import {
+  usePagerDutyPriorities,
+  type PagerDutyPriorities,
+} from "@/hooks/bot-triggers/use-pagerduty-priorities";
 import { useNamedService } from "@/hooks/bot-triggers/use-named-service";
 import {
   serviceDraftKey,
@@ -44,6 +58,8 @@ function useTriggerDraftScopeEffects(args: {
   readonly provider: string;
   readonly scope: BotTriggerScopeOptions;
   readonly places: readonly BotTriggerScopeOption[];
+  /** A person picks among the places by name, so the list has to be read. */
+  readonly severalPlaces: boolean;
   readonly draftScopeKey: string | null;
   readonly controller: BotTriggersController;
 }): void {
@@ -55,6 +71,7 @@ function useTriggerDraftScopeEffects(args: {
   const blocked =
     draftScopeKey !== null &&
     ((complete && places.length === 0) ||
+      (args.severalPlaces && scope.status !== "ready") ||
       (draftScopeKey !== ALL_SCOPE && scope.status === "unavailable"));
   const onlyPlace =
     draftScopeKey === null && complete && places.length === 1
@@ -107,6 +124,24 @@ function triggerServiceChrome(
   };
 }
 
+/** Whether a place the row names isn't in the part of the list that was read. */
+function hasUnnamedPlace(
+  shared: SharedTriggerFilters | undefined,
+  kind: string,
+  { scopeKey, triggers }: ConnectorBindingDetails,
+  scope: BotTriggerScopeOptions,
+): boolean {
+  if (shared === undefined) return false;
+  const ids = chosenPlaces(shared, scopeKey, sharedValues(shared, triggers));
+  return ids !== null && namedPlaces(kind, ids, scope) === null;
+}
+
+function keepsPriorities({ triggers }: ConnectorBindingDetails): boolean {
+  return triggers.some(
+    ({ parameters }) => storedList(parameters.priorityIds) !== null,
+  );
+}
+
 export function BotTriggerService(props: {
   readonly service: BotTriggerServiceAdvertisement;
   /** The bot's computer. */
@@ -152,7 +187,24 @@ export function BotTriggerService(props: {
       ),
   );
   const { form } = controller;
-  if (form !== null && form.serviceKey === draftKey)
+  const { shared } = triggerServiceForm(service.provider);
+  const kind = placeKind(service.descriptor);
+  useNextPages(
+    scope,
+    // An open form asks for its own pages.
+    form === null &&
+      rows.some((row) => hasUnnamedPlace(shared, kind, row, scope)),
+  );
+  const open = form !== null && form.serviceKey === draftKey;
+  const priorities = usePagerDutyPriorities(
+    {
+      bot: props.bot,
+      provider: service.provider,
+      installKey: service.installKey ?? "",
+    },
+    installReady(service) && (open || rows.some(keepsPriorities)),
+  );
+  if (open)
     return (
       <OpenForm
         // A trigger opened in place of another starts afresh.
@@ -164,6 +216,7 @@ export function BotTriggerService(props: {
         controller={controller}
         scope={scope}
         places={places}
+        priorities={priorities}
         listKey={props.listKey}
         rootRef={props.formRef}
         onRemove={props.onRemove}
@@ -224,6 +277,18 @@ export function BotTriggerService(props: {
             projectOff={props.projectOff(binding)}
             descriptor={service.descriptor}
             options={places}
+            text={
+              shared === undefined
+                ? null
+                : sharedRowText({
+                    shared,
+                    descriptor: service.descriptor,
+                    scopeKey: draft.scopeKey,
+                    triggers: draft.triggers,
+                    list: scope,
+                    named: priorities.items,
+                  })
+            }
             disabled={editDisabled}
             removeDisabled={removeDisabled}
             onDraft={controller.setExisting}
@@ -244,6 +309,7 @@ function OpenForm(props: {
   readonly controller: BotTriggersController;
   readonly scope: BotTriggerScopeOptions;
   readonly places: readonly BotTriggerScopeOption[];
+  readonly priorities: PagerDutyPriorities;
   readonly listKey: string;
   readonly rootRef: Ref<HTMLDivElement>;
   readonly onRemove: (
@@ -267,8 +333,13 @@ function OpenForm(props: {
         placeFixed={false}
         idPrefix={`new-${provider}`}
         controller={controller}
+        saved={[]}
         onRemove={null}
         onScopeKey={(key) => controller.setNewScopeKey(serviceKey, key)}
+        onEverywhere={(next) => {
+          controller.setNewScopeKey(serviceKey, ALL_SCOPE);
+          controller.setNewTriggers(serviceKey, next);
+        }}
         onTriggers={(next) => controller.setNewTriggers(serviceKey, next)}
         onClose={() => controller.setAdding(null)}
       />
@@ -286,11 +357,15 @@ function OpenForm(props: {
       placeFixed={mentions !== null}
       idPrefix={binding.id}
       controller={controller}
+      saved={binding.triggers}
       onRemove={() => {
         controller.setEditing(null);
         onRemove(binding, descriptor);
       }}
       onScopeKey={(scopeKey) => controller.setExisting({ ...draft, scopeKey })}
+      onEverywhere={(triggers) =>
+        controller.setExisting({ ...draft, scopeKey: ALL_SCOPE, triggers })
+      }
       onTriggers={(triggers) => controller.setExisting({ ...draft, triggers })}
       onClose={() => controller.setEditing(null)}
     />
@@ -387,6 +462,7 @@ function useTriggerServiceScope(
     provider: service.provider,
     scope,
     places,
+    severalPlaces: triggerServiceForm(service.provider).shared !== undefined,
     draftScopeKey: newDraft?.scopeKey ?? null,
     controller,
   });
