@@ -379,6 +379,7 @@ const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {
   assigneeAccountIds: "Assignee account IDs",
   toStatuses: "New status",
   stateTypes: "State type",
+  statusNames: "Changed to",
   urgencies: "Urgency",
   levels: "Level",
   rules: "Rule",
