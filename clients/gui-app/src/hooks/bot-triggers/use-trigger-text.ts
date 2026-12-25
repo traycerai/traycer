@@ -25,30 +25,34 @@ export function useTriggerText(input: {
   readonly bot: ConnectorBotKey;
   readonly binding: ConnectorBindingDetails;
   readonly descriptor: ConnectorBindingSchema;
-  /** Whether the service can be asked. */
-  readonly live: boolean;
+  /** Whether to ask the service for its names. */
+  readonly read: boolean;
 }): {
   readonly lines: readonly string[];
   /** Why it can't start the bot any more: its filter names something gone. */
   readonly gone: string | null;
 } {
-  const { bot, binding, descriptor, live } = input;
+  const { bot, binding, descriptor, read } = input;
   const { provider, installKey, scopeKey } = binding;
   const source = { bot, provider, installKey };
   const everywhere = scopeKey === ALL_SCOPE;
   const places = useBotTriggerScopeOptions({
     ...source,
     scopeKind: placeKind(descriptor),
-    enabled: live && !everywhere,
+    enabled: read && !everywhere,
   });
   const listed = places.options.find(({ key }) => key === scopeKey);
-  useNextPages(places, listed === undefined);
+  // Every row reads the later pages for itself, so only one without a name does.
+  useNextPages(
+    places,
+    listed === undefined && shownLabel(binding.scopeName ?? "", "") === "",
+  );
   const filter = listedFilterOf(binding);
   const entries = listedEntriesOf(binding);
   const choices = useBotTriggerScopeOptions({
     ...source,
     scopeKind: filter?.scopeKind ?? "",
-    enabled: live && filter !== null && entries.length > 0,
+    enabled: read && filter !== null && entries.length > 0,
   });
   useNextPages(choices, true);
   const stored =

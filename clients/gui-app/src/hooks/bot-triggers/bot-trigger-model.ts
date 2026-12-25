@@ -173,6 +173,16 @@ export function canPauseBinding(
   );
 }
 
+/** Whether an event is a mention of the bot, which Channels answers for. */
+export function isMention(
+  descriptor: ConnectorBindingSchema,
+  kind: string,
+): boolean {
+  return descriptor.triggers.some(
+    (def) => def.kind === kind && def.addressesBot,
+  );
+}
+
 /**
  * The events of a trigger that also answers mentions which stay when the rest
  * is removed; null for a trigger that is removed whole.
@@ -181,10 +191,8 @@ export function keptMentions(
   descriptor: ConnectorBindingSchema,
   binding: Pick<ConnectorBindingRead, "triggers">,
 ): readonly TriggerDraft[] | null {
-  const mentions = binding.triggers.filter((trigger) =>
-    descriptor.triggers.some(
-      (def) => def.kind === trigger.kind && def.addressesBot,
-    ),
+  const mentions = binding.triggers.filter(({ kind }) =>
+    isMention(descriptor, kind),
   );
   return mentions.length > 0 && mentions.length < binding.triggers.length
     ? mentions
@@ -228,10 +236,7 @@ export function eventBindings(
       (binding) =>
         serviceOf(services, binding) === service &&
         binding.triggers.some(
-          ({ kind }) =>
-            !service.descriptor.triggers.some(
-              (def) => def.kind === kind && def.addressesBot,
-            ),
+          ({ kind }) => !isMention(service.descriptor, kind),
         ),
     ),
   );
@@ -458,7 +463,7 @@ export type ParameterTouch =
 
 /**
  * The person's edits of one binding. A newer row supplies everything this
- * does not name, and a row the server no longer has is not written back.
+ * does not name.
  */
 export type BindingTouch = {
   readonly scopeKey: string | null;

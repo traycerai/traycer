@@ -33,6 +33,8 @@ interface TriggerRowProps {
   readonly service: BotTriggerServiceAdvertisement;
   /** Whether it can be paused and edited, not only removed. */
   readonly live: boolean;
+  /** Whether the list is on the screen, so its names are worth reading. */
+  readonly shown: boolean;
   readonly supportsPause: boolean;
   readonly projectOff: boolean;
   readonly disabled: boolean;
@@ -57,7 +59,7 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
     bot,
     binding,
     descriptor: service.descriptor,
-    live,
+    read: live && props.shown,
   });
   const webhook = binding.provider === "webhook";
   const row = useRef<HTMLLIElement>(null);

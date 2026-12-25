@@ -18,10 +18,13 @@ export interface ListedTrigger {
   readonly failed: boolean;
 }
 
+/** One removed here, also after Undo until the list is read again. */
 interface RemovedTrigger {
   readonly binding: ConnectorBindingDetails;
   /** Its place in the list as it was drawn at the press. */
   readonly at: number;
+  /** Whether the list has been without it since. */
+  readonly left: boolean;
 }
 
 /**
@@ -31,6 +34,8 @@ interface RemovedTrigger {
 export function useListedTriggers(
   bot: ConnectorBotKey,
   bindings: readonly ConnectorBindingDetails[],
+  /** Whether `bindings` is what the server last answered, with no read due. */
+  settled: boolean,
 ): {
   readonly triggers: readonly ListedTrigger[];
   readonly change: (
@@ -39,7 +44,13 @@ export function useListedTriggers(
   ) => Promise<void>;
 } {
   const { applyTriggerChange, pending, failed } = useTriggerChanges(bot);
-  const [kept, setKept] = useState<readonly RemovedTrigger[]>([]);
+  const [removals, setKept] = useState<readonly RemovedTrigger[]>([]);
+  const kept = stillKept(
+    removals,
+    bindings,
+    (id) => settled && !pending.has(id),
+  );
+  if (kept !== removals) setKept(kept);
   const drawn = withRemoved(bindings, kept);
   return {
     triggers: drawn.map(({ binding, removed }) => ({
@@ -58,7 +69,7 @@ export function useListedTriggers(
         const at = drawn.findIndex((row) => row.binding.id === id);
         setKept((current) => [
           ...current.filter((row) => row.binding.id !== id),
-          { binding, at },
+          { binding, at, left: false },
         ]);
       }
       const answer = await applyTriggerChange(change);
@@ -70,15 +81,37 @@ export function useListedTriggers(
   };
 }
 
+/** One brought back takes the list's own place for it once that is read again. */
+function stillKept(
+  kept: readonly RemovedTrigger[],
+  bindings: readonly ConnectorBindingDetails[],
+  readAgain: (id: string) => boolean,
+): readonly RemovedTrigger[] {
+  const next = kept.flatMap((row) => {
+    const { id } = row.binding;
+    if (bindings.every((binding) => binding.id !== id))
+      return [row.left ? row : { ...row, left: true }];
+    return row.left && readAgain(id) ? [] : [row];
+  });
+  const same =
+    next.length === kept.length && next.every((row, at) => row === kept[at]);
+  return same ? kept : next;
+}
+
 function withRemoved(
   bindings: readonly ConnectorBindingDetails[],
   kept: readonly RemovedTrigger[],
 ): readonly Pick<ListedTrigger, "binding" | "removed">[] {
-  const drawn = bindings.map((binding) => ({ binding, removed: false }));
-  const gone = kept
-    .filter(({ binding }) => bindings.every(({ id }) => id !== binding.id))
-    .toSorted((left, right) => left.at - right.at);
-  for (const { binding, at } of gone)
-    drawn.splice(at, 0, { binding, removed: true });
+  const drawn = bindings
+    .filter(({ id }) => kept.every(({ binding }) => binding.id !== id))
+    .map((binding) => ({ binding, removed: false }));
+  for (const { binding, at } of kept.toSorted((a, b) => a.at - b.at)) {
+    // One brought back stands last in the list until that is read again.
+    const back = bindings.find(({ id }) => id === binding.id);
+    drawn.splice(at, 0, {
+      binding: back ?? binding,
+      removed: back === undefined,
+    });
+  }
   return drawn;
 }
