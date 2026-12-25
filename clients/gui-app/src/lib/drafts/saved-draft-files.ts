@@ -26,7 +26,7 @@ import {
 } from "@/lib/composer/landing-image-store";
 import { readHostOwner } from "@/lib/host/host-owner";
 import { appLogger, describeLogError } from "@/lib/logger";
-import { currentDraftBlobOwnerId } from "./draft-blob-transport";
+import { blobEpochOf, currentDraftBlobOwnerId } from "./draft-blob-transport";
 import { DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS } from "./draft-blob-transport-budget";
 import {
   draftMirrorWriteIsCurrent,
@@ -124,15 +124,17 @@ export async function supplySavedDraftFiles(
     await ensureMeasuredImageSizes();
     owed = claimOwedFiles(owner, target.hostId, named);
     if (owed.length === 0) return;
-    const { epicId, chatId } = draft.target;
+    const epoch = blobEpochOf(target.hostId);
+    // Without the task and the chat: a copy of theirs is no copy of the draft's,
+    // which is what the person's cloud drafts and other drafts are served from.
     const lacking = await findLackingFiles(
-      { ...target, epicId, chatId },
+      { ...target, epicId: null, chatId: null },
       owed,
       signal,
     );
     for (const file of owed) {
       if (isLacking(lacking, file.hash)) await sendFile(file, target, signal);
-      else confirmFileOnHost(owner, target.hostId, file.hash);
+      else confirmFileOnHost(owner, target.hostId, file.hash, epoch);
     }
   } catch (error: unknown) {
     if (!draftMirrorWriteIsCurrent(lifetime)) return;

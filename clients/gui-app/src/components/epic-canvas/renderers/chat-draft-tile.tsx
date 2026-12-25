@@ -654,8 +654,7 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
       openChatInDraftTabs(input);
       return null;
     }
-    // The text stays the draft's unsent edit, which uploads a file and offers
-    // a retry.
+    // The text stays the draft's unsent edit, for the person to send.
     forgetSentText(draft.id);
     closeSentDraft(draft.id);
     return later === null

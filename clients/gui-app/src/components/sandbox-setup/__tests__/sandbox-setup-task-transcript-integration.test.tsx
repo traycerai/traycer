@@ -3005,7 +3005,7 @@ describe("a saved setup's line in the chat", () => {
         const ask = await askToFix(Promise.resolve({ ok: true }));
         await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
         await advance(10);
-        expect(ask.hasAttribute("disabled")).toBe(false);
+        expect(ask.hasAttribute("disabled")).toBe(true);
 
         if (next !== null) await poll([next, previous]);
         confirm(true);

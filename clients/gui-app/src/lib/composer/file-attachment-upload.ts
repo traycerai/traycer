@@ -11,7 +11,10 @@ import {
   guardHostDispatch,
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
-import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
+import {
+  blobEpochOf,
+  currentDraftBlobOwnerId,
+} from "@/lib/drafts/draft-blob-transport";
 import {
   draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
@@ -228,10 +231,11 @@ type PutOutcome = "stored" | "host-outdated" | "failed" | "cancelled";
 const unsettledUploads = new Map<string, Promise<PutOutcome>>();
 
 /**
- * Files a computer is known to have, by person, computer and digest. It keeps a
- * person's staged files apart from everyone else's.
+ * Files a computer is known to have, by person, computer and digest, with the
+ * blob epoch it said so in. It keeps a person's staged files apart from
+ * everyone else's, and may have lost them by the next epoch.
  */
-const confirmedFiles = new Set<string>();
+const confirmedFiles = new Map<string, number>();
 
 function uploadKey(hostId: string, hash: string): string {
   return `${hostId}\u0000${hash}`;
@@ -241,13 +245,17 @@ function confirmedKey(owner: string, hostId: string, hash: string): string {
   return `${owner}\u0000${uploadKey(hostId, hash)}`;
 }
 
-/** Note that `hostId` has a file of `owner`, so that no save sends it again. */
+/**
+ * Note that `hostId` has a file of `owner`, so that no save sends it again.
+ * `epoch` is the host's blob epoch from before it was asked.
+ */
 export function confirmFileOnHost(
   owner: string,
   hostId: string,
   hash: string,
+  epoch: number,
 ): void {
-  confirmedFiles.add(confirmedKey(owner, hostId, hash));
+  confirmedFiles.set(confirmedKey(owner, hostId, hash), epoch);
 }
 
 /** Whether `hostId` has `owner`'s file, or is about to get it. */
@@ -257,8 +265,8 @@ export function fileSeenTo(
   hash: string,
 ): boolean {
   return (
-    confirmedFiles.has(confirmedKey(owner, hostId, hash)) ||
-    unsettledUploads.has(uploadKey(hostId, hash))
+    confirmedFiles.get(confirmedKey(owner, hostId, hash)) ===
+      blobEpochOf(hostId) || unsettledUploads.has(uploadKey(hostId, hash))
   );
 }
 
@@ -269,13 +277,14 @@ function trackUpload(
 ): void {
   const key = uploadKey(hostId, hash);
   const owner = currentDraftBlobOwnerId();
+  const epoch = blobEpochOf(hostId);
   unsettledUploads.set(key, run);
   const settled = (): void => {
     if (unsettledUploads.get(key) === run) unsettledUploads.delete(key);
   };
   run.then((outcome) => {
     if (outcome === "stored" && owner !== null)
-      confirmFileOnHost(owner, hostId, hash);
+      confirmFileOnHost(owner, hostId, hash, epoch);
     settled();
   }, settled);
 }
@@ -795,6 +804,9 @@ export async function resumeFileAttachmentUpload(input: {
 
 const DEVICE_COPY_LIMIT_MS = 15_000;
 
+/** Device copies still being written, by digest. */
+const copiesUnderway = new Map<string, Promise<boolean>>();
+
 /** Keeps an attached file on this device, and from every sweep until `end`. */
 function keepFile(
   hash: string,
@@ -810,19 +822,24 @@ function keepFile(
       return false;
     },
   );
+  copiesUnderway.set(hash, onDevice);
+  void onDevice.then(() => {
+    if (copiesUnderway.get(hash) === onDevice) copiesUnderway.delete(hash);
+  });
   return { onDevice, end: () => kept.end() };
 }
 
 /**
  * Clear a pending node's mark where no computer has to take its file first,
- * once this device is seen to hold the file. An upload of it that is running
- * goes on, and its outcome no longer decides about the node.
+ * once this device holds the file. An upload of it that is running goes on, and
+ * its outcome no longer decides about the node.
  */
 export async function settleKeptFileAttachment(
   attrs: ComposerFileAttachmentAttrs,
   settle: FileNodeSettle,
 ): Promise<void> {
   await ensureMeasuredImageSizes();
+  await copiesUnderway.get(attrs.hash);
   if (!hasLandingImageBytes(attrs.hash)) return;
   const entry = uploads.get(attrs.id);
   if (entry?.status === "uploading")
