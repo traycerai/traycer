@@ -954,8 +954,9 @@ export interface EpicCanvasStore {
   closeTilesOnHosts: (hostIds: ReadonlySet<string>) => number;
   /**
    * Swaps a published-copy tab for the live chat tile the row would open now
-   * (`PublishedChatTile`'s conversion), in the published tab's own slot. The
-   * published copy is NOT captured as a closed tile: a reopen gesture or
+   * (`PublishedChatTile`'s conversion), in the published tab's own slot; a tab
+   * on a chat's second cloud id goes the same way. The replaced tab is NOT
+   * captured as a closed tile: a reopen gesture or
    * Back/Forward entry that resurrected the stale copy over the live chat
    * would recreate the trap this replaces. No-op when the instance is not a
    * tab of that pane (the canvas renders a copy over a live ref without the

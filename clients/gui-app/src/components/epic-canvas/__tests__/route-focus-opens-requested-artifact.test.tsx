@@ -242,6 +242,29 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
   };
 });
 
+// The first id of a route that names a chat's second cloud id, once the host
+// has answered; `null` before, and for every other route.
+const continuedChat = vi.hoisted(() => {
+  let firstId: string | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => firstId,
+    set(next: string | null): void {
+      firstId = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+});
+
+vi.mock("@/hooks/chats/use-continued-chat", () => ({
+  useContinuedChatFirstId: () =>
+    useSyncExternalStore(continuedChat.subscribe, continuedChat.get),
+}));
+
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   epicNodeRecency: () => ({}),
@@ -542,6 +565,7 @@ describe("route focus opens the requested artifact", () => {
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Route focus");
     seedActiveHeaderTab(TAB_ID);
     recordsStore.set([]);
+    continuedChat.set(null);
     navigateMock.mockClear();
     openEpicHandleState.setLastFocusedArtifactId.mockClear();
     openEpicHandleState.setLastFocusedThreadId.mockClear();
@@ -1063,6 +1087,66 @@ describe("route focus opens the requested artifact", () => {
       expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
     });
     expect(openArtifactIds(TAB_ID)).not.toContain(PENDING_ID);
+  });
+
+  it("keeps the tile chosen while a chat's second id was being looked up", async () => {
+    const CHOSEN_ID = "artifact-chosen-during-lookup";
+    recordsStore.set([
+      record({ id: CHOSEN_ID, type: "spec", name: "Chosen" }),
+      record({ id: "chat-first-id", type: "chat", name: "Continued" }),
+    ]);
+
+    mountHook(
+      baseIntent({ focusArtifactId: "chat-second-id", focusedAt: 1000 }),
+    );
+    act(() => {
+      navigateNestedFocus(
+        makeNestedFocusRouter(fakeNavigate(), true),
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        prepareOpenArtifact(CHOSEN_ID, "inst-chosen-during-lookup"),
+        "user",
+      );
+    });
+    act(() => {
+      continuedChat.set("chat-first-id");
+    });
+
+    await waitFor(() => {
+      expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+    });
+    expect(openArtifactIds(TAB_ID)).not.toContain("chat-first-id");
+  });
+
+  it("on an unarchived chat list, keeps the tile chosen while a chat's second id was being looked up", async () => {
+    openEpicHandleState.chatListCoverage = "unarchived";
+    onTestFinished(() => {
+      openEpicHandleState.chatListCoverage = "whole";
+    });
+    const CHOSEN_ID = "artifact-chosen-during-partial-lookup";
+    recordsStore.set([
+      record({ id: CHOSEN_ID, type: "spec", name: "Chosen" }),
+      record({ id: "chat-first-id", type: "chat", name: "Continued" }),
+    ]);
+
+    mountHook(
+      baseIntent({ focusArtifactId: "chat-second-id", focusedAt: 1000 }),
+    );
+    act(() => {
+      navigateNestedFocus(
+        makeNestedFocusRouter(fakeNavigate(), true),
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        prepareOpenArtifact(CHOSEN_ID, "inst-chosen-during-partial-lookup"),
+        "user",
+      );
+    });
+    act(() => {
+      continuedChat.set("chat-first-id");
+    });
+
+    await waitFor(() => {
+      expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+    });
+    expect(openArtifactIds(TAB_ID)).not.toContain("chat-first-id");
   });
 
   it("canonicalizes the route to where the person actually is once a pending request is retired (nested history ON)", async () => {
