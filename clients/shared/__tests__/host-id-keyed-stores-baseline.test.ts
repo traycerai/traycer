@@ -187,6 +187,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Electron browser-view bookkeeping (partitions, windows, requests), not a host or mint answer",
     },
+  "desktop/src/electron-main/browser-view/remote-network/remote-networks.ts::trustAnchors":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Each machine's public certificate as the account service names it, not an answer of its host process; dropped when the machine leaves the list or changes owner",
+    },
   "desktop/src/electron-main/browser-view/debug/browser-frame-routes.ts::childSessionByTargetId":
     {
       class: "NOT-AN-ANSWER",
