@@ -12,6 +12,7 @@ import {
 } from "@traycer/protocol/environment/connector-list";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
+import { attemptPhase } from "./connector-attempt-status";
 import {
   connectorConfigured,
   connectorSwitchedOff,
@@ -27,6 +28,14 @@ import {
   ConnectorTile,
 } from "./connector-list-row";
 import {
+  followContents,
+  pressPart,
+  UNREAD_LIST,
+  type ListAttempt,
+  type ListPart,
+} from "./connector-list-parts";
+import {
+  ConnectorParts,
   ConnectorsToAdd,
   NoConnectorMatches,
   YourConnectors,
@@ -61,9 +70,9 @@ export interface GithubListing {
 interface EntryRowState {
   /** What needs the person comes first. */
   readonly rank: number;
-  readonly connecting: boolean;
+  /** Null while it is not being connected. */
+  readonly attempt: ListAttempt | null;
   readonly connected: boolean;
-  readonly attempted: boolean;
   readonly content: ReactNode;
 }
 
@@ -91,6 +100,8 @@ export function EnvironmentConnectorList(props: {
   readonly addingKey: string | null;
   /** False when the services couldn't be read, so none can be offered. */
   readonly offersServices: boolean;
+  /** How many connectors the page's own forms have saved. */
+  readonly saved: number;
   readonly search: string;
   readonly onSearch: (value: string) => void;
   /** Null where the person can't change connectors. */
@@ -98,7 +109,6 @@ export function EnvironmentConnectorList(props: {
 }): ReactNode {
   const { page, search } = props;
   const { environmentId } = page;
-  const [category, setCategory] = useState<ConnectorCategory>(null);
   /** The connectors this visit has connected or tried to, the latest first. */
   const [touched, setTouched] = useState<readonly string[]>([]);
   const returns = useSyncExternalStore(subscribeReturns, () =>
@@ -117,9 +127,14 @@ export function EnvironmentConnectorList(props: {
     ),
   ].filter((entry) => entry !== null);
   const fresh = entries.flatMap(({ key, row }) =>
-    row?.attempted === true && !touched.includes(key) ? [key] : [],
+    row !== null && row.attempt !== null && !touched.includes(key) ? [key] : [],
   );
   if (fresh.length > 0) setTouched([...fresh, ...touched]);
+  const { open, onOpen, category, onCategory, yours, toAdd } = useListParts(
+    entries,
+    props.offersServices,
+    props.saved,
+  );
   const found = searched
     ? entries.filter((entry) => matchesSearch(search, entry.words))
     : entries;
@@ -139,58 +154,158 @@ export function EnvironmentConnectorList(props: {
         (place.get(first.key) ?? place.size) -
           (place.get(second.key) ?? place.size),
     );
-  const tiles = found.filter(
-    (entry) =>
-      entry.row === null &&
-      (searched || category === null || entry.category === category),
-  );
+  const tiles = props.offersServices
+    ? found.filter(
+        (entry) =>
+          entry.row === null &&
+          (searched || category === null || entry.category === category),
+      )
+    : [];
+  const offered = searched ? tiles.length : toAdd;
+  const switched = !searched && yours > 0 && toAdd > 0;
   return (
     <>
-      {rows.length === 0 ? null : (
-        <YourConnectors count={rows.length}>
-          {rows.map((row) => (
-            <EntryRow key={row.key} connector={row.key} row={row} />
-          ))}
-        </YourConnectors>
-      )}
-      {props.offersServices && (tiles.length > 0 || !searched) ? (
-        <ConnectorsToAdd
-          count={tiles.length}
-          category={category}
-          onCategory={searched ? null : setCategory}
-        >
-          {tiles
-            .toSorted(
-              (first, second) =>
-                serviceIndex(first.key) - serviceIndex(second.key),
-            )
-            .map(({ key, name, connect }) => (
-              <ConnectorTile
-                key={key}
-                connector={key}
-                name={name}
+      <ConnectorParts
+        open={switched ? open : null}
+        onOpen={onOpen}
+        yoursCount={yours}
+        yours={
+          rows.length === 0 ? null : (
+            <YourConnectors count={switched ? null : rows.length}>
+              {rows.map((row) => (
+                <EntryRow key={row.key} connector={row.key} row={row} />
+              ))}
+            </YourConnectors>
+          )
+        }
+        toAddCount={toAdd}
+        toAdd={
+          offered === 0 ? null : (
+            <ConnectorsToAdd
+              count={switched ? null : offered}
+              category={category}
+              onCategory={searched ? null : onCategory}
+            >
+              <ServiceTiles
+                tiles={tiles}
                 held={page.held}
-                onPress={
-                  connect === null
-                    ? null
-                    : (tile) => {
-                        // Its row must be in sight, whatever was searched for.
-                        props.onSearch("");
-                        connect(tile);
-                      }
-                }
+                onSearch={props.onSearch}
               />
-            ))}
-        </ConnectorsToAdd>
-      ) : null}
+            </ConnectorsToAdd>
+          )
+        }
+      />
       {searched && rows.length === 0 && tiles.length === 0 ? (
         <NoConnectorMatches
           search={search.trim()}
           onAddCustom={props.onAddCustom}
         />
       ) : null}
+      <UnseenRows entries={entries} found={found} of={touched} />
     </>
   );
+}
+
+/**
+ * Keeps the rows a search hid of the connectors this visit has tried to
+ * connect mounted out of sight, so that how a Connect ends is still announced.
+ */
+function UnseenRows(props: {
+  readonly entries: readonly Entry[];
+  readonly found: readonly Entry[];
+  readonly of: readonly string[];
+}): ReactNode {
+  const shown = new Set(props.found.map(({ key }) => key));
+  return props.entries.map(({ key, row }) =>
+    row === null || shown.has(key) || !props.of.includes(key) ? null : (
+      <div key={key} hidden data-connector={key}>
+        {row.content}
+      </div>
+    ),
+  );
+}
+
+/**
+ * The open part, the category of what can be added, and how many connectors
+ * each part holds, whatever is searched for.
+ */
+function useListParts(
+  entries: readonly Entry[],
+  offersServices: boolean,
+  saved: number,
+): {
+  readonly open: ListPart | null;
+  readonly onOpen: (part: ListPart) => void;
+  readonly category: ConnectorCategory;
+  readonly onCategory: (category: ConnectorCategory) => void;
+  readonly yours: number;
+  readonly toAdd: number;
+} {
+  const [followed, setFollowed] = useState(UNREAD_LIST);
+  const [category, setCategory] = useState<ConnectorCategory>(null);
+  const rows = entries.flatMap(({ key, row }) =>
+    row === null ? [] : [{ key, attempt: row.attempt }],
+  );
+  const open = followContents(followed, {
+    read: offersServices,
+    rows: new Set(rows.map(({ key }) => key)),
+    attempts: new Map(
+      rows.flatMap(({ key, attempt }) =>
+        attempt === null ? [] : [[key, attempt] as const],
+      ),
+    ),
+    saved,
+  });
+  if (open !== followed) {
+    setFollowed(open);
+    // The tile that opened the part must be in sight in it.
+    const hidesTile = entries.some(
+      (entry) =>
+        entry.row === null &&
+        entry.category !== category &&
+        followed.contents.rows.has(entry.key),
+    );
+    if (followed.part === "yours" && open.part === "add" && hidesTile)
+      setCategory(null);
+  }
+  return {
+    open: open.part,
+    onOpen: (part) => setFollowed(pressPart(open, part)),
+    category,
+    onCategory: setCategory,
+    yours: rows.length,
+    toAdd: offersServices ? entries.length - rows.length : 0,
+  };
+}
+
+function ServiceTiles(props: {
+  readonly tiles: readonly Entry[];
+  readonly held: boolean;
+  readonly onSearch: (value: string) => void;
+}): ReactNode {
+  return props.tiles
+    .toSorted(
+      (first, second) => serviceIndex(first.key) - serviceIndex(second.key),
+    )
+    .map(({ key, name, connect }) => (
+      <ConnectorTile
+        key={key}
+        connector={key}
+        name={name}
+        held={props.held}
+        onPress={
+          connect === null
+            ? null
+            : (tile) => {
+                // Its row must be in sight, whatever was searched for. Where
+                // a key is asked for first there is no row yet, and
+                // cancelling goes back to this tile.
+                if (key !== "square") props.onSearch("");
+                connect(tile);
+              }
+        }
+      />
+    ));
 }
 
 /** GitHub by itself, for a page that couldn't read the other connectors. */
@@ -226,7 +341,7 @@ function EntryRow(props: {
   return (
     <ConnectorRow
       connector={connector}
-      connecting={row.connecting}
+      connecting={row.attempt !== null && row.attempt !== "failed"}
       connected={row.connected}
     >
       {row.content}
@@ -286,9 +401,8 @@ function listingEntry(
       ...entry,
       row: {
         rank: NEEDS_THE_PERSON,
-        connecting: true,
+        attempt: "adding",
         connected: false,
-        attempted: true,
         content: <AddingConnector name={name} catalogueId={catalogueId} />,
       },
     };
@@ -298,9 +412,8 @@ function listingEntry(
       ...entry,
       row: {
         rank: NEEDS_THE_PERSON,
-        connecting: !failed,
+        attempt: attemptPhase(shown),
         connected,
-        attempted: true,
         content: failed ? (
           <ConnectorAttemptFailed {...identity} />
         ) : (
@@ -316,9 +429,8 @@ function listingEntry(
     ...entry,
     row: {
       rank: asked ? NEEDS_THE_PERSON : standingRank(standing),
-      connecting: false,
+      attempt: null,
       connected,
-      attempted: false,
       content: <SettledConnector listing={listing} page={page} />,
     },
   };
@@ -367,7 +479,6 @@ function githubEntry(
       (server) => connectorConfigured(server) || connectorSwitchedOff(server),
     );
   const category = serviceCategory(GITHUB);
-  const connecting = attempt !== null && attempt.state.kind !== "failed";
   return {
     key: GITHUB,
     name: "GitHub",
@@ -388,9 +499,8 @@ function githubEntry(
               attempt !== null || (holds && !connected)
                 ? NEEDS_THE_PERSON
                 : SETTLED,
-            connecting,
+            attempt: attempt === null ? null : attemptPhase(attempt),
             connected,
-            attempted: attempt !== null,
             content: (
               <GithubListRow
                 page={page}

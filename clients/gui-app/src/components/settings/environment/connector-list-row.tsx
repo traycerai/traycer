@@ -45,6 +45,10 @@ export function ConnectorRow(props: {
       data-connector={props.connector}
       tabIndex={-1}
       className={cn("min-w-0 outline-none", fresh && "connector-row-connected")}
+      // Left on, it would play again each time the row's part is opened.
+      onAnimationEnd={(event) => {
+        if (event.target === event.currentTarget) setFresh(false);
+      }}
     >
       {props.children}
     </li>

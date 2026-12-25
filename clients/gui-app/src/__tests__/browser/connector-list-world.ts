@@ -50,6 +50,15 @@ interface CustomServer {
   on: boolean;
 }
 
+const newServerSchema = z.object({
+  name: z.string().optional(),
+  url: z.string().nullish(),
+  command: z.string().nullish(),
+  args: z.array(z.string()).optional(),
+  authType: z.enum(["NO_AUTH", "PAT", "OAUTH"]).optional(),
+  pat: z.string().nullish(),
+});
+
 /** What an attempt's request is answered with: a result, a refusal, or nothing yet. */
 export type AttemptAnswer =
   | {
@@ -98,6 +107,8 @@ export function githubAccount(
 export class ConnectorListWorld {
   private readonly services = new Map<string, ServiceState>();
   private readonly customs: CustomServer[] = [];
+  /** Removed custom servers, by place: the others keep their ids. */
+  private readonly removed = new Set<number>();
   private readonly bots = new Map<string, number>();
   private readonly answers = new Map<string, AttemptAnswer>();
   /** Each attempt's provider, and what its status read answers once it ended. */
@@ -106,6 +117,8 @@ export class ConnectorListWorld {
   private phase = 1;
   accounts: GithubConnectorAccount[] = [];
   countsBots = true;
+  /** Whether the services can be read, so any can be offered. */
+  readsServices = true;
   /** Whether one browser trip can collect a service's two approvals. */
   oneTrip = true;
   differs: string | null = null;
@@ -159,6 +172,11 @@ export class ConnectorListWorld {
     this.end(id);
   }
 
+  /** An attempt that an earlier opening of the page began. */
+  resume(attemptId: string, provider: string): void {
+    this.attempts.set(attemptId, provider);
+  }
+
   /** Ends the latest attempt with only `id`'s tools connected. */
   finishTools(id: string): void {
     this.service(id).tools = "connected";
@@ -207,6 +225,9 @@ export class ConnectorListWorld {
     if (request.method === "GET") return this.read(route);
     this.requests.push(`${request.method} ${route}`);
     if (route === "mcp-servers") return this.saveServer(request.body);
+    if (route === "mcp-servers/check") return this.check(request.body);
+    const removal = this.remove(request.method, route);
+    if (removal !== null) return removal;
     if (route === "items/mcp_server")
       return jsonEnvironmentAnswer({
         item: null,
@@ -216,14 +237,105 @@ export class ConnectorListWorld {
     return new Promise(() => undefined);
   }
 
-  /** A tools service's server is saved before the browser opens. */
+  /** An address with "oauth" in it signs in in the browser, any other not. */
+  private check(body: unknown): EnvironmentTransportAnswer {
+    const sent = z
+      .object({
+        url: z.string(),
+        key: z.string().optional(),
+        secretId: z.string().optional(),
+        headers: z.record(z.string(), z.string()).optional(),
+      })
+      .parse(body);
+    const credentials =
+      sent.key !== undefined ||
+      sent.secretId !== undefined ||
+      Object.keys(sent.headers ?? {}).length > 0;
+    return jsonEnvironmentAnswer({
+      signIn: sent.url.includes("oauth") ? "browser" : "none",
+      name: null,
+      accepted: credentials ? true : null,
+      tools: 3,
+    });
+  }
+
+  /** A tools service's server is saved before the browser opens, or with its key. */
   private saveServer(body: unknown): EnvironmentTransportAnswer {
-    const saved = z.object({ url: z.string() }).parse(body);
+    const saved = newServerSchema.parse(body);
     const id = CONNECTOR_CATALOGUE.find((entry) => entry.url === saved.url)?.id;
-    if (id === undefined) return { status: 400, text: "{}" };
+    if (id === undefined) return this.saveCustom(saved);
     const service = this.service(id);
     service.saved = true;
+    if (saved.pat !== null && saved.pat !== undefined)
+      service.tools = "connected";
     return jsonEnvironmentAnswer({ server: this.serviceServer(id, service) });
+  }
+
+  private saveCustom(
+    saved: z.infer<typeof newServerSchema>,
+  ): EnvironmentTransportAnswer {
+    const authType = saved.authType ?? "NO_AUTH";
+    const server = {
+      name: saved.name ?? "Custom",
+      url: saved.url ?? null,
+      command: saved.command ?? null,
+      args: saved.args ?? [],
+      authType,
+      signedIn: authType !== "OAUTH",
+      on: true,
+    };
+    this.customs.push(server);
+    return jsonEnvironmentAnswer({
+      server: this.customServer(server, this.customs.length - 1),
+    });
+  }
+
+  /** A connected service's Disconnect, or a custom server's Remove. */
+  private remove(
+    method: string,
+    route: string,
+  ): EnvironmentTransportAnswer | null {
+    const [kind, subject, operation] = route.split("/");
+    if (kind === "connector-services" && operation === "disconnect") {
+      const service = this.service(subject);
+      service.tools = service.tools === null ? null : "disconnected";
+      service.events = service.events === null ? null : "disconnected";
+      service.saved = false;
+      this.bots.delete(subject);
+      return jsonEnvironmentAnswer({ status: "disconnected" });
+    }
+    if (
+      kind === "mcp-servers" &&
+      method === "POST" &&
+      operation === "disconnect"
+    ) {
+      const id = [...this.services.keys()].find(
+        (each) => numbered("33333333", serviceIndex(each)) === subject,
+      );
+      if (id !== undefined) {
+        const service = this.service(id);
+        service.tools = "disconnected";
+        service.saved = false;
+        return jsonEnvironmentAnswer({
+          server: this.serviceServer(id, service),
+        });
+      }
+      const at = this.customs.findIndex(
+        (_, each) => numbered("44444444", each + 1) === subject,
+      );
+      if (at === -1) return null;
+      this.customs[at].signedIn = false;
+      return jsonEnvironmentAnswer({
+        server: this.customServer(this.customs[at], at),
+      });
+    }
+    if (method !== "DELETE" || kind !== "mcp-servers") return null;
+    const index = this.customs.findIndex(
+      (_, at) => numbered("44444444", at + 1) === subject,
+    );
+    if (index === -1) return null;
+    this.removed.add(index);
+    return jsonEnvironmentAnswer({ deleted: true });
   }
 
   private service(id: string): ServiceState {
@@ -241,6 +353,7 @@ export class ConnectorListWorld {
   private read(route: string): EnvironmentTransportAnswer | null {
     switch (route) {
       case "connector-services":
+        if (!this.readsServices) return { status: 500, text: "{}" };
         return jsonEnvironmentAnswer({
           connectors: [
             this.githubAnswer(),
@@ -257,8 +370,8 @@ export class ConnectorListWorld {
             ...[...this.services].flatMap(([id, service]) =>
               service.saved ? [this.serviceServer(id, service)] : [],
             ),
-            ...this.customs.map((server, index) =>
-              this.customServer(server, index),
+            ...this.customs.flatMap((server, index) =>
+              this.removed.has(index) ? [] : [this.customServer(server, index)],
             ),
           ],
         });
@@ -271,7 +384,7 @@ export class ConnectorListWorld {
                 : [],
             ),
             ...this.customs.flatMap((server, index) =>
-              server.on
+              server.on && !this.removed.has(index)
                 ? [this.item(server.name, numbered("44444444", index + 1))]
                 : [],
             ),

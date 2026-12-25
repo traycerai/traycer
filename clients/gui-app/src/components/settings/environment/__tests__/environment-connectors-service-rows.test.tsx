@@ -584,7 +584,6 @@ function themedMarks(row: HTMLElement): { light: string; dark: string } {
 const MARK_FORMATS: Readonly<Record<string, (bytes: Buffer) => boolean>> = {
   svg: (bytes) => /<svg[\s>]/u.test(bytes.toString("utf8")),
   png: (bytes) => bytes.subarray(0, 4).toString("latin1") === "\x89PNG",
-  jpg: (bytes) => bytes.subarray(0, 3).toString("latin1") === "\xff\xd8\xff",
   ico: (bytes) => bytes.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0])),
 };
 

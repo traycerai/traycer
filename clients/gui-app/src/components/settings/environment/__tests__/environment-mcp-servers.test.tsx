@@ -1858,6 +1858,8 @@ describe("The MCP servers page", () => {
       expect(
         await screen.findByText(
           (_content, element) => element?.textContent === `${line} · ${link}`,
+          // With nothing to add, the line is all the section says.
+          { selector: "p" },
         ),
       ).toBeTruthy();
       expect(screen.getByRole("button", { name: link })).toBeTruthy();

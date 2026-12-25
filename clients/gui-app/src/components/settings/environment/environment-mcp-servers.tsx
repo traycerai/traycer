@@ -597,6 +597,7 @@ function ConnectorWriteDialogs(props: {
   readonly fallback: NewTokenConnector | null;
   readonly combined: RenderedConnectorRows;
   readonly listed: readonly ConfigurationConnectorServer[];
+  readonly onTokenSaved: () => void;
   readonly onCloseFallback: () => void;
   readonly editingToken: ExistingTokenConnector | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
@@ -631,7 +632,7 @@ function ConnectorWriteDialogs(props: {
           returnFocusTo={props.fallback.opener}
           notice={props.fallback.failed?.line ?? null}
           fence={renderedAbsenceFence(props.combined, props.fallback.entry.id)}
-          onSaved={() => props.onIssue(null)}
+          onSaved={props.onTokenSaved}
           onClose={props.onCloseFallback}
         />
       ) : null}
@@ -801,6 +802,8 @@ function EnvironmentMcpServers({
     useState<ExistingTokenConnector | null>(null);
   const disconnectSlot = useWriteSlot<"disconnect">();
   const [search, setSearch] = useState("");
+  /** How many connectors this page's forms have saved. */
+  const [saved, setSaved] = useState(0);
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const [connectRefusal, setConnectRefusal] =
     useState<SavedConnectRefusal | null>(null);
@@ -925,7 +928,7 @@ function EnvironmentMcpServers({
     return connectorServicesGate({
       github:
         visit === undefined ? (
-          <ConnectorList>
+          <ConnectorList settled>
             <GithubMessage message={github.message} />
             <GithubAlone page={rowPage} github={githubListing} />
           </ConnectorList>
@@ -1387,11 +1390,17 @@ function EnvironmentMcpServers({
           }),
         );
         setSearch("");
+        setSaved((count) => count + 1);
       }}
       onCloseAdding={() => setAdding(null)}
       fallback={dialogs.fallback}
       combined={combined}
       listed={query.data}
+      onTokenSaved={() => {
+        setIssue(null);
+        setSearch("");
+        setSaved((count) => count + 1);
+      }}
       onCloseFallback={() => {
         setFallback(null);
         setConnectRefusal(null);
@@ -1483,7 +1492,7 @@ function EnvironmentMcpServers({
         />
       }
     >
-      <ConnectorList>
+      <ConnectorList settled={connectorListSettled(writing, services, query)}>
         {connectFeedback}
         <ConfigurationWriteFeedback issue={issue} />
         <GithubMessage message={github.message} />
@@ -1501,6 +1510,7 @@ function EnvironmentMcpServers({
           github={githubListing}
           addingKey={addingKey}
           offersServices={!combinedUnavailable}
+          saved={saved}
           search={search}
           onSearch={setSearch}
           onAddCustom={onAddCustom}
@@ -1508,6 +1518,18 @@ function EnvironmentMcpServers({
         {writeDialogs}
       </ConnectorList>
     </McpPage>
+  );
+}
+
+function connectorListSettled(
+  writing: boolean,
+  services: Pick<ConnectorServicesResult, "fetchStatus">,
+  serverList: Pick<UseQueryResult, "fetchStatus">,
+): boolean {
+  return (
+    !writing &&
+    services.fetchStatus === "idle" &&
+    serverList.fetchStatus === "idle"
   );
 }
 

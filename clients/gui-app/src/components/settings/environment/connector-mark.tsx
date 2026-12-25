@@ -232,7 +232,7 @@ export function ConnectorMarkImage(props: {
   ) : (
     <MarkOnGround
       found={found}
-      className={cn(props.className, "rounded-[22%]")}
+      className={cn("shrink-0", props.className, "rounded-[22%]")}
     />
   );
 }

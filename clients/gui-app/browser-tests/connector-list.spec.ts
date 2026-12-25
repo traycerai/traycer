@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture } from "./support/fixtures.ts";
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
@@ -12,31 +12,59 @@ declare global {
         },
       ) => void;
       readonly finish: (id: string, account: string, bots: number) => void;
+      readonly connect: (id: string) => void;
+      readonly attempts: () => readonly string[];
+      readonly rereadPage: () => Promise<void>;
     };
   }
 }
 
 const CUSTOM = "server:44444444-0000-4000-8000-00000000000";
 
-/** The real Connectors page with `scene` connected. */
-async function open(page: Page, scene: string): Promise<void> {
-  await page.goto(`${fixture("connector-list")}?scene=${scene}`);
+const region = (page: Page): Locator =>
+  page.getByRole("region", { name: "Connectors" });
+
+const tab = (page: Page, name: RegExp): Locator =>
+  page.getByRole("tab", { name });
+const yoursTab = (page: Page): Locator => tab(page, /^Your connectors/);
+const addTab = (page: Page): Locator => tab(page, /^Add a connector/);
+const heading = (page: Page, name: RegExp): Locator =>
+  page.getByRole("heading", { name });
+
+/** Waits for the list: its switch, or the heading a lone part has. */
+async function ready(page: Page): Promise<void> {
   await expect(
-    page.getByRole("heading", { name: /^Add a connector/ }),
+    yoursTab(page)
+      .or(heading(page, /^(Your connectors|Add a connector)/))
+      .first(),
   ).toBeVisible({ timeout: 30_000 });
 }
 
-/** The connectors of the list under `heading`, top to bottom. */
-function listed(page: Page, heading: RegExp): Locator {
-  return page
-    .getByRole("region", { name: "Connectors" })
-    .locator(":scope > div")
-    .filter({ has: page.getByRole("heading", { name: heading }) })
-    .locator(":scope > ul > li");
+/** The real Connectors page with `scene` connected. */
+async function open(page: Page, scene: string): Promise<void> {
+  await page.goto(`${fixture("connector-list")}?scene=${scene}`);
+  await ready(page);
 }
 
-const rows = (page: Page): Locator => listed(page, /^Your connectors/);
-const tiles = (page: Page): Locator => listed(page, /^Add a connector/);
+/** The connectors of one part of the list, open or not, top to bottom. */
+function listed(page: Page, part: "yours" | "add"): Locator {
+  return region(page).locator(
+    `[data-slot=tabs-content][id$="-content-${part}"] > div > ul > li`,
+  );
+}
+
+const rows = (page: Page): Locator => listed(page, "yours");
+const tiles = (page: Page): Locator => listed(page, "add");
+
+/** The part on screen, by the switch. */
+async function expectOpen(page: Page, part: "yours" | "add"): Promise<void> {
+  const [on, off] =
+    part === "yours"
+      ? [yoursTab(page), addTab(page)]
+      : [addTab(page), yoursTab(page)];
+  await expect(on).toHaveAttribute("aria-selected", "true");
+  await expect(off).toHaveAttribute("aria-selected", "false");
+}
 
 async function ids(list: Locator): Promise<(string | null)[]> {
   return list.evaluateAll((items) =>
@@ -117,6 +145,7 @@ test("the category filter leaves the rows alone", async ({ page }) => {
   await expect(rows(page)).toHaveCount(6);
   const before = await ids(rows(page));
 
+  await addTab(page).click();
   await page.getByRole("button", { name: "Data", exact: true }).click();
 
   await expect(connector(page, "gitlab")).toHaveCount(0);
@@ -128,6 +157,7 @@ test("a search looks through rows and tiles, past the category", async ({
   page,
 }) => {
   await open(page, "settled");
+  await addTab(page).click();
   await page.getByRole("button", { name: "Data", exact: true }).click();
 
   await search(page).fill("git");
@@ -152,18 +182,23 @@ for (const width of [320, 390, 768, 1280]) {
     await open(page, "settled");
     await expect(buttonIn(page, "slack", "3 bots")).toBeVisible();
 
-    const beyond = await page.evaluate(() => ({
-      page:
-        document.documentElement.scrollWidth -
-        document.documentElement.clientWidth,
-      connectors: [...document.querySelectorAll("li[data-connector] *")]
-        .filter((element) => {
-          const box = element.getBoundingClientRect();
-          return box.width > 0 && box.right > window.innerWidth + 0.5;
-        })
-        .map((element) => element.textContent),
-    }));
-    expect(beyond).toEqual({ page: 0, connectors: [] });
+    // The page's own pane scrolls, not the document.
+    for (const part of [yoursTab(page), addTab(page)]) {
+      await part.click();
+      const beyond = await page.evaluate(() => {
+        const main = document.querySelector("main");
+        return {
+          page: main === null ? null : main.scrollWidth - main.clientWidth,
+          connectors: [...document.querySelectorAll("li[data-connector] *")]
+            .filter((element) => {
+              const box = element.getBoundingClientRect();
+              return box.width > 0 && box.right > window.innerWidth + 0.5;
+            })
+            .map((element) => element.textContent),
+        };
+      });
+      expect(beyond).toEqual({ page: 0, connectors: [] });
+    }
   });
 }
 
@@ -319,3 +354,600 @@ test("closing a dialog gives focus back to what opened it", async ({
   await page.keyboard.press("Escape");
   await expect(add).toBeFocused();
 });
+
+/** The count the switch, or a lone heading, gives a part. */
+async function expectCounts(page: Page, yours: number): Promise<void> {
+  await expect(rows(page)).toHaveCount(yours);
+  await expect(yoursTab(page)).toHaveAccessibleName(
+    `Your connectors ${String(yours)}`,
+  );
+  const toAdd = await tiles(page).count();
+  await expect(addTab(page)).toHaveAccessibleName(
+    `Add a connector ${String(toAdd)}`,
+  );
+}
+
+test("opens on your connectors, counting both parts whole", async ({
+  page,
+}) => {
+  await open(page, "twelve");
+
+  await expectOpen(page, "yours");
+  await expectCounts(page, 12);
+  await expect(connector(page, "gitlab")).toBeHidden();
+  await expect(page.getByRole("group", { name: "Category" })).toHaveCount(0);
+
+  const whole = await addTab(page).textContent();
+  await addTab(page).click();
+  await page.getByRole("button", { name: "Data", exact: true }).click();
+
+  await expect(connector(page, "gitlab")).toHaveCount(0);
+  await expect(addTab(page)).toHaveText(whole ?? "");
+});
+
+test("with nothing of one's own, those to add show alone", async ({ page }) => {
+  await open(page, "empty");
+
+  await expect(page.getByRole("tablist")).toHaveCount(0);
+  await expect(heading(page, /^Add a connector/)).toBeVisible();
+  await expect(heading(page, /^Your connectors/)).toHaveCount(0);
+  const whole = await heading(page, /^Add a connector/).textContent();
+
+  await page.getByRole("button", { name: "Data", exact: true }).click();
+
+  await expect(connector(page, "gitlab")).toHaveCount(0);
+  await expect(heading(page, /^Add a connector/)).toHaveText(whole ?? "");
+});
+
+for (const [scene, when] of [
+  ["all", "nothing is left to add"],
+  ["unreadServices", "the services can't be read"],
+]) {
+  test(`your connectors show alone when ${when}`, async ({ page }) => {
+    await open(page, scene);
+
+    await expect(heading(page, /^Your connectors/)).toBeVisible();
+    await expect(page.getByRole("tablist")).toHaveCount(0);
+    await expect(heading(page, /^Add a connector/)).toHaveCount(0);
+    await expect(rows(page).first()).toBeVisible();
+    await expect(heading(page, /^Your connectors/)).toHaveText(
+      `Your connectors ${String(await rows(page).count())}`,
+    );
+  });
+}
+
+test("the switch steps aside for a search and comes back as it was", async ({
+  page,
+}) => {
+  await open(page, "settled");
+  await addTab(page).click();
+
+  await search(page).fill("git");
+
+  await expect(page.getByRole("tablist")).toHaveCount(0);
+  await expect(page.getByRole("tabpanel")).toHaveCount(0);
+  await expect(heading(page, /^Your connectors/)).toHaveText(
+    "Your connectors 1",
+  );
+  await expect(heading(page, /^Add a connector/)).toHaveText(
+    "Add a connector 1",
+  );
+  await expect(connector(page, "github")).toBeVisible();
+  await expect(connector(page, "gitlab")).toBeVisible();
+
+  await search(page).fill("");
+
+  await expectOpen(page, "add");
+  await expectCounts(page, 6);
+});
+
+test("the switch is a tab list the arrow keys move along", async ({ page }) => {
+  await open(page, "settled");
+  await expect(
+    page.getByRole("tabpanel", { name: /^Your connectors/ }),
+  ).toBeVisible();
+
+  await yoursTab(page).focus();
+  await page.keyboard.press("ArrowRight");
+
+  await expect(addTab(page)).toBeFocused();
+  await expectOpen(page, "add");
+  await expect(
+    page.getByRole("tabpanel", { name: /^Add a connector/ }),
+  ).toBeVisible();
+  await expect(page.getByRole("tabpanel")).toHaveCount(1);
+
+  // One stop: Tab leaves the switch, and Shift+Tab comes back to the open tab.
+  await page.keyboard.press("Tab");
+  await expect(page.locator("[role=tablist] :focus")).toHaveCount(0);
+  await page.keyboard.press("Shift+Tab");
+  await expect(addTab(page)).toBeFocused();
+
+  await page.keyboard.press("ArrowLeft");
+  await expect(yoursTab(page)).toBeFocused();
+  await expectOpen(page, "yours");
+});
+
+test("a pressed tile opens your connectors on its row", async ({ page }) => {
+  await open(page, "settled");
+  await addTab(page).click();
+
+  await connectByKeyboard(page, "linear", "Linear");
+
+  await expectOpen(page, "yours");
+  await expectFocusIn(page, "linear");
+  await expect(connector(page, "linear")).toBeInViewport();
+});
+
+for (const [address, how] of [
+  ["https://none.example/mcp", "with no sign-in"],
+  ["https://oauth.example/mcp", "that signs in in the browser"],
+]) {
+  test(`saving a custom connector ${how} opens your connectors`, async ({
+    page,
+  }) => {
+    await open(page, "settled");
+    await addTab(page).click();
+    await page.getByRole("button", { name: "Add custom", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Address or command").fill(address);
+    await dialog.getByLabel("Address or command").press("Tab");
+    await dialog.getByLabel("Name", { exact: true }).fill("Widgets");
+
+    await dialog.getByRole("button", { name: /^(Add|Connect)$/ }).click();
+
+    // A browser sign-in leaves for the browser; a save ends with a dialog.
+    if (address.includes("oauth"))
+      await expect(dialog.getByRole("status")).toContainText(
+        "Finish signing in to Widgets",
+      );
+    else await finishDialog(page, /connected/);
+    // The dialog still holds the page, so the tab is read without its role.
+    await expect(page.locator("[role=tab][aria-selected=true]")).toContainText(
+      "Your connectors",
+    );
+    await expect(connector(page, `${CUSTOM}3`)).toBeVisible();
+    if (address.includes("oauth"))
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  });
+}
+
+/** A save ends with a dialog that says so; the person closes it with Done. */
+async function finishDialog(page: Page, title: RegExp): Promise<void> {
+  const done = page.getByRole("dialog", { name: title });
+  await expect(done).toBeVisible();
+  await done.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+}
+
+test("saving a key opens your connectors", async ({ page }) => {
+  await open(page, "settled");
+  await addTab(page).click();
+  await buttonIn(page, "square", "Connect Square").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("textbox", { name: "API key" }).fill("a-square-key");
+
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+
+  await finishDialog(page, /^Square connected/);
+  await expectOpen(page, "yours");
+  await expect(rows(page).and(connector(page, "square"))).toBeVisible();
+  await expect(connector(page, "square").locator("button:focus")).toHaveCount(
+    1,
+  );
+});
+
+test("cancelling a key returns to a tile the press did not focus", async ({
+  page,
+}) => {
+  await open(page, "empty");
+  const tile = buttonIn(page, "square", "Connect Square");
+  // WebKit does not focus a button that is clicked.
+  await tile.dispatchEvent("pointerdown");
+  await tile.dispatchEvent("click");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await page.evaluate(async () => {
+    window.__connectorList?.connect("notion");
+    await window.__connectorList?.rereadPage();
+  });
+  // The dialog still holds the page, so the tab is read without its role.
+  await expect(page.locator("[role=tab]").first()).toContainText("1");
+
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  await expect(tile).toBeFocused();
+});
+
+test("cancelling a key found by a search returns to its tile in sight", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await open(page, "settled");
+  await addTab(page).click();
+  await region(page).getByRole("button", { name: "Data", exact: true }).click();
+  await search(page).fill("square");
+  const tile = buttonIn(page, "square", "Connect Square");
+  await tile.click();
+
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+
+  await expect(search(page)).toHaveValue("square");
+  await expect(tile).toBeFocused();
+  await expect(tile).toBeInViewport({ ratio: 1 });
+});
+
+/** Begins to connect Sentry, then opens the page again as `back` ended it. */
+async function comeBack(
+  page: Page,
+  scene: string,
+  back: "connected" | "refused",
+): Promise<void> {
+  await page.goto(`${fixture("connector-list")}?scene=${scene}&back=waiting`);
+  await ready(page);
+  if ((await addTab(page).count()) > 0) await addTab(page).click();
+  await connectByKeyboard(page, "sentry", "Sentry");
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__connectorList?.attempts().length ?? 0),
+    )
+    .toBe(1);
+  await page.goto(`${fixture("connector-list")}?scene=${scene}&back=${back}`);
+  await ready(page);
+}
+
+test("coming back from a sign-in opens your connectors", async ({ page }) => {
+  await comeBack(page, "empty", "connected");
+
+  await expect(buttonIn(page, "sentry", "More for Sentry")).toBeVisible();
+  await expectOpen(page, "yours");
+});
+
+test("a sign-in that didn't connect opens on your connectors", async ({
+  page,
+}) => {
+  await comeBack(page, "one", "refused");
+
+  await expect(buttonIn(page, "sentry", "Dismiss")).toBeVisible();
+  await expectOpen(page, "yours");
+});
+
+for (const [gesture, give] of [
+  [
+    "a failed Connect is dismissed",
+    async (page: Page) => {
+      await refuse(page);
+      await buttonIn(page, "sentry", "Dismiss").press("Enter");
+    },
+  ],
+  [
+    "a Connect is cancelled",
+    async (page: Page) => {
+      await buttonIn(page, "sentry", "Cancel").press("Enter");
+    },
+  ],
+] as const) {
+  test(`when ${gesture}, its tile is shown again with focus`, async ({
+    page,
+  }) => {
+    await open(page, "one");
+    await addTab(page).click();
+    await connectByKeyboard(page, "sentry", "Sentry");
+
+    await give(page);
+
+    await expect(buttonIn(page, "sentry", "Connect Sentry")).toBeFocused();
+    await expectOpen(page, "add");
+  });
+}
+
+for (const [connector_, category] of [
+  ["outside", "All"],
+  ["inside", "Data"],
+] as const) {
+  test(`cancelling a searched Connect ${connector_} the category leaves ${category} chosen`, async ({
+    page,
+  }) => {
+    const [id, name] =
+      connector_ === "outside"
+        ? ["gitlab", "GitLab"]
+        : ["supabase", "Supabase"];
+    await open(page, "one");
+    await addTab(page).click();
+    await page.getByRole("button", { name: "Data", exact: true }).click();
+    await search(page).fill(name);
+    await connectByKeyboard(page, id, name);
+
+    await buttonIn(page, id, "Cancel").press("Enter");
+
+    await expect(buttonIn(page, id, `Connect ${name}`)).toBeFocused();
+    await expectOpen(page, "add");
+    await expect(
+      page.getByRole("button", { name: category, exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+}
+
+test("a person's press stays when the Connect they left ends", async ({
+  page,
+}) => {
+  await open(page, "one");
+  await addTab(page).click();
+  await connectByKeyboard(page, "slack", "Slack");
+  await addTab(page).click();
+
+  await page.evaluate(() => {
+    window.__connectorList?.finish("slack", "Acme", 3);
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  await expect(yoursTab(page)).toHaveAccessibleName("Your connectors 2");
+  await expect(region(page).locator("+ [role=status]")).toContainText("Slack");
+  await expect(buttonIn(page, "slack", "More for Slack")).toHaveCount(0);
+  await expectOpen(page, "add");
+});
+
+test("a Connect that ends while a search hides its row is still announced", async ({
+  page,
+}) => {
+  await open(page, "one");
+  await addTab(page).click();
+  await connectByKeyboard(page, "slack", "Slack");
+  await search(page).fill("linear");
+  await expect(connector(page, "slack")).toHaveCount(0);
+
+  await page.evaluate(() => {
+    window.__connectorList?.finish("slack", "Acme", 3);
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  await expect(region(page).locator("+ [role=status]")).toHaveText(
+    "Slack: Connected · Acme",
+  );
+  await expect(connector(page, "slack")).toHaveCount(0);
+});
+
+test("a connector that appears by itself leaves those to add open", async ({
+  page,
+}) => {
+  await open(page, "empty");
+
+  await page.evaluate(async () => {
+    window.__connectorList?.connect("notion");
+    await window.__connectorList?.rereadPage();
+  });
+
+  await expectOpen(page, "add");
+  await expect(yoursTab(page)).toHaveAccessibleName("Your connectors 1");
+});
+
+/** Chooses `name` in the connector's ⋯ and confirms what it asks. */
+async function end(
+  page: Page,
+  id: string,
+  more: string,
+  name: "Disconnect" | "Remove",
+): Promise<void> {
+  await buttonIn(page, id, `More for ${more}`).press("Enter");
+  await item(page, name).press("Enter");
+  await page
+    .getByRole("dialog")
+    .or(page.getByRole("alertdialog"))
+    .getByRole("button", { name: new RegExp(`^${name}`) })
+    .press("Enter");
+}
+
+test("disconnecting with others left goes to your connectors' tab", async ({
+  page,
+}) => {
+  await open(page, "settled");
+
+  await end(page, "slack", "Slack", "Disconnect");
+
+  await expect(yoursTab(page)).toHaveAccessibleName("Your connectors 5");
+  await expectOpen(page, "yours");
+  await expect(yoursTab(page)).toBeFocused();
+});
+
+test("disconnecting the last one leaves those to add, on its tile", async ({
+  page,
+}) => {
+  await open(page, "slackOnly");
+
+  await end(page, "slack", "Slack", "Disconnect");
+
+  await expect(buttonIn(page, "slack", "Connect Slack")).toBeFocused();
+  await expect(page.getByRole("tablist")).toHaveCount(0);
+  await expect(heading(page, /^Add a connector/)).toBeVisible();
+});
+
+test("removing the last custom connector goes to the first category", async ({
+  page,
+}) => {
+  await open(page, "customOnly");
+
+  await end(page, `${CUSTOM}1`, "Acme files", "Remove");
+
+  await expect(rows(page)).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "All", exact: true }),
+  ).toBeFocused();
+  await expect(page.getByRole("tablist")).toHaveCount(0);
+});
+
+test("disconnecting during a search goes to the tile found", async ({
+  page,
+}) => {
+  await open(page, "settled");
+  await search(page).fill("slack");
+
+  await end(page, "slack", "Slack", "Disconnect");
+
+  await expect(buttonIn(page, "slack", "Connect Slack")).toBeFocused();
+});
+
+test("a row's tint plays once, not again when its part is opened again", async ({
+  page,
+}) => {
+  await open(page, "one");
+  await addTab(page).click();
+  await connectByKeyboard(page, "slack", "Slack");
+  await page.evaluate(() => {
+    window.__connectorList?.finish("slack", "Acme", 3);
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(buttonIn(page, "slack", "More for Slack")).toBeVisible();
+  const row = connector(page, "slack");
+  const playing = (): Promise<number> =>
+    row.evaluate((element) => element.getAnimations().length);
+  await row.evaluate((element) =>
+    Promise.all(element.getAnimations().map((each) => each.finished)),
+  );
+
+  await addTab(page).click();
+  await yoursTab(page).click();
+  await nextFrames(page, 2);
+
+  expect(await playing()).toBe(0);
+});
+
+/** Scrolls the page's pane to its end. */
+async function scrollToEnd(page: Page): Promise<void> {
+  await page.locator("main").evaluate((main) => {
+    main.scrollTop = main.scrollHeight;
+  });
+  await nextFrames(page, 2);
+}
+
+/** The band that keeps the switch: its bottom edge is where the list shows. */
+const bar = (page: Page): Locator => page.getByRole("tablist").locator("..");
+
+/** Whether everything painted inside the band is the band's own. */
+function covers(page: Page): Promise<boolean> {
+  return bar(page).evaluate((band) => {
+    // Nothing shows through a band that paints no colour of its own.
+    const ground = getComputedStyle(band).backgroundColor;
+    if (/^rgba\(.*, 0\)$|^transparent$/.test(ground)) return false;
+    const box = band.getBoundingClientRect();
+    const across = [2, box.width / 4, box.width / 2, box.width - 2];
+    const down = [2, box.height / 2, box.height - 2];
+    return across.every((x) =>
+      down.every((y) =>
+        band.contains(document.elementFromPoint(box.x + x, box.y + y)),
+      ),
+    );
+  });
+}
+
+/** How far below the switch's band `target` starts; negative is under it. */
+async function below(page: Page, target: Locator): Promise<number> {
+  const band = await boxOf(bar(page));
+  return (await boxOf(target)).y - (band.y + band.height);
+}
+
+for (const [width, height] of [
+  [1280, 900],
+  [1280, 500],
+  [390, 844],
+]) {
+  const size = `${String(width)}x${String(height)}`;
+
+  test(`the switch stays in sight and opaque while the list scrolls at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await open(page, "twelve");
+    // Your connectors is taller than every one of these windows.
+    const pane = page.locator("main");
+    expect(
+      await pane.evaluate((main) => main.scrollHeight - main.clientHeight),
+    ).toBeGreaterThan(0);
+    const natural = (await boxOf(bar(page))).y;
+    await scrollToEnd(page);
+
+    // It rides up with the page until it reaches the top, and stays there.
+    const scrolled = await pane.evaluate((main) => main.scrollTop);
+    expect(scrolled).toBeGreaterThan(0);
+    await expect(yoursTab(page)).toBeInViewport({ ratio: 1 });
+    expect((await boxOf(bar(page))).y).toBeCloseTo(
+      Math.max(0, natural - scrolled),
+      0,
+    );
+    expect(await covers(page)).toBe(true);
+
+    // The other part starts at its top at once, and so does this one again.
+    await addTab(page).click();
+    await nextFrames(page, 2);
+    const chips = await below(
+      page,
+      page.getByRole("group", { name: "Category" }),
+    );
+    expect(chips).toBeGreaterThanOrEqual(0);
+    expect(chips).toBeLessThan(24);
+
+    await scrollToEnd(page);
+    await yoursTab(page).click();
+    await nextFrames(page, 2);
+    const first = await below(page, rows(page).first());
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(first).toBeLessThan(24);
+
+    await scrollToEnd(page);
+    await addTab(page).click();
+    await nextFrames(page, 2);
+    const chipsAgain = await below(
+      page,
+      page.getByRole("group", { name: "Category" }),
+    );
+    expect(chipsAgain).toBeGreaterThanOrEqual(0);
+    expect(chipsAgain).toBeLessThan(24);
+  });
+
+  test(`what takes focus is never under the switch at ${size}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await open(page, "twelve");
+    await addTab(page).click();
+    await tiles(page).last().getByRole("button").focus();
+
+    // Backwards, up through every tile and chip, to the switch.
+    const under: string[] = [];
+    let steps = 0;
+    for (; steps < 80; steps += 1) {
+      await page.keyboard.press("Shift+Tab");
+      const found = await page.evaluate(() => {
+        const list = document.querySelector("[role=tablist]");
+        const focused = document.activeElement;
+        if (list === null || focused === null || list.contains(focused))
+          return null;
+        const band = list.parentElement?.getBoundingClientRect().bottom ?? 0;
+        return {
+          name: focused.getAttribute("aria-label") ?? focused.textContent,
+          under: focused.getBoundingClientRect().top < band - 0.5,
+        };
+      });
+      if (found === null) break;
+      if (found.under) under.push(found.name);
+    }
+    expect(under).toEqual([]);
+    expect(steps).toBeGreaterThan(await tiles(page).count());
+    await expect(addTab(page)).toBeFocused();
+
+    // Forwards again, down the whole of your connectors.
+    await yoursTab(page).click();
+    const count = await rows(page).count();
+    const last = rows(page).nth(count - 1);
+    await last.getByRole("button").first().focus();
+    for (let back = 0; back < 40; back += 1) {
+      await page.keyboard.press("Shift+Tab");
+      if ((await page.locator("[role=tablist] :focus").count()) > 0) break;
+      expect(await below(page, page.locator(":focus"))).toBeGreaterThanOrEqual(
+        -0.5,
+      );
+    }
+  });
+}
