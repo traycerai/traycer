@@ -104,6 +104,22 @@ describe("AddServices for a bot in a chat service", () => {
     expect(screen.queryByRole("group")).toBeNull();
   });
 
+  it("folds the tiles again once one of them is pressed", async () => {
+    const user = userEvent.setup();
+    const github = vi.fn();
+    render(
+      tree([{ provider: "github", disabled: false, onPress: github }], true),
+    );
+    const add = screen.getByRole("button", { name: "Add" });
+    await user.click(add);
+
+    await user.click(screen.getByRole("button", { name: "Add to GitHub" }));
+
+    expect(github).toHaveBeenCalledTimes(1);
+    expect(add.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("group")).toBeNull();
+  });
+
   it("folds the tiles when the first chat service arrives", () => {
     const view = render(tree(SERVICES, false));
     expect(screen.getByRole("group", { name: "Add" })).not.toBeNull();
