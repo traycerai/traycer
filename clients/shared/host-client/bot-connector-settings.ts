@@ -11,8 +11,18 @@ import {
   connectorBotAudienceQuerySchema,
   connectorBotAudienceResponseReaderSchema,
   connectorBotAudienceWriteSchema,
+  connectorServiceAudienceQuerySchema,
+  connectorServiceAudienceResponseReaderSchema,
+  connectorServiceAudienceWriteSchema,
   type ConnectorBotAudienceResponse,
+  type ConnectorServiceAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
+import {
+  connectorBotPeopleQuerySchema,
+  connectorBotPeopleResponseReaderSchema,
+  connectorBotPersonRemoveQuerySchema,
+  type ConnectorBotPeopleResponse,
+} from "@traycer/protocol/environment/connector-bot-people";
 import {
   CONNECTOR_BINDING_STALE,
   CONNECTOR_NOT_CONNECTED,
@@ -233,6 +243,22 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: connectorBotAudienceWriteSchema,
   }),
   z.strictObject({
+    op: z.literal("service-audience.get"),
+    query: connectorServiceAudienceQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("service-audience.update"),
+    write: connectorServiceAudienceWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("people.list"),
+    query: connectorBotPeopleQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("people.remove"),
+    query: connectorBotPersonRemoveQuerySchema,
+  }),
+  z.strictObject({
     op: z.literal("picture.get"),
     bot: connectorBotKeySchema,
   }),
@@ -357,6 +383,19 @@ export type BotConnectorSettingsAnswer =
       readonly audience: ConnectorBotAudienceResponse;
     }
   | {
+      readonly op: "service-audience.get";
+      readonly audience: ConnectorServiceAudienceResponse;
+    }
+  | {
+      readonly op: "service-audience.update";
+      readonly audience: ConnectorServiceAudienceResponse;
+    }
+  | {
+      readonly op: "people.list";
+      readonly people: ConnectorBotPeopleResponse["people"];
+    }
+  | { readonly op: "people.remove" }
+  | {
       readonly op: "picture.get";
       readonly picture: ConnectorBotPictureResponse;
     }
@@ -393,6 +432,8 @@ export type BotConnectorSettingsAnswer =
  *                         longer the environment's current one (409).
  *  - `invalid`          — the server will not take this picture: not a PNG it
  *                         accepts, or too large (400, 413 on a picture call).
+ *  - `unsupported`      — an older server, which holds one audience for the
+ *                         whole bot and none for a service (400 on that read).
  *  - `unavailable`      — transport, timeout, 5xx, or an answer this build
  *                         cannot read. Retryable.
  */
@@ -405,6 +446,7 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "not_connected" }
   | { readonly kind: "invalid" }
+  | { readonly kind: "unsupported" }
   | { readonly kind: "unavailable" };
 
 export type BotConnectorSettingsResult =
@@ -634,7 +676,32 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
+    case "service-audience.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "audience",
+        query: request.query,
+        body: null,
+      };
+    case "people.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "people",
+        query: request.query,
+        body: null,
+      };
+    case "people.remove":
+      return {
+        root: "connector-bindings",
+        method: "DELETE",
+        path: "people",
+        query: request.query,
+        body: null,
+      };
     case "audience.update":
+    case "service-audience.update":
       return {
         root: "connector-bindings",
         method: "PUT",
@@ -871,6 +938,23 @@ function answerOf(
         ? { op: "audience.get", audience: parsed.data }
         : { op: "audience.update", audience: parsed.data };
     }
+    case "service-audience.get":
+    case "service-audience.update": {
+      const parsed =
+        connectorServiceAudienceResponseReaderSchema.safeParse(body);
+      if (!parsed.success) return null;
+      return request.op === "service-audience.get"
+        ? { op: "service-audience.get", audience: parsed.data }
+        : { op: "service-audience.update", audience: parsed.data };
+    }
+    case "people.list": {
+      const parsed = connectorBotPeopleResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, people: parsed.data.people }
+        : null;
+    }
+    case "people.remove":
+      return { op: request.op };
     case "picture.get": {
       const parsed = connectorBotPictureResponseReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, picture: parsed.data } : null;
@@ -988,6 +1072,9 @@ function failureOf(
 ): BotConnectorSettingsFailure {
   if ((status === 400 || status === 413) && isPictureCall(request)) {
     return { kind: "invalid" };
+  }
+  if (status === 400 && request.op === "service-audience.get") {
+    return { kind: "unsupported" };
   }
   switch (status) {
     case 401:

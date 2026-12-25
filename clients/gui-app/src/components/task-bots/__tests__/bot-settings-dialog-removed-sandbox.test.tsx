@@ -280,10 +280,6 @@ describe("a bot whose sandbox was removed", () => {
       "Copy @triage_bot",
       "GitHub",
     ]);
-    const audience = await within(channels).findByRole("combobox", {
-      name: "Who can message",
-    });
-    expect(audience.hasAttribute("disabled")).toBe(true);
 
     await user.click(
       within(channels).getByRole("button", { name: "Telegram" }),

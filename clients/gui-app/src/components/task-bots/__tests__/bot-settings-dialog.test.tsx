@@ -477,7 +477,7 @@ describe("a bot's settings dialog, with no Memory field", () => {
     );
   });
 
-  it("keeps Profile fields in order and shows Channels connection and audience controls on their tab", async () => {
+  it("keeps Profile fields in order and shows the Channels connection on its tab", async () => {
     // Signed in, so the Channels section draws.
     signIn(OWNER_ID);
     onTestFinished(signOut);
@@ -505,9 +505,6 @@ describe("a bot's settings dialog, with no Memory field", () => {
     });
     expect(
       within(channels).getByRole("button", { name: "Connect Slack" }),
-    ).toBeTruthy();
-    expect(
-      within(channels).getByRole("combobox", { name: "Who can message" }),
     ).toBeTruthy();
     expect(within(dialog).queryByText("Runs on")).toBeNull();
   });
