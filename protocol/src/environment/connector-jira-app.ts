@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { connectorBotKeySchema } from "@traycer/protocol/environment/connector-bot-settings";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 
 /**
  * A bot in Jira under its own name. Served beside the channels list, never
@@ -105,3 +106,39 @@ export const jiraAppDisconnectSchema = lazySchema(() =>
   connectorBotKeySchema.extend({ installKey }),
 );
 export type JiraAppDisconnect = z.infer<typeof jiraAppDisconnectSchema>;
+
+const botInJira = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    title: z.string().min(1).max(1_000),
+    /** One this build cannot read counts as absent, as on the usage read. */
+    appearance: chatAppearanceSchema.optional().catch(undefined),
+    /** False: the person sees this bot but can't put it in Jira. */
+    canEdit: z.boolean(),
+    jiraApp: jiraAppStateSchema,
+  }),
+);
+
+/**
+ * GET `/api/connector-bindings/jira-apps?environmentId=`: the environment's
+ * bots this person can see, each with where it stands in Jira. One read fills
+ * the picker and names the bots on Atlassian's row. `available: false` has no
+ * bots: this deployment can't put bots in Jira.
+ */
+export const jiraAppBotsResponseSchema = lazySchema(() =>
+  z.strictObject({
+    available: z.boolean(),
+    bots: z.array(botInJira).max(1_000),
+  }),
+);
+/** Strip additive fields when reading the unversioned session response. */
+export const jiraAppBotsResponseReaderSchema = lazySchema(() =>
+  z.object({
+    available: z.boolean(),
+    bots: z.array(
+      botInJira.strip().extend({
+        jiraApp: jiraAppResponseReaderSchema.shape.jiraApp,
+      }),
+    ),
+  }),
+);
+export type JiraAppBotsResponse = z.infer<typeof jiraAppBotsResponseSchema>;

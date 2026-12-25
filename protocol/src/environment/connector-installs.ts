@@ -465,6 +465,20 @@ const teamsAddUrl = lazySchema(() =>
     hasOrigin(value, "https://teams.microsoft.com"),
   ),
 );
+const jiraBots = lazySchema(() =>
+  z.strictObject({
+    /** Connected ones only, not one that waits for Install. */
+    count: z.number().int().nonnegative(),
+    /** The Jira sites they are in, each once. */
+    siteUrls: z
+      .array(
+        z
+          .url({ protocol: /^https$/, hostname: /^[a-z0-9.-]+$/ })
+          .max(2048),
+      )
+      .max(1_000),
+  }),
+);
 const connectorBaseSchema = lazySchema(() =>
   z.strictObject({
     catalogueId: z.string().min(1),
@@ -473,6 +487,11 @@ const connectorBaseSchema = lazySchema(() =>
     actionSnapshot: connectorServiceActionSnapshotSchema,
     /** Opens Microsoft Teams on adding the app to a team. Teams row only. */
     teamsAddUrl: teamsAddUrl.optional(),
+    /**
+     * Bots in Jira under their own names. Absent while this deployment can't
+     * put bots there. Atlassian row only.
+     */
+    jiraBots: jiraBots.optional(),
   }),
 );
 function hasConsistentConnector(connector: {
@@ -834,6 +853,7 @@ const environmentConnectorSummaryReaderSchema = lazySchema(() =>
         events: eventsReaderSchema.nullable(),
         actionSnapshot: connectorServiceActionSnapshotReaderSchema,
         teamsAddUrl: teamsAddUrl.optional().catch(undefined),
+        jiraBots: jiraBots.strip().optional().catch(undefined),
       })
       .refine(hasConsistentConnector),
     githubSummarySchema
