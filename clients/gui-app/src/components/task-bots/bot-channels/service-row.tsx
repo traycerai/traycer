@@ -199,7 +199,19 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
           <MoreHorizontal aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-auto">
+      <DropdownMenuContent
+        align="end"
+        className="w-auto"
+        onCloseAutoFocus={(event) => {
+          // An action that opened a panel beside the row leaves the focus there.
+          const panel = document.querySelector<HTMLElement>(
+            "[data-channel-submenu]",
+          );
+          if (panel === null) return;
+          event.preventDefault();
+          if (!panel.contains(document.activeElement)) panel.focus();
+        }}
+      >
         {props.actions.map(({ icon: Icon, ...action }, index) => (
           <Fragment key={action.label}>
             {action.destructive && index > 0 ? <DropdownMenuSeparator /> : null}

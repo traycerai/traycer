@@ -54,6 +54,7 @@ export function ChannelSubmenu(props: {
     [anchor, editor],
   );
   const outside = useRef(false);
+  const entered = useRef(false);
   return (
     <Popover
       open
@@ -76,6 +77,19 @@ export function ChannelSubmenu(props: {
         onInteractOutside={(event) => {
           // The dialog taking back a focus this menu lost: the person stayed.
           if (event.defaultPrevented) return;
+          // The dialog's first focus as it opens, and the "⋯" menu that is
+          // still closing, move the focus without the person leaving.
+          if (
+            event.detail.originalEvent.type === "focusin" &&
+            !(
+              entered.current &&
+              event.target instanceof Node &&
+              editor?.contains(event.target)
+            )
+          ) {
+            event.preventDefault();
+            return;
+          }
           // These controls coordinate their own transition with the name
           // check. Dismissing on pointerdown could disable Save before click.
           if (
@@ -102,6 +116,7 @@ export function ChannelSubmenu(props: {
         // check refocuses the name: this menu's own close returns to the row.
         onFocusCapture={() => {
           outside.current = false;
+          entered.current = true;
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
