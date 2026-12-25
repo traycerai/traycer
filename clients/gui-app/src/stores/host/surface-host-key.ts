@@ -5,11 +5,14 @@
  * instance id. Sidebar panels (git-diff, file-tree, new-terminal) all use
  * the view tab id — tab ids are uuid-unique app-wide, so a tab that moves
  * windows keeps its pins. `composer` is the landing composer's placement pin,
- * keyed per WINDOW. `new-conversation` is the in-Epic
- * new-conversation modal's placement pin, keyed per EPIC: it is that Epic's
- * "last created chat's host" memory (recorded on every create, and by its
- * picker), the host analogue of the per-Epic model memory the modal already
- * keeps - see `useEpicConversationPlacement`.
+ * keyed per WINDOW.
+ *
+ * `new-conversation` is where a task's New bot dialog stages a sandbox.
+ * `new-bot` is the pin of that task: the host chosen for its next bot while no
+ * draft has taken it, read by the dialog and by the New bot tab. `in-use`
+ * holds no surface's choice: each entry says one sandbox carries a sent bot
+ * or an unsent draft, so giving up a create never stops it
+ * (`stores/host/in-use-sandboxes.ts`).
  */
 export type SurfaceKind =
   | "git-diff"
@@ -17,7 +20,9 @@ export type SurfaceKind =
   | "new-terminal"
   | "browsers"
   | "composer"
-  | "new-conversation";
+  | "new-conversation"
+  | "new-bot"
+  | "in-use";
 
 export const SURFACE_KEY_SEP = "\u001f";
 

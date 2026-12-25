@@ -467,6 +467,7 @@ import {
   agentGuiListHarnessesUpgradeV91ToV92,
   agentGuiListHarnessesUpgradeV92ToV100,
   agentGuiListHarnessesUpgradeV100ToV101,
+  agentGuiListHarnessesUpgradeV101ToV102,
   agentGuiListHarnessesV10,
   agentGuiListHarnessesV20,
   agentGuiListHarnessesV21,
@@ -482,6 +483,7 @@ import {
   agentGuiListHarnessesV92,
   agentGuiListHarnessesV100,
   agentGuiListHarnessesV101,
+  agentGuiListHarnessesV102,
   agentGuiListModelsV10,
   agentGuiListModelsV11,
   agentGuiListModelsV12,
@@ -15112,7 +15114,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
     // Every minor of major 9 is frozen at the twenty-one ids that release
     // negotiated; the v10 bridges drop what a lower major cannot spell.
     10: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: agentGuiListHarnessesV100,
@@ -15125,6 +15127,13 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
         1: {
           contract: agentGuiListHarnessesV101,
           upgradeFromPreviousVersion: agentGuiListHarnessesUpgradeV100ToV101,
+        },
+        // `canJudge` on the row. A new KEY, stripped for a 10.0 or 10.1 peer
+        // by the within-major re-parse. 10.1 is frozen at
+        // `guiHarnessOptionSchemaV101`.
+        2: {
+          contract: agentGuiListHarnessesV102,
+          upgradeFromPreviousVersion: agentGuiListHarnessesUpgradeV101ToV102,
         },
       },
       downgradePathsFromLatest: {

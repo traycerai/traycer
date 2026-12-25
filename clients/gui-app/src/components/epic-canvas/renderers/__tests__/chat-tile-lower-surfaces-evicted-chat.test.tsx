@@ -53,7 +53,7 @@ import {
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  newConversationSurfaceKey,
+  newBotSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
@@ -1335,7 +1335,7 @@ describe("the composer of an evicted chat the pool serves", () => {
     await waitFor(() =>
       expect(
         useSurfaceHostSelectionStore.getState().selections[
-          newConversationSurfaceKey(source.epicId)
+          newBotSurfaceKey(source.epicId)
         ],
       ).toBe(PERSONAL_SANDBOX_HOST_ID),
     );

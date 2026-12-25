@@ -80,6 +80,13 @@ import {
 /** The task id of each row drawn, in render order. */
 const drawnRows = vi.hoisted((): string[] => []);
 
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 vi.mock("../task-list-row", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../task-list-row")>();
   return {
