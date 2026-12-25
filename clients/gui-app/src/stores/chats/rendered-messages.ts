@@ -828,13 +828,24 @@ function leavesOpen(block: AssistantBlock, request: string): boolean {
     case "subagent":
       return block.status === "streaming";
     case "tool_call": {
-      if (block.status === "streaming") return true;
+      if (block.status === "streaming" || shellRuns(block)) return true;
       const named = block.answersEvent?.messageId ?? request;
       return (block.agentMessageSend ?? null) !== null && named === request;
     }
     default:
       return false;
   }
+}
+
+/** Whether the shell this call started still runs. The call is over at once. */
+function shellRuns({
+  managedCommand,
+}: Extract<AssistantBlock, { readonly type: "tool_call" }>): boolean {
+  return (
+    managedCommand?.event === "started" &&
+    managedCommand.deleted !== true &&
+    managedCommand.lastStatus?.state === "running"
+  );
 }
 
 /** Each turn started on a message, with the message's id before it, in order. */
