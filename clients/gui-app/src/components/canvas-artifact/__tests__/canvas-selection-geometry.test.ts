@@ -53,6 +53,18 @@ function frameAt(parent: Element, rect: CanvasBox): HTMLIFrameElement {
   return frame;
 }
 
+/** To a hundredth of a pixel: what a round corner takes off is irrational. */
+function toHundredths(rect: CanvasBox | null): CanvasBox | null {
+  if (rect === null) return null;
+  const round = (value: number): number => Math.round(value * 100) / 100;
+  return {
+    x: round(rect.x),
+    y: round(rect.y),
+    width: round(rect.width),
+    height: round(rect.height),
+  };
+}
+
 // jsdom's window, which also cuts every rectangle, is 1024 by 768.
 describe("canvasSelectionCaptureRect", () => {
   afterEach(() => {
@@ -163,6 +175,87 @@ describe("canvasSelectionCaptureRect", () => {
       }),
     ).toEqual({ x: 50, y: 50, width: 300, height: 90 });
   });
+
+  it("ends the picture inside a raised panel's round corner", () => {
+    const pane = clippingBoxAt(document.body, {
+      x: 0,
+      y: 0,
+      width: 500,
+      height: 700,
+    });
+    pane.style.position = "relative";
+    const dialog = boxAt(pane, "dialog", {
+      x: 0,
+      y: 0,
+      width: 1000,
+      height: 700,
+    });
+    dialog.setAttribute("open", "");
+    dialog.setAttribute("aria-modal", "true");
+    // The next pane shows behind the panel's 10px corners.
+    const panelRect = { x: 16, y: 16, width: 968, height: 668 };
+    const panel = clippingBoxAt(dialog, panelRect);
+    panel.style.borderTopLeftRadius = "10px";
+    panel.style.borderTopRightRadius = "10px";
+    panel.style.borderBottomRightRadius = "10px";
+    panel.style.borderBottomLeftRadius = "10px";
+    const frame = frameAt(panel, panelRect);
+
+    // The element ends 8px short of the corner, and its margin reaches past it.
+    const rect = canvasSelectionCaptureRect(frame, {
+      x: 900,
+      y: 600,
+      width: 60,
+      height: 60,
+    });
+    expect(toHundredths(rect)).toEqual({
+      x: 896,
+      y: 596,
+      width: 85.07,
+      height: 85.07,
+    });
+  });
+
+  it.each([
+    // The picture's own corner is the 4px one: the largest still counts.
+    ["one corner rounder than the rest", ["12px", "4px", "4px", "4px"], 132.97],
+    // A pill says far more than half the box, and is drawn as half.
+    ["a pill's", ["9999px", "9999px", "9999px", "9999px"], 96.07],
+  ])(
+    "ends the picture inside the corners of a board drawn at twice its size: %s",
+    (_name, [topLeft, topRight, bottomRight, bottomLeft], side) => {
+      const pane = clippingBoxAt(document.body, {
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+      });
+      // 200 by 150 in its own pixels, over another board that shows behind it.
+      const drawn = { x: 0, y: 0, width: 400, height: 300 };
+      const board = clippingBoxAt(pane, drawn);
+      Object.defineProperty(board, "offsetWidth", { value: 200 });
+      board.style.borderTopLeftRadius = topLeft;
+      board.style.borderTopRightRadius = topRight;
+      board.style.borderBottomRightRadius = bottomRight;
+      board.style.borderBottomLeftRadius = bottomLeft;
+      const frame = boxAt(board, "iframe", drawn);
+      Object.defineProperty(frame, "clientWidth", { value: 200 });
+      Object.defineProperty(frame, "clientHeight", { value: 150 });
+
+      const rect = canvasSelectionCaptureRect(frame, {
+        x: 150,
+        y: 100,
+        width: 40,
+        height: 40,
+      });
+      expect(toHundredths(rect)).toEqual({
+        x: 260,
+        y: 160,
+        width: side,
+        height: side,
+      });
+    },
+  );
 
   it("gives nothing when only the page around the element is in view", () => {
     const pane = clippingBoxAt(document.body, {

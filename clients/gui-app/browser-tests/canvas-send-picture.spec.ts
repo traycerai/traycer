@@ -12,18 +12,18 @@ import {
 // it. When none of it shows, the card still goes, without a picture. Layout
 // decides all of it: where a board is after a pan, and the pixels photographed.
 //
-// The canvas opens at a fixed zoom with its first board in view, and pans by up
-// to 80px for each wheel event, so a number of events is an exact distance.
+// The canvas opens at a fixed zoom with its first board in view, and takes up to
+// 80px of a wheel event whole, so a pan moves it an exact distance.
 
 test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
 const PAN_STEP = 80;
 /** Puts the second board where the first opened, and the first out of sight. */
-const TO_LOOKALIKE = 15;
+const TO_LOOKALIKE = -1200;
 /** Takes the first board's element wholly under the right panel. */
-const UNDER_PANEL = -8;
+const UNDER_PANEL = 640;
 /** Takes it across the pane's right edge. */
-const ACROSS_EDGE = -6;
+const ACROSS_EDGE = 480;
 const COMMENT = "This looks like a profile.";
 
 interface ProbeWindow extends Window {
@@ -119,26 +119,36 @@ async function commentOnElement(page: Page): Promise<void> {
   await expect(field).toHaveText(COMMENT);
 }
 
-/** Pans the canvas: a positive number of steps moves its content left. */
-async function pan(page: Page, steps: number): Promise<void> {
-  const contentLeft = (): Promise<number> =>
-    page
-      .locator(".react-flow__viewport")
-      .evaluate(
-        (element) => new DOMMatrix(getComputedStyle(element).transform).e,
-      );
-  const before = await contentLeft();
-  // Over the pane, above the boards.
+/** Moves the canvas's content right and down by these many pixels. */
+async function panBy(page: Page, right: number, down: number): Promise<void> {
+  const content = () =>
+    page.locator(".react-flow__viewport").evaluate((element) => {
+      const moved = new DOMMatrix(getComputedStyle(element).transform);
+      return { x: moved.e, y: moved.f };
+    });
+  const before = await content();
+  const events = Math.ceil(
+    Math.max(Math.abs(right), Math.abs(down)) / PAN_STEP,
+  );
+  // Over the canvas, above the boards.
   await page.mouse.move(600, 100);
   await wheelsDelivered(
     page,
-    Array.from({ length: Math.abs(steps) }, () => ({
-      deltaX: Math.sign(steps) * PAN_STEP,
-      deltaY: 0,
+    Array.from({ length: events }, () => ({
+      deltaX: -right / events,
+      deltaY: -down / events,
     })),
     0,
   );
-  await expect.poll(contentLeft).toBeCloseTo(before - steps * PAN_STEP, 0);
+  await expect
+    .poll(async () => {
+      const after = await content();
+      return Math.max(
+        Math.abs(after.x - before.x - right),
+        Math.abs(after.y - before.y - down),
+      );
+    })
+    .toBeLessThan(1);
 }
 
 async function send(page: Page): Promise<void> {
@@ -197,7 +207,7 @@ test("an element wholly under the side panel is sent without a picture", async (
 }) => {
   await open(page);
   await commentOnElement(page);
-  await pan(page, UNDER_PANEL);
+  await panBy(page, UNDER_PANEL, 0);
   const pane = await boxOf(page.locator("[data-fixture-pane]"));
   expect((await elementOnScreen(page, "first")).x).toBeGreaterThan(
     pane.x + pane.width,
@@ -213,7 +223,7 @@ test("an element across the pane's edge is photographed only as far as the pane 
 }) => {
   await open(page);
   await commentOnElement(page);
-  await pan(page, ACROSS_EDGE);
+  await panBy(page, ACROSS_EDGE, 0);
   const pane = await boxOf(page.locator("[data-fixture-pane]"));
   const paneRight = pane.x + pane.width;
   const element = await elementOnScreen(page, "first");
@@ -244,7 +254,7 @@ test("an element panned out of view, a lookalike in its place, is sent without a
 }) => {
   await open(page);
   await commentOnElement(page);
-  await pan(page, TO_LOOKALIKE);
+  await panBy(page, TO_LOOKALIKE, 0);
   await expect(boardFrame(page, "lookalike")).toBeVisible();
 
   await send(page);
@@ -257,7 +267,7 @@ test("a kept draft sends its own element without a picture, not the one now outl
 }) => {
   await open(page);
   await commentOnElement(page);
-  await pan(page, TO_LOOKALIKE);
+  await panBy(page, TO_LOOKALIKE, 0);
   // "Discard this comment draft?", declined.
   let asked = 0;
   page.on("dialog", (dialog) => {
@@ -278,4 +288,74 @@ test("a kept draft sends its own element without a picture, not the one now outl
   await send(page);
 
   await expectSentWithoutPicture(page);
+});
+
+test("on a raised canvas, the picture ends inside the panel's round corner", async ({
+  page,
+}) => {
+  await open(page);
+  await page.getByRole("button", { name: "Expand", exact: true }).click();
+  await expect(page.locator('dialog[aria-modal="true"]')).toBeVisible();
+  // The first rounded box around the canvas is the raised panel.
+  const panel = await page
+    .locator("[data-canvas-surface]")
+    .evaluate((canvas) => {
+      let box = canvas.parentElement;
+      while (
+        box !== null &&
+        getComputedStyle(box).borderBottomRightRadius === "0px"
+      )
+        box = box.parentElement;
+      if (box === null) throw new Error("no rounded panel around the canvas");
+      const { right, bottom } = box.getBoundingClientRect();
+      const radius = getComputedStyle(box).borderBottomRightRadius;
+      return { right, bottom, radius: Number.parseFloat(radius) };
+    });
+  await commentOnElement(page);
+  // The element ends 4px short of the corner, and its margin reaches past it.
+  const element = await elementOnScreen(page, "first");
+  await panBy(
+    page,
+    panel.right - 4 - (element.x + element.width),
+    panel.bottom - 4 - (element.y + element.height),
+  );
+
+  await send(page);
+
+  await expectSent(page);
+  const [{ rect }] = (await sent(page)).captures;
+  // How far the picture's corner is from the centre of the panel's.
+  const across = rect.x + rect.width - (panel.right - panel.radius);
+  const down = rect.y + rect.height - (panel.bottom - panel.radius);
+  expect(across).toBeGreaterThan(0);
+  expect(down).toBeGreaterThan(0);
+
+  // What a desktop window photographs of it: the whole pixels inside it.
+  const inside = {
+    x: Math.ceil(rect.x),
+    y: Math.ceil(rect.y),
+    width: Math.floor(rect.x + rect.width) - Math.ceil(rect.x),
+    height: Math.floor(rect.y + rect.height) - Math.ceil(rect.y),
+  };
+  const corner = {
+    x: panel.right - 1,
+    y: panel.bottom - 1,
+    width: 1,
+    height: 1,
+  };
+  const photograph = (clip: Box) =>
+    page.screenshot({ clip, animations: "disabled" });
+  // Off the boards, so no outline follows the pointer between two pictures.
+  await page.mouse.move(40, 400);
+  const picture = await photograph(inside);
+  const behind = await photograph(corner);
+  await page.locator("[data-fixture-right-panel]").evaluate((beside) => {
+    beside.style.background = "rgb(0, 255, 0)";
+  });
+  // The pane beside does show through the panel's corner.
+  expect(await photograph(corner)).not.toEqual(behind);
+  expect({
+    pastTheCorner: Math.hypot(across, down) > panel.radius + 0.01,
+    changesWithThePaneBeside: !(await photograph(inside)).equals(picture),
+  }).toEqual({ pastTheCorner: false, changesWithThePaneBeside: false });
 });

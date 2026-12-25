@@ -421,6 +421,7 @@ export function CanvasSendPictureFixture(): ReactNode {
       />
       {/* A colour no board has, so a picture of the panel can be told. */}
       <aside
+        data-fixture-right-panel
         className="absolute inset-y-0 right-0"
         style={{ width: 400, background: "rgb(255, 0, 255)" }}
       >
