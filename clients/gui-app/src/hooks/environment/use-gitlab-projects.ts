@@ -1,16 +1,24 @@
 import { useState } from "react";
 import {
+  infiniteQueryOptions,
   keepPreviousData,
   queryOptions,
+  useInfiniteQuery,
   useQuery,
   useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+  type QueryKey,
+  type UseInfiniteQueryResult,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import {
+  changeGitlabProject,
   GitlabProjectsRefusal,
   readGitlabProjectChoices,
   readGitlabProjects,
+  readGitlabProjectsLeft,
   saveGitlabProjects,
   searchGitlabProjects,
 } from "@traycer-clients/shared/environment/configuration-gitlab-projects";
@@ -19,10 +27,12 @@ import {
   gitlabProjectSearchTextSchema,
   type GitlabFoundProject,
   type GitlabProjectChoicesResponse,
+  type GitlabProjectsLeftResponse,
   type GitlabProjectsResponse,
   type GitlabProjectsSaveBody,
   type GitlabProjectsSaveResponse,
 } from "@traycer/protocol/environment/gitlab-projects";
+import { GITLAB_PROJECTS_COPY } from "@traycer/protocol/environment/gitlab-project-words";
 import { refreshGitlabProjectReads } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
@@ -41,9 +51,10 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-export const GITLAB_PROJECTS_SAVE_FAILED = "Couldn't save. Try again.";
 /** How long typing rests before GitLab is asked. */
 const SEARCH_PAUSE_MS = 300;
+/** How often the projects are read again while some are being connected. */
+const PROGRESS_MS = 2_000;
 const NONE_FOUND: readonly GitlabFoundProject[] = [];
 
 /** Under the connector list's key, so whatever reads that list again reads this too. */
@@ -70,7 +81,7 @@ function useCloudReadAllowed(): boolean {
   return viewerId.length > 0 && authorized;
 }
 
-/** How many GitLab projects are on. Null data: this server has no such read. */
+/** Which GitLab projects are on. Null data: this server has no such read. */
 export function useGitlabProjectsQuery(
   environmentId: string,
 ): UseQueryResult<GitlabProjectsResponse | null> {
@@ -90,8 +101,24 @@ export function useGitlabProjectsQuery(
           throw new EnvironmentCloudError("no_response", "No sign-in");
         return readGitlabProjects(source(), environmentId);
       },
+      refetchInterval: ({ state }) =>
+        (state.data?.progress ?? null) === null ? false : PROGRESS_MS,
     }),
   );
+}
+
+/** The root groups with a bot's account, as the row last read them. */
+export function useGitlabAccountsIn(
+  environmentId: string | null,
+): () => readonly string[] {
+  const queries = useQueryClient();
+  const viewerId = useCloudChatViewerId();
+  return () =>
+    environmentId === null
+      ? []
+      : (queries.getQueryData<GitlabProjectsResponse | null>(
+          gitlabProjectsKey(environmentId, viewerId),
+        )?.accountsIn ?? []);
 }
 
 /**
@@ -135,6 +162,27 @@ export function useGitlabProjectChoicesQuery(
   );
 }
 
+/** Puts the list a refused save was answered with in place of the open one. */
+export function useReplaceGitlabProjectChoices(
+  environmentId: string,
+): (list: GitlabProjectChoicesResponse) => void {
+  const queries = useQueryClient();
+  const viewerId = useCloudChatViewerId();
+  return (list) =>
+    queries.setQueryData(
+      environmentQueryKeys.gitlabProjectChoices(environmentId, viewerId),
+      list,
+    );
+}
+
+interface FoundGitlabProjects {
+  readonly projects: readonly GitlabFoundProject[];
+  /** GitLab hasn't answered for this text yet. */
+  readonly searching: boolean;
+  /** Asks again after a search that failed. Null while none has. */
+  readonly retry: (() => void) | null;
+}
+
 /**
  * What GitLab has beyond an open list for the text in its search box. Empty
  * while nothing is known, so a list that can't be searched stays as it is. The
@@ -145,13 +193,14 @@ export function useFoundGitlabProjects(
   environmentId: string,
   list: Pick<GitlabProjectChoicesResponse, "handle" | "more">,
   text: string,
-): readonly GitlabFoundProject[] {
+): FoundGitlabProjects {
   const source = useEnvironmentCloud();
   const viewerId = useCloudChatViewerId();
   const allowed = useCloudReadAllowed();
   const { handle } = list;
   const search = useDebouncedValue(text, SEARCH_PAUSE_MS);
   const [searchable, setSearchable] = useState(list.more);
+  const canAsk = source !== null && allowed && searchable;
   const found = useQuery(
     // `source` is the sign-in of the viewer the key already names.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
@@ -167,10 +216,7 @@ export function useFoundGitlabProjects(
       gcTime: 0,
       placeholderData: keepPreviousData,
       enabled:
-        source !== null &&
-        allowed &&
-        searchable &&
-        gitlabProjectSearchTextSchema.safeParse(search).success,
+        canAsk && gitlabProjectSearchTextSchema.safeParse(search).success,
       queryFn: ({ signal }) => {
         if (source === null)
           throw new EnvironmentCloudError("no_response", "No sign-in");
@@ -186,9 +232,119 @@ export function useFoundGitlabProjects(
   if (searchable && found.data === null) setSearchable(false);
   const projects = found.data ?? NONE_FOUND;
   // The box is ahead of the question while someone types.
-  return search === text && !found.isPlaceholderData
-    ? projects
-    : projects.filter(({ name }) => name.toLowerCase().includes(text));
+  const ahead = search !== text;
+  return {
+    projects:
+      ahead || found.isPlaceholderData
+        ? projects.filter(({ name }) => name.toLowerCase().includes(text))
+        : projects,
+    searching:
+      canAsk &&
+      gitlabProjectSearchTextSchema.safeParse(text).success &&
+      (ahead || found.isFetching),
+    retry: found.isError ? () => void found.refetch() : null,
+  };
+}
+
+/** The projects the connection has no room for, a page at a time. */
+export function useGitlabProjectsLeftQuery(
+  environmentId: string,
+  text: string,
+): UseInfiniteQueryResult<InfiniteData<GitlabProjectsLeftResponse, number>> {
+  const source = useEnvironmentCloud();
+  const viewerId = useCloudChatViewerId();
+  const allowed = useCloudReadAllowed();
+  const typed = useDebouncedValue(text.trim(), SEARCH_PAUSE_MS);
+  const search = gitlabProjectSearchTextSchema.safeParse(typed).data ?? null;
+  return useInfiniteQuery(
+    // `source` is the sign-in of the viewer the key already names.
+    // eslint-disable-next-line @tanstack/query/exhaustive-deps
+    infiniteQueryOptions({
+      queryKey: environmentQueryKeys.gitlabProjectsLeft(
+        environmentId,
+        viewerId,
+        search,
+      ),
+      meta: signInReadMeta(viewerId, null),
+      retry: false,
+      gcTime: 0,
+      placeholderData: keepPreviousData,
+      enabled: source !== null && allowed,
+      initialPageParam: 1,
+      queryFn: ({ pageParam }) => {
+        if (source === null)
+          throw new EnvironmentCloudError("no_response", "No sign-in");
+        return readGitlabProjectsLeft(
+          source(),
+          environmentId,
+          pageParam,
+          search,
+        );
+      },
+      getNextPageParam: (last, _pages, page) =>
+        last.more ? page + 1 : undefined,
+    }),
+  );
+}
+
+/** Puts a write's own answer where the row reads the projects from. */
+async function keepAnsweredProjects(
+  queries: QueryClient,
+  queryKey: QueryKey,
+  answer: GitlabProjectsResponse,
+): Promise<void> {
+  // A read sent before the write would put the old projects back.
+  await queries.cancelQueries({ queryKey });
+  queries.setQueryData(queryKey, answer);
+}
+
+interface GitlabProjectChange {
+  readonly environmentId: string;
+  /** "retry" asks GitLab again, "drop" takes a refused project off. */
+  readonly action: "retry" | "drop";
+  readonly id: string;
+}
+
+/** `mayWrite` is asked again just before the request leaves. */
+export function useGitlabProjectChange(
+  mayWrite: () => boolean,
+): UseMutationResult<GitlabProjectsResponse, Error, GitlabProjectChange> {
+  const queries = useQueryClient();
+  const press = useCloudSavePress();
+  const viewerId = useCloudChatViewerId();
+  return usePressCapturedMutation<
+    GitlabProjectsResponse,
+    Error,
+    GitlabProjectChange,
+    PressedCloudSave
+  >(() => press(null), {
+    mutationFn: ({ environmentId, action, id }, pressed) =>
+      onPressedSignIn(
+        pressed,
+        "connector.install",
+        GITLAB_PROJECTS_COPY.failed,
+        async (cloud) => {
+          if (cloud === null || !mayWrite())
+            throw new EnvironmentCloudError(
+              "no_response",
+              GITLAB_PROJECTS_COPY.failed,
+            );
+          return changeGitlabProject(cloud, environmentId, action, id);
+        },
+      ),
+    onSuccess: (answer, { environmentId }) =>
+      keepAnsweredProjects(
+        queries,
+        gitlabProjectsKey(environmentId, viewerId),
+        answer,
+      ),
+    onError: (_error, { environmentId }) => {
+      void queries.invalidateQueries({
+        queryKey: connectorServicesScopeKey(environmentId, viewerId),
+      });
+    },
+    onSettled: () => void refreshGitlabProjectReads(queries),
+  });
 }
 
 interface GitlabProjectsSave {
@@ -213,22 +369,23 @@ export function useGitlabProjectsSave(
       onPressedSignIn(
         pressed,
         "connector.install",
-        GITLAB_PROJECTS_SAVE_FAILED,
+        GITLAB_PROJECTS_COPY.failed,
         async (cloud) => {
           if (cloud === null || !mayWrite())
             throw new EnvironmentCloudError(
               "no_response",
-              GITLAB_PROJECTS_SAVE_FAILED,
+              GITLAB_PROJECTS_COPY.failed,
             );
           return saveGitlabProjects(cloud, save.environmentId, save.body);
         },
       ),
     onSuccess: async (answer, save) => {
-      if ("inUse" in answer) return;
-      const key = gitlabProjectsKey(save.environmentId, viewerId);
-      // A count read sent before the save would put the old number back.
-      await queries.cancelQueries({ queryKey: key });
-      queries.setQueryData(key, answer);
+      if (!("inUse" in answer))
+        await keepAnsweredProjects(
+          queries,
+          gitlabProjectsKey(save.environmentId, viewerId),
+          answer,
+        );
     },
     // A save whose answer was lost may still have landed. The failure is
     // shown without waiting for that reread.

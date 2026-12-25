@@ -3,6 +3,7 @@ import type { ConfigurationConnectorServer } from "@traycer-clients/shared/envir
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   CONNECTOR_LIST_COPY as COPY,
+  connectedWithBots,
   connectorAddress,
 } from "@traycer/protocol/environment/connector-list";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -10,14 +11,17 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
+import { useGitlabLinkQuery } from "@/hooks/environment/use-gitlab-link";
 import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
+  botsStopping,
   canToggleConnector,
   connectorBots,
   disconnectRemovesServer,
   serverActionOffered,
+  type ConnectorBots,
   type ConnectorListing,
   type RenderedConnectorRows,
 } from "./connector-list-model";
@@ -37,6 +41,8 @@ import type {
   EnvironmentOverrideHost,
 } from "./environment-host-controls-model";
 import { GitlabProjects } from "./gitlab-projects";
+import { GitlabUnlinkDialog } from "./gitlab-unlink-dialog";
+import { useConfigurationName } from "./mcp-servers-model";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
@@ -77,9 +83,12 @@ interface SettledRowProps {
   readonly page: ConnectorListPage;
 }
 
-function standingLine(
-  listing: ConnectorListing,
-): { readonly tone: ConnectorTone; readonly line: string } | null {
+interface StandingLine {
+  readonly tone: ConnectorTone;
+  readonly line: string;
+}
+
+function standingLine(listing: ConnectorListing): StandingLine | null {
   const { server, managed } = listing;
   const address =
     server === undefined || managed ? null : connectorAddress(server);
@@ -91,6 +100,14 @@ function standingLine(
       };
     case "unfinished":
       return { tone: "waiting", line: COPY.unfinished };
+    case "ended":
+      return {
+        tone: "warning",
+        line: COPY.accessEnded(
+          listing.name,
+          connectorShownAccount(listing.service),
+        ),
+      };
     case "signed-out":
       return { tone: "waiting", line: COPY.notLoggedIn(address ?? "") };
     case "off":
@@ -130,6 +147,7 @@ function SettledService(props: SettledRowProps): ReactNode {
                 label: COPY.disconnect,
                 opensPanel: false,
                 destructive: true,
+                apart: false,
                 onSelect: (menu) => page.onDisconnect(service, menu),
               },
             ]
@@ -187,7 +205,13 @@ function serverMenu(
     label: string,
     destructive: boolean,
     onSelect: MenuPress,
-  ): ConnectorMenuItem => ({ label, destructive, opensPanel: false, onSelect });
+  ): ConnectorMenuItem => ({
+    label,
+    destructive,
+    opensPanel: false,
+    apart: false,
+    onSelect,
+  });
   const own = can.own
     ? [
         item(COPY.edit, false, on.edit),
@@ -268,6 +292,7 @@ function SettledServer(
           server={server}
           displayName={listing.name}
           disconnects={removal.disconnects}
+          stays={null}
           pending={removing}
           returnFocusTo={removal.opener}
           onOpenChange={() => setRemoval(null)}
@@ -306,17 +331,150 @@ function menuHeld(page: ConnectorListPage, turnOn: TurnOn | null): boolean {
   return page.canEdit && (page.held || turnOn?.pending === true);
 }
 
-function SettledRow(
-  props: SettledRowProps & {
-    readonly toolsServer: ConfigurationConnectorServer | null;
-    readonly turnOn: TurnOn | null;
-    readonly items: readonly ConnectorMenuItem[];
-    readonly pending: boolean;
+interface RowParts extends SettledRowProps {
+  readonly toolsServer: ConfigurationConnectorServer | null;
+  readonly turnOn: TurnOn | null;
+  readonly items: readonly ConnectorMenuItem[];
+  readonly pending: boolean;
+}
+
+function SettledRow(props: RowParts): ReactNode {
+  const { listing, page } = props;
+  const { service } = listing;
+  if (page.environmentId !== null && service?.catalogueId === "gitlab")
+    return (
+      <GitlabRow
+        // An open question belongs to one environment.
+        key={page.environmentId}
+        {...props}
+        service={service}
+        environmentId={page.environmentId}
+      />
+    );
+  return (
+    <RowFrame
+      {...props}
+      bots={connectorBots(service, page.usage)}
+      status={<Standing name={listing.name} standing={standingLine(listing)} />}
+      details={null}
+    />
+  );
+}
+
+/**
+ * GitLab's row. Its line counts the bots, its projects stand under it, and the
+ * person's own link to GitLab ends in its menu.
+ */
+function GitlabRow(
+  props: RowParts & {
+    readonly service: EnvironmentConnectorSummary;
+    readonly environmentId: string;
   },
 ): ReactNode {
-  const { listing, page, toolsServer } = props;
-  const { service, catalogueId, name } = listing;
-  const bots = connectorBots(service, page.usage);
+  const { listing, page, service, environmentId } = props;
+  const { standing } = listing;
+  const place = useConfigurationName();
+  const link = useGitlabLinkQuery(environmentId).data ?? null;
+  const [unlinkFrom, setUnlinkFrom] = useState<HTMLElement | null>(null);
+  const bots = botsStopping(service, page.usage)?.length ?? 0;
+  // The bots hear the projects also while GitLab's tools are off.
+  const covers = service.events?.status === "connected";
+  const changeable = page.canEdit && standing !== "ended";
+  // Reads that agree again must not bring back a question they took away.
+  if (unlinkFrom !== null && (link === null || !page.canEdit))
+    setUnlinkFrom(null);
+  return (
+    <>
+      <RowFrame
+        {...props}
+        bots={null}
+        status={
+          <Standing
+            name={listing.name}
+            standing={
+              standing === "connected"
+                ? {
+                    tone: "done",
+                    line: connectedWithBots(
+                      connectorShownAccount(service),
+                      bots,
+                    ),
+                  }
+                : standingLine(listing)
+            }
+          />
+        }
+        details={
+          covers ? (
+            <GitlabProjects
+              environmentId={environmentId}
+              changeable={changeable}
+              held={page.held}
+              onIssue={page.onIssue}
+            />
+          ) : null
+        }
+        items={gitlabMenu(
+          props.items,
+          place,
+          link !== null && page.canEdit
+            ? { whose: link.username ?? listing.name, onSelect: setUnlinkFrom }
+            : null,
+        )}
+      />
+      {unlinkFrom === null ? null : (
+        <GitlabUnlinkDialog
+          environmentId={environmentId}
+          name={listing.name}
+          returnFocusTo={unlinkFrom}
+          onClose={() => setUnlinkFrom(null)}
+        />
+      )}
+    </>
+  );
+}
+
+/** GitLab's Disconnect says whom it is for, beside an Unlink that is one's own. */
+function gitlabMenu(
+  items: readonly ConnectorMenuItem[],
+  place: string,
+  unlink: { readonly whose: string; readonly onSelect: MenuPress } | null,
+): readonly ConnectorMenuItem[] {
+  const own =
+    unlink === null
+      ? []
+      : [
+          {
+            label: COPY.unlink(unlink.whose),
+            opensPanel: false,
+            destructive: false,
+            apart: false,
+            onSelect: unlink.onSelect,
+          },
+        ];
+  const ends = ({ label }: ConnectorMenuItem): boolean =>
+    label === COPY.disconnect;
+  return [
+    ...items.filter((item) => !ends(item)),
+    ...own,
+    ...items.filter(ends).map((item) => ({
+      ...item,
+      label: COPY.disconnectFor(place),
+      apart: true,
+    })),
+  ];
+}
+
+function RowFrame(
+  props: RowParts & {
+    readonly bots: ConnectorBots;
+    readonly status: ReactNode;
+    /** What always stands under the row. */
+    readonly details: ReactNode;
+  },
+): ReactNode {
+  const { listing, page, toolsServer, bots } = props;
+  const { catalogueId, name } = listing;
   const [open, setOpen] = useRowPanel(bots);
   const { difference, addToTeam } = rowExtras(listing, page);
   // A connector that is off still offers Tools; its panel says none are listed.
@@ -327,8 +485,12 @@ function SettledRow(
       <ConnectorRowHead
         name={name}
         catalogueId={catalogueId}
-        wraps={difference !== undefined || addToTeam !== undefined}
-        status={<Standing listing={listing} />}
+        wraps={
+          difference !== undefined ||
+          addToTeam !== undefined ||
+          listing.standing === "ended"
+        }
+        status={props.status}
         actions={
           <>
             {difference === undefined ? null : (
@@ -383,13 +545,8 @@ function SettledRow(
           </>
         }
       />
+      {props.details}
       <ConnectorRowPanel>
-        <GitlabProjects
-          service={service}
-          environmentId={page.environmentId}
-          canEdit={page.canEdit}
-          held={page.held}
-        />
         {open === "bots" && Array.isArray(bots) ? (
           <ConnectorBotList bots={bots} catalogueId={catalogueId} />
         ) : null}
@@ -410,15 +567,13 @@ function SettledRow(
   );
 }
 
-function Standing(props: { readonly listing: ConnectorListing }): ReactNode {
-  const { listing } = props;
-  const standing = standingLine(listing);
+function Standing(props: {
+  readonly name: string;
+  readonly standing: StandingLine | null;
+}): ReactNode {
+  const { name, standing } = props;
   return standing === null ? null : (
-    <ConnectorStatus
-      name={listing.name}
-      tone={standing.tone}
-      line={standing.line}
-    >
+    <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
       {null}
     </ConnectorStatus>
   );
@@ -451,6 +606,7 @@ function withTools(
     label: COPY.tools,
     opensPanel: true,
     destructive: false,
+    apart: false,
     onSelect,
   };
   const before = items.filter(({ label }) => label === COPY.edit);
@@ -492,6 +648,7 @@ function ConnectButton(
     page.environmentId === null ||
     !(
       standing === "unfinished" ||
+      standing === "ended" ||
       (standing === "signed-out" && serverActionOffered(listing))
     )
   )
@@ -503,7 +660,7 @@ function ConnectButton(
       disabled={page.held || listing.blocked}
       onClick={(event) => page.onPress(listing, event.currentTarget)}
     >
-      {standing === "unfinished" ? COPY.reconnect : COPY.connect}
+      {standing === "signed-out" ? COPY.connect : COPY.reconnect}
     </Button>
   );
 }

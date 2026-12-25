@@ -30,6 +30,7 @@ import type {
   GuardedConnectorFence,
 } from "@/hooks/environment/team/use-mcp-servers";
 import {
+  connectorAccessEnded,
   connectorShownAccount,
   isManagedElsewhere,
   ownedCatalogueId,
@@ -394,6 +395,8 @@ type ConnectorStanding =
   /** Somebody's own server that is on and needs no sign-in. */
   | "plain"
   | "unfinished"
+  /** The service ended the access. Only a Reconnect lets anything change. */
+  | "ended"
   | "signed-out"
   | "off"
   /** The two reads don't agree on it, or one of them failed. */
@@ -426,6 +429,7 @@ function serverStanding(
   managed: boolean,
 ): ConnectorStanding {
   if (model.uncertain) return "unsure";
+  if (connectorAccessEnded(model.owned)) return "ended";
   if (connectorSwitchedOff(server)) return "off";
   if (model.owned !== undefined && (model.connected || model.partly))
     return model.connected ? "connected" : "unfinished";
@@ -441,6 +445,7 @@ function serviceStanding(
   // Its connection is a server's, and that server isn't in the list yet.
   if (ownedCatalogueId(service.catalogueId) === null)
     return connection === "not_connected" ? "absent" : "unsure";
+  if (connectorAccessEnded(service)) return "ended";
   switch (connection) {
     case "connected":
       return "connected";
@@ -595,7 +600,9 @@ function accountWords(
   service: EnvironmentConnectorSummary | undefined,
 ): readonly string[] {
   const account =
-    standing === "connected" ? connectorShownAccount(service) : null;
+    standing === "connected" || standing === "ended"
+      ? connectorShownAccount(service)
+      : null;
   return account === null ? [] : [account];
 }
 
@@ -663,6 +670,16 @@ export function connectorBots(
   const bots = connectorUsageBots(service, usage);
   if (bots === null) return "unread";
   return bots.length === 0 ? null : bots;
+}
+
+/** The bots that stop with a service. Null where the read can't tell. */
+export function botsStopping(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): readonly ConnectorUsageBot[] | null {
+  return service === undefined || usage === "loading"
+    ? null
+    : connectorUsageBots(service, usage);
 }
 
 /** Whether a GitHub account's tools can be listed and switched. */

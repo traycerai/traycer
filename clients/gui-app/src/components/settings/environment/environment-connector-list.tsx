@@ -320,7 +320,8 @@ function listingEntry(
 }
 
 function standingRank(standing: ConnectorListing["standing"]): number {
-  if (standing === "unfinished") return NEEDS_THE_PERSON;
+  if (standing === "unfinished" || standing === "ended")
+    return NEEDS_THE_PERSON;
   return standing === "signed-out" ? NEEDS_A_LOGIN : SETTLED;
 }
 

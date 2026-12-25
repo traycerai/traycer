@@ -9,6 +9,7 @@ export type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
 } from "@traycer-clients/shared/platform/connector-return";
+export type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 export type { AuthTokenRefreshResult } from "@traycer-clients/shared/platform/runner-host";
 
 // Credentials-file token-store payloads (tech plan §3) crossing the preload

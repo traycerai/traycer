@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  changeGitlabProject,
   GitlabProjectsRefusal,
+  readGitlabLink,
   readGitlabProjectChoices,
   readGitlabProjects,
+  readGitlabProjectsLeft,
+  removeGitlabLink,
   saveGitlabProjects,
   searchGitlabProjects,
 } from "../configuration-gitlab-projects";
@@ -13,8 +17,9 @@ import {
 } from "../environment-cloud";
 import { createEnvironmentCloud } from "./environment-cloud-test-support";
 
-const PROJECTS_URL =
-  "https://authn.example.test/api/v3/environments/team-a/connector-services/gitlab/projects";
+const GITLAB_URL =
+  "https://authn.example.test/api/v3/environments/team-a/connector-services/gitlab";
+const PROJECTS_URL = `${GITLAB_URL}/projects`;
 const SAVE = {
   handle: "later-handle",
   projects: { mode: "picked" as const, ids: ["42"] },
@@ -118,6 +123,34 @@ describe("saving the GitLab projects", () => {
     },
   );
 
+  it("carries the list somebody else left, without what it does not know", async () => {
+    const changed = {
+      code: "revision_conflict",
+      choices: {
+        handle: "newer-handle",
+        all: false,
+        more: false,
+        projects: [{ id: "42", name: "acme/web", selected: true }],
+        groups: [{ id: "7", name: "acme/payments", count: 2, selected: false }],
+      },
+      changed: ["42"],
+      changedGroups: ["7"],
+    };
+    const { cloud } = cloudAnswering(409, { ...changed, extra: 1 });
+
+    await expect(
+      saveGitlabProjects(cloud, "team-a", SAVE),
+    ).rejects.toHaveProperty("changed", changed);
+  });
+
+  it("carries no list from a server that answers only the code", async () => {
+    const { cloud } = cloudAnswering(409, { code: "revision_conflict" });
+
+    await expect(
+      saveGitlabProjects(cloud, "team-a", SAVE),
+    ).rejects.toHaveProperty("changed", null);
+  });
+
   it("throws a conflict it does not know as a plain failure", async () => {
     const { cloud } = cloudAnswering(409, { code: "another_conflict" });
 
@@ -202,5 +235,105 @@ describe("searching the GitLab projects a list leaves out", () => {
 
     await expect(search).rejects.toBeInstanceOf(EnvironmentCloudError);
     expect(request.signal?.aborted).toBe(true);
+  });
+});
+
+describe.each(["retry", "drop"] as const)("a project's %s", (action) => {
+  it("posts its id, and answers the projects", async () => {
+    const projects = { all: false, count: 2 };
+    const { cloud, requests } = cloudAnswering(200, projects);
+
+    await expect(
+      changeGitlabProject(cloud, "team-a", action, "42"),
+    ).resolves.toEqual(projects);
+    expect(
+      requests.map(({ method, url, body }) => ({ method, url, body })),
+    ).toEqual([
+      {
+        method: "POST",
+        url: `${PROJECTS_URL}/${action}`,
+        body: { id: "42" },
+      },
+    ]);
+  });
+
+  it("names the refusal of a connection that needs a new Connect", async () => {
+    const { cloud } = cloudAnswering(409, {
+      code: "connector_sign_in_required",
+    });
+
+    const change = changeGitlabProject(cloud, "team-a", action, "42");
+
+    await expect(change).rejects.toBeInstanceOf(GitlabProjectsRefusal);
+  });
+});
+
+describe("the GitLab projects with no room", () => {
+  const page = { projects: [{ id: "101", name: "acme/app" }], more: true };
+
+  it.each([
+    { search: null, query: "page=2" },
+    { search: "acme/a b", query: "page=2&search=acme%2Fa+b" },
+  ])("reads a page, searching for $search", async ({ search, query }) => {
+    const { cloud, requests } = cloudAnswering(200, page);
+
+    await expect(
+      readGitlabProjectsLeft(cloud, "team-a", 2, search),
+    ).resolves.toEqual(page);
+    expect(requests.map(({ method, url }) => ({ method, url }))).toEqual([
+      { method: "GET", url: `${PROJECTS_URL}/left?${query}` },
+    ]);
+  });
+});
+
+describe("the caller's own GitLab link", () => {
+  it.each(["sam-acme", null])("answers a link named %s", async (username) => {
+    const { cloud, requests } = cloudAnswering(200, { linked: true, username });
+
+    await expect(readGitlabLink(cloud, "team-a")).resolves.toEqual({
+      linked: true,
+      username,
+    });
+    expect(requests.map(({ method, url }) => ({ method, url }))).toEqual([
+      { method: "GET", url: `${GITLAB_URL}/link` },
+    ]);
+  });
+
+  it.each([
+    {
+      title: "there is no link",
+      status: 200,
+      body: { linked: false, username: null },
+    },
+    {
+      title: "the server has no such read",
+      status: 404,
+      body: { code: "not_found" },
+    },
+  ])("is null where $title", async ({ status, body }) => {
+    const { cloud } = cloudAnswering(status, body);
+
+    await expect(readGitlabLink(cloud, "team-a")).resolves.toBeNull();
+  });
+
+  it("is removed with a DELETE", async () => {
+    const { cloud, requests } = cloudAnswering(200, {
+      linked: false,
+      username: null,
+    });
+
+    await removeGitlabLink(cloud, "team-a");
+
+    expect(requests.map(({ method, url }) => ({ method, url }))).toEqual([
+      { method: "DELETE", url: `${GITLAB_URL}/link` },
+    ]);
+  });
+
+  it("throws when the server didn't remove it", async () => {
+    const { cloud } = cloudAnswering(500, { code: "server_error" });
+
+    await expect(removeGitlabLink(cloud, "team-a")).rejects.toBeInstanceOf(
+      EnvironmentCloudError,
+    );
   });
 });

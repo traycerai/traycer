@@ -358,8 +358,12 @@ function buttonsIn(row: Element): Element[] {
   return Array.from(row.querySelectorAll("button:not([aria-expanded])"));
 }
 
-/** The action a button names. A switched-off server's "Turn on" carries its name. */
+/**
+ * The action a button names. A switched-off server's "Turn on" carries its
+ * name, and GitLab's Disconnect its environment.
+ */
 function actionOf(label: string): string {
+  if (label.startsWith("Disconnect for ")) return "Disconnect";
   return label.startsWith("Turn on ") ? "Turn on" : label;
 }
 

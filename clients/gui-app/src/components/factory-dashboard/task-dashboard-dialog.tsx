@@ -18,7 +18,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { FactoryDashboard } from "@/components/factory-dashboard/factory-dashboard";
-import { USAGE_DIALOG_SHEET_CLASSES } from "@/components/usage-analytics/usage-dialog-frame";
+import { PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import { UsageWindowPicker } from "@/components/usage-analytics/usage-window-picker";
 import { useFactoryDashboardQuery } from "@/hooks/factory-dashboard/use-factory-dashboard-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -327,7 +327,7 @@ function DashboardSurface({
           <DialogContent
             className={cn(
               "flex h-[min(88dvh,46rem)] w-[min(92vw,48rem)] min-w-0 flex-col overflow-hidden sm:max-w-3xl",
-              USAGE_DIALOG_SHEET_CLASSES,
+              PHONE_SHEET_CLASSES,
               "max-[28rem]:h-[94dvh]",
             )}
             data-phone-sheet=""
