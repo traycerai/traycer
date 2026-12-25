@@ -43,6 +43,7 @@ import type {
   GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
+import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -61,6 +62,7 @@ import {
   DISABLED_SLACK,
   NOT_CONNECTED_SLACK,
   opsOf,
+  type DiscordRequest,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
@@ -150,12 +152,15 @@ const page: {
   listsBot: boolean;
   /** Lists the other bot to be added to Slack. */
   offersSlack: boolean;
+  /** Has Traycer in a Discord server, where every add gets no answer. */
+  inDiscordServer: boolean;
   /** Holds a trigger's removal, which the server then fails. */
   failingRemoval: Promise<void> | null;
 } = {
   openedFrom: "task",
   listsBot: false,
   offersSlack: false,
+  inDiscordServer: false,
   failingRemoval: null,
 };
 
@@ -269,6 +274,7 @@ beforeEach(() => {
   page.openedFrom = "task";
   page.listsBot = false;
   page.offersSlack = false;
+  page.inDiscordServer = false;
   page.failingRemoval = null;
   setSystemTabModalApi({
     get active() {
@@ -300,6 +306,41 @@ interface OpenedBot {
   readonly server: Server;
   /** The task's chat list arrives again, as for a task newly held. */
   readonly readChats: () => void;
+}
+
+function answerDiscord(
+  request: DiscordRequest,
+): Promise<BotConnectorSettingsResult> {
+  if (request.op !== "discord.servers")
+    return Promise.resolve({ kind: "unavailable" });
+  return Promise.resolve({
+    kind: "ok",
+    answer: {
+      op: request.op,
+      discord: {
+        environmentId: "env-a",
+        readsAllMessages: true,
+        waiting: [],
+        servers: [
+          {
+            serverId: "1",
+            name: "Alpha",
+            state: "connected",
+            install: {
+              installKey: "00000000-0000-4000-8000-000000000001",
+              ownershipGeneration: "55555555-5555-4555-8555-555555555555",
+              credentialRevision: 1,
+            },
+            openUrl: "https://discord.com/channels/1",
+            reconnectingSince: null,
+            answersAsTraycer: false,
+            bots: [],
+            botCount: 0,
+          },
+        ],
+      },
+    },
+  });
 }
 
 function pickInSettings(botChatId: string, title: string): void {
@@ -354,11 +395,15 @@ async function openBot(
     options: [],
     webhooks: webhookServer(stored.webhooks),
     ...(page.offersSlack ? { slackApp: { state: "none", refusal: null } } : {}),
+    ...(page.inDiscordServer ? { onDiscord: answerDiscord } : {}),
   });
   // A removal the server can undo, as it answers for a stored trigger.
   const send = server.client.send.bind(server.client);
   vi.spyOn(server.client, "send").mockImplementation(
     async (request, origin) => {
+      // Settings lists who can be added once it has a Discord server to list.
+      if (request.op === "bots.list" && page.inDiscordServer)
+        return { kind: "ok", answer: { op: "bots.list", bots: [] } };
       if (request.op === "bindings.remove" && page.failingRemoval !== null) {
         await page.failingRemoval;
         return { kind: "unavailable" };
@@ -416,6 +461,7 @@ async function openBot(
                   installKey: "S1",
                   connectedBy: null,
                   bots: [RELEASE_BOT],
+                  more: 0,
                 }}
                 catalogueId="sentry"
                 canEdit
@@ -880,6 +926,26 @@ describe("Connect for Sentry in a bot's window", () => {
 
     await waitFor(() => expect(windowShown()).toBe(true));
     expect(await screen.findByRole("button", { name: /^Undo: / })).toBeTruthy();
+  });
+
+  it("still says a Discord add failed after the window was aside", async () => {
+    page.inDiscordServer = true;
+    const bot = await openBot(DISABLED_SLACK);
+    await toTab(bot.user, /^Channels/);
+    await bot.user.click(
+      await screen.findByRole("button", { name: "Add to Discord" }),
+    );
+    await screen.findByText("Couldn't add it. Try again.");
+    await toSentry(bot.user);
+    await bot.user.click(await connectButton());
+    await waitForSentryPage();
+    expect(windowShown()).toBe(false);
+
+    browserReturns(bot, "connected");
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    await toTab(bot.user, /^Channels/);
+    expect(await screen.findByText("Couldn't add it. Try again.")).toBeTruthy();
   });
 
   it("shows Sentry's row, and opens no page, when the admin link has ended", async () => {

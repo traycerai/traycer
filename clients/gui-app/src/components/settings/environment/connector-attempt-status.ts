@@ -29,6 +29,30 @@ export function attemptPhase(view: ReturnView): AttemptPhase {
   return view.browserFailed ? "browser-failed" : "waiting";
 }
 
+/**
+ * Whether Cancel works on an attempt now or has to wait. Null where there is
+ * nothing to cancel, or where the attempt has a button that cancels again.
+ */
+export function attemptCancel(view: ReturnView): "ready" | "waits" | null {
+  switch (attemptPhase(view)) {
+    case "failed":
+    case "connecting":
+    case "choosing":
+    case "cancel-failed":
+      return null;
+    case "cancelling":
+      return "waits";
+    case "checking":
+      if (view.state.kind === "rereading") return null;
+      return canCancelReturn(view) ? "ready" : "waits";
+    case "opening":
+    case "codes-spent":
+    case "browser-failed":
+    case "waiting":
+      return "ready";
+  }
+}
+
 /** How an open attempt stands, in one line. `waiting` asks for the browser. */
 export function attemptStatus(
   view: ReturnView,
@@ -63,25 +87,6 @@ export function attemptStatus(
       };
     }
   }
-}
-
-/** Whether an attempt can be cancelled now. Null where Cancel isn't offered. */
-export function attemptCancel(
-  view: ReturnView,
-): { readonly enabled: boolean } | null {
-  const phase = attemptPhase(view);
-  if (
-    phase === "failed" ||
-    phase === "connecting" ||
-    phase === "choosing" ||
-    phase === "cancel-failed" ||
-    (phase === "checking" && view.state.kind === "rereading")
-  )
-    return null;
-  return {
-    enabled:
-      phase !== "cancelling" && (phase !== "checking" || canCancelReturn(view)),
-  };
 }
 
 export function failedAttemptTone(

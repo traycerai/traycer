@@ -197,6 +197,8 @@ export function githubServer(
       { key: "repo:2", label: "acme/docs" },
       { key: "repo:3", label: "acme/web" },
     ],
+    // One right, which the server tells with each of its two reads.
+    mayChange: init.canEditMentions,
     ...init,
   });
 }

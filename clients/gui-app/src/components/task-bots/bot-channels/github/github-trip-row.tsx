@@ -47,11 +47,14 @@ const TONES: Readonly<Record<ConnectorTone, ServiceRowStatus["tone"]>> = {
   busy: "waiting",
   waiting: "asked",
   asked: "asked",
+  attention: "attention",
   failed: "failed",
 };
 
 interface TripRowProps {
   readonly trips: GithubTrips;
+  /** The window holds every control, Cancel too. */
+  readonly locked: boolean;
   /** Opens the row's panel, while another account works. */
   readonly menu: ChannelRowMenu | null;
 }
@@ -71,7 +74,7 @@ export function GithubTripRow(
     ) => void;
   },
 ): ReactNode {
-  const { trip, trips, menu, onAdd } = props;
+  const { trip, trips, locked, menu, onAdd } = props;
   switch (trip.kind) {
     case "attempt":
       return trip.view.state.kind === "failed" ? (
@@ -92,7 +95,7 @@ export function GithubTripRow(
         >
           <GithubRowExit
             label={CONNECTOR_LIST_COPY.cancel}
-            disabled={false}
+            disabled={locked}
             onPress={trips.leave}
           />
         </GithubStatusRow>
@@ -104,9 +107,13 @@ export function GithubTripRow(
           menu={menu}
           notice={null}
           form={null}
-          button={onAdd === null ? null : <TryAgain onPress={onAdd} />}
+          button={
+            onAdd === null ? null : (
+              <TryAgain disabled={locked} onPress={onAdd} />
+            )
+          }
         >
-          <Dismiss trips={trips} />
+          <Dismiss trips={trips} disabled={locked} />
         </GithubStatusRow>
       );
   }
@@ -125,20 +132,30 @@ export function GithubTripWindows(props: {
   );
 }
 
-function TryAgain(props: { readonly onPress: () => void }): ReactNode {
+function TryAgain(props: {
+  readonly disabled: boolean;
+  readonly onPress: () => void;
+}): ReactNode {
   return (
-    <ServiceRowButton quiet={false} onClick={props.onPress}>
+    <ServiceRowButton
+      quiet={false}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
       {COPY.tryAgain}
     </ServiceRowButton>
   );
 }
 
-function Dismiss({ trips }: { readonly trips: GithubTrips }): ReactNode {
+function Dismiss(props: {
+  readonly trips: GithubTrips;
+  readonly disabled: boolean;
+}): ReactNode {
   return (
     <GithubRowExit
       label={CONNECTOR_LIST_COPY.dismiss}
-      disabled={false}
-      onPress={trips.leave}
+      disabled={props.disabled}
+      onPress={props.trips.leave}
     />
   );
 }
@@ -147,7 +164,7 @@ function Dismiss({ trips }: { readonly trips: GithubTrips }): ReactNode {
 function AttemptRow(
   props: TripRowProps & { readonly view: ReturnView },
 ): ReactNode {
-  const { view, trips, menu } = props;
+  const { view, trips, locked, menu } = props;
   const code = useCodeEntry(view);
   const phase = attemptPhase(view);
   if (phase === "failed") return null;
@@ -166,6 +183,7 @@ function AttemptRow(
             view={code.view}
             name="GitHub"
             onBack={code.close}
+            locked={locked}
           />
         )
       }
@@ -175,7 +193,10 @@ function AttemptRow(
             view={view}
             look="row"
             onEnterCode={code.open}
+            onCopyRequest={null}
             onCancel={trips.leave}
+            locked={locked}
+            cancelLocked={locked}
           />
         ) : null
       }
@@ -183,7 +204,7 @@ function AttemptRow(
       {cancel === null ? null : (
         <GithubRowExit
           label={CONNECTOR_LIST_COPY.cancel}
-          disabled={!cancel.enabled}
+          disabled={cancel === "waits" || locked}
           onPress={trips.leave}
         />
       )}
@@ -197,7 +218,7 @@ function FailedAttemptRow(
     readonly environment: string | null;
   },
 ): ReactNode {
-  const { view, trips, menu } = props;
+  const { view, trips, locked, menu } = props;
   const { line, message, retry, waitsForSomeone } = attemptFailure(view, {
     catalogueId: "github",
     name: "GitHub",
@@ -218,14 +239,17 @@ function FailedAttemptRow(
             <CopyMessageButton
               look="row"
               message={message}
+              label={CONNECTOR_LIST_COPY.copyMessage}
               describedBy={undefined}
             />
           )}
-          {retry ? <TryAgain onPress={returnActions(view).again} /> : null}
+          {retry ? (
+            <TryAgain disabled={locked} onPress={returnActions(view).again} />
+          ) : null}
         </>
       }
     >
-      <Dismiss trips={trips} />
+      <Dismiss trips={trips} disabled={locked} />
     </GithubStatusRow>
   );
 }
@@ -240,7 +264,7 @@ function DirectConnectRow(
     ) => void;
   },
 ): ReactNode {
-  const { connect, trips, menu } = props;
+  const { connect, trips, locked, menu } = props;
   const name = githubAccountName(connect.accountLogin);
   if (connect.code === null)
     return (
@@ -270,20 +294,21 @@ function DirectConnectRow(
             <CopyMessageButton
               look="row"
               message={message}
+              label={CONNECTOR_LIST_COPY.copyMessage}
               describedBy={undefined}
             />
           )}
           {action === null ? null : (
             <AccountButton
               action={action}
-              busy={trips.busy}
+              busy={trips.busy || locked}
               onPress={() => props.onGoOn(connect, action)}
             />
           )}
         </>
       }
     >
-      <Dismiss trips={trips} />
+      <Dismiss trips={trips} disabled={locked} />
     </GithubStatusRow>
   );
 }

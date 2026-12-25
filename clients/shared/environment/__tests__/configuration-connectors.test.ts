@@ -9,9 +9,11 @@ import {
   listConfigurationConnectorInstalls,
   listConfigurationConnectorProviders,
   readConfigurationSlackService,
+  readDiscordAccount,
   cancelSentryAdminRequest,
   renewSentryAdminRequest,
   startConfigurationConnectorInstall,
+  unlinkDiscordAccount,
 } from "../configuration-connectors";
 import type { GithubConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -579,6 +581,41 @@ async function thrownBy(operation: Promise<unknown>): Promise<unknown> {
     (error: unknown) => error,
   );
 }
+
+describe("the person's own Discord account", () => {
+  const url = "/api/user/discord/account?environmentId=team%2Fa";
+
+  it("reads and unlinks in the environment that the query names", async () => {
+    const read = cloudReturning({ linked: true, name: "Sam Rivera", later: 1 });
+    await expect(
+      readDiscordAccount(read.cloud, "team/a", new AbortController().signal),
+    ).resolves.toEqual({ linked: true, name: "Sam Rivera" });
+    const unlink = cloudReturning({ linked: false, name: null });
+    await expect(unlinkDiscordAccount(unlink.cloud, "team/a")).resolves.toEqual(
+      { linked: false, name: null },
+    );
+
+    const [asked] = read.requests;
+    const [unlinked] = unlink.requests;
+    expect(asked.method).toBe("GET");
+    expect(unlinked.method).toBe("DELETE");
+    for (const request of [asked, unlinked]) {
+      const { pathname, search } = new URL(request.url);
+      expect(`${pathname}${search}`).toBe(url);
+    }
+  });
+
+  it("reads a server without the route as none linked, which can't unlink", async () => {
+    const { cloud } = cloudAnswering(404, { code: "not_found" });
+
+    await expect(
+      readDiscordAccount(cloud, ENVIRONMENT_ID, new AbortController().signal),
+    ).resolves.toEqual({ linked: false, name: null });
+    await expect(
+      unlinkDiscordAccount(cloud, ENVIRONMENT_ID),
+    ).rejects.toBeInstanceOf(EnvironmentCloudError);
+  });
+});
 
 function requestPath(url: string | undefined): string {
   return new URL(url ?? "https://invalid").pathname;

@@ -327,6 +327,42 @@ describe("connecting in the row", () => {
     );
   });
 
+  it("holds an open trip's ways on and its Cancel while the window saves", async () => {
+    world.state.accounts = [];
+    const server = githubServer([], { githubRemoved: true });
+    const user = userEvent.setup();
+    const { rerender } = await world.mountConnect(server, {}, {});
+    await user.click(await addPress());
+    const row = await rowSaying("Waiting for GitHub");
+    const holds = (name: string): boolean =>
+      within(row).getByRole("button", { name }).hasAttribute("disabled");
+    expect(["Having trouble?", "Cancel"].map(holds)).toEqual([false, false]);
+
+    rerender({ saving: true });
+
+    expect(["Having trouble?", "Cancel"].map(holds)).toEqual([true, true]);
+  });
+
+  it("holds a refused account's button and its Dismiss while the window saves", async () => {
+    offerTwoAccounts(world.state);
+    world.state.cloudResponses.set(CONNECT_ACCOUNT, () =>
+      Promise.resolve(wireRefusal(409, "github_removed", null)),
+    );
+    const server = githubServer([], { githubRemoved: true });
+    const user = userEvent.setup();
+    const { rerender } = await world.mountConnect(server, {}, {});
+    await user.click(await addPress());
+    await pickAccount(user, "acme");
+    const row = await rowSaying("acme · Removed on GitHub");
+    const holds = (name: string): boolean =>
+      within(row).getByRole("button", { name }).hasAttribute("disabled");
+    expect(["Reconnect", "Dismiss"].map(holds)).toEqual([false, false]);
+
+    rerender({ saving: true });
+
+    expect(["Reconnect", "Dismiss"].map(holds)).toEqual([true, true]);
+  });
+
   it("cancels on the server from Cancel again after a Cancel that failed", async () => {
     world.state.accounts = [];
     let fails = true;

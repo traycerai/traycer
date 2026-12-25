@@ -298,6 +298,7 @@ function ListedAccount(props: {
         <CopyMessageButton
           look="row"
           message={githubConnectMessage(name)}
+          label={CONNECTOR_LIST_COPY.copyMessage}
           describedBy={nameId}
         />
       ) : null}

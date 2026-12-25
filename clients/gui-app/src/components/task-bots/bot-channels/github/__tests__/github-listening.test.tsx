@@ -366,4 +366,40 @@ describe("the rest of the panel", () => {
       ).toEqual(["github", "github"]),
     );
   });
+
+  it("lists someone who only linked their account, and takes them off on Remove", async () => {
+    const server = githubServer([ACME], {
+      people: [
+        {
+          person: "person-sam",
+          displayName: "Sam Lee",
+          username: null,
+          answer: "yes",
+          answeredAt: null,
+          version: "version-sam",
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    const panel = await openPanel(world, user, server, ADDRESS);
+    const people = await within(panel).findByRole("region", {
+      name: "People you answered about",
+    });
+    expect(within(people).getByRole("listitem").textContent).toMatch(
+      /^Sam Lee Yes/u,
+    );
+
+    await user.click(
+      within(people).getByRole("button", { name: "Remove Sam Lee" }),
+    );
+
+    await waitFor(() => expect(people.isConnected).toBe(false));
+    expect(opsOf(server, "people.remove").map(({ query }) => query)).toEqual([
+      expect.objectContaining({
+        provider: "github",
+        person: "person-sam",
+        version: "version-sam",
+      }),
+    ]);
+  });
 });

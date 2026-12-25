@@ -80,6 +80,8 @@ export function ConnectorRowHead(props: {
   readonly name: string;
   readonly catalogueId: string | null;
   readonly status: ReactNode;
+  /** The next step. On a narrow row it has a line under the words to itself. */
+  readonly next?: ReactNode;
   readonly actions: ReactNode;
   /**
    * Its actions take a line of their own as soon as they'd wrap the words
@@ -87,7 +89,7 @@ export function ConnectorRowHead(props: {
    */
   readonly wraps: boolean;
 }): ReactNode {
-  const { name, wraps } = props;
+  const { name, next, wraps } = props;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
       <div
@@ -104,6 +106,11 @@ export function ConnectorRowHead(props: {
           {props.status}
         </span>
       </div>
+      {next === undefined ? null : (
+        <div className="flex shrink-0 items-center gap-1.5 empty:hidden @max-[420px]:order-last @max-[420px]:basis-full @max-[420px]:pl-12">
+          {next}
+        </div>
+      )}
       <ConnectorActions wraps={wraps}>{props.actions}</ConnectorActions>
     </div>
   );
@@ -143,6 +150,7 @@ export type ConnectorTone =
   | "busy"
   | "waiting"
   | "asked"
+  | "attention"
   | "failed";
 
 interface ConnectorToneLook {
@@ -161,8 +169,9 @@ const TONES: Readonly<Record<ConnectorTone, ConnectorToneLook>> = {
   plain: PLAIN,
   busy: PLAIN,
   done: { ...PLAIN, Icon: Check, icon: "text-success-foreground" },
-  waiting: { Icon: Clock, line: "text-warning-foreground", icon: "" },
   asked: { ...PLAIN, Icon: Clock },
+  waiting: { Icon: Clock, line: "text-warning-foreground", icon: "" },
+  attention: { Icon: CircleAlert, line: "text-warning-foreground", icon: "" },
   failed: { Icon: CircleAlert, line: "text-destructive", icon: "" },
 };
 
@@ -209,11 +218,11 @@ export interface ConnectorMenuItem {
   readonly detail?: string | null;
   /** It leaves the app for the service's own page. */
   readonly external?: boolean;
-  /** A line parts it from the items above it. */
-  readonly separated?: boolean;
   /** Whether it opens a panel in this row, which then takes focus. */
   readonly opensPanel: boolean;
   readonly destructive: boolean;
+  /** Has a line between it and the item above. */
+  readonly apart?: boolean;
   /** Its "⋯", where a dialog gives focus back. */
   readonly onSelect: (menu: HTMLButtonElement) => void;
 }
@@ -295,35 +304,41 @@ export function ConnectorMenu(props: {
           panel.focus();
         }}
       >
-        {props.items.map((item) =>
-          "list" in item ? (
-            <DropdownMenuSub key={item.label}>
-              <DropdownMenuSubTrigger>{item.label}</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>{item.list}</DropdownMenuSubContent>
-            </DropdownMenuSub>
-          ) : (
-            <Fragment key={item.label}>
-              {item.separated === true ? <DropdownMenuSeparator /> : null}
-              <DropdownMenuItem
-                variant={item.destructive ? "destructive" : "default"}
-                onSelect={() => {
-                  openedPanel.current = item.opensPanel;
-                  if (trigger.current !== null) item.onSelect(trigger.current);
-                }}
-              >
-                <span className="flex min-w-0 flex-1 flex-col">
-                  {item.label}
-                  {item.detail ? (
-                    <span className="text-ui-xs text-muted-foreground">
-                      {item.detail}
-                    </span>
-                  ) : null}
-                </span>
-                {item.external === true ? <ArrowUpRight aria-hidden /> : null}
-              </DropdownMenuItem>
-            </Fragment>
-          ),
-        )}
+        {props.items.map((item, index) => (
+          <Fragment key={item.label}>
+            {"list" in item ? (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>{item.label}</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>{item.list}</DropdownMenuSubContent>
+              </DropdownMenuSub>
+            ) : (
+              <>
+                {item.apart === true && index > 0 ? (
+                  <DropdownMenuSeparator />
+                ) : null}
+                <DropdownMenuItem
+                  variant={item.destructive ? "destructive" : "default"}
+                  onSelect={() => {
+                    openedPanel.current = item.opensPanel;
+                    if (trigger.current !== null)
+                      item.onSelect(trigger.current);
+                  }}
+                >
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    {/* A person's name can be longer than a phone is wide. */}
+                    <span className="min-w-0 wrap-anywhere">{item.label}</span>
+                    {item.detail ? (
+                      <span className="text-ui-xs text-muted-foreground">
+                        {item.detail}
+                      </span>
+                    ) : null}
+                  </span>
+                  {item.external === true ? <ArrowUpRight aria-hidden /> : null}
+                </DropdownMenuItem>
+              </>
+            )}
+          </Fragment>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

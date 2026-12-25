@@ -143,6 +143,7 @@ function SlackRow() {
       title="Slack"
       catalogueId="slack"
       bots={null}
+      onCopyRequest={null}
     />
   );
 }
@@ -164,6 +165,7 @@ function GithubRow() {
       title="GitHub"
       catalogueId="github"
       bots={null}
+      onCopyRequest={null}
     />
   );
 }

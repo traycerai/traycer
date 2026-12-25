@@ -211,8 +211,9 @@ export function servicesReads(harness: TeamPageHarness): number {
 export function environmentARead(harness: TeamPageHarness) {
   const reads = harness.queryClient.getQueryCache().findAll({
     queryKey: connectorServicesEnvironmentKey("env-a"),
-    // What Slack's row adds is a read of its own under the same key.
-    predicate: ({ queryKey }) => queryKey.at(-1) !== "slack",
+    // Teams' own read, and what Slack's row adds, lie under the same key.
+    predicate: ({ queryKey }) =>
+      !queryKey.includes("teams-connection") && queryKey.at(-1) !== "slack",
   });
   expect(reads).toHaveLength(1);
   return reads[0];

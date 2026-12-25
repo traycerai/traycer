@@ -425,9 +425,9 @@ function useAccountMenu(
     ...above,
     {
       label: COPY.disconnectFrom(environment),
-      separated: above.length > 0,
       opensPanel: false,
       destructive: true,
+      apart: true,
       onSelect: (menu) => open("disconnect", menu),
     },
   ];
@@ -520,6 +520,7 @@ function OwnerMessage(props: {
     <CopyMessageButton
       look="row"
       message={props.message}
+      label={CONNECTOR_LIST_COPY.copyMessage}
       describedBy={props.nameId}
     />
   );

@@ -245,6 +245,7 @@ function RowButton(props: {
           <CopyMessageButton
             look="row"
             message={message}
+            label={CONNECTOR_LIST_COPY.copyMessage}
             describedBy={undefined}
           />
         );

@@ -45,12 +45,16 @@ export function isBotConnectorOutage(error: unknown): boolean {
   );
 }
 
-/** The server's 404, which it gives alike for no access, no bot and no sandbox. */
-export function isBotConnectorNotFound(error: unknown): boolean {
-  return (
-    error instanceof BotConnectorSettingsError &&
-    error.failure.kind === "not_found"
-  );
+/**
+ * How the server turned a read down. It gives its 404 alike for no access, no
+ * bot and no sandbox. Null for a read that failed in another way, or not at all.
+ */
+export function botConnectorRefusal(
+  error: unknown,
+): "forbidden" | "not_found" | null {
+  if (!(error instanceof BotConnectorSettingsError)) return null;
+  const { kind } = error.failure;
+  return kind === "forbidden" || kind === "not_found" ? kind : null;
 }
 
 /** The bot already has the trigger that was sent. */

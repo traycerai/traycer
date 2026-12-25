@@ -167,6 +167,7 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
           <GithubTripRow
             trip={trip}
             trips={trips}
+            locked={locked}
             environment={environment.name}
             onAdd={onAdd}
             onGoOn={onGoOn}

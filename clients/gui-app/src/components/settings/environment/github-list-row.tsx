@@ -155,6 +155,7 @@ function GithubHead(props: GithubHeadProps): ReactNode {
         title="GitHub"
         catalogueId="github"
         bots={null}
+        onCopyRequest={null}
       />
     );
   if (listOpen && accounts.length === 0 && !props.connecting)

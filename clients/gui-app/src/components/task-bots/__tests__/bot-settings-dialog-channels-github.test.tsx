@@ -164,6 +164,20 @@ describe("GitHub in BotSettingsDialog", () => {
   });
 });
 
+describe("a bot's owner who may not change what it is connected to, in BotSettingsDialog", () => {
+  it("opens GitHub's panel, with its triggers locked", async () => {
+    const { user } = await openWithTrigger({ canEditMentions: false });
+    const panel = await openGithubPanel(user);
+    await world.settled();
+
+    expect(await within(panel).findByRole("combobox", RUNNING)).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(panel.isConnected).toBe(true);
+  });
+});
+
 describe("a trigger that couldn't be changed, in BotSettingsDialog", () => {
   it("says nothing in GitHub's panel about a Remove that failed in Triggers", async () => {
     const { server, user } = await openWithTrigger({});

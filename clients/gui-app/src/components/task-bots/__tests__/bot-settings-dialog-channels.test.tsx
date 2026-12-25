@@ -75,10 +75,16 @@ const TELEGRAM = {
   handle: "triage_bot",
 } as const;
 
-// Slack's own page, which needs the host runtime this window does not mount.
+// The services' own pages, which need the host runtime this window does not
+// mount.
 vi.mock(
   "@/hooks/bot-connectors/use-slack-page",
   () => import("@/components/task-bots/bot-channels/__tests__/slack-page-mock"),
+);
+vi.mock(
+  "@/hooks/bot-connectors/use-discord-page",
+  () =>
+    import("@/components/task-bots/bot-channels/__tests__/discord-page-mock"),
 );
 
 vi.mock(
@@ -192,6 +198,22 @@ describe("the bot settings dialog's Channels section", () => {
 
     expect(opsOf(server, "channels.update")).toEqual([]);
     expect(opsOf(server, "bindings.update")).toEqual([]);
+  });
+
+  it("keeps Connect open for an owner whose changes the server refuses", async () => {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      mayChange: false,
+      canEditMentions: false,
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const add = await screen.findByRole("button", { name: "Add to Slack" });
+    await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(0));
+
+    await user.click(add);
+
+    expect(await screen.findByTestId("connector-settings-visit")).toBeTruthy();
   });
 
   it("keeps a Profile draft while switching tabs, and Cancel puts it back with no writes", async () => {

@@ -11,8 +11,8 @@ import {
   type ConnectorNamedProvider,
 } from "@traycer/protocol/environment/connector-mentions";
 import {
-  connectorChatMentionText,
   connectorMentionPrefix,
+  connectorTeamsMentionText,
   normalizeConnectorMentionName,
 } from "@traycer/protocol/environment/connector-mention-text";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
@@ -226,6 +226,8 @@ function withChats(
   const rows = [...services];
   for (const mention of mentions ?? []) {
     const { provider, installKey } = mention;
+    // A Discord bot is reached by its own name, and its row is drawn apart.
+    if (provider === "discord") continue;
     const choice: MentionChoice = { ...mention, scopes: [] };
     const workspaces = groupedNames(choice, new Set([installKey]));
     if (workspaces === null) return null;
@@ -247,7 +249,6 @@ function withChats(
 
 /** The address a person types before the bot's name. */
 export function mentionAccount(provider: MentionProvider): string {
-  if (provider === "discord") return "/traycer";
   return provider === "teams" ? "@Traycer" : "@traycerai";
 }
 
@@ -256,14 +257,9 @@ export function mentionText(
   provider: MentionProvider,
   name: string,
 ): string | null {
-  return provider === "discord" || provider === "teams"
-    ? connectorChatMentionText(provider, name)
+  return provider === "teams"
+    ? connectorTeamsMentionText(name)
     : connectorMentionPrefix(name);
-}
-
-/** The part of `mentionText` to paste: Discord picks the bot from its own list. */
-export function mentionCopy(provider: MentionProvider, text: string): string {
-  return provider === "discord" ? mentionAccount(provider) : text;
 }
 
 /** Whether an automatic name comes from `title`; a taken one gets a number. */

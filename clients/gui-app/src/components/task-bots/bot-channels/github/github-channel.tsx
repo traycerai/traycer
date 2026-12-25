@@ -154,6 +154,7 @@ export function GithubChannel(props: {
         <GithubTripRow
           trip={trip}
           trips={trips}
+          locked={locked}
           environment={standing.environment}
           onAdd={props.onAdd}
           onGoOn={props.onGoOn}

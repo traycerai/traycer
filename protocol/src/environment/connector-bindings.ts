@@ -167,6 +167,13 @@ export type ConnectorBindingSchema = z.infer<
 export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
   "connector-usage-appearance";
 
+/** Sent on the usage read by a caller that reads `more`, for the same reason. */
+export const CONNECTOR_USAGE_MORE_CAPABILITY = "connector-usage-more";
+
+/** Sent on a bot's channels read by a caller that reads `mayChange`. */
+export const CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY =
+  "connector-channels-may-change";
+
 /**
  * Sent on the usage read by a caller that reads `webhooks`. Any other caller
  * would refuse an answer that holds it.
@@ -259,7 +266,17 @@ const usageInstall = lazySchema(() => {
     moreBots: z.literal(true).optional(),
   };
   return z.discriminatedUnion("complete", [
-    knownBots.extend(identity).refine(countsItsBots),
+    knownBots
+      .extend({
+        ...identity,
+        /**
+         * On the row of bots' own Teams apps: how many more bots a Disconnect
+         * ends. This person can't see them, or their app isn't in Teams: it is
+         * being made, waits for a Teams administrator, or was turned down.
+         */
+        more: z.number().int().nonnegative().optional(),
+      })
+      .refine(countsItsBots),
     unknownBots.extend(identity),
   ]);
 });

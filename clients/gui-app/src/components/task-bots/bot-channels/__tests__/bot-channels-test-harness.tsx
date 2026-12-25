@@ -4,6 +4,7 @@ import { vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
 import { useGithubChannel } from "@/components/task-bots/bot-channels/github/use-github-channel";
+import { useDiscordRows } from "@/components/task-bots/bot-channels/discord/use-discord-rows";
 import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
 import { useBotMentions } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import {
@@ -22,11 +23,15 @@ import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-
 import { useHostBinding } from "@/lib/host";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
-// The row's way to Slack's own page needs the host runtime, which this tree
-// does not mount.
+// The rows' way to a service's own page needs the host runtime, which this
+// tree does not mount.
 vi.mock(
   "@/hooks/bot-connectors/use-slack-page",
   () => import("./slack-page-mock"),
+);
+vi.mock(
+  "@/hooks/bot-connectors/use-discord-page",
+  () => import("./discord-page-mock"),
 );
 
 /** Runs each write in order; answers what landed, as `Field:true,Other:false`. */
@@ -59,6 +64,7 @@ function Harness(props: HarnessOptions): ReactNode {
     removalsOnly: removed,
     bot: props.bot,
     botName: props.botName,
+    botDescription: props.botDescription,
     saved: BLUE_SAVED,
     mentionOpen: mentions.active !== null,
     canEdit: props.canEdit,
@@ -86,7 +92,7 @@ function Harness(props: HarnessOptions): ReactNode {
     hostId: props.hostId,
     service:
       mentions.services.find(({ provider }) => provider === "github") ?? null,
-    canEdit: form.canEdit,
+    canEdit: form.editsBot,
     canChange: mentions.canEdit,
     locked: props.saving,
     removalsOnly: removed,
@@ -100,6 +106,11 @@ function Harness(props: HarnessOptions): ReactNode {
         mentions.retry();
         connected();
       }),
+  });
+  const discord = useDiscordRows({
+    bot: form.bot,
+    botName: props.botName,
+    canEdit: form.canEdit,
   });
   const allWrites = [...form.writes, ...mentions.writes];
   const read = readOf(form);
@@ -115,11 +126,13 @@ function Harness(props: HarnessOptions): ReactNode {
       <BotChannelsSection
         slack={slack}
         github={github}
+        discord={discord}
         form={form}
         mentions={mentions}
         profile={props.botName}
         disabled={props.saving}
         sandboxRemoved={removed}
+        onRename={props.onRename}
         onConnect={onConnect}
       />
       {github.windows}

@@ -109,6 +109,7 @@ function SettingsPage(props: Page): ReactNode {
                 installKey: "S1",
                 connectedBy: null,
                 bots: props.bots,
+                more: 0,
               }}
               catalogueId="sentry"
               canEdit={false}

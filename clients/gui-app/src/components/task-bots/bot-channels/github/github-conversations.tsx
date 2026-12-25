@@ -8,7 +8,7 @@ import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { botConnectorRefusal } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotAllPlacesQuery,
   type BotPlacesPages,
@@ -20,7 +20,7 @@ import { focusOnMount } from "../listening/focus-on-mount";
 import { ListeningLevelSelect } from "../listening/listening-level-select";
 import {
   rowKey,
-  rowName,
+  fullRowName,
   threadPlace,
   withoutRepeats,
 } from "../listening/listening-names";
@@ -46,11 +46,11 @@ export function GithubConversations(
 ): ReactNode {
   const { bot, locked } = props;
   const phone = useBotEditorSheet();
-  const read = useBotAllPlacesQuery(bot, "github");
+  const read = useBotAllPlacesQuery(bot, "github", null);
   useRefetchOnWindowFocus(read.refetch);
   if (read.data === undefined)
     // Whether there is a list to wait for is known once it was read.
-    return read.isError && !isBotConnectorNotFound(read.error) ? (
+    return read.isError && botConnectorRefusal(read.error) !== "not_found" ? (
       <Unread read={read} />
     ) : null;
   const first = read.data.pages[0];
@@ -86,15 +86,17 @@ export function GithubConversations(
 export function GithubAllConversations(props: ConversationsProps): ReactNode {
   const { bot, locked } = props;
   const [search, setSearch] = useState("");
-  const read = useBotAllPlacesQuery(bot, "github");
+  const read = useBotAllPlacesQuery(bot, "github", null);
   useRefetchOnWindowFocus(read.refetch);
   if (read.data === undefined)
-    return isBotConnectorNotFound(read.error) ? null : <Unread read={read} />;
+    return botConnectorRefusal(read.error) === "not_found" ? null : (
+      <Unread read={read} />
+    );
   const { pages } = read.data;
   const text = search.trim().toLowerCase();
   const rows = withoutRepeats(pages.flatMap((page) => page.threads)).filter(
     (row) =>
-      `${rowName(row)}\n${threadPlace(row) ?? ""} ${row.thread ?? ""}`
+      `${fullRowName(row)}\n${threadPlace(row) ?? ""} ${row.thread ?? ""}`
         .toLowerCase()
         .includes(text),
   );
@@ -203,6 +205,8 @@ function Rows(
           <ListeningLevelSelect
             bot={bot}
             provider="github"
+            installKey={null}
+            mentionsOnly={false}
             row={row}
             offered={levels}
             locked={locked}

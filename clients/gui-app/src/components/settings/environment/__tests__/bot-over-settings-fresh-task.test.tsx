@@ -65,6 +65,7 @@ function renderPage(): void {
               installKey: "S1",
               connectedBy: null,
               bots: [OWN_BOT],
+              more: 0,
             }}
             catalogueId="sentry"
             canEdit={false}

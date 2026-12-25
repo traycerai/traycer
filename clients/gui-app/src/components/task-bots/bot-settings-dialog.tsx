@@ -13,7 +13,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, type UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
@@ -41,6 +41,10 @@ import {
   useGithubChannel,
   type GithubInChannels,
 } from "@/components/task-bots/bot-channels/github/use-github-channel";
+import {
+  useDiscordRows,
+  type DiscordRows,
+} from "@/components/task-bots/bot-channels/discord/use-discord-rows";
 import {
   useSlackRow,
   type SlackRow,
@@ -150,6 +154,10 @@ import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appeara
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import {
+  useBotDiscordQuery,
+  type DiscordRead,
+} from "@/hooks/bot-connectors/use-bot-discord";
 import {
   useHostSupportsMethod,
   useNegotiatedStreamMethodVersion,
@@ -529,7 +537,7 @@ function BotSettingsSurface(props: {
         onFocusReturnComplete={completeFocusReturn}
         returnFocusTo={props.opener}
         layout="padded"
-        className="max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] min-h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)] overflow-visible sm:max-w-xl"
+        className="max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] min-h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)] overflow-visible sm:max-w-154"
         onPointerDownOutside={(event) => {
           // A backdrop press dismisses just the visible submenu.
           if (surface.current?.querySelector("[data-channel-submenu]"))
@@ -574,6 +582,7 @@ const SHEET_FORM_BOXES: FormBoxes = {
 interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
+  readonly discord: UseQueryResult<DiscordRead>;
   readonly triggers: BotTriggersController;
   /** Written at once, or by a Save of their own: never by the window's. */
   readonly webhooks: BotWebhooksForm;
@@ -639,6 +648,16 @@ function webhookTyping(connectors: BotConnectorForms | null): WebhookTyping {
   return { held: draft !== null, asking: question !== null, leave };
 }
 
+/** Whether the bot can be messaged through an app of its own. */
+function ownAppInService({ slackApp, teamsApp }: BotChannelsForm): boolean {
+  const teams = teamsApp.query.data?.teamsApp;
+  return (
+    (slackApp.own && slackApp.query.data?.state === "connected") ||
+    // Connected in no team yet, nobody there can reach the bot.
+    (teams?.state === "connected" && teams.teams.length > 0)
+  );
+}
+
 /**
  * The tab of a window opened on no tab in particular: Channels while the bot
  * is in no chat service. Null until the reads answer.
@@ -646,18 +665,31 @@ function webhookTyping(connectors: BotConnectorForms | null): WebhookTyping {
 function openingTab(
   connectors: BotConnectorForms,
 ): "profile" | "channels" | null {
-  const { mentions, sandboxRemoved } = connectors;
-  const { channels, slackApp } = connectors.channels;
-  const reads = slackApp.own ? [channels, slackApp.query] : [channels];
+  const { discord, mentions, sandboxRemoved } = connectors;
+  const { channels, slackApp, teamsApp } = connectors.channels;
+  const inDiscord =
+    discord.data?.servers.some((server) => server.bots.length > 0) === true;
+  const reads = [
+    channels,
+    ...(slackApp.own ? [slackApp.query] : []),
+    ...(teamsApp.own ? [teamsApp.query] : []),
+  ];
   if (sandboxRemoved || mentions.failed || reads.some((read) => read.isError))
     return "profile";
-  if (!channels.isSuccess || mentions.pending || slackApp.query.isLoading)
+  if (
+    !channels.isSuccess ||
+    mentions.pending ||
+    discord.isLoading ||
+    reads.some((read) => read.isLoading)
+  )
     return null;
-  const offered = slackApp.own || channels.data.length > 0;
-  const inSlack = slackApp.own && slackApp.query.data?.state === "connected";
-  return !offered || inSlack || inChatService(channels.data, mentions)
-    ? "profile"
-    : "channels";
+  const offered = slackApp.own || teamsApp.own || channels.data.length > 0;
+  const inChats = [
+    ownAppInService(connectors.channels),
+    inDiscord,
+    inChatService(channels.data, mentions),
+  ];
+  return !offered || inChats.includes(true) ? "profile" : "channels";
 }
 
 const ConnectorSettingsVisit = lazy(
@@ -699,16 +731,17 @@ function useEditorVisit(props: BotSettingsFormProps) {
   return { visit, connect, sheet: visit?.sheet ?? props.sheet };
 }
 
-/** The rows of Channels that hold a trip to their service's page. */
-interface KeptRows {
+/** The bot's chat services that hold more than their tab draws. */
+interface ServiceRows {
   readonly slack: SlackRow;
   readonly github: GithubInChannels;
+  readonly discord: DiscordRows;
 }
 
 /**
  * What the connector tabs hold that a window off the screen must keep: their
- * own contents go with it. A trip to Slack's or GitHub's page is one such
- * thing, and that the form the window was opened on has been opened is another.
+ * own contents go with it. A trip to a service's page is one such thing, and
+ * that the form the window was opened on has been opened is another.
  */
 function ConnectorsKept(props: {
   readonly hostId: string;
@@ -725,7 +758,7 @@ function ConnectorsKept(props: {
   /** Closes the window, once what it holds unsaved is settled. */
   readonly onLeave: () => void;
   readonly onRename: () => void;
-  readonly children: (rows: KeptRows) => ReactNode;
+  readonly children: (rows: ServiceRows) => ReactNode;
 }): ReactNode {
   const { channels, mentions, triggers, sandboxRemoved } = props.connectors;
   const { connect, tab } = props;
@@ -749,7 +782,7 @@ function ConnectorsKept(props: {
       ? (mentions.services.find(({ provider }) => provider === "github") ??
         null)
       : null,
-    canEdit: channels.canEdit,
+    canEdit: channels.editsBot,
     canChange: mentions.canEdit,
     locked: props.busy,
     removalsOnly: sandboxRemoved,
@@ -764,11 +797,16 @@ function ConnectorsKept(props: {
         connected();
       }),
   });
+  const discord = useDiscordRows({
+    bot: channels.bot,
+    botName: props.name,
+    canEdit: channels.canEdit,
+  });
   useTriggersOpening(props.triggersOn, triggers, props.onLeave);
   const [owner] = useState(() => ({}));
   return (
     <WindowKeptContext value={owner}>
-      {props.children({ slack, github })}
+      {props.children({ slack, github, discord })}
     </WindowKeptContext>
   );
 }
@@ -778,10 +816,11 @@ function ConnectorSections(props: {
   readonly onAsk: (() => void) | null | undefined;
   readonly tab: string;
   readonly connectors: BotConnectorForms;
-  readonly rows: KeptRows;
+  readonly rows: ServiceRows;
   /** A write of this window is under way, so nothing else may start. */
   readonly busy: boolean;
   readonly name: string;
+  readonly onRename: () => void;
   readonly visit: EditorVisit | null;
   /** Runs `close` now, or once nothing unsaved is lost by it. */
   readonly leaveFor: LeaveSettings;
@@ -792,9 +831,8 @@ function ConnectorSections(props: {
 }): ReactNode {
   const { channels, mentions, triggers, webhooks, sandboxRemoved } =
     props.connectors;
-  const { visit, connect, tab } = props;
-  const { slack, github } = props.rows;
-  const visitAllowed = channels.canEdit || triggers.canEdit;
+  const { visit, connect, tab, rows } = props;
+  const visitAllowed = channels.editsBot || triggers.canEdit;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
   }, [visit, visitAllowed]);
@@ -802,13 +840,15 @@ function ConnectorSections(props: {
     <>
       <TabsContent value="channels" className="min-w-0">
         <BotChannelsSection
-          slack={slack}
-          github={github}
+          slack={rows.slack}
+          github={rows.github}
+          discord={rows.discord}
           mentions={mentions}
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
           form={channels}
           disabled={props.busy}
+          onRename={props.onRename}
           onConnect={connect}
         />
       </TabsContent>
@@ -851,7 +891,7 @@ function ConnectorSections(props: {
           />
         </HostTeamPeopleProvider>
       </TabsContent>
-      {github.windows}
+      {rows.github.windows}
       <WebhookDiscardQuestion form={webhooks} />
       {visit !== null && visitAllowed ? (
         <Suspense
@@ -901,6 +941,7 @@ function BotSettingsFormWithConnectors(
     mentionOpen: mentions.active !== null,
     bot,
     botName: props.chat.title,
+    botDescription: props.chat.description ?? null,
     saved: {
       appearance,
       look: chatMascot(props.chat.id, appearance),
@@ -908,6 +949,7 @@ function BotSettingsFormWithConnectors(
     canEdit,
     removalsOnly: sandboxRemoved,
   });
+  const discord = useBotDiscordQuery(bot);
   const triggers = useBotTriggers({
     bot,
     services: [],
@@ -933,7 +975,14 @@ function BotSettingsFormWithConnectors(
   return (
     <BotSettingsForm
       {...formProps}
-      connectors={{ channels, triggers, webhooks, mentions, sandboxRemoved }}
+      connectors={{
+        channels,
+        discord,
+        triggers,
+        webhooks,
+        mentions,
+        sandboxRemoved,
+      }}
     />
   );
 }
@@ -1582,6 +1631,11 @@ function useProfileSave(input: {
         }),
       );
       if (changed.name) await connectors?.mentions.refreshNames();
+      const profileLanded =
+        (changed.name && !failed.includes(NAME_FIELD)) ||
+        (writesLook && !failed.includes(MASCOT_FIELD)) ||
+        (changed.description && !failed.includes(DESCRIPTION_FIELD));
+      if (profileLanded) await connectors?.channels.teamsApp.refresh();
       // The first save of a generated look is no change the person made.
       return failed.filter((field) => field !== MASCOT_FIELD || changed.mascot);
     },
@@ -1869,12 +1923,12 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     else closing.request(closeWindow, null);
   };
   const showTask = use(ShowBotTaskContext);
-  const leaveForTask = (then: () => void): void =>
+  const leaveForTask = (then: () => void, opener: HTMLElement | null): void =>
     closing.request(() => {
       closeWindow();
       showTask();
       then();
-    }, null);
+    }, opener);
   // What a webhook leads to is a chat of the task, and `close` opens it.
   const leaveForChat: LeaveSettings = (close, opener) =>
     closing.request(() => {
@@ -1891,7 +1945,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     save(true);
   };
 
-  const form = (rows: KeptRows | null): ReactNode => (
+  const form = (rows: ServiceRows | null): ReactNode => (
     <>
       <DialogHeader className={props.boxes.header}>
         <DialogTitle className="flex min-w-0 items-center gap-2.5">
@@ -1940,6 +1994,10 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
               connectors={connectors}
               rows={rows}
               busy={busy}
+              onRename={() => {
+                nameWanted.current = true;
+                showTab("profile");
+              }}
               visit={visit}
               leaveFor={leaveForChat}
               connect={connect}
@@ -1975,7 +2033,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       ) : null}
     </>
   );
-  const surface = (rows: KeptRows | null): ReactNode => (
+  const surface = (rows: ServiceRows | null): ReactNode => (
     <BotSettingsSurface
       key={sheet ? "sheet" : "dialog"}
       sheet={sheet}
