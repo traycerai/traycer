@@ -763,6 +763,32 @@ function childTouchSwitches(commands: readonly RecordedCommand[]) {
     }));
 }
 
+/** The tab's page answers who has two fingers. Returns what it was asked. */
+function answerPinchPolicy(
+  harness: TouchSceneHarness,
+  policyOf: (question: string) => {
+    readonly allowed: boolean;
+    readonly isKept: boolean;
+  },
+): readonly string[] {
+  const fake = harness.webContents.debugger;
+  const answer = fake.sendCommand;
+  const questions: string[] = [];
+  fake.sendCommand = async (method, params, sessionId) => {
+    const sent = await answer(method, params, sessionId);
+    if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+    const expression = String(params["expression"]);
+    if (!expression.includes("?.pinchPolicy(")) return sent;
+    questions.push(expression);
+    return {
+      result: {
+        value: { ...policyOf(expression), minScale: 1, maxScale: 5 },
+      },
+    };
+  };
+  return questions;
+}
+
 /**
  * Runs the immediates that the touch settling waits on, up to three in a row.
  * The fake clock puts one made during a tick a millisecond ahead, out of reach
@@ -3188,6 +3214,7 @@ describe("the number Chromium is told a finger by", () => {
       await step("touchStart", [left, right]);
       harness.session.notifyTouchScrollStarted();
       await step("touchMove", both);
+      harness.session.notifyTouchScrollStepped();
       const moved = sent().length;
 
       for (const [type, points] of steps) await step(type, points);
@@ -3536,6 +3563,13 @@ describe("the number Chromium is told a finger by", () => {
         end: secondLifts.end,
         sends: [secondLifts.nudge, secondLifts.lift],
       },
+      {
+        when: "its style keeps the fingers, lower lifts",
+        words: ["landed", "joined", "refused"],
+        started: false,
+        end: firstLifts.end,
+        sends: [firstLifts.lift],
+      },
     ])(
       "lifts on an embedded page when $when",
       async ({ words, started, end, sends }) => {
@@ -3549,6 +3583,40 @@ describe("the number Chromium is told a finger by", () => {
         await step(...end);
 
         expect(sent().slice(before)).toEqual(sends);
+      },
+    );
+
+    it.each([
+      {
+        what: "Chromium takes them",
+        words: ["joined", "kept", "taken"],
+        started: false,
+        lift: { type: "touchEnd", fingers: [inEmbed(1, 74)] },
+      },
+      {
+        what: "the page around it scrolls",
+        words: ["joined", "kept"],
+        started: true,
+        lift: secondLifts.lift,
+      },
+    ])(
+      "sends a small move before a lift from an embedded page whose script keeps the fingers only once $what",
+      async ({ words, started, lift }) => {
+        const { harness, step, sent, report, twoMoved } =
+          await embeddedFingers();
+        await twoMoved();
+        report(["landed", "joined", "kept"]);
+        const before = sent().length;
+        await step(...secondLifts.end);
+        expect(sent().slice(before)).toEqual([secondLifts.lift]);
+        await step("touchStart", moved);
+        report(words);
+        if (started) harness.session.notifyTouchScrollStarted();
+        const landed = sent().length;
+
+        await step(...secondLifts.end);
+
+        expect(sent().slice(landed)).toEqual([secondLifts.nudge, lift]);
       },
     );
   });
@@ -3674,7 +3742,6 @@ describe("the number Chromium is told a finger by", () => {
     return { harness, step, sent };
   }
 
-  // A page that moves its content itself glides at the speed of these moves.
   it.each([
     {
       size: "full size",
@@ -3749,6 +3816,52 @@ describe("the number Chromium is told a finger by", () => {
       expect(sent().slice(moved)).toEqual(sends);
     },
   );
+
+  describe("on a tab's page that keeps the fingers", () => {
+    async function keptFingers() {
+      const fingers = await drawnFingers(1);
+      answerPinchPolicy(fingers.harness, () => ({
+        allowed: false,
+        isKept: true,
+      }));
+      await fingers.harness.session.setTouchEmulation(true);
+      await fingers.step("touchStart", [left]);
+      await fingers.step("touchStart", [left, right]);
+      await fingers.step("touchMove", both);
+      return fingers;
+    }
+
+    it("sends no move of its own when the first finger lifts first", async () => {
+      const { step, sent } = await keptFingers();
+      const moved = sent().length;
+
+      await step("touchEnd", [onPage(1, 44)]);
+
+      expect(sent().slice(moved)).toEqual([
+        { type: "touchEnd", fingers: [at(0, 44)] },
+      ]);
+    });
+
+    it("sends a small move before the second finger's lift only once the page scrolls", async () => {
+      const sentAtLift = async (isScrolled: boolean) => {
+        const { harness, step, sent } = await keptFingers();
+        if (isScrolled) {
+          harness.session.notifyTouchScrollStarted();
+          harness.session.notifyTouchScrollStepped();
+        }
+        const moved = sent().length;
+        await step("touchEnd", [onPage(2, 64)]);
+        return sent().slice(moved);
+      };
+      const lift = { type: "touchEnd", fingers: [at(1, 64)] };
+
+      expect(await sentAtLift(false)).toEqual([lift]);
+      expect(await sentAtLift(true)).toEqual([
+        { type: "touchMove", fingers: [at(0, 44.5), at(1, 64)] },
+        lift,
+      ]);
+    });
+  });
 
   describe("on a tab the window draws smaller", () => {
     const move = (first: number, second: number) => [
@@ -3872,7 +3985,6 @@ describe("the number Chromium is told a finger by", () => {
         lift: onPage(2, 80),
         stay: onPage(1, 44),
         sends: [
-          { type: "touchMove", fingers: [at(0, 44.5), at(1, 62)] },
           { type: "touchEnd", fingers: [at(1, 80)] },
           { type: "touchMove", fingers: [at(0, 44)] },
           { type: "touchEnd", fingers: [] },
@@ -3884,7 +3996,6 @@ describe("the number Chromium is told a finger by", () => {
         lift: onPage(1, 44),
         stay: onPage(2, 80),
         sends: [
-          { type: "touchMove", fingers: [at(0, 44), at(1, 80.5)] },
           { type: "touchEnd", fingers: [at(0, 44)] },
           { type: "touchMove", fingers: [at(1, 80)] },
           { type: "touchEnd", fingers: [] },
@@ -10773,28 +10884,16 @@ describe("two fingers on a tab drawn at 0.29, before Chromium's scroll begins", 
     "tells x $x to a tab page that answered at the landing that it $page",
     async ({ isKept, x }) => {
       const { harness, step, land } = await drawnTab(true);
-      const fake = harness.webContents.debugger;
-      const answer = fake.sendCommand;
-      let asked = 0;
-      fake.sendCommand = async (method, params, sessionId) => {
-        const sent = await answer(method, params, sessionId);
-        if (method === "Page.createIsolatedWorld")
-          return { executionContextId: 1 };
-        if (!String(params["expression"]).includes("?.pinchPolicy("))
-          return sent;
-        asked += 1;
-        return {
-          result: {
-            value: { allowed: false, isKept, minScale: 1, maxScale: 5 },
-          },
-        };
-      };
+      const questions = answerPinchPolicy(harness, () => ({
+        allowed: false,
+        isKept,
+      }));
       await harness.session.setTouchEmulation(true);
       await land();
 
       const moved = await step("touchMove", pair(103, 190, 203, 190));
 
-      expect(asked).toBe(1);
+      expect(questions).toHaveLength(1);
       expect(moved).toEqual([
         [
           { id: 0, x, y: 190 },
@@ -11128,24 +11227,11 @@ describe("two fingers on a tab drawn at 0.29, before Chromium's scroll begins", 
 
   it("asks a tab page once after its first scrolling move, and tells the true places from the next when it keeps only the moves", async () => {
     const { harness, step, land } = await drawnTab(true);
-    const fake = harness.webContents.debugger;
-    const answer = fake.sendCommand;
-    const questions: string[] = [];
-    fake.sendCommand = async (method, params, sessionId) => {
-      const sent = await answer(method, params, sessionId);
-      if (method === "Page.createIsolatedWorld")
-        return { executionContextId: 1 };
-      const expression = String(params["expression"]);
-      if (!expression.includes("?.pinchPolicy(")) return sent;
-      questions.push(expression);
+    const questions = answerPinchPolicy(harness, (question) => {
       // Its landing tells nothing: only its touchmove listener refuses.
-      const isKept = expression.endsWith(", true) ?? null");
-      return {
-        result: {
-          value: { allowed: !isKept, isKept, minScale: 1, maxScale: 5 },
-        },
-      };
-    };
+      const isKept = question.endsWith(", true) ?? null");
+      return { allowed: !isKept, isKept };
+    });
     await harness.session.setTouchEmulation(true);
     await land();
     expect(questions).toHaveLength(1);

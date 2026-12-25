@@ -176,19 +176,27 @@ export class TouchFingers {
    * last. In an embedded page the lift also misplaces that one, and without the
    * move the page can fly off when it lifts too.
    *
-   * A page that moves its content itself gets it as well. Its glide has the
-   * speed of the moves shortly before the lift. With a gap in the viewer's
-   * moves only one is left there, and the glide would stop dead.
+   * A page that has the fingers itself (`isThePages`) gets none while Chromium
+   * scrolls nothing for them. It takes a finger's speed from the finger's last
+   * move, and reads so small a one as a stop: its glide would die at the lift.
    *
    * Never send it before the last lift or a cancel. There is no other finger to
    * go on, and an embedded page may hear it only after the tab has zoomed, as a
    * jump.
    */
-  beforeLift(points: readonly DesktopTouchPoint[]): DesktopTouchInput | null {
+  beforeLift(
+    points: readonly DesktopTouchPoint[],
+    isThePages: boolean,
+  ): DesktopTouchInput | null {
     const lifts = new Set(points.map(({ id }) => id));
     const stays = [...this.down.keys()].find((id) => !lifts.has(id));
     // A lift that names no finger is of all of them.
     if (stays === undefined || lifts.size === 0) return null;
+    const isScrolled =
+      this.hasStepped ||
+      this.isTaken ||
+      (this.page !== undefined && this.hasScrolled);
+    if (isThePages && !isScrolled) return null;
     const fingers = [...this.down.values()];
     const places = fingers.map(({ place }) => place);
     const lowest = lowestOf(places);
@@ -390,8 +398,7 @@ export class TouchFingers {
   /**
    * Whether a scroll goes on that jumps if Chromium misplaces the finger that
    * stays. An embedded page's fingers are told at their true places, whatever
-   * size the window draws it at. A page that has the fingers itself hears the
-   * one that stays at its true place before the lift.
+   * size the window draws it at.
    */
   private canJump(): boolean {
     return (
