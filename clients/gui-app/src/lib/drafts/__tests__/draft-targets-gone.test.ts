@@ -247,4 +247,34 @@ describe("drafts for what is gone for good", () => {
     expect(QUESTION.held()).toBeNull();
     expect(NEW_CHAT.held()).toMatchObject({ draftId: "keep-new-chat-draft" });
   });
+
+  it("keeps a question draft opened after a snapshot while a cloud listing is in flight", async () => {
+    const firstList = Promise.withResolvers<void>();
+    cloud.handlers.list = async (request) => {
+      await firstList.promise;
+      return cloud.serve.list(request);
+    };
+    acquireDraftMirrorSession({
+      hostId: COMPUTER,
+      client: cloud.client,
+      streamClient: null,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+
+    notifyDraftTargetsGone({
+      hostId: COMPUTER,
+      includes: ({ epicId, chatId, blockId }, computer) =>
+        epicId === RIG_ADDRESS.epicId &&
+        chatId === RIG_ADDRESS.chatId &&
+        blockId !== null &&
+        (computer === null || computer === COMPUTER),
+      listedOnly: true,
+    });
+    cloud.put(QUESTION.document("live-answers", 1, "being answered elsewhere"));
+    firstList.resolve();
+    await settle();
+
+    expect(cloud.deletes).toEqual([]);
+    expect(QUESTION.held()).toMatchObject({ draftId: "live-answers" });
+  });
 });

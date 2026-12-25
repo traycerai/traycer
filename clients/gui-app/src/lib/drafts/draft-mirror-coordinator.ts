@@ -1121,7 +1121,11 @@ function heldTaskDrafts(): readonly HeldTaskDraft[] {
  * or a deleted task itself. Those kept in the cloud are deleted here: the ones
  * held on this device, and the ones only listed because it holds another.
  */
-function deleteCloudDraftsFor({ hostId, includes }: DraftTargetsGone): void {
+function deleteCloudDraftsFor({
+  hostId,
+  includes,
+  listedOnly,
+}: DraftTargetsGone): void {
   const computers = new Map<string, string | null>();
   for (const { draft, target, computer } of heldTaskDrafts()) {
     if (!includes(target, computer)) continue;
@@ -1133,7 +1137,9 @@ function deleteCloudDraftsFor({ hostId, includes }: DraftTargetsGone): void {
     if (inCloud) computers.set(draft.draftId, keptFor);
   }
   for (const [computer, { session }] of sessions) {
-    session.noteTargetsGone((target) => includes(target, computer));
+    if (listedOnly !== true) {
+      session.noteTargetsGone((target) => includes(target, computer));
+    }
     const listed = session.listedDraftsFor((target) =>
       includes(target, computer),
     );

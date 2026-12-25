@@ -16,6 +16,13 @@ export interface DraftTargetsGone {
   readonly hostId: string | null;
   /** `computer` is the one a draft is for, `null` when it is not known. */
   readonly includes: (target: DraftTarget, computer: string | null) => boolean;
+  /**
+   * True when `includes` names every target absent from one snapshot rather
+   * than naming specific gone ids: checked only against drafts already held
+   * or listed, never held across an in-flight cloud listing where a question
+   * opened since the snapshot could arrive.
+   */
+  readonly listedOnly?: boolean | undefined;
 }
 
 type LandingPlacementHostReader = () => string | null;

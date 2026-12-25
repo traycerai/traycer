@@ -265,4 +265,38 @@ describe("the questions a chat's stream closes", () => {
     expect(deletedIds()).toEqual([ownClosed]);
     expect(cloud.document(otherDraftId)).not.toBeNull();
   });
+
+  it("keeps a question opened after an accepted snapshot while a cloud listing is in flight", async () => {
+    const firstList = Promise.withResolvers<void>();
+    cloud.handlers.list = async (request) => {
+      await firstList.promise;
+      return cloud.serve.list(request);
+    };
+    acquireDraftMirrorSession({
+      hostId: HOST_ID,
+      client: cloud.client,
+      streamClient: null,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+
+    open(HOST_ID, []);
+    harness.callbacks().onInterviewRequested({
+      kind: "interviewRequested",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      blockId: "block-new",
+      requestedAt: 4,
+    });
+    cloud.put({
+      ...interviewDocument("live-answers", 1, ADDRESS, "block-new"),
+      ownerHostId: HOST_ID,
+      adoption: { state: "adopted", hostId: HOST_ID },
+    });
+    firstList.resolve();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(cloud.deletes).toEqual([]);
+    expect(draftIdOf("block-new")).toBe("live-answers");
+  });
 });

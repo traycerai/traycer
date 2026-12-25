@@ -382,7 +382,7 @@ export class DraftMirrorSession {
   private readonly retiredDraftIds = new Set<string>();
   /**
    * Retired by `discardOnHostOutcome`: sent again only at the revision this
-   * device last held (0 until known from a save or unanswered first save).
+   * device last held (0 until known from an installed or confirmed save).
    */
   private readonly discardedDraftRevisions = new Map<string, number>();
 

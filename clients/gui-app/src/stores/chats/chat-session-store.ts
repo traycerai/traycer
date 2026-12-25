@@ -4665,7 +4665,10 @@ export function createChatSessionStoreWithNotificationDependencies(
   const namedOwner =
     servingHostId === options.hostId && servingHostId !== POOL_HOST_ID;
   const refusalAddress = { hostId: servingHostId, epicId: options.epicId };
-  const noteClosedQuestions = (closed: (blockId: string) => boolean): void => {
+  const noteClosedQuestions = (
+    closed: (blockId: string) => boolean,
+    listedOnly: boolean,
+  ): void => {
     notifyDraftTargetsGone({
       hostId: options.hostId,
       includes: ({ epicId, chatId, blockId }, computer) =>
@@ -4674,6 +4677,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         blockId !== null &&
         closed(blockId) &&
         (computer === null || computer === options.hostId),
+      ...(listedOnly ? { listedOnly: true } : {}),
     });
   };
   // A snapshot is authoritative for which interviews are still pending, so any
@@ -4687,7 +4691,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const open = frame.snapshot.pendingInterviews.map(
       (interview) => interview.blockId,
     );
-    noteClosedQuestions((blockId) => !open.includes(blockId));
+    noteClosedQuestions((blockId) => !open.includes(blockId), true);
     useInterviewDraftStore
       .getState()
       .pruneChatDrafts(
@@ -16158,7 +16162,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ],
         }));
         if (resolvedPendingOwner) {
-          noteClosedQuestions((blockId) => blockId === frame.blockId);
+          noteClosedQuestions((blockId) => blockId === frame.blockId, false);
           settleInterviewDraft(
             { epicId: options.epicId, chatId: options.chatId },
             frame.blockId,
@@ -16226,7 +16230,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ],
         }));
         if (resolvedPendingOwner) {
-          noteClosedQuestions((blockId) => blockId === frame.blockId);
+          noteClosedQuestions((blockId) => blockId === frame.blockId, false);
           settleInterviewDraft(
             { epicId: options.epicId, chatId: options.chatId },
             frame.blockId,
