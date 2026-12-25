@@ -290,6 +290,7 @@ function segmentOf(change: WorkerSkillChange): ToolSegment {
     feedbackDraft: null,
     skillChange: change.change,
     skillChangeBy: change.worker,
+    skillChangeSettles: change.settles,
   };
   segments.set(change, segment);
   return segment;

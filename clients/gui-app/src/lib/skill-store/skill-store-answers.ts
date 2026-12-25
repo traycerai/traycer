@@ -926,13 +926,15 @@ export type SkillRepositoryFollowAnswer = z.infer<
 
 /**
  * What the workers of a bot, or of its thread, changed, oldest first: each
- * change as the card in that worker's own chat tells it.
+ * change as the card in that worker's own chat tells it. `settles`: it decided
+ * what waited on the skill, by an accept, a decline or a merge.
  */
 export const workerSkillChangesSchema = z.object({
   changes: z.array(
     z.object({
       at: z.number(),
       change: toolCallSkillChangeSchema,
+      settles: z.boolean(),
       worker: z.object({
         chatId: z.string(),
         name: z.string(),

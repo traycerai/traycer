@@ -3,6 +3,7 @@ import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
+import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { distinctRenderKeys } from "@/components/chat/segment-render-keys";
 import { ThinkingTokensSourceContext } from "@/components/chat/thinking-tokens-source";
@@ -12,7 +13,9 @@ import type {
 } from "@/stores/composer/chat-store";
 import { ActivityGroupSegment } from "./activity-group-segment";
 import { SandboxGroupSegment } from "./sandbox-group-segment";
+import { SkillsLine } from "./skills-line";
 import { SubagentSegment } from "./subagent-segment";
+import { workerSkillsRun } from "./worker-skills";
 
 // A subagent's background work is traced by its own card, never promoted out
 // of it, so the card's conversation has no host-listed running tools to mark.
@@ -79,6 +82,15 @@ export function SubagentConversation(props: SubagentConversationProps) {
           }
           if (item.kind === "sandbox_group") {
             return <SandboxGroupSegment key={key} segments={item.segments} />;
+          }
+          if (item.kind === "worker_skills") {
+            return (
+              <SkillsLine
+                key={key}
+                run={workerSkillsRun(item.segments)}
+                findUnitId={chatFindSegmentUnitId(item.id)}
+              />
+            );
           }
           if (item.kind === "promoted_subagent") {
             return (

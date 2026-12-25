@@ -24,7 +24,7 @@ export function CourierLine(props: {
   const skillChanges = courierSkillChangesOf(props.item);
   return skillChanges === null ? null : (
     <SkillsLine
-      changes={skillChanges}
+      run={{ changes: skillChanges, byWorkers: null }}
       findUnitId={chatFindSegmentUnitId(props.item.id)}
     />
   );
