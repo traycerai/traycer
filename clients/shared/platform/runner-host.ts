@@ -34,6 +34,7 @@ import type {
   NotificationFeedOccurrence,
   NotificationSenderMark,
 } from "../notifications/feed-delivery";
+import type { ConnectorLink } from "./connector-link";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
@@ -834,6 +835,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * including an empty set on sign-out. Never include verifiers or receipts.
    */
   setConnectorReturnOwners?(attemptIds: readonly string[]): void;
+
+  /**
+   * Links from the OS that open a connector in Settings. The shell keeps the
+   * last one until somebody subscribes, so subscribe once Settings can open.
+   */
+  onConnectorLink(handler: (link: ConnectorLink) => void): Disposable;
 
   /**
    * OAuth 2.0 Device Authorization Grant (RFC 8628) controller, owned by the

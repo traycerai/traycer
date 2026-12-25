@@ -202,6 +202,7 @@ function GithubSettledHead(
                         label: COPY.add,
                         opensPanel: false,
                         destructive: false,
+                        apart: false,
                         onSelect: () => connection.connect(null),
                       },
                     ]
@@ -318,6 +319,7 @@ function AccountLine(
                 label: COPY.disconnect,
                 opensPanel: false,
                 destructive: true,
+                apart: false,
                 onSelect: props.onDisconnect,
               },
             ]
@@ -439,6 +441,7 @@ function HandAddedLine(props: {
                 label: COPY.disconnect,
                 opensPanel: false,
                 destructive: true,
+                apart: false,
                 onSelect: setOpener,
               },
             ]
@@ -481,6 +484,7 @@ function HandAddedLine(props: {
               server={server}
               displayName={server.name}
               disconnects
+              effect={null}
               pending={removing}
               returnFocusTo={opener}
               onOpenChange={() => setOpener(null)}
@@ -539,6 +543,7 @@ function GithubLine(props: {
                       label: LIST_COPY.tools,
                       opensPanel: true,
                       destructive: false,
+                      apart: false,
                       onSelect: () => setToolsOpen(true),
                     },
                     ...props.items,

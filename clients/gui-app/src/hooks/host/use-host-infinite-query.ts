@@ -48,8 +48,8 @@ export interface UseHostInfiniteQueryOptions<
   ) => TSelected;
   /** Runs before each page goes out; a throw refuses it with nothing sent. */
   readonly preflight: () => void;
-  /** The method's declared response allowance. */
-  readonly responseTimeoutMs: number;
+  /** The method's declared response allowance; `null` keeps the ordinary one. */
+  readonly responseTimeoutMs: number | null;
   readonly enabled: boolean;
   /** Empty keeps the app's default. */
   readonly freshness: { readonly staleTime?: number };
