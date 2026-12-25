@@ -119,11 +119,11 @@ function rawToolCallFrom(messages: unknown): Record<string, unknown> {
 }
 
 describe("chat-sync connector proposal compatibility", () => {
-  it("registers the current chat-shard writer at 1.27", () => {
+  it("registers the current chat-shard writer at 1.28", () => {
     const line = persistenceRecordRegistry["chat-shard"][1];
-    expect(CHAT_SYNC_SCHEMA_VERSION).toEqual({ major: 1, minor: 27 });
-    expect(line.latestMinor).toBe(27);
-    expect(line.versions[27].contract.schemaVersion).toBe(
+    expect(CHAT_SYNC_SCHEMA_VERSION).toEqual({ major: 1, minor: 28 });
+    expect(line.latestMinor).toBe(28);
+    expect(line.versions[28].contract.schemaVersion).toBe(
       CHAT_SYNC_SCHEMA_VERSION,
     );
   });
