@@ -100,12 +100,13 @@ import {
   forkWithStartPageOpening,
   openStartPageChat,
 } from "@/lib/sandboxes/start-page-opening";
-import {
-  type ComposerDictation,
-  useComposerDictation,
-} from "@/hooks/composer/use-composer-dictation";
+import { useComposerDictation } from "@/hooks/composer/use-composer-dictation";
 import { useLandingComposerPaste } from "@/hooks/composer/use-landing-composer-paste";
-import { useSendOnceReady } from "@/hooks/composer/use-send-once-ready";
+import {
+  forgetAskedSend,
+  hasPendingDictation,
+  useSendOnceReady,
+} from "@/hooks/composer/use-send-once-ready";
 import { useStagedTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import {
   composerAttachmentsHoldSend,
@@ -693,19 +694,6 @@ function landingEditMarkOf(
     workspace: draft?.workspace ?? null,
     closed: draft?.closed ?? null,
   };
-}
-
-function hasPendingDictation({
-  dictationControl,
-  dictationSessionOpen,
-}: ComposerDictation): boolean {
-  const state = dictationControl?.state ?? "idle";
-  return (
-    dictationSessionOpen ||
-    state === "requesting" ||
-    state === "recording" ||
-    state === "transcribing"
-  );
 }
 
 interface ManualSendAuthority extends StagedSendScope {
@@ -1897,6 +1885,7 @@ function ComputerLandingComposer(
   const notePrestartEdit = prestart.noteEdit;
   const handleAuthoredDocumentChange = useCallback(() => {
     if (runtime === null ? draftId !== null : !runtime.acceptsEdits()) return;
+    if (draftId !== null) forgetAskedSend(draftId);
     noteSandboxEdit();
     notePrestartEdit();
   }, [draftId, notePrestartEdit, noteSandboxEdit, runtime]);
@@ -2765,6 +2754,7 @@ function ComputerLandingComposer(
     draftId,
     toolbarStore,
     ready: canSubmit,
+    dictating,
     send: () => void handleSubmit(),
   });
 

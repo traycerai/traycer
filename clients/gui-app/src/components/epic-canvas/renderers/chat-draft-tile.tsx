@@ -70,7 +70,11 @@ import {
   composerAttachmentsHoldSend,
 } from "@/hooks/composer/use-composer-paste";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
-import { useSendOnceReady } from "@/hooks/composer/use-send-once-ready";
+import {
+  forgetAskedSend,
+  hasPendingDictation,
+  useSendOnceReady,
+} from "@/hooks/composer/use-send-once-ready";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
@@ -2273,10 +2277,11 @@ function DraftEditor(props: {
     sending: pending || sent,
     saveFailed,
   });
-  const { dictationControl, dictationPreparing } = useComposerDictation({
+  const dictation = useComposerDictation({
     editorRef,
     isActive: active,
   });
+  const { dictationControl, dictationPreparing } = dictation;
   const { toolbarStore, bot, settingsPending, carriedSettingsPending } =
     useDraftToolbar({
       initial,
@@ -2599,6 +2604,7 @@ function DraftEditor(props: {
     draftId: draft.id,
     toolbarStore,
     ready: canSendOpening,
+    dictating: hasPendingDictation(dictation),
     send: submit,
   });
   const banner = (
@@ -2707,7 +2713,10 @@ function DraftEditor(props: {
           if (canSendOpening) submit();
         }}
         onDocumentChange={local.onDocumentChange}
-        onAuthoredDocumentChange={prestart.noteEdit}
+        onAuthoredDocumentChange={() => {
+          forgetAskedSend(draft.id);
+          prestart.noteEdit();
+        }}
         onSelectionChange={local.onSelectionChange}
       />
     </ChatDraftFrame>

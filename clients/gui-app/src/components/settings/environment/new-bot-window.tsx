@@ -15,6 +15,7 @@ import { PermissionsPicker } from "@/components/home/pickers/permissions-picker"
 import { useHeldTaskStatus } from "@/components/task-bots/use-usage-bot-status";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   Dialog,
   DialogContent,
@@ -99,12 +100,19 @@ export function NewBotWindow(props: {
   const [permission, setPermission] = useState<PermissionMode>(
     () => useSettingsStore.getState().defaultPermission,
   );
+  const [asking, setAsking] = useState(false);
+  const sent = useRef(false);
+  const written = text !== props.message && text.trim() !== "";
   const step = {
     text,
     onText: setText,
     permission,
     onPermission: setPermission,
     onBack: () => setPlace(null),
+    onSent: () => {
+      sent.current = true;
+      props.onClose();
+    },
   };
   return (
     <NewBotFrame
@@ -112,7 +120,13 @@ export function NewBotWindow(props: {
       detail={place === null ? null : placeTitle(place)}
       wide={place !== null}
       opener={props.opener}
-      onClose={props.onClose}
+      onCloseAutoFocus={(event) => {
+        if (sent.current) event.preventDefault();
+      }}
+      onClose={() => {
+        if (written) setAsking(true);
+        else props.onClose();
+      }}
     >
       {place === null ? (
         <TaskStep
@@ -124,12 +138,23 @@ export function NewBotWindow(props: {
       ) : null}
       {place?.kind === "task" ? (
         <HeldTask key={place.taskId} taskId={place.taskId}>
-          <TaskMessageStep taskId={place.taskId} step={step} />
+          <TaskMessageStep taskId={place.taskId} step={step} asking={asking} />
         </HeldTask>
       ) : null}
       {place?.kind === "new-task" ? (
         <NewTaskMessageStep hostId={place.hostId} step={step} />
       ) : null}
+      <ConfirmDestructiveDialog
+        open={asking}
+        onOpenChange={setAsking}
+        title="Discard unsaved changes?"
+        description={null}
+        cascadeSummary={null}
+        actionLabel="Discard changes"
+        isPending={false}
+        blockedReason={null}
+        onConfirm={props.onClose}
+      />
     </NewBotFrame>
   );
 }
@@ -143,6 +168,7 @@ function NewBotFrame(props: {
   readonly detail: string | null;
   readonly wide: boolean;
   readonly opener: HTMLElement | null;
+  readonly onCloseAutoFocus: (event: Event) => void;
   readonly onClose: () => void;
   readonly children: ReactNode;
 }): ReactNode {
@@ -168,6 +194,7 @@ function NewBotFrame(props: {
           className="pb-safe-bottom"
           aria-describedby={undefined}
           returnFocusTo={props.opener}
+          onCloseAutoFocus={props.onCloseAutoFocus}
         >
           <div className="flex min-h-0 min-w-0 flex-col gap-4 p-4">
             <SheetTitle>{heading}</SheetTitle>
@@ -183,6 +210,7 @@ function NewBotFrame(props: {
         className={cn(props.wide ? "sm:max-w-2xl" : "sm:max-w-md")}
         aria-describedby={undefined}
         returnFocusTo={props.opener}
+        onCloseAutoFocus={props.onCloseAutoFocus}
       >
         <DialogTitle>{heading}</DialogTitle>
         {props.children}
@@ -376,6 +404,7 @@ interface MessageStep {
   readonly permission: PermissionMode;
   readonly onPermission: (permission: PermissionMode) => void;
   readonly onBack: () => void;
+  readonly onSent: () => void;
 }
 
 function HeldTask(props: {
@@ -395,8 +424,9 @@ const NOT_SENT = "Couldn't start this bot. Try again.";
 function TaskMessageStep(props: {
   readonly taskId: string;
   readonly step: MessageStep;
+  readonly asking: boolean;
 }): ReactNode {
-  const { taskId, step } = props;
+  const { asking, taskId, step } = props;
   const navigate = useNavigate();
   const status = useHeldTaskStatus();
   const [asked, setAsked] = useState(false);
@@ -413,14 +443,19 @@ function TaskMessageStep(props: {
     asked && status === "pending" ? taskId : null,
     HELD_TASK_DEADLINE_MS,
   );
+  if (asked && asking) setAsked(false);
   if (asked && (status === "failed" || late)) {
     setAsked(false);
     setFailed(true);
   }
+  const wanted = useEffectEvent(() => drawn.current && !asking);
   const send = useEffectEvent((): void => {
     const release = take("send");
     if (release === null) return;
-    void sendNewBotInTask(navigate, taskId, step, () => drawn.current)
+    void sendNewBotInTask(navigate, taskId, step, wanted)
+      .then((didSend) => {
+        if (didSend) step.onSent();
+      })
       .catch(() => setFailed(true))
       .finally(() => {
         setAsked(false);
@@ -428,7 +463,7 @@ function TaskMessageStep(props: {
       });
   });
   // The task's own bots say which computer the new one starts on.
-  const start = asked && status === "ready";
+  const start = asked && !asking && status === "ready";
   useEffect(() => {
     if (start) send();
   }, [start]);
@@ -457,7 +492,10 @@ function NewTaskMessageStep(props: {
       step={step}
       sending={false}
       failed={failed}
-      onSend={() => setFailed(!sendNewBotInNewTask(navigate, hostId, step))}
+      onSend={() => {
+        if (sendNewBotInNewTask(navigate, hostId, step)) step.onSent();
+        else setFailed(true);
+      }}
     />
   );
 }

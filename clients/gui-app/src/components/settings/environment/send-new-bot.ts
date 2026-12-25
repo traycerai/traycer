@@ -34,19 +34,19 @@ function messageContent(text: string): JsonContent {
 
 /**
  * Starts a bot in a task this window holds open, and leaves Settings for its
- * chat, which sends the message. Nothing happens once `wanted` says no.
+ * chat, which sends the message. False once `wanted` says no.
  */
 export async function sendNewBotInTask(
   navigate: UseNavigateResult<string>,
   taskId: string,
   message: NewBotMessage,
   wanted: () => boolean,
-): Promise<void> {
+): Promise<boolean> {
   const tab = await draftTaskBot(taskId, messageContent(message.text));
   if (!wanted()) {
     const userId = useAuthStore.getState().profile?.userId;
     if (userId !== undefined) await closeChatDraft(userId, tab.id);
-    return;
+    return false;
   }
   sendDraftOnceReady(tab.id, message.permission);
   closeSystemOverlay();
@@ -56,6 +56,7 @@ export async function sendNewBotInTask(
     undefined,
   );
   openInBotsPane(taskId, tab);
+  return true;
 }
 
 /**

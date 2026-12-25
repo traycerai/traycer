@@ -6,6 +6,7 @@ import {
   QueryObserver,
   type QueryKey,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
@@ -88,6 +89,11 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
     enabled ? reads.list : PENDING_LIST,
 }));
 
+vi.mock("sonner", () => ({ toast: vi.fn() }));
+
+const UNAVAILABLE =
+  "This environment is unavailable to you. Open an environment you can access and try again.";
+
 const SERVICES_KEY = connectorServicesScopeKey("env-me", "user-me");
 const USAGE_KEY = [...botConnectorQueryKeys.usagePrefix, "user-me", "env-me"];
 const OTHER_SERVICES_KEY = connectorServicesScopeKey("env-team", "user-me");
@@ -95,6 +101,7 @@ const OTHER_SERVICES_KEY = connectorServicesScopeKey("env-team", "user-me");
 let queries: QueryClient;
 
 beforeEach(() => {
+  vi.mocked(toast).mockClear();
   queries = new QueryClient();
 });
 
@@ -186,6 +193,7 @@ describe("useApplyRequestedConnectorsPage", () => {
         anchor,
       });
       expect(useConnectorsPageStore.getState().requested).toBeNull();
+      expect(toast).not.toHaveBeenCalled();
     },
   );
 
@@ -214,48 +222,57 @@ describe("useApplyRequestedConnectorsPage", () => {
     expect(useConnectorsPageStore.getState().requested).toBeNull();
   });
 
-  it("keeps a pick the person makes meanwhile and ends the request without revealing", () => {
-    reads.list = PENDING_LIST;
-    const view = renderApply();
-    const chosen = { kind: "team" as const, environmentId: "env-chosen" };
+  it.each([
+    { asked: "theirs", environmentId: "env-me" },
+    { asked: "unavailable to them", environmentId: "env-left" },
+  ])(
+    "keeps a pick the person makes meanwhile, without revealing or a toast, when the one asked for is $asked",
+    ({ environmentId }) => {
+      reads.list = PENDING_LIST;
+      const view = renderApply();
+      const chosen = { kind: "team" as const, environmentId: "env-chosen" };
 
-    seed(SERVICES_KEY, USAGE_KEY);
+      seed(SERVICES_KEY, USAGE_KEY);
 
-    act(() => {
-      requestConnectorsPage({
-        environmentId: "env-me",
-        catalogueId: "sentry",
-        addToBot: true,
+      act(() => {
+        requestConnectorsPage({
+          environmentId,
+          catalogueId: "sentry",
+          addToBot: true,
+        });
       });
-    });
-    act(() => {
-      useSettingsEnvironmentPickStore.getState().setPick(chosen);
-    });
+      act(() => {
+        useSettingsEnvironmentPickStore.getState().setPick(chosen);
+      });
 
-    reads.list = READY_LIST;
-    view.rerender();
+      reads.list = READY_LIST;
+      view.rerender();
 
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(chosen);
-    expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
-    expect(useConnectorsPageStore.getState().requested).toBeNull();
-    expect(marked(SERVICES_KEY)).toBe(false);
-    expect(marked(USAGE_KEY)).toBe(false);
-  });
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(chosen);
+      expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
+      expect(useConnectorsPageStore.getState().requested).toBeNull();
+      expect(marked(SERVICES_KEY)).toBe(false);
+      expect(marked(USAGE_KEY)).toBe(false);
+      expect(toast).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     {
       why: "environment.list errors",
       list: FAILED_LIST,
       environmentId: "env-me",
+      toasts: [],
     },
     {
       why: "the requested environment is not in environment.list",
       list: READY_LIST,
       environmentId: "env-left",
+      toasts: [[UNAVAILABLE]],
     },
   ])(
     "clears the request without changing the pick or revealing when $why",
-    ({ list, environmentId }) => {
+    ({ list, environmentId, toasts }) => {
       reads.list = list;
       const existing = { kind: "team" as const, environmentId: "env-team" };
       useSettingsEnvironmentPickStore.getState().setPick(existing);
@@ -276,6 +293,7 @@ describe("useApplyRequestedConnectorsPage", () => {
       expect(useConnectorsPageStore.getState().requested).toBeNull();
       expect(marked(ofRequested)).toBe(false);
       expect(marked(USAGE_KEY)).toBe(false);
+      expect(vi.mocked(toast).mock.calls).toEqual(toasts);
     },
   );
 
