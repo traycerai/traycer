@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -49,6 +57,19 @@ import {
   __resetThreadStartMessagesForTests,
   keepThreadStartMessage,
 } from "@/stores/courier/thread-start-message-store";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
+  personalSandboxEntry,
+  poolEntry,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  forgetListedSandboxStates,
+  recordListedSandboxStates,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 
 const THREAD_ID = "thread-1";
 const DELETED = "Started from a deleted message";
@@ -59,11 +80,57 @@ const ANCHOR_BLOCK_ID = "anchor-block";
 const ANCHOR_AT = 1_700_000_000_000;
 const SCOPE_KEY = "courier-thread-start-test-scope";
 const botTileOpen = vi.hoisted(() => ({ value: false }));
+/** The host list and the build: set only where the thread's computer is a sandbox. */
+const hostList = vi.hoisted(
+  (): {
+    binding: {
+      readonly directory: {
+        findById(): HostDirectoryEntry;
+        hasConcludedDiscovery(): boolean;
+        hasFailedDiscovery(): boolean;
+        onChange(): { dispose(): void };
+      };
+    } | null;
+  } => ({ binding: null }),
+);
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useHostBinding: () => null,
+  useHostBinding: () => hostList.binding,
 }));
+vi.mock(
+  "@traycer-clients/shared/host-client/host-connection-registry",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    readHostDirectoryEntry: () =>
+      hostList.binding?.directory.findById() ?? null,
+  }),
+);
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+      >();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        hostList.binding === null
+          ? actual.readProcessHostRpcTierPlan()
+          : actual.createHostRpcTierPlan(poolEntry),
+    };
+  },
+);
+// The only session is the pool's: the sandbox's chat is still connecting.
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    hasReadyRemoteSession: (hostId: string) =>
+      hostList.binding !== null && hostId === POOL_HOST_ID,
+  }),
+);
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => {
   const { threadStartHostClient } =
     await import("@/components/courier/__tests__/thread-start-host-fixture");
@@ -999,6 +1066,70 @@ describe("a thread's start when the computer cannot be asked", () => {
     expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
     expect(headerHasNote(THREAD_ID)).toBe(false);
     expect(threadStartHost.requests).toEqual([]);
+  });
+});
+
+describe("a thread on a person's own sandbox", () => {
+  afterEach(() => {
+    hostList.binding = null;
+    forgetListedSandboxStates();
+  });
+
+  function listSays(state: "awake" | "suspended"): void {
+    recordListedSandboxStates([
+      sandboxSummaryFixture({ hostId: HOST_ID, state }),
+    ]);
+  }
+
+  function mountOnSandbox(): void {
+    const row: HostDirectoryEntry = {
+      ...personalSandboxEntry,
+      hostId: HOST_ID,
+    };
+    hostList.binding = {
+      directory: {
+        findById: () => row,
+        hasConcludedDiscovery: () => true,
+        hasFailedDiscovery: () => false,
+        onChange: () => ({ dispose: () => undefined }),
+      },
+    };
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+  }
+
+  it("asks an awake sandbox while its chat is still connecting", async () => {
+    threadStartHost.answerWith(THREAD, "present");
+    listSays("awake");
+    mountOnSandbox();
+
+    await vi.waitFor(() => {
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+    });
+    expect(threadStartHost.requests).toHaveLength(1);
+  });
+
+  it("asks a sleeping sandbox nothing until it is awake", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    threadStartHost.answerWith(THREAD, "present");
+    listSays("suspended");
+    mountOnSandbox();
+
+    // Past every repeat a thread's start is asked with.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200_000);
+    });
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(threadStartHost.requests).toEqual([]);
+
+    await act(async () => {
+      listSays("awake");
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+    expect(threadStartHost.requests).toHaveLength(1);
   });
 });
 
