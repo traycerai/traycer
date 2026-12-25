@@ -918,6 +918,7 @@ class Connection {
   private againOnceEnded = false;
   private browserFailed = false;
   private second = false;
+  private cancellingRun: Promise<boolean> | null = null;
   /** Presses made elsewhere while this attempt was already open. */
   private readonly followers: Follower[] = [];
   private readonly cloud: EnvironmentCloud;
@@ -1985,8 +1986,16 @@ class Connection {
   }
 
   cancel(): void {
-    if (!this.live() || this.cancelling || this.view.state.kind === "rereading")
-      return;
+    void this.cancelAndWait();
+  }
+
+  cancelAndWait(): Promise<boolean> {
+    if (!this.live() || this.view.state.kind === "rereading")
+      return Promise.resolve(false);
+    if (this.cancelling)
+      return (
+        this.cancellingRun ?? Promise.resolve(owners.get(this.key) !== this)
+      );
     const attempt = this.attempt;
     this.withdrawn = null;
     this.againOnceEnded = false;
@@ -1998,10 +2007,10 @@ class Connection {
     this.queuedReceipt = null;
     if (!attempt || !this.prepared) {
       this.end("cancelled");
-      return;
+      return Promise.resolve(true);
     }
     this.update({ kind: "pending" }, "cancelling", null);
-    void runConnectorOperation(this.app.client, async () => {
+    const run = runConnectorOperation(this.app.client, async () => {
       if (!this.live() || this.attempt !== attempt) return;
       try {
         const answer = await cancelConnectorReturn(this.cloud, attempt, {
@@ -2011,7 +2020,13 @@ class Connection {
       } catch {
         await this.reconcile(attempt);
       }
-    });
+    })
+      .then(() => owners.get(this.key) !== this)
+      .finally(() => {
+        if (this.cancellingRun === run) this.cancellingRun = null;
+      });
+    this.cancellingRun = run;
+    return run;
   }
 
   /** Cancels on the server, then says why. A closed page or card is told nothing. */
@@ -2370,6 +2385,12 @@ export function returnActions(view: ReturnView) {
   };
   return {
     cancel: () => current()?.cancel(),
+    cancelAndWait: (): Promise<boolean> => {
+      const owner = current();
+      return owner === null
+        ? Promise.resolve(returnView(view.key) === null)
+        : owner.cancelAndWait();
+    },
     restart: () => current()?.restart(),
     /** Starts the same connector again once this attempt has failed. */
     again: () => current()?.again(),

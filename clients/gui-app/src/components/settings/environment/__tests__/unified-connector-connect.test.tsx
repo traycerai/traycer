@@ -2646,6 +2646,23 @@ describe("unified connector return broker", () => {
       test.requests.filter(({ path }) => path.endsWith("/start")),
     ).toHaveLength(1);
   });
+
+  it("resolves cancelAndWait false when Cancel fails, and true once the attempt is cancelled", async () => {
+    const options = { cancelFails: true };
+    const test = harness(options);
+    await beginConnector(test.press, test.runtime);
+    const first = returnView(key);
+    if (first === null) throw new Error("attempt was not started");
+
+    expect(await returnActions(first).cancelAndWait()).toBe(false);
+    expect(returnView(key)?.state).toEqual({ kind: "cancel-retry" });
+
+    options.cancelFails = false;
+    const retry = returnView(key);
+    if (retry === null) throw new Error("attempt disappeared");
+    expect(await returnActions(retry).cancelAndWait()).toBe(true);
+    expect(returnView(key)).toBeNull();
+  });
 });
 
 describe("a claim the server has yet to decide", () => {

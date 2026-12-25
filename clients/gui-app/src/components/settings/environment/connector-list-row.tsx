@@ -113,11 +113,13 @@ export function ConnectorRowPanel(props: {
   );
 }
 
+/** `waiting` is for the person here, `asked` for somebody else. */
 export type ConnectorTone =
   | "plain"
   | "done"
   | "busy"
   | "waiting"
+  | "asked"
   /** Something ended or was left out, and a press here settles it. */
   | "warning"
   | "failed";
@@ -139,6 +141,7 @@ const TONES: Readonly<Record<ConnectorTone, ConnectorToneLook>> = {
   busy: PLAIN,
   done: { ...PLAIN, Icon: Check, icon: "text-success-foreground" },
   waiting: { Icon: Clock, line: "text-warning-foreground", icon: "" },
+  asked: { ...PLAIN, Icon: Clock },
   warning: { Icon: CircleAlert, line: "text-warning-foreground", icon: "" },
   failed: { Icon: CircleAlert, line: "text-destructive", icon: "" },
 };

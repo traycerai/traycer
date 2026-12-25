@@ -96,6 +96,32 @@ describe("courierThreadMarks: the time under a run that ends on a card", () => {
       cardTimeUnder({ ...notice, id: "shell-gate-unchecked:call-1" }),
     ).not.toBeNull();
   });
+
+  it("keeps the run's own time under a post drawn as its line alone, not under one with a bubble", () => {
+    const post = (markdown: string, files: string[]): MessageSegment => ({
+      id: "post",
+      kind: "text",
+      markdown,
+      isStreaming: false,
+      connectorPost: {
+        sendId: "send-1",
+        provider: "slack",
+        place: { id: "C-eng", name: "#eng", kind: "public" },
+        thread: null,
+        status: "posted",
+        cause: null,
+        reason: null,
+        dismissed: false,
+        text: markdown === "" ? null : markdown,
+        files,
+        url: null,
+      },
+    });
+
+    expect(cardTimeUnder(post("", []))).not.toBeNull();
+    expect(cardTimeUnder(post("Deployed.", []))).toBeNull();
+    expect(cardTimeUnder(post("", ["report.pdf"]))).toBeNull();
+  });
 });
 
 /** Ten in the morning, local, on a fixed day. */

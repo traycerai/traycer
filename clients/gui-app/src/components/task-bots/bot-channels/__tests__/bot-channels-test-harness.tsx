@@ -59,9 +59,10 @@ function readOf(form: BotChannelsForm): string {
 /** What the bot settings dialog does around the section: Save runs the writes. */
 function Harness(props: HarnessOptions): ReactNode {
   const [saved, setSaved] = useState("");
-  const mentions = useBotMentions(props.bot, props.canEdit, false);
+  const removed = props.sandboxRemoved === true;
+  const mentions = useBotMentions(props.bot, props.canEdit, removed);
   const form = useBotChannelsForm({
-    removalsOnly: false,
+    removalsOnly: removed,
     bot: props.bot,
     botName: props.botName,
     saved: BLUE_SAVED,
@@ -89,7 +90,7 @@ function Harness(props: HarnessOptions): ReactNode {
     bot: form.bot,
     hostId: props.hostId,
     removable: form.canEdit && !props.saving,
-    sandboxRemoved: false,
+    sandboxRemoved: removed,
     openConnectors: (connected) => connect("gitlab", connected),
   });
   const allWrites = [...form.writes, ...mentions.writes];
@@ -110,6 +111,7 @@ function Harness(props: HarnessOptions): ReactNode {
         profile={props.botName}
         disabled={props.saving}
         gitlab={gitlab}
+        sandboxRemoved={removed}
         onConnect={connect}
       />
       <span>{read}</span>

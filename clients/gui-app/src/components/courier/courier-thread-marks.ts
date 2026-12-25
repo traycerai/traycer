@@ -233,9 +233,24 @@ function isRequestItem(segment: MessageSegment): boolean {
   }
 }
 
+/** Whether the row is a post's line alone, with no bubble to hold a time. */
+export function isBarePost(segment: MessageSegment): boolean {
+  return (
+    segment.kind === "text" &&
+    segment.connectorPost !== undefined &&
+    segment.markdown.length === 0 &&
+    segment.connectorPost.files.length === 0
+  );
+}
+
 /** The text blocks a bot's turn draws as bubbles. */
 function isBubble(segment: MessageSegment): boolean {
   return segment.kind === "text" && segment.browserSession === undefined;
+}
+
+/** The bubbles that show their own time in their corner. */
+function isTimedBubble(segment: MessageSegment): boolean {
+  return isBubble(segment) && !isBarePost(segment);
 }
 
 /**
@@ -465,7 +480,7 @@ function walkTurn(
     const at = courierItemTime(segment, floor);
     floor = at;
     run.time = at;
-    run.endsOnBubble = isBubble(segment);
+    run.endsOnBubble = isTimedBubble(segment);
     run.endsOnRequest = isRequestItem(segment);
     if (isBubble(segment)) {
       placeTime(

@@ -16,6 +16,7 @@ import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
 import { RequestPermissionCard } from "./segments/request-permission-card";
+import { ChannelRequest } from "./segments/channel-request";
 import { ConnectorPlaceLine } from "./segments/connector-place-line";
 import {
   ConnectorPostFiles,
@@ -110,7 +111,10 @@ import {
 } from "@/components/courier/courier-lines";
 import { CourierLine } from "@/components/courier/courier-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
-import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
+import {
+  courierSegmentKey,
+  isBarePost,
+} from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import {
@@ -792,6 +796,19 @@ function courierRequestItem(
       );
     }
     const connector = segment.connectorProposal;
+    if (connector?.channel !== undefined) {
+      return (
+        <ChannelRequest
+          key={itemKey}
+          blockId={segment.id}
+          catalogueId={connector.catalogueId}
+          channel={connector.channel}
+          dismissed={connector.dismissed}
+          keepsDismissed
+          renderRequest={renderRequest}
+        />
+      );
+    }
     if (connector !== undefined) {
       return (
         <ConnectorProposalLive
@@ -1001,9 +1018,7 @@ interface CourierTextItemProps {
 function CourierTextItem(props: CourierTextItemProps) {
   const { id, segment } = props;
   const post = segment.connectorPost;
-  return post === undefined ||
-    segment.markdown.length > 0 ||
-    post.files.length > 0 ? (
+  return post === undefined || !isBarePost(segment) ? (
     <CourierTextBubble {...props} />
   ) : (
     <ChatBlockNavigationAnchor blockId={id} className="w-fit max-w-full">
