@@ -417,6 +417,20 @@ describe("the dashboard's list of all work", () => {
     expect(overview.scrollTop).toBe(0);
   });
 
+  it("shows Work's charts when Work is back after it was removed with its list open", async () => {
+    const { changeTabs } = renderShared();
+    fireEvent.click(await figure("revised"));
+    await screen.findByTestId("dashboard-all-work-table");
+    await changeTabs(BUILT_IN_TABS.filter((tab) => tab.tabId !== "work"));
+    await screen.findByRole("tabpanel", { name: "Overview" });
+
+    await changeTabs(BUILT_IN_TABS);
+    fireEvent.click(await screen.findByTestId("dashboard-open-work"));
+
+    expect(await figure("revised")).toBeDefined();
+    expect(screen.queryByTestId("dashboard-all-work")).toBeNull();
+  });
+
   it("keeps the title of a widget of some kinds on an older computer", async () => {
     renderWorkDashboard({
       age: "older",

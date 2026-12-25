@@ -86,6 +86,23 @@ describe("task move setup dependencies", () => {
     expect(formatBotAttribution(model.secrets[0]?.bots ?? [])).toBe("2 bots");
   });
 
+  it("is still checking while a read that something the bots use depends on is out", () => {
+    const secretsOut = { destinationSecrets: { status: "loading" as const } };
+    const connectorsOut = {
+      destinationConnectors: {
+        services: { status: "loading" as const },
+        servers: { status: "loading" as const },
+      },
+    };
+    expect(pre({}).checking).toBe(false);
+    expect(pre(secretsOut).checking).toBe(true);
+    expect(pre(connectorsOut).checking).toBe(true);
+    // Nothing the bots use waits for either.
+    expect(
+      pre({ movingBots: [], ...secretsOut, ...connectorsOut }).checking,
+    ).toBe(false);
+  });
+
   it("distinguishes sandbox secrets from physical-host checks", () => {
     const sandbox = pre({
       movingBots: [botA],

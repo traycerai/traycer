@@ -211,6 +211,27 @@ describe("the dashboard menu", () => {
     ]);
   });
 
+  it.each([
+    { key: "Enter", isComposing: true },
+    { key: "Escape", isComposing: true },
+    // As Safari sends the Enter that confirms a composition.
+    { key: "Enter", isComposing: false, keyCode: 229 },
+  ])(
+    "leaves $key to the input method while it composes a name ($isComposing)",
+    async (pressed) => {
+      const dashboard = await open(BUILT_IN_TABS, "work");
+      const sent = watchEdits(dashboard);
+      await choose(dashboard, "Rename tab");
+      const field = screen.getByRole("textbox", { name: "Tab name" });
+      await dashboard.user.keyboard("出荷");
+
+      fireEvent.keyDown(field, pressed);
+
+      expect(screen.getByDisplayValue("出荷")).toBe(field);
+      expect(sent()).toEqual([]);
+    },
+  );
+
   it("keeps the field open and says why a taken name is refused", async () => {
     const dashboard = await open(BUILT_IN_TABS, "work");
     const sent = watchEdits(dashboard);

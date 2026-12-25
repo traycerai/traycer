@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type RefObject,
@@ -200,6 +201,8 @@ const ASKED_NOTICE_MS = 4_000;
 /** What Send does and says while its tooltip holds the reason it is off. */
 interface SendOffControl {
   readonly onPress: (event: MouseEvent<HTMLButtonElement>) => void;
+  /** Keeps a held Enter to its first press: each repeat would click again. */
+  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
   /** The element that holds the reason for a screen reader. */
   readonly reasonId: string;
 }
@@ -210,8 +213,9 @@ type SendOffShown = "closed" | "pointed" | { readonly ask: number };
 /**
  * The tooltip of a Send that is off, where the box says the reason there
  * (`ComposerSendNoticeContext`). Opened by hover or focus, or asked for by a
- * refused Enter or a press on Send. One that was asked for has no pointer or
- * focus whose leaving would close it, so it closes by itself.
+ * refused Enter or a press on Send. One that was asked for may have no pointer
+ * or focus whose leaving would close it, so it ends by itself, unless the
+ * pointer or the focus is on Send by then.
  *
  * Mounted only while there is a reason, so an open tooltip ends with it.
  */
@@ -224,13 +228,18 @@ function SendOffTooltip(props: {
   const reasonId = useId();
   const [shown, setShown] = useState<SendOffShown>("closed");
   const asked = typeof shown === "object" ? shown : null;
+  // Kept here: a tooltip that is open already does not report either.
+  const onSendRef = useRef({ pointer: false, focus: false });
   const ask = (): void => {
     setShown((now) => ({ ask: typeof now === "object" ? now.ask + 1 : 1 }));
   };
   useImperativeHandle(joined, () => ({ open: ask }), []);
   useEffect(() => {
     if (asked === null) return;
-    const timer = window.setTimeout(() => setShown("closed"), ASKED_NOTICE_MS);
+    const timer = window.setTimeout(() => {
+      const { pointer, focus } = onSendRef.current;
+      setShown(pointer || focus ? "pointed" : "closed");
+    }, ASKED_NOTICE_MS);
     return () => window.clearTimeout(timer);
   }, [asked]);
   return (
@@ -242,13 +251,32 @@ function SendOffTooltip(props: {
       open={shown !== "closed"}
       onOpenChange={(open) => setShown(open ? "pointed" : "closed")}
     >
-      <span data-send-off="" className="inline-flex">
+      <span
+        data-send-off=""
+        className="inline-flex"
+        onPointerEnter={() => {
+          onSendRef.current.pointer = true;
+        }}
+        onPointerLeave={() => {
+          onSendRef.current.pointer = false;
+        }}
+        onFocus={(event) => {
+          // The focus a press leaves behind does not hold a tooltip open.
+          onSendRef.current.focus = event.target.matches(":focus-visible");
+        }}
+        onBlur={() => {
+          onSendRef.current.focus = false;
+        }}
+      >
         {children({
           onPress: (event) => {
             // The tooltip closes on a click of its trigger unless it is
             // prevented.
             event.preventDefault();
             ask();
+          },
+          onKeyDown: (event) => {
+            if (event.key === "Enter" && event.repeat) event.preventDefault();
           },
           reasonId,
         })}
@@ -313,6 +341,7 @@ function SendButton(props: SendButtonProps) {
           size="icon"
           onPointerDown={press.onPointerDown}
           onClick={hintActive ? off?.onPress : press.onClick}
+          onKeyDown={off?.onKeyDown}
           disabled={hintActive ? false : !canSubmit}
           aria-disabled={hintActive || undefined}
           aria-describedby={off?.reasonId}

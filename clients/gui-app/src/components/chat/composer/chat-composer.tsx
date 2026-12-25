@@ -150,6 +150,7 @@ import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import { takeComposerFocusHandover } from "@/lib/composer/composer-focus-handover";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
@@ -993,6 +994,12 @@ function ChatComposerImpl(
     editorRef.current?.dismissActiveSuggestion();
     pickerStore.getState().close();
   }, [focused, pickerStore]);
+  useEffect(() => {
+    const editor = editorRef.current;
+    // An editor torn down before this ran is rebuilt, and that one asks.
+    if (editor === null || !editor.isReady()) return;
+    if (takeComposerFocusHandover(taskId) && focused) editor.focus();
+  }, [editorReadyTick, focused, taskId]);
   const textOnlyBox = useTextOnlyBox(pickerStore, editorRef, focused, guideRef);
 
   // Display snapshots for the drafts list, recorded on this chat's draft row
@@ -1744,7 +1751,10 @@ function ChatComposerImpl(
                           onSelectionChange={saveEditorSelection}
                           onSubmit={handleSubmitDraft}
                           steerHintActive={steerHintActive}
-                          introPlaceholder={introPlaceholder}
+                          introPlaceholder={emptyBoxWords(
+                            restoredDraft,
+                            introPlaceholder,
+                          )}
                           onPaste={onPaste}
                           onDragOver={onDragOver}
                           onDrop={onDrop}
@@ -1757,6 +1767,7 @@ function ChatComposerImpl(
                   toolbar={
                     <ComposerSendNoticeContext value={sendNotice}>
                       <ChatComposerToolbarSlot
+                        sendOnly={drawsSendOnly(restoredDraft)}
                         store={toolbarStore}
                         onAttachImages={attachImageFiles}
                         onAttachFiles={attachFiles}
@@ -1929,6 +1940,18 @@ function restoredSettingsPending(
   restoredDraft: RestoredChatDraft | undefined,
 ): boolean {
   return restoredDraft !== undefined && restoredDraft.unsent === undefined;
+}
+
+/** What the empty box says: an unsent chat's own words, where it has any. */
+function emptyBoxWords(
+  restoredDraft: RestoredChatDraft | undefined,
+  introPlaceholder: string | null,
+): string | null {
+  return restoredDraft?.unsent?.placeholder ?? introPlaceholder;
+}
+
+function drawsSendOnly(restoredDraft: RestoredChatDraft | undefined): boolean {
+  return restoredDraft?.unsent?.sendOnly === true;
 }
 
 /**

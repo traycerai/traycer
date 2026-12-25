@@ -377,7 +377,7 @@ export function useEnvironmentSecretsWriter(
 export function useSecretsReachComputers(
   client: HostClient<HostRpcRegistry>,
 ): boolean {
-  return reachOf(useSecretsCapabilitiesRead(client));
+  return givesSecretsToComputers(useSecretsCapabilitiesRead(client));
 }
 
 /**
@@ -387,7 +387,9 @@ export function useSecretsReachComputers(
 export function useEnvironmentSecretsReachComputers(
   environmentId: string | null,
 ): boolean {
-  return reachOf(useSecretsCapabilitiesOf({ environmentId, resolved: true }));
+  return givesSecretsToComputers(
+    useSecretsCapabilitiesOf({ environmentId, resolved: true }),
+  );
 }
 
 /**
@@ -398,10 +400,10 @@ export function useEnvironmentSecretsReachComputersOnceRead(
   environmentId: string,
 ): boolean | null {
   const read = useSecretsCapabilitiesOf({ environmentId, resolved: true });
-  return read.query.isLoading ? null : reachOf(read);
+  return read.query.isLoading ? null : givesSecretsToComputers(read);
 }
 
-function reachOf({
+export function givesSecretsToComputers({
   query,
   canAsk,
 }: SecretsCloudRead<SecretsCapabilities>): boolean {
