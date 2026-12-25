@@ -61,6 +61,13 @@ export interface DashboardTabNaming {
   readonly onCancel: () => void;
 }
 
+/** The name field, which the row or its one menu draws in the tab's place. */
+interface TabNameField extends DashboardTabNaming {
+  /** What was typed so far; `null` before that. */
+  readonly draft: string | null;
+  readonly onDraft: (title: string) => void;
+}
+
 interface DashboardTabRowProps {
   readonly tabs: readonly FactoryDashboardTab[];
   /** The tabs drawn as a waiting preview would make them. */
@@ -78,6 +85,8 @@ interface DashboardTabRowProps {
   /** Puts a tab at a place in the whole order; `null` for a viewer. */
   readonly onMove: ((tabId: string, index: number) => void) | null;
   readonly naming: DashboardTabNaming | null;
+  /** Gives the open tab a focus that was on what the row no longer draws. */
+  readonly restoreFocus: () => void;
 }
 
 /**
@@ -86,6 +95,7 @@ interface DashboardTabRowProps {
  */
 export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
   const { compact, naming, onAdd, onOpen, openTabId, previewed, tabs } = props;
+  const { restoreFocus } = props;
   const room = useRef<HTMLDivElement>(null);
   const ruler = useRef<HTMLDivElement>(null);
   const fit = useTabFit({
@@ -98,6 +108,9 @@ export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
     openIndex: tabs.findIndex((tab) => tab.tabId === openTabId),
   });
   const oneMenu = compact && fit.folded.length > 0;
+  // The row folds without the frame drawing again.
+  useLayoutEffect(() => restoreFocus());
+  const nameField = useTabNameField(naming);
   const shown = fit.shown.map((index) => tabs[index]);
   const folded = fit.folded.map((index) => tabs[index]);
   return (
@@ -136,10 +149,10 @@ export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
           onOpen={onOpen}
           onAdd={onAdd}
           formField={props.formField}
-          naming={naming}
+          naming={nameField}
         />
       ) : (
-        <TabTriggers {...props} shown={shown} />
+        <TabTriggers {...props} shown={shown} naming={nameField} />
       )}
       {folded.length === 0 || oneMenu ? null : (
         <DropdownMenu>
@@ -194,8 +207,9 @@ export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
 }
 
 function TabTriggers(
-  props: DashboardTabRowProps & {
+  props: Pick<DashboardTabRowProps, "onMove" | "previewed" | "tabs"> & {
     readonly shown: readonly FactoryDashboardTab[];
+    readonly naming: TabNameField | null;
   },
 ): ReactNode {
   const { naming, onMove, previewed, shown, tabs } = props;
@@ -301,14 +315,8 @@ function TabTrigger(props: {
 function OneTabMenu(
   props: Pick<
     DashboardTabRowProps,
-    | "tabs"
-    | "previewed"
-    | "openTabId"
-    | "onOpen"
-    | "onAdd"
-    | "formField"
-    | "naming"
-  >,
+    "tabs" | "previewed" | "openTabId" | "onOpen" | "onAdd" | "formField"
+  > & { readonly naming: TabNameField | null },
 ): ReactNode {
   const { formField, naming, onAdd, onOpen, openTabId, previewed, tabs } =
     props;
@@ -371,20 +379,38 @@ function OneTabMenu(
   );
 }
 
+/** Keeps what was typed while the field moves between the row and its menu. */
+function useTabNameField(
+  naming: DashboardTabNaming | null,
+): TabNameField | null {
+  const [draft, setDraft] = useState<{
+    readonly tabId: string;
+    readonly title: string;
+  } | null>(null);
+  if (draft !== null && draft.tabId !== naming?.tabId) setDraft(null);
+  if (naming === null) return null;
+  return {
+    ...naming,
+    draft: draft?.title ?? null,
+    onDraft: (title) => setDraft({ tabId: naming.tabId, title }),
+  };
+}
+
 function TabName(props: {
   readonly tabs: readonly FactoryDashboardTab[];
   readonly tab: FactoryDashboardTab;
-  readonly naming: DashboardTabNaming;
+  readonly naming: TabNameField;
 }): ReactNode {
   const { naming, tab } = props;
-  const [draft, setDraft] = useState(tab.title);
+  const draft = naming.draft ?? tab.title;
+  const [resumed] = useState(naming.draft !== null);
   const [taken, setTaken] = useState(false);
   const settled = useRef(false);
   const field = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
     field.current?.focus();
-    field.current?.select();
-  }, []);
+    if (!resumed) field.current?.select();
+  }, [resumed]);
   const finish = (): void => {
     if (settled.current) return;
     const title = draft.trim();
@@ -416,13 +442,19 @@ function TabName(props: {
         data-dashboard-menu-focus=""
         data-testid="dashboard-tab-name"
         onChange={(event) => {
-          setDraft(event.target.value);
+          naming.onDraft(event.target.value);
           setTaken(false);
         }}
         onBlur={(event) => {
           if (!focusWentToMenu(event)) finish();
         }}
         onKeyDown={(event) => {
+          if (
+            event.nativeEvent.isComposing ||
+            // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports the IME-confirming Enter with isComposing already false; only keyCode 229 marks it, and there is no non-deprecated spelling
+            event.keyCode === 229
+          )
+            return;
           if (event.key === "Enter") {
             event.preventDefault();
             finish();

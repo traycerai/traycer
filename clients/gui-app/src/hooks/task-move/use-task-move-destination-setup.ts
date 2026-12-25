@@ -115,9 +115,10 @@ export function useTaskMoveDestinationSetup(input: {
         ) {
           continue;
         }
-        for (const name of [secret.name, ...secret.variables]) {
-          names.add(name);
-          if (secret.computerRelease === "released") computerNames.add(name);
+        for (const name of [secret.name, ...secret.variables]) names.add(name);
+        // A computer gets a secret under its own name only.
+        if (secret.computerRelease === "released") {
+          computerNames.add(secret.name);
         }
       }
       return { status: "ok", names, computerNames };
