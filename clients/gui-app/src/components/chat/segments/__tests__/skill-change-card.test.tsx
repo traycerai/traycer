@@ -79,11 +79,20 @@ afterEach(() => {
 
 /** The host's card for `skillChange`, in a region named `label`, as the Detailed view draws it. */
 function card(label: string, skillChange: ToolCallSkillChange): ReactNode {
+  return cardBy("traycer_save_skill", label, skillChange);
+}
+
+/** {@link card}, for a change the tool `toolName` made. */
+function cardBy(
+  toolName: string,
+  label: string,
+  skillChange: ToolCallSkillChange,
+): ReactNode {
   return (
     <section aria-label={label}>
       <ToolSegment
         id={`tool-${label}`}
-        toolName="traycer_save_skill"
+        toolName={toolName}
         managedCommand={null}
         inputSummary={null}
         inputDetail={null}
@@ -523,6 +532,33 @@ describe("the card of a skill an agent changed", () => {
 
     expect(within(region("declined")).queryByText("Updated")).toBeNull();
     expect(within(region("accepted")).getByText("Updated")).toBeTruthy();
+  });
+
+  it("reads the agent's own decline of a proposal as the update it is stamped as, whatever History says of it", async () => {
+    const shell = new SkillStoreShell();
+    shell.histories.set("notes", [
+      historyVersion({ version: "w1", shared: false, decided: "declined" }),
+      historyVersion({ version: "n2", settled: { took: "nothing" } }),
+    ]);
+    mountInChat(
+      shell,
+      <>
+        {card(
+          "proposal",
+          change({ skillId: "notes", version: "w1", waiting: true }),
+        )}
+        {cardBy(
+          "traycer_reconcile_skill",
+          "decline",
+          change({ skillId: "notes", version: "n2" }),
+        )}
+      </>,
+    );
+
+    // Both cards could have read the same History once the proposal's has.
+    await within(region("proposal")).findByText("Skill · Declined");
+    expect(within(region("decline")).getByText("Skill")).toBeTruthy();
+    expect(within(region("decline")).getByText("Updated")).toBeTruthy();
   });
 
   it("shows a name changed in the store, not the name it was stamped with", async () => {
