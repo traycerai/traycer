@@ -3,7 +3,6 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const SCENES = [
   "c-ask",
-  "c-adding",
   "s-addfail",
   "c-url",
   "c-notnow",
@@ -11,8 +10,24 @@ const SCENES = [
   "c-propose",
   "c-propose-yes",
   "c-propose-no",
+  "c-allowed",
+  "c-url-on",
+  "c-tested",
+  "c-used",
+  "c-paused",
+  "c-missed",
+  "c-resumed",
+  "c-show",
+  "s-offline",
+  "s-nokey",
+  "s-wrongkey",
+  "s-sig",
+  "l-recard",
+  "l-tool",
+  "l-straight",
   "c-arrives",
   "e-any",
+  "long-text",
 ] as const;
 
 const MIN_TOUCH_PX = 43.5;
@@ -56,7 +71,10 @@ for (const form of [
         );
         expect(overflow).toBeLessThanOrEqual(0);
         if (form.touch) {
-          const buttons = column.getByRole("button", { disabled: false });
+          // The status line's words are a link in a line of text.
+          const buttons = column.locator(
+            "button:not(:disabled):not([data-testid=webhook-status] *)",
+          );
           for (const button of await buttons.all()) {
             expect(
               await fingerHeight(button),

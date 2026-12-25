@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Webhook, Zap } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -26,14 +26,19 @@ export function WebhookCard(props: {
   /** The link to the worker or thread that gets the requests; none for the bot. */
   readonly receiver: ReactNode;
   readonly menu: ReactNode;
+  /** Takes the focus when what had it leaves the card. */
+  readonly section: Ref<HTMLElement> | undefined;
   readonly children: ReactNode;
 }): ReactNode {
+  const { section } = props;
   return (
     <section
+      ref={section}
+      tabIndex={-1}
       aria-label={`${props.heading}: ${props.name}`}
       data-testid="webhook-card"
       data-mobile-shell-touch-scope=""
-      className="flex w-full max-w-md min-w-0 flex-col gap-3 rounded-lg border border-input bg-foreground/3 p-3.5 text-ui-sm"
+      className="flex w-full max-w-md min-w-0 flex-col gap-3 rounded-lg border border-input bg-foreground/3 p-3.5 text-ui-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
     >
       <p
         data-find-skip=""
@@ -101,11 +106,11 @@ export function WebhookCardOutcome(props: {
 }): ReactNode {
   const tone = STATUS_TONE[props.tone];
   return (
-    <div data-find-skip="" className="flex min-w-0 items-center gap-2">
+    <WebhookCardBar action={props.action}>
       <p
         role="status"
         className={cn(
-          "m-0 flex min-w-0 flex-1 items-center gap-2 text-ui-xs wrap-anywhere",
+          "m-0 flex min-w-0 items-center gap-2 text-ui-xs wrap-anywhere",
           tone.text,
         )}
       >
@@ -115,6 +120,18 @@ export function WebhookCardOutcome(props: {
         />
         {props.text}
       </p>
+    </WebhookCardBar>
+  );
+}
+
+/** The card's last line: how it stands, and what to press about that. */
+export function WebhookCardBar(props: {
+  readonly children: ReactNode;
+  readonly action: ReactNode;
+}): ReactNode {
+  return (
+    <div data-find-skip="" className="flex min-w-0 items-center gap-2">
+      <div className="min-w-0 flex-1">{props.children}</div>
       {props.action}
     </div>
   );
