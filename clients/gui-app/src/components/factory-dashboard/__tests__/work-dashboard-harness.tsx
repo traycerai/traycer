@@ -73,7 +73,10 @@ const META: EarlyMetaEpic = {
 };
 
 /** Says which of the task's agents are working, as its computer would. */
-export function setWorkingAgents(agentIds: readonly string[]): void {
+export function setWorkingAgents(
+  agentIds: readonly string[],
+  epicId: string,
+): void {
   useAgentActivityStore.setState({
     byHost: new Map([
       [
@@ -84,7 +87,7 @@ export function setWorkingAgents(agentIds: readonly string[]): void {
           cloudSyncStatus: null,
           byEpic: new Map([
             [
-              DASHBOARD_EPIC_ID,
+              epicId,
               {
                 working: new Set(agentIds),
                 turn: new Set(agentIds),
@@ -193,7 +196,7 @@ export function renderWorkDashboard(input: {
       ),
     },
   });
-  setWorkingAgents([]);
+  setWorkingAgents([], DASHBOARD_EPIC_ID);
   const viewTabId = useEpicCanvasStore
     .getState()
     .openEpicTab(DASHBOARD_EPIC_ID, "Task");
@@ -258,7 +261,15 @@ export function renderWorkDashboard(input: {
     computer.change((dashboard) => ({ ...dashboard, tabs: [...next] }));
     await act(() => queryClient.invalidateQueries());
   };
-  return { lists, viewTabId, onOpenChange, navigate, answered, changeTabs };
+  return {
+    lists,
+    viewTabId,
+    onOpenChange,
+    navigate,
+    answered,
+    changeTabs,
+    queryClient,
+  };
 }
 
 /** The built-in tabs with one of Work's widgets changed. */

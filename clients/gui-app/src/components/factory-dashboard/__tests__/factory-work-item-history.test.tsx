@@ -5,12 +5,16 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { toast } from "sonner";
+import { describe, expect, it, vi } from "vitest";
 import type {
   HostWorkItemsReadResponseV11,
   WorkItemReport,
 } from "@traycer/protocol/host/factory-dashboard";
-import { workItemAnswer } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
+import {
+  DASHBOARD_EPIC_ID,
+  workItemAnswer,
+} from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import {
   BUILT_IN_TABS,
   OLDER_WORK_ANSWERS,
@@ -227,12 +231,75 @@ describe("a work item's history", () => {
       within(region).queryByTestId("factory-work-item-at-work"),
     ).toBeNull();
 
-    act(() => setWorkingAgents(["agent-settings"]));
+    act(() => setWorkingAgents(["agent-settings"], DASHBOARD_EPIC_ID));
 
     await waitFor(() =>
       expect(
         within(region).getByTestId("factory-work-item-at-work").textContent,
       ).toBe(" Sandbox settings is working on it."),
+    );
+  });
+
+  it("says another task's agent is at work as another task", async () => {
+    renderHistory(
+      (answer) => ({
+        ...answer,
+        item: {
+          ...answer.item,
+          status: "revising",
+          producer: {
+            ...answer.item.producer,
+            epicId: OTHER_TASK_ID,
+            agentId: UNANSWERED_ELSEWHERE,
+          },
+        },
+      }),
+      () => undefined,
+    );
+    const region = await openByDefects();
+
+    act(() => setWorkingAgents([UNANSWERED_ELSEWHERE], OTHER_TASK_ID));
+
+    await waitFor(() =>
+      expect(
+        within(region).getByTestId("factory-work-item-at-work").textContent,
+      ).toBe(" Another task is working on it."),
+    );
+  });
+
+  it("says an artifact is gone, not that it failed, when the task no longer has it", async () => {
+    const failed = vi.spyOn(toast, "error");
+    renderWorkDashboard({
+      age: "current",
+      tabs: BUILT_IN_TABS,
+      overrides: {
+        "host.work.items.read": ({ itemId }) => {
+          const answer = workItemAnswer(itemId);
+          return {
+            ...answer,
+            item: {
+              ...answer.item,
+              kind: "artifact",
+              result: {
+                type: "artifact",
+                path: `.traycer/epics/${DASHBOARD_EPIC_ID}/artifacts/notes`,
+              },
+            },
+          };
+        },
+        "epic.resolveArtifactByPath": () => ({ artifact: null }),
+      },
+    });
+    const region = await openByDefects();
+
+    fireEvent.click(
+      within(region).getByRole("button", { name: "Open artifact" }),
+    );
+
+    await waitFor(() =>
+      expect(failed).toHaveBeenCalledWith(
+        "This artifact is no longer in the task.",
+      ),
     );
   });
 

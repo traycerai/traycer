@@ -46,13 +46,18 @@ function answeredDeliveries(
   return result === null ? null : { result, window: response.window };
 }
 
-/** Its days before the period are the period before. */
+/**
+ * Its days before the period are the period before, while both answers end on
+ * the same day: they are two requests, and midnight can fall between them.
+ */
 function deliveredBefore(
   withPrior: WorkSummary["deliveries"],
   deliveries: WorkSummary["deliveries"],
 ): number | null {
   if (withPrior === null || deliveries === null) return null;
-  return countBefore(withPrior.result, factoryWindowDays(deliveries.window)[0]);
+  const days = factoryWindowDays(deliveries.window);
+  if (factoryWindowDays(withPrior.window).at(-1) !== days.at(-1)) return null;
+  return countBefore(withPrior.result, days[0]);
 }
 
 /** What Overview's work card shows: deliveries, what changed, and defects. */

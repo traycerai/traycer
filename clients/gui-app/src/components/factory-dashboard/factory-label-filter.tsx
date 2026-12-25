@@ -96,6 +96,8 @@ export function FactoryLabelFilter(props: {
           onAdd={(label) => {
             setTyping(false);
             toAddButton.current = true;
+            // The filter can fill while the field is open, from a row's label.
+            if (labels.length >= FACTORY_WORK_LABEL_FILTER_MAX) return;
             if (labels.some((entry) => sameWorkLabel(entry, label))) return;
             onChange([...labels, label]);
           }}
@@ -161,7 +163,7 @@ function LabelField(props: {
       <Input
         ref={field}
         size="xs"
-        className="w-56"
+        className="w-56 max-w-full"
         value={draft}
         aria-label="Filter work by label"
         aria-invalid={invalid}

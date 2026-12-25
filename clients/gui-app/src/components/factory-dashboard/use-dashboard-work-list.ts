@@ -106,8 +106,8 @@ export function useDashboardWorkList(input: {
   }, [epicId, queryClient]);
   const drop = useCallback(() => {
     left.current = null;
-    setRequest(null);
-  }, []);
+    close();
+  }, [close]);
   return useMemo(
     () => ({
       shown,

@@ -12,22 +12,39 @@ export interface ChangeHostRequest {
 }
 
 interface ChangeHostDialogState {
-  readonly request: ChangeHostRequest | null;
+  readonly byTabId: Readonly<Record<string, ChangeHostRequest | undefined>>;
 }
 
 /**
- * The chat whose Change host dialog is open. One per window: the task surface
- * of its tab draws it. The banner or tile it was opened from can go while a
- * move waits for its host to wake, and the wait must not go with it.
+ * The open Change host dialog of each task tab, which its surface draws. The
+ * banner or tile it was opened from can go while a move waits for its host to
+ * wake, and the wait must not go with it.
  */
 export const useChangeHostDialogStore = create<ChangeHostDialogState>()(() => ({
-  request: null,
+  byTabId: {},
 }));
 
+/**
+ * Another task tab's dialog for the same chat goes, whatever source it names: a
+ * move still waiting there would move the chat a second time.
+ */
 export function openChangeHost(request: ChangeHostRequest): void {
-  useChangeHostDialogStore.setState({ request });
+  const { epicId, chatId, tabId } = request.chat;
+  useChangeHostDialogStore.setState(({ byTabId }) => ({
+    byTabId: {
+      ...Object.fromEntries(
+        Object.entries(byTabId).filter(
+          ([, open]) =>
+            open?.chat.epicId !== epicId || open.chat.chatId !== chatId,
+        ),
+      ),
+      [tabId]: request,
+    },
+  }));
 }
 
-export function closeChangeHost(): void {
-  useChangeHostDialogStore.setState({ request: null });
+export function closeChangeHost(tabId: string): void {
+  useChangeHostDialogStore.setState(({ byTabId }) => ({
+    byTabId: { ...byTabId, [tabId]: undefined },
+  }));
 }

@@ -2425,7 +2425,7 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
   ...eventValueEntries(
     [AnalyticsEvent.UsageImageExported],
     "source",
-    new Set(["epic_dialog", "settings"]),
+    new Set(["epic_dialog", "settings", "task_dashboard"]),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.SharePromptShown],

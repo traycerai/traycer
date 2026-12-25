@@ -79,6 +79,9 @@ const mocks = vi.hoisted(() => {
     tasks: firstPage,
     hasNextPage: false,
     fetchNextPage: vi.fn<() => void>(),
+    viewerId: "viewer-1",
+    /** What the default's next answers wait for. */
+    defaultAnswers: Promise.resolve(),
   };
 });
 
@@ -96,7 +99,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   }),
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
-  useCloudChatViewerId: () => "viewer-1",
+  useCloudChatViewerId: () => mocks.viewerId,
 }));
 
 const COPY = "host.factory.dashboard.copyLayout";
@@ -117,6 +120,8 @@ afterEach(() => {
   mocks.tasks = mocks.firstPage;
   mocks.hasNextPage = false;
   mocks.fetchNextPage.mockClear();
+  mocks.viewerId = "viewer-1";
+  mocks.defaultAnswers = Promise.resolve();
 });
 
 function renderDialog(options: {
@@ -126,7 +131,8 @@ function renderDialog(options: {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  let saved = options.layoutDefault;
+  /** Each account's own, all as `options` says at first. */
+  const saved = new Map<string, typeof options.layoutDefault>();
   let requestId = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -134,9 +140,13 @@ function renderDialog(options: {
     handlers: {
       [COPY]: () => options.copy(),
       [DEFAULT]: (request) => {
-        if (request.action === "clear") saved = null;
-        if (request.action === "save") saved = DEFAULT_ON;
-        return Promise.resolve({ layoutDefault: saved });
+        const { defaultAnswers, viewerId } = mocks;
+        if (request.action === "clear") saved.set(viewerId, null);
+        if (request.action === "save") saved.set(viewerId, DEFAULT_ON);
+        const own = saved.get(viewerId);
+        return defaultAnswers.then(() => ({
+          layoutDefault: own === undefined ? options.layoutDefault : own,
+        }));
       },
     },
   });
@@ -387,6 +397,36 @@ describe("<DashboardCopyDialog />", () => {
     expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
     expect(screen.queryByText(/On since/)).toBeNull();
     expect(sent(DEFAULT)).toContainEqual({ action: "clear", epicId: "epic-1" });
+  });
+
+  it("keeps another account's default when an earlier account's answer comes late", async () => {
+    const { user, sent } = renderDialog({
+      copy: applied,
+      layoutDefault: DEFAULT_ON,
+    });
+    const turnedOff = Promise.withResolvers<undefined>();
+    const turnOff = await screen.findByRole("button", { name: "Turn off" });
+    mocks.defaultAnswers = turnedOff.promise;
+    await user.click(turnOff);
+    await waitFor(() =>
+      expect(sent(DEFAULT)).toContainEqual({
+        action: "clear",
+        epicId: "epic-1",
+      }),
+    );
+    mocks.viewerId = "viewer-2";
+    mocks.defaultAnswers = Promise.resolve();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Reopen" }));
+    await screen.findByText(/On since Dec 3/);
+    const asked = sent(DEFAULT).length;
+    // The read that follows the late answer would put a wrong one right.
+    mocks.defaultAnswers = Promise.withResolvers<undefined>().promise;
+
+    turnedOff.resolve(undefined);
+
+    await waitFor(() => expect(sent(DEFAULT)).toHaveLength(asked + 1));
+    expect(screen.getByText(/On since Dec 3/)).toBeDefined();
   });
 
   it("sends one copy for two quick presses", async () => {

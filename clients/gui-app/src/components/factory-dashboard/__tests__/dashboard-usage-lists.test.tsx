@@ -412,9 +412,10 @@ describe("a task's sandboxes", () => {
           ),
         ]),
       ]);
-      await sandboxButton("Box 2").catch(async () => {
-        await user.click(screen.getByTestId("dashboard-sandboxes-toggle"));
-      });
+      if (visualization === "stat")
+        await user.click(
+          await screen.findByTestId("dashboard-sandboxes-toggle"),
+        );
 
       await user.click(await sandboxButton("Box 2"));
 

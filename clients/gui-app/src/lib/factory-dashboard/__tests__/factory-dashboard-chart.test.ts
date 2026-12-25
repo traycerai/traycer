@@ -143,6 +143,26 @@ describe("buildFactoryChart", () => {
     expect(chart.formatValue(1.5)).toBe("$1.50");
   });
 
+  it.each([
+    { does: "adds up", metric: "work.iterations" as const, total: 3 },
+    // One item revised on two days is one revised item.
+    {
+      does: "does not add up",
+      metric: "work.iteratedItems" as const,
+      total: undefined,
+    },
+  ])("$does the days of $metric", ({ metric, total }) => {
+    const chart = build(
+      timeseries(metric, "kind"),
+      result([
+        { day: "2026-12-01", group: "review", count: 1, denominator: null },
+        { day: "2026-12-02", group: "review", count: 2, denominator: null },
+      ]),
+      "all",
+    );
+    expect(chart.totals?.get("review")).toBe(total);
+  });
+
   it("draws cost alone in dollars", () => {
     const chart = build(
       timeseries("usage.cost", null),

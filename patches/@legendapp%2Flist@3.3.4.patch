@@ -172,7 +172,7 @@ index b6c7481603f4119495551b3e4c1c071984c144af..508df789a90e20ae626084f00818feda
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react-native.web.js b/react-native.web.js
-index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3ad8435f1 100644
+index ea0348877ff08eb9962ff97efebf2cc19cffad11..dba5fe4ee117e98fb6b17e616cccc81505aa1061 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -2612,7 +2612,20 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
    const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
    useDOMOrder(ref);
    const style = horizontal ? {
-@@ -6106,7 +7881,9 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -5783,7 +7558,11 @@ var ContainersInner = typedMemo(function ContainersInner2({
+     width: totalSize
+   } : { height: totalSize, minWidth: otherAxisSize, opacity: isVisible ? 1 : 0, position: "relative" };
+   if (!isVisible) {
+-    style.pointerEvents = "none";
++    // Patched: `pointer-events: none` would be inherited by every element in the
++    // rows, and showing them would style each one a second time. Behind the
++    // content box the rows take no press either, as long as that box is not a
++    // stacking context.
++    style.zIndex = -1;
+   }
+   if (columnWrapperStyle && numColumns > 1) {
+     const { columnGap, rowGap, gap } = columnWrapperStyle;
+@@ -6106,7 +7885,9 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
        } else {
          options.top = clampedOffset;
        }
@@ -2623,7 +2636,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      },
      [getMaxScrollOffset, getScrollTarget, horizontal, isWindowScroll]
    );
-@@ -6123,10 +7900,16 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6123,10 +7904,16 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
        isWindowScroll: () => isWindowScroll,
        scrollBy: (x, y) => {
          const target = getScrollTarget();
@@ -2642,7 +2655,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
        },
        scrollTo: (options) => {
          const { x = 0, y = 0, animated = true } = options;
-@@ -6170,6 +7953,39 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6170,6 +7957,39 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      onScroll2(scrollEvent);
    }, [getCurrentScrollOffset, horizontal, isWindowScroll, onScroll2]);
    const scrollEventCoalescer = useRafCoalescer(emitScroll);
@@ -2682,7 +2695,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
    const scrollEndFallbackRef = React3.useRef(void 0);
    const emitScrollEnd = React3.useCallback(() => {
      const timeout = scrollEndFallbackRef.current;
-@@ -6179,13 +7995,42 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6179,13 +7999,42 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      }
      scrollEventCoalescer.flush();
      onInternalScrollEnd == null ? void 0 : onInternalScrollEnd();
@@ -2726,7 +2739,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
        const shouldFlushImmediately = !!(state == null ? void 0 : state.scrollingTo) || !!(state == null ? void 0 : state.initialScrollSession) && !state.didFinishInitialScroll || !!(state == null ? void 0 : state.initialScroll) && !state.didFinishInitialScroll || !!state && isInMVCPActiveMode(state);
        if (shouldFlushImmediately) {
          scrollEventCoalescer.flush();
-@@ -6200,7 +8045,7 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6200,7 +8049,7 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
          scrollEndFallbackRef.current = setTimeout(emitScrollEnd, SCROLL_END_FALLBACK_MS);
        }
      },
@@ -2735,7 +2748,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
    );
    React3.useLayoutEffect(() => {
      const target = getScrollTarget();
-@@ -6209,19 +8054,52 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6209,19 +8058,52 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      if ("onscrollend" in target) {
        target.addEventListener("scrollend", emitScrollEnd);
      }
@@ -2789,7 +2802,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
    React3.useEffect(() => {
      const doScroll = () => {
        if (contentOffset) {
-@@ -6389,8 +8267,74 @@ function getScrollAdjustTarget(ctx, contentNode) {
+@@ -6389,8 +8271,74 @@ function getScrollAdjustTarget(ctx, contentNode) {
    }
    return scrollElement ? { contentNode: resolvedContentNode, scrollElement } : null;
  }
@@ -2865,7 +2878,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
  }
  function ScrollAdjust() {
    const ctx = useStateContext();
-@@ -6413,21 +8357,44 @@ function ScrollAdjust() {
+@@ -6413,21 +8361,44 @@ function ScrollAdjust() {
          const { contentNode, scrollElement: el } = target;
          const currentScroll = horizontal ? el.scrollLeft : el.scrollTop;
          const userOffsetDelta = (scrollAdjustUserOffset || 0) - lastScrollAdjustUserOffsetRef.current;
@@ -2914,7 +2927,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
              void contentNode.offsetHeight;
              scrollBy();
              if (resetPaddingRafRef.current !== void 0) {
-@@ -6436,7 +8403,35 @@ function ScrollAdjust() {
+@@ -6436,7 +8407,35 @@ function ScrollAdjust() {
              resetPaddingRafRef.current = requestAnimationFrame(() => {
                resetPaddingRafRef.current = void 0;
                resetPaddingBaselineRef.current = void 0;
@@ -2951,7 +2964,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
              });
            } else {
              scrollBy();
-@@ -6483,8 +8478,28 @@ function setHeaderSize(ctx, size) {
+@@ -6483,8 +8482,28 @@ function setHeaderSize(ctx, size) {
    if (didChange) {
      set$(ctx, "headerSize", size);
      updateContentMetricsState(ctx);
@@ -2982,7 +2995,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      }
    }
    state.didMeasureHeader = true;
-@@ -6751,12 +8766,23 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -6751,12 +8770,23 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
    const { previousData } = state;
    const { maintainScrollAtEnd } = state.props;
    if (didColumnsChange) {
@@ -3006,7 +3019,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -6902,6 +8928,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+@@ -6902,6 +8932,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
    if (didChange) {
      state.scrollLength = scrollLength;
      state.otherAxisSize = otherAxisSize;
@@ -3017,7 +3030,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      updateContentMetricsState(ctx);
      state.lastBatchingAction = Date.now();
      state.scrollForNextCalculateItemsInView = void 0;
-@@ -7000,7 +9030,21 @@ function onScroll(ctx, event) {
+@@ -7000,7 +9034,21 @@ function onScroll(ctx, event) {
      }
    }
    state.scrollPending = newScroll;
@@ -3040,7 +3053,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(ctx);
    if (state.scrollingTo) {
-@@ -7010,6 +9054,9 @@ function onScroll(ctx, event) {
+@@ -7010,6 +9058,9 @@ function onScroll(ctx, event) {
      if (shouldDeferPublicOnScroll(state)) {
        state.deferredPublicOnScrollEvent = cloneScrollEvent(event);
      } else {
@@ -3050,7 +3063,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
        state.props.onScroll(event);
      }
    }
-@@ -7035,9 +9082,9 @@ var ScheduledWork = class {
+@@ -7035,9 +9086,9 @@ var ScheduledWork = class {
      work[0] = handle;
      this.work.set(key != null ? key : handle, work);
    }
@@ -3062,7 +3075,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      this.work.set(key, work);
      work[0] = requestAnimationFrame(() => {
        if (this.work.get(key) === work) {
-@@ -7060,6 +9107,9 @@ var ScheduledWork = class {
+@@ -7060,6 +9111,9 @@ var ScheduledWork = class {
    has(key) {
      return this.work.has(key);
    }
@@ -3072,7 +3085,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
    dispose() {
      for (const [handle, cancel] of this.work.values()) {
        cancel(handle);
-@@ -7069,20 +9119,76 @@ var ScheduledWork = class {
+@@ -7069,20 +9123,76 @@ var ScheduledWork = class {
  };
  
  // src/core/ScrollAdjustHandler.ts
@@ -3151,7 +3164,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      }
      if (this.ctx.state.scrollingTo) {
        checkFinishedScroll(this.ctx);
-@@ -7096,6 +9202,10 @@ var ScrollAdjustHandler = class {
+@@ -7096,6 +9206,10 @@ var ScrollAdjustHandler = class {
        const state = this.ctx.state;
        const pending = this.pendingAdjust;
        this.pendingAdjust = 0;
@@ -3162,7 +3175,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
        if (pending !== 0) {
          let targetScroll;
          if ((scrollTarget == null ? void 0 : scrollTarget.index) !== void 0) {
-@@ -7103,7 +9213,15 @@ var ScrollAdjustHandler = class {
+@@ -7103,7 +9217,15 @@ var ScrollAdjustHandler = class {
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -3179,7 +3192,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -7112,6 +9230,15 @@ var ScrollAdjustHandler = class {
+@@ -7112,6 +9234,15 @@ var ScrollAdjustHandler = class {
            state.scrollForNextCalculateItemsInView = void 0;
            set$(this.ctx, "scrollAdjust", this.appliedAdjust);
          }
@@ -3195,7 +3208,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
        }
-@@ -7268,6 +9395,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7268,6 +9399,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        if (token !== imperativeScrollToken) {
          return;
        }
@@ -3210,7 +3223,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
        const didStartScroll = run();
        if (!didStartScroll || !state.scrollingTo) {
          if (state.pendingScrollResolve === resolve) {
-@@ -7283,8 +9418,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7283,8 +9422,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      }
    };
    const startImperativeScroll = (resolve) => {
@@ -3226,7 +3239,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      settlePendingImperativeScroll(state);
      state.pendingScrollResolve = resolve;
      return token;
-@@ -7327,12 +9469,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7327,12 +9473,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    const clearCaches = (options) => {
      var _a3, _b;
      const mode = (_a3 = options == null ? void 0 : options.mode) != null ? _a3 : "sizes";
@@ -3250,7 +3263,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -7342,13 +9495,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7342,13 +9499,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        state.indexByKey.clear();
        state.idCache.length = 0;
        state.positions.length = 0;
@@ -3267,7 +3280,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      clearCaches,
      flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
      getAnimatableRef: () => {
-@@ -7370,6 +9525,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7370,6 +9529,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -3276,7 +3289,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -7385,6 +9542,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7385,6 +9546,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -3292,7 +3305,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -7448,14 +9614,107 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7448,14 +9618,107 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -3400,7 +3413,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
  }
  
  // src/utils/getAlwaysRenderIndices.ts
-@@ -7521,10 +9780,15 @@ function getRenderedItem(ctx, key) {
+@@ -7521,10 +9784,15 @@ function getRenderedItem(ctx, key) {
    }
    const {
      indexByKey,
@@ -3419,7 +3432,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      return null;
    }
    let renderedItem = null;
-@@ -7715,11 +9979,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7715,11 +9983,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      maintainScrollAtEnd = false,
      maintainScrollAtEndThreshold = 0.1,
      maintainVisibleContentPosition: maintainVisibleContentPositionProp,
@@ -3433,7 +3446,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7845,6 +10111,19 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7845,6 +10115,19 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -3453,7 +3466,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7947,6 +10226,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7947,6 +10230,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    const throttledOnScroll = useThrottledOnScroll(onScrollProp != null ? onScrollProp : noopOnScroll, scrollEventThrottle != null ? scrollEventThrottle : 0);
    const throttleScrollFn = scrollEventThrottle && onScrollProp ? throttledOnScroll : onScrollProp;
    const didAnchoredEndSpaceAnchorIndexChange = !isFirstLocal && !didDataChangeLocal && ((_q = state.props.anchoredEndSpace) == null ? void 0 : _q.anchorIndex) !== (anchoredEndSpace == null ? void 0 : anchoredEndSpace.anchorIndex);
@@ -3463,7 +3476,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
    state.props = {
      adaptiveRender: experimental_adaptiveRender,
      alignItemsAtEnd,
-@@ -7978,6 +10260,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7978,6 +10264,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -3471,7 +3484,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      onLoad,
      onMomentumScrollEnd,
      onScroll: throttleScrollFn,
-@@ -8039,7 +10322,36 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8039,7 +10326,36 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      const resolvedOffset = (_a4 = initialScroll.contentOffset) != null ? _a4 : resolveInitialScrollOffset(ctx, initialScroll);
      return usesBootstrapInitialScroll && ((_b2 = state.initialScrollSession) == null ? void 0 : _b2.kind) === "bootstrap" && Platform.OS === "web" ? void 0 : resolvedOffset;
    }, [usesBootstrapInitialScroll]);
@@ -3508,7 +3521,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      initializeInitialScrollOnMount(ctx, {
        alwaysDispatchInitialScroll: shouldInitializeHorizontalRTL,
        dataLength: dataProp.length,
-@@ -8054,6 +10366,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8054,6 +10370,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      if (!keyExtractorProp && !isFirstLocal && didDataChangeLocal) {
        refState.current.sizes.clear();
        refState.current.positions.length = 0;
@@ -3517,7 +3530,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
        refState.current.totalSize = 0;
        set$(ctx, "totalSize", 0);
      }
-@@ -8069,6 +10383,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8069,6 +10387,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        });
      }
      handleInitialScrollDataChange(ctx, {
@@ -3525,7 +3538,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
        dataLength: dataProp.length,
        didDataChange: didDataChangeLocal,
        didStartFreshData: shouldResetFreshDataLayout,
-@@ -8186,6 +10501,16 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8186,6 +10505,16 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      state.didColumnsChange = false;
      state.didDataChange = false;
      state.isFirst = false;
@@ -3542,7 +3555,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
    }, [dataProp, dataKey, dataVersion, numColumnsProp, nextScrollAxisGap]);
    React3.useLayoutEffect(() => {
      var _a4;
-@@ -8237,6 +10562,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8237,6 +10566,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    React3.useEffect(() => {
      return () => {
        cancelImperativeScroll(state);
@@ -3551,7 +3564,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..c7d8004c645f986b82ff2eb010815ac3
      };
    }, [state]);
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25dd8674b3 100644
+index c96345be154d77f66c26ea42cea15a18e22f5dfa..db902c01729d4ce4a0bb1334d9d47ddb1e93ee55 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -5991,7 +6004,20 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
    const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
    useDOMOrder(ref);
    const style = horizontal ? {
-@@ -6085,7 +7860,9 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -5762,7 +7537,11 @@ var ContainersInner = typedMemo(function ContainersInner2({
+     width: totalSize
+   } : { height: totalSize, minWidth: otherAxisSize, opacity: isVisible ? 1 : 0, position: "relative" };
+   if (!isVisible) {
+-    style.pointerEvents = "none";
++    // Patched: `pointer-events: none` would be inherited by every element in the
++    // rows, and showing them would style each one a second time. Behind the
++    // content box the rows take no press either, as long as that box is not a
++    // stacking context.
++    style.zIndex = -1;
+   }
+   if (columnWrapperStyle && numColumns > 1) {
+     const { columnGap, rowGap, gap } = columnWrapperStyle;
+@@ -6085,7 +7864,9 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
        } else {
          options.top = clampedOffset;
        }
@@ -6002,7 +6028,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      },
      [getMaxScrollOffset, getScrollTarget, horizontal, isWindowScroll]
    );
-@@ -6102,10 +7879,16 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6102,10 +7883,16 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
        isWindowScroll: () => isWindowScroll,
        scrollBy: (x, y) => {
          const target = getScrollTarget();
@@ -6021,7 +6047,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
        },
        scrollTo: (options) => {
          const { x = 0, y = 0, animated = true } = options;
-@@ -6149,6 +7932,39 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6149,6 +7936,39 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      onScroll2(scrollEvent);
    }, [getCurrentScrollOffset, horizontal, isWindowScroll, onScroll2]);
    const scrollEventCoalescer = useRafCoalescer(emitScroll);
@@ -6061,7 +6087,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
    const scrollEndFallbackRef = useRef(void 0);
    const emitScrollEnd = useCallback(() => {
      const timeout = scrollEndFallbackRef.current;
-@@ -6158,13 +7974,42 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6158,13 +7978,42 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      }
      scrollEventCoalescer.flush();
      onInternalScrollEnd == null ? void 0 : onInternalScrollEnd();
@@ -6105,7 +6131,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
        const shouldFlushImmediately = !!(state == null ? void 0 : state.scrollingTo) || !!(state == null ? void 0 : state.initialScrollSession) && !state.didFinishInitialScroll || !!(state == null ? void 0 : state.initialScroll) && !state.didFinishInitialScroll || !!state && isInMVCPActiveMode(state);
        if (shouldFlushImmediately) {
          scrollEventCoalescer.flush();
-@@ -6179,7 +8024,7 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6179,7 +8028,7 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
          scrollEndFallbackRef.current = setTimeout(emitScrollEnd, SCROLL_END_FALLBACK_MS);
        }
      },
@@ -6114,7 +6140,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
    );
    useLayoutEffect(() => {
      const target = getScrollTarget();
-@@ -6188,19 +8033,52 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6188,19 +8037,52 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      if ("onscrollend" in target) {
        target.addEventListener("scrollend", emitScrollEnd);
      }
@@ -6168,7 +6194,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
    useEffect(() => {
      const doScroll = () => {
        if (contentOffset) {
-@@ -6368,8 +8246,74 @@ function getScrollAdjustTarget(ctx, contentNode) {
+@@ -6368,8 +8250,74 @@ function getScrollAdjustTarget(ctx, contentNode) {
    }
    return scrollElement ? { contentNode: resolvedContentNode, scrollElement } : null;
  }
@@ -6244,7 +6270,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
  }
  function ScrollAdjust() {
    const ctx = useStateContext();
-@@ -6392,21 +8336,44 @@ function ScrollAdjust() {
+@@ -6392,21 +8340,44 @@ function ScrollAdjust() {
          const { contentNode, scrollElement: el } = target;
          const currentScroll = horizontal ? el.scrollLeft : el.scrollTop;
          const userOffsetDelta = (scrollAdjustUserOffset || 0) - lastScrollAdjustUserOffsetRef.current;
@@ -6293,7 +6319,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
              void contentNode.offsetHeight;
              scrollBy();
              if (resetPaddingRafRef.current !== void 0) {
-@@ -6415,7 +8382,35 @@ function ScrollAdjust() {
+@@ -6415,7 +8386,35 @@ function ScrollAdjust() {
              resetPaddingRafRef.current = requestAnimationFrame(() => {
                resetPaddingRafRef.current = void 0;
                resetPaddingBaselineRef.current = void 0;
@@ -6330,7 +6356,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
              });
            } else {
              scrollBy();
-@@ -6462,8 +8457,28 @@ function setHeaderSize(ctx, size) {
+@@ -6462,8 +8461,28 @@ function setHeaderSize(ctx, size) {
    if (didChange) {
      set$(ctx, "headerSize", size);
      updateContentMetricsState(ctx);
@@ -6361,7 +6387,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      }
    }
    state.didMeasureHeader = true;
-@@ -6730,12 +8745,23 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -6730,12 +8749,23 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
    const { previousData } = state;
    const { maintainScrollAtEnd } = state.props;
    if (didColumnsChange) {
@@ -6385,7 +6411,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -6881,6 +8907,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+@@ -6881,6 +8911,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
    if (didChange) {
      state.scrollLength = scrollLength;
      state.otherAxisSize = otherAxisSize;
@@ -6396,7 +6422,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      updateContentMetricsState(ctx);
      state.lastBatchingAction = Date.now();
      state.scrollForNextCalculateItemsInView = void 0;
-@@ -6979,7 +9009,21 @@ function onScroll(ctx, event) {
+@@ -6979,7 +9013,21 @@ function onScroll(ctx, event) {
      }
    }
    state.scrollPending = newScroll;
@@ -6419,7 +6445,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(ctx);
    if (state.scrollingTo) {
-@@ -6989,6 +9033,9 @@ function onScroll(ctx, event) {
+@@ -6989,6 +9037,9 @@ function onScroll(ctx, event) {
      if (shouldDeferPublicOnScroll(state)) {
        state.deferredPublicOnScrollEvent = cloneScrollEvent(event);
      } else {
@@ -6429,7 +6455,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
        state.props.onScroll(event);
      }
    }
-@@ -7014,9 +9061,9 @@ var ScheduledWork = class {
+@@ -7014,9 +9065,9 @@ var ScheduledWork = class {
      work[0] = handle;
      this.work.set(key != null ? key : handle, work);
    }
@@ -6441,7 +6467,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      this.work.set(key, work);
      work[0] = requestAnimationFrame(() => {
        if (this.work.get(key) === work) {
-@@ -7039,6 +9086,9 @@ var ScheduledWork = class {
+@@ -7039,6 +9090,9 @@ var ScheduledWork = class {
    has(key) {
      return this.work.has(key);
    }
@@ -6451,7 +6477,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
    dispose() {
      for (const [handle, cancel] of this.work.values()) {
        cancel(handle);
-@@ -7048,20 +9098,76 @@ var ScheduledWork = class {
+@@ -7048,20 +9102,76 @@ var ScheduledWork = class {
  };
  
  // src/core/ScrollAdjustHandler.ts
@@ -6530,7 +6556,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      }
      if (this.ctx.state.scrollingTo) {
        checkFinishedScroll(this.ctx);
-@@ -7075,6 +9181,10 @@ var ScrollAdjustHandler = class {
+@@ -7075,6 +9185,10 @@ var ScrollAdjustHandler = class {
        const state = this.ctx.state;
        const pending = this.pendingAdjust;
        this.pendingAdjust = 0;
@@ -6541,7 +6567,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
        if (pending !== 0) {
          let targetScroll;
          if ((scrollTarget == null ? void 0 : scrollTarget.index) !== void 0) {
-@@ -7082,7 +9192,15 @@ var ScrollAdjustHandler = class {
+@@ -7082,7 +9196,15 @@ var ScrollAdjustHandler = class {
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -6558,7 +6584,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -7091,6 +9209,15 @@ var ScrollAdjustHandler = class {
+@@ -7091,6 +9213,15 @@ var ScrollAdjustHandler = class {
            state.scrollForNextCalculateItemsInView = void 0;
            set$(this.ctx, "scrollAdjust", this.appliedAdjust);
          }
@@ -6574,7 +6600,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
        }
-@@ -7247,6 +9374,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7247,6 +9378,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        if (token !== imperativeScrollToken) {
          return;
        }
@@ -6589,7 +6615,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
        const didStartScroll = run();
        if (!didStartScroll || !state.scrollingTo) {
          if (state.pendingScrollResolve === resolve) {
-@@ -7262,8 +9397,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7262,8 +9401,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      }
    };
    const startImperativeScroll = (resolve) => {
@@ -6605,7 +6631,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      settlePendingImperativeScroll(state);
      state.pendingScrollResolve = resolve;
      return token;
-@@ -7306,12 +9448,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7306,12 +9452,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    const clearCaches = (options) => {
      var _a3, _b;
      const mode = (_a3 = options == null ? void 0 : options.mode) != null ? _a3 : "sizes";
@@ -6629,7 +6655,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -7321,13 +9474,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7321,13 +9478,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        state.indexByKey.clear();
        state.idCache.length = 0;
        state.positions.length = 0;
@@ -6646,7 +6672,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      clearCaches,
      flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
      getAnimatableRef: () => {
-@@ -7349,6 +9504,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7349,6 +9508,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -6655,7 +6681,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -7364,6 +9521,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7364,6 +9525,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -6671,7 +6697,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -7427,14 +9593,107 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7427,14 +9597,107 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -6779,7 +6805,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
  }
  
  // src/utils/getAlwaysRenderIndices.ts
-@@ -7500,10 +9759,15 @@ function getRenderedItem(ctx, key) {
+@@ -7500,10 +9763,15 @@ function getRenderedItem(ctx, key) {
    }
    const {
      indexByKey,
@@ -6798,7 +6824,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      return null;
    }
    let renderedItem = null;
-@@ -7694,11 +9958,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7694,11 +9962,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      maintainScrollAtEnd = false,
      maintainScrollAtEndThreshold = 0.1,
      maintainVisibleContentPosition: maintainVisibleContentPositionProp,
@@ -6812,7 +6838,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7824,6 +10090,19 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7824,6 +10094,19 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -6832,7 +6858,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7926,6 +10205,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7926,6 +10209,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    const throttledOnScroll = useThrottledOnScroll(onScrollProp != null ? onScrollProp : noopOnScroll, scrollEventThrottle != null ? scrollEventThrottle : 0);
    const throttleScrollFn = scrollEventThrottle && onScrollProp ? throttledOnScroll : onScrollProp;
    const didAnchoredEndSpaceAnchorIndexChange = !isFirstLocal && !didDataChangeLocal && ((_q = state.props.anchoredEndSpace) == null ? void 0 : _q.anchorIndex) !== (anchoredEndSpace == null ? void 0 : anchoredEndSpace.anchorIndex);
@@ -6842,7 +6868,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
    state.props = {
      adaptiveRender: experimental_adaptiveRender,
      alignItemsAtEnd,
-@@ -7957,6 +10239,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7957,6 +10243,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -6850,7 +6876,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      onLoad,
      onMomentumScrollEnd,
      onScroll: throttleScrollFn,
-@@ -8018,7 +10301,36 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8018,7 +10305,36 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      const resolvedOffset = (_a4 = initialScroll.contentOffset) != null ? _a4 : resolveInitialScrollOffset(ctx, initialScroll);
      return usesBootstrapInitialScroll && ((_b2 = state.initialScrollSession) == null ? void 0 : _b2.kind) === "bootstrap" && Platform.OS === "web" ? void 0 : resolvedOffset;
    }, [usesBootstrapInitialScroll]);
@@ -6887,7 +6913,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
      initializeInitialScrollOnMount(ctx, {
        alwaysDispatchInitialScroll: shouldInitializeHorizontalRTL,
        dataLength: dataProp.length,
-@@ -8033,6 +10345,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8033,6 +10349,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      if (!keyExtractorProp && !isFirstLocal && didDataChangeLocal) {
        refState.current.sizes.clear();
        refState.current.positions.length = 0;
@@ -6896,7 +6922,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
        refState.current.totalSize = 0;
        set$(ctx, "totalSize", 0);
      }
-@@ -8048,6 +10362,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8048,6 +10366,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        });
      }
      handleInitialScrollDataChange(ctx, {
@@ -6904,7 +6930,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
        dataLength: dataProp.length,
        didDataChange: didDataChangeLocal,
        didStartFreshData: shouldResetFreshDataLayout,
-@@ -8165,6 +10480,16 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8165,6 +10484,16 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      state.didColumnsChange = false;
      state.didDataChange = false;
      state.isFirst = false;
@@ -6921,7 +6947,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..afa113bef57dab78b8b412d003b06e25
    }, [dataProp, dataKey, dataVersion, numColumnsProp, nextScrollAxisGap]);
    useLayoutEffect(() => {
      var _a4;
-@@ -8216,6 +10541,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8216,6 +10545,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    useEffect(() => {
      return () => {
        cancelImperativeScroll(state);
@@ -7111,7 +7137,7 @@ index b6c7481603f4119495551b3e4c1c071984c144af..c6d2f59dc526eb3377c7aadd523aca15
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react.js b/react.js
-index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a925be9380 100644
+index ea0348877ff08eb9962ff97efebf2cc19cffad11..b54a52bacf1d3901e475cfdd65af0059ae21258d 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,36 @@ function checkThresholds(ctx, allowedEdge) {
@@ -9759,7 +9785,20 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
    const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
    useDOMOrder(ref);
    const style = horizontal ? {
-@@ -6106,7 +8001,9 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -5783,7 +7678,11 @@ var ContainersInner = typedMemo(function ContainersInner2({
+     width: totalSize
+   } : { height: totalSize, minWidth: otherAxisSize, opacity: isVisible ? 1 : 0, position: "relative" };
+   if (!isVisible) {
+-    style.pointerEvents = "none";
++    // Patched: `pointer-events: none` would be inherited by every element in the
++    // rows, and showing them would style each one a second time. Behind the
++    // content box the rows take no press either, as long as that box is not a
++    // stacking context.
++    style.zIndex = -1;
+   }
+   if (columnWrapperStyle && numColumns > 1) {
+     const { columnGap, rowGap, gap } = columnWrapperStyle;
+@@ -6106,7 +8005,9 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
        } else {
          options.top = clampedOffset;
        }
@@ -9770,7 +9809,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      },
      [getMaxScrollOffset, getScrollTarget, horizontal, isWindowScroll]
    );
-@@ -6123,10 +8020,16 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6123,10 +8024,16 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
        isWindowScroll: () => isWindowScroll,
        scrollBy: (x, y) => {
          const target = getScrollTarget();
@@ -9789,7 +9828,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
        },
        scrollTo: (options) => {
          const { x = 0, y = 0, animated = true } = options;
-@@ -6170,6 +8073,39 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6170,6 +8077,39 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      onScroll2(scrollEvent);
    }, [getCurrentScrollOffset, horizontal, isWindowScroll, onScroll2]);
    const scrollEventCoalescer = useRafCoalescer(emitScroll);
@@ -9829,7 +9868,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
    const scrollEndFallbackRef = React3.useRef(void 0);
    const emitScrollEnd = React3.useCallback(() => {
      const timeout = scrollEndFallbackRef.current;
-@@ -6179,13 +8115,42 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6179,13 +8119,42 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      }
      scrollEventCoalescer.flush();
      onInternalScrollEnd == null ? void 0 : onInternalScrollEnd();
@@ -9873,7 +9912,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
        const shouldFlushImmediately = !!(state == null ? void 0 : state.scrollingTo) || !!(state == null ? void 0 : state.initialScrollSession) && !state.didFinishInitialScroll || !!(state == null ? void 0 : state.initialScroll) && !state.didFinishInitialScroll || !!state && isInMVCPActiveMode(state);
        if (shouldFlushImmediately) {
          scrollEventCoalescer.flush();
-@@ -6200,7 +8165,7 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6200,7 +8169,7 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
          scrollEndFallbackRef.current = setTimeout(emitScrollEnd, SCROLL_END_FALLBACK_MS);
        }
      },
@@ -9882,7 +9921,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
    );
    React3.useLayoutEffect(() => {
      const target = getScrollTarget();
-@@ -6209,19 +8174,94 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
+@@ -6209,19 +8178,94 @@ var ListComponentScrollView = React3.forwardRef(function ListComponentScrollView
      if ("onscrollend" in target) {
        target.addEventListener("scrollend", emitScrollEnd);
      }
@@ -9978,7 +10017,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
    React3.useEffect(() => {
      const doScroll = () => {
        if (contentOffset) {
-@@ -6389,8 +8429,74 @@ function getScrollAdjustTarget(ctx, contentNode) {
+@@ -6389,8 +8433,74 @@ function getScrollAdjustTarget(ctx, contentNode) {
    }
    return scrollElement ? { contentNode: resolvedContentNode, scrollElement } : null;
  }
@@ -10054,7 +10093,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
  }
  function ScrollAdjust() {
    const ctx = useStateContext();
-@@ -6413,21 +8519,44 @@ function ScrollAdjust() {
+@@ -6413,21 +8523,44 @@ function ScrollAdjust() {
          const { contentNode, scrollElement: el } = target;
          const currentScroll = horizontal ? el.scrollLeft : el.scrollTop;
          const userOffsetDelta = (scrollAdjustUserOffset || 0) - lastScrollAdjustUserOffsetRef.current;
@@ -10103,7 +10142,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
              void contentNode.offsetHeight;
              scrollBy();
              if (resetPaddingRafRef.current !== void 0) {
-@@ -6436,7 +8565,35 @@ function ScrollAdjust() {
+@@ -6436,7 +8569,35 @@ function ScrollAdjust() {
              resetPaddingRafRef.current = requestAnimationFrame(() => {
                resetPaddingRafRef.current = void 0;
                resetPaddingBaselineRef.current = void 0;
@@ -10140,7 +10179,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
              });
            } else {
              scrollBy();
-@@ -6483,8 +8640,28 @@ function setHeaderSize(ctx, size) {
+@@ -6483,8 +8644,28 @@ function setHeaderSize(ctx, size) {
    if (didChange) {
      set$(ctx, "headerSize", size);
      updateContentMetricsState(ctx);
@@ -10171,7 +10210,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      }
    }
    state.didMeasureHeader = true;
-@@ -6751,12 +8928,23 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -6751,12 +8932,23 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
    const { previousData } = state;
    const { maintainScrollAtEnd } = state.props;
    if (didColumnsChange) {
@@ -10195,7 +10234,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -6902,6 +9090,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+@@ -6902,6 +9094,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
    if (didChange) {
      state.scrollLength = scrollLength;
      state.otherAxisSize = otherAxisSize;
@@ -10206,7 +10245,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      updateContentMetricsState(ctx);
      state.lastBatchingAction = Date.now();
      state.scrollForNextCalculateItemsInView = void 0;
-@@ -7000,7 +9192,21 @@ function onScroll(ctx, event) {
+@@ -7000,7 +9196,21 @@ function onScroll(ctx, event) {
      }
    }
    state.scrollPending = newScroll;
@@ -10229,7 +10268,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(ctx);
    if (state.scrollingTo) {
-@@ -7010,6 +9216,9 @@ function onScroll(ctx, event) {
+@@ -7010,6 +9220,9 @@ function onScroll(ctx, event) {
      if (shouldDeferPublicOnScroll(state)) {
        state.deferredPublicOnScrollEvent = cloneScrollEvent(event);
      } else {
@@ -10239,7 +10278,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
        state.props.onScroll(event);
      }
    }
-@@ -7035,9 +9244,9 @@ var ScheduledWork = class {
+@@ -7035,9 +9248,9 @@ var ScheduledWork = class {
      work[0] = handle;
      this.work.set(key != null ? key : handle, work);
    }
@@ -10251,7 +10290,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      this.work.set(key, work);
      work[0] = requestAnimationFrame(() => {
        if (this.work.get(key) === work) {
-@@ -7054,12 +9263,16 @@ var ScheduledWork = class {
+@@ -7054,12 +9267,16 @@ var ScheduledWork = class {
      const work = this.work.get(key);
      if (work) {
        this.work.delete(key);
@@ -10269,7 +10308,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
    dispose() {
      for (const [handle, cancel] of this.work.values()) {
        cancel(handle);
-@@ -7069,20 +9282,76 @@ var ScheduledWork = class {
+@@ -7069,20 +9286,76 @@ var ScheduledWork = class {
  };
  
  // src/core/ScrollAdjustHandler.ts
@@ -10348,7 +10387,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      }
      if (this.ctx.state.scrollingTo) {
        checkFinishedScroll(this.ctx);
-@@ -7096,6 +9365,10 @@ var ScrollAdjustHandler = class {
+@@ -7096,6 +9369,10 @@ var ScrollAdjustHandler = class {
        const state = this.ctx.state;
        const pending = this.pendingAdjust;
        this.pendingAdjust = 0;
@@ -10359,7 +10398,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
        if (pending !== 0) {
          let targetScroll;
          if ((scrollTarget == null ? void 0 : scrollTarget.index) !== void 0) {
-@@ -7103,7 +9376,15 @@ var ScrollAdjustHandler = class {
+@@ -7103,7 +9380,15 @@ var ScrollAdjustHandler = class {
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -10376,7 +10415,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -7112,6 +9393,15 @@ var ScrollAdjustHandler = class {
+@@ -7112,6 +9397,15 @@ var ScrollAdjustHandler = class {
            state.scrollForNextCalculateItemsInView = void 0;
            set$(this.ctx, "scrollAdjust", this.appliedAdjust);
          }
@@ -10392,7 +10431,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
        }
-@@ -7268,6 +9558,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7268,6 +9562,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        if (token !== imperativeScrollToken) {
          return;
        }
@@ -10407,7 +10446,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
        const didStartScroll = run();
        if (!didStartScroll || !state.scrollingTo) {
          if (state.pendingScrollResolve === resolve) {
-@@ -7283,8 +9581,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7283,8 +9585,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      }
    };
    const startImperativeScroll = (resolve) => {
@@ -10423,7 +10462,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      settlePendingImperativeScroll(state);
      state.pendingScrollResolve = resolve;
      return token;
-@@ -7327,12 +9632,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7327,12 +9636,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    const clearCaches = (options) => {
      var _a3, _b;
      const mode = (_a3 = options == null ? void 0 : options.mode) != null ? _a3 : "sizes";
@@ -10447,7 +10486,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -7342,13 +9658,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7342,13 +9662,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        state.indexByKey.clear();
        state.idCache.length = 0;
        state.positions.length = 0;
@@ -10464,7 +10503,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      clearCaches,
      flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
      getAnimatableRef: () => {
-@@ -7370,6 +9688,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7370,6 +9692,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -10473,7 +10512,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -7385,6 +9705,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7385,6 +9709,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -10489,7 +10528,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -7448,14 +9777,118 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7448,14 +9781,118 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -10608,7 +10647,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
  }
  
  // src/utils/getAlwaysRenderIndices.ts
-@@ -7521,10 +9954,15 @@ function getRenderedItem(ctx, key) {
+@@ -7521,10 +9958,15 @@ function getRenderedItem(ctx, key) {
    }
    const {
      indexByKey,
@@ -10627,7 +10666,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      return null;
    }
    let renderedItem = null;
-@@ -7715,11 +10153,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7715,11 +10157,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      maintainScrollAtEnd = false,
      maintainScrollAtEndThreshold = 0.1,
      maintainVisibleContentPosition: maintainVisibleContentPositionProp,
@@ -10641,7 +10680,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7845,6 +10285,19 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7845,6 +10289,19 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -10661,7 +10700,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7947,6 +10400,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7947,6 +10404,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    const throttledOnScroll = useThrottledOnScroll(onScrollProp != null ? onScrollProp : noopOnScroll, scrollEventThrottle != null ? scrollEventThrottle : 0);
    const throttleScrollFn = scrollEventThrottle && onScrollProp ? throttledOnScroll : onScrollProp;
    const didAnchoredEndSpaceAnchorIndexChange = !isFirstLocal && !didDataChangeLocal && ((_q = state.props.anchoredEndSpace) == null ? void 0 : _q.anchorIndex) !== (anchoredEndSpace == null ? void 0 : anchoredEndSpace.anchorIndex);
@@ -10671,7 +10710,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
    state.props = {
      adaptiveRender: experimental_adaptiveRender,
      alignItemsAtEnd,
-@@ -7978,6 +10434,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7978,6 +10438,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -10679,7 +10718,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      onLoad,
      onMomentumScrollEnd,
      onScroll: throttleScrollFn,
-@@ -8039,7 +10496,36 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8039,7 +10500,36 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      const resolvedOffset = (_a4 = initialScroll.contentOffset) != null ? _a4 : resolveInitialScrollOffset(ctx, initialScroll);
      return usesBootstrapInitialScroll && ((_b2 = state.initialScrollSession) == null ? void 0 : _b2.kind) === "bootstrap" && Platform.OS === "web" ? void 0 : resolvedOffset;
    }, [usesBootstrapInitialScroll]);
@@ -10716,7 +10755,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      initializeInitialScrollOnMount(ctx, {
        alwaysDispatchInitialScroll: shouldInitializeHorizontalRTL,
        dataLength: dataProp.length,
-@@ -8054,6 +10540,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8054,6 +10544,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      if (!keyExtractorProp && !isFirstLocal && didDataChangeLocal) {
        refState.current.sizes.clear();
        refState.current.positions.length = 0;
@@ -10725,7 +10764,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
        refState.current.totalSize = 0;
        set$(ctx, "totalSize", 0);
      }
-@@ -8069,6 +10557,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8069,6 +10561,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        });
      }
      handleInitialScrollDataChange(ctx, {
@@ -10733,7 +10772,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
        dataLength: dataProp.length,
        didDataChange: didDataChangeLocal,
        didStartFreshData: shouldResetFreshDataLayout,
-@@ -8186,6 +10675,16 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8186,6 +10679,16 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      state.didColumnsChange = false;
      state.didDataChange = false;
      state.isFirst = false;
@@ -10750,7 +10789,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
    }, [dataProp, dataKey, dataVersion, numColumnsProp, nextScrollAxisGap]);
    React3.useLayoutEffect(() => {
      var _a4;
-@@ -8237,6 +10736,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8237,6 +10740,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    React3.useEffect(() => {
      return () => {
        cancelImperativeScroll(state);
@@ -10759,7 +10798,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..f6045e1f0e96c8a55aa63ce167ba11a9
      };
    }, [state]);
 diff --git a/react.mjs b/react.mjs
-index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249eebb6c88e0 100644
+index c96345be154d77f66c26ea42cea15a18e22f5dfa..2e6f1eb27a534c82d8bf1ce8da2f32b0101be457 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,36 @@ function checkThresholds(ctx, allowedEdge) {
@@ -13407,7 +13446,20 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
    const isVisible = useFreshDataTransitionVisibility(!!readyToRender, freshDataTransitionEpoch);
    useDOMOrder(ref);
    const style = horizontal ? {
-@@ -6085,7 +7980,9 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -5762,7 +7657,11 @@ var ContainersInner = typedMemo(function ContainersInner2({
+     width: totalSize
+   } : { height: totalSize, minWidth: otherAxisSize, opacity: isVisible ? 1 : 0, position: "relative" };
+   if (!isVisible) {
+-    style.pointerEvents = "none";
++    // Patched: `pointer-events: none` would be inherited by every element in the
++    // rows, and showing them would style each one a second time. Behind the
++    // content box the rows take no press either, as long as that box is not a
++    // stacking context.
++    style.zIndex = -1;
+   }
+   if (columnWrapperStyle && numColumns > 1) {
+     const { columnGap, rowGap, gap } = columnWrapperStyle;
+@@ -6085,7 +7984,9 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
        } else {
          options.top = clampedOffset;
        }
@@ -13418,7 +13470,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      },
      [getMaxScrollOffset, getScrollTarget, horizontal, isWindowScroll]
    );
-@@ -6102,10 +7999,16 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6102,10 +8003,16 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
        isWindowScroll: () => isWindowScroll,
        scrollBy: (x, y) => {
          const target = getScrollTarget();
@@ -13437,7 +13489,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
        },
        scrollTo: (options) => {
          const { x = 0, y = 0, animated = true } = options;
-@@ -6149,6 +8052,39 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6149,6 +8056,39 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      onScroll2(scrollEvent);
    }, [getCurrentScrollOffset, horizontal, isWindowScroll, onScroll2]);
    const scrollEventCoalescer = useRafCoalescer(emitScroll);
@@ -13477,7 +13529,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
    const scrollEndFallbackRef = useRef(void 0);
    const emitScrollEnd = useCallback(() => {
      const timeout = scrollEndFallbackRef.current;
-@@ -6158,13 +8094,42 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6158,13 +8098,42 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      }
      scrollEventCoalescer.flush();
      onInternalScrollEnd == null ? void 0 : onInternalScrollEnd();
@@ -13521,7 +13573,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
        const shouldFlushImmediately = !!(state == null ? void 0 : state.scrollingTo) || !!(state == null ? void 0 : state.initialScrollSession) && !state.didFinishInitialScroll || !!(state == null ? void 0 : state.initialScroll) && !state.didFinishInitialScroll || !!state && isInMVCPActiveMode(state);
        if (shouldFlushImmediately) {
          scrollEventCoalescer.flush();
-@@ -6179,7 +8144,7 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6179,7 +8148,7 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
          scrollEndFallbackRef.current = setTimeout(emitScrollEnd, SCROLL_END_FALLBACK_MS);
        }
      },
@@ -13530,7 +13582,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
    );
    useLayoutEffect(() => {
      const target = getScrollTarget();
-@@ -6188,19 +8153,94 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
+@@ -6188,19 +8157,94 @@ var ListComponentScrollView = forwardRef(function ListComponentScrollView2({
      if ("onscrollend" in target) {
        target.addEventListener("scrollend", emitScrollEnd);
      }
@@ -13626,7 +13678,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
    useEffect(() => {
      const doScroll = () => {
        if (contentOffset) {
-@@ -6368,8 +8408,74 @@ function getScrollAdjustTarget(ctx, contentNode) {
+@@ -6368,8 +8412,74 @@ function getScrollAdjustTarget(ctx, contentNode) {
    }
    return scrollElement ? { contentNode: resolvedContentNode, scrollElement } : null;
  }
@@ -13702,7 +13754,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
  }
  function ScrollAdjust() {
    const ctx = useStateContext();
-@@ -6392,21 +8498,44 @@ function ScrollAdjust() {
+@@ -6392,21 +8502,44 @@ function ScrollAdjust() {
          const { contentNode, scrollElement: el } = target;
          const currentScroll = horizontal ? el.scrollLeft : el.scrollTop;
          const userOffsetDelta = (scrollAdjustUserOffset || 0) - lastScrollAdjustUserOffsetRef.current;
@@ -13751,7 +13803,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
              void contentNode.offsetHeight;
              scrollBy();
              if (resetPaddingRafRef.current !== void 0) {
-@@ -6415,7 +8544,35 @@ function ScrollAdjust() {
+@@ -6415,7 +8548,35 @@ function ScrollAdjust() {
              resetPaddingRafRef.current = requestAnimationFrame(() => {
                resetPaddingRafRef.current = void 0;
                resetPaddingBaselineRef.current = void 0;
@@ -13788,7 +13840,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
              });
            } else {
              scrollBy();
-@@ -6462,8 +8619,28 @@ function setHeaderSize(ctx, size) {
+@@ -6462,8 +8623,28 @@ function setHeaderSize(ctx, size) {
    if (didChange) {
      set$(ctx, "headerSize", size);
      updateContentMetricsState(ctx);
@@ -13819,7 +13871,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      }
    }
    state.didMeasureHeader = true;
-@@ -6730,12 +8907,23 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -6730,12 +8911,23 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
    const { previousData } = state;
    const { maintainScrollAtEnd } = state.props;
    if (didColumnsChange) {
@@ -13843,7 +13895,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -6881,6 +9069,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+@@ -6881,6 +9073,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
    if (didChange) {
      state.scrollLength = scrollLength;
      state.otherAxisSize = otherAxisSize;
@@ -13854,7 +13906,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      updateContentMetricsState(ctx);
      state.lastBatchingAction = Date.now();
      state.scrollForNextCalculateItemsInView = void 0;
-@@ -6979,7 +9171,21 @@ function onScroll(ctx, event) {
+@@ -6979,7 +9175,21 @@ function onScroll(ctx, event) {
      }
    }
    state.scrollPending = newScroll;
@@ -13877,7 +13929,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(ctx);
    if (state.scrollingTo) {
-@@ -6989,6 +9195,9 @@ function onScroll(ctx, event) {
+@@ -6989,6 +9199,9 @@ function onScroll(ctx, event) {
      if (shouldDeferPublicOnScroll(state)) {
        state.deferredPublicOnScrollEvent = cloneScrollEvent(event);
      } else {
@@ -13887,7 +13939,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
        state.props.onScroll(event);
      }
    }
-@@ -7014,9 +9223,9 @@ var ScheduledWork = class {
+@@ -7014,9 +9227,9 @@ var ScheduledWork = class {
      work[0] = handle;
      this.work.set(key != null ? key : handle, work);
    }
@@ -13899,7 +13951,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      this.work.set(key, work);
      work[0] = requestAnimationFrame(() => {
        if (this.work.get(key) === work) {
-@@ -7033,12 +9242,16 @@ var ScheduledWork = class {
+@@ -7033,12 +9246,16 @@ var ScheduledWork = class {
      const work = this.work.get(key);
      if (work) {
        this.work.delete(key);
@@ -13917,7 +13969,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
    dispose() {
      for (const [handle, cancel] of this.work.values()) {
        cancel(handle);
-@@ -7048,20 +9261,76 @@ var ScheduledWork = class {
+@@ -7048,20 +9265,76 @@ var ScheduledWork = class {
  };
  
  // src/core/ScrollAdjustHandler.ts
@@ -13996,7 +14048,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      }
      if (this.ctx.state.scrollingTo) {
        checkFinishedScroll(this.ctx);
-@@ -7075,6 +9344,10 @@ var ScrollAdjustHandler = class {
+@@ -7075,6 +9348,10 @@ var ScrollAdjustHandler = class {
        const state = this.ctx.state;
        const pending = this.pendingAdjust;
        this.pendingAdjust = 0;
@@ -14007,7 +14059,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
        if (pending !== 0) {
          let targetScroll;
          if ((scrollTarget == null ? void 0 : scrollTarget.index) !== void 0) {
-@@ -7082,7 +9355,15 @@ var ScrollAdjustHandler = class {
+@@ -7082,7 +9359,15 @@ var ScrollAdjustHandler = class {
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -14024,7 +14076,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -7091,6 +9372,15 @@ var ScrollAdjustHandler = class {
+@@ -7091,6 +9376,15 @@ var ScrollAdjustHandler = class {
            state.scrollForNextCalculateItemsInView = void 0;
            set$(this.ctx, "scrollAdjust", this.appliedAdjust);
          }
@@ -14040,7 +14092,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
        }
-@@ -7247,6 +9537,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7247,6 +9541,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        if (token !== imperativeScrollToken) {
          return;
        }
@@ -14055,7 +14107,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
        const didStartScroll = run();
        if (!didStartScroll || !state.scrollingTo) {
          if (state.pendingScrollResolve === resolve) {
-@@ -7262,8 +9560,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7262,8 +9564,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      }
    };
    const startImperativeScroll = (resolve) => {
@@ -14071,7 +14123,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      settlePendingImperativeScroll(state);
      state.pendingScrollResolve = resolve;
      return token;
-@@ -7306,12 +9611,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7306,12 +9615,23 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
    const clearCaches = (options) => {
      var _a3, _b;
      const mode = (_a3 = options == null ? void 0 : options.mode) != null ? _a3 : "sizes";
@@ -14095,7 +14147,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      state.minIndexSizeChanged = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -7321,13 +9637,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7321,13 +9641,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        state.indexByKey.clear();
        state.idCache.length = 0;
        state.positions.length = 0;
@@ -14112,7 +14164,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      clearCaches,
      flashScrollIndicators: () => refScroller.current.flashScrollIndicators(),
      getAnimatableRef: () => {
-@@ -7349,6 +9667,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7349,6 +9671,8 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -14121,7 +14173,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -7364,6 +9684,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7364,6 +9688,15 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -14137,7 +14189,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -7427,14 +9756,118 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -7427,14 +9760,118 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -14256,7 +14308,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
  }
  
  // src/utils/getAlwaysRenderIndices.ts
-@@ -7500,10 +9933,15 @@ function getRenderedItem(ctx, key) {
+@@ -7500,10 +9937,15 @@ function getRenderedItem(ctx, key) {
    }
    const {
      indexByKey,
@@ -14275,7 +14327,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      return null;
    }
    let renderedItem = null;
-@@ -7694,11 +10132,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7694,11 +10136,13 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      maintainScrollAtEnd = false,
      maintainScrollAtEndThreshold = 0.1,
      maintainVisibleContentPosition: maintainVisibleContentPositionProp,
@@ -14289,7 +14341,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      onMetricsChange,
      onLayout: onLayoutProp,
      onLoad,
-@@ -7824,6 +10264,19 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7824,6 +10268,19 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        ctx.values.set("adaptiveRender", (_m = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _m : "normal");
        ctx.state = {
          averageSizes: {},
@@ -14309,7 +14361,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -7926,6 +10379,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7926,6 +10383,9 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    const throttledOnScroll = useThrottledOnScroll(onScrollProp != null ? onScrollProp : noopOnScroll, scrollEventThrottle != null ? scrollEventThrottle : 0);
    const throttleScrollFn = scrollEventThrottle && onScrollProp ? throttledOnScroll : onScrollProp;
    const didAnchoredEndSpaceAnchorIndexChange = !isFirstLocal && !didDataChangeLocal && ((_q = state.props.anchoredEndSpace) == null ? void 0 : _q.anchorIndex) !== (anchoredEndSpace == null ? void 0 : anchoredEndSpace.anchorIndex);
@@ -14319,7 +14371,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
    state.props = {
      adaptiveRender: experimental_adaptiveRender,
      alignItemsAtEnd,
-@@ -7957,6 +10413,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7957,6 +10417,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -14327,7 +14379,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      onLoad,
      onMomentumScrollEnd,
      onScroll: throttleScrollFn,
-@@ -8018,7 +10475,36 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8018,7 +10479,36 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      const resolvedOffset = (_a4 = initialScroll.contentOffset) != null ? _a4 : resolveInitialScrollOffset(ctx, initialScroll);
      return usesBootstrapInitialScroll && ((_b2 = state.initialScrollSession) == null ? void 0 : _b2.kind) === "bootstrap" && Platform.OS === "web" ? void 0 : resolvedOffset;
    }, [usesBootstrapInitialScroll]);
@@ -14364,7 +14416,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
      initializeInitialScrollOnMount(ctx, {
        alwaysDispatchInitialScroll: shouldInitializeHorizontalRTL,
        dataLength: dataProp.length,
-@@ -8033,6 +10519,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8033,6 +10523,8 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      if (!keyExtractorProp && !isFirstLocal && didDataChangeLocal) {
        refState.current.sizes.clear();
        refState.current.positions.length = 0;
@@ -14373,7 +14425,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
        refState.current.totalSize = 0;
        set$(ctx, "totalSize", 0);
      }
-@@ -8048,6 +10536,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8048,6 +10540,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        });
      }
      handleInitialScrollDataChange(ctx, {
@@ -14381,7 +14433,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
        dataLength: dataProp.length,
        didDataChange: didDataChangeLocal,
        didStartFreshData: shouldResetFreshDataLayout,
-@@ -8165,6 +10654,16 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8165,6 +10658,16 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      state.didColumnsChange = false;
      state.didDataChange = false;
      state.isFirst = false;
@@ -14398,7 +14450,7 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..c6550e000ba374182a090dd753b249ee
    }, [dataProp, dataKey, dataVersion, numColumnsProp, nextScrollAxisGap]);
    useLayoutEffect(() => {
      var _a4;
-@@ -8216,6 +10715,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8216,6 +10719,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    useEffect(() => {
      return () => {
        cancelImperativeScroll(state);

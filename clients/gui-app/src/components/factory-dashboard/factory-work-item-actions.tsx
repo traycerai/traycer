@@ -1,6 +1,9 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { MouseEventHandler, ReactNode } from "react";
 import { toast } from "sonner";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
 import { artifactLinkPathRootAgnostic } from "@traycer/protocol/common/artifact-path";
 import type {
   FactoryWorkItemKind,
@@ -21,6 +24,8 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { workRefView } from "@/lib/factory-dashboard/factory-work-refs";
 import { fetchResolveArtifactByPath } from "@/lib/host/resolve-artifact-by-path";
+import type { HostRpcRegistry } from "@/lib/host";
+import { toastFromHostError } from "@/lib/host-error-toast";
 import { useOpenLink } from "@/lib/links/open-link";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
@@ -80,7 +85,7 @@ function OpenResult(props: { readonly item: WorkItemSummary }): ReactNode {
       <ActionButton
         label={label}
         testId="factory-open-result"
-        onClick={() => void openArtifact(result.path)}
+        onClick={() => openArtifact(result.path)}
       />
     );
   }
@@ -145,43 +150,52 @@ function ActionButton(props: {
 }
 
 const ARTIFACT_FAILED = "Couldn't open the artifact.";
+const ARTIFACT_GONE = "This artifact is no longer in the task.";
 
 /** Opens the artifact an agent named by path, and leaves the dialog for it. */
-function useOpenArtifact(): (path: string) => Promise<void> {
+function useOpenArtifact(): (path: string) => void {
   const { client, epicId, hostId, viewTabId, onLeave } = useDashboardTabScope();
   const queryClient = useQueryClient();
   const epicHandle = useOpenEpicHandle();
   const { openTile } = useEpicTileNavigation();
-  return async (path) => {
-    if (client === null) {
-      toast.error(ARTIFACT_FAILED);
-      return;
-    }
-    const found = await fetchResolveArtifactByPath({
-      queryClient,
-      client,
-      hostId,
-      epicId,
-      filePath: path,
-    }).catch(() => null);
-    if (found === null) {
-      toast.error(ARTIFACT_FAILED);
-      return;
-    }
-    openProjectedSidebarNodeInTabWhenAvailable({
-      epicHandle,
-      nodeId: found.artifactId,
-      fallbackHostId: hostId,
-      openNode: (node) => {
-        openTile(
-          tileIntent(node, { tabId: viewTabId }, "explicit", "direct_ui"),
-          "user",
-        );
-      },
-      onBeforeOpen: onLeave,
-      onOpened: () => undefined,
-      onUnavailable: () => toast.error(ARTIFACT_FAILED),
-      onCleanup: null,
-    });
+  const resolve = useMutation<
+    ResolveArtifactByPathResult | null,
+    HostRpcError,
+    { readonly client: HostClient<HostRpcRegistry>; readonly path: string }
+  >({
+    mutationFn: (variables) =>
+      fetchResolveArtifactByPath({
+        queryClient,
+        client: variables.client,
+        hostId,
+        epicId,
+        filePath: variables.path,
+      }),
+    onError: (error) => toastFromHostError(error, ARTIFACT_FAILED),
+    onSuccess: (found) => {
+      if (found === null) {
+        toast.error(ARTIFACT_GONE);
+        return;
+      }
+      openProjectedSidebarNodeInTabWhenAvailable({
+        epicHandle,
+        nodeId: found.artifactId,
+        fallbackHostId: hostId,
+        openNode: (node) => {
+          openTile(
+            tileIntent(node, { tabId: viewTabId }, "explicit", "direct_ui"),
+            "user",
+          );
+        },
+        onBeforeOpen: onLeave,
+        onOpened: () => undefined,
+        onUnavailable: () => toast.error(ARTIFACT_GONE),
+        onCleanup: null,
+      });
+    },
+  });
+  return (path) => {
+    if (client === null) toast.error(ARTIFACT_FAILED);
+    else resolve.mutate({ client, path });
   };
 }
