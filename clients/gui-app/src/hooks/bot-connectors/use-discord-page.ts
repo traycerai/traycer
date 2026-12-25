@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
 import {
   connectorKey,
+  type DiscordTrip,
   returnActions,
   returnView,
   type ReturnEnd,
@@ -21,11 +22,11 @@ const PAGE_NAME_LIMIT = 256;
 /** `attempt_failed` leaves an attempt that says why; `failed` never got that far. */
 export type DiscordPageEnd = ReturnEnd | "failed" | "attempt_failed";
 
-export interface DiscordPageTrip {
+export interface DiscordPageStart {
   /** The server to install in again. Null: the person picks one there. */
   readonly install: DiscordServer["install"] | null;
-  /** The row that the page completes, and the name it shows. Null: no bot. */
-  readonly waiting: { readonly rowId: string; readonly botName: string } | null;
+  /** Null: a server is connected without a bot. */
+  readonly trip: DiscordTrip | null;
   /** Told once, also after the surface that opened the page has closed. */
   readonly onEnd: (end: DiscordPageEnd) => void;
 }
@@ -33,7 +34,7 @@ export interface DiscordPageTrip {
 export interface DiscordPage {
   /** The trip to Discord's page that is open in the environment. */
   readonly attempt: ReturnView | null;
-  readonly open: (trip: DiscordPageTrip) => Promise<void>;
+  readonly open: (page: DiscordPageStart) => Promise<void>;
 }
 
 function nameForPage(name: string): string {
@@ -60,12 +61,12 @@ export function useDiscordPage(environmentId: string | null): DiscordPage {
     latest.current = { environmentId, read, row };
   });
 
-  const open = async (trip: DiscordPageTrip): Promise<void> => {
+  const open = async (page: DiscordPageStart): Promise<void> => {
     let told = false;
     const tell = (end: DiscordPageEnd): void => {
       if (told) return;
       told = true;
-      trip.onEnd(end);
+      page.onEnd(end);
     };
     const environment = latest.current.environmentId;
     if (environment === null) {
@@ -95,14 +96,11 @@ export function useDiscordPage(environmentId: string | null): DiscordPage {
         // Another server may be connected already.
         reconnect: true,
         discord: {
-          install: trip.install,
-          bot:
-            trip.waiting === null
+          install: page.install,
+          trip:
+            page.trip === null
               ? null
-              : {
-                  waitingId: trip.waiting.rowId,
-                  botName: nameForPage(trip.waiting.botName),
-                },
+              : { ...page.trip, botName: nameForPage(page.trip.botName) },
         },
       },
       current: () => pressed.accessCurrent() && lifetime(),

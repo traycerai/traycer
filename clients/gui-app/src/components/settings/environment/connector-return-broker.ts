@@ -31,6 +31,7 @@ import {
   startConnectorReturn,
 } from "@traycer-clients/shared/environment/configuration-connector-returns";
 import { ConnectorStartRefusal } from "@traycer-clients/shared/environment/configuration-connectors";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { EnvironmentHandOver } from "@/lib/environment/environment-cloud-calls";
 import {
   listConfigurationMcpServers,
@@ -112,12 +113,21 @@ interface GithubTarget {
   readonly connected: ((choice: GithubChoice) => void) | null;
 }
 
+/** The bot that a trip to Discord's page completes. */
+export interface DiscordTrip {
+  readonly bot: ConnectorBotKey;
+  readonly waitingId: string;
+  /** Its name on the page. */
+  readonly botName: string;
+  /** Null: the person picks a server on the page. */
+  readonly serverId: string | null;
+}
+
 /** One server of an environment that may hold several: its page is told which. */
 export interface DiscordStart {
   /** The server to install in again. Null: the person picks one. */
   readonly install: ConnectorServiceActionSnapshot["install"];
-  /** The bot that the install completes, by its row and its name for the page. */
-  readonly bot: { readonly waitingId: string; readonly botName: string } | null;
+  readonly trip: DiscordTrip | null;
 }
 
 /** How an attempt ended that no line explains. */
@@ -222,8 +232,8 @@ export interface ReturnView {
   readonly workspace: string | null;
   /** Whether the open browser trip asks for the bot's approval. */
   readonly asksForEvents: boolean;
-  /** The Discord row that the trip completes. Null for one nobody remembers. */
-  readonly discordWaitingId: string | null;
+  /** The server's lists don't have it. Null for a trip an earlier run of the app began. */
+  readonly discord: DiscordTrip | null;
 }
 
 type Attempt = ConnectorAttemptRecord;
@@ -635,7 +645,7 @@ function requireCustomServer(
 
 function discordSelection(
   row: EnvironmentConnectorSummary,
-  { install, bot }: DiscordStart,
+  { install, trip }: DiscordStart,
   admission: ConnectorReturnAdmission,
 ): ConnectorReturnSelection {
   // An older service would connect the new server in the first one's place.
@@ -644,7 +654,9 @@ function discordSelection(
   return {
     ...selectedPart(row, false),
     actionSnapshot: { ...row.actionSnapshot, install },
-    ...(bot === null ? {} : { discord: bot }),
+    ...(trip === null
+      ? {}
+      : { discord: { waitingId: trip.waitingId, botName: trip.botName } }),
   };
 }
 
@@ -990,9 +1002,9 @@ class Connection {
       line: null,
       workspace: null,
       asksForEvents: false,
-      discordWaitingId:
+      discord:
         subject.origin.kind === "service"
-          ? (subject.origin.discord?.bot?.waitingId ?? null)
+          ? (subject.origin.discord?.trip ?? null)
           : null,
     };
   }

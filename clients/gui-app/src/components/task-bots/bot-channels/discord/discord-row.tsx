@@ -27,8 +27,13 @@ export interface DiscordRow {
   /** The bot's name in that server. */
   readonly name: string;
   readonly server: string | null;
-  /** The bot is in the server, so it has something to listen to there. */
-  readonly live: boolean;
+  /** What it can hear there. Null while the bot isn't in the server. */
+  readonly hears: {
+    readonly installKey: string;
+    readonly mentionsOnly: boolean;
+    /** The first of the bot's servers. */
+    readonly first: boolean;
+  } | null;
   /** A press is on its way, so no other may start. */
   readonly busy: boolean;
   readonly press: (press: DiscordPress) => void;
@@ -59,10 +64,14 @@ export function DiscordChannel(
   },
 ): ReactNode {
   const { bot, disabled, leaveOthers, ...shown } = props;
+  const { hears } = shown.row;
   const listening = useBotListening({
     bot,
     provider: "discord",
-    connected: shown.row.live,
+    installKey: hears?.installKey ?? null,
+    mentionsOnly: hears?.mentionsOnly === true,
+    first: hears?.first === true,
+    connected: hears !== null,
     disabled,
     locked: shown.locked,
     leaveOthers,
@@ -74,6 +83,31 @@ export function DiscordChannel(
         <BotListeningPanel {...listening.panel} />
       )}
     </>
+  );
+}
+
+/** Nobody knows which servers the bot is in. */
+export function DiscordUnreadRow(props: {
+  readonly fetching: boolean;
+  readonly onRetry: () => void;
+}): ReactNode {
+  const phone = useBotEditorSheet();
+  return (
+    <ServiceRow
+      provider="discord"
+      status={{ text: "Couldn't load Discord.", tone: "failed" }}
+      menu={null}
+    >
+      <Button
+        type="button"
+        variant="outline"
+        size={phone ? "touch" : "sm"}
+        disabled={props.fetching}
+        onClick={props.onRetry}
+      >
+        Retry
+      </Button>
+    </ServiceRow>
   );
 }
 

@@ -30,6 +30,7 @@ export interface BotInDiscord {
     | { readonly kind: "refused"; readonly refusal: DiscordBotRefusal }
     | {
         readonly kind: "live";
+        readonly installKey: string;
         readonly openUrl: string;
         /** When Discord stopped answering, or null while it does. */
         readonly reconnectingSince: number | null;
@@ -50,6 +51,7 @@ function stateIn(
     case "live":
       return {
         kind: "live",
+        installKey: server.install.installKey,
         openUrl: server.openUrl,
         reconnectingSince:
           server.reconnectingSince === null
@@ -118,8 +120,8 @@ export interface DiscordRowState {
 export interface DiscordRowFacts {
   readonly entry: BotInDiscord;
   readonly canEdit: boolean;
-  /** A press on this row is on its way to the server. */
-  readonly pending: "add" | "remove" | null;
+  /** What a press on this row waits for. `page`: Discord's page is to open. */
+  readonly pending: "add" | "page" | "remove" | null;
   /** The last press on this row that did not go through. */
   readonly failed: "add" | "remove" | null;
   /** The trip to Discord's page that was started for this row. */
@@ -166,6 +168,7 @@ const NOTHING: Omit<DiscordRowState, "status"> = {
 
 const plain = (text: string): ServiceRowStatus => ({ text, tone: "plain" });
 const waiting = (text: string): ServiceRowStatus => ({ text, tone: "waiting" });
+const blocked = (text: string): ServiceRowStatus => ({ text, tone: "blocked" });
 const failed = (text: string): ServiceRowStatus => ({ text, tone: "failed" });
 
 function refused(refusal: DiscordBotRefusal): DiscordRowState {
@@ -174,21 +177,21 @@ function refused(refusal: DiscordBotRefusal): DiscordRowState {
     case "name_taken":
       return {
         ...NOTHING,
-        status: failed(`${server} already has @${refusal.name}`),
+        status: blocked(`${server} already has @${refusal.name}`),
         suggestedName: refusal.suggestion ?? refusal.name,
         leaves: true,
       };
     case "no_room":
       return {
         ...NOTHING,
-        status: failed(`${server} has 250 roles, Discord’s limit`),
+        status: blocked(`${server} has 250 roles, Discord’s limit`),
         button: TRY_AGAIN,
         leaves: true,
       };
     case "needs_permission":
       return {
         ...NOTHING,
-        status: failed(`${server} doesn’t let Traycer add bots`),
+        status: blocked(`${server} doesn’t let Traycer add bots`),
         button: ALLOW,
         leaves: true,
       };
@@ -267,7 +270,7 @@ function settled(entry: BotInDiscord): DiscordRowState {
     case "lost":
       return {
         ...NOTHING,
-        status: failed(`Removed from ${entry.server?.name ?? "Discord"}`),
+        status: blocked(`Removed from ${entry.server?.name ?? "Discord"}`),
         button: ADD_AGAIN,
         menu: true,
       };
@@ -290,10 +293,12 @@ export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
   const { entry, attempt } = facts;
   if (!facts.canEdit) return readOnly(settled(entry));
   if (facts.pending === "add")
-    // Without a server, Discord's page is about to ask for one.
-    return entry.server === null
-      ? { ...settled(entry), leaves: false }
-      : settled({ ...entry, state: { kind: "adding" } });
+    return settled({ ...entry, state: { kind: "adding" } });
+  if (facts.pending === "page")
+    return {
+      ...settled({ ...entry, state: { kind: "waiting", for: "person" } }),
+      leaves: false,
+    };
   if (facts.pending === "remove")
     return settled({ ...entry, state: { kind: "removing" } });
   // An admin's own page settles the wait, whatever this app's trip came to.
@@ -314,6 +319,7 @@ export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
       ...state,
       status: failed("Couldn't add it. Try again."),
       button: state.button ?? TRY_AGAIN,
+      leaves: !state.menu,
     };
   return state;
 }

@@ -16,7 +16,6 @@ import type {
   DiscordServersResponse,
 } from "@traycer/protocol/environment/connector-discord-bots";
 import {
-  botConnectorReadsOf,
   refreshBotConnectorReads,
   retryBotConnectorRead,
   sendBotConnectorRead,
@@ -29,6 +28,8 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
+  isBotConnectorRead,
+  isDiscordServersRead,
 } from "@/lib/query-keys";
 
 const STALE_MS = 60_000;
@@ -36,7 +37,7 @@ const STALE_MS = 60_000;
 const MOVING_POLL_MS = 3_000;
 /** Traycer notices once a minute that Discord is back. */
 const RECONNECTING_POLL_MS = 60_000;
-/** Only a server's admin moves it, whenever they get to it. */
+/** A server's admin gets to it when they get to it. */
 const ADMIN_POLL_MS = 15 * 60_000;
 
 /** Null: this server puts no bots into Discord servers. */
@@ -66,15 +67,17 @@ async function readDiscord(
 
 type DiscordReadOptions = UseQueryOptions<DiscordRead>;
 
-/** Both reads move by themselves only while Discord or somebody there can. */
+/**
+ * Much of it changes outside the app: an admin approves, or somebody at Discord
+ * takes a role or Traycer away. So every return to the window reads again.
+ */
 const FOLLOWS_DISCORD: Pick<
   DiscordReadOptions,
   "retry" | "staleTime" | "refetchOnWindowFocus" | "refetchInterval"
 > = {
   retry: retryBotConnectorRead,
   staleTime: STALE_MS,
-  refetchOnWindowFocus: ({ state }) =>
-    pollMs(state.data) === null ? false : "always",
+  refetchOnWindowFocus: ({ state }) => (state.data === null ? false : "always"),
   refetchInterval: ({ state }) => pollMs(state.data) ?? false,
 };
 
@@ -92,7 +95,7 @@ export function useBotDiscordQuery(
       ...FOLLOWS_DISCORD,
     }),
   );
-  useReadOnFocus(query, pollMs(query.data) !== null);
+  useReadOnFocus(query, query.data !== null);
   return query;
 }
 
@@ -111,7 +114,7 @@ export function useDiscordServersQuery(
       ...FOLLOWS_DISCORD,
     }),
   );
-  useReadOnFocus(query, pollMs(query.data) !== null);
+  useReadOnFocus(query, query.data !== null);
   return query;
 }
 
@@ -120,15 +123,19 @@ interface PressedDiscord {
   readonly viewer: BotConnectorViewer;
 }
 
-/** The bot's own reads, and its environment's list of servers. */
+/** Asks all the bot's reads again, and settles with those of its servers. */
 function refreshAfter(
   { queryClient, viewer }: PressedDiscord,
   bot: ConnectorBotKey,
 ): Promise<void> {
-  return refreshBotConnectorReads(
-    queryClient,
-    botConnectorReadsOf(viewer, bot),
-  );
+  const refresh = (servers: boolean): Promise<void> =>
+    refreshBotConnectorReads(queryClient, {
+      predicate: ({ queryKey }) =>
+        isBotConnectorRead(queryKey, viewer, bot) &&
+        isDiscordServersRead(queryKey) === servers,
+    });
+  void refresh(false);
+  return refresh(true);
 }
 
 function botOf(write: ConnectorBotKey): ConnectorBotKey {

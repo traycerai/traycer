@@ -547,7 +547,7 @@ describe("a Connect that needs Slack's own page", () => {
       line: null,
       workspace: null,
       asksForEvents: true,
-      discordWaitingId: null,
+      discord: null,
     };
   }
 

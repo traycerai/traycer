@@ -42,7 +42,7 @@ const ATTEMPT: ReturnView = {
   line: null,
   workspace: null,
   asksForEvents: false,
-  discordWaitingId: null,
+  discord: null,
 };
 
 function failedAttempt(code: string): ReturnView {

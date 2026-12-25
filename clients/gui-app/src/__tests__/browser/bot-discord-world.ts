@@ -1,4 +1,6 @@
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorBotPeopleResponse } from "@traycer/protocol/environment/connector-bot-people";
+import type { ConnectorPlacesResponse } from "@traycer/protocol/environment/connector-places";
 import type {
   DiscordBot,
   DiscordBotAdd,
@@ -26,6 +28,14 @@ const INSTALLED: Readonly<Record<string, string>> = {
 const SERVER_IDS: Readonly<Record<string, string>> = {
   "Acme HQ": "1001",
   "Acme Community": "1002",
+};
+/** Somebody the bot was told to answer. */
+const DAN_KIM: ConnectorBotPeopleResponse["people"][number] = {
+  person: "D1",
+  displayName: "Dan Kim",
+  username: "dankim",
+  answer: "yes",
+  answeredAt: "2026-12-25T09:00:00.000Z",
 };
 const WAITING_ID = "66666666-0000-4000-8000-000000000001";
 const SINCE = new Date();
@@ -60,6 +70,9 @@ export class BotDiscordWorld {
   readonly #title: string;
   #servers: DiscordServer[] = [];
   #waiting: DiscordWaitingBot[] = [];
+  #readsAllMessages = true;
+  #unread = false;
+  #people = false;
   /** The server that the next finished trip adds. */
   #approved: string | null = null;
   readonly runner: ConnectorPageRunner;
@@ -127,6 +140,7 @@ export class BotDiscordWorld {
   ): BotConnectorSettingsResult | null {
     switch (request.op) {
       case "discord.servers":
+        if (this.#unread) return { kind: "unavailable" };
         return {
           kind: "ok",
           answer: { op: request.op, discord: this.#read() },
@@ -145,6 +159,17 @@ export class BotDiscordWorld {
         }));
         return { kind: "ok", answer: { op: request.op, state: "ended" } };
       }
+      case "places.list":
+        return request.query.provider === "discord"
+          ? {
+              kind: "ok",
+              answer: { op: request.op, page: this.#places() },
+            }
+          : null;
+      case "people.list":
+        return this.#people && request.query.provider === "discord"
+          ? { kind: "ok", answer: { op: request.op, people: [DAN_KIM] } }
+          : null;
       // Slack's row reads "Loading" until this is answered.
       case "chat-services.list":
         return { kind: "ok", answer: { op: request.op, services: null } };
@@ -153,12 +178,55 @@ export class BotDiscordWorld {
     }
   }
 
+  /** What the bot hears in a server, as its panel lists it. */
+  #places(): ConnectorPlacesResponse {
+    const all = this.#readsAllMessages;
+    return {
+      places: [
+        {
+          place: "1",
+          thread: null,
+          name: "#alerts",
+          kind: "public",
+          inPlace: null,
+          level: all ? "everything" : "mentions",
+          receiverChatId: "bot-row-idle-worker",
+          posts: all ? { count: 214, more: false } : null,
+          setBy: null,
+          updatedAt: SINCE.toISOString(),
+        },
+      ],
+      threads: [
+        {
+          place: "2",
+          thread: "3",
+          name: "why does the checkout test fail on staging?",
+          kind: "public",
+          inPlace: "#web",
+          level: all ? "everything" : "mentions",
+          receiverChatId: null,
+          posts: null,
+          setBy: null,
+          updatedAt: SINCE.toISOString(),
+        },
+      ],
+      counts: { places: 6, threads: 2 },
+      levels: all
+        ? {
+            place: ["everything", "mentions"],
+            thread: ["everything", "mentions"],
+          }
+        : { place: ["mentions"], thread: ["mentions"] },
+      nextCursor: null,
+    };
+  }
+
   #read(): DiscordServersResponse {
     return {
       environmentId: ENVIRONMENT_ID,
       servers: this.#servers,
       waiting: this.#waiting,
-      readsAllMessages: true,
+      readsAllMessages: this.#readsAllMessages,
     };
   }
 
@@ -190,7 +258,6 @@ export class BotDiscordWorld {
         (waitingId !== null && server.name === this.#approved),
     );
     if (known === undefined) {
-      this.#waiting = [this.#wait("person")];
       return { kind: "install_needed", waitingId: WAITING_ID, install: null };
     }
     this.#approved = null;
@@ -199,17 +266,20 @@ export class BotDiscordWorld {
       kind: "added",
       serverId: known.serverId,
       serverName: known.name,
-      bot: this.#join(known.name, name === null ? {} : { name }),
+      bot: this.#join(known.name, {
+        ...(waitingId === null ? {} : { id: waitingId }),
+        ...(name === null ? {} : { name }),
+      }),
     };
   }
 
-  #wait(whom: DiscordWaitingBot["for"]): DiscordWaitingBot {
+  #waitsForAdmin(): DiscordWaitingBot {
     return {
       ...this.#bot,
       id: WAITING_ID,
       title: this.#title,
       canEdit: true,
-      for: whom,
+      for: "admin",
     };
   }
 
@@ -221,53 +291,66 @@ export class BotDiscordWorld {
       this.#join(acme.name, { state: "adding", refusal });
     };
     this.#servers = [acme];
-    switch (scene) {
-      case "off":
+    const scenes: Readonly<Record<string, () => void>> = {
+      off: () => {
         this.#servers = [];
-        return;
-      case "known":
-        return;
-      case "two-known":
+      },
+      known: () => undefined,
+      "two-known": () => {
         this.#servers = [acme, community];
-        return;
-      case "on":
+      },
+      on: () => {
         this.#join(acme.name, {});
-        return;
-      case "on-two":
+      },
+      people: () => {
+        this.#people = true;
+        this.#join(acme.name, {});
+      },
+      "mentions-only": () => {
+        this.#readsAllMessages = false;
+        this.#join(acme.name, {});
+      },
+      unread: () => {
+        this.#unread = true;
+      },
+      removing: () => {
+        this.#join(acme.name, { state: "removing" });
+      },
+      "on-two": () => {
         this.#servers = [acme, community];
         this.#join(acme.name, {});
         this.#join(community.name, {});
-        return;
-      case "admin":
+      },
+      admin: () => {
         this.#servers = [];
-        this.#waiting = [this.#wait("admin")];
-        return;
-      case "adding":
+        this.#waiting = [this.#waitsForAdmin()];
+      },
+      adding: () => {
         this.#join(acme.name, { state: "adding" });
-        return;
-      case "name-taken":
+      },
+      "name-taken": () => {
         refuse({
           kind: "name_taken",
           name: this.#title,
           suggestion: `Acme ${this.#title}`,
           serverName,
         });
-        return;
-      case "full":
+      },
+      full: () => {
         refuse({ kind: "no_room", serverName });
-        return;
-      case "permission":
+      },
+      permission: () => {
         refuse({ kind: "needs_permission", serverName, install });
-        return;
-      case "removed":
+      },
+      removed: () => {
         this.#join(acme.name, { state: "lost" });
-        return;
-      case "reconnecting":
+      },
+      reconnecting: () => {
         this.#servers = [{ ...acme, reconnectingSince: SINCE.toISOString() }];
         this.#join(acme.name, {});
-        return;
-      default:
-        throw new Error(`no scene ${scene}`);
-    }
+      },
+    };
+    if (!Object.hasOwn(scenes, scene)) throw new Error(`no scene ${scene}`);
+    scenes[scene]();
   }
 }

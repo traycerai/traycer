@@ -1,29 +1,29 @@
 import type {
   DiscordPage,
-  DiscordPageTrip,
+  DiscordPageStart,
 } from "@/hooks/bot-connectors/use-discord-page";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 
 /**
- * Discord's own page, held open: the test reads the trips a row asked for and
+ * Discord's own page, held open: the test reads how a row opened it and
  * ends them. A test file puts it in place with
  * `vi.mock("@/hooks/bot-connectors/use-discord-page", ...)`.
  */
 export const discordPage: {
-  readonly trips: DiscordPageTrip[];
+  readonly starts: DiscordPageStart[];
   attempt: ReturnView | null;
-} = { trips: [], attempt: null };
+} = { starts: [], attempt: null };
 
 export function resetDiscordPage(): void {
-  discordPage.trips.length = 0;
+  discordPage.starts.length = 0;
   discordPage.attempt = null;
 }
 
 export function useDiscordPage(): DiscordPage {
   return {
     attempt: discordPage.attempt,
-    open: (trip) => {
-      discordPage.trips.push(trip);
+    open: (start) => {
+      discordPage.starts.push(start);
       return Promise.resolve();
     },
   };

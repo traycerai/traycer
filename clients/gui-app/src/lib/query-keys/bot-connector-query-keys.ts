@@ -36,6 +36,7 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
+const discordPrefix = ["bot-connector-settings", "discord"] as const;
 const discordServersPrefix = [
   "bot-connector-settings",
   "discord-servers",
@@ -174,23 +175,26 @@ export const botConnectorQueryKeys = {
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
   ): readonly unknown[] => [
-    "bot-connector-settings",
-    "discord",
+    ...discordPrefix,
     ...scopeParts(scope),
     ...botParts(bot),
   ],
-  /** `set`: what somebody set or asked for. `all`: every place and thread. */
+  /**
+   * `set`: what somebody set or asked for. `all`: every place and thread.
+   * `installKey` names one of several connections, null all of the service.
+   */
   places: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
-    provider: string,
+    source: { readonly provider: string; readonly installKey: string | null },
     view: "set" | "all",
   ): readonly unknown[] => [
     "bot-connector-settings",
     "places",
     ...scopeParts(scope),
     ...botParts(bot),
-    provider,
+    source.provider,
+    source.installKey,
     view,
   ],
   /** Every service's audience, which an older server answers as one. */
@@ -256,6 +260,13 @@ export function isBotConnectorRead(
     readOwner(queryKey[1], scope, bot).every(
       (part, index) => queryKey[index + 2] === part,
     )
+  );
+}
+
+/** Whether a bot connector read is of Discord's servers. */
+export function isDiscordServersRead(queryKey: readonly unknown[]): boolean {
+  return (
+    queryKey[1] === discordPrefix[1] || queryKey[1] === discordServersPrefix[1]
   );
 }
 
@@ -370,7 +381,12 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.savePlaceLevel",
       hashAppQueryKey(
-        botConnectorQueryKeys.places(scope, bot, provider, "all"),
+        botConnectorQueryKeys.places(
+          scope,
+          bot,
+          { provider, installKey: null },
+          "all",
+        ),
       ),
       at.place,
       at.thread,

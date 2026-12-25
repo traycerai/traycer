@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
@@ -8,7 +9,6 @@ import {
 } from "@/hooks/bot-connectors/use-bot-discord";
 import {
   useDiscordConnect,
-  type DiscordConnect,
   type DiscordWork,
 } from "@/hooks/bot-connectors/use-discord-connect";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -18,15 +18,36 @@ import {
   waitingBot,
   type BotInDiscord,
   type DiscordPress,
+  type DiscordRowFacts,
 } from "./discord-row-model";
 import type { DiscordRow } from "./discord-row";
 
 /** The row of an add that the server has not answered yet. */
 const NEW_ROW = "new";
 
+/**
+ * `absent`: a server that puts no bots into Discord servers. The older reads
+ * then know the bot's one.
+ */
+type DiscordRowsRead =
+  | { readonly kind: "loading" | "absent" | "answered" }
+  | {
+      readonly kind: "failed";
+      readonly fetching: boolean;
+      readonly retry: () => void;
+    };
+
+function rowsRead(query: UseQueryResult<DiscordRead>): DiscordRowsRead {
+  const { data, isError, isFetching, refetch } = query;
+  if (data === null) return { kind: "absent" };
+  if (data !== undefined) return { kind: "answered" };
+  return isError
+    ? { kind: "failed", fetching: isFetching, retry: () => void refetch() }
+    : { kind: "loading" };
+}
+
 export interface DiscordRows {
-  /** False on a server that puts no bots into Discord servers. */
-  readonly known: boolean;
+  readonly read: DiscordRowsRead;
   readonly rows: readonly DiscordRow[];
   /** The first add: asks which server only where there is one to choose. */
   readonly tile: { readonly busy: boolean; readonly onPress: () => void };
@@ -41,61 +62,90 @@ export interface DiscordRows {
   };
 }
 
-function isWorkOn(work: DiscordWork | null, entry: BotInDiscord): boolean {
-  if (work === null) return false;
-  if (work.kind === "remove") return work.rowId === entry.id;
+/** What a press or a trip is about: a row by its id, or the bot in a server. */
+interface RowRef {
+  readonly id: string;
+  readonly serverId: string | null;
+}
+
+interface DiscordOwnTrip extends RowRef {
+  readonly botName: string;
+}
+
+function refOf(work: DiscordWork): RowRef {
+  if (work.kind === "remove") return { id: work.rowId, serverId: null };
   const { rowId, server } = work.request;
-  if (rowId !== null) return rowId === entry.id;
-  return server === null
-    ? entry.state.kind === "waiting" && entry.state.for === "person"
-    : server.serverId === entry.server?.serverId;
+  return { id: rowId ?? NEW_ROW, serverId: server?.serverId ?? null };
 }
 
-/** The row of a press that the list does not show yet. */
-function draftOf(work: DiscordWork | null): BotInDiscord | null {
-  if (work?.kind !== "add") return null;
-  const { botName, name, rowId, server } = work.request;
-  // The list has a row that is tried again, and says itself where it went.
-  if (work.state === "sending" && rowId !== null) return null;
-  return {
-    id: rowId ?? NEW_ROW,
-    server,
-    name: name ?? botName,
-    state:
-      server === null ? { kind: "waiting", for: "person" } : { kind: "adding" },
-  };
+function isRowOf(entry: BotInDiscord, { id, serverId }: RowRef): boolean {
+  return (
+    entry.id === id ||
+    (serverId !== null && entry.server?.serverId === serverId)
+  );
 }
 
-function entriesOf(
-  read: DiscordRead,
-  { givenUp, work }: DiscordConnect,
-): readonly BotInDiscord[] {
+/** The bot's own trip to Discord's page, if the open one is. */
+function tripOf(
+  attempt: ReturnView | null,
+  { taskId, botOwnerKey, botChatId }: ConnectorBotKey,
+): DiscordOwnTrip | null {
+  const trip = attempt?.discord ?? null;
+  return trip !== null &&
+    trip.bot.taskId === taskId &&
+    trip.bot.botOwnerKey === botOwnerKey &&
+    trip.bot.botChatId === botChatId
+    ? { id: trip.waitingId, serverId: trip.serverId, botName: trip.botName }
+    : null;
+}
+
+/** What the server's list has: it leaves out who is still at Discord's page. */
+function listedIn(read: DiscordRead): readonly BotInDiscord[] {
   if (read === null) return [];
-  const listed = [
+  return [
     ...read.servers.flatMap((server) =>
       server.bots.map((bot) => botInServer(server, bot)),
     ),
-    ...read.waiting
-      .filter((wait) => wait.for === "admin" || !givenUp.has(wait.id))
-      .map(waitingBot),
+    ...read.waiting.filter((wait) => wait.for === "admin").map(waitingBot),
   ];
-  const draft = draftOf(work);
-  return draft === null || listed.some((entry) => isWorkOn(work, entry))
-    ? listed
-    : [...listed, draft];
 }
 
-/** Which row the open trip belongs to, also after the app was started again. */
-function tripRow(
-  entries: readonly BotInDiscord[],
-  attempt: ReturnView | null,
-): string | null {
-  if (attempt === null) return null;
-  if (attempt.discordWaitingId !== null) return attempt.discordWaitingId;
-  const waits = entries.filter(
-    ({ state }) => state.kind === "waiting" && state.for === "person",
-  );
-  return waits.length === 1 ? waits[0].id : null;
+/** The row of a press or a trip that the list doesn't have. */
+function draftOf(
+  work: DiscordWork | null,
+  trip: DiscordOwnTrip | null,
+): BotInDiscord | null {
+  if (work?.kind === "add") {
+    const { botName, name, rowId, server } = work.request;
+    return {
+      id: rowId ?? NEW_ROW,
+      server,
+      name: name ?? botName,
+      state:
+        server === null
+          ? { kind: "waiting", for: "person" }
+          : { kind: "adding" },
+    };
+  }
+  return trip === null
+    ? null
+    : {
+        id: trip.id,
+        server: null,
+        name: trip.botName,
+        state: { kind: "waiting", for: "person" },
+      };
+}
+
+function pendingOf(
+  work: DiscordWork | null,
+  onTrip: boolean,
+): DiscordRowFacts["pending"] {
+  if (work === null || work.state === "failed") return null;
+  if (work.kind === "remove") return "remove";
+  if (work.state === "page") return onTrip ? null : "page";
+  // Without a server, Discord's page is about to ask for one.
+  return work.request.server === null ? "page" : "add";
 }
 
 /** One bot in Discord: a row for each server, and what its controls do. */
@@ -105,13 +155,26 @@ export function useDiscordRows(args: {
   readonly canEdit: boolean;
 }): DiscordRows {
   const { bot, botName, canEdit } = args;
-  const read = useBotDiscordQuery(bot).data ?? null;
+  const query = useBotDiscordQuery(bot);
+  const read = query.data ?? null;
   const connect = useDiscordConnect(read?.environmentId ?? null);
   const openLink = useOpenLink();
   const [picking, setPicking] = useState(false);
   const { attempt, busy, work } = connect;
-  const entries = entriesOf(read, connect);
-  const trip = tripRow(entries, attempt);
+  const trip = tripOf(attempt, bot);
+  const listed = listedIn(read);
+  const unlisted = read === null ? null : draftOf(work, trip);
+  const draft =
+    unlisted === null ||
+    listed.some((entry) =>
+      isRowOf(entry, {
+        id: unlisted.id,
+        serverId: unlisted.server?.serverId ?? null,
+      }),
+    )
+      ? null
+      : unlisted;
+  const entries = draft === null ? listed : [...listed, draft];
 
   const request = (entry: BotInDiscord, name: string | null) => ({
     bot,
@@ -130,43 +193,52 @@ export function useDiscordRows(args: {
     }
     if (
       pressed === "allow" &&
+      entry.server !== null &&
       state.kind === "refused" &&
       state.refusal.kind === "needs_permission"
     ) {
       const { install } = state.refusal;
-      connect.allow({ ...request(entry, null), rowId: entry.id, install });
+      const { id: rowId, server } = entry;
+      connect.allow({ ...request(entry, null), server, rowId, install });
       return;
     }
     connect.add(request(entry, null));
   };
   const leave = async (entry: BotInDiscord): Promise<void> => {
-    if (entry.id === trip && !(await connect.endTrip())) return;
-    const { kind } = entry.state;
-    if (entry.id !== NEW_ROW && (kind === "waiting" || kind === "refused"))
-      await connect.remove(bot, entry.id);
-    else connect.clear();
+    if (trip !== null && isRowOf(entry, trip)) await connect.endTrip();
+    else if (entry === draft) connect.clear();
+    else await connect.remove(bot, entry.id);
   };
 
+  const firstLive = entries.find(({ state }) => state.kind === "live");
   const held = new Set(entries.map(({ server }) => server?.serverId));
   const servers = (read?.servers ?? []).filter(
     ({ serverId, state }) => state === "connected" && !held.has(serverId),
   );
   return {
-    known: read !== null,
+    read: rowsRead(query),
     rows: entries.map((entry) => {
-      const mine = isWorkOn(work, entry) || entry.id === NEW_ROW ? work : null;
+      const mine = work !== null && isRowOf(entry, refOf(work)) ? work : null;
+      const onTrip = trip !== null && isRowOf(entry, trip);
       return {
         id: entry.id,
         state: discordRowState({
           entry,
           canEdit,
-          pending: mine?.state === "sending" ? mine.kind : null,
+          pending: pendingOf(mine, onTrip),
           failed: mine?.state === "failed" ? mine.kind : null,
-          attempt: entry.id === trip ? attempt : null,
+          attempt: onTrip ? attempt : null,
         }),
         name: entry.name,
         server: entry.server?.name ?? null,
-        live: entry.state.kind === "live",
+        hears:
+          entry.state.kind === "live"
+            ? {
+                installKey: entry.state.installKey,
+                mentionsOnly: read?.readsAllMessages === false,
+                first: entry === firstLive,
+              }
+            : null,
         busy,
         press: (pressed) => press(entry, pressed),
         addAs: (name) => connect.add(request(entry, name)),

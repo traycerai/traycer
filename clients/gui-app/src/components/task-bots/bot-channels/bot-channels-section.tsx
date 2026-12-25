@@ -72,7 +72,7 @@ import type { MentionProvider, MentionService } from "./mention-model";
 import { ChannelSubmenu } from "./channel-submenu";
 import { AddServices, type AddableService } from "./add-services";
 import { DiscordServerDialog } from "./discord/discord-choice-dialog";
-import { DiscordChannel } from "./discord/discord-row";
+import { DiscordChannel, DiscordUnreadRow } from "./discord/discord-row";
 import type { DiscordRows } from "./discord/use-discord-rows";
 import { ServiceRow } from "./service-row";
 import { SlackServiceRow } from "./slack-row";
@@ -536,6 +536,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   // Slack and Telegram draw from the channels read, the rest from the
   // mentions read, so neither hides the other by failing.
   const chats = channels.isError ? null : (channels.data ?? null);
+  const discord = props.discord.read;
   const mentionPart =
     mentions.services.length > 0 ||
     mentions.unavailable ||
@@ -543,7 +544,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     mentions.pending;
   if (
     !mentionPart &&
-    !props.discord.known &&
+    (discord.kind === "absent" || discord.kind === "loading") &&
     (chats === null || offersNothing(form))
   )
     return (
@@ -658,6 +659,9 @@ function ChannelList(
   const listening = useBotListening({
     bot: form.bot,
     provider: "slack",
+    installKey: null,
+    mentionsOnly: false,
+    first: true,
     connected: slackState === undefined ? null : slackState === "connected",
     disabled: props.disabled,
     locked,
@@ -804,8 +808,13 @@ function ChannelList(
     };
   }
   function ownDiscord(): ListedService | AddableService | null {
-    if (!discord.known) return null;
-    const { rows, tile } = discord;
+    const { read, rows, tile } = discord;
+    if (read.kind === "failed")
+      return {
+        provider: "discord",
+        row: <DiscordUnreadRow fetching={read.fetching} onRetry={read.retry} />,
+      };
+    if (read.kind !== "answered") return null;
     if (rows.length === 0)
       return addable("discord", locked || tile.busy, tile.onPress);
     return {
@@ -826,7 +835,7 @@ function ChannelList(
   }
   // The two older reads know only one Discord server, and none of its states.
   const older = ({ provider }: Pick<ListedService, "provider">): boolean =>
-    !(discord.known && provider === "discord");
+    provider !== "discord" || discord.read.kind === "absent";
   const own = ownSlack();
   const services = [
     own,

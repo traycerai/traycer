@@ -19,6 +19,12 @@ import {
 export function useBotListening(args: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  /** One of the Discord servers a bot is in. Null: all of the service. */
+  readonly installKey: string | null;
+  /** Discord keeps messages that mention no bot from Traycer. */
+  readonly mentionsOnly: boolean;
+  /** Opens when somebody asks for the service, where it has several rows. */
+  readonly first: boolean;
   /** Whether the bot is in the service; null while that loads. */
   readonly connected: boolean | null;
   readonly disabled: boolean;
@@ -30,16 +36,21 @@ export function useBotListening(args: {
   readonly menu: ChannelRowMenu | null;
   readonly panel: BotListeningPanelProps | null;
 } {
-  const { bot, provider, connected } = args;
+  const { bot, provider, installKey, connected, first } = args;
   const requested = useBotSettingsDialogStore(
-    (state) => state.target?.listening === provider,
+    (state) => first && state.target?.listening === provider,
   );
   const [open, setOpen] = useState(requested);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (requested) settleBotListening();
   }, [requested]);
-  const places = useBotSetPlacesQuery(bot, provider, connected === true);
+  const places = useBotSetPlacesQuery(
+    bot,
+    provider,
+    installKey,
+    connected === true,
+  );
   const absent = connected === false || places.data === null;
   // A service the bot leaves and joins again does not bring the panel back.
   if (absent && open) setOpen(false);
@@ -58,6 +69,8 @@ export function useBotListening(args: {
       ? {
           bot,
           provider,
+          installKey,
+          mentionsOnly: args.mentionsOnly,
           anchor,
           locked: args.locked,
           onClose: () => setOpen(false),
