@@ -5,6 +5,7 @@ import {
 } from "@/markdown/traycer-next-steps";
 import { withMemberAdded } from "@/lib/immutable-set";
 import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
+import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
 import type { AssistantMarkdownImageContext } from "@/stores/composer/chat-store";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
 import {
@@ -91,12 +92,14 @@ interface TextSegmentPartProps {
 
 function TextSegmentPart(props: TextSegmentPartProps) {
   const { part } = props;
+  // In an open fold's box the answer is as small as the fields over it.
+  const boxed = useOutsideFoldBox() !== null;
   if (part.kind === "markdown") {
     return (
       <AgentReferenceMarkdown
         isStreaming={props.isStreaming}
         markdown={part.markdown}
-        proseSize="normal"
+        proseSize={boxed ? "compact" : "normal"}
         quotable
         components={props.markdownComponents}
         imageRendering={props.imageRendering}

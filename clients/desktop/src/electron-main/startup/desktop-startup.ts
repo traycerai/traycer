@@ -43,6 +43,9 @@ import {
 } from "../app/jumplist-commands";
 import { ConnectorLinkInbox } from "../ipc/connector-link-ipc";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
+import { WebhookLinkInbox } from "../ipc/webhook-link-ipc";
+import { webhookLinkPressStorage } from "../app/webhook-link-presses";
+import { WebhookLinkPresses } from "@traycer-clients/shared/platform/webhook-link";
 import { registerDeepLinkHandling } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
 import {
@@ -405,6 +408,7 @@ export async function runDesktopStartup(): Promise<void> {
 interface BootState {
   readonly connectorReturns: ConnectorReturnInbox;
   readonly connectorLinks: ConnectorLinkInbox;
+  readonly webhookLinks: WebhookLinkInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
   // Set when a browser-return deep link arrives before the bridge is installed;
@@ -499,6 +503,7 @@ async function runTestStartupPhases(
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
     connectorLinks: new ConnectorLinkInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
     pendingChatLink: null,
     openChatLink: null,
@@ -526,6 +531,7 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     config,
     connectorReturns: new ConnectorReturnInbox(),
     connectorLinks: new ConnectorLinkInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
     pendingChatLink: null,
     openChatLink: null,
@@ -702,6 +708,7 @@ export function runPreReady(state: BootState): void {
       if (state.openChatLink === null) state.pendingChatLink = link;
       else state.openChatLink(link);
     },
+    (link, live) => state.webhookLinks.receive(link, live),
   );
 }
 
@@ -2030,6 +2037,12 @@ function wireAppLifecycle(
   const { bridge, windowRegistry } = services;
   state.connectorReturns.install(bridge, windowRegistry, reopenWindow);
   state.connectorLinks.install(bridge, windowRegistry, reopenWindow);
+  state.webhookLinks.install(
+    bridge,
+    windowRegistry,
+    reopenWindow,
+    new WebhookLinkPresses(webhookLinkPressStorage()),
+  );
   const openChatLink = (link: ChatLink): void => {
     bridge.deliverChatLink(link);
     if (windowRegistry.windowIdsByRecency().length === 0) {

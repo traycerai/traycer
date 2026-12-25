@@ -54,30 +54,6 @@ const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
   installs: [{ installKey: "GL1", accountDisplayName: null }],
 };
 
-const WEBHOOK_DESCRIPTOR: ConnectorTriggerDescriptor = {
-  provider: "webhook",
-  bindingSchema: {
-    scopeKinds: ["all"],
-    triggers: [
-      {
-        kind: "webhook.received",
-        label: "Any request",
-        sender: "system",
-        parameters: [],
-        addressesBot: false,
-        requiresExistingConversation: false,
-      },
-    ],
-  },
-  installs: [],
-};
-
-const ISSUED_WEBHOOK = {
-  installKey: "W1",
-  url: "https://events.traycer.example/api/connector-events/vendor/webhook/W1",
-  key: "w".repeat(43),
-};
-
 async function openHandAuthoredTrigger(
   user: UserEvent,
   dialog: HTMLElement,
@@ -325,13 +301,12 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       recovery: "untick",
     },
   ])(
-    "keeps Add off when Webhook Create refreshes with only GitLab options $name",
+    "keeps Add off when adding a webhook refreshes with only GitLab options $name",
     async ({ failure, recovery }) => {
       const retryable = failure.kind === "unavailable";
       const server = createServer({
         channels: [],
-        descriptors: [GITLAB_DESCRIPTOR, SENTRY_DESCRIPTOR, WEBHOOK_DESCRIPTOR],
-        nextWebhook: ISSUED_WEBHOOK,
+        descriptors: [GITLAB_DESCRIPTOR, SENTRY_DESCRIPTOR],
         options: [
           { key: "project:1", label: "Sample project" },
           { key: "project:2", label: "Other project" },
@@ -376,9 +351,14 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
 
       const beforeCreate = server.requests.length;
       gitlabFailure = failure;
-      await user.click(await within(dialog).findByTestId("bot-webhook-create"));
+      await user.click(
+        within(dialog).getByRole("button", { name: "Add by hand" }),
+      );
+      await user.click(
+        await within(dialog).findByRole("button", { name: "Webhook" }),
+      );
 
-      await within(dialog).findByTestId("bot-webhook-key");
+      await within(dialog).findByRole("button", { name: "Copy key" });
       await gitlab.findByText("Couldn't load projects.");
       await waitFor(() => {
         expect(dialogState.queryClient.isMutating()).toBe(0);
@@ -386,7 +366,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       });
 
       const refreshRequests = server.requests.slice(beforeCreate);
-      expect(opsOf(server, "webhook.create")).toHaveLength(1);
+      expect(opsOf(server, "webhooks.create")).toHaveLength(1);
       expect(
         refreshRequests.some(
           (request) =>
