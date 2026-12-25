@@ -4,6 +4,7 @@ import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   finishSandboxDelivery,
   markSandboxDelivery,
+  markSandboxDeliveryListed,
   markSandboxDeliveryReadiness,
   type SandboxDeliveryOutcome,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
@@ -119,6 +120,10 @@ import {
   useEarlyImageUpload,
 } from "@/components/sandboxes/use-early-image-upload";
 import {
+  useAsksAgentsEarly,
+  useReadinessAfterEarlyCheck,
+} from "@/components/sandboxes/use-early-agent-check";
+import {
   StoppedSandboxSendReceipts,
   StoppedSandboxSendReceiptStrip,
 } from "@/components/sandboxes/stopped-sandbox-send-receipts";
@@ -161,6 +166,7 @@ import {
   useHostClientForHostId,
   useHostDirectoryEntryForHostId,
 } from "@/hooks/host/use-host-client-for-host-id";
+import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
   useSandboxList,
@@ -1482,9 +1488,14 @@ function PendingSendDelivery(
   );
   useEarlyImageUpload(send, stage, client);
   const delivering = stage.phase === "handoff" && stage.failure === null;
+  const { agentsAnswered, providersAnswered } = requested;
   useEffect(() => {
-    if (delivering) markSandboxDeliveryReadiness(send.id, environment);
-  }, [delivering, send.id, environment]);
+    if (delivering)
+      markSandboxDeliveryReadiness(send.id, environment, {
+        agents: agentsAnswered,
+        providers: providersAnswered,
+      });
+  }, [delivering, send.id, environment, agentsAnswered, providersAnswered]);
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
     const earlier = running.get(send.id);
     return earlier !== undefined && !sameHandoffTarget(earlier, stage);
@@ -1824,6 +1835,8 @@ interface PendingAgentReadiness {
   readonly profileId: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
   readonly removedProfiles: readonly RemovedProviderProfile[];
+  readonly agentsAnswered: boolean;
+  readonly providersAnswered: boolean;
   readonly refetch: () => void;
 }
 
@@ -1846,10 +1859,12 @@ function usePendingDeliveryReadiness(
     stage?.phase === "handoff" &&
     send.request.kind !== "terminal" &&
     chatLineReady;
+  const early = useAsksAgentsEarly(send, stage);
   const requested = useRequestedAgentOnHost({
-    client: active ? client : null,
+    client: active || early ? client : null,
     hostId,
     active,
+    early,
     send,
     opencodeLine,
   });
@@ -1887,33 +1902,50 @@ function usePendingDeliveryReadiness(
 
 /**
  * The agent's setup readiness on the sandbox. Requests with an inherited
- * profile also resolve it here. Requests start once the sandbox is active.
+ * profile also resolve it here. Requests start once the sandbox is active; only
+ * the agents are asked for early. The provider list is not: accounts still
+ * arrive while the settings apply, and an account is chosen from that list.
  */
 function useRequestedAgentOnHost(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly active: boolean;
+  readonly early: boolean;
   readonly send: PendingSandboxSend;
   readonly opencodeLine: OpencodeLine | null;
 }): PendingAgentReadiness {
-  const { client, hostId, active, send, opencodeLine } = input;
+  const { client, hostId, active, early, send, opencodeLine } = input;
   const { harnessId } = send.settings;
-  const activity = { enabled: active, subscribed: active };
-  const harnesses = useGuiHarnessesQueryForClient(client, activity);
-  const providers = useProvidersListForClient(client, activity);
+  const asksAgents = active || early;
+  const harnesses = useGuiHarnessesQueryForClient(client, {
+    enabled: asksAgents,
+    subscribed: asksAgents,
+  });
+  const providers = useProvidersListForClient(client, {
+    enabled: active,
+    subscribed: active,
+  });
+  // A setting that applies meanwhile can turn an agent on or off.
+  useProvidersChangedHost(early ? hostId : null);
   const providerRows = providers.data?.providers;
   const isNewChat = send.request.kind === "chat";
   const launchReadiness = isNewChat
     ? stagedChatAgentReadiness
     : requestedAgentReadiness;
-  const baseReadiness = active
-    ? launchReadiness(
-        harnessId,
-        harnesses.data?.harnesses,
-        providerRows,
-        opencodeLine,
-      )
-    : null;
+  const refetchHarnesses = harnesses.refetch;
+  const baseReadiness = useReadinessAfterEarlyCheck({
+    readiness: active
+      ? launchReadiness(
+          harnessId,
+          harnesses.data?.harnesses,
+          providerRows,
+          opencodeLine,
+        )
+      : null,
+    early,
+    answeredAt: harnesses.dataUpdatedAt,
+    askAgain: refetchHarnesses,
+  });
   const defaultAccount = useDeferredDefaultProfileId({
     requestId: send.id,
     active: active && isNewChat && baseReadiness?.kind === "ready",
@@ -1942,7 +1974,6 @@ function useRequestedAgentOnHost(input: {
     () => removedProfilesForProvider(providers.data, providerId),
     [providers.data, providerId],
   );
-  const refetchHarnesses = harnesses.refetch;
   const refetchProviders = providers.refetch;
   const refetch = useCallback((): void => {
     void refetchHarnesses();
@@ -1953,6 +1984,8 @@ function useRequestedAgentOnHost(input: {
     profileId: defaultAccount.profileId,
     profiles,
     removedProfiles,
+    agentsAnswered: harnesses.data !== undefined,
+    providersAnswered: providers.data !== undefined,
     refetch,
   };
 }
@@ -1974,6 +2007,8 @@ interface PendingSandboxRowFacts {
   readonly failure: StagedSandboxFailure | null;
   readonly terminal: boolean;
   readonly refetch: () => Promise<unknown>;
+  /** A read sent now, in place of one already out. */
+  readonly readNow: () => Promise<unknown>;
 }
 
 const TERMINAL_SANDBOX_STATES = new Set<HostSandboxState>([
@@ -2032,6 +2067,10 @@ function usePendingSandboxRowFacts(
     () => refetchQuery({ cancelRefetch: false }),
     [refetchQuery],
   );
+  const readNow = useCallback(
+    () => refetchQuery({ cancelRefetch: true }),
+    [refetchQuery],
+  );
   useEffect(() => {
     if (sendId !== null)
       usePendingSandboxSendStore.getState().ensureObservationBoundary(sendId);
@@ -2079,6 +2118,7 @@ function usePendingSandboxRowFacts(
       ? sandboxListReadSequence(sandboxList.data)
       : null,
     refetch,
+    readNow,
   };
 }
 
@@ -2103,7 +2143,7 @@ function pendingSandboxRowProjection(
   row: SandboxSummary | null,
   observation: PendingSandboxObservation,
   identityMatches: boolean,
-): Omit<PendingSandboxRowFacts, "refetch" | "readSequence"> {
+): Omit<PendingSandboxRowFacts, "refetch" | "readNow" | "readSequence"> {
   const host = identityMatches ? pendingRowHost(row) : "unknown";
   const observedHost =
     send === null
@@ -4061,7 +4101,8 @@ function usePendingDispatchLifecycle(
     !environment.inFlight &&
     (environment.host === "unknown" || environment.host === "awake");
   const claimedAt = send.observationRequestedAt ?? null;
-  const refetch = row.refetch;
+  const { refetch, readNow } = row;
+  const readForClaim = useRef<number | null>(null);
   useEffect(() => {
     if (!polling) return;
     const tick = (): void => {
@@ -4074,7 +4115,13 @@ function usePendingDispatchLifecycle(
         ? claimedAt + DELIVERY_POLL_WINDOW_MS - Date.now()
         : 0;
     if (quickFor <= 0) return poll(READINESS_POLL_MS);
-    if (isDocumentVisible()) tick();
+    if (isDocumentVisible()) {
+      // A read already out was sent before the claim and cannot count. It is
+      // replaced once a claim, so a slow list still gets to answer.
+      if (readForClaim.current === claimedAt) tick();
+      else void readNow();
+      readForClaim.current = claimedAt;
+    }
     let stop = poll(DELIVERY_POLL_MS);
     const slowDown = window.setTimeout(
       () => {
@@ -4087,7 +4134,14 @@ function usePendingDispatchLifecycle(
       window.clearTimeout(slowDown);
       stop();
     };
-  }, [polling, delivering, claimedAt, refetch]);
+  }, [polling, delivering, claimedAt, refetch, readNow]);
+  const listSentAt =
+    environment.host !== "unknown" && environment.observation.kind === "list"
+      ? environment.observation.sentAt
+      : null;
+  useEffect(() => {
+    if (listSentAt !== null) markSandboxDeliveryListed(send.id, listSentAt);
+  }, [listSentAt, send.id]);
   useEffect(() => {
     if (!owned) return;
     if (wakeRequested.current !== send.observationRequestedAt)
