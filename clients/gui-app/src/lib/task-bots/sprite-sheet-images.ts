@@ -10,8 +10,6 @@ import type { HostRpcRegistry } from "@/lib/host";
 export const SPRITE_SHEETS_READ_METHOD =
   "environment.configuration.spriteSheets.read";
 
-/** How long an answered sheet is drawn before a computer is asked again. */
-const RECHECK_AFTER_MS = 5 * 60_000;
 /**
  * How long a replaced image stays loadable, so a mark still painting it is
  * never left with a released address.
@@ -25,6 +23,22 @@ export interface SpriteSheetImage {
   readonly sha256: string | null;
 }
 
+/** What this app holds of one sheet. */
+export interface HeldSpriteSheet {
+  readonly image: SpriteSheetImage | null;
+  /** Whether the copy kept on this device has been looked for. */
+  readonly restored: boolean;
+}
+
+/**
+ * A computer's answer to a sheet read as the query cache keeps it: the image
+ * itself is held here, drawn from an address the cache could not release.
+ */
+export type SpriteSheetReadVerdict =
+  | { readonly outcome: "read"; readonly sha256: string }
+  | { readonly outcome: "not_found" }
+  | { readonly outcome: "not_served" };
+
 /** One computer a sheet may be read from. */
 export interface SpriteSheetReadHost {
   readonly hostId: string | null;
@@ -35,22 +49,14 @@ export interface SpriteSheetReadHost {
   readonly supported: boolean;
 }
 
-/** A question that is out, and the computers it went to, in order. */
-interface PendingCheck {
-  readonly done: Promise<void>;
-  readonly hostIds: readonly (string | null)[];
+interface Sheet {
+  held: HeldSpriteSheet;
+  restoring: Promise<void> | null;
 }
 
-interface HeldSheet {
-  image: SpriteSheetImage | null;
-  restored: Promise<void> | null;
-  check: PendingCheck | null;
-  checkedAt: number | null;
-  /** The computer asked first for the answer `checkedAt` times. */
-  checkedFirst: string | null;
-}
+const NOT_HELD: HeldSpriteSheet = { image: null, restored: false };
 
-const held = new Map<string, HeldSheet>();
+const sheets = new Map<string, Sheet>();
 const listeners = new Set<() => void>();
 /** Moves when the account's images are dropped; work begun before it stops. */
 let generation = 0;
@@ -59,24 +65,18 @@ function keyOf(environmentId: string, fileName: string): string {
   return JSON.stringify(["sprite-sheet", environmentId, fileName]);
 }
 
-function heldSheet(key: string): HeldSheet {
-  const existing = held.get(key);
+function sheetOf(key: string): Sheet {
+  const existing = sheets.get(key);
   if (existing !== undefined) return existing;
-  const created: HeldSheet = {
-    image: null,
-    restored: null,
-    check: null,
-    checkedAt: null,
-    checkedFirst: null,
-  };
-  held.set(key, created);
+  const created: Sheet = { held: NOT_HELD, restoring: null };
+  sheets.set(key, created);
   return created;
 }
 
-function setImage(sheet: HeldSheet, image: SpriteSheetImage | null): void {
-  const previous = sheet.image;
-  sheet.image = image;
-  if (previous !== null) {
+function hold(sheet: Sheet, held: HeldSpriteSheet): void {
+  const previous = sheet.held.image;
+  sheet.held = held;
+  if (previous !== null && previous !== held.image) {
     setTimeout(() => {
       URL.revokeObjectURL(previous.url);
     }, RELEASE_AFTER_MS);
@@ -98,21 +98,29 @@ async function sha256Of(
 }
 
 /** Draws the copy kept on this device, once, unless an image is already held. */
-function restore(key: string, sheet: HeldSheet): Promise<void> {
-  sheet.restored ??= (async () => {
+function restore(key: string, sheet: Sheet): Promise<void> {
+  sheet.restoring ??= (async () => {
     const started = generation;
     const copy = await readTranscriptImageBytes(key);
-    if (copy === null || copy.mediaType === null) return;
-    const sha256 = await sha256Of(copy.bytes);
-    if (started !== generation || sheet.image !== null) return;
-    setImage(sheet, {
-      url: URL.createObjectURL(
-        new Blob([copy.bytes], { type: copy.mediaType }),
-      ),
-      sha256,
+    const sha256 =
+      copy === null || copy.mediaType === null
+        ? null
+        : await sha256Of(copy.bytes);
+    if (started !== generation) return;
+    hold(sheet, {
+      image:
+        sheet.held.image === null && copy !== null && copy.mediaType !== null
+          ? {
+              url: URL.createObjectURL(
+                new Blob([copy.bytes], { type: copy.mediaType }),
+              ),
+              sha256,
+            }
+          : sheet.held.image,
+      restored: true,
     });
   })();
-  return sheet.restored;
+  return sheet.restoring;
 }
 
 /**
@@ -134,135 +142,87 @@ export function spriteSheetHostsToAsk(
 }
 
 /**
- * Asks `hosts` for a sheet one at a time. A computer that serves no copy, or
- * fails to answer, passes the question to the next; any other answer is the
- * answer. `not_served` when none of them had one.
+ * Looks for the copy of sheet `fileName` of `environmentId` kept on this
+ * device and holds it, so the sheet is drawn before, and without, a computer.
  */
-export async function readSpriteSheetFromHosts(
-  hosts: readonly HostClient<HostRpcRegistry>[],
-  environmentId: string,
-  fileName: string,
-): Promise<EnvironmentSpriteSheetsReadResponse> {
-  for (const host of hosts) {
-    try {
-      const answer = await host.request(SPRITE_SHEETS_READ_METHOD, {
-        environmentId,
-        fileName,
-      });
-      if (answer.outcome !== "not_served") return answer;
-    } catch {
-      // Passed over like a computer that serves no copy.
-    }
-  }
-  return { outcome: "not_served" };
-}
-
-/**
- * An answer stands for {@link RECHECK_AFTER_MS} while the computer asked
- * first is the one it was asked of: a sheet answered by a later computer is
- * asked again once another comes first. A sheet no computer has is dropped
- * from this device too; one that went unanswered keeps its copy.
- */
-async function check(
-  hosts: readonly HostClient<HostRpcRegistry>[],
+export function restoreSpriteSheetImage(
   environmentId: string,
   fileName: string,
 ): Promise<void> {
   const key = keyOf(environmentId, fileName);
-  const sheet = heldSheet(key);
-  const started = generation;
-  const first = hosts.at(0)?.getActiveHostId() ?? null;
+  return restore(key, sheetOf(key));
+}
+
+/** What a sheet read begun now must still find when its answer is taken. */
+export function spriteSheetImagesGeneration(): number {
+  return generation;
+}
+
+/**
+ * Takes a computer's `answer` to a read of sheet `fileName` that left at
+ * `started`: an image that differs from the one held replaces it, here and
+ * in the copy kept on this device; a sheet the computer says is gone is
+ * dropped from both. A computer that serves no copy changes nothing, and
+ * neither does an answer to the account that has since left.
+ */
+export async function takeSpriteSheetRead(
+  environmentId: string,
+  fileName: string,
+  answer: EnvironmentSpriteSheetsReadResponse,
+  started: number,
+): Promise<SpriteSheetReadVerdict> {
+  if (answer.outcome === "not_served") return { outcome: "not_served" };
+  const verdict: SpriteSheetReadVerdict =
+    answer.outcome === "not_found"
+      ? { outcome: "not_found" }
+      : { outcome: "read", sha256: answer.sha256 };
+  const key = keyOf(environmentId, fileName);
+  const sheet = sheetOf(key);
   await restore(key, sheet);
-  if (started !== generation) return;
-  if (
-    sheet.checkedAt !== null &&
-    sheet.checkedFirst === first &&
-    Date.now() - sheet.checkedAt < RECHECK_AFTER_MS
-  ) {
-    return;
-  }
-  const answer = await readSpriteSheetFromHosts(hosts, environmentId, fileName);
-  if (started !== generation || answer.outcome === "not_served") return;
-  sheet.checkedAt = Date.now();
-  sheet.checkedFirst = first;
+  if (started !== generation) return verdict;
   if (answer.outcome === "not_found") {
-    if (sheet.image !== null) setImage(sheet, null);
+    if (sheet.held.image !== null) hold(sheet, { image: null, restored: true });
     await removeTranscriptImageBytes(key);
-    return;
+    return verdict;
   }
-  if (sheet.image?.sha256 === answer.sha256) return;
+  if (sheet.held.image?.sha256 === answer.sha256) return verdict;
   const bytes = Uint8Array.from(atob(answer.bytesBase64), (byte) =>
     byte.charCodeAt(0),
   );
-  setImage(sheet, {
-    url: URL.createObjectURL(new Blob([bytes], { type: answer.mediaType })),
-    sha256: answer.sha256,
+  hold(sheet, {
+    image: {
+      url: URL.createObjectURL(new Blob([bytes], { type: answer.mediaType })),
+      sha256: answer.sha256,
+    },
+    restored: true,
   });
   await writeTranscriptImageBytes(key, {
     bytes,
     mediaType: answer.mediaType,
   });
+  return verdict;
 }
 
 /**
- * Holds sheet `fileName` of `environmentId`: first the copy kept on this
- * device, then what `hosts` answer, which replaces the copy when it differs.
- * Callers naming the same computers in the same order share one question;
- * other computers named while one is out are asked after it, if it went
- * unanswered.
+ * Drops sheet `fileName` of `environmentId` from this app and this device: a
+ * computer has just removed it, or said it was already gone.
  */
-export function loadSpriteSheetImage(
+export async function forgetSpriteSheetImage(
   environmentId: string,
   fileName: string,
-  hosts: readonly HostClient<HostRpcRegistry>[],
 ): Promise<void> {
   const key = keyOf(environmentId, fileName);
-  const sheet = heldSheet(key);
-  if (hosts.length === 0) return restore(key, sheet);
-  const hostIds = hosts.map((host) => host.getActiveHostId());
-  const pending = sheet.check;
-  if (pending !== null) {
-    const sameHosts =
-      pending.hostIds.length === hostIds.length &&
-      pending.hostIds.every((hostId, index) => hostId === hostIds[index]);
-    return sameHosts
-      ? pending.done
-      : pending.done.then(() =>
-          loadSpriteSheetImage(environmentId, fileName, hosts),
-        );
-  }
-  const running: PendingCheck = {
-    done: check(hosts, environmentId, fileName).finally(() => {
-      if (sheet.check === running) sheet.check = null;
-    }),
-    hostIds,
-  };
-  sheet.check = running;
-  return running.done;
+  const sheet = sheetOf(key);
+  await restore(key, sheet);
+  if (sheet.held.image !== null) hold(sheet, { image: null, restored: true });
+  await removeTranscriptImageBytes(key);
 }
 
-/**
- * Asks `hosts` for sheet `fileName` again without waiting out the time an
- * answer stands: this device has just replaced or removed it. A question
- * already out is let finish first, as it may have left before the change.
- */
-export function reloadSpriteSheetImage(
+export function readHeldSpriteSheet(
   environmentId: string,
   fileName: string,
-  hosts: readonly HostClient<HostRpcRegistry>[],
-): Promise<void> {
-  const sheet = heldSheet(keyOf(environmentId, fileName));
-  return (sheet.check?.done ?? Promise.resolve()).then(() => {
-    sheet.checkedAt = null;
-    return loadSpriteSheetImage(environmentId, fileName, hosts);
-  });
-}
-
-export function readSpriteSheetImage(
-  environmentId: string,
-  fileName: string,
-): SpriteSheetImage | null {
-  return held.get(keyOf(environmentId, fileName))?.image ?? null;
+): HeldSpriteSheet {
+  return sheets.get(keyOf(environmentId, fileName))?.held ?? NOT_HELD;
 }
 
 export function subscribeSpriteSheetImages(listener: () => void): () => void {
@@ -278,9 +238,9 @@ export function subscribeSpriteSheetImages(listener: () => void): () => void {
  */
 export function clearSpriteSheetImages(): void {
   generation += 1;
-  for (const sheet of held.values()) {
-    if (sheet.image !== null) URL.revokeObjectURL(sheet.image.url);
+  for (const sheet of sheets.values()) {
+    if (sheet.held.image !== null) URL.revokeObjectURL(sheet.held.image.url);
   }
-  held.clear();
+  sheets.clear();
   for (const listener of listeners) listener();
 }

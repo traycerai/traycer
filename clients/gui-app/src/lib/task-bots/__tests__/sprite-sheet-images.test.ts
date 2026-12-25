@@ -1,13 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  RequestOfMethod,
-  ResponseOfMethod,
-} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { clearImagePathForIdentityTeardown } from "@/lib/attachments/image-path-identity-teardown";
 import {
   createMemoryTranscriptImageBytesBackend,
@@ -18,62 +14,44 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import {
   SPRITE_SHEETS_READ_METHOD,
   clearSpriteSheetImages,
-  loadSpriteSheetImage,
-  readSpriteSheetFromHosts,
-  readSpriteSheetImage,
-  reloadSpriteSheetImage,
+  forgetSpriteSheetImage,
+  readHeldSpriteSheet,
+  restoreSpriteSheetImage,
   spriteSheetHostsToAsk,
+  spriteSheetImagesGeneration,
+  takeSpriteSheetRead,
   type SpriteSheetReadHost,
 } from "@/lib/task-bots/sprite-sheet-images";
 
 const ENVIRONMENT_ID = "env-1";
 const SHEET = "robots.avatars-4x2.png";
 
-type ReadRequest = RequestOfMethod<
-  HostRpcRegistry,
-  typeof SPRITE_SHEETS_READ_METHOD
->;
 type ReadAnswer = ResponseOfMethod<
   HostRpcRegistry,
   typeof SPRITE_SHEETS_READ_METHOD
 >;
 
-interface Computer {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly asked: ReadRequest[];
-}
-
-/** A computer of its own that gives `answer` to every sheet read. */
-function computerAnswering(answer: () => Promise<ReadAnswer>): Computer {
-  return computerNamed(mockRemoteHostEntry.hostId, answer);
-}
-
-/** {@link computerAnswering}, as the computer `hostId`. */
-function computerNamed(
-  hostId: string,
-  answer: () => Promise<ReadAnswer>,
-): Computer {
-  const asked: ReadRequest[] = [];
+function clientOf(hostId: string): HostClient<HostRpcRegistry> {
   const entry = { ...mockRemoteHostEntry, hostId };
-  const spine = new HostClient<HostRpcRegistry>({
+  return new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(new QueryClient()),
     findHostById: (wanted) => (wanted === hostId ? entry : null),
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "sprite-sheet",
-      handlers: {
-        [SPRITE_SHEETS_READ_METHOD]: (request) => {
-          asked.push(request);
-          return answer();
-        },
-      },
+      handlers: {},
     }),
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
-  );
-  return { client: spine.createRequester(entry), asked };
+  }).createRequester(entry);
+}
+
+function slot(
+  hostId: string,
+  client: HostClient<HostRpcRegistry>,
+  reachable: boolean,
+  supported: boolean,
+): SpriteSheetReadHost {
+  return { hostId, client, reachable, supported };
 }
 
 function sheetOf(text: string, sha256: string): ReadAnswer {
@@ -85,107 +63,47 @@ function sheetOf(text: string, sha256: string): ReadAnswer {
   };
 }
 
-function slot(
-  hostId: string,
-  computer: Computer,
-  reachable: boolean,
-): SpriteSheetReadHost {
-  return { hostId, client: computer.client, reachable, supported: true };
+/** A computer's answer taken as it arrives, with no sign-out in between. */
+function take(answer: ReadAnswer) {
+  return takeSpriteSheetRead(
+    ENVIRONMENT_ID,
+    SHEET,
+    answer,
+    spriteSheetImagesGeneration(),
+  );
 }
 
-const QUESTION = { environmentId: ENVIRONMENT_ID, fileName: SHEET };
+function held() {
+  return readHeldSpriteSheet(ENVIRONMENT_ID, SHEET);
+}
 
-describe("which computer a sheet is read from", () => {
-  it("takes the task's own computer's answer and asks no other", async () => {
-    const own = computerAnswering(() =>
-      Promise.resolve(sheetOf("own", "a".repeat(64))),
-    );
-    const other = computerAnswering(() =>
-      Promise.resolve(sheetOf("other", "b".repeat(64))),
-    );
+/** A restart: nothing held in memory, the copy still on the device. */
+async function restart(): Promise<void> {
+  clearSpriteSheetImages();
+  await restoreSpriteSheetImage(ENVIRONMENT_ID, SHEET);
+}
 
-    const answer = await readSpriteSheetFromHosts(
+describe("which computers a sheet is asked of", () => {
+  it("asks them in the order given, each once, leaving out one that cannot be reached or does not answer the read", () => {
+    const own = clientOf("own");
+    const serving = clientOf("serving");
+    const local = clientOf("local");
+    const old = clientOf("old");
+
+    expect(
       spriteSheetHostsToAsk([
-        slot("own", own, true),
-        slot("other", other, true),
+        slot("own", own, false, true),
+        slot("serving", serving, true, true),
+        // The app's serving computer and this device's own are often one.
+        slot("serving", serving, true, true),
+        slot("old", old, true, false),
+        slot("local", local, true, true),
       ]),
-      ENVIRONMENT_ID,
-      SHEET,
-    );
-
-    expect(answer).toEqual(sheetOf("own", "a".repeat(64)));
-    expect(own.asked).toEqual([QUESTION]);
-    expect(other.asked).toEqual([]);
-  });
-
-  it("asks the next computer when the task's own cannot be reached", async () => {
-    const own = computerAnswering(() =>
-      Promise.resolve(sheetOf("own", "a".repeat(64))),
-    );
-    const other = computerAnswering(() =>
-      Promise.resolve(sheetOf("other", "b".repeat(64))),
-    );
-
-    const answer = await readSpriteSheetFromHosts(
-      spriteSheetHostsToAsk([
-        slot("own", own, false),
-        slot("other", other, true),
-      ]),
-      ENVIRONMENT_ID,
-      SHEET,
-    );
-
-    expect(answer).toEqual(sheetOf("other", "b".repeat(64)));
-    expect(own.asked).toEqual([]);
-  });
-
-  it("asks each next computer once after one that serves no copy", async () => {
-    const own = computerAnswering(() =>
-      Promise.resolve({ outcome: "not_served" }),
-    );
-    const other = computerAnswering(() =>
-      Promise.resolve(sheetOf("other", "b".repeat(64))),
-    );
-
-    const answer = await readSpriteSheetFromHosts(
-      // The app's serving computer and this device's own are often one.
-      spriteSheetHostsToAsk([
-        slot("own", own, true),
-        slot("other", other, true),
-        slot("other", other, true),
-      ]),
-      ENVIRONMENT_ID,
-      SHEET,
-    );
-
-    expect(answer).toEqual(sheetOf("other", "b".repeat(64)));
-    expect(own.asked).toEqual([QUESTION]);
-    expect(other.asked).toEqual([QUESTION]);
-  });
-
-  it("stops at a computer that says there is no such sheet", async () => {
-    const own = computerAnswering(() =>
-      Promise.resolve({ outcome: "not_found" }),
-    );
-    const other = computerAnswering(() =>
-      Promise.resolve(sheetOf("other", "b".repeat(64))),
-    );
-
-    const answer = await readSpriteSheetFromHosts(
-      spriteSheetHostsToAsk([
-        slot("own", own, true),
-        slot("other", other, true),
-      ]),
-      ENVIRONMENT_ID,
-      SHEET,
-    );
-
-    expect(answer).toEqual({ outcome: "not_found" });
-    expect(other.asked).toEqual([]);
+    ).toEqual([serving, local]);
   });
 });
 
-describe("a sheet kept on the device", () => {
+describe("a sheet's image as this app holds it", () => {
   let made = 0;
 
   beforeEach(() => {
@@ -202,123 +120,83 @@ describe("a sheet kept on the device", () => {
     installTranscriptImageBytesBackend(null);
   });
 
-  it("is drawn before any computer answers, replaced when a computer's differs, and gone at sign-out", async () => {
-    const first = computerAnswering(() =>
-      Promise.resolve(sheetOf("first", "a".repeat(64))),
-    );
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [first.client]);
-    const fetched = readSpriteSheetImage(ENVIRONMENT_ID, SHEET);
-    expect(fetched?.sha256).toBe("a".repeat(64));
+  it("is not looked for until asked, then held from the copy kept on the device", async () => {
+    expect(held()).toEqual({ image: null, restored: false });
 
-    // A restart: nothing held in memory, the copy still on the device.
-    clearSpriteSheetImages();
-    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)).toBeNull();
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, []);
-    const kept = readSpriteSheetImage(ENVIRONMENT_ID, SHEET);
-    expect(kept).not.toBeNull();
-    expect(kept?.url).not.toBe(fetched?.url);
+    await restoreSpriteSheetImage(ENVIRONMENT_ID, SHEET);
+    expect(held()).toEqual({ image: null, restored: true });
 
-    const changed = computerAnswering(() =>
-      Promise.resolve(sheetOf("second", "b".repeat(64))),
-    );
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [changed.client]);
-    const replaced = readSpriteSheetImage(ENVIRONMENT_ID, SHEET);
-    expect(replaced?.sha256).toBe("b".repeat(64));
-    expect(replaced?.url).not.toBe(kept?.url);
+    await take(sheetOf("first", "a".repeat(64)));
+    await restart();
+    expect(held().restored).toBe(true);
+    expect(held().image?.url).toBe("blob:sheet/2");
+  });
+
+  it("keeps the cache's word of an answer, and one address for an image that did not change", async () => {
+    expect(await take(sheetOf("first", "a".repeat(64)))).toEqual({
+      outcome: "read",
+      sha256: "a".repeat(64),
+    });
+    const first = held().image;
+    expect(first).toEqual({ url: "blob:sheet/1", sha256: "a".repeat(64) });
+
+    await take(sheetOf("first", "a".repeat(64)));
+    expect(held().image).toBe(first);
+
+    await take(sheetOf("second", "b".repeat(64)));
+    expect(held().image).toEqual({
+      url: "blob:sheet/2",
+      sha256: "b".repeat(64),
+    });
+    await restart();
+    expect(held().image?.url).toBe("blob:sheet/3");
+  });
+
+  it("keeps the image and its copy through a computer that serves none, and drops both when one says the sheet is gone", async () => {
+    await take(sheetOf("first", "a".repeat(64)));
+
+    expect(await take({ outcome: "not_served" })).toEqual({
+      outcome: "not_served",
+    });
+    expect(held().image?.sha256).toBe("a".repeat(64));
+    await restart();
+    expect(held().image).not.toBeNull();
+
+    expect(await take({ outcome: "not_found" })).toEqual({
+      outcome: "not_found",
+    });
+    expect(held().image).toBeNull();
+    await restart();
+    expect(held().image).toBeNull();
+  });
+
+  it("drops the image and its copy when this device removes the sheet", async () => {
+    await take(sheetOf("first", "a".repeat(64)));
+
+    await forgetSpriteSheetImage(ENVIRONMENT_ID, SHEET);
+
+    expect(held().image).toBeNull();
+    await restart();
+    expect(held().image).toBeNull();
+  });
+
+  it("is gone at sign-out, with its copy, and takes no answer asked for before it", async () => {
+    await take(sheetOf("first", "a".repeat(64)));
+    const asked = spriteSheetImagesGeneration();
 
     await clearImagePathForIdentityTeardown(null);
-    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)).toBeNull();
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, []);
-    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)).toBeNull();
-  });
+    expect(held()).toEqual({ image: null, restored: false });
+    await restoreSpriteSheetImage(ENVIRONMENT_ID, SHEET);
+    expect(held().image).toBeNull();
 
-  it("keeps a fresh answer until this device changes the sheet, then asks again at once", async () => {
-    let answer = sheetOf("first", "a".repeat(64));
-    const computer = computerAnswering(() => Promise.resolve(answer));
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
-    answer = sheetOf("second", "b".repeat(64));
-
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
-    expect(computer.asked).toHaveLength(1);
-    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)?.sha256).toBe(
-      "a".repeat(64),
+    await takeSpriteSheetRead(
+      ENVIRONMENT_ID,
+      SHEET,
+      sheetOf("first", "a".repeat(64)),
+      asked,
     );
-
-    await reloadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
-    expect(computer.asked).toHaveLength(2);
-    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)?.sha256).toBe(
-      "b".repeat(64),
-    );
-  });
-
-  it("asks again once another computer comes first, and then keeps that answer", async () => {
-    const fallback = computerNamed("fallback", () =>
-      Promise.resolve(sheetOf("fallback", "a".repeat(64))),
-    );
-    const own = computerNamed("own", () =>
-      Promise.resolve(sheetOf("own", "b".repeat(64))),
-    );
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [fallback.client]);
-
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [
-      own.client,
-      fallback.client,
-    ]);
-    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)?.sha256).toBe(
-      "b".repeat(64),
-    );
-
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [
-      own.client,
-      fallback.client,
-    ]);
-    expect(own.asked).toHaveLength(1);
-    expect(fallback.asked).toHaveLength(1);
-  });
-
-  it("forgets the copy once a computer says the sheet is gone, and keeps it while none answers", async () => {
-    let answer: ReadAnswer = sheetOf("first", "a".repeat(64));
-    const computer = computerAnswering(() => Promise.resolve(answer));
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
-
-    answer = { outcome: "not_served" };
-    await reloadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
-    // A restart: the copy is what is left to draw.
-    clearSpriteSheetImages();
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, []);
-    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)).not.toBeNull();
-
-    answer = { outcome: "not_found" };
-    await reloadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
-    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)).toBeNull();
-    clearSpriteSheetImages();
-    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, []);
-    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)).toBeNull();
-  });
-
-  it("asks once for callers naming the same computers, and other computers after it", async () => {
-    let release: (answer: ReadAnswer) => void = () => undefined;
-    const held = new Promise<ReadAnswer>((resolve) => {
-      release = resolve;
-    });
-    const own = computerNamed("own", () => held);
-    const other = computerNamed("other", () =>
-      Promise.resolve(sheetOf("other", "b".repeat(64))),
-    );
-
-    const loads = [
-      loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [own.client]),
-      loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [own.client]),
-      loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [own.client]),
-      loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [other.client]),
-    ];
-    release({ outcome: "not_served" });
-    await Promise.all(loads);
-
-    expect(own.asked).toHaveLength(1);
-    expect(other.asked).toHaveLength(1);
-    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)?.sha256).toBe(
-      "b".repeat(64),
-    );
+    expect(held().image).toBeNull();
+    await restart();
+    expect(held().image).toBeNull();
   });
 });

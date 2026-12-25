@@ -2,11 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { spriteSheetGridOf } from "@traycer/protocol/host/environment/sprite-sheets";
-import { SPRITE_SHEETS_LIST_METHOD } from "@/hooks/environment/use-sprite-sheet-queries";
+import { invalidateSpriteSheetReads } from "@/hooks/environment/use-sprite-sheet-queries";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { SPRITE_SHEET_MAX_SIZE } from "@/lib/task-bots/sprite-sheet-draft";
 
 export const SPRITE_SHEETS_ADD_METHOD =
@@ -18,7 +17,9 @@ export const SPRITE_SHEET_ADD_FAILED = "Couldn't add the avatar sheet.";
  * `environment.configuration.spriteSheets.add` on `client`'s computer: saves
  * an image as one of the environment's sheets, or over the one of its name.
  * Each answer is told, and every list of sheets is read again afterwards: an
- * `exists` answer means the list this was pressed from was behind.
+ * `exists` answer means the list this was pressed from was behind. Marks
+ * drawing a sheet read its image again where the list they follow says it
+ * changed, or says nothing.
  */
 export function useSpriteSheetAdd(client: HostClient<HostRpcRegistry> | null) {
   const queryClient = useQueryClient();
@@ -51,13 +52,7 @@ export function useSpriteSheetAdd(client: HostClient<HostRpcRegistry> | null) {
             toast.error(SPRITE_SHEET_ADD_FAILED);
             break;
         }
-        void queryClient.invalidateQueries({
-          predicate: (query) =>
-            hostQueryKeys.matchesMethodOnAnyHost(
-              query.queryKey,
-              SPRITE_SHEETS_LIST_METHOD,
-            ),
-        });
+        void invalidateSpriteSheetReads(queryClient);
       },
       onError: (error) => {
         toastFromHostError(error, SPRITE_SHEET_ADD_FAILED);

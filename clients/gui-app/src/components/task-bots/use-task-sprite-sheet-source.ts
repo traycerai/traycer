@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   groupInputFromTask,
@@ -8,19 +14,31 @@ import {
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { useTaskListing } from "@/components/layout/tabs/side-strip/task-list-tab-rows";
 import { useTaskListEnvironmentsRead } from "@/components/layout/tabs/side-strip/use-task-list-environments";
-import { spriteSheetGridOf } from "@traycer/protocol/host/environment/sprite-sheets";
-import { SPRITE_SHEETS_LIST_METHOD } from "@/hooks/environment/use-sprite-sheet-queries";
+import {
+  spriteSheetGridOf,
+  type EnvironmentSpriteSheetsListResponse,
+} from "@traycer/protocol/host/environment/sprite-sheets";
+import {
+  SPRITE_SHEETS_LIST_METHOD,
+  SPRITE_SHEET_ABSENT,
+  SPRITE_SHEET_UNLISTED,
+  useSpriteSheetReadQuery,
+  useSpriteSheetsListQuery,
+} from "@/hooks/environment/use-sprite-sheet-queries";
 import { useSpriteSheetReadHosts } from "@/hooks/environment/use-sprite-sheet-read-hosts";
 import { useEpicGetTaskContextsForClient } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useTaskSessionHostId } from "@/hooks/epics/use-task-session-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
-  loadSpriteSheetImage,
-  readSpriteSheetImage,
+  readHeldSpriteSheet,
+  restoreSpriteSheetImage,
   subscribeSpriteSheetImages,
+  type HeldSpriteSheet,
+  type SpriteSheetReadVerdict,
 } from "@/lib/task-bots/sprite-sheet-images";
 import {
   authorizesCloudCapability,
@@ -28,6 +46,14 @@ import {
 } from "@/stores/auth/auth-store";
 
 const NO_TASK_IDS: readonly string[] = [];
+const NOTHING_HELD: HeldSpriteSheet = { image: null, restored: false };
+
+/**
+ * What one computer says of a sheet. `passed`: it serves no copy or did not
+ * answer, so the next is asked. `held`: the image this app holds is its.
+ * `gone`: it has no such sheet. `waiting`: it has not said yet.
+ */
+type SheetAnswer = "waiting" | "held" | "gone" | "passed";
 
 /** Where a task's sprite sheets are read from. */
 export interface TaskSpriteSheetSource {
@@ -145,8 +171,107 @@ export function useTaskSpriteSheet(
 }
 
 /**
+ * The hash a computer's list gives sheet `fileName`, or that it holds none,
+ * or says nothing; `null` while the list is out. A list that failed after an
+ * answer keeps the answer: losing the hash would read the whole image again.
+ */
+function listedAsOf(
+  lists: boolean,
+  list: SingleHostQueryResult<EnvironmentSpriteSheetsListResponse>,
+  fileName: string,
+): string | null {
+  if (!lists || list.data?.outcome === "not_served") {
+    return SPRITE_SHEET_UNLISTED;
+  }
+  if (list.data !== undefined) {
+    return (
+      list.data.sheets.find((sheet) => sheet.fileName === fileName)?.sha256 ??
+      SPRITE_SHEET_ABSENT
+    );
+  }
+  return list.isError ? SPRITE_SHEET_UNLISTED : null;
+}
+
+function answerOfRead(
+  read: SingleHostQueryResult<SpriteSheetReadVerdict>,
+): SheetAnswer {
+  if (read.isError) return "passed";
+  switch (read.data?.outcome) {
+    case undefined:
+      return "waiting";
+    case "not_served":
+      return "passed";
+    case "not_found":
+      return "gone";
+    case "read":
+      return "held";
+  }
+}
+
+/**
+ * What `client`'s computer says of a sheet once it is `asked`. The hash its
+ * list gives the sheet is followed while a mark is drawn, and the image is
+ * read only when that hash is not the held image's: a sheet changed or
+ * removed elsewhere is drawn anew without reading every image on a timer. A
+ * computer whose list says nothing is asked for the image itself.
+ */
+function useSpriteSheetOn(
+  client: HostClient<HostRpcRegistry> | null,
+  sheet: {
+    readonly environmentId: string | null;
+    readonly fileName: string;
+    /** The hash of the image this app holds of it; `null` for none known. */
+    readonly heldSha256: string | null;
+  },
+  asked: boolean,
+): SheetAnswer {
+  const { environmentId, fileName, heldSha256 } = sheet;
+  const { hostId } = useReactiveHostReadiness(client);
+  const lists = useHostSupportsMethod(hostId, {
+    method: SPRITE_SHEETS_LIST_METHOD,
+    environmentId,
+  });
+  const list = useSpriteSheetsListQuery(
+    client,
+    environmentId,
+    asked && lists,
+    true,
+  );
+  const listedAs = listedAsOf(lists, list, fileName);
+  const drawn = listedAs !== null && listedAs === heldSha256;
+  const reading = asked && listedAs !== null && !drawn;
+  const read = useSpriteSheetReadQuery(
+    client,
+    { environmentId, fileName, listedAs: listedAs ?? SPRITE_SHEET_UNLISTED },
+    reading,
+  );
+  // An answer kept from before another computer's image, or another
+  // account's sign-out, took its place: its image is read again, once.
+  const outdated =
+    reading &&
+    read.data?.outcome === "read" &&
+    read.data.sha256 !== heldSha256 &&
+    !read.isFetching;
+  const answeredAt = read.dataUpdatedAt;
+  const readAgain = read.refetch;
+  const readAgainFor = useRef<number | null>(null);
+  useEffect(() => {
+    if (!outdated || readAgainFor.current === answeredAt) return;
+    readAgainFor.current = answeredAt;
+    void readAgain({ cancelRefetch: false });
+  }, [answeredAt, outdated, readAgain]);
+  if (!asked || listedAs === null) return "waiting";
+  if (client === null) return "passed";
+  return drawn ? "held" : answerOfRead(read);
+}
+
+/**
  * Sheet `fileName` of environment `environmentId` once its image is held,
- * read from `hosts`; `null` as {@link useTaskSpriteSheet} is.
+ * else `null` as {@link useTaskSpriteSheet} is. The copy kept on this device
+ * is drawn first, and is all there is with no computer to ask. Then `hosts`
+ * are asked in order, at most three and one at a time: a computer that
+ * serves no copy or fails to answer passes the question on, and any other
+ * answer is the answer. Marks naming the same sheet share each read.
  */
 export function useEnvironmentSpriteSheet(
   environmentId: string | null,
@@ -155,19 +280,40 @@ export function useEnvironmentSpriteSheet(
 ): LoadedSpriteSheet | null {
   const grid = useMemo(() => spriteSheetGridOf(fileName), [fileName]);
   const wantedIn = grid === null ? null : environmentId;
-  const readImage = useCallback(
-    () => (wantedIn === null ? null : readSpriteSheetImage(wantedIn, fileName)),
+  const readHeld = useCallback(
+    () =>
+      wantedIn === null
+        ? NOTHING_HELD
+        : readHeldSpriteSheet(wantedIn, fileName),
     [fileName, wantedIn],
   );
-  const image = useSyncExternalStore(
+  const held = useSyncExternalStore(
     subscribeSpriteSheetImages,
-    readImage,
-    readImage,
+    readHeld,
+    readHeld,
   );
   useEffect(() => {
-    if (wantedIn !== null) void loadSpriteSheetImage(wantedIn, fileName, hosts);
-  }, [fileName, hosts, wantedIn]);
-  const url = image?.url ?? null;
+    if (wantedIn !== null) void restoreSpriteSheetImage(wantedIn, fileName);
+  }, [fileName, wantedIn]);
+  // No computer is asked before the kept copy is known: its hash decides
+  // whether the image has to be read at all.
+  const asked = wantedIn !== null && held.restored;
+  const heldSha256 = held.image?.sha256 ?? null;
+  const sheet = { environmentId: wantedIn, fileName, heldSha256 };
+  const first = useSpriteSheetOn(hosts.at(0) ?? null, sheet, asked);
+  const second = useSpriteSheetOn(
+    hosts.at(1) ?? null,
+    sheet,
+    asked && first === "passed",
+  );
+  const third = useSpriteSheetOn(
+    hosts.at(2) ?? null,
+    sheet,
+    asked && first === "passed" && second === "passed",
+  );
+  const gone =
+    [first, second, third].find((answer) => answer !== "passed") === "gone";
+  const url = gone ? null : (held.image?.url ?? null);
   return useMemo(
     () =>
       grid === null || url === null

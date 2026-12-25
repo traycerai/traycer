@@ -2951,13 +2951,20 @@ export const HOST_METHOD_POLL_TABLE = {
   // session; no GUI reads them yet.
   "environment.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.host.read": { ...LATEST_SCHEDULING, poll: null },
+  // Marks drawn from a sheet follow the hash its list gives it.
   "environment.configuration.spriteSheets.list": {
     ...LATEST_SCHEDULING,
-    poll: null,
+    poll: CONFIGURATION_READ_POLL,
   },
+  // Polled only for a computer whose list gives no hash to follow: each read
+  // carries the whole image.
   "environment.configuration.spriteSheets.read": {
     ...LATEST_SCHEDULING,
-    poll: null,
+    poll: {
+      kind: "fixed",
+      intervalMs: 5 * MINUTE_MS,
+      requiresWindowAttention: true,
+    },
   },
   "environment.configuration.spriteSheets.add": {
     mode: "fifo",

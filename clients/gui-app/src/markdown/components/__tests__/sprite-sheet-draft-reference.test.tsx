@@ -3,7 +3,7 @@
  * render path (`AgentReferenceMarkdown` over `TraycerMarkdown`), and the menu
  * beside it against a computer that keeps the environment's sheets.
  */
-import { type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -30,7 +30,10 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
 import { useSpriteSheetDraftMenu } from "@/components/task-bots/use-sprite-sheet-draft-menu";
-import type { TaskSpriteSheetSource } from "@/components/task-bots/use-task-sprite-sheet-source";
+import {
+  useEnvironmentSpriteSheet,
+  type TaskSpriteSheetSource,
+} from "@/components/task-bots/use-task-sprite-sheet-source";
 import {
   createRealSignInBinding,
   type RealSignInBinding,
@@ -69,8 +72,7 @@ const bound = vi.hoisted(
     binding: RealSignInBinding["binding"] | null;
     source: TaskSpriteSheetSource | null;
     canEdit: boolean;
-    readHosts: readonly HostClient<HostRpcRegistry>[];
-  } => ({ binding: null, source: null, canEdit: true, readHosts: [] }),
+  } => ({ binding: null, source: null, canEdit: true }),
 );
 
 /**
@@ -103,12 +105,15 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 // Where a task's sheets come from, and the person's role in its environment,
 // have their own reads; this file needs a task whose computer, environment
 // and role are known.
-vi.mock("@/components/task-bots/use-task-sprite-sheet-source", () => ({
-  useTaskSpriteSheetSource: () => bound.source,
-}));
-vi.mock("@/hooks/environment/use-sprite-sheet-read-hosts", () => ({
-  useSpriteSheetReadHosts: () => bound.readHosts,
-}));
+vi.mock(
+  "@/components/task-bots/use-task-sprite-sheet-source",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/use-task-sprite-sheet-source")
+    >()),
+    useTaskSpriteSheetSource: () => bound.source,
+  }),
+);
 vi.mock("@/hooks/environment/use-can-edit-environment", () => ({
   useCanEditEnvironment: () => bound.canEdit,
 }));
@@ -123,7 +128,14 @@ interface Mounted {
   readonly filesAsked: string[];
   /** How many times the environment's sheets have been read. */
   readonly listReads: () => number;
+  /** The task's computer. */
+  readonly client: HostClient<HostRpcRegistry>;
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
+}
+
+/** A task whose reply is drawn, and the way to take the reply down alone. */
+interface MountedReply extends Mounted {
+  readonly removeReply: () => void;
 }
 
 let mounted: Mounted | null = null;
@@ -198,7 +210,6 @@ async function mountTask(options: {
     [SET_DEFAULT]: { major: 1, minor: 0 },
   });
   const client = spine.createRequester(mockRemoteHostEntry);
-  bound.readHosts = [client];
   bound.source = {
     client,
     hostId: mockRemoteHostEntry.hostId,
@@ -236,6 +247,7 @@ async function mountTask(options: {
     imagesRead,
     filesAsked,
     listReads: () => listReads,
+    client,
     wrapper,
   };
 }
@@ -246,9 +258,9 @@ async function renderReply(options: {
   readonly held: readonly string[];
   readonly answer: AddAnswer;
   readonly byteLength: number;
-}): Promise<Mounted> {
+}): Promise<MountedReply> {
   const task = await mountTask(options);
-  render(
+  const reply = render(
     <AgentReferenceMarkdown
       isStreaming={false}
       markdown={options.markdown}
@@ -258,7 +270,7 @@ async function renderReply(options: {
     />,
     { wrapper: task.wrapper },
   );
-  return task;
+  return { ...task, removeReply: reply.unmount };
 }
 
 /** The reply naming the drafted sheet in a link, with its menu open. */
@@ -266,7 +278,7 @@ async function openCrewMenu(options: {
   readonly held: readonly string[];
   readonly answer: AddAnswer;
   readonly byteLength: number;
-}): Promise<Mounted> {
+}): Promise<MountedReply> {
   const reply = await renderReply({
     ...options,
     markdown: `I drew [the crew sheet](<${CREW_PATH}>).`,
@@ -280,6 +292,14 @@ async function openCrewMenu(options: {
   );
   await screen.findAllByRole("menuitem");
   return reply;
+}
+
+/** A mark elsewhere in the app drawn from the drafted sheet's name. */
+function CrewMark(props: {
+  readonly client: HostClient<HostRpcRegistry>;
+}): ReactNode {
+  const hosts = useMemo(() => [props.client], [props.client]);
+  return useEnvironmentSpriteSheet(ENVIRONMENT_ID, CREW, hosts)?.url ?? null;
 }
 
 function choose(name: string): void {
@@ -305,7 +325,6 @@ afterEach(() => {
   bound.binding = null;
   bound.source = null;
   bound.canEdit = true;
-  bound.readHosts = [];
   pace.content = () => Promise.resolve(CONTENT);
   pace.additionAnswered = Promise.resolve();
   useTaskMoveDialogStore.setState(
@@ -552,26 +571,25 @@ describe("a drafted sheet's menu", () => {
     expect(held.filesAsked).toEqual([]);
   });
 
-  it("reads the saved sheet's image again after the reply is gone", async () => {
+  it("has a mark drawing the saved sheet read its image again after the reply is gone", async () => {
     const answered = gate<void>();
     pace.additionAnswered = answered.held;
-    mounted = await openCrewMenu({
+    const reply = await openCrewMenu({
       held: [],
       answer: { outcome: "saved" },
       byteLength: CONTENT.length,
     });
-    const held = mounted;
+    mounted = reply;
+    const question = { environmentId: ENVIRONMENT_ID, fileName: CREW };
+    render(<CrewMark client={reply.client} />, { wrapper: reply.wrapper });
+    await waitFor(() => expect(reply.imagesRead).toEqual([question]));
     choose("Add as an avatar sheet");
-    await waitFor(() => expect(held.added).toHaveLength(1));
+    await waitFor(() => expect(reply.added).toHaveLength(1));
 
-    cleanup();
+    reply.removeReply();
     answered.release();
 
-    await waitFor(() =>
-      expect(held.imagesRead).toEqual([
-        { environmentId: ENVIRONMENT_ID, fileName: CREW },
-      ]),
-    );
+    await waitFor(() => expect(reply.imagesRead).toEqual([question, question]));
   });
 
   it("reads a second replacement's file only once the first has reached the computer", async () => {

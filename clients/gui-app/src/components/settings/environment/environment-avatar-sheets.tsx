@@ -27,7 +27,6 @@ import {
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
 import { spriteCellCrop } from "@/lib/task-bots/sprite-sheet";
-import { reloadSpriteSheetImage } from "@/lib/task-bots/sprite-sheet-images";
 import {
   useCanEditConfiguration,
   useConfigurationSource,
@@ -60,7 +59,7 @@ export function EnvironmentAvatarSheets(): ReactNode {
     method: SPRITE_SHEETS_REMOVE_METHOD,
     environmentId,
   });
-  const list = useSpriteSheetsListQuery(client, environmentId, listed);
+  const list = useSpriteSheetsListQuery(client, environmentId, listed, false);
   const readHosts = useSpriteSheetReadHosts(null, environmentId);
   const remove = useSpriteSheetRemove(client);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -118,26 +117,9 @@ export function EnvironmentAvatarSheets(): ReactNode {
         blockedReason={null}
         onConfirm={() => {
           if (removing === null) return;
-          const fileName = removing;
           remove.mutate(
-            { environmentId, fileName },
-            {
-              onSettled: () => setRemoving(null),
-              onSuccess: (answer) => {
-                // Marks still drawing the sheet read that it is gone now,
-                // whoever removed it.
-                if (
-                  answer.outcome === "removed" ||
-                  answer.outcome === "not_found"
-                ) {
-                  void reloadSpriteSheetImage(
-                    environmentId,
-                    fileName,
-                    readHosts,
-                  );
-                }
-              },
-            },
+            { environmentId, fileName: removing },
+            { onSettled: () => setRemoving(null) },
           );
         }}
       />

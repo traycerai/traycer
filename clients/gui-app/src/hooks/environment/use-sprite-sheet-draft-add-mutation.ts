@@ -24,7 +24,6 @@ import {
   SPRITE_SHEET_MAX_SIZE,
   type SpriteSheetDraft,
 } from "@/lib/task-bots/sprite-sheet-draft";
-import { reloadSpriteSheetImage } from "@/lib/task-bots/sprite-sheet-images";
 
 /** One press on a drafted sheet. */
 export interface SpriteSheetDraftAddition {
@@ -39,8 +38,6 @@ export interface SpriteSheetDraftAddition {
    * with no sheet of its own (`taskId: null`), or nobody's (`null`).
    */
   readonly useFor: { readonly taskId: string | null } | null;
-  /** The computers the sheet's image is read from again once it is saved. */
-  readonly readHosts: readonly HostClient<HostRpcRegistry>[];
 }
 
 /**
@@ -113,11 +110,6 @@ export function useSpriteSheetDraftAdd(
       }),
     ).catch(() => null);
     if (added?.outcome !== "saved") return false;
-    void reloadSpriteSheetImage(
-      environmentId,
-      draft.fileName,
-      addition.readHosts,
-    );
     const { useFor } = addition;
     if (useFor !== null) {
       await sendOnPress(write, SPRITE_SHEETS_SET_DEFAULT_METHOD, null, () =>

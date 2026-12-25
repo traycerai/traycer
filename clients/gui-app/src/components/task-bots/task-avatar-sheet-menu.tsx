@@ -60,6 +60,7 @@ export function TaskAvatarSheetMenu(props: {
     source.client,
     source.environmentId,
     canSave && source.supported,
+    false,
   );
   const setDefault = useSpriteSheetSetDefault(source.client);
   const moving = useTaskMoveFreeze(taskId) !== null;

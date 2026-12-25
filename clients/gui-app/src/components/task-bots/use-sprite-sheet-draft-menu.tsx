@@ -7,7 +7,6 @@ import {
   type SpriteSheetDraftAddition,
 } from "@/hooks/environment/use-sprite-sheet-draft-add-mutation";
 import { useSpriteSheetsListQuery } from "@/hooks/environment/use-sprite-sheet-queries";
-import { useSpriteSheetReadHosts } from "@/hooks/environment/use-sprite-sheet-read-hosts";
 import { SPRITE_SHEETS_SET_DEFAULT_METHOD } from "@/hooks/environment/use-sprite-sheet-set-default-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
@@ -57,10 +56,10 @@ export function useSpriteSheetDraftMenu(input: {
     source.client,
     environmentId,
     canAdd && source.supported,
+    false,
   );
   const canEdit = useCanEditEnvironment(environmentId);
   const moving = useTaskMoveFreeze(taskId) !== null;
-  const readHosts = useSpriteSheetReadHosts(taskId, environmentId);
   const addition = useSpriteSheetDraftAdd(source.client);
   const [confirming, setConfirming] = useState(false);
   if (!canAdd || environmentId === null || list.data?.outcome !== "listed") {
@@ -79,7 +78,6 @@ export function useSpriteSheetDraftMenu(input: {
       file: input.file(),
       replace,
       useFor,
-      readHosts,
     });
   };
   // The confirmation outlives the menu, so it holds to what the menu does now.
