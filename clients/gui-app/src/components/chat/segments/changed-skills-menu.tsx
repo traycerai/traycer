@@ -118,7 +118,8 @@ function ChangedSkillItem(props: {
       </span>
       {workers.length === 0 ? null : (
         // Where room is short the worker's name gives way before the skill's.
-        <span className="flex min-w-0 shrink-10 text-ui-xs text-muted-foreground">
+        // The time brings its own " · ", whose spaces a flex row would drop.
+        <span className="flex min-w-0 shrink-10 text-ui-xs whitespace-pre text-muted-foreground">
           {namesWorkers ? (
             <span className="min-w-0 truncate">
               {skillWorkersPhrase(workers)}
