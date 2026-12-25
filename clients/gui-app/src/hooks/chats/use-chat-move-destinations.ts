@@ -99,6 +99,29 @@ function listedInChatEnvironment(
 }
 
 /**
+ * The chat's owner, `null` while it is not known. A chat nobody names an owner
+ * for is the team's whose host it is on, else the viewer's own.
+ */
+function chatOwner(
+  named: CloneSourceOwner,
+  source: HostScopeOption | null,
+  environments: readonly ListedEnvironment[],
+  viewerUserId: string,
+): string | null {
+  if (named.isLoading) return null;
+  if (named.ownerUserId) return named.ownerUserId;
+  const team = source === null ? null : hostOptionTeamOwner(source);
+  if (team === null) return viewerUserId;
+  return (
+    environments.find(
+      (candidate) =>
+        candidate.ownerKind === "organization" &&
+        candidate.ownerId === team.teamId,
+    )?.environmentId ?? null
+  );
+}
+
+/**
  * Where a chat can move: the hosts in its environment, which is the owner's
  * Personal, or the team's for a team's chat. The server moves a chat nowhere
  * else, so a host whose environment is not known is left out.
@@ -110,14 +133,14 @@ export function useChatMoveDestinations(input: {
 }): ChatMoveDestinations {
   const { sourceHostId } = input;
   const viewerUserId = useCloudChatViewerId();
-  // A chat nobody names an owner for is the viewer's own.
-  const owner = input.owner.isLoading
-    ? null
-    : input.owner.ownerUserId || viewerUserId;
   const options = useHostOptions();
   const list = useEnvironmentListQuery(true);
+  const environments = list.data?.environments ?? [];
+  const source =
+    options.hosts.find((host) => host.hostId === sourceHostId) ?? null;
+  const owner = chatOwner(input.owner, source, environments, viewerUserId);
   const environment: ListedEnvironment | null =
-    list.data?.environments.find((candidate) =>
+    environments.find((candidate) =>
       candidate.ownerKind === "organization"
         ? candidate.environmentId === owner
         : candidate.ownerId === owner,
@@ -154,8 +177,6 @@ export function useChatMoveDestinations(input: {
   );
   const sourceIds = useMemo(() => [sourceHostId], [sourceHostId]);
   const gives = useHostNegotiatedMethodVersions(sourceIds, GIVE_METHOD);
-  const source =
-    options.hosts.find((host) => host.hostId === sourceHostId) ?? null;
 
   /** `null` while nothing that answered says where the host stands. */
   const inChatEnvironment = (host: HostScopeOption): boolean | null => {
