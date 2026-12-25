@@ -1546,6 +1546,9 @@ function connectorAnswer(
     case "mention-name.check":
     case "mention-name.update":
       return connectorMentionAnswer(request);
+    // A server that puts no bots into Discord servers.
+    case "discord.servers":
+      return { kind: "ok", answer: { op: request.op, discord: null } };
     default:
       return connectorBindingAnswer(request);
   }

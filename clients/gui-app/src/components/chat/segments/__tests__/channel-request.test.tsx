@@ -900,6 +900,8 @@ class StandingServer extends SlackChatServer {
   refuses = false;
   /** Whether the list of what may already be done is ever answered. */
   unread = false;
+  /** How often that list was answered. */
+  answered = 0;
 
   override send(
     request: BotConnectorSettingsRequest,
@@ -907,11 +909,13 @@ class StandingServer extends SlackChatServer {
   ): Promise<BotConnectorSettingsResult> {
     if (request.op === "standing.list" && this.unread)
       return new Promise(() => undefined);
-    if (request.op === "standing.list")
+    if (request.op === "standing.list") {
+      this.answered += 1;
       return Promise.resolve({
         kind: "ok",
         answer: { op: request.op, standing: [...this.allowed] },
       });
+    }
     if (request.op !== "standing.allow") return super.send(request, origin);
     this.saves.push(request.write);
     if (this.refuses) return Promise.resolve({ kind: "unavailable" });
@@ -1101,9 +1105,9 @@ describe("a request to add the bot to a Discord server", () => {
     server.allowed = [MAY_JOIN];
     mount(server, asksFor(ACME), CONVERSATION);
 
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull(),
-    );
+    await waitFor(() => expect(server.answered).toBe(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
     expect(button("Allow")).toBeDefined();
   });
 
