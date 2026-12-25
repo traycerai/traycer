@@ -75,6 +75,62 @@ describe("the draft of a list as read", () => {
   });
 });
 
+describe("a group taken off a list as read", () => {
+  const payments = group("10", "acme/payments", 2, true);
+  const paymentsApi = project("2", "acme/payments/api", true);
+  const paymentsCli = project("3", "acme/payments/cli", true);
+
+  it("takes its projects off the save too", () => {
+    const offered = list([web, paymentsApi, paymentsCli], [payments]);
+    const read = gitlabDraftOf(offered);
+    const ticked = new Set(read.ticked);
+    ticked.delete(gitlabGroupKey("10"));
+
+    expect(gitlabDraftSelection({ ...read, ticked }, offered)).toStrictEqual({
+      mode: "picked",
+      ids: ["1"],
+      groupIds: [],
+    });
+  });
+
+  it("takes a nested group and its projects off with their parent", () => {
+    const read = gitlabDraftOf(
+      list(
+        [paymentsApi],
+        [group("9", "acme", 2, true), { ...payments, count: 1 }],
+      ),
+    );
+    const ticked = new Set(read.ticked);
+    ticked.delete(gitlabGroupKey("9"));
+
+    expect([...ticked]).toEqual([]);
+  });
+
+  it("leaves on a project ticked by hand before its group was", () => {
+    const offered = list(
+      [{ ...paymentsApi, selected: false }],
+      [{ ...payments, selected: false }],
+    );
+    const ticked = new Set(gitlabDraftOf(offered).ticked);
+    ticked.add(gitlabProjectKey("2"));
+    ticked.add(gitlabGroupKey("10"));
+    const draft = { ...gitlabDraftOf(offered), ticked };
+    expect(gitlabDraftSelection(draft, offered)).toStrictEqual({
+      mode: "picked",
+      ids: [],
+      groupIds: ["10"],
+    });
+
+    ticked.delete(gitlabGroupKey("10"));
+
+    expect(gitlabDraftSelection(draft, offered)).toStrictEqual({
+      mode: "picked",
+      ids: ["2"],
+      groupIds: [],
+    });
+  });
+});
+
 describe("a draft carried to the list that replaced its own", () => {
   const untouched = project("3", "acme/docs", true);
   const theirs = project("4", "acme/infra", false);
@@ -128,6 +184,51 @@ describe("a draft carried to the list that replaced its own", () => {
     expect(carried.found).toEqual([stillLeftOut]);
     expect([...carried.ticked].sort()).toEqual(["project:8", "project:9"]);
   });
+});
+
+describe("a group the person took off, carried to the new list", () => {
+  const payments = group("10", "acme/payments", 2, true);
+  const paymentsApi = project("2", "acme/payments/api", true);
+  const paymentsCli = project("3", "acme/payments/cli", true);
+  const from = list([web, paymentsApi, paymentsCli], [payments]);
+  const read = gitlabDraftOf(from);
+  const takenOff = {
+    ...read,
+    ticked: new Set(
+      [...read.ticked].filter((key) => key !== gitlabGroupKey("10")),
+    ),
+  };
+  const newLists = [
+    { title: "still has the group on", to: from },
+    {
+      title: "has its projects on by themselves",
+      to: list(
+        [web, paymentsApi, paymentsCli],
+        [{ ...payments, selected: false }],
+      ),
+    },
+  ];
+
+  it.each(newLists)("ticks nothing of it where the list $title", ({ to }) => {
+    expect([...carryGitlabDraft(takenOff, from, to).ticked]).toEqual([
+      "project:1",
+    ]);
+  });
+
+  it.each(newLists)(
+    "keeps a project of it ticked by hand where the list $title",
+    ({ to }) => {
+      const mine = {
+        ...takenOff,
+        ticked: new Set([...takenOff.ticked, gitlabProjectKey("2")]),
+      };
+
+      expect([...carryGitlabDraft(mine, from, to).ticked].sort()).toEqual([
+        "project:1",
+        "project:2",
+      ]);
+    },
+  );
 });
 
 describe("what a draft's ticks come to", () => {

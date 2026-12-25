@@ -1,4 +1,7 @@
-import { gitlabPick } from "@traycer/protocol/environment/gitlab-project-words";
+import {
+  gitlabPick,
+  inGitlabGroup,
+} from "@traycer/protocol/environment/gitlab-project-words";
 import type {
   GitlabFoundProject,
   GitlabGroupChoice,
@@ -31,18 +34,20 @@ export interface GitlabProjectDraft {
 export const gitlabProjectKey = (id: string): string => `project:${id}`;
 export const gitlabGroupKey = (id: string): string => `group:${id}`;
 
-/** The draft of a list as it was read. */
+/**
+ * The draft of a list as it was read. What a group holds is on by the group
+ * alone, so that taking the group off takes it off too.
+ */
 export function gitlabDraftOf(list: GitlabProjectList): GitlabProjectDraft {
-  const on = (
-    items: readonly { readonly id: string; readonly selected: boolean }[],
-    key: (id: string) => string,
-  ): readonly string[] =>
-    items.flatMap(({ id, selected }) => (selected ? [key(id)] : []));
+  const { projects, groups } = gitlabPick(
+    list.projects.filter(({ selected }) => selected),
+    (list.groups ?? []).filter(({ selected }) => selected),
+  );
   return {
     all: list.all,
     ticked: new Set([
-      ...on(list.projects, gitlabProjectKey),
-      ...on(list.groups ?? [], gitlabGroupKey),
+      ...projects.map(({ id }) => gitlabProjectKey(id)),
+      ...groups.map(({ id }) => gitlabGroupKey(id)),
     ]),
     found: [],
   };
@@ -55,7 +60,18 @@ export function carryGitlabDraft(
   to: GitlabProjectList,
 ): GitlabProjectDraft {
   const before = gitlabDraftOf(from);
-  const now = gitlabDraftOf(to);
+  const takenOff = (from.groups ?? []).filter(({ id }) => {
+    const key = gitlabGroupKey(id);
+    return before.ticked.has(key) && !draft.ticked.has(key);
+  });
+  // The new list may name one by one what a group held that was taken off.
+  const stays = ({ name }: { readonly name: string }): boolean =>
+    !inGitlabGroup(name, takenOff);
+  const now = gitlabDraftOf({
+    all: to.all,
+    projects: to.projects.filter(stays),
+    groups: to.groups?.filter(stays),
+  });
   const listed = new Set(to.projects.map(({ id }) => id));
   return {
     all: draft.all === before.all ? now.all : draft.all,

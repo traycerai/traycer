@@ -208,4 +208,55 @@ describe("a group in the GitLab projects window", () => {
       ]),
     );
   });
+
+  it.each([
+    {
+      view: "the whole list",
+      search: "",
+      on: [
+        "acme/payments",
+        "acme/web",
+        "acme/payments/api",
+        "acme/payments/cli",
+      ],
+      left: ["acme/web"],
+    },
+    {
+      view: "a search that shows it",
+      search: "payments",
+      on: ["acme/payments", "acme/payments/api", "acme/payments/cli"],
+      left: [],
+    },
+  ])(
+    "takes its projects off with it, in $view",
+    async ({ search, on, left }) => {
+      const { harness } = await openDialog({
+        ...GROUPED,
+        projects: GROUPED.projects.map((project) => ({
+          ...project,
+          selected: true,
+        })),
+        groups: [group(1, "acme/payments", 2, true)],
+      });
+      harness.cloudResponses.set(SAVE, () =>
+        json(200, { all: false, count: 1 }),
+      );
+      type(search);
+      expect(ticked()).toEqual(on);
+
+      tick("acme/payments");
+
+      expect(ticked()).toEqual(left);
+      tick("acme/payments/api");
+      expect(ticked()).toEqual([...left, "acme/payments/api"]);
+      tick("acme/payments/api");
+      expect(ticked()).toEqual(left);
+
+      fireEvent.click(button("Save 1 project"));
+
+      await waitFor(() =>
+        expect(saves(harness)).toEqual([picked(["1"], [], NONE_IN_USE)]),
+      );
+    },
+  );
 });
