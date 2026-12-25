@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { boxOf, fixture, type Box } from "./support/fixtures.ts";
+import { boxOf, fixture, nextFrames, type Box } from "./support/fixtures.ts";
 import {
   findBar,
   findBox,
@@ -186,6 +186,9 @@ for (const viewer of VIEWERS) {
   test(`${viewer.name}: the bar counts, steps, paints and clears its hits, and opens again without searching`, async ({
     page,
   }) => {
+    // The clock the quiet after reopening is measured on. It runs on its own
+    // until then, so the file loads as it would.
+    await page.clock.install();
     await open(page, `viewer=${viewer.kind}`);
     const searchButton = page.getByRole("button", { name: viewer.search });
     await expect(searchButton).toBeEnabled();
@@ -254,8 +257,9 @@ for (const viewer of VIEWERS) {
     await expect(findBox(page)).toHaveValue("harbour");
     await expect.poll(() => selectionIn(page)).toEqual([0, 7]);
     // Nothing is searched until a key is typed. The PDF library starts a search
-    // 250 ms after it is asked, so the quiet has to outlast that.
-    await page.waitForTimeout(500);
+    // 250 ms after it is asked, so the clock is taken past that.
+    await page.clock.runFor(500);
+    await nextFrames(page, 2);
     await expect(reading(page)).toHaveCount(0);
     expect(await paintedCount(page)).toBe(0);
     expect(await scrolledBy(page)).toBe(readTo);

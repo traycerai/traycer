@@ -376,7 +376,8 @@ describe("<PptxPreview />", () => {
   it("opens and closes the app's bar from Find and from its own search controls", async () => {
     await renderDeck(DECK, {});
 
-    await expectSearchControlsToWorkTheAppBar("Search slides");
+    vi.useFakeTimers();
+    expectSearchControlsToWorkTheAppBar("Search slides");
   });
 
   it("finds text across runs and counts matches across slides", async () => {

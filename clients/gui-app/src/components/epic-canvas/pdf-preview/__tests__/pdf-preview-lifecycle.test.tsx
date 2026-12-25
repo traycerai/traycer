@@ -442,7 +442,8 @@ describe("<PdfPreview /> under the app's Find", () => {
     render(inTile(<PdfPreview {...baseProps({})} />));
     await screen.findByText("/ 2");
 
-    await expectSearchControlsToWorkTheAppBar("Search document");
+    vi.useFakeTimers();
+    expectSearchControlsToWorkTheAppBar("Search document");
   });
 
   it("takes words while the document loads without calling itself unsearchable, and searches them once ready", async () => {

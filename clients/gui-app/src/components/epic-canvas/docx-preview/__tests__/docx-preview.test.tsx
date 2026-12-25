@@ -811,7 +811,8 @@ describe("<DocxPreview /> under the app's Find", () => {
     render(inTile(<DocxPreview {...baseProps({})} />));
     await waitForReady(1);
 
-    await expectSearchControlsToWorkTheAppBar("Search document");
+    vi.useFakeTimers();
+    expectSearchControlsToWorkTheAppBar("Search document");
   });
 
   it("counts and steps through more hits than one function call can take", async () => {

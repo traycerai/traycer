@@ -1,5 +1,5 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { expect } from "vitest";
+import { act, fireEvent, screen } from "@testing-library/react";
+import { expect, vi } from "vitest";
 import { openActiveTileFind } from "@/lib/commands/tile-find";
 
 function findBox(): HTMLInputElement | null {
@@ -31,24 +31,24 @@ export function watchForNotAvailable(): () => boolean {
 }
 
 /** Picks `name` in "More actions", where a narrow toolbar keeps its search. */
-async function chooseFromMoreActions(name: string): Promise<void> {
+function chooseFromMoreActions(name: string): void {
   fireEvent.pointerDown(screen.getByRole("button", { name: "More actions" }), {
     button: 0,
   });
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name }));
-  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  // A closing menu takes focus back on a timer of its own, set before this one.
-  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  expect(screen.queryByRole("menu")).toBeNull();
+  // A closing menu takes focus back on a timer of its own.
+  act(() => {
+    vi.advanceTimersByTime(0);
+  });
 }
 
 /**
  * Every way a reader asks a document viewer to search opens and closes the
  * app's bar, and the viewer brings no box of its own. The viewer is in a tile,
- * with its document up.
+ * with its document up, and the caller has faked the clock since then.
  */
-export async function expectSearchControlsToWorkTheAppBar(
-  searchName: string,
-): Promise<void> {
+export function expectSearchControlsToWorkTheAppBar(searchName: string): void {
   const button = screen.getByRole("button", { name: searchName });
   const boxesBefore = screen.getAllByRole("textbox");
   expect(findBox()).toBeNull();
@@ -68,9 +68,9 @@ export async function expectSearchControlsToWorkTheAppBar(
   expect(findBox()).not.toBeNull();
   expect(button.getAttribute("aria-pressed")).toBe("true");
 
-  await chooseFromMoreActions(searchName);
+  chooseFromMoreActions(searchName);
   expect(findBox()).toBeNull();
 
-  await chooseFromMoreActions(searchName);
+  chooseFromMoreActions(searchName);
   expect(document.activeElement).toBe(findBox());
 }

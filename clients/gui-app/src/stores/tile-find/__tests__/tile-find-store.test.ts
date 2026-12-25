@@ -20,6 +20,10 @@ import {
 } from "@/stores/tile-find";
 import { promoteTileFindUiToDurable } from "@/stores/tile-find/tile-find-store";
 import {
+  createPageFindAdapter,
+  type SearchablePage,
+} from "@/components/epic-canvas/tile-find/page-find-adapter";
+import {
   createWorkspaceFileFindAdapter,
   type WorkspaceFileFindEnvironment,
 } from "@/components/epic-canvas/workspace-file/workspace-file-find-adapter";
@@ -397,6 +401,43 @@ describe("useTileFindStore", () => {
     expect(ui()?.lastSnapshot.capabilities.has("find")).toBe(true);
     expect(ui()?.lastSnapshot.total).toBe(0);
     expect(ui()?.query).toBe("harbour");
+  });
+
+  it("sends a loaded document no search when a reopened bar's pane changes focus", () => {
+    // The adapter a tile has until its viewer is up, and the viewer's own.
+    const waiting = createUnavailableTileFindAdapter({
+      tileInstanceId: "tile-a",
+      tileKind: "workspace-file",
+      message: null,
+    });
+    const viewer = createPageFindAdapter({
+      tileInstanceId: "tile-a",
+      tileKind: "workspace-file",
+    });
+    const find = vi.fn<SearchablePage["find"]>();
+    viewer.showPage(
+      { find, onFindReport: () => () => undefined },
+      "document",
+      null,
+    );
+
+    // Words typed while the file loads, the bar closed, then opened on it.
+    register(waiting, true);
+    useTileFindStore.getState().openForTile("tile-a");
+    useTileFindStore.getState().setQuery("tile-a", "harbour");
+    useTileFindStore.getState().search("tile-a");
+    useTileFindStore.getState().close("tile-a");
+    register(viewer, true);
+    useTileFindStore.getState().openForTile("tile-a");
+
+    // Each change of pane focus takes the tile back to the first adapter for a
+    // moment. A search here would move the document to its first hit.
+    for (const isEligible of [false, true]) {
+      register(waiting, isEligible);
+      register(viewer, isEligible);
+    }
+
+    expect(find).not.toHaveBeenCalled();
   });
 
   it("ignores stale async command failures from earlier requests", async () => {
