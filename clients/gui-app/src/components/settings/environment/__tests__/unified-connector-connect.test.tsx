@@ -4408,6 +4408,8 @@ describe("adding a bot to another Discord server", () => {
       );
       const failed = returnView(discordKey);
       if (failed === null) throw new Error("the attempt has no view");
+      // Which of the environment's servers the row to show it in is.
+      expect(failed.discordInstall).toBe(saved?.installKey ?? null);
 
       act(() => returnActions(failed).again());
 

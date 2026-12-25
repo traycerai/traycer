@@ -1,14 +1,21 @@
 import { useState } from "react";
+import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   DiscordBot,
   DiscordServer,
+  DiscordServersResponse,
 } from "@traycer/protocol/environment/connector-discord-bots";
 import { usageBotKey } from "@traycer/protocol/environment/connector-usage";
 import {
   botInServer,
   discordRowState,
 } from "@/components/task-bots/bot-channels/discord/discord-row-model";
+import { discordRowsRead } from "@/components/task-bots/bot-channels/discord/use-discord-rows";
 import { useDiscordServersQuery } from "@/hooks/bot-connectors/use-bot-discord";
+import {
+  useDiscordAccountQuery,
+  useDiscordAccountUnlink,
+} from "@/hooks/bot-connectors/use-discord-account";
 import {
   useDiscordConnect,
   type DiscordConnect,
@@ -25,8 +32,13 @@ import {
   botAnswersIn,
   type DiscordListing,
   type DiscordPickedBot,
+  type DiscordShown,
 } from "./discord-connection-model";
 
+const NOTHING_READ: Pick<DiscordServersResponse, "servers" | "waiting"> = {
+  servers: [],
+  waiting: [],
+};
 const ADD_FAILED = "Couldn't add it. Try again.";
 
 /** The bot this visit added last, and the servers that already had it. */
@@ -78,31 +90,131 @@ function joinedServer(
   return null;
 }
 
-/**
- * Discord's part of the Connectors list. Null until its servers are read, and
- * on a server that puts no bots into Discord servers.
- */
+/** Asks which bot to add. `close` drops the question. */
+function useBotPicker(args: {
+  readonly page: ConnectorListPage;
+  /** Null until they are read. */
+  readonly servers: readonly DiscordServer[] | null;
+  /** `server` is null for one that the person picks on Discord's page. */
+  readonly onPick: (
+    bot: ConnectorEditableBot,
+    server: DiscordServer | null,
+  ) => void;
+}): Pick<DiscordListing, "addBot" | "picker"> & { readonly close: () => void } {
+  const { page, servers, onPick } = args;
+  const bots = useEditableBots(
+    page.environmentId ?? "",
+    page.canEdit && servers !== null,
+  );
+  const [open, setOpen] = useState(false);
+  /** Stays as it was asked while the picker closes. */
+  const [asked, setAsked] = useState<{
+    readonly serverId: string | null;
+    readonly opener: HTMLElement;
+  } | null>(null);
+  const target =
+    servers?.find(({ serverId }) => serverId === asked?.serverId) ?? null;
+  const readAgain = (): void => void bots.refetch();
+  return {
+    addBot: (serverId, opener) => {
+      page.onIssue(null);
+      if (bots.isError) readAgain();
+      setAsked({ serverId, opener });
+      setOpen(true);
+    },
+    picker: {
+      open,
+      onOpenChange: setOpen,
+      opener: asked?.opener ?? null,
+      bots:
+        bots.data?.filter(
+          (bot) => target === null || !answersIn(target, bot),
+        ) ?? null,
+      retry: bots.data === undefined && bots.isError ? readAgain : null,
+      onPick: (bot) => onPick(bot, target),
+      onNewBot: () => {
+        closeSystemOverlay();
+        openNewEpic();
+      },
+    },
+    close: () => {
+      if (open) setOpen(false);
+    },
+  };
+}
+
+/** The person's own Discord account, which only a server's row offers to unlink. */
+function useOwnAccount(
+  { environmentId, onIssue }: ConnectorListPage,
+  shown: boolean,
+): Pick<DiscordListing, "account" | "unlink"> & { readonly busy: boolean } {
+  const { data } = useDiscordAccountQuery(environmentId, shown);
+  const unlinking = useDiscordAccountUnlink();
+  return {
+    account: data?.linked === true ? (data.name ?? "your account") : null,
+    unlink: async () => {
+      if (environmentId === null) return;
+      onIssue(null);
+      await unlinking
+        .mutateAsync(environmentId)
+        .catch(() =>
+          onIssue({ kind: "refused", line: "Couldn't unlink. Try again." }),
+        );
+    },
+    busy: unlinking.isPending,
+  };
+}
+
+/** Discord's part of the Connectors list. */
 export function useDiscordListing(
   page: ConnectorListPage,
   services: ConnectorServicesResult,
-): DiscordListing | null {
-  const { environmentId, canEdit, onIssue } = page;
-  const read = useDiscordServersQuery(environmentId);
+): DiscordShown {
+  const { environmentId, onIssue } = page;
+  const query = useDiscordServersQuery(environmentId);
   const discordPage = useDiscordPage(environmentId, services);
   const connect = useDiscordConnect(environmentId, discordPage);
   const disconnecting = useDiscordDisconnect(environmentId);
-  const list = read.data ?? null;
-  const bots = useEditableBots(environmentId ?? "", canEdit && list !== null);
-  const [picking, setPicking] = useState<{
-    readonly serverId: string | null;
-  } | null>(null);
   const [last, setLast] = useState<LastAdd | null>(null);
+  /** The last one for a server that the person picks on Discord's page. */
+  const [lastNew, setLastNew] = useState<LastAdd | null>(null);
   /** The server whose page is open to let Traycer in again, for no one bot. */
   const [again, setAgain] = useState<DiscordServer | null>(null);
   /** The install that a disconnect still waits for Discord on. */
   const [leaving, setLeaving] = useState<string | null>(null);
-  if (list === null || environmentId === null) return null;
-  const { servers } = list;
+  const { servers, waiting } = query.data ?? NOTHING_READ;
+  const own = useOwnAccount(page, servers.length > 0);
+  const { addBot, close, picker } = useBotPicker({
+    page,
+    servers: query.data?.servers ?? null,
+    onPick: (bot, server) => {
+      setAgain(null);
+      const add = {
+        bot,
+        before: servers
+          .filter((entry) => answersIn(entry, bot))
+          .map(({ serverId }) => serverId),
+      };
+      setLast(add);
+      if (server === null) setLastNew(add);
+      const { taskId, botOwnerKey, botChatId, title } = bot;
+      connect.add({
+        bot: { taskId, botOwnerKey, botChatId },
+        botName: title,
+        server,
+        rowId: null,
+        name: null,
+      });
+    },
+  });
+  const read = discordRowsRead(query);
+  // Without a sign-in nobody is asked, so no answer comes.
+  const unasked = read.kind === "loading" && query.fetchStatus === "idle";
+  if (read.kind === "absent" || unasked) return { kind: "ordinary" };
+  if (read.kind === "failed") {
+    close();
+    return { kind: "unread", fetching: read.fetching, retry: read.retry };
+  }
   // Discord has let go of it. A server that comes back keeps its install.
   if (
     leaving !== null &&
@@ -111,15 +223,6 @@ export function useDiscordListing(
     setLeaving(null);
 
   const refuse = (line: string): void => onIssue({ kind: "refused", line });
-  const addBot = (serverId: string | null): void => {
-    onIssue(null);
-    if (bots.isError) {
-      refuse("Couldn't load bots. Try again.");
-      void bots.refetch();
-      return;
-    }
-    setPicking({ serverId });
-  };
   const allowAgain = (server: DiscordServer): void => {
     onIssue(null);
     setLast(null);
@@ -140,14 +243,14 @@ export function useDiscordListing(
         if (end === "attempt_failed") return;
         setAgain(null);
         if (end === "failed") refuse("Couldn't open Discord. Try again.");
-        else void read.refetch();
+        else void query.refetch();
       },
     });
   };
-  const target = servers.find(({ serverId }) => serverId === picking?.serverId);
-  return {
+  const listing: DiscordListing = {
     servers,
-    waits: list.waiting.filter((wait) => wait.for === "admin"),
+    answered: query.data !== undefined,
+    waits: waiting.filter((wait) => wait.for === "admin"),
     ...openWork({
       connect,
       again,
@@ -156,49 +259,25 @@ export function useDiscordListing(
       startedOver: () => setAgain(null),
     }),
     joined: joinedServer(servers, last),
-    busy: connect.busy || disconnecting.isPending,
+    arrived: joinedServer(servers, lastNew)?.serverId ?? null,
+    busy: connect.busy || disconnecting.isPending || own.busy,
     addBot,
     allowAgain,
     cancelWait: (wait) => void connect.remove(wait, wait.id),
     leaving,
     disconnect: async ({ install }) => {
+      if (environmentId === null) return;
       onIssue(null);
       const state = await disconnecting
         .mutateAsync({ environmentId, installs: [install] })
         .catch(() => refuse("Couldn't disconnect. Try again."));
       if (state === "ending") setLeaving(install.installKey);
     },
-    picker: {
-      open: picking !== null && bots.data !== undefined,
-      onOpenChange: (open) => {
-        if (!open) setPicking(null);
-      },
-      bots: (bots.data ?? []).filter(
-        (bot) => target === undefined || !answersIn(target, bot),
-      ),
-      onPick: (bot) => {
-        setAgain(null);
-        setLast({
-          bot,
-          before: servers
-            .filter((server) => answersIn(server, bot))
-            .map(({ serverId }) => serverId),
-        });
-        const { taskId, botOwnerKey, botChatId, title } = bot;
-        connect.add({
-          bot: { taskId, botOwnerKey, botChatId },
-          botName: title,
-          server: target ?? null,
-          rowId: null,
-          name: null,
-        });
-      },
-      onNewBot: () => {
-        closeSystemOverlay();
-        openNewEpic();
-      },
-    },
+    account: own.account,
+    unlink: own.unlink,
+    picker,
   };
+  return { kind: "servers", listing };
 }
 
 interface WorkFacts {
@@ -246,7 +325,10 @@ function trip(
   view: ReturnView,
   begun: string | null,
 ): DiscordListing["trip"] {
-  const serverId = view.discord?.serverId ?? begun;
+  const there = args.servers.find(
+    ({ install }) => install.installKey === view.discordInstall,
+  );
+  const serverId = view.discord?.serverId ?? there?.serverId ?? begun;
   return {
     view,
     serverId,

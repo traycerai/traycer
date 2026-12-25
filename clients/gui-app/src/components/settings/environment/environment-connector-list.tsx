@@ -28,7 +28,8 @@ import {
   ConnectorTile,
 } from "./connector-list-row";
 import { DiscordBotPicker } from "./discord-bot-picker";
-import { DISCORD, type DiscordListing } from "./discord-connection-model";
+import { DISCORD, type DiscordShown } from "./discord-connection-model";
+import { DiscordUnread } from "./discord-connection-row";
 import { discordEntryRows } from "./discord-entries";
 import {
   ConnectorsToAdd,
@@ -106,7 +107,6 @@ export function EnvironmentConnectorList(props: {
 }): ReactNode {
   const { page, search } = props;
   const { environmentId } = page;
-  /** Null where bots don't join Discord servers, and Discord is one row. */
   const discord = useDiscordListing(page, props.services);
   const [category, setCategory] = useState<ConnectorCategory>(null);
   /** The connectors this visit has connected or tried to, the latest first. */
@@ -118,7 +118,7 @@ export function EnvironmentConnectorList(props: {
   const entries = [
     githubEntry(props.github, page),
     ...props.listings.flatMap((listing) =>
-      discord !== null && listing.key === DISCORD
+      discord.kind !== "ordinary" && listing.key === DISCORD
         ? discordEntries(listing, discord, page)
         : listingEntry(listing, page, {
             attempt: page.canEdit
@@ -203,9 +203,9 @@ export function EnvironmentConnectorList(props: {
           onAddCustom={props.onAddCustom}
         />
       ) : null}
-      {discord === null || !page.canEdit ? null : (
-        <DiscordBotPicker picker={discord.picker} />
-      )}
+      {discord.kind === "servers" && page.canEdit ? (
+        <DiscordBotPicker picker={discord.listing.picker} />
+      ) : null}
     </>
   );
 }
@@ -345,21 +345,50 @@ function listingEntry(
 /** Discord's servers, or its tile while there are none. */
 function discordEntries(
   listing: ConnectorListing,
-  discord: DiscordListing,
+  discord: Exclude<DiscordShown, { readonly kind: "ordinary" }>,
   page: ConnectorListPage,
 ): readonly Entry[] {
+  const servers = discord.kind === "servers" ? discord.listing.servers : [];
   const shared = {
     connector: DISCORD,
     name: listing.name,
     category: serviceCategory(DISCORD),
-    words: [...listing.words, ...discord.servers.map((server) => server.name)],
-    connect:
-      page.canEdit && page.environmentId !== null
-        ? () => discord.addBot(null)
-        : null,
+    words: [...listing.words, ...servers.map((server) => server.name)],
+    connect: null,
   };
-  const rows = discordEntryRows(discord, page);
-  if (rows.length === 0) return [{ ...shared, key: DISCORD, row: null }];
+  if (discord.kind === "unread")
+    return [
+      {
+        ...shared,
+        key: DISCORD,
+        row: {
+          rank: SETTLED,
+          connecting: false,
+          connected: false,
+          attempted: false,
+          content: (
+            <DiscordUnread fetching={discord.fetching} retry={discord.retry} />
+          ),
+        },
+      },
+    ];
+  const { addBot, answered } = discord.listing;
+  const rows = discordEntryRows(discord.listing, page);
+  // It has a server, so it is no tile. Which one isn't known yet.
+  if (rows.length === 0 && !answered && listing.standing !== "absent")
+    return [];
+  if (rows.length === 0)
+    return [
+      {
+        ...shared,
+        key: DISCORD,
+        row: null,
+        connect:
+          page.canEdit && page.environmentId !== null
+            ? (opener) => addBot(null, opener)
+            : null,
+      },
+    ];
   return rows.map(({ key, needsThePerson, ...row }) => ({
     ...shared,
     key,

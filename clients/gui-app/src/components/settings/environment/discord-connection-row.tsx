@@ -202,6 +202,30 @@ export function DiscordTrip(props: {
   );
 }
 
+/** Nobody knows which servers there are. */
+export function DiscordUnread(props: {
+  readonly fetching: boolean;
+  readonly retry: () => void;
+}): ReactNode {
+  return (
+    <DiscordRowHead
+      tone="failed"
+      line="Couldn't load Discord."
+      menu={null}
+      next={
+        <Button
+          type="button"
+          variant="outline"
+          disabled={props.fetching}
+          onClick={props.retry}
+        >
+          Retry
+        </Button>
+      }
+    />
+  );
+}
+
 export function DiscordWaitRow(props: {
   readonly wait: DiscordWaitingBot;
   readonly discord: DiscordListing;
@@ -329,6 +353,7 @@ interface DiscordQuestion {
 
 function DiscordServerMenu(props: DiscordServerProps): ReactNode {
   const { server, discord, page } = props;
+  const { account } = discord;
   const environment = useKnownConfigurationName();
   const personal = useConfigurationIsPersonal();
   /** Stays as it was asked while its dialog closes. */
@@ -351,10 +376,29 @@ function DiscordServerMenu(props: DiscordServerProps): ReactNode {
                   label: "Add a bot",
                   opensPanel: false,
                   destructive: false,
-                  onSelect: () => discord.addBot(server.serverId),
+                  onSelect: (opener: HTMLElement) =>
+                    discord.addBot(server.serverId, opener),
                 },
               ]
             : []),
+          ...(account === null
+            ? []
+            : [
+                {
+                  label: `Unlink ${account}`,
+                  opensPanel: false,
+                  destructive: false,
+                  onSelect: (opener: HTMLElement) =>
+                    ask({
+                      title: `Unlink ${account} from Discord?`,
+                      costs:
+                        "You can’t allow or deny in Discord until you connect it again.",
+                      answer: "Unlink",
+                      confirmed: discord.unlink,
+                      opener,
+                    }),
+                },
+              ]),
           ...(page.canEdit
             ? [
                 {

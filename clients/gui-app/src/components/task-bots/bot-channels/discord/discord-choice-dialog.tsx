@@ -21,6 +21,10 @@ export function DiscordChoiceDialog(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly title: string;
+  /** What it was opened from. */
+  readonly returnFocusTo: HTMLElement | null;
+  /** In place of the list until its choices are read. */
+  readonly unread: ReactNode;
   readonly choices: readonly DiscordChoice[];
   readonly other: {
     readonly name: string;
@@ -39,29 +43,32 @@ export function DiscordChoiceDialog(props: {
       <DialogContent
         className="sm:max-w-md"
         showCloseButton={false}
+        returnFocusTo={props.returnFocusTo}
         aria-describedby={undefined}
       >
         <DialogTitle size="lg">{props.title}</DialogTitle>
-        <ul className="flex min-w-0 flex-col divide-y divide-border rounded-lg border">
-          {props.choices.map((choice) => (
-            <li key={choice.key} className="flex min-w-0">
+        {props.unread ?? (
+          <ul className="flex min-w-0 flex-col divide-y divide-border rounded-lg border">
+            {props.choices.map((choice) => (
+              <li key={choice.key} className="flex min-w-0">
+                <ChoiceRow
+                  mark={choice.mark}
+                  name={choice.name}
+                  end={<ChevronRight aria-hidden />}
+                  onPick={pick(choice.onPick)}
+                />
+              </li>
+            ))}
+            <li className="flex min-w-0">
               <ChoiceRow
-                mark={choice.mark}
-                name={choice.name}
-                end={<ChevronRight aria-hidden />}
-                onPick={pick(choice.onPick)}
+                mark={<Plus aria-hidden />}
+                name={other.name}
+                end={other.external ? <ArrowUpRight aria-hidden /> : null}
+                onPick={pick(other.onPick)}
               />
             </li>
-          ))}
-          <li className="flex min-w-0">
-            <ChoiceRow
-              mark={<Plus aria-hidden />}
-              name={other.name}
-              end={other.external ? <ArrowUpRight aria-hidden /> : null}
-              onPick={pick(other.onPick)}
-            />
-          </li>
-        </ul>
+          </ul>
+        )}
         <div className="flex justify-end">
           <DialogClose asChild>
             <Button type="button" variant="ghost">
@@ -102,6 +109,7 @@ function ChoiceRow(props: {
 export function DiscordServerDialog(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly returnFocusTo: HTMLElement | null;
   readonly servers: readonly DiscordServer[];
   /** Null for a server that is not connected yet. */
   readonly onPick: (server: DiscordServer | null) => void;
@@ -111,6 +119,8 @@ export function DiscordServerDialog(props: {
       open={props.open}
       onOpenChange={props.onOpenChange}
       title="Which server?"
+      returnFocusTo={props.returnFocusTo}
+      unread={null}
       choices={props.servers.map((server) => ({
         key: server.serverId,
         mark: <ServerInitial name={server.name} />,

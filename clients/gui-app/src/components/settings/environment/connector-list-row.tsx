@@ -258,7 +258,8 @@ export function ConnectorMenu(props: {
                 if (trigger.current !== null) item.onSelect(trigger.current);
               }}
             >
-              {item.label}
+              {/* A person's name can be longer than a phone is wide. */}
+              <span className="min-w-0 wrap-anywhere">{item.label}</span>
             </DropdownMenuItem>
           </Fragment>
         ))}

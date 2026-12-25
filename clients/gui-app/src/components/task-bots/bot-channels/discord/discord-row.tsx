@@ -44,7 +44,8 @@ export interface DiscordRow {
   /** Adds the bot under another name than its own. */
   readonly addAs: (name: string) => void;
   readonly leave: () => void;
-  readonly anotherServer: () => void;
+  /** `menu` gets focus back once a server is picked. */
+  readonly anotherServer: (menu: HTMLElement | null) => void;
   readonly remove: () => Promise<void>;
 }
 
@@ -274,6 +275,8 @@ function DiscordRowEnd(props: DiscordRowProps): ReactNode {
   const phone = useBotEditorSheet();
   const [asking, setAsking] = useState(false);
   const end = useRef<HTMLDivElement>(null);
+  const menuButton = (): HTMLElement | null =>
+    end.current?.querySelector("button") ?? null;
   if (!menu && !leaves) return null;
   return (
     <div ref={end} className="-mr-1.5 -ml-1 flex items-center">
@@ -292,7 +295,7 @@ function DiscordRowEnd(props: DiscordRowProps): ReactNode {
               external: false,
               destructive: false,
               disabled: props.locked || row.busy,
-              onSelect: row.anotherServer,
+              onSelect: () => row.anotherServer(menuButton()),
             },
             {
               icon: null,
@@ -322,7 +325,7 @@ function DiscordRowEnd(props: DiscordRowProps): ReactNode {
         onOpenChange={setAsking}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          end.current?.querySelector("button")?.focus();
+          menuButton()?.focus();
         }}
         title={`Remove ${botName} from Discord?`}
         description={`It stops answering in ${row.server ?? "Discord"}. Its messages there stay. Where people wrote its name, Discord shows @unknown-role.`}

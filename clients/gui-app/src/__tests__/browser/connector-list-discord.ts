@@ -7,7 +7,11 @@ import type {
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
-import { DISCORD_ADMIN_LINK_USER_PATH } from "@traycer/protocol/environment/connector-discord-pages";
+import {
+  DISCORD_ACCOUNT_USER_PATH,
+  DISCORD_ADMIN_LINK_USER_PATH,
+  type DiscordAccount,
+} from "@traycer/protocol/environment/connector-discord-pages";
 import type {
   DiscordBot,
   DiscordBotAdd,
@@ -55,6 +59,8 @@ export class ConnectorListDiscord {
   /** False on a server that puts no bots into Discord servers. */
   served = false;
   bots: readonly ConnectorEditableBot[] = BOTS;
+  /** The person's own account in Discord. */
+  account: DiscordAccount = { linked: false, name: null };
   /** Discord takes its time with a disconnect. */
   slow = false;
   /** Discord refuses every later add for this reason. */
@@ -199,11 +205,17 @@ export class ConnectorListDiscord {
     }
   }
 
-  /** The website's part: the message to a server's admin. */
+  /** The sign-in service's part: the message to an admin, and the account. */
   respond({
+    method,
     url,
   }: EnvironmentTransportRequest): EnvironmentTransportAnswer | null {
-    if (new URL(url).pathname !== DISCORD_ADMIN_LINK_USER_PATH) return null;
+    const { pathname } = new URL(url);
+    if (pathname === DISCORD_ACCOUNT_USER_PATH) {
+      if (method === "DELETE") this.account = { linked: false, name: null };
+      return jsonEnvironmentAnswer(this.account);
+    }
+    if (pathname !== DISCORD_ADMIN_LINK_USER_PATH) return null;
     const link = "https://traycer.invalid/discord/add/fixture";
     return jsonEnvironmentAnswer({
       url: link,
@@ -218,7 +230,9 @@ export class ConnectorListDiscord {
     environmentId: string,
   ): BotConnectorSettingsResult | null {
     if (request.op === "bots.list")
-      return { kind: "ok", answer: { op: request.op, bots: this.bots } };
+      return this.failing === request.op
+        ? { kind: "unavailable" }
+        : { kind: "ok", answer: { op: request.op, bots: this.bots } };
     if (!request.op.startsWith("discord.")) return null;
     if (request.op !== "discord.servers") this.calls.push(request.op);
     if (this.failing === request.op) return { kind: "unavailable" };

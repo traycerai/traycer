@@ -15,7 +15,10 @@ export const DISCORD = "discord";
 
 /** Discord in the Connectors list, with a row for each server. */
 export interface DiscordListing {
+  /** Empty until they are read. */
   readonly servers: readonly DiscordServer[];
+  /** False until the first answer about the servers. */
+  readonly answered: boolean;
   /** The bots that wait for a server's admin to let Traycer in. */
   readonly waits: readonly DiscordWaitingBot[];
   /** The open trip to Discord's page. Its server is null while it is a new one. */
@@ -44,10 +47,15 @@ export interface DiscordListing {
     /** Discord's reason, where it did not take the bot. */
     readonly refused: string | null;
   } | null;
+  /** The server that the new one's row goes on as. */
+  readonly arrived: string | null;
   /** A write is on its way, so no other may start. */
   readonly busy: boolean;
-  /** Asks which bot to add, to a new server where `serverId` is null. */
-  readonly addBot: (serverId: string | null) => void;
+  /**
+   * Asks which bot to add, to a new server where `serverId` is null. `opener`
+   * gets focus back.
+   */
+  readonly addBot: (serverId: string | null, opener: HTMLElement) => void;
   /** Goes to Discord's page for a server that has to let Traycer in again. */
   readonly allowAgain: (server: DiscordServer) => void;
   readonly cancelWait: (wait: DiscordWaitingBot) => void;
@@ -55,15 +63,35 @@ export interface DiscordListing {
   readonly leaving: string | null;
   /** Resolves once the write has settled, whatever came of it. */
   readonly disconnect: (server: DiscordServer) => Promise<void>;
+  /** What to call the person's own Discord account. Null: none is linked. */
+  readonly account: string | null;
+  /** Unlinks it. Resolves once the write has settled, whatever came of it. */
+  readonly unlink: () => Promise<void>;
   /** "Add a bot to Discord". */
   readonly picker: {
     readonly open: boolean;
     readonly onOpenChange: (open: boolean) => void;
-    readonly bots: readonly ConnectorEditableBot[];
+    readonly opener: HTMLElement | null;
+    /** Null until they are read. */
+    readonly bots: readonly ConnectorEditableBot[] | null;
+    /** Reads them again. Null unless that failed. */
+    readonly retry: (() => void) | null;
     readonly onPick: (bot: ConnectorEditableBot) => void;
     readonly onNewBot: () => void;
   };
 }
+
+/** How the list draws Discord. */
+export type DiscordShown =
+  /** In one ordinary row: this server puts no bots into Discord servers. */
+  | { readonly kind: "ordinary" }
+  /** Nobody knows which servers there are. */
+  | {
+      readonly kind: "unread";
+      readonly fetching: boolean;
+      readonly retry: () => void;
+    }
+  | { readonly kind: "servers"; readonly listing: DiscordListing };
 
 export type DiscordPickedBot = ConnectorBotKey & { readonly title: string };
 

@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { useOpenLink } from "@/lib/links/open-link";
 
 /**
- * Who asked for what a request is about, where somebody did outside:
+ * Who asked for what a request is about, where somebody did in Discord:
  * "Priya K asked for it in #web", which opens the message there.
  */
 export function RequestAsker(props: {
@@ -18,7 +18,7 @@ export function RequestAsker(props: {
   readonly messageId: string | null;
 }): ReactNode {
   const ask = useOutsideAsk(props.messageId);
-  if (ask === null) return null;
+  if (ask?.sender.provider !== "discord") return null;
   const { place, sender } = ask;
   const { kind, url } = place;
   const where = placeName(

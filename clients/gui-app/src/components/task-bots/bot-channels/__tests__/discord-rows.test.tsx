@@ -243,6 +243,7 @@ function waitingAtDiscord(): ReturnView {
     line: null,
     workspace: null,
     asksForEvents: false,
+    discordInstall: null,
     discord: {
       bot: BOT,
       waitingId: ROW_ID,
@@ -581,6 +582,26 @@ describe("a bot's row for a server", () => {
               name: "Discord settings",
             }),
       ),
+    );
+  });
+
+  it("gives the keyboard back to the menu that asked for another server", async () => {
+    const { server } = discordWith(
+      [
+        discordServer("1", "Alpha", [botThere({})]),
+        discordServer("2", "Beta", []),
+      ],
+      [],
+    );
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await chooseFromMore(user, "Add to another server");
+    const asked = await screen.findByRole("dialog", { name: "Which server?" });
+    await user.click(within(asked).getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(buttonNamed("More for Discord")),
     );
   });
 

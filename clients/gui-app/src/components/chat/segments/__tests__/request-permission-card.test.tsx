@@ -867,6 +867,7 @@ describe("RequestPermissionCard for something asked for outside", () => {
 
   /** An open request that answers what Priya K wrote, or did, in #web. */
   function openAskedOutside(asked: {
+    readonly provider: "discord" | "slack";
     readonly url: string | null;
     readonly note: ExternalMessageNote | null;
   }): void {
@@ -880,7 +881,7 @@ describe("RequestPermissionCard for something asked for outside", () => {
           message: {
             kind: "external",
             content: { type: "doc", content: [] },
-            sender: { displayName: "Priya K", provider: "discord" },
+            sender: { displayName: "Priya K", provider: asked.provider },
             replyable: true,
             late: false,
             place: {
@@ -915,7 +916,7 @@ describe("RequestPermissionCard for something asked for outside", () => {
   }
 
   it("says who asked and where, and opens the message there", () => {
-    openAskedOutside({ url: PAGE, note: null });
+    openAskedOutside({ provider: "discord", url: PAGE, note: null });
 
     expect(asker()).toBe("Priya K asked for it in #web");
     fireEvent.click(press("#web"));
@@ -923,14 +924,24 @@ describe("RequestPermissionCard for something asked for outside", () => {
   });
 
   it("names the place without a link where the message has none", () => {
-    openAskedOutside({ url: null, note: null });
+    openAskedOutside({ provider: "discord", url: null, note: null });
 
     expect(asker()).toBe("Priya K asked for it in #web");
     expect(screen.queryByRole("button", { name: "#web" })).toBeNull();
   });
 
   it("says nobody asked where the bot was only told that something happened", () => {
-    openAskedOutside({ url: PAGE, note: { kind: "added" } });
+    openAskedOutside({
+      provider: "discord",
+      url: PAGE,
+      note: { kind: "added" },
+    });
+
+    expect(screen.queryByText(/asked for it/)).toBeNull();
+  });
+
+  it("leaves the card of a request from Slack as it was", () => {
+    openAskedOutside({ provider: "slack", url: PAGE, note: null });
 
     expect(screen.queryByText(/asked for it/)).toBeNull();
   });

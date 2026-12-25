@@ -6,13 +6,22 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
-import { DISCORD_ADMIN_LINK_USER_PATH } from "@traycer/protocol/environment/connector-discord-pages";
+import type {
+  EnvironmentTransportAnswer,
+  EnvironmentTransportRequest,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  DISCORD_ACCOUNT_USER_PATH,
+  DISCORD_ADMIN_LINK_USER_PATH,
+} from "@traycer/protocol/environment/connector-discord-pages";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { ConnectorListDiscord } from "@/__tests__/browser/connector-list-discord";
 import {
   BotConnectorSettingsClientContext,
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
   discordPage,
@@ -29,6 +38,7 @@ import {
   choose,
   connectorsNamed,
   isTile,
+  menuOf,
   offeredBy,
   rowButton,
   standingOf,
@@ -61,6 +71,10 @@ type DiscordWrite = Extract<
 
 class DiscordClient implements BotConnectorSettingsClient {
   readonly writes: DiscordWrite[] = [];
+  private held: {
+    readonly op: BotConnectorSettingsRequest["op"];
+    readonly released: Promise<void>;
+  } | null = null;
 
   constructor(private readonly discord: ConnectorListDiscord) {}
 
@@ -72,7 +86,22 @@ class DiscordClient implements BotConnectorSettingsClient {
     return () => undefined;
   }
 
-  send(
+  /** While something is held, the page's reads never all settle. */
+  get holds(): boolean {
+    return this.held !== null;
+  }
+
+  /** Leaves every `op` unanswered until the returned release. */
+  hold(op: BotConnectorSettingsRequest["op"]): () => void {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.held = { op, released: promise };
+    return () => {
+      this.held = null;
+      resolve();
+    };
+  }
+
+  async send(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     if (
@@ -81,19 +110,32 @@ class DiscordClient implements BotConnectorSettingsClient {
       request.op === "discord.disconnect"
     )
       this.writes.push(request);
-    return Promise.resolve(
-      this.discord.answer(request, "env-a") ?? { kind: "not_found" },
-    );
+    if (this.held?.op === request.op) await this.held.released;
+    return this.discord.answer(request, "env-a") ?? { kind: "not_found" };
   }
 }
 
 let discord: ConnectorListDiscord;
+let client: DiscordClient;
+/** The unlinks that were sent, by the environment each one names. */
+let unlinks: (string | null)[];
+/** What answers an unlink in place of `discord`. */
+let unlinkAnswer: EnvironmentTransportAnswer | null;
+/** What the page's read of all services says about Discord. */
+let summary: Pick<EnvironmentConnectorSummary, "events" | "actionSnapshot">;
 
 beforeEach(() => {
+  summary = {
+    events: { status: "disconnected", installs: [] },
+    actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+  };
   resetDiscordPage();
+  unlinks = [];
+  unlinkAnswer = null;
   useBotSettingsDialogStore.setState({ target: null, pendingUsage: null });
   discord = new ConnectorListDiscord();
   discord.served = true;
+  client = new DiscordClient(discord);
 });
 
 /** What Traycer has a person send to a server's admin. */
@@ -113,8 +155,7 @@ async function mountPage(role: "editor" | "viewer"): Promise<DiscordClient> {
         {
           catalogueId: "discord",
           tools: null,
-          events: { status: "disconnected", installs: [] },
-          actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+          ...summary,
         },
       ],
     }),
@@ -127,16 +168,68 @@ async function mountPage(role: "editor" | "viewer"): Promise<DiscordClient> {
       expiresAtMs: Date.now() + 86_400_000,
     }),
   }));
-  const client = new DiscordClient(discord);
+  const account = (request: EnvironmentTransportRequest) => {
+    const answer = discord.respond(request);
+    if (answer === null) throw new Error("Discord answers for the account");
+    return answer;
+  };
+  harness.cloudResponses.set(`GET ${DISCORD_ACCOUNT_USER_PATH}`, account);
+  harness.cloudResponses.set(
+    `DELETE ${DISCORD_ACCOUNT_USER_PATH}`,
+    (request) => {
+      unlinks.push(new URL(request.url).searchParams.get("environmentId"));
+      return unlinkAnswer ?? account(request);
+    },
+  );
+  // Else a failed read is tried again in real time.
+  harness.queryClient.setQueryDefaults(["bot-connector-settings"], {
+    retryDelay: 0,
+  });
   render(
     <BotConnectorSettingsClientContext value={client}>
       <EnvironmentMcpServersPage />
     </BotConnectorSettingsClientContext>,
     { wrapper: harness.Wrapper },
   );
-  await waitFor(() => expect(connectorsNamed("Discord")).not.toEqual([]));
-  await settled(harness);
+  await screen.findByRole("region", { name: "Connectors" });
+  if (!client.holds) await settled(harness);
   return client;
+}
+
+function isTinted(row: HTMLElement): boolean {
+  return row.classList.contains("connector-row-connected");
+}
+
+/** A trip to Discord's page that didn't go through. */
+function failedTrip(
+  about: Partial<Pick<ReturnView, "discord" | "discordInstall">>,
+): ReturnView {
+  return {
+    github: false,
+    key: "discord",
+    name: "Discord",
+    catalogueId: "discord",
+    phase: 1,
+    state: { kind: "failed" },
+    busy: false,
+    doing: null,
+    failure: { code: "cancelled", reason: null, approvalUrl: null },
+    browserFailed: false,
+    second: false,
+    cancelling: false,
+    exhausted: false,
+    copyLimit: false,
+    line: null,
+    workspace: null,
+    asksForEvents: false,
+    discord: null,
+    discordInstall: null,
+    ...about,
+  };
+}
+
+async function opened(name: string): Promise<HTMLElement> {
+  return screen.findByRole("dialog", { name });
 }
 
 /** The lines of Discord's rows, in order. None while it is only a tile. */
@@ -159,7 +252,9 @@ async function pickBot(title: string): Promise<void> {
   const dialog = await screen.findByRole("dialog", {
     name: "Add a bot to Discord",
   });
-  await userEvent.click(within(dialog).getByRole("button", { name: title }));
+  await userEvent.click(
+    await within(dialog).findByRole("button", { name: title }),
+  );
 }
 
 /** Discord's page has put Traycer into `server`, and the person is back. */
@@ -220,26 +315,7 @@ describe("connecting Discord from the list", () => {
     await pickBot("Checkout Reviewer");
     await waitFor(() => expect(discordPage.starts).toHaveLength(1));
     const { trip } = discordPage.starts[0];
-    discordPage.attempt = {
-      github: false,
-      key: "discord",
-      name: "Discord",
-      catalogueId: "discord",
-      phase: 1,
-      state: { kind: "failed" },
-      busy: false,
-      doing: null,
-      failure: { code: "cancelled", reason: null, approvalUrl: null },
-      browserFailed: false,
-      second: false,
-      cancelling: false,
-      exhausted: false,
-      copyLimit: false,
-      line: null,
-      workspace: null,
-      asksForEvents: false,
-      discord: trip,
-    };
+    discordPage.attempt = failedTrip({ discord: trip });
     act(() => discordPage.starts[0].onEnd("attempt_failed"));
 
     const row = connectorsNamed("Discord")[0];
@@ -295,6 +371,167 @@ describe("connecting Discord from the list", () => {
   });
 });
 
+describe("Discord while its servers aren't read", () => {
+  it("says that they couldn't be loaded, and Retry reads them again", async () => {
+    discord.join(ACME, 2, {});
+    discord.fail("discord.servers");
+    await mountPage("editor");
+
+    const row = await rowSaying("Couldn't load Discord.");
+    expect(offeredBy(row)).toEqual(["Retry"]);
+    const answer = client.hold("discord.servers");
+    choose(row, "Retry");
+    await waitFor(() =>
+      expect(rowButton(row, "Retry")?.hasAttribute("disabled")).toBe(true),
+    );
+    discord.fail(null);
+    answer();
+
+    await rowSaying("Connected · Acme HQ · 2 bots");
+  });
+
+  it("is no tile where a server is connected, and then that server's row", async () => {
+    discord.join(ACME, 2, {});
+    const installKey = "11111111-1111-4111-8111-111111111111";
+    summary = {
+      events: {
+        status: "connected",
+        installs: [
+          {
+            id: installKey,
+            environmentId: "env-a",
+            provider: "discord",
+            vendorAccountId: null,
+            vendorAccountLabel: null,
+            botAddress: null,
+            status: "connected",
+            statusReason: null,
+          },
+        ],
+      },
+      actionSnapshot: {
+        tools: null,
+        install: {
+          installKey,
+          ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
+          credentialRevision: 7,
+        },
+      },
+    };
+    const answer = client.hold("discord.servers");
+    await mountPage("editor");
+
+    expect(connectorsNamed("Discord")).toEqual([]);
+    answer();
+
+    await rowSaying("Connected · Acme HQ · 2 bots");
+  });
+
+  it("asks which bot as soon as they are, after an earlier press", async () => {
+    const answer = client.hold("discord.servers");
+    await mountPage("editor");
+
+    choose(connectorsNamed("Discord")[0], "Connect");
+    const dialog = await opened("Add a bot to Discord");
+    within(dialog).getByText("Loading bots");
+    answer();
+
+    await pickBot("Checkout Reviewer");
+    await waitFor(() => expect(discordPage.starts).toHaveLength(1));
+  });
+});
+
+describe("the bots to add to Discord", () => {
+  it("can be read again where that failed, from the question itself", async () => {
+    discord.fail("bots.list");
+    await mountPage("editor");
+
+    choose(connectorsNamed("Discord")[0], "Connect");
+    const dialog = await opened("Add a bot to Discord");
+    await within(dialog).findByText("Couldn't load bots.");
+    discord.fail(null);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Retry" }),
+    );
+
+    await pickBot("Checkout Reviewer");
+    await waitFor(() => expect(discordPage.starts).toHaveLength(1));
+  });
+
+  const ONE = "Connected · Acme HQ · 1 bot";
+
+  /** Presses `answer` in the question that the row's "⋯" asks. */
+  async function answerFromMenu(answer: string): Promise<void> {
+    await mountPage("editor");
+    choose(await rowSaying(ONE), "Add a bot");
+    const dialog = await opened("Add a bot to Discord");
+    await userEvent.click(
+      await within(dialog).findByRole("button", { name: answer }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+
+  it.each([
+    ["Cancel", "Cancel", null, ONE],
+    ["a bot", "Release Notes", null, "Connected · Acme HQ · 2 bots"],
+    [
+      "a bot whose name is taken",
+      "Release Notes",
+      "name_taken" as const,
+      "Acme HQ already has @Release Notes",
+    ],
+  ])("give focus back to the menu after %s", async (_, answer, no, line) => {
+    discord.join(ACME, 1, {});
+    discord.refusal = no;
+    await answerFromMenu(answer);
+
+    await rowSaying(line);
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe(
+        "More for Discord",
+      ),
+    );
+  });
+
+  it("leave focus in the row when the add fails", async () => {
+    discord.join(ACME, 1, {});
+    discord.fail("discord.add");
+    await answerFromMenu("Release Notes");
+
+    const row = await rowSaying("Couldn't add it. Try again.");
+    await waitFor(() =>
+      expect(row.contains(document.activeElement)).toBe(true),
+    );
+  });
+});
+
+describe("the green of a server's row", () => {
+  it.each([
+    ["shows a bot that went in", null, "Connected · Acme HQ · 2 bots", true],
+    [
+      "is left out for a bot that Discord refused",
+      "refused",
+      "Acme HQ already has @Release Notes",
+      false,
+    ],
+    [
+      "is left out for an add that failed",
+      "failed",
+      "Couldn't add it. Try again.",
+      false,
+    ],
+  ])("%s", async (_, end, line, tinted) => {
+    discord.join(ACME, 1, {});
+    if (end === "refused") discord.refusal = "name_taken";
+    if (end === "failed") discord.fail("discord.add");
+    await mountPage("editor");
+    choose(await rowSaying("Connected · Acme HQ · 1 bot"), "Add a bot");
+    await pickBot("Release Notes");
+
+    expect(isTinted(await rowSaying(line))).toBe(tinted);
+  });
+});
+
 describe("a server that Traycer was removed from", () => {
   it("gets every bot back that it had, after one trip to its own page", async () => {
     discord.join(ACME, 3, {});
@@ -340,6 +577,22 @@ describe("a server whose bots answer as Traycer", () => {
   });
 });
 
+describe("a trip that was open when Settings closed", () => {
+  it("is in its server's row, not in one of its own", async () => {
+    discord.join(ACME, 2, { answersAsTraycer: true });
+    discordPage.attempt = failedTrip({
+      discordInstall: "66666666-0000-4000-8000-000000000001",
+    });
+    await mountPage("editor");
+
+    await waitFor(() => expect(standings()).toHaveLength(1));
+    expect(offeredBy(connectorsNamed("Discord")[0])).toEqual([
+      "Try again",
+      "Dismiss",
+    ]);
+  });
+});
+
 describe("disconnecting one of two servers", () => {
   beforeEach(() => {
     discord.join(ACME, 2, {});
@@ -382,6 +635,88 @@ describe("disconnecting one of two servers", () => {
     confirmDisconnect();
 
     expect(offeredBy(await rowSaying("Leaving Acme HQ"))).toEqual([]);
+  });
+});
+
+/** Discord's row once the person's own account has been read. */
+async function rowOffering(line: string, action: string): Promise<HTMLElement> {
+  const row = await rowSaying(line);
+  await waitForOffer(() => expect(menuOf(row)).toContain(action));
+  return row;
+}
+
+describe("the person's own Discord account", () => {
+  const THREE = "Connected · Acme HQ · 3 bots";
+
+  beforeEach(() => {
+    discord.join(ACME, 3, {});
+    discord.account = { linked: true, name: "Sam Rivera" };
+  });
+
+  it("is unlinked once they agree, and then not offered again", async () => {
+    await mountPage("editor");
+
+    const row = await rowOffering(THREE, "Unlink Sam Rivera");
+    expect(menuOf(row)).toEqual([
+      "Add a bot",
+      "Unlink Sam Rivera",
+      "Disconnect for Acme",
+    ]);
+    choose(row, "Unlink Sam Rivera");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Unlink Sam Rivera from Discord?",
+    });
+    within(dialog).getByText(
+      "You can’t allow or deny in Discord until you connect it again.",
+    );
+    expect(unlinks).toEqual([]);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Unlink" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(unlinks).toEqual(["env-a"]);
+    expect(menuOf(await rowSaying(THREE))).toEqual([
+      "Add a bot",
+      "Disconnect for Acme",
+    ]);
+  });
+
+  it("stays offered when the unlink fails", async () => {
+    unlinkAnswer = { status: 503, text: "{}" };
+    await mountPage("editor");
+
+    choose(await rowOffering(THREE, "Unlink Sam Rivera"), "Unlink Sam Rivera");
+    await userEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Unlink",
+      }),
+    );
+
+    await screen.findByText("Couldn't unlink. Try again.");
+    await rowOffering(THREE, "Unlink Sam Rivera");
+  });
+
+  it("has plain words where Discord gave no name", async () => {
+    discord.account = { linked: true, name: null };
+    await mountPage("editor");
+
+    choose(
+      await rowOffering(THREE, "Unlink your account"),
+      "Unlink your account",
+    );
+
+    await screen.findByRole("dialog", {
+      name: "Unlink your account from Discord?",
+    });
+  });
+
+  it("is all that a person who cannot change connectors is offered", async () => {
+    discord.lose(ACME);
+    await mountPage("viewer");
+
+    const row = await rowOffering("Removed from Acme HQ", "Unlink Sam Rivera");
+    expect(offeredBy(row)).toEqual(["Unlink Sam Rivera"]);
   });
 });
 

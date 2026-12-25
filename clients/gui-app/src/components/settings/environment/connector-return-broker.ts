@@ -235,6 +235,8 @@ export interface ReturnView {
   readonly asksForEvents: boolean;
   /** The server's lists don't have it. Null for a trip an earlier run of the app began. */
   readonly discord: DiscordTrip | null;
+  /** The install of the Discord server it is for. Null: the person picks one. */
+  readonly discordInstall: string | null;
 }
 
 type Attempt = ConnectorAttemptRecord;
@@ -990,7 +992,8 @@ class Connection {
     private readonly press: Omit<ConnectorPress, "target">,
     private readonly app: ConnectorRuntime,
   ) {
-    const { key, github } = subject;
+    const { key, github, origin } = subject;
+    const discord = origin.kind === "service" ? origin.discord : null;
     this.key = key;
     this.github = github;
     this.cloud = press.cloud;
@@ -1013,10 +1016,8 @@ class Connection {
       line: null,
       workspace: null,
       asksForEvents: false,
-      discord:
-        subject.origin.kind === "service"
-          ? (subject.origin.discord?.trip ?? null)
-          : null,
+      discord: discord?.trip ?? null,
+      discordInstall: discord?.server?.install.installKey ?? null,
     };
   }
   /** The trip's return link always names its first attempt. */

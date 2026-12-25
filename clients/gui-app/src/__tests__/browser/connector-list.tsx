@@ -152,6 +152,15 @@ const SCENES: Readonly<Record<string, () => void>> = {
     besideDiscord();
     discord.served = true;
   },
+  discordUnread: () => {
+    besideDiscord();
+    discord.fail("discord.servers");
+  },
+  discordBotsUnread: () => {
+    besideDiscord();
+    discord.served = true;
+    discord.fail("bots.list");
+  },
   discordNoBots: () => {
     besideDiscord();
     discord.served = true;
@@ -164,6 +173,18 @@ const SCENES: Readonly<Record<string, () => void>> = {
   discordThree: () => {
     besideDiscord();
     discord.join("Acme HQ", 3, {});
+    discord.account = { linked: true, name: "Sam Rivera" };
+  },
+  discordNoAccountName: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 3, {});
+    discord.account = { linked: true, name: null };
+  },
+  discordLongAccountName: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 3, {});
+    // Discord allows 32 letters.
+    discord.account = { linked: true, name: "W".repeat(32) };
   },
   discordTwoServers: () => {
     besideDiscord();

@@ -89,14 +89,16 @@ function serverRow(
   const { serverId } = server;
   const work = workIn(discord, serverId);
   const inTouch = connecting(discord, serverId);
-  // The row of a trip goes on as the server that the trip ended in.
-  const arrived = !coming && discord.joined?.serverId === serverId;
+  const refused =
+    discord.joined?.serverId === serverId && discord.joined.refused !== null;
+  const arrived = !coming && discord.arrived === serverId;
   return {
     key: arrived ? DISCORD : `${DISCORD}:${serverId}`,
     needsThePerson:
       work !== null || server.state === "removed" || server.answersAsTraycer,
     connecting: inTouch,
-    connected: discordStandsConnected(server),
+    // Green says that an add just went through.
+    connected: work === null && !refused && discordStandsConnected(server),
     attempted: inTouch,
     content: (
       <DiscordRowPart id={serverId}>

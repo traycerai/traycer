@@ -129,6 +129,9 @@ function DiscordStanding(props: {
   const { row, locked, onName } = props;
   const { attempt, button, status, suggestedName } = row.state;
   const line = props.look === "line";
+  // A line has its own warning sign in front.
+  const shown: ServiceRowStatus =
+    line && status.tone === "blocked" ? { ...status, tone: "plain" } : status;
   const code = useCodeEntry(attempt);
   if (code.view !== null)
     return (
@@ -140,7 +143,7 @@ function DiscordStanding(props: {
     <>
       <ServiceStatusLine
         id={undefined}
-        status={status}
+        status={shown}
         className={cn("flex-auto", line && "text-ui-sm text-foreground")}
       />
       {attempt === null ? null : (

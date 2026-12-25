@@ -546,6 +546,23 @@ function answer(
         kind: "ok",
         answer: { op: request.op, slackApp: slackApp() },
       };
+    case "standing.list":
+      return { kind: "ok", answer: { op: request.op, standing: [] } };
+    case "standing.allow": {
+      const { action, provider } = request.write;
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          row: {
+            provider,
+            action,
+            label: "Set up in Discord",
+            allowedBy: OWNER_ID,
+          },
+        },
+      };
+    }
     default:
       return { kind: "unavailable" };
   }

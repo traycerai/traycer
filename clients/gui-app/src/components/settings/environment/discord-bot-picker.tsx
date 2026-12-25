@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { usageBotKey } from "@traycer/protocol/environment/connector-usage";
 import { DiscordChoiceDialog } from "@/components/task-bots/bot-channels/discord/discord-choice-dialog";
+import { Button } from "@/components/ui/button";
+import { ConnectorLine } from "./connector-list-row";
 import type { DiscordListing } from "./discord-connection-model";
 import { UsageBotMascot } from "./usage-bot-mascot";
 
@@ -9,12 +11,15 @@ export function DiscordBotPicker(props: {
   readonly picker: DiscordListing["picker"];
 }): ReactNode {
   const { picker } = props;
+  const { bots, retry } = picker;
   return (
     <DiscordChoiceDialog
       open={picker.open}
       onOpenChange={picker.onOpenChange}
+      returnFocusTo={picker.opener}
       title="Add a bot to Discord"
-      choices={picker.bots.map((bot) => ({
+      unread={bots === null ? <BotsUnread retry={retry} /> : null}
+      choices={(bots ?? []).map((bot) => ({
         key: usageBotKey(bot),
         mark: <UsageBotMascot bot={bot} />,
         name: bot.title,
@@ -22,5 +27,29 @@ export function DiscordBotPicker(props: {
       }))}
       other={{ name: "New bot", external: false, onPick: picker.onNewBot }}
     />
+  );
+}
+
+function BotsUnread(props: { readonly retry: (() => void) | null }): ReactNode {
+  const { retry } = props;
+  return (
+    <div role="status" className="flex min-h-11 items-center gap-3 px-3 py-2.5">
+      {retry === null ? (
+        <ConnectorLine tone="busy">Loading bots</ConnectorLine>
+      ) : (
+        <>
+          <ConnectorLine tone="failed">Couldn't load bots.</ConnectorLine>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="ml-auto"
+            onClick={retry}
+          >
+            Retry
+          </Button>
+        </>
+      )}
+    </div>
   );
 }

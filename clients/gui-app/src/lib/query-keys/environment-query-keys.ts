@@ -24,6 +24,9 @@ export const environmentQueryKeys = {
       waiting.waitingId,
       waiting.botName,
     ] as const,
+  /** The person's own Discord account in one environment. */
+  discordAccount: (viewerId: string, environmentId: string | null) =>
+    ["environment", "discord-account", viewerId, environmentId] as const,
   /** The person's own GitHub link, which belongs to no environment. */
   githubPersonLink: (viewerId: string) =>
     ["environment", "github-person-link", viewerId] as const,

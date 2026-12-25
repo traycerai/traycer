@@ -56,6 +56,7 @@ function failedTrip(code: string): ReturnView {
     line: null,
     workspace: null,
     asksForEvents: false,
+    discordInstall: null,
     discord: null,
   };
 }

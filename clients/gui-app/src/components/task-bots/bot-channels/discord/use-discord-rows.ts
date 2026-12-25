@@ -39,11 +39,14 @@ type DiscordRowsRead =
       readonly retry: () => void;
     };
 
-function rowsRead(query: UseQueryResult<DiscordRead>): DiscordRowsRead {
-  const { data, isError, isFetching, refetch } = query;
+/** A read that failed stays so while it is tried again. */
+export function discordRowsRead(
+  query: UseQueryResult<DiscordRead>,
+): DiscordRowsRead {
+  const { data, isFetched, isFetching, refetch } = query;
   if (data === null) return { kind: "absent" };
   if (data !== undefined) return { kind: "answered" };
-  return isError
+  return isFetched
     ? { kind: "failed", fetching: isFetching, retry: () => void refetch() }
     : { kind: "loading" };
 }
@@ -57,6 +60,8 @@ export interface DiscordRows {
   readonly picker: {
     readonly open: boolean;
     readonly onOpenChange: (open: boolean) => void;
+    /** What it was opened from, where that goes away with the press. */
+    readonly returnFocusTo: HTMLElement | null;
     /** The connected servers that the bot has no row for. */
     readonly servers: readonly DiscordServer[];
     /** Null for a server that nobody has connected yet. */
@@ -165,6 +170,7 @@ export function useDiscordRows(args: {
   const connect = useDiscordConnect(environmentId, page);
   const openLink = useOpenLink();
   const [picking, setPicking] = useState(false);
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
   const { attempt, busy, work } = connect;
   const trip = tripOf(attempt, bot);
   const listed = listedIn(read);
@@ -239,7 +245,7 @@ export function useDiscordRows(args: {
     ({ serverId, state }) => state === "connected" && !held.has(serverId),
   );
   return {
-    read: rowsRead(query),
+    read: discordRowsRead(query),
     rows: entries.map((entry) => {
       const mine = workOn(entry);
       const onTrip = trip !== null && isRowOf(entry, trip);
@@ -278,9 +284,13 @@ export function useDiscordRows(args: {
         press: (pressed) => press(entry, pressed),
         addAs: (name) => connect.add(request(entry, name)),
         leave: () => void leave(entry),
-        anotherServer: () => {
-          if (servers.length === 0) addTo(null);
-          else setPicking(true);
+        anotherServer: (menu) => {
+          if (servers.length === 0) {
+            addTo(null);
+            return;
+          }
+          setOpener(menu);
+          setPicking(true);
         },
         remove: () => connect.remove(bot, entry.id),
       };
@@ -288,13 +298,18 @@ export function useDiscordRows(args: {
     tile: {
       busy,
       onPress: () => {
-        if (servers.length > 1) setPicking(true);
-        else addTo(servers.at(0) ?? null);
+        if (servers.length <= 1) {
+          addTo(servers.at(0) ?? null);
+          return;
+        }
+        setOpener(null);
+        setPicking(true);
       },
     },
     picker: {
       open: picking,
       onOpenChange: setPicking,
+      returnFocusTo: opener,
       servers,
       onPick: addTo,
     },

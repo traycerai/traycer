@@ -367,8 +367,9 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       return discord.answer(request) ?? { kind: "not_found" };
     };
     keptOutOf("discord", BOT, "removed");
-    mountBotLines(server, {});
+    const lines = mountBotLines(server, {});
     await screen.findByText("Removed from Acme HQ");
+    expect(lines.querySelectorAll(".lucide-circle-alert")).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Add again" }));
     act(() => {
