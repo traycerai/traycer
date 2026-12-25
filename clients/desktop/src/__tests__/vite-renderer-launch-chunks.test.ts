@@ -2,6 +2,7 @@
 
 import { build, loadConfigFromFile, normalizePath, type Rolldown } from "vite";
 import { describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,6 +14,12 @@ const DESKTOP_ROOT = path.resolve(
 const RENDERER_ROOT = path.join(DESKTOP_ROOT, "src", "renderer-shell");
 const RENDERER_APP = normalizePath(
   path.resolve(RENDERER_ROOT, "renderer-app.tsx"),
+);
+const TASK_PAGE = normalizePath(
+  path.resolve(
+    DESKTOP_ROOT,
+    "../gui-app/src/components/epic-tabs/epic-surface.tsx",
+  ),
 );
 const FIXTURE_ROOT = normalizePath(
   path.join(RENDERER_ROOT, "__launch_fixture__"),
@@ -56,6 +63,9 @@ describe("desktop renderer launch chunks", () => {
     const sharedB = file("shared-b.ts");
     const lazyA = file("lazy-a.ts");
     const lazyB = file("lazy-b.ts");
+    // Shared with a lazy feature, so the task page needs it from a file of
+    // its own.
+    const pagePart = file("page-part.ts");
     const modules = new Map<string, string>([
       [
         entry,
@@ -63,6 +73,7 @@ describe("desktop renderer launch chunks", () => {
 Reflect.set(globalThis, "launchLazy", {
   a: () => import(${JSON.stringify(lazyA)}),
   b: () => import(${JSON.stringify(lazyB)}),
+  page: () => import(${JSON.stringify(TASK_PAGE)}),
 });
 void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
       ],
@@ -81,7 +92,15 @@ void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
       ],
       [
         lazyB,
-        `import { b } from ${JSON.stringify(sharedB)}; Reflect.set(globalThis, "lazyB", b);`,
+        `import { b } from ${JSON.stringify(sharedB)}; import { part } from ${JSON.stringify(pagePart)}; Reflect.set(globalThis, "lazyB", [b, part]);`,
+      ],
+      [
+        pagePart,
+        'export const part = "part"; Reflect.set(globalThis, "pagePart", part);',
+      ],
+      [
+        TASK_PAGE,
+        `import { a } from ${JSON.stringify(sharedA)}; import { part } from ${JSON.stringify(pagePart)}; Reflect.set(globalThis, "taskPage", [a, part]);`,
       ],
     ]);
     const loaded = await loadConfigFromFile(
@@ -174,19 +193,32 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
     expect([sharedA, sharedB].every((id) => inClosure(appClosure, id))).toBe(
       true,
     );
-    expect([lazyA, lazyB].some((id) => inClosure(appClosure, id))).toBe(false);
+    expect(
+      [lazyA, lazyB, TASK_PAGE, pagePart].some((id) =>
+        inClosure(appClosure, id),
+      ),
+    ).toBe(false);
     const startup = new Set([appChunk, chunkFor(sharedA), chunkFor(sharedB)]);
     expect(startup.size).toBe(2);
     expect(chunkFor(sharedA)).not.toBe(appChunk);
 
     const index = outputs.find((output) => output.fileName === "index.html");
     if (index?.type !== "asset") throw new Error("Missing renderer HTML");
-    const hints =
-      String(index.source).match(/<link\b[^>]*rel="modulepreload"[^>]*>/g) ??
-      [];
-    expect(hints.join(" ")).toContain(`href="./${appChunk.fileName}"`);
-    for (const lazy of [lazyAChunk, lazyBChunk]) {
-      expect(hints.join(" ")).not.toContain(lazy.fileName);
-    }
+    const hints = [
+      ...String(index.source).matchAll(
+        /<link\b[^>]*rel="modulepreload"[^>]*href="\.\/([^"]+)"[^>]*>/g,
+      ),
+    ].map((match) => match[1]);
+    // The app and the task page, each file once and nothing that only another
+    // lazy feature needs.
+    expect(existsSync(TASK_PAGE)).toBe(true);
+    expect(chunkFor(pagePart)).not.toBe(chunkFor(TASK_PAGE));
+    for (const id of [RENDERER_APP, TASK_PAGE, pagePart])
+      expect(
+        hints.filter((fileName) => fileName === chunkFor(id).fileName),
+        `links to the file of ${id}`,
+      ).toHaveLength(1);
+    for (const lazy of [lazyAChunk, lazyBChunk])
+      expect(hints).not.toContain(lazy.fileName);
   });
 });

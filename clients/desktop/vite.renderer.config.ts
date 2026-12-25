@@ -7,6 +7,7 @@ import {
   defineConfig,
   normalizePath,
   type HtmlTagDescriptor,
+  type Rolldown,
   type UserConfig,
 } from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
@@ -25,6 +26,37 @@ const rendererEnvPrefix = [
   "VITE_TRAYCER_OSS_REPO",
   "VITE_TRAYCER_SIGN_IN_URL",
 ];
+
+type OutputBundle = Rolldown.OutputBundle;
+
+function chunkOf(
+  bundle: OutputBundle,
+  module: string,
+): Rolldown.OutputChunk | null {
+  for (const output of Object.values(bundle)) {
+    if (output.type === "chunk" && output.moduleIds.includes(module))
+      return output;
+  }
+  return null;
+}
+
+/** The file of `start` and every file it imports, directly or not. */
+function staticFiles(
+  bundle: OutputBundle,
+  start: Rolldown.OutputChunk,
+): ReadonlySet<string> {
+  const files = new Set<string>();
+  const add = (chunk: Rolldown.OutputChunk): void => {
+    if (files.has(chunk.fileName)) return;
+    files.add(chunk.fileName);
+    for (const fileName of chunk.imports) {
+      const imported = bundle[fileName];
+      if (imported?.type === "chunk") add(imported);
+    }
+  };
+  add(start);
+  return files;
+}
 
 /**
  * Desktop renderer Vite config.
@@ -52,6 +84,9 @@ export default defineConfig((): UserConfig => {
   );
   const rendererApp = normalizePath(
     resolve(__dirname, "src", "renderer-shell", "renderer-app.tsx"),
+  );
+  const taskPage = normalizePath(
+    resolve(guiAppRoot, "src/components/epic-tabs/epic-surface.tsx"),
   );
   // Each root takes its static dependencies, except those already taken
   // by a higher-priority root. Keeping those trees together avoids splitting
@@ -106,25 +141,30 @@ export default defineConfig((): UserConfig => {
           order: "post",
           handler(_html, { bundle }): HtmlTagDescriptor[] {
             if (bundle === undefined) return [];
-            const chunk = Object.values(bundle).find(
-              (output) =>
-                output.type === "chunk" &&
-                output.moduleIds.includes(rendererApp),
-            );
-            if (chunk === undefined) return [];
+            const app = chunkOf(bundle, rendererApp);
+            if (app === null) return [];
             // Fetch and parse alongside preference IPC. The dynamic import
             // still evaluates the app only after the preference store opens.
-            return [
-              {
-                tag: "link",
-                attrs: {
-                  rel: "modulepreload",
-                  crossorigin: true,
-                  href: `./${chunk.fileName}`,
-                },
-                injectTo: "head",
+            const files = [app.fileName];
+            // The task page is wanted as soon as a restored task's tab is
+            // drawn, and its message box waits for it: fetched only then, it
+            // queues behind everything the starting window does. These files
+            // too run only when the app imports them.
+            const page = chunkOf(bundle, taskPage);
+            if (page !== null) {
+              const appFiles = staticFiles(bundle, app);
+              for (const fileName of staticFiles(bundle, page))
+                if (!appFiles.has(fileName)) files.push(fileName);
+            }
+            return files.map((fileName) => ({
+              tag: "link",
+              attrs: {
+                rel: "modulepreload",
+                crossorigin: true,
+                href: `./${fileName}`,
               },
-            ];
+              injectTo: "head",
+            }));
           },
         },
       },
