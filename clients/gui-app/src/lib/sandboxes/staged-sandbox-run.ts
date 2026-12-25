@@ -1515,16 +1515,15 @@ function roundPause(
   };
 }
 
-/** Refreshes the directory at the ordinary pace, however often it is asked. */
-function pacedDirectoryRefresh(deps: StagedSandboxRunDeps): () => void {
-  let refreshedAt: number | null = null;
-  return () => {
-    const now = deps.now();
-    if (refreshedAt !== null && Math.abs(now - refreshedAt) < POLL_INTERVAL_MS)
-      return;
-    refreshedAt = now;
-    void deps.directory.refresh();
-  };
+const directoryRefreshedAt = new WeakMap<HostDirectoryService, number>();
+
+/** Refreshes the directory at the ordinary pace, however many runs ask it. */
+function refreshDirectoryPaced(deps: StagedSandboxRunDeps): void {
+  const now = deps.now();
+  const last = directoryRefreshedAt.get(deps.directory);
+  if (last !== undefined && Math.abs(now - last) < POLL_INTERVAL_MS) return;
+  directoryRefreshedAt.set(deps.directory, now);
+  void deps.directory.refresh();
 }
 
 /**
@@ -1544,7 +1543,6 @@ async function settle(
   // A reloaded wake may have already outlasted the original Create deadline.
   const resumingWake = typeof savedWake === "string" && renew !== null;
   let deadline = (resumingWake ? deps.now() : budgetFrom) + budgetMs;
-  const refreshDirectory = pacedDirectoryRefresh(deps);
   const pause = roundPause(surfaceKey, deps);
   while (deps.now() < deadline) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
@@ -1553,7 +1551,7 @@ async function settle(
     if (renew?.(row)) {
       deadline = deps.now() + budgetMs;
     }
-    const settled = await settleRow(input, row, savedWake, refreshDirectory);
+    const settled = await settleRow(input, row, savedWake);
     if (settled === "finished") return;
     await pause(settled);
   }
@@ -1604,7 +1602,6 @@ async function settleRow(
   input: SandboxSettlement,
   row: SandboxSummary | null | undefined,
   savedWake: string | null | undefined,
-  refreshDirectory: () => void,
 ): Promise<"waiting" | "settings" | "finished"> {
   const { surfaceKey, started, deps } = input;
   if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
@@ -1641,7 +1638,7 @@ async function settleRow(
     return "finished";
   }
   report(surfaceKey, "applying", deps.now());
-  refreshDirectory();
+  refreshDirectoryPaced(deps);
   const initialEntry = deps.directory.findById(started.hostId);
   if (dialableHostEndpoint(initialEntry) === null) {
     return "waiting";
@@ -1745,7 +1742,7 @@ async function readRow(
   const { sandboxId } = started;
   const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
   if (!listIsCurrent(response, started, row)) {
-    reportAwakeBeforeAdmission(surfaceKey, before, row, deps.now());
+    driveBeforeAdmission(surfaceKey, before, row, deps);
     return undefined;
   }
   const sentAt = sandboxListReadSentAt(response);
@@ -1777,17 +1774,24 @@ async function readRow(
     : row;
 }
 
-/** Awake but not yet admitted: the line shows the woken sandbox while the run drives it; nothing hands off. */
-function reportAwakeBeforeAdmission(
+/**
+ * Awake but not yet admitted: the line shows the woken sandbox while the run
+ * drives it; nothing hands off.
+ */
+function driveBeforeAdmission(
   surfaceKey: string,
   before: StagedSandbox | null,
   row: SandboxSummary | null,
-  now: number,
+  deps: StagedSandboxRunDeps,
 ): void {
   const requestId = before?.clientRequestId;
   if (!before || !requestId || !stillCurrent(surfaceKey, requestId)) return;
-  if (row?.hostId === before.createdHostId && setup.needsSetup(row))
-    report(surfaceKey, "applying", now);
+  if (row?.hostId !== before.createdHostId || !setup.needsSetup(row)) return;
+  report(surfaceKey, "applying", deps.now());
+  // While the directory's last listing has this host offline, no report from
+  // it is admitted, and only a newer listing lifts that. Nothing else asks
+  // for one before the directory's own slow poll.
+  if (setup.setupFor(row.hostId)?.proof === null) refreshDirectoryPaced(deps);
 }
 
 function listIsCurrent(
