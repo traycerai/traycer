@@ -157,18 +157,24 @@ describe("createCachedIapTokenProvider", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("answers null on a refused exchange, says why, and tries again next time", async () => {
+  it("answers null on a refused exchange, says why, pauses briefly, and tries again after the pause", async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response("{}", { status: 400 }))
       .mockResolvedValueOnce(tokenResponse());
     const warn = vi.fn<(message: string) => void>();
-    const get = provider(fetchMock, { warn });
+    let now = 1_800_000_000_000;
+    const get = provider(fetchMock, { now: () => now, warn });
 
     expect(await get()).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain("HTTP 400");
 
+    now += 4_999;
+    expect(await get()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    now += 1;
     expect(await get()).toBe(ID_TOKEN);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

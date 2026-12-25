@@ -6,6 +6,7 @@ import {
   centreOf,
   fixture,
   nextFrames,
+  wheelsDelivered,
   type Point,
 } from "./support/fixtures.ts";
 
@@ -21,6 +22,8 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
 interface PlayProbe {
   readonly ready: boolean;
+  readonly splitCanvasPane: () => string | null;
+  readonly closeCanvasPane: (paneId: string) => void;
   readonly addPointThread: () => void;
   readonly addItemThread: (noteId: string, threadId: string) => void;
   readonly draftAnchor: () => unknown;
@@ -115,8 +118,8 @@ async function serveBoardsFromPage(
   );
 }
 
-async function loadCanvas(page: Page): Promise<void> {
-  await page.goto(fixture("canvas-play"));
+async function loadCanvas(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("canvas-play")}${query}`);
   await page.waitForFunction(
     () => (window as ProbeWindow).__playProbe?.ready === true,
   );
@@ -127,7 +130,7 @@ async function loadCanvas(page: Page): Promise<void> {
 
 async function open(page: Page): Promise<void> {
   await serveBoardsFromPage(page, "");
-  await loadCanvas(page);
+  await loadCanvas(page, "");
 }
 
 /** How long one click may take to focus the board before it is treated as
@@ -198,6 +201,53 @@ async function pointOnBoard(
     y: frameBox.y + inBoard.y * scale,
   };
 }
+
+test("a canvas keeps its zoom, its place and comment mode when its pane is split and when the new pane closes", async ({
+  page,
+}) => {
+  await serveBoardsFromPage(page, "");
+  await loadCanvas(page, "?inPane");
+
+  const zoomReadout = page.getByRole("button", { name: /, zoom$/ });
+  await zoomReadout.click();
+  await page.getByRole("menuitem", { name: "50%", exact: true }).click();
+  await expect(zoomReadout).toHaveAccessibleName("50%, zoom");
+  await waitForViewportSteady(page);
+  const boardA = page.locator('iframe[title="A"]');
+  const zoomed = await boxOf(boardA);
+  // Below both boards, so the wheel reaches the canvas and moves it.
+  await page.mouse.move(700, 700);
+  await wheelsDelivered(page, [{ deltaX: -80, deltaY: -60 }], 0);
+  // Otherwise a wheel that moved nothing would leave the move itself untested.
+  await expect
+    .poll(async () => (await boxOf(boardA)).x - zoomed.x)
+    .toBeGreaterThan(40);
+  await waitForViewportSteady(page);
+  await commentsToggle(page).click();
+
+  const placed = await boxOf(boardA);
+  async function expectViewKept(): Promise<void> {
+    await expect(zoomReadout).toHaveAccessibleName("50%, zoom");
+    await expect.poll(() => boxOf(boardA)).toEqual(placed);
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+  }
+  await expectViewKept();
+
+  const addedPaneId = await page.evaluate(
+    () => (window as ProbeWindow).__playProbe?.splitCanvasPane() ?? null,
+  );
+  if (addedPaneId === null) throw new Error("the split added no pane");
+  const resizeHandle = page.getByRole("slider", { name: "Resize pane" });
+  await expect(resizeHandle).toBeVisible();
+  await expectViewKept();
+
+  await page.evaluate(
+    (paneId) => (window as ProbeWindow).__playProbe?.closeCanvasPane(paneId),
+    addedPaneId,
+  );
+  await expect(resizeHandle).toHaveCount(0);
+  await expectViewKept();
+});
 
 test("a canvas opens with the title over its first row below the tools bar", async ({
   page,
@@ -477,7 +527,7 @@ test.describe("the old page over an edited board's new one", () => {
     await serveBoardsFromPage(page, row.repeat(2500));
     const covered: number[] = [];
     for (let canvas = 0; canvas < 3; canvas += 1) {
-      await loadCanvas(page);
+      await loadCanvas(page, "");
       covered.push(await coverTimeOfRewrite(page));
     }
 
@@ -494,7 +544,7 @@ test("a list scrolled inside a board keeps its place when the board's file is re
     page,
     `<ul style="flex:none;height:120px;margin:0;overflow:auto">${"<li>row</li>".repeat(60)}</ul>`,
   );
-  await loadCanvas(page);
+  await loadCanvas(page, "");
   const list = board(page, "A").locator("ul");
   await list.evaluate(
     (element) =>
@@ -2128,7 +2178,9 @@ test.describe("the outline of the element a comment box is about", () => {
     // The picked element's own toolbar, with Comments still off.
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     const box = page.getByRole("dialog", { name: "New comment" });
-    await expect(box).toBeVisible();
+    // The box takes the keyboard just after it shows. A key pressed on
+    // Comments before that can end up in the box.
+    await expect(box.locator('[contenteditable="true"]')).toBeFocused();
 
     // By keyboard: a pointer's press on Comments is a press outside the box,
     // which closes it before the mode is on.

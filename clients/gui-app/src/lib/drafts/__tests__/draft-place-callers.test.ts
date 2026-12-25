@@ -45,6 +45,8 @@ const ALLOWED_REQUESTS = {
   "lib/drafts/saved-draft-files.ts": ["drafts.putBlob"], // A saved draft's files.
   // The live stream of a computer's own drafts.
   "lib/drafts/draft-mirror-session.ts": ["drafts.subscribe"],
+  // The stream that says the person's cloud drafts changed.
+  "lib/drafts/cloud-draft-changes.ts": ["drafts.subscribeChanges"],
   // Traycer cloud's own drafts, which no computer keeps.
   "lib/drafts/pool-drafts.ts": [
     "drafts.delete",

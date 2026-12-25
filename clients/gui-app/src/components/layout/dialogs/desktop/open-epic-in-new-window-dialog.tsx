@@ -30,19 +30,23 @@ export function OpenEpicInNewWindowDialog(
     hostId,
     tasks,
     query,
+    firstPageError,
+    refetch,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
     initialLegRefused,
   } = useCloudEpicTasksQuery(undefined, { enabled: true });
-  const { data: queryData, isError, isFetching, isLoading, refetch } = query;
+  // A re-read of a list already answered shows nothing here, failed or not.
+  const isFirstLoad =
+    query.isLoading || (query.isFetching && query.data === undefined);
   const rows = buildOpenEpicRows(tasks);
   const refreshEpics = useCallback(async () => {
     await refetch();
   }, [refetch]);
   const refresh = useRefreshSpinner({
     onRefresh: refreshEpics,
-    externalRefreshing: isFetching,
+    externalRefreshing: isFirstLoad,
     timeoutMs: OPEN_EPIC_REFRESH_TIMEOUT_MS,
   });
 
@@ -74,8 +78,8 @@ export function OpenEpicInNewWindowDialog(
           <OpenEpicPickerBody
             state={openEpicPickerBodyState({
               rows,
-              isLoading: isLoading || (isFetching && queryData === undefined),
-              isError,
+              isLoading: isFirstLoad,
+              isError: firstPageError !== null,
               isAvailable: props.flow.isAvailable,
               initialLegRefused,
               hasNextPage,
