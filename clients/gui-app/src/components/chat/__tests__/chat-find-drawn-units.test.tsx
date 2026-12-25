@@ -22,6 +22,7 @@ import {
   chatFindOmittedFilesUnitId,
   chatFindSegmentUnitId,
   chatFindBackgroundCommandUnitId,
+  chatFindGoalUnitId,
   type ChatFindUnit,
 } from "@/components/chat/chat-find";
 import type { ChatCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -429,6 +430,42 @@ describe("a segment's words, counted and drawn", () => {
     for (const fixed of ["skill", "Created"]) {
       expect(drawnTextMatches(drawnUnit(unitId), fixed, false)).toHaveLength(0);
     }
+  });
+
+  it("agree on a goal's objective, on one line, and count no other update", () => {
+    const update = {
+      kind: "monitor",
+      title: "Codex goal",
+      status: "completed",
+      summary: "still running",
+      outputFile: null,
+      mcp: null,
+      managedCommand: null,
+      conversationMessage: null,
+      live: true,
+    } as const;
+    const message = assistant({
+      id: "resume-1",
+      kind: "autonomous_resume",
+      triggers: [
+        {
+          ...update,
+          blockId: "goal-turn",
+          codexGoal: {
+            objective: "Complete migration\nand drop the old table",
+          },
+        },
+        { ...update, blockId: "shell-turn" },
+      ],
+    });
+    drawAssistant(message);
+
+    const unitId = chatFindGoalUnitId("goal-turn");
+    const objective = "Complete migration and drop the old table";
+    expectUnit(message, unitId, objective);
+    expect([...countedUnits(message)]).toEqual([[unitId, objective]]);
+    expect(document.body.textContent).toContain("Goal");
+    expect(litInUnits("Goal")).toBe(0);
   });
 
   it("agree on a provider notice's line, not the details it opens", () => {

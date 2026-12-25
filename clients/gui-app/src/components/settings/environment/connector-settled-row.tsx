@@ -40,7 +40,9 @@ import {
   connectorBots,
   disconnectRemovesServer,
   listedBots,
+  listingWithEnabled,
   serverActionOffered,
+  serverWithEnabled,
   slackStanding,
   takesBots,
   type ConnectorBots,
@@ -69,6 +71,7 @@ import { GitlabProjects } from "./gitlab-projects";
 import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { AddBotToSlackButton, SlackPickItems } from "./slack-bot-pick";
+import { focusConnectorMenu } from "./use-connector-focus";
 import { connectorApprovalLine } from "./use-connector-approval";
 import { useLastUsage, useRowPanel } from "./use-row-panel";
 import { useSlackRowBots, type SlackRowBots } from "./use-slack-row-bots";
@@ -223,6 +226,7 @@ function SettledService(props: SettledRowProps): ReactNode {
     <SettledRow
       {...props}
       toolsServer={null}
+      rowBusy={false}
       turnOn={null}
       pending={page.disconnectingKey === listing.key}
       items={
@@ -319,33 +323,39 @@ function SettledServer(
     fence: renderedFence(listing.service, page.rows),
     onIssue: page.onIssue,
   };
-  const { switching, setServerEnabled } = useServerSwitch(writes);
+  const { switching, shown, setServerEnabled } = useServerSwitch(writes);
   const { removing, removeServer } = useServerRemoval(writes);
+  const rowBusy = switching || removing;
+  const effectiveServer = serverWithEnabled(server, shown);
+  const effectiveListing = listingWithEnabled(listing, effectiveServer);
   /** The question a press opened, and the "⋯" it came from. */
   const [removal, setRemoval] = useState<{
     readonly disconnects: boolean;
     readonly bots: readonly ConnectorUsageBot[] | null;
     readonly opener: HTMLElement;
   } | null>(null);
-  const can = serverAbilities(listing, serverActionOffered(listing), page);
+  const can = serverAbilities(
+    effectiveListing,
+    serverActionOffered(effectiveListing),
+    page,
+  );
   // Reads that agree again must not bring back a question they took away.
   if (removal !== null && !can.editable) setRemoval(null);
-  const togglable = canToggleConnector(server, page.held);
-  const enabled = server.item !== null;
+  const togglable = canToggleConnector(effectiveServer, page.held);
   // Slack's bots go with its service, whatever its tools server is called.
   const ending =
-    can.ending ?? (slackBots === null ? undefined : listing.service);
+    can.ending ?? (slackBots === null ? undefined : effectiveListing.service);
   const items = serverMenu(
     {
       ...can,
       togglable,
-      enabled,
-      managed: listing.managed,
+      enabled: shown,
+      managed: effectiveListing.managed,
       disconnectLabel: slackBots?.disconnect ?? COPY.disconnect,
     },
     {
       edit: (menu) => page.onEdit(server, menu),
-      toggle: () => setServerEnabled(!enabled),
+      toggle: () => setServerEnabled(!shown),
       disconnect: (menu) => {
         if (can.removes)
           setRemoval({
@@ -365,22 +375,18 @@ function SettledServer(
     <>
       <SettledRow
         {...props}
+        listing={effectiveListing}
         toolsServer={server}
+        rowBusy={rowBusy}
         turnOn={
           can.turnsOn
             ? {
-                pending: switching,
-                disabled: page.held || !togglable || removing,
+                disabled: page.held || !togglable || rowBusy,
                 press: () => setServerEnabled(true),
               }
             : null
         }
-        pending={
-          // "Turn on" shows its own progress.
-          (switching && !can.turnsOn) ||
-          removing ||
-          page.disconnectingKey === listing.key
-        }
+        pending={switching || removing || page.disconnectingKey === listing.key}
         items={items}
       />
       {removal !== null ? (
@@ -416,22 +422,31 @@ function renderedFence(
       };
 }
 
-/** A button that has the row's connector work again. */
 interface TurnOn {
-  readonly pending: boolean;
   readonly disabled: boolean;
   readonly press: () => void;
 }
 
-/** Switch on, for whoever may press it while the webhook is stopped. */
-function webhookTurnOn(
-  { standing }: ConnectorListing,
-  page: ConnectorListPage,
-  { switching, switchOn }: WebhookSwitch,
-): TurnOn | null {
-  return page.canEdit && standing === "stopped"
-    ? { pending: switching, disabled: page.held, press: switchOn }
-    : null;
+/** For whoever may press it while the webhook is stopped. */
+function SwitchOnButton(
+  props: ListingProps & {
+    readonly webhook: WebhookSwitch;
+    readonly held: boolean;
+  },
+): ReactNode {
+  const { listing, page, webhook } = props;
+  if (!page.canEdit || listing.standing !== "stopped") return null;
+  return (
+    <Button
+      type="button"
+      aria-label={`${COPY.switchOn} ${listing.name}`}
+      disabled={props.held || webhook.switching}
+      onClick={webhook.switchOn}
+    >
+      {COPY.switchOn}
+      {webhook.switching ? <MutedAgentSpinner /> : null}
+    </Button>
+  );
 }
 
 /** The same short tint as a connector's that was just connected, for its new bot. */
@@ -458,13 +473,14 @@ function AddedRow(props: {
   );
 }
 
+/** Nothing in a row is pressed while the page or the row itself is written. */
+function rowHeld(page: ConnectorListPage, rowBusy: boolean): boolean {
+  return page.held || rowBusy;
+}
+
 /** Someone who may only read the tools there has nothing a write could hold. */
-function menuHeld(
-  page: ConnectorListPage,
-  turnOn: TurnOn | null,
-  switching: boolean,
-): boolean {
-  return page.canEdit && (page.held || turnOn?.pending === true || switching);
+function menuHeld(page: ConnectorListPage, switching: boolean): boolean {
+  return page.canEdit && (page.held || switching);
 }
 
 /** Whether a button of the row is too wide to share a phone's line with its words. */
@@ -484,6 +500,7 @@ function hasWideButton(
 function SettledRow(
   props: SettledRowProps & {
     readonly toolsServer: ConfigurationConnectorServer | null;
+    readonly rowBusy: boolean;
     readonly turnOn: TurnOn | null;
     readonly items: readonly ConnectorMenuItem[];
     readonly pending: boolean;
@@ -502,6 +519,7 @@ function SettledRow(
     onIssue: page.onIssue,
   });
   const firstPick = firstBotPick(usedBy, slackBots);
+  const held = rowHeld(page, props.rowBusy);
   return (
     <AddedRow added={adding.added}>
       <ConnectorRowHead
@@ -536,13 +554,14 @@ function SettledRow(
               usedBy={usedBy}
               whenNone={
                 firstPick !== null ? (
-                  <AddBotToSlackButton pick={firstPick} held={page.held} />
+                  <AddBotToSlackButton pick={firstPick} held={held} />
                 ) : (
                   <AddToFirstBotButton
                     usedBy={usedBy}
                     catalogueId={catalogueId}
                     canEdit={givesBots}
                     adding={adding}
+                    held={held}
                   />
                 )
               }
@@ -552,7 +571,7 @@ function SettledRow(
             {addToTeam === undefined ? null : (
               <AddToTeamButton
                 url={addToTeam}
-                disabled={page.held}
+                disabled={held}
                 size="default"
                 variant={
                   listing.standing === "connected" ? "outline" : "default"
@@ -561,22 +580,18 @@ function SettledRow(
                 onOpen={page.onAddToTeam}
               />
             )}
-            <TurnOnButton
-              name={name}
-              label={COPY.turnOn}
-              variant="outline"
-              turnOn={props.turnOn}
-            />
+            <TurnOnButton name={name} turnOn={props.turnOn} />
             <FailureActions look="row" failure={webhook.refusal} />
-            <TurnOnButton
-              name={name}
-              label={COPY.switchOn}
-              variant="default"
-              turnOn={webhookTurnOn(listing, page, webhook)}
+            <SwitchOnButton
+              listing={listing}
+              page={page}
+              webhook={webhook}
+              held={held}
             />
             <ConnectButton
               listing={listing}
               page={page}
+              held={held}
               // Adding a team doesn't repair a lapsed Microsoft sign-in, which
               // reads the same as no team yet.
               variant={addToTeam === undefined ? "default" : "outline"}
@@ -592,7 +607,7 @@ function SettledRow(
                 toolsServer === null ? null : () => setOpen("tools"),
               )}
               pending={props.pending || slackBots?.wait?.pending === true}
-              held={menuHeld(page, props.turnOn, webhook.switching)}
+              held={menuHeld(page, webhook.switching)}
             />
           </>
         }
@@ -604,6 +619,8 @@ function SettledRow(
         givesBots={givesBots}
         adding={adding}
         refusal={webhook.refusal}
+        rowBusy={props.rowBusy}
+        held={held}
         toolsServer={toolsServer}
         open={open}
         onClose={() => setOpen(null)}
@@ -620,6 +637,8 @@ function SettledRowPanel(
     readonly adding: AddingBots;
     /** What Switch on was just refused for. */
     readonly refusal: ConnectorFailureLine | null;
+    readonly rowBusy: boolean;
+    readonly held: boolean;
     readonly toolsServer: ConfigurationConnectorServer | null;
     readonly open: "bots" | "tools" | null;
     readonly onClose: () => void;
@@ -627,7 +646,8 @@ function SettledRowPanel(
 ): ReactNode {
   const { listing, page, toolsServer, open } = props;
   const listed = open === "bots" ? listedBots(props.usedBy) : null;
-  const editable = page.canEdit && listing.standing !== "unsure";
+  const editable =
+    page.canEdit && listing.standing !== "unsure" && !props.rowBusy;
   return (
     <ConnectorRowPanel>
       <FailureNote failure={props.refusal} />
@@ -635,7 +655,7 @@ function SettledRowPanel(
         service={listing.service}
         environmentId={page.environmentId}
         canEdit={page.canEdit}
-        held={page.held}
+        held={props.held}
       />
       {listed === null ? null : (
         <ConnectorBotList
@@ -783,22 +803,22 @@ function withTools(
 
 function TurnOnButton(props: {
   readonly name: string;
-  readonly label: string;
-  readonly variant: "default" | "outline";
   readonly turnOn: TurnOn | null;
 }): ReactNode {
-  const { name, label, turnOn } = props;
+  const { name, turnOn } = props;
   if (turnOn === null) return null;
   return (
     <Button
       type="button"
-      variant={props.variant}
-      aria-label={`${label} ${name}`}
-      disabled={turnOn.disabled || turnOn.pending}
-      onClick={turnOn.press}
+      variant="outline"
+      aria-label={`${COPY.turnOn} ${name}`}
+      disabled={turnOn.disabled}
+      onClick={(event) => {
+        focusConnectorMenu(event.currentTarget);
+        turnOn.press();
+      }}
     >
-      {label}
-      {turnOn.pending ? <MutedAgentSpinner /> : null}
+      {COPY.turnOn}
     </Button>
   );
 }
@@ -836,6 +856,7 @@ function CancelWait(props: {
 function ConnectButton(
   props: ListingProps & {
     readonly variant: "default" | "outline";
+    readonly held: boolean;
     /** Slack's wait for its admins, where this person may end it. */
     readonly wait: SlackRowBots["wait"];
   },
@@ -843,7 +864,7 @@ function ConnectButton(
   const { listing, page } = props;
   const { service, standing } = listing;
   if (!page.canEdit || page.environmentId === null) return null;
-  const disabled = page.held || listing.blocked;
+  const disabled = props.held || listing.blocked;
   const slack = slackStanding(listing, page.slack);
   if (slack.request !== null)
     return (

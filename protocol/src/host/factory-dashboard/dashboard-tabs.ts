@@ -373,7 +373,7 @@ export const FACTORY_DASHBOARD_OPEN_REQUESTS_MAX = 50;
  * `notices` newest first, none older than 30 days. `requests` are the ones
  * not ended and without a preview: `draft`, `sent` and `failed`.
  */
-export const factoryDashboardSchemaV2 = lazySchema(() =>
+export const factoryDashboardSchemaV20 = lazySchema(() =>
   z.object({
     epicId: epicIdSchema,
     kind: z.enum(["task", "factory"]),
@@ -391,6 +391,28 @@ export const factoryDashboardSchemaV2 = lazySchema(() =>
     requests: z
       .array(factoryDashboardRequestSchema)
       .max(FACTORY_DASHBOARD_OPEN_REQUESTS_MAX),
+  }),
+);
+
+/**
+ * The dashboard with `previewCalls`: for each of `previews`, the
+ * `operationId` of the agent's `traycer_dashboard` change that made it, as
+ * the agent sent it. A chat keeps a call's input and not its answer, so this
+ * is how it finds the preview of a change that names no `requestId`. `null`
+ * from a server or a computer that does not say, which is not "none waits".
+ */
+export const factoryDashboardSchemaV2 = lazySchema(() =>
+  factoryDashboardSchemaV20.extend({
+    previewCalls: z
+      .array(
+        z.object({
+          operationId: operationIdSchema,
+          requestId: requestIdSchema,
+        }),
+      )
+      .max(FACTORY_DASHBOARD_TABS_MAX)
+      .nullable()
+      .default(null),
   }),
 );
 export type FactoryDashboardV2 = z.infer<typeof factoryDashboardSchemaV2>;
@@ -429,12 +451,14 @@ export type FactoryDashboardRefusal = z.infer<
   typeof factoryDashboardRefusalSchema
 >;
 
-function writeResponseFields() {
+function writeResponseFields<Dashboard extends z.ZodType>(
+  dashboard: Dashboard,
+) {
   return {
     outcome: factoryDashboardWriteOutcomeSchema,
     /** Set exactly when `refused`. */
     refusal: factoryDashboardRefusalSchema.nullable(),
-    dashboard: factoryDashboardSchemaV2,
+    dashboard,
   };
 }
 
@@ -453,7 +477,15 @@ function refusedExactlyWithRefusal(
 
 /** The answer to every write: the outcome and the dashboard after it. */
 export const hostFactoryDashboardWriteResponseSchema = lazySchema(() =>
-  z.object(writeResponseFields()).superRefine(refusedExactlyWithRefusal),
+  z
+    .object(writeResponseFields(factoryDashboardSchemaV2))
+    .superRefine(refusedExactlyWithRefusal),
+);
+/** The same before `previewCalls`. */
+export const hostFactoryDashboardWriteResponseSchemaV10 = lazySchema(() =>
+  z
+    .object(writeResponseFields(factoryDashboardSchemaV20))
+    .superRefine(refusedExactlyWithRefusal),
 );
 export type HostFactoryDashboardWriteResponse = z.infer<
   typeof hostFactoryDashboardWriteResponseSchema
@@ -571,7 +603,16 @@ export type HostFactoryDashboardRequestRequest = z.infer<
 export const hostFactoryDashboardRequestResponseSchema = lazySchema(() =>
   z
     .object({
-      ...writeResponseFields(),
+      ...writeResponseFields(factoryDashboardSchemaV2),
+      request: factoryDashboardRequestSchema,
+    })
+    .superRefine(refusedExactlyWithRefusal),
+);
+/** The same before `previewCalls`. */
+export const hostFactoryDashboardRequestResponseSchemaV10 = lazySchema(() =>
+  z
+    .object({
+      ...writeResponseFields(factoryDashboardSchemaV20),
       request: factoryDashboardRequestSchema,
     })
     .superRefine(refusedExactlyWithRefusal),

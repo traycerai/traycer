@@ -160,20 +160,28 @@ export function listedConnectorModel(
       partly: false,
     };
   }
-  const connection = connectorServiceConnection(service);
   return {
     service,
     uncertain,
     owned: service,
-    connected: connection === "connected",
-    // The server list can hold a sign-in the combined read doesn't show yet.
-    // A switched-off server holds one that nothing uses.
-    partly:
-      connection === "partly_connected" ||
-      (connection === "not_connected" &&
-        server.item !== null &&
-        connectorSignedIn(server)),
+    connected: connectorServiceConnection(service) === "connected",
+    partly: partlyConnected(service, server),
   };
+}
+
+function partlyConnected(
+  service: EnvironmentConnectorSummary,
+  server: ConfigurationConnectorServer,
+): boolean {
+  const connection = connectorServiceConnection(service);
+  // The server list can hold a sign-in the combined read doesn't show yet.
+  // A switched-off server holds one that nothing uses.
+  return (
+    connection === "partly_connected" ||
+    (connection === "not_connected" &&
+      server.item !== null &&
+      connectorSignedIn(server))
+  );
 }
 
 /** A server that has what it signs in with, whether or not it is switched on. */
@@ -458,6 +466,41 @@ function interruptedStanding(
   if (connectorApprovalWait(service) !== null) return "approval";
   if (connectorWebhookStopped(service) !== null) return "stopped";
   return connectorAccessEnded(service) ? "lost" : null;
+}
+
+/** Stands in for the item a Turn on is still writing. */
+const PENDING_SERVER_ITEM: NonNullable<ConfigurationConnectorServer["item"]> = {
+  key: "",
+  revision: 0,
+  toolToggles: {},
+  offFor: [],
+};
+
+/** `server` as it reads once it is switched to `enabled`. */
+export function serverWithEnabled(
+  server: ConfigurationConnectorServer,
+  enabled: boolean,
+): ConfigurationConnectorServer {
+  if ((server.item !== null) === enabled) return server;
+  return { ...server, item: enabled ? PENDING_SERVER_ITEM : null };
+}
+
+/** `listing` as it stands with `server` in the state `serverWithEnabled` gave it. */
+export function listingWithEnabled(
+  listing: ConnectorListing,
+  server: ConfigurationConnectorServer,
+): ConnectorListing {
+  if (listing.model === null || listing.server === server) return listing;
+  const { owned } = listing.model;
+  const model: ListedConnectorModel = {
+    ...listing.model,
+    partly: owned !== undefined && partlyConnected(owned, server),
+  };
+  return {
+    ...listing,
+    model,
+    standing: serverStanding(server, model, listing.managed),
+  };
 }
 
 function serviceStanding(

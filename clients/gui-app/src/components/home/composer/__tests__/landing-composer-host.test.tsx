@@ -877,7 +877,9 @@ describe("mounted landing editor host body updates", () => {
     expect(recovered.content).toEqual(bodyB);
     expect(recovered.generation).toBeGreaterThan(recovered.syncedGeneration);
     act(() => {
-      landingDraftRememberSynced(draftId, 2, recovered.generation, "host-test");
+      landingDraftRememberSynced(draftId, 2, recovered.generation, {
+        ownerHostId: "host-test",
+      });
     });
 
     const acceptedB = landingDocument(draftId, 2, bodyB);

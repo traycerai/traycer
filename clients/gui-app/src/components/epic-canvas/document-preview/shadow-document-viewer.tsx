@@ -20,18 +20,21 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { appLogger } from "@/lib/logger";
 import { isFindEngineSupported } from "@/lib/find-engine/find-engine";
-import { useRegisterTileFindOpener } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import type { SearchablePage } from "@/components/epic-canvas/tile-find/page-find-adapter";
 import { registerTileSelectionRoot } from "@/lib/commands/tile-select-all";
 import { useOpenLink } from "@/lib/links/open-link";
 import { usePinchZoom, type PinchFocal } from "@/hooks/ui/use-pinch-zoom";
 import { useWheelZoom } from "@/hooks/ui/use-wheel-zoom";
 import type { DocumentViewerProps } from "./lazy-document-viewer";
-import { DocumentSearchBar } from "./document-search-bar";
 import {
   DocumentPreviewToolbar,
   type DocumentPageUnit,
 } from "./document-preview-toolbar";
-import { ShadowDocumentFindEngine } from "./shadow-document-find";
+import {
+  searchableShadowDocument,
+  ShadowDocumentFindEngine,
+} from "./shadow-document-find";
+import { useDocumentFind } from "./use-document-find";
 import { currentPageAmong, scrollTopForPage } from "./document-page-position";
 import {
   documentPointUnder,
@@ -144,15 +147,14 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
   // document and must not be re-bound on every page change.
   const pageNumberRef = useRef(1);
   const [scalePercent, setScalePercent] = useState<number | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [matchState, setMatchState] = useState<{
-    readonly current: number;
-    readonly total: number;
-  } | null>(null);
+  const [searchable, setSearchable] = useState<SearchablePage | null>(null);
   // Old WebKit lacks the Highlight API the search paints with - the same
   // check the find-in-page bar hides itself on.
   const searchSupported = isFindEngineSupported();
+  const { searchOpen, toggleSearch } = useDocumentFind(
+    searchable,
+    searchSupported,
+  );
 
   // Which automatic scale mode is in force: `"page-width"` until the user
   // zooms manually, then `null`. A resize observer re-applies the mode so
@@ -171,11 +173,6 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
   useEffect(() => {
     onRenderFailureRef.current = props.onRenderFailure;
   });
-
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  useEffect(() => {
-    if (searchOpen) searchInputRef.current?.focus();
-  }, [searchOpen]);
 
   const applyScale = useCallback((scale: number) => {
     const rendered = renderedRef.current;
@@ -284,10 +281,9 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
         throw new Error(`${renderer.logTag} rendered no document`);
       }
 
-      renderedRef.current = {
-        ...rendered,
-        find: new ShadowDocumentFindEngine(rendered.wrapper),
-      };
+      const find = new ShadowDocumentFindEngine(rendered.wrapper);
+      renderedRef.current = { ...rendered, find };
+      setSearchable(searchableShadowDocument(find));
       setPageCount(rendered.pages.length);
       applyFitWidth();
 
@@ -445,58 +441,6 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
     },
   });
 
-  // Live search, debounced, the way every findbar behaves; an emptied query
-  // clears the highlights. Enter stays "next match" via `stepMatch`.
-  useEffect(() => {
-    if (!searchOpen) return;
-    const timer = setTimeout(() => {
-      const rendered = renderedRef.current;
-      if (rendered === null) return;
-      rendered.find.search(query);
-      setMatchState(rendered.find.result() ?? { current: 0, total: 0 });
-      rendered.find.scrollActiveIntoView();
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [query, searchOpen]);
-
-  const stepMatch = useCallback((previous: boolean) => {
-    const rendered = renderedRef.current;
-    if (rendered === null) return;
-    if (previous) {
-      rendered.find.previous();
-    } else {
-      rendered.find.next();
-    }
-    setMatchState(rendered.find.result() ?? { current: 0, total: 0 });
-    rendered.find.scrollActiveIntoView();
-  }, []);
-
-  const closeSearch = useCallback(() => {
-    setSearchOpen(false);
-    setQuery("");
-    setMatchState(null);
-    renderedRef.current?.find.search("");
-  }, []);
-
-  const openSearch = useCallback((typedWords: string) => {
-    setSearchOpen(true);
-    if (typedWords !== "") setQuery(typedWords);
-    // Already open: select its words, ready to be typed over.
-    searchInputRef.current?.focus();
-    searchInputRef.current?.select();
-  }, []);
-  useRegisterTileFindOpener(
-    documentReady && searchSupported ? openSearch : null,
-  );
-
-  const toggleSearch = useCallback(() => {
-    if (searchOpen) {
-      closeSearch();
-    } else {
-      setSearchOpen(true);
-    }
-  }, [closeSearch, searchOpen]);
-
   // Desktop zoom affordance beyond the buttons (touch has the pinch above).
   useWheelZoom(scrollContainerRef, zoomBy);
 
@@ -509,14 +453,6 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
     },
     [applyScale, setScaleMode],
   );
-
-  const matchCountLabel = (() => {
-    if (matchState === null) return "";
-    if (matchState.total > 0) {
-      return `${matchState.current} / ${matchState.total}`;
-    }
-    return query === "" ? "" : "0 results";
-  })();
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
@@ -550,16 +486,6 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
         searchOpen={searchOpen}
         onToggleSearch={toggleSearch}
       />
-      {searchOpen ? (
-        <DocumentSearchBar
-          inputRef={searchInputRef}
-          query={query}
-          onQueryChange={setQuery}
-          onStep={stepMatch}
-          onClose={closeSearch}
-          matchCountLabel={matchCountLabel}
-        />
-      ) : null}
       <div className="relative min-h-0 flex-1 bg-canvas">
         <div
           ref={scrollContainerRef}

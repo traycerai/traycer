@@ -74,6 +74,7 @@ const FAILED: HostNotificationsIndicatorState = {
   unreadFailure: true,
   unreadDone: false,
   unreadCount: 1,
+  unreadWorthReading: false,
 };
 const DOT_STATUS_BY_MARK: Readonly<Record<BotTabMark, string>> = {
   failed: "failure",
@@ -924,6 +925,7 @@ describe("thread tab child worker rollup", () => {
     unreadFailure: false,
     unreadDone: true,
     unreadCount: 1,
+    unreadWorthReading: true,
   };
 
   function renderThreadTabWithWorker(options: {

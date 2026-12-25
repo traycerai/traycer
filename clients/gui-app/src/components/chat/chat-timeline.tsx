@@ -1487,6 +1487,8 @@ function CourierTimelineRow({
           phone,
           outsideFold,
         ),
+        // A skills line that has nothing to tell yet leaves no gap for it.
+        "empty:p-0",
         readingWidth.className,
         highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
       )}

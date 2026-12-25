@@ -1,7 +1,8 @@
 import { use, type ReactNode } from "react";
 import { toast } from "sonner";
-import { FileText } from "lucide-react";
+import { FileText, LayoutGrid } from "lucide-react";
 import { useFileLinkDragSource } from "@/components/chat/use-file-link-drag-source";
+import { artifactEpicIdFromLinkPath } from "../links/artifact-link-path";
 import {
   MarkdownLinkContext,
   type MarkdownFileLink,
@@ -9,6 +10,8 @@ import {
 import { artifactReferenceLabel } from "./artifact-reference-label";
 import { TraycerReferenceChip } from "./traycer-reference-chip";
 import { extractText } from "./extract-react-node-text";
+import { spriteSheetDraftOf } from "@/lib/task-bots/sprite-sheet-draft";
+import { SpriteSheetDraftReference } from "./sprite-sheet-draft-reference";
 
 export function ArtifactPathReference(props: Record<string, unknown>) {
   const policy = use(MarkdownLinkContext);
@@ -30,9 +33,12 @@ export function ArtifactPathReference(props: Record<string, unknown>) {
   if (typeof path !== "string" || link === null || policy === null) {
     return <>{children}</>;
   }
-  return (
+  const label = artifactReferenceLabel(path, extractText(children));
+  const taskFiles = policy.taskArtifactFiles ?? null;
+  const draft = spriteSheetDraftOf(path);
+  const chip = (icon: ReactNode, chipLabel: string): ReactNode => (
     <TraycerReferenceChip
-      icon={<FileText className="size-3.5" />}
+      icon={icon}
       title={path}
       refKind="artifact"
       sameEpicNodeRef={null}
@@ -46,7 +52,28 @@ export function ArtifactPathReference(props: Record<string, unknown>) {
         if (!opened) toast("Couldn’t open link");
       }}
     >
-      {artifactReferenceLabel(path, extractText(children))}
+      {chipLabel}
     </TraycerReferenceChip>
   );
+  // A sheet drafted in the surface's own task: its files are the ones read.
+  if (
+    draft !== null &&
+    taskFiles !== null &&
+    artifactEpicIdFromLinkPath(path) === taskFiles.taskId
+  ) {
+    return (
+      <SpriteSheetDraftReference
+        taskId={taskFiles.taskId}
+        draft={draft}
+        file={() => taskFiles.find(path)}
+      >
+        {chip(
+          <LayoutGrid className="size-3.5" />,
+          // A link written as its own path reads as the sheet's title.
+          label === artifactReferenceLabel(path, path) ? draft.title : label,
+        )}
+      </SpriteSheetDraftReference>
+    );
+  }
+  return chip(<FileText className="size-3.5" />, label);
 }

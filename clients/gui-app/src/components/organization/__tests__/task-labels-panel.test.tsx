@@ -166,6 +166,11 @@ vi.mock("@/components/task-bots/listed-task", () => ({
   }),
   useNextFactoryBadgeColor: () => "blue",
 }));
+// The avatar sheet entry reads the task's computer and environment, which are
+// not stood up here either; its own cases are in task-avatar-sheet-menu.test.tsx.
+vi.mock("@/components/task-bots/task-avatar-sheet-menu", () => ({
+  TaskAvatarSheetMenu: () => null,
+}));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => true,
 }));

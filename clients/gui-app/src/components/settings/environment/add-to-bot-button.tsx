@@ -48,6 +48,8 @@ export function AddToBotButton(props: {
   readonly adding: AddingBots | null;
   readonly variant: "default" | "outline";
   readonly size: "default" | "sm";
+  /** While its row is being written: it opens nothing. */
+  readonly held: boolean;
 }): ReactNode {
   const { environmentId, catalogueId, triggersOn, using, adding } = props;
   const { editing, opened, edit } = useUsageBotLinks();
@@ -80,7 +82,7 @@ export function AddToBotButton(props: {
     setPickedFrom(button);
     edit(bot, "triggers", button, triggersOn);
   };
-  const busy = editing || add.isPending;
+  const busy = editing || add.isPending || props.held;
   const opening = pickedFrom !== null && opened?.opener === pickedFrom;
   const openChoice = useEffectEvent((): void => {
     // A pick does nothing while a bot is open, as the button is off then, and

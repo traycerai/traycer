@@ -270,6 +270,7 @@ function BotItem(props: {
       <BotMascot
         chatId={bot.key.botChatId}
         appearance={bot.appearance}
+        taskId={bot.key.taskId}
         size="sm"
       />
       <span className="min-w-0 truncate">{bot.name}</span>

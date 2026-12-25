@@ -119,9 +119,35 @@ describe("an element whose file cannot take an id", () => {
 describe("an id the file never got", () => {
   const offsetOfTwo = (text: string): number => text.indexOf("<p>Two");
 
-  /** The canvas's selection on the second element, as a pick leaves it. */
-  function selectSecond(boards: LiveBoards): void {
-    useCanvasSelectionStore.getState().select(boards.selectionOf(BOARD, 1));
+  /**
+   * A comment on the second element sent with Comments off, as its own toolbar
+   * does: the element stays picked.
+   */
+  async function commentOnPickedSecond(
+    boards: LiveBoards,
+    text: string,
+  ): Promise<void> {
+    boards.pointAt(BOARD, 1);
+    await boards.until(() => expect(screen.getByRole("dialog")).toBeDefined());
+    boards.setCanvasView({
+      play: false,
+      playedBoard: null,
+      commenting: false,
+      order: [BOARD],
+      drawn: { pages: [""], boards: [BOARD] },
+      notePages: new Map(),
+    });
+    typeIntoEditor(composerEditorAt(0), text);
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: /^Comment/,
+      }),
+    );
+    await boards.until(() =>
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID],
+      ).toBeUndefined(),
+    );
   }
 
   /** The selection as it is while the page has the comment's id. */
@@ -163,8 +189,7 @@ describe("an id the file never got", () => {
       const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
       const read = createDeferred<void>();
       boards.files.beforeRead = () => read.promise;
-      selectSecond(boards);
-      await boards.comment(BOARD, 1, "Needs attention");
+      await commentOnPickedSecond(boards, "Needs attention");
       const stamped = stampedSelection();
       const waiting = when === "before" ? editOf(boards, stamped) : null;
       await boards.settle();
@@ -228,8 +253,7 @@ describe("an id the file never got", () => {
       const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
       const { held } = holdAnswers(session, boards);
       await boards.comment(BOARD, 0, "first words");
-      selectSecond(boards);
-      await boards.comment(BOARD, 1, "second words");
+      await commentOnPickedSecond(boards, "second words");
       const stamped = stampedSelection();
       // Still saving after 30 s, and never sent: it can be edited.
       await act(() => vi.advanceTimersByTimeAsync(30_000));

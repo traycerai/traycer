@@ -22,6 +22,8 @@ export function draftDocumentFromCloudHead(
   const publication: DraftPublication = {
     ...CLOUD_PUBLICATION,
     lastPublishedAt: summary.publishedAt,
+    // What a copy of it says it was made of.
+    publishedRevision: summary.throughRecordSeq,
   };
   const common = {
     draftId: summary.identity.chatId,
@@ -32,8 +34,8 @@ export function draftDocumentFromCloudHead(
     ownerHostId: summary.ownerHostId,
     origin: "replica" as const,
     adoption: { state: "adopted" as const, hostId: summary.ownerHostId },
-    // The `draft/v1` head never carries a supersession pointer: a re-mint
-    // reaches a window only through the owner host's subscribe stream.
+    // A copy takes over the place of the draft it names through its own
+    // computer's drafts alone, never from this list of other computers' drafts.
     supersedes: null,
     publication,
   };

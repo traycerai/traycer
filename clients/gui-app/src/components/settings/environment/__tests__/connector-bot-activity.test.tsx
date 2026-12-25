@@ -240,6 +240,7 @@ function Row(props: RowProps): ReactNode {
             catalogueId={catalogueId}
             canEdit={canEdit}
             adding={null}
+            held={false}
           />
         }
         expanded={open}

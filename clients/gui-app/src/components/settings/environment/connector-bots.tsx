@@ -76,6 +76,8 @@ export function AddToFirstBotButton(props: {
   readonly canEdit: boolean;
   /** Null in a row that can't show what a pick added. */
   readonly adding: AddingBots | null;
+  /** While the row is being written. */
+  readonly held: boolean;
 }): ReactNode {
   const { usedBy, catalogueId } = props;
   const title = props.canEdit ? addToBotTitle(catalogueId) : null;
@@ -89,6 +91,7 @@ export function AddToFirstBotButton(props: {
       adding={props.adding}
       variant="default"
       size="default"
+      held={props.held}
     />
   );
 }
@@ -218,6 +221,7 @@ function BotsByTrigger(props: BotListProps): ReactNode {
               adding={props.adding}
               variant="outline"
               size="sm"
+              held={false}
             />
           )}
         </div>
