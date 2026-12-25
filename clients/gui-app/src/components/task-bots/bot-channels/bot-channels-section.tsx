@@ -626,10 +626,10 @@ function channelLocks(props: ChannelSectionProps) {
   return {
     sandboxRemoved,
     /**
-     * Holds a service's tile. Slack's row and the Connectors page say who can
-     * connect it to somebody who can't.
+     * Holds a tile that only opens the Connectors page, which says who can
+     * connect the service to somebody who can't.
      */
-    addLocked,
+    connectLocked: !props.form.editsBot || props.disabled,
     removeLocked,
     locked: removeLocked || sandboxRemoved,
     // The row of a bot's own app offers nobody what they may not change.
@@ -726,7 +726,7 @@ function ChannelList(
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const section = useRef<HTMLElement>(null);
   const keyboard = useKeyboardStays(section);
-  const { sandboxRemoved, addLocked, removeLocked, locked, ownAppLocked } =
+  const { sandboxRemoved, connectLocked, removeLocked, locked, ownAppLocked } =
     channelLocks(props);
   // A press here waits for a running name check, or leaves it to finish.
   const mentionRowLocked = locked || mentions.pending;
@@ -844,7 +844,7 @@ function ChannelList(
       (provider !== "slack" && !mentions.answersChats)
     )
       return null;
-    return addable(provider, addLocked, () =>
+    return addable(provider, connectLocked, () =>
       props.onConnect(provider, mentions.retry),
     );
   }
@@ -857,7 +857,7 @@ function ChannelList(
     if (provider === "teams" && form.teamsApp.own && !service.answers)
       return null;
     if (choice === null)
-      return addable(provider, addLocked || mentions.pending, () =>
+      return addable(provider, connectLocked || mentions.pending, () =>
         props.onConnect(provider, mentions.retry),
       );
     if (sandboxRemoved && !service.answers) return null;
@@ -905,7 +905,7 @@ function ChannelList(
   function ownSlack(): ListedService | AddableService | null {
     if (!chatsRead || !ownSlackShown(form, sandboxRemoved)) return null;
     if (slack.state === null)
-      return addable("slack", addLocked || slack.busy || !slack.canAdd, () =>
+      return addable("slack", ownAppLocked || slack.busy || !slack.canAdd, () =>
         slack.press("add"),
       );
     return {

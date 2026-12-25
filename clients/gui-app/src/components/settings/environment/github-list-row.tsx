@@ -187,7 +187,7 @@ function GithubSettledHead(
             configured={legacy.some(connectorConfigured)}
             bots={
               bots === null ? null : (
-                <ConnectorBotsCount bots={bots} opens={page.canEdit} />
+                <ConnectorBotsCount bots={bots} more={0} opens={page.canEdit} />
               )
             }
           />

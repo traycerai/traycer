@@ -1,13 +1,11 @@
 import { useMemo, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { ChevronDown, ChevronUp } from "lucide-react";
 import {
   usageBotKey,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
-import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import { useTaskTitles } from "@/components/settings/panels/use-worktree-task-titles";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,7 +24,6 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { botCount, type ConnectorBots } from "./connector-list-model";
-import { useOpenConnectorBot } from "./use-open-connector-bot";
 
 /**
  * How many bots use a connector, in its row's line. Pressed, it says which
@@ -34,13 +31,15 @@ import { useOpenConnectorBot } from "./use-open-connector-bot";
  */
 export function ConnectorBotsCount(props: {
   readonly bots: Exclude<ConnectorBots, null>;
+  /** Bots that `bots` doesn't name. They are counted, and can't be opened. */
+  readonly more: number;
   readonly opens: boolean;
 }): ReactNode {
-  const { bots, opens } = props;
+  const { bots, more, opens } = props;
   const insets = useSafeAreaCollisionPadding();
   if (bots === "unread") return "Bots unknown";
-  const count = bots.length === 1 ? "1 bot" : `${bots.length} bots`;
-  if (!opens) return count;
+  const count = botCount(bots.length + more, false);
+  if (!opens || bots.length === 0) return count;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -64,6 +63,11 @@ export function ConnectorBotsCount(props: {
         className="w-max min-w-58"
       >
         <BotItems bots={bots} />
+        {more === 0 ? null : (
+          <div className="px-1.5 py-1 text-ui-xs text-muted-foreground">
+            {botCount(more, true)}
+          </div>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -143,73 +147,5 @@ export function UsageBotMascot(props: {
         />
       }
     />
-  );
-}
-
-/** Opens the list of the bots that use a connector. */
-export function ConnectorBotsButton(props: {
-  readonly bots: ConnectorBots;
-  /** Bots that `bots` doesn't name. */
-  readonly more: number;
-  readonly expanded: boolean;
-  readonly onToggle: () => void;
-}): ReactNode {
-  const { bots, expanded } = props;
-  if (bots === null) return null;
-  if (bots === "unread")
-    return <span className="text-ui-sm text-muted-foreground">Unknown</span>;
-  const Chevron = expanded ? ChevronUp : ChevronDown;
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="row-count"
-      aria-expanded={expanded}
-      onClick={props.onToggle}
-    >
-      {botCount(bots.length + props.more, false)}
-      <Chevron aria-hidden />
-    </Button>
-  );
-}
-
-/** The bots that use a connector, each with the way to its settings. */
-export function ConnectorBotList(props: {
-  readonly bots: readonly ConnectorUsageBot[];
-  /** Bots that `bots` doesn't name. */
-  readonly more: number;
-  readonly catalogueId: string | null;
-}): ReactNode {
-  const { bots, more } = props;
-  const busy = useBotSettingsDialogStore((state) => state.target !== null);
-  const edit = useOpenConnectorBot(props.catalogueId);
-  return (
-    <ul className="min-w-0 divide-y border-t">
-      {bots.map((bot) => (
-        <li
-          key={usageBotKey(bot)}
-          className="flex min-w-0 items-center gap-2 py-2"
-        >
-          <UsageBotMascot bot={bot} />
-          <span className="min-w-0 flex-1 truncate text-ui-sm">
-            {bot.title}
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={(event) => edit(bot, event.currentTarget)}
-          >
-            Edit bot
-          </Button>
-        </li>
-      ))}
-      {more === 0 ? null : (
-        <li className="py-2 text-ui-sm text-muted-foreground">
-          {botCount(more, bots.length > 0)}
-        </li>
-      )}
-    </ul>
   );
 }

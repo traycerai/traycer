@@ -167,6 +167,8 @@ export interface BotChannelsForm {
   readonly claimUrl: string | null;
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
+  /** The bot is the person's to edit, whatever the server lets them connect. */
+  readonly editsBot: boolean;
   /** The chat apps, without Slack where the bot has a Slack app of its own. */
   readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
   readonly slackApp: BotSlackApp;
@@ -337,7 +339,8 @@ export function useBotChannelsForm(args: {
   const { bot } = args;
   const viewer = useBotConnectorViewer();
   const mayChange = useMayChangeBotChannels(bot);
-  const canEdit = mayEdit(args.canEdit, viewer) && mayChange;
+  const editsBot = mayEdit(args.canEdit, viewer);
+  const canEdit = editsBot && mayChange;
   const queryClient = useQueryClient();
   const stamp = botDraftStamp(bot, viewer);
   const claim = useClaimableChannels(bot, stamp, viewer, canEdit);
@@ -415,6 +418,7 @@ export function useBotChannelsForm(args: {
   return {
     bot,
     canEdit,
+    editsBot,
     ...claim,
     channels,
     slackApp,

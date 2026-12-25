@@ -743,7 +743,7 @@ describe("adding Slack", () => {
     { says: "takes their changes", mayChange: true, locked: false },
     { says: "doesn't say", mayChange: undefined, locked: false },
   ])(
-    "offers to add the bot to Slack and Telegram, locked $locked, where the server $says",
+    "offers Slack's tile, and Telegram's locked $locked, where the server $says",
     async ({ mayChange, locked }) => {
       const user = userEvent.setup();
       const server = createServer({
@@ -756,7 +756,8 @@ describe("adding Slack", () => {
       mount(server, EDITABLE);
 
       await sectionLoaded();
-      expect((await addTile(user, "Slack")).disabled).toBe(locked);
+      // Slack's only opens the Connectors page, which says who can connect it.
+      expect((await addTile(user, "Slack")).disabled).toBe(false);
       expect((await addTile(user, "Telegram")).disabled).toBe(locked);
     },
   );

@@ -526,7 +526,7 @@ function botsCount(
     return "No bots yet";
   const bots = connectorBots(service, page.usage);
   return bots === null ? null : (
-    <ConnectorBotsCount bots={bots} opens={page.canEdit} />
+    <ConnectorBotsCount bots={bots} more={0} opens={page.canEdit} />
   );
 }
 

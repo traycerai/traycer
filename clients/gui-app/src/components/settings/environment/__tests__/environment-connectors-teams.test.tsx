@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -653,9 +654,12 @@ describe("Teams that is connected", () => {
   it("counts its bots, lists them, and adds another from the menu", async () => {
     await connectedRow({ bots: BOTS });
 
-    fireEvent.click(within(row()).getByRole("button", { name: "3 bots" }));
+    await userEvent.click(rowButtonNamed("3 bots"));
     for (const { title } of BOTS)
-      expect(within(row()).getByText(title)).toBeTruthy();
+      expect(
+        screen.getByRole("menuitem", { name: new RegExp(title) }),
+      ).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
     expect(rowButton(row(), "Add a bot to Teams")).toBeUndefined();
     await press("Teams", "Add a bot to Teams");
     fireEvent.click(
@@ -732,12 +736,21 @@ describe("Teams that is connected", () => {
     },
   );
 
+  it("counts the bots it can't name as words that open nothing", async () => {
+    await connectedRow({ bots: [], more: 2 });
+
+    expect(row().textContent).toContain("· 2 bots");
+    expect(within(row()).queryByRole("button", { name: "2 bots" })).toBeNull();
+  });
+
   it("counts the bots the server doesn't name, in the list and in the question", async () => {
     await connectedRow({ bots: BOTS.slice(0, 2), more: 2 });
 
     expect(standingOf(row())).toBe("Connected · Acme Corp");
-    fireEvent.click(rowButtonNamed("4 bots"));
-    expect(within(row()).getByText("2 more bots")).toBeTruthy();
+    await userEvent.click(rowButtonNamed("4 bots"));
+    expect(screen.getByText("2 more bots")).toBeTruthy();
+    expect(screen.getAllByRole("menuitem")).toHaveLength(2);
+    await userEvent.keyboard("{Escape}");
     await press("Teams", "Disconnect for Acme");
 
     expect(
@@ -793,8 +806,8 @@ describe("Teams that is connected", () => {
 
     expect(standingOf(row())).toBe("Connected · Acme Corp");
     expect(offeredBy(row())).toEqual([]);
-    fireEvent.click(within(row()).getByRole("button", { name: "3 bots" }));
-    expect(within(row()).getByText("Support")).toBeTruthy();
+    expect(row().textContent).toContain("· 3 bots");
+    expect(within(row()).queryByRole("button", { name: "3 bots" })).toBeNull();
   });
 
   it("is found by its organization", async () => {
@@ -891,8 +904,9 @@ describe("the shared app with no connection for own apps", () => {
       "Cancel request",
       "Disconnect for Acme",
     ]);
-    fireEvent.click(rowButtonNamed("3 bots"));
-    expect(within(row()).getByText("Support")).toBeTruthy();
+    await userEvent.click(rowButtonNamed("3 bots"));
+    expect(screen.getByRole("menuitem", { name: /Support/ })).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
     await press("Teams", "Disconnect for Acme");
 
     expect(

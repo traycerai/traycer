@@ -7,13 +7,13 @@ import { Button } from "@/components/ui/button";
 import { AddToBot } from "./add-to-bot";
 import { useConfigurationIsPersonal } from "./configuration-source";
 import { CopyMessageButton } from "./connector-attempt";
-import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
+import { ConnectorBotsCount } from "./connector-bots";
 import type { ConnectorListing } from "./connector-list-model";
 import {
   ConnectorMenu,
   ConnectorRowHead,
-  ConnectorRowPanel,
   ConnectorStatus,
+  ConnectorStatusCount,
   type ConnectorMenuItem,
 } from "./connector-list-row";
 import type { ConnectorListPage } from "./connector-settled-row";
@@ -28,7 +28,6 @@ import {
   type TeamsStanding,
 } from "./teams-connection-model";
 import { teamsRequestText } from "./teams-request";
-import { useRowPanel } from "./use-row-panel";
 import type { TeamsListing } from "./use-teams-listing";
 
 const TEAMS = "teams";
@@ -56,47 +55,35 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
   const more = read?.more ?? 0;
   const bots =
     counted && read !== null && read.bots.length + more > 0 ? read.bots : null;
-  const [open, setOpen] = useRowPanel(bots);
   return (
-    <>
-      <ConnectorRowHead
-        name={name}
-        catalogueId={TEAMS}
-        wraps
-        status={
-          <ConnectorStatus
-            name={name}
-            tone={standing.tone}
-            line={standing.line}
-          >
-            {null}
-          </ConnectorStatus>
-        }
-        actions={
-          <>
-            <ConnectorBotsButton
-              bots={bots}
-              more={more}
-              expanded={open === "bots"}
-              onToggle={() => setOpen(open === "bots" ? null : "bots")}
-            />
-            {page.canEdit ? (
-              <TeamsActions
-                {...props}
-                standing={standing}
-                empty={empty}
-                sharedApp={!connected && read !== null}
+    <ConnectorRowHead
+      name={name}
+      catalogueId={TEAMS}
+      wraps
+      status={
+        <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
+          {bots === null ? null : (
+            <ConnectorStatusCount>
+              <ConnectorBotsCount
+                bots={bots}
+                more={more}
+                opens={page.canEdit}
               />
-            ) : null}
-          </>
-        }
-      />
-      <ConnectorRowPanel>
-        {open === "bots" && Array.isArray(bots) ? (
-          <ConnectorBotList bots={bots} more={more} catalogueId={TEAMS} />
-        ) : null}
-      </ConnectorRowPanel>
-    </>
+            </ConnectorStatusCount>
+          )}
+        </ConnectorStatus>
+      }
+      actions={
+        page.canEdit ? (
+          <TeamsActions
+            {...props}
+            standing={standing}
+            empty={empty}
+            sharedApp={!connected && read !== null}
+          />
+        ) : null
+      }
+    />
   );
 }
 

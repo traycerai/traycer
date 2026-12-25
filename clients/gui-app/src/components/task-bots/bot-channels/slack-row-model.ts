@@ -354,7 +354,11 @@ export function slackPressLeadsOn(
   canEdit: boolean,
   service: ChatService | null,
 ): boolean {
-  return canEdit || (service !== null && service.whoCanConnect !== null);
+  return (
+    canEdit ||
+    (service !== null &&
+      (service.whoCanConnect !== null || service.canEdit === false))
+  );
 }
 
 /**
