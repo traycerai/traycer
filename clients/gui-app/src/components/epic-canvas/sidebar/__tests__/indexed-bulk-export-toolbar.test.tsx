@@ -20,7 +20,9 @@ import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-ind
 import { ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
-import { EpicLeftPanelLoneSection } from "@/components/epic-canvas/sidebar/epic-sidebar";
+import { EpicLeftPanelHost } from "@/components/epic-canvas/sidebar/epic-sidebar";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope";
 import {
   createFakeIndexExportStreamClient,
   endFrame,
@@ -43,6 +45,9 @@ import {
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { applyRail, currentLayoutArrangement } from "@/lib/layout/rail-view";
+import { unstackRailPanel } from "@/lib/layout/layout-arrangement";
+import { DEFAULT_LAYOUT_SNAPSHOT } from "@/stores/layout/layout-store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -143,11 +148,11 @@ function renderPanel(): void {
   render(
     <EpicSessionContext.Provider value={handle}>
       <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
-        <EpicLeftPanelLoneSection
-          epicId={EPIC_ID}
-          tabId={TAB_ID}
-          panelId="artifacts"
-        />
+        <SidebarProvider>
+          <TaskRailScope epicId={EPIC_ID} tabId={TAB_ID}>
+            <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+          </TaskRailScope>
+        </SidebarProvider>
       </SnapshotLoadingProvider>
     </EpicSessionContext.Provider>,
     { wrapper: rig.Wrapper },
@@ -163,6 +168,14 @@ async function openSelection(): Promise<void> {
       .setMenuOpen(TAB_ID, "artifacts", "more", true);
   });
   fireEvent.click(await screen.findByText("Select artifacts"));
+}
+
+async function openMoreActions(): Promise<void> {
+  fireEvent.pointerDown(
+    screen.getByRole("button", { name: "More artifact actions" }),
+    { button: 0, ctrlKey: false },
+  );
+  await screen.findByRole("menu");
 }
 
 function expand(id: string): void {
@@ -203,10 +216,12 @@ async function savedArchive(): Promise<Record<string, string>> {
 }
 
 beforeEach(() => {
+  applyRail(DEFAULT_LAYOUT_SNAPSHOT.arrangement.rail);
   toasts.messages.length = 0;
   saves.blobs.length = 0;
   saves.names.length = 0;
   handle = openSeededArtifactStore(EPIC_ID, [], null);
+  useLeftPanelStore.setState({ panelSectionCollapsedByPanelId: {} });
   useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
   rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
   rig.lane.upsert([
@@ -232,6 +247,110 @@ afterEach(() => {
 });
 
 describe("the Artifacts header's Export on the index lane", () => {
+  it("opens artifact search from the folded stacked header and keeps Bots folded", async () => {
+    useLeftPanelStore.setState({
+      panelSectionCollapsedByPanelId: { bots: true, artifacts: true },
+    });
+    renderPanel();
+
+    await openMoreActions();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Search artifacts" }));
+
+    expect(screen.getByRole("combobox", { name: "Search artifacts" })).toBe(
+      document.activeElement,
+    );
+    expect(
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.artifacts,
+    ).not.toBe(true);
+    expect(
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.bots,
+    ).toBe(true);
+  });
+
+  it("disables row actions for folded indexed artifacts and enables them when opened", async () => {
+    useLeftPanelStore.setState({
+      panelSectionCollapsedByPanelId: { bots: true, artifacts: true },
+    });
+    renderPanel();
+    expect(
+      screen.getAllByRole("button", { name: /^Expand (Bots|Artifacts)$/u }),
+    ).toHaveLength(2);
+
+    await openMoreActions();
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Select artifacts" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Collapse all" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand Artifacts" }));
+    await openMoreActions();
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Select artifacts" })
+        .getAttribute("aria-disabled"),
+    ).not.toBe("true");
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Collapse all" })
+        .getAttribute("aria-disabled"),
+    ).not.toBe("true");
+  });
+
+  it("hides the selection controls while a lone Artifacts panel is folded and keeps the ticks", async () => {
+    act(() => {
+      applyRail(
+        unstackRailPanel(currentLayoutArrangement(), "railArtifacts").rail,
+      );
+    });
+    await openSelection();
+    expect(screen.getAllByTestId(/^epic-left-panel-section-/u)).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: "Collapse Artifacts" }),
+    ).not.toBeNull();
+    await select("a-1", "a-2");
+    expect(screen.getByText("2 selected")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Artifacts" }));
+    expect(screen.queryByText("2 selected")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
+    expect(
+      screen.queryByTestId("epic-sidebar-delete-selected-artifacts"),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Artifacts" }));
+    expect(screen.getByText("2 selected")).not.toBeNull();
+  });
+
+  it("drops the ticked rows when a stacked Artifacts panel folds", async () => {
+    // A stacked section moves to another parent when it folds, so it is rebuilt.
+    await openSelection();
+    expect(
+      screen.getByRole("button", { name: "Collapse Bots" }),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Collapse Artifacts" }),
+    ).not.toBeNull();
+    await select("a-1", "a-2");
+    expect(screen.getByText("2 selected")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Artifacts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand Artifacts" }));
+
+    expect(screen.queryByText("2 selected")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "More artifact actions" }),
+    ).not.toBeNull();
+  });
+
   it("exports two selected Markdown artifacts as one ZIP read from one plan, asking the computer nothing", async () => {
     stream.servePlan([
       entry("a-1", null),

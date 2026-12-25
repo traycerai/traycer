@@ -142,6 +142,7 @@ import {
   type RootCreatePanelId,
 } from "@/stores/epics/left-panel-store";
 import { type LeftPanelId, type RailPanelId } from "@/lib/left-panel-ids";
+import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import {
   useLayoutRail,
   usePanelVisibilityOverrides,
@@ -2414,7 +2415,7 @@ function PanelHeaderMoreMenuTrigger(props: {
 
 function useHeaderMenu(
   tabId: string,
-  panelId: LeftPanelId,
+  panelId: RailPanelId,
 ): {
   readonly open: boolean;
   readonly handleOpenChange: (open: boolean) => void;
@@ -2452,6 +2453,9 @@ function ArtifactHeaderMoreMenu(props: {
   const filtered = useArtifactTypeFilter(props.epicId).length > 0;
   const menu = useHeaderMenu(props.tabId, "artifacts");
   const placement = useHeaderMenuPlacement();
+  // Collapse all and Select act on the tree's rows, which a folded section
+  // does not draw.
+  const folded = use(PanelSectionFoldedContext);
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
@@ -2479,12 +2483,15 @@ function ArtifactHeaderMoreMenu(props: {
           </DropdownMenuItem>
         ) : null}
         <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
-        <DropdownMenuItem disabled={filtered} onSelect={props.onCollapseAll}>
+        <DropdownMenuItem
+          disabled={filtered || folded}
+          onSelect={props.onCollapseAll}
+        >
           <CopyMinus className="size-4" />
           Collapse all
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={filtered || !props.canSelect}
+          disabled={filtered || folded || !props.canSelect}
           onSelect={props.enterSelection}
         >
           <ListChecks className="size-4" />
@@ -2552,8 +2559,11 @@ function IndexedArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const active = useArtifactIndexSession();
   const role = useEpicPermissionRole();
   const connection = useEpicConnectionStatus();
+  const folded = use(PanelSectionFoldedContext);
   if (index === null || active !== index.session) return null;
-  if (index.state.active) return <SidebarBulkSelectionActions />;
+  // A panel standing alone keeps its selection while folded, so its controls
+  // wait for the rows they act on to be drawn again.
+  if (index.state.active && !folded) return <SidebarBulkSelectionActions />;
   return (
     <ArtifactHeaderActions
       {...props}

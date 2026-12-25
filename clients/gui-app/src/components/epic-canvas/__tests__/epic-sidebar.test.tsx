@@ -148,6 +148,7 @@ vi.mock("@/stores/epics/canvas/store", () => ({
     selector: (state: typeof browserCanvasState) => unknown,
   ) => selector(browserCanvasState),
   findOpenArtifactInTab: () => null,
+  useIsActiveTile: () => false,
 }));
 
 vi.mock(
@@ -1943,12 +1944,13 @@ describe("a stacked pair vs a lone panel in the body", () => {
     });
     renderHost();
 
+    expect(screen.getByTestId("epic-browsers-panel-list")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Collapse Browsers" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse Terminals" }));
     expect(screen.queryByTestId("split-resize-handle")).toBeNull();
     expect(screen.queryByTestId("epic-test-terminals-body")).toBeNull();
-    expect(screen.queryByTestId("epic-test-browsers-body")).toBeNull();
+    expect(screen.queryByTestId("epic-browsers-panel-list")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Expand Terminals" }),
     ).not.toBeNull();
@@ -1958,6 +1960,7 @@ describe("a stacked pair vs a lone panel in the body", () => {
     fireEvent.click(screen.getByRole("button", { name: "Expand Terminals" }));
     expect(screen.getByTestId("epic-test-terminals-body")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Expand Browsers" }));
+    expect(screen.getByTestId("epic-browsers-panel-list")).not.toBeNull();
     expect(
       screen
         .getByRole("button", { name: "Collapse Browsers" })
@@ -2076,26 +2079,38 @@ describe("a stacked pair vs a lone panel in the body", () => {
 
     it("splits the open members around a collapsed one in the middle, which keeps its header", () => {
       stackThree();
-      collapse("browsers");
       renderHost();
 
       expect(sectionIds()).toEqual(["terminals", "browsers", "git-diff"]);
+      expect(screen.getByTestId("epic-browsers-panel-list")).not.toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Collapse Browsers" }),
+      );
       expect(screen.getAllByTestId("split-resize-handle")).toHaveLength(1);
       expect(
         screen.getByRole("button", { name: "Expand Browsers" }),
       ).not.toBeNull();
       expect(screen.getByTestId("epic-test-terminals-body")).not.toBeNull();
       expect(screen.getByTestId("epic-test-git-diff-body")).not.toBeNull();
+      expect(screen.queryByTestId("epic-browsers-panel-list")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Browsers" }));
+      expect(screen.getByTestId("epic-browsers-panel-list")).not.toBeNull();
     });
 
     it("keeps the third panel foldable after two folds and opens it again", () => {
       stackThree();
-      collapse("terminals", "browsers");
       renderHost();
 
+      expect(screen.getByTestId("epic-browsers-panel-list")).not.toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Collapse Browsers" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Collapse Terminals" }),
+      );
       expect(screen.queryByTestId("split-resize-handle")).toBeNull();
       expect(screen.queryByTestId("epic-test-terminals-body")).toBeNull();
-      expect(screen.queryByTestId("epic-test-browsers-body")).toBeNull();
+      expect(screen.queryByTestId("epic-browsers-panel-list")).toBeNull();
       expect(
         screen.getByRole("button", { name: "Collapse Git Diff" }),
       ).not.toBeNull();
@@ -2363,6 +2378,60 @@ describe("Browsers panel registration", () => {
     expect(reorderedRailIds.indexOf("epic-rail-browsers")).toBeLessThan(
       reorderedRailIds.indexOf("epic-rail-terminals"),
     );
+  });
+
+  it("opens search from the header of a lone folded Browsers panel", () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "browsers");
+    useLeftPanelStore.setState({
+      panelSectionCollapsedByPanelId: { browsers: true },
+    });
+    act(() => {
+      applyRail(
+        unstackRail(
+          currentLayoutArrangement(),
+          "stack:railBrowsers+railSimulators",
+        ).rail,
+      );
+    });
+    render(
+      <QueryClientProvider client={testQueryClient}>
+        <BrowserCatalogContext.Provider
+          value={{
+            status: "ready",
+            scope: "cloud",
+            records: [
+              {
+                epicId: EPIC_ID,
+                hostId: "host-1",
+                sessionId: "session-1",
+                inventoryRevision: 1,
+                lastActivityAt: 1,
+                tabs: [
+                  {
+                    tabId: "tab-1",
+                    title: "Docs",
+                    url: "https://docs.example",
+                  },
+                ],
+              },
+            ],
+            refetch: vi.fn(),
+          }}
+        >
+          <SidebarProvider>
+            <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+          </SidebarProvider>
+        </BrowserCatalogContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Search browsers" }));
+
+    const input = screen.getByLabelText("Search browsers");
+    expect(input).toBe(document.activeElement);
+    expect(
+      useLeftPanelStore.getState().panelSectionCollapsedByPanelId.browsers,
+    ).not.toBe(true);
   });
 });
 

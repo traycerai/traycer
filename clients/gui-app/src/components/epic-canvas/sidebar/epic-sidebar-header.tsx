@@ -258,10 +258,10 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
         {Add === null ? null : (
           <Add epicId={props.epicId} tabId={props.tabId} mode="normal" />
         )}
+        {Actions === null ? null : (
+          <Actions epicId={props.epicId} tabId={props.tabId} mode="normal" />
+        )}
       </PanelSectionFoldedContext>
-      {Actions === null ? null : (
-        <Actions epicId={props.epicId} tabId={props.tabId} mode="normal" />
-      )}
     </div>
   );
 }

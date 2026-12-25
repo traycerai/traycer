@@ -16,7 +16,8 @@
  * renders up in the header.
  */
 import { create } from "zustand";
-import type { LeftPanelId } from "@/lib/left-panel-ids";
+import type { LeftPanelId, RailPanelId } from "@/lib/left-panel-ids";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 
 type SurfaceRecord<T> = Readonly<Partial<Record<string, T>>>;
 
@@ -26,13 +27,14 @@ interface PanelHeaderSearchStore {
   readonly slotBySurfaceKey: SurfaceRecord<HTMLElement>;
 
   /**
-   * Enter search mode. `seed` is the character that triggered it for the
-   * type-to-filter path (the keystroke would otherwise be swallowed by the
-   * focus handoff), or "" when opened from the header icon.
+   * Enter search mode, unfolding the panel first: a folded one mounts neither
+   * the input nor the row that holds it. `seed` is the character that triggered
+   * it for the type-to-filter path (the keystroke would otherwise be swallowed
+   * by the focus handoff), or "" when opened from the header icon.
    */
   readonly openSearch: (
     tabId: string,
-    panelId: LeftPanelId,
+    panelId: RailPanelId,
     seed: string,
   ) => void;
   readonly closeSearch: (tabId: string, panelId: LeftPanelId) => void;
@@ -77,6 +79,7 @@ export const usePanelHeaderSearchStore = create<PanelHeaderSearchStore>(
     slotBySurfaceKey: {},
 
     openSearch: (tabId, panelId, seed) => {
+      useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
       const key = panelHeaderSearchSurfaceKey(tabId, panelId);
       set((state) => ({
         openBySurfaceKey: { ...state.openBySurfaceKey, [key]: true },
