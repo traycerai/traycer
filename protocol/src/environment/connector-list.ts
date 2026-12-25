@@ -105,6 +105,10 @@ export const CONNECTOR_LIST_COPY = {
   disconnect: "Disconnect",
   disconnectFor: (environment: string) => `Disconnect for ${environment}`,
   remove: "Remove",
+  addBot: "Add a bot",
+  addBotTo: (name: string) => `Add a bot to ${name}`,
+  addBotFailed: (bot: string, name: string) =>
+    `Couldn't add ${bot} to ${name}. Try again.`,
   /** `whose` is the person's own account there, or the service's name. */
   unlink: (whose: string) => `Unlink ${whose}`,
   unlinkTitle: (name: string) => `Unlink ${name}?`,

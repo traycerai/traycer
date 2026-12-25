@@ -174,12 +174,18 @@ const base = new ConnectorPageRunner({
     },
   ],
   onRequest: (request) => world.respond(request),
-  answerBots: () =>
-    Promise.resolve(
+  answerBots: ({ op }) => {
+    if (op === "bots.list")
+      return Promise.resolve({
+        kind: "ok",
+        answer: { op, bots: world.editableBots() },
+      });
+    return Promise.resolve(
       world.countsBots
         ? { kind: "ok", answer: { op: "usage.list", usage: world.usage() } }
         : { kind: "unavailable" },
-    ),
+    );
+  },
 });
 
 const desktop = withConnectorReturns(base);

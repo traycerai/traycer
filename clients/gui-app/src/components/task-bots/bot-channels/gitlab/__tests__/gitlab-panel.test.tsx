@@ -245,6 +245,27 @@ describe("what starts a bot on GitLab", () => {
     );
   });
 
+  it.each(["unavailable", "gitlab_unavailable", "forbidden"] as const)(
+    "says so when trying a missing project again fails with %s",
+    async (kind) => {
+      const failed = vi.spyOn(toast, "error").mockClear();
+      const gitlab = server({
+        missing: [{ projectId: "44", label: "acme/api", reason: "down" }],
+      });
+      const { user, panel } = await openPanel(gitlab);
+      gitlab.state.gitlabWriteFailure = { kind };
+
+      await user.click(
+        within(panel).getByRole("button", { name: "Try again" }),
+      );
+
+      await waitFor(() =>
+        expect(failed).toHaveBeenCalledExactlyOnceWith("Couldn't save"),
+      );
+      expect(opsOf(gitlab, "gitlab.add")).toHaveLength(1);
+    },
+  );
+
   it("lists each name with a copy of its own once there are several", async () => {
     const gitlab = server({
       names: [

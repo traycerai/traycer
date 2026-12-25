@@ -15,6 +15,18 @@ import type {
   GitlabProjectsInUse,
   GitlabProjectsResponse,
 } from "@traycer/protocol/environment/gitlab-projects";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
+import { GITLAB_CONNECTION } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
@@ -29,8 +41,13 @@ import {
   serverDeclaration,
   settled,
   slackServiceRow,
+  SLACK_INSTALL_KEY,
+  SLACK_OWNERSHIP_GENERATION,
 } from "./environment-connectors-plain-row-support";
-import { poolSource } from "./team-configuration-test-support";
+import {
+  poolSource,
+  TEAM_TEST_VIEWER,
+} from "./team-configuration-test-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
 
 export const PROJECTS_PATH = `${CONNECTOR_SERVICES_PATH}/gitlab/projects`;
@@ -138,14 +155,128 @@ export function mountGitlab(
   return harness;
 }
 
-export function openPage(harness: TeamPageHarness, role: "editor" | "viewer") {
-  const page = (as: "editor" | "viewer") => (
-    <ConfigurationSourceContext.Provider value={poolSource(as)}>
+function pageElement(role: "editor" | "viewer") {
+  return (
+    <ConfigurationSourceContext.Provider value={poolSource(role)}>
       <EnvironmentMcpServersPage />
     </ConfigurationSourceContext.Provider>
   );
+}
+
+export function openPage(harness: TeamPageHarness, role: "editor" | "viewer") {
+  const view = render(pageElement(role), { wrapper: harness.Wrapper });
+  return {
+    becomes: (next: "editor" | "viewer") => view.rerender(pageElement(next)),
+  };
+}
+
+export const GITLAB_CONNECTED = {
+  ...GITLAB_CONNECTION,
+  installKey: SLACK_INSTALL_KEY,
+};
+
+/** The bot settings' calls of a page over GitLab. */
+export class GitlabBotsClient implements BotConnectorSettingsClient {
+  private readonly signInValue: BotConnectorSignIn = {
+    identity: TEAM_TEST_VIEWER,
+    session: 1,
+    credential: 1,
+  };
+  private usageHeld: Promise<void> = Promise.resolve();
+
+  /** How many bots are on GitLab; null answers no usage read. */
+  bots: number | null;
+  readonly sent: BotConnectorSettingsRequest[] = [];
+  /** What GitLab is to a bot that isn't on it yet. */
+  connection: GitlabBotResponse["connection"] = GITLAB_CONNECTED;
+  /** The picked bot, once it is on GitLab. */
+  bot: GitlabBotResponse["bot"] = null;
+  /** Answers `bots.list`. */
+  list: () => Promise<BotConnectorSettingsResult> = () =>
+    Promise.resolve({ kind: "not_found" });
+  /** Answers `gitlab.add`. */
+  add: () => Promise<BotConnectorSettingsResult> = () =>
+    Promise.resolve({ kind: "not_found" });
+
+  constructor(bots: number | null) {
+    this.bots = bots;
+  }
+
+  /** Leaves usage reads unanswered until the returned release. */
+  holdUsage(): () => void {
+    const held = Promise.withResolvers<void>();
+    this.usageHeld = held.promise;
+    return () => held.resolve();
+  }
+
+  signIn(): BotConnectorSignIn {
+    return this.signInValue;
+  }
+
+  subscribe(): () => void {
+    return () => undefined;
+  }
+
+  send(
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    this.sent.push(request);
+    if (request.op === "bots.list") return this.list();
+    if (request.op === "gitlab.add") return this.add();
+    if (request.op === "gitlab.get")
+      return Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: request.op,
+          gitlab: { connection: this.connection, bot: this.bot },
+        },
+      });
+    if (request.op !== "usage.list")
+      return Promise.resolve({ kind: "not_found" });
+    return this.usageHeld.then(() => this.usage());
+  }
+
+  private usage(): BotConnectorSettingsResult {
+    if (this.bots === null) return { kind: "not_found" };
+    const bots = Array.from({ length: this.bots }, (_, index) => ({
+      taskId: `task-${index}`,
+      botOwnerKey: "owner",
+      botChatId: `chat-${index}`,
+      title: `Bot ${index}`,
+    }));
+    const usage: ConnectorUsageResponse = {
+      environmentId: "env-a",
+      installs: [
+        {
+          provider: "gitlab",
+          installKey: SLACK_INSTALL_KEY,
+          ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
+          complete: true,
+          total: this.bots,
+          bots,
+        },
+      ],
+    };
+    return { kind: "ok", answer: { op: "usage.list", usage } };
+  }
+}
+
+/** `openPage`, with `client` answering what is asked about bots. */
+export function openPageWithBots(
+  harness: TeamPageHarness,
+  role: "editor" | "viewer",
+  client: GitlabBotsClient,
+) {
+  const page = (as: "editor" | "viewer") => (
+    <BotConnectorSettingsClientContext value={client}>
+      {pageElement(as)}
+    </BotConnectorSettingsClientContext>
+  );
   const view = render(page(role), { wrapper: harness.Wrapper });
-  return { becomes: (next: "editor" | "viewer") => view.rerender(page(next)) };
+  return {
+    becomes: (next: "editor" | "viewer") => view.rerender(page(next)),
+    unmount: view.unmount,
+  };
 }
 
 /** A list of `acme/app-1` to `acme/app-<count>`, the ones in `selected` on. */

@@ -40,10 +40,12 @@ import type {
   ConnectorDifference,
   EnvironmentOverrideHost,
 } from "./environment-host-controls-model";
+import { GitlabAddBot } from "./gitlab-add-bot";
 import { GitlabProjects } from "./gitlab-projects";
 import { GitlabUnlinkDialog } from "./gitlab-unlink-dialog";
 import { useConfigurationName } from "./mcp-servers-model";
 import { RemoveServerDialog } from "./remove-server-dialog";
+import type { FirstBotPicker } from "./use-first-bot-picker";
 import { useRowPanel } from "./use-row-panel";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
@@ -63,6 +65,7 @@ export interface ConnectorRowPage {
 export interface ConnectorListPage extends ConnectorRowPage {
   readonly environmentId: string | null;
   readonly rows: RenderedConnectorRows;
+  readonly firstBotPicker: FirstBotPicker;
   /** The connector whose disconnect is on its way. */
   readonly disconnectingKey: string | null;
   /** Connects or reconnects it, or disconnects one that is connected. */
@@ -355,6 +358,7 @@ function SettledRow(props: RowParts): ReactNode {
     <RowFrame
       {...props}
       bots={connectorBots(service, page.usage)}
+      addBot={null}
       status={<Standing name={listing.name} standing={standingLine(listing)} />}
       details={null}
     />
@@ -388,6 +392,14 @@ function GitlabRow(
       <RowFrame
         {...props}
         bots={null}
+        addBot={
+          <GitlabAddBot
+            listing={listing}
+            service={service}
+            environmentId={environmentId}
+            page={page}
+          />
+        }
         status={
           <Standing
             name={listing.name}
@@ -468,6 +480,8 @@ function gitlabMenu(
 function RowFrame(
   props: RowParts & {
     readonly bots: ConnectorBots;
+    /** The way to its first bot, where the row has none. */
+    readonly addBot: ReactNode;
     readonly status: ReactNode;
     /** What always stands under the row. */
     readonly details: ReactNode;
@@ -512,6 +526,7 @@ function RowFrame(
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
+            {props.addBot}
             {addToTeam === undefined ? null : (
               <AddToTeamButton
                 url={addToTeam}

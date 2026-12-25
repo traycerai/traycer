@@ -20,6 +20,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
@@ -207,6 +208,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     useAddHostDialogStore.getState().closeDialog();
     useProvidersFocusStore.getState().clearFocusHarnessId();
     useProvidersFocusStore.getState().clearFocusTab();
+    useConnectorLinkStore.getState().clear();
     useOnePlanMoveStore.getState().close();
     useMoveProgressDialogStore.getState().closeDialog();
     useMoveSheetStore.getState().closeSheet();
@@ -837,6 +839,28 @@ describe("<EpicSessionLifecycleBridge />", () => {
     });
 
     expect(useAddHostDialogStore.getState().open).toBe(false);
+  });
+
+  it.each([
+    { change: "sign-out", act: signOut },
+    {
+      change: "user-switch",
+      act: () => resetAuth("signed-in", "bob@example.com", "user-bob"),
+    },
+  ])("drops a connector link that arrived, on $change", (given) => {
+    useConnectorLinkStore
+      .getState()
+      .arrive({ catalogueId: "gitlab", environmentId: "env-alice" });
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+    expect(useConnectorLinkStore.getState().link).not.toBeNull();
+
+    act(given.act);
+
+    expect(useConnectorLinkStore.getState().link).toBeNull();
   });
 
   it("drops a pending Providers deep-link intent on user-switch", () => {

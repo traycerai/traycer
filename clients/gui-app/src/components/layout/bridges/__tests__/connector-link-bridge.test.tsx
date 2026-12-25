@@ -20,6 +20,7 @@ import { ConnectorLinkBridge } from "@/components/layout/bridges/connector-link-
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import type { SystemTabModalApi } from "@/stores/tabs/use-system-tab-modal";
@@ -40,6 +41,7 @@ afterEach(() => {
   cleanup();
   queryClient.clear();
   setSystemTabModalApi(null);
+  useConnectorLinkStore.getState().clear();
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useAuthStore.setState(initialAuth, true);
   host.auth = null;
@@ -152,6 +154,19 @@ describe("<ConnectorLinkBridge />", () => {
     send(id);
 
     await waitFor(() => expect(opened).toEqual([connectors(pick)]));
+  });
+
+  it("keeps the link for the page it opens", () => {
+    signIn();
+    const { send, publishSettings } = mountBridge();
+    publishSettings();
+
+    send(null);
+
+    expect(useConnectorLinkStore.getState().link).toStrictEqual({
+      catalogueId: "gitlab",
+      environmentId: null,
+    });
   });
 
   it("opens a link that came while signed out, once, after the sign-in", () => {

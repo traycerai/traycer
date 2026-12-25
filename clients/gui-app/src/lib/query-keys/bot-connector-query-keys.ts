@@ -52,6 +52,14 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  /** The bots of an environment that this person may change. */
+  editableBots: (scope: BotConnectorReadScope, environmentId: string) =>
+    [
+      "bot-connector-settings",
+      "editable-bots",
+      ...scopeParts(scope),
+      environmentId,
+    ] as const,
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -306,6 +314,7 @@ export const botConnectorMutationKeys = {
   updateChannel: channelWrites,
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
+  addToGitlab: () => ["bot-connector-settings.addToGitlab"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
   writeSlackApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
@@ -200,6 +201,16 @@ export class ConnectorListWorld {
         },
       ]),
     };
+  }
+
+  editableBots(): readonly ConnectorEditableBot[] {
+    return ["Reviewer", "Release notes", "Triage"].map((title, bot) => ({
+      taskId: `task-${String(bot)}`,
+      botOwnerKey: `owner-${String(bot)}`,
+      botChatId: `chat-${String(bot)}`,
+      title,
+      taskTitle: "",
+    }));
   }
 
   respond(
