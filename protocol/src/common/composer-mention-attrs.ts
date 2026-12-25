@@ -238,8 +238,32 @@ export type HostMentionAttachment = {
   description: string;
 };
 
+/**
+ * A person's request to change the task's dashboard, on the chip its chat's
+ * draft holds. `tabId`, `widgetId` and `copyOf` say what it is about, as
+ * `host.factory.dashboard.request` does: a chart has a tab and a widget, a tab
+ * no widget, and a new tab neither.
+ */
+export type DashboardRequestMentionAttachment = {
+  kind: "mention";
+  contextType: "dashboard-request";
+  path: string;
+  pathKind: null;
+  relPath: null;
+  absolutePath: null;
+  workspacePath: null;
+  label: string;
+  description: string;
+  epicId: string;
+  requestId: string;
+  tabId: string | null;
+  widgetId: string | null;
+  copyOf: string | null;
+};
+
 export type MentionAttachment =
   | HostMentionAttachment
+  | DashboardRequestMentionAttachment
   | FileMentionAttachment
   | WorktreeMentionAttachment
   | GitMentionAttachment
@@ -339,6 +363,9 @@ export function mentionAttachmentFromAttrs(
   }
   if (contextType === "browser-tab") {
     return browserTabMentionAttachmentFromAttrs(attrs);
+  }
+  if (contextType === "dashboard-request") {
+    return dashboardRequestMentionAttachmentFromAttrs(attrs);
   }
   if (contextType === "github_pull_request" || contextType === "github_issue") {
     return githubMentionAttachmentFromAttrs(attrs, contextType);
@@ -625,6 +652,31 @@ function browserTabMentionAttachmentFromAttrs(
     tabId,
     sessionId: stringValue(attrs.sessionId) ?? "",
     url: stringValue(attrs.url) ?? "",
+  };
+}
+
+function dashboardRequestMentionAttachmentFromAttrs(
+  attrs: Record<string, unknown>,
+): MentionAttachment | null {
+  const requestId = stringValue(attrs.id);
+  const epicId = stringValue(attrs.epicId);
+  if (requestId === null || epicId === null) return null;
+  const label = stringValue(attrs.label) ?? "Dashboard";
+  return {
+    kind: "mention",
+    contextType: "dashboard-request",
+    path: label,
+    pathKind: null,
+    relPath: null,
+    absolutePath: null,
+    workspacePath: null,
+    label,
+    description: stringValue(attrs.description) ?? label,
+    epicId,
+    requestId,
+    tabId: stringValue(attrs.tabId),
+    widgetId: stringValue(attrs.widgetId),
+    copyOf: stringValue(attrs.copyOf),
   };
 }
 

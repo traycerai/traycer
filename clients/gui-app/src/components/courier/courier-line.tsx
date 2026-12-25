@@ -4,8 +4,9 @@ import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { CourierDocumentsLine } from "@/components/courier/courier-documents-line";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
-import { courierSkillChangeOf } from "@/components/courier/courier-skills";
-import { SkillChangeCard } from "@/components/chat/segments/skill-change-card";
+import { courierSkillChangesOf } from "@/components/courier/courier-skills";
+import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
+import { SkillsLine } from "@/components/chat/segments/skills-line";
 
 /**
  * The line a projected segment or row stands for, or `null` for one that is
@@ -25,8 +26,11 @@ export function CourierLine(props: {
     return (
       <CourierDocumentsLine lineId={props.item.id} documents={documents} />
     );
-  const skillChange = courierSkillChangeOf(props.item);
-  return skillChange === null ? null : (
-    <SkillChangeCard change={skillChange} findUnitId={findUnitId} look="line" />
+  const skillChanges = courierSkillChangesOf(props.item);
+  return skillChanges === null ? null : (
+    <SkillsLine
+      changes={skillChanges}
+      findUnitId={chatFindSegmentUnitId(props.item.id)}
+    />
   );
 }

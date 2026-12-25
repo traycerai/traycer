@@ -30,6 +30,7 @@ export const SCROLL_ROOM = String.raw`
     const [moves, diagonal] = parts.length === 16 ? [12, 5] : [4, 3];
     return parts.slice(0, moves).every((part, index) => (index % diagonal === 0 ? part > 0 : part === 0));
   };
+  /** Whether the box's touch-action leaves a drag this way to the browser. */
   const takesPan = (style, vertical, forward) => {
     const action = style.touchAction || "auto";
     const pans = vertical ? ["pan-y", forward ? "pan-down" : "pan-up"] : ["pan-x", forward ? "pan-right" : "pan-left"];
@@ -65,12 +66,13 @@ export const SCROLL_ROOM = String.raw`
     if (at <= -1) return forward || most + at >= 1;
     return forward || !startsAtZero(el, view, vertical);
   };
-  /** Whether a drag that comes to this box may end here. */
+  /** Whether a drag that comes to this box, and is the browser's, may end here. */
   const mayKeep = (el, view, vertical, forward) => {
     const style = view.getComputedStyle(el);
-    if (!isPlain(style) || !takesPan(style, vertical, forward)) return true;
+    if (!isPlain(style)) return true;
     const axis = vertical ? "Y" : "X";
-    if (el.localName === "input" && (el.type === "range" || hasRoom(el, view, vertical, forward))) return true;
+    // A slider never scrolls. The box in it takes the drags along its track, by its touch-action.
+    if (el.localName === "input" && el.type !== "range" && hasRoom(el, view, vertical, forward)) return true;
     if (el.localName === "details") {
       const content = view.getComputedStyle(el, "::details-content");
       if (!isPlain(content) || !["visible", "hidden", "clip"].includes(content["overflow" + axis])) return true;

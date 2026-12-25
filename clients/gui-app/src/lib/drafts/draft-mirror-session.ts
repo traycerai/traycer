@@ -520,8 +520,19 @@ export class DraftMirrorSession {
     this.onStopped?.();
   }
 
+  /**
+   * Runs at each edit, so it reads only what this window holds: on the desktop
+   * `writeIsRetired` blocks on the main process. The save asks that itself.
+   * A held delete receipt counts here: it can settle before the save, which
+   * would then put the deleted draft back.
+   */
   noteDirty(draftId: string): void {
-    if (this.isAbandoned() || this.writeIsRetired(draftId)) return;
+    if (
+      this.isAbandoned() ||
+      this.retiredDraftIds.has(draftId) ||
+      this.sink.composerReceipt?.(draftId)
+    )
+      return;
     this.schedule(draftId);
   }
 
@@ -551,7 +562,10 @@ export class DraftMirrorSession {
     // that sentinel from a client with nothing pending (the host half is being
     // made a no-op too; both sides stay defensive).
     if (!draftMirrorWriteIsCurrent(signal) || ids.length === 0) return;
-    const saved = ids.filter((id) => pendingPhoneDraftWrite(id) === null);
+    // Asked after the save: a draft can be sent while its images upload.
+    const saved = ids.filter(
+      (id) => pendingPhoneDraftWrite(id) === null && !this.writeIsRetired(id),
+    );
     if (saved.length) this.sendFlushFrame(saved, signal);
   }
 
@@ -1255,7 +1269,7 @@ export class DraftMirrorSession {
     // window's to apply. `closed` cannot answer it - the close is on its way.
     const signal = draftMirrorWriteSignal();
     if (!this.isCurrentWrite(signal)) return;
-    if (frame.kind === "delete") this.sink.flushEdit(frame.draftId);
+    if (frame.kind === "delete") this.flushEditBeforeDelete(frame.draftId);
     const localDirty = this.sink.isDirty(frame.draftId);
     const held = this.held.get(frame.draftId) ?? { kind: "absent" };
     const applies = clientDraftSubscribeFrameApplies({
@@ -1283,11 +1297,23 @@ export class DraftMirrorSession {
     { draftId, revision }: DraftListTombstone,
     storeSeq: number,
   ): void {
+    this.flushEditBeforeDelete(draftId);
     this.held.set(draftId, { kind: "tombstone", revision, storeSeq });
-    this.sink.flushEdit(draftId);
     if (this.sink.isDirty(draftId)) return;
     this.sink.applyDelete(draftId, revision, this.hostId);
     this.sink.rememberSynced(draftId, revision, Number.POSITIVE_INFINITY, null);
+  }
+
+  /** A full storage fails the flush. The delete still runs its dirty check. */
+  private flushEditBeforeDelete(draftId: string): void {
+    try {
+      this.sink.flushEdit(draftId);
+    } catch (error) {
+      appLogger.warn("[draft-mirror] flush before delete failed", {
+        draftId,
+        error: describeLogError(error),
+      });
+    }
   }
 
   private schedule(draftId: string): void {

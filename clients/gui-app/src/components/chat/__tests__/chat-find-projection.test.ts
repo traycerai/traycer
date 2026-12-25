@@ -54,6 +54,7 @@ import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/sys
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { markCourierExchange } from "@/components/courier/courier-bot-exchanges";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import {
@@ -398,6 +399,40 @@ describe("chat find projection", () => {
       [courierLineFindUnitId("sent"), "Release helper"],
       [courierLineFindUnitId(received.id), "Release helper"],
     ]);
+  });
+
+  it("projects what a skills line not drawn yet will say, and the skills it only counts", () => {
+    const messages = projectCourierTranscript({
+      messages: [
+        {
+          ...makeMessage(1, "assistant"),
+          segments: ["notes", "drafts"].map((skillId) => ({
+            ...sendTool(skillId, ""),
+            agentMessageSend: null,
+            skillChange: {
+              operation: "update",
+              environmentId: "env-1",
+              skillId,
+              version: `${skillId}-v2`,
+              name: skillId,
+              waiting: false,
+            },
+          })),
+        },
+      ],
+      judgingApprovalIds: new Set(),
+      exchangePeers: new Map(),
+    });
+
+    const text = rowSearchText(
+      buildChatFindRows(messages, TILE_INSTANCE_ID, new Set(), {
+        ...PLAIN_FIND_RENDERING,
+        isBotConversationRow: () => true,
+      })[0],
+    );
+
+    for (const words of ["Updated", "2 skills", "notes", "drafts"])
+      expect(text).toContain(words);
   });
 
   it("projects every rendered interview field under the card's owning chain", () => {

@@ -37,7 +37,10 @@ import {
   RETIRED_SECRET_CREATE_FIELDS,
   RETIRED_SECRET_ROW_FIELDS,
 } from "@traycer/protocol/host/released-wire-rows";
-import { SANDBOX_SECRET_ACCESS_MODES } from "@traycer/protocol/host/sandbox-secrets-human-routes";
+import {
+  SANDBOX_SECRET_ACCESS_MODES,
+  sandboxSecretComputersSchema,
+} from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import { SANDBOX_PLAINTEXT_DISCLOSURE_VERSION } from "@traycer/protocol/host/secret-intake-catalogue";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
@@ -116,6 +119,7 @@ const secretsListSchema = lazySchema(() =>
             accessRevision: z.number().int().nonnegative(),
           })
           .optional(),
+        ...sandboxSecretComputersSchema.shape,
       }),
     ),
     removed: z.array(
@@ -205,6 +209,8 @@ function listRowOf(row: AuthnSecretRow): ListedSecret {
     providerVariables: [...RETIRED_PROVIDER_VARIABLES],
     currentVersionCreatedAt: row.currentVersionCreatedAt,
     access: secretAccessOf(row) ?? undefined,
+    computerRelease: row.computerRelease,
+    receivedByComputers: row.receivedByComputers,
   };
 }
 

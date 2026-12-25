@@ -270,6 +270,7 @@ vi.mock("@/hooks/composer/use-composer-paste", async (importOriginal) => ({
     onDragLeave: () => undefined,
     attachImageFiles: () => undefined,
     attachFiles: () => undefined,
+    resumeFileUpload: null,
     dragOverlayVariant: null,
     isIngestingImages: false,
     isResolvingFilePaths: false,
@@ -411,6 +412,7 @@ export const RESTORED_BINDING: BoundRestoredChatDraft = {
   canRetain: () => true,
   mayConfirm: () => true,
   mayEdit: () => true,
+  mayKeep: () => true,
 };
 
 let keys: StartupKeys;

@@ -3,8 +3,11 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import type { AuthnSecretsCreateResponse } from "@traycer-clients/shared/environment/configuration-secrets";
 import { SecretIntakeFields } from "@/components/settings/secrets/secret-intake-fields";
-import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
+import {
+  newSecretAudience,
+  useSecretComputersView,
+} from "@/components/settings/secrets/secret-computers";
+import { SecretCustodyLine } from "@/components/settings/secrets/secret-computers-lines";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -45,10 +48,7 @@ import {
   secretVerifyLine,
   type SecretVerifyLine,
 } from "@/lib/sandboxes/secret-verify-copy";
-import {
-  PROVIDER_KEYS_LINE,
-  secretCustodySentence,
-} from "@/lib/sandboxes/secrets-page-copy";
+import { PROVIDER_KEYS_LINE } from "@/lib/sandboxes/secrets-page-copy";
 import { HowTraycerHandlesThis } from "@/components/settings/members/how-traycer-handles-this";
 import { dataHandlingNoticeText } from "@/components/settings/members/data-handling-notice-text";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
@@ -179,19 +179,15 @@ function KindPicker(props: {
 }
 
 /** Where the value is stored and who reads it, then how Traycer handles it. */
-function Custody(): ReactNode {
-  const source = useConfigurationSource();
-  const personal =
-    source.kind === "host" || source.configuration === "personal";
-  const name = useConfigurationName();
+function Custody(props: { readonly kind: DesktopSecretKind }): ReactNode {
+  // A database login is saved here in parts, which stays on sandboxes.
+  const audience = newSecretAudience(
+    useSecretComputersView(),
+    props.kind === "api_key",
+  );
   return (
     <div className="flex flex-col gap-1">
-      <p
-        className="max-w-[72ch] text-ui-xs text-muted-foreground"
-        data-testid="secret-custody-sentence"
-      >
-        {secretCustodySentence(personal, name)}
-      </p>
+      <SecretCustodyLine audience={audience} testId="secret-custody-sentence" />
       <HowTraycerHandlesThis noticeText={dataHandlingNoticeText()} />
     </div>
   );
@@ -399,7 +395,7 @@ export function AddSecretDialog(props: {
           {step.kind === "form" ? (
             <>
               <SecretIntakeFields state={step.form} onChange={changeForm} />
-              <Custody />
+              <Custody kind={step.form.kind} />
               <Note note={verifyNote} testId="secret-form-verify-line" />
               {continuePressed ? <FormProblem form={step.form} /> : null}
             </>
@@ -409,7 +405,7 @@ export function AddSecretDialog(props: {
               className="flex flex-col gap-2 text-ui-sm"
               data-testid="secret-save-confirmation"
             >
-              <Custody />
+              <Custody kind={step.form.kind} />
               <Note note={saveNote} testId="secret-save-note" />
             </div>
           ) : null}

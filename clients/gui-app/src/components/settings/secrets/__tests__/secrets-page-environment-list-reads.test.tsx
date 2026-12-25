@@ -30,7 +30,7 @@ import { openRowMenuAction } from "@/components/settings/secrets/__tests__/secre
 import { formatSecretUpdatedDate } from "@/lib/sandboxes/secrets-page-copy";
 
 const LIST_READ =
-  "GET ?include=access,cleanup_failure,version_dates&omit=holders,removal_targets";
+  "GET ?include=access,cleanup_failure,computers,version_dates&omit=holders,removal_targets";
 
 /** Past `before`, the page sent its write and read the list once: no more. */
 function expectAsked(
@@ -73,7 +73,10 @@ describe("what the Secrets page asks authn", () => {
     await settled(harness);
 
     expect(secretRequests(harness).sort()).toEqual(
-      [LIST_READ, "GET /capabilities?include=enabled,bulk_remove"].sort(),
+      [
+        LIST_READ,
+        "GET /capabilities?include=enabled,bulk_remove,computers",
+      ].sort(),
     );
     // A fixed key names the servers using it: one read for the whole page.
     expect(

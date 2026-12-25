@@ -52,6 +52,8 @@ interface ChangeHostStep {
   readonly title: string;
   readonly description: string;
   readonly showsList: boolean;
+  /** Stands under the list. */
+  readonly note: string | null;
   readonly offersClone: boolean;
   readonly offersRetry: boolean;
 }
@@ -66,7 +68,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const noun = chatNoun(useChatTitleKind(chat.chatId));
   const destinations = useChatMoveDestinations({
     sourceHostId: chat.sourceHostId,
-    ownerUserId: useChatOfferOwner(chat),
+    owner: useChatOfferOwner(chat),
   });
   const [pickedHostId, setPickedHostId] = useState(props.pickedHostId);
   const target =
@@ -113,6 +115,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
         {step.showsList ? (
           <DestinationList
             hosts={destinations.offered}
+            note={step.note}
             onChoose={pick}
             onDismiss={onClose}
           />
@@ -178,6 +181,7 @@ function confirmStep(
     title: `Move to ${target.name}?`,
     description,
     showsList: false,
+    note: null,
     offersClone: false,
     offersRetry: false,
   };
@@ -195,6 +199,7 @@ function chooseStep(input: {
     title: "Change host",
     description: `Choose a computer to continue this ${noun}.`,
     showsList: false,
+    note: null,
     offersClone: false,
     offersRetry: false,
   };
@@ -228,12 +233,26 @@ function chooseStep(input: {
     showsList: !empty,
     offersRetry: destinations.failed,
   };
-  if (!empty && pickedHostId === null) return listed;
+  if (!empty && pickedHostId === null) {
+    return {
+      ...listed,
+      note: destinations.ownComputerLeftOut
+        ? receiversLine(destinations, noun)
+        : null,
+    };
+  }
   return {
     ...listed,
-    description: `Only a computer in ${destinations.teamOwned ? "the team" : "Personal"} can receive this ${noun}.`,
+    description: receiversLine(destinations, noun),
     offersClone: empty,
   };
+}
+
+function receiversLine(
+  destinations: ChatMoveDestinations,
+  noun: string,
+): string {
+  return `Only a computer in ${destinations.teamOwned ? "the team" : "Personal"} can receive this ${noun}.`;
 }
 
 function sourceName(destinations: ChatMoveDestinations): string {
@@ -263,6 +282,7 @@ function refusalMessage(
 
 function DestinationList(props: {
   readonly hosts: readonly HostScopeOption[];
+  readonly note: string | null;
   readonly onChoose: (hostId: string) => void;
   readonly onDismiss: () => void;
 }): ReactNode {
@@ -276,23 +296,28 @@ function DestinationList(props: {
     }),
   );
   return (
-    <HostChoiceList
-      choices={choices}
-      selectedId={null}
-      recentIds={[]}
-      heading=""
-      alwaysShowSearch={false}
-      onChoose={props.onChoose}
-      onDismiss={props.onDismiss}
-      renderRow={(choice: HostChoice) => {
-        const host = props.hosts.find((row) => row.hostId === choice.hostId);
-        return host === undefined ? null : (
-          <HostOptionRow host={host} choiceName={choice.name} />
-        );
-      }}
-      footer={null}
-      refreshControl={null}
-    />
+    <>
+      <HostChoiceList
+        choices={choices}
+        selectedId={null}
+        recentIds={[]}
+        heading=""
+        alwaysShowSearch={false}
+        onChoose={props.onChoose}
+        onDismiss={props.onDismiss}
+        renderRow={(choice: HostChoice) => {
+          const host = props.hosts.find((row) => row.hostId === choice.hostId);
+          return host === undefined ? null : (
+            <HostOptionRow host={host} choiceName={choice.name} />
+          );
+        }}
+        footer={null}
+        refreshControl={null}
+      />
+      {props.note === null ? null : (
+        <p className="text-ui-sm text-muted-foreground">{props.note}</p>
+      )}
+    </>
   );
 }
 

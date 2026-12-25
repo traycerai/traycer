@@ -34,7 +34,6 @@ import {
   selectActiveUserMessageId,
   type ChatTimelineNavigationLocation,
 } from "@/components/chat/chat-messages-scroll-helpers";
-import { useProposedEventLabels } from "@/components/chat/segments/use-proposed-event-labels";
 import { useScopedChatSession } from "@/components/chat/use-open-chat-requests";
 import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-labels";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
@@ -261,12 +260,10 @@ export function useChatFindController(
   const readCourierNames = useCourierNames();
   const threadOpening = useThreadOpening();
   const session = useScopedChatSession();
-  const eventLabel = useProposedEventLabels();
   // Read when the adapter asks. Any of them taken in directly would register a
   // new adapter as it changes, and drop the search the old one is holding.
   const latest = {
     drawnReplyQuote,
-    eventLabel,
     getFindPlacement,
     getFirstRowKey,
     getNavigationGeneration,
@@ -755,7 +752,6 @@ export function useChatFindController(
             latestRef.current.readChipLabels(),
           ),
           shownPath: (path) => shownPath(path, roots),
-          eventLabel: latestRef.current.eventLabel,
           courierNames: latestRef.current.readCourierNames(),
         };
         const openId = openSubagentIdRef.current;

@@ -169,6 +169,7 @@ export interface BrowserSessionCertificateErrorChange {
   readonly fingerprint: string;
   readonly subject: string;
   readonly issuer: string;
+  readonly certificatePem: string;
 }
 
 interface BrowserSessionPendingCertificateError extends BrowserSessionCertificateErrorChange {
@@ -809,6 +810,7 @@ export function handleBrowserViewCertificateError(
     fingerprint: input.fingerprint,
     subject: input.certificate.subject.commonName,
     issuer: input.certificate.issuer.commonName,
+    certificatePem: input.certificate.data,
     certificate: input.certificate,
   };
   pendingCertificateErrorsById.set(pending.certificateErrorId, pending);
@@ -847,6 +849,7 @@ function emitBrowserCertificateError(
     fingerprint: pending.fingerprint,
     subject: pending.subject,
     issuer: pending.issuer,
+    certificatePem: pending.certificatePem,
   };
   browserCertificateListeners.forEach((listener) => listener(change));
 }

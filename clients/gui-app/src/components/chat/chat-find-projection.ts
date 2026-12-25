@@ -35,7 +35,6 @@ import {
 import {
   proposalFindText,
   proposalFindUnitId,
-  type ProposedEventLabelReader,
 } from "@/components/chat/segments/proposal-card-text";
 import {
   answeredCallSubject,
@@ -103,9 +102,9 @@ import {
   THREAD_OPENING_FIND_ID,
 } from "@/components/courier/courier-find-units";
 import { isCourierLine } from "@/components/courier/courier-lines";
-import { courierSkillChangeOf } from "@/components/courier/courier-skills";
 import type { CourierNames } from "@/components/courier/use-courier-names";
 import type { ThreadOpening } from "@/components/courier/use-thread-opening";
+import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import {
   questionBodyFindUnitId,
   questionLabelFindUnitId,
@@ -115,6 +114,7 @@ import {
   questionAnswerWords,
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
+import { skillsLineFindText } from "@/components/chat/segments/skills-line-find";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import type {
   ChatRequestInput,
@@ -172,7 +172,6 @@ export interface ChatFindUnitReading {
   readonly markdownText: (markdown: string) => string;
   /** A file's path as a permission card shows it, under the chat's folder. */
   readonly shownPath: (path: string) => string;
-  readonly eventLabel: ProposedEventLabelReader;
   readonly courierNames: CourierNames;
 }
 
@@ -485,7 +484,7 @@ function chatFindUnitsForMessage(
         }
         const proposal =
           item.segment.kind === "tool"
-            ? proposalFindText(item.segment, true, rendering.eventLabel)
+            ? proposalFindText(item.segment, true)
             : null;
         if (proposal !== null) {
           const card = proposalCard(item.segment.id, proposal);
@@ -606,9 +605,15 @@ function courierLineUnits(
       ...foldingCardUnits(card, reading, []),
     ];
   }
-  const skillChange = courierSkillChangeOf(item);
+  const skillChanges = courierSkillChangesOf(item);
   return compactUnits([
-    skillChange === null ? null : lineUnit([skillChange.name]),
+    skillChanges === null
+      ? null
+      : chatFindUnit({
+          unitId: chatFindSegmentUnitId(item.id),
+          text: skillsLineFindText(skillChanges),
+          owningChain: [],
+        }),
   ]);
 }
 
@@ -726,7 +731,7 @@ function toolCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.request === undefined) {
-    const proposal = proposalFindText(segment, false, reading.eventLabel);
+    const proposal = proposalFindText(segment, false);
     return proposal === null ? null : proposalCard(segment.id, proposal);
   }
   const { input, requestId, secret, settlement } = segment.request;

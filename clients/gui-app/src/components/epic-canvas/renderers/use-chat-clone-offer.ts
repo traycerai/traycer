@@ -3,7 +3,10 @@ import {
   useCloneSourceProjection,
   verifiedPublishedCloneSource,
 } from "@/hooks/chats/use-clone-source-listing";
-import { useCloneSourceOwnerUserId } from "@/hooks/chats/use-clone-source-owner";
+import {
+  useCloneSourceOwner,
+  type CloneSourceOwner,
+} from "@/hooks/chats/use-clone-source-owner";
 import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -28,7 +31,7 @@ export interface ChatOfferSource {
   readonly publishedSourceListing?: CloudChatSummary | null;
 }
 
-export function useChatOfferOwner(props: ChatOfferSource): string | null {
+export function useChatOfferOwner(props: ChatOfferSource): CloneSourceOwner {
   // The EPIC SESSION's client, by intent: the cloud lookup below SHARES the
   // list the sidebar tree already fetched for this epic, and that fetch rides
   // the session's client - so this must too, or it is a cache miss per host
@@ -47,13 +50,15 @@ export function useChatOfferOwner(props: ChatOfferSource): string | null {
   // A surface that already knows the owner (the published tile's ref names
   // it) passes it instead, and a `null` chatId keeps the hook's cloud query
   // disabled - no lookup runs for an answer the caller already had.
-  const lookedUpOwnerUserId = useCloneSourceOwnerUserId({
+  const lookedUp = useCloneSourceOwner({
     client: bannerAppHostClient,
     epicId: props.epicId,
     chatId: providedOwnerUserId === null ? props.chatId : null,
     sourceOwnerHostId: props.sourceHostId,
   });
-  return providedOwnerUserId ?? lookedUpOwnerUserId;
+  return providedOwnerUserId === null
+    ? lookedUp
+    : { ownerUserId: providedOwnerUserId, isLoading: false };
 }
 
 /** Cloning a chat, wherever the app offers it in place of the chat itself. */
@@ -72,7 +77,7 @@ export function useChatCloneOffer(props: ChatOfferSource) {
     chatRecord === null && published !== null
       ? statedChatTitleKind(published)
       : projectedKind;
-  const sourceOwnerUserId = useChatOfferOwner(props);
+  const { ownerUserId: sourceOwnerUserId } = useChatOfferOwner(props);
   const sourceTitle = chatRecord?.title ?? published?.title ?? "";
   // The facts the banner's copy varies on (shared-chat support). Ownership:
   // only a POSITIVE mismatch against the signed-in user flips the

@@ -45,6 +45,7 @@ export function useEnvironmentHostNames(
   const { hostsByEnvironmentId } = useEnvironmentHostLists(
     environmentIds,
     enabled,
+    "listed",
   );
   return (hostId) => environmentHostName(hostsByEnvironmentId, hostId);
 }
