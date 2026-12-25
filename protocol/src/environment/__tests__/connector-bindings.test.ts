@@ -105,6 +105,30 @@ describe("connector binding wire schemas", () => {
     }
   });
 
+  it("keeps a bot of the usage answer whose computer a newer server describes further", () => {
+    const { taskId, botOwnerKey, botChatId, environmentId } = binding;
+    const { provider, installKey } = binding;
+    const bot = { taskId, botOwnerKey, botChatId, title: "Release bot" };
+    const computer = { name: "Laptop", offSince: null };
+    const parsed = connectorUsageResponseSchema.parse({
+      environmentId,
+      installs: [
+        {
+          provider,
+          installKey,
+          bots: [
+            { ...bot, computer },
+            { ...bot, computer: { ...computer, kind: "laptop" } },
+          ],
+          complete: true,
+          total: 2,
+        },
+      ],
+    });
+
+    expect(parsed.installs[0]?.bots).toEqual([{ ...bot, computer }, bot]);
+  });
+
   it("requires the full environment, task, bot, and owner address", () => {
     expect(connectorBindingSchema.parse(binding)).toEqual(binding);
     for (const addressKey of [
