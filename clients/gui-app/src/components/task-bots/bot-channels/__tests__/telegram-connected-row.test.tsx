@@ -287,12 +287,13 @@ describe("listening in Telegram", () => {
 
     const panel = await openListening(view);
 
-    const levels = within(panel)
+    const picks = within(panel)
       .getAllByRole("combobox")
-      .map((level) => [level.getAttribute("aria-label"), level.textContent]);
-    expect(levels).toEqual([
+      .map((pick) => [pick.getAttribute("aria-label"), pick.textContent]);
+    expect(picks).toEqual([
       ["What it hears in Launch", "Mentions only"],
       ["What it hears in Launch › Deploys", "Every reply"],
+      ["Who can message", "Anyone, the bot decides"],
     ]);
     const places = within(panel).getByRole("list", { name: HEARS });
     expect(within(places).getAllByRole("listitem").at(-1)?.textContent).toBe(
@@ -519,12 +520,7 @@ describe("listening in Telegram", () => {
       ),
     ).toEqual(["telegram"]);
     expect(opsOf(view.server, "audience.get")).toEqual([]);
-    expect(within(panel).queryByRole("radiogroup")).toBeNull();
-    // Its section is hidden while its frame holds nothing.
-    expect(
-      within(panel).getByText("Who can message").nextElementSibling
-        ?.childElementCount,
-    ).toBe(0);
+    expect(within(panel).queryByText("Who can message")).toBeNull();
   });
 
   it("saves a level as Telegram's", async () => {

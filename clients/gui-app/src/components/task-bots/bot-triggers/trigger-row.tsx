@@ -37,6 +37,8 @@ interface TriggerRowProps {
   readonly shown: boolean;
   readonly supportsPause: boolean;
   readonly projectOff: boolean;
+  /** The row says what there is, with nothing to press. */
+  readonly readOnly: boolean;
   readonly disabled: boolean;
   /** The controls stand under the words, as wide as a finger needs. */
   readonly stacked: boolean;
@@ -123,7 +125,9 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
             variant={undefined}
           />
         ) : null}
-        <Controls {...props} name={[serviceName, ...lines].join(", ")} />
+        {props.readOnly ? null : (
+          <Controls {...props} name={[serviceName, ...lines].join(", ")} />
+        )}
       </div>
     </li>
   );

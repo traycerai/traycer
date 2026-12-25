@@ -8,6 +8,7 @@ import {
   rowName,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
 import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
+import { ignoreTypedLetter } from "@/components/task-bots/ignore-typed-letter";
 import {
   Select,
   SelectContent,
@@ -73,6 +74,7 @@ export function ListeningLevelSelect(props: {
           // Not `disabled`, which would drop the focus of whoever just picked.
           aria-disabled={saving}
           className="shrink-0 pointer-coarse:min-h-11"
+          onKeyDown={ignoreTypedLetter}
         >
           <SelectValue />
         </SelectTrigger>

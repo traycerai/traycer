@@ -33,7 +33,8 @@ export function BotEditorOverlay(props: {
       <Sheet open onOpenChange={change}>
         <SheetContent
           side="bottom"
-          className="pb-safe-bottom"
+          // Leaves what it opened over showing above it.
+          className="pb-safe-bottom data-[side=bottom]:max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-1.75rem)]"
           aria-describedby={undefined}
         >
           <div className="flex min-h-0 min-w-0 flex-col gap-4 p-4">
