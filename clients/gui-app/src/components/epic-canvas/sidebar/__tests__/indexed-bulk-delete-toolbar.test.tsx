@@ -129,11 +129,13 @@ function renderArtifactSection(): void {
   render(
     <EpicSessionContext.Provider value={handle}>
       <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
-        <EpicLeftPanelLoneSection
-          epicId={EPIC_ID}
-          tabId={TAB_ID}
-          panelId="artifacts"
-        />
+        <section data-testid="artifact-view-a">
+          <EpicLeftPanelLoneSection
+            epicId={EPIC_ID}
+            tabId={TAB_ID}
+            panelId="artifacts"
+          />
+        </section>
       </SnapshotLoadingProvider>
     </EpicSessionContext.Provider>,
     { wrapper: rig.Wrapper },
@@ -165,11 +167,30 @@ function renderArtifactSections(): void {
   );
 }
 
-function openMoreMenu(): void {
+function openMoreMenuIn(view: HTMLElement): void {
   fireEvent.pointerDown(
-    screen.getByRole("button", { name: "More artifact actions" }),
+    within(view).getByRole("button", { name: "More artifact actions" }),
     { button: 0, ctrlKey: false },
   );
+}
+
+async function chooseSelectArtifactsInView(view: HTMLElement): Promise<void> {
+  openMoreMenuIn(view);
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Select artifacts" }),
+  );
+}
+
+async function openSearchAndSelectArtifactsInView(
+  view: HTMLElement,
+): Promise<HTMLElement> {
+  openMoreMenuIn(view);
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Search artifacts" }),
+  );
+  const search = within(view).getByLabelText("Search artifacts");
+  await chooseSelectArtifactsInView(view);
+  return search;
 }
 
 async function pressDelete(): Promise<HTMLElement> {
@@ -224,26 +245,46 @@ afterEach(() => {
 });
 
 describe("the Artifacts header's Delete on the index lane", () => {
+  it("keeps a row-label click scoped to its artifact view", async () => {
+    const user = userEvent.setup();
+    renderArtifactSections();
+    const viewA = screen.getByTestId("artifact-view-a");
+    const viewB = screen.getByTestId("artifact-view-b");
+
+    const search = await openSearchAndSelectArtifactsInView(viewA);
+    await user.type(search, "no-matching-artifact-title");
+    await chooseSelectArtifactsInView(viewB);
+
+    await user.click(within(viewB).getByText("Spec one", { exact: true }));
+
+    expect(
+      within(viewB).getByTestId("epic-sidebar-artifact-selection-count")
+        .textContent,
+    ).toBe("1 selected");
+    const checkboxInB = within(viewB).getByTestId("epic-sidebar-select-a-1");
+    if (!(checkboxInB instanceof HTMLInputElement)) {
+      throw new Error("the B row checkbox is not an input");
+    }
+    expect(checkboxInB.checked).toBe(true);
+    expect(
+      within(viewA).getByTestId("epic-sidebar-artifact-selection-count")
+        .textContent,
+    ).toBe("0 selected");
+    expect(
+      isDisabled(
+        within(viewA).getByTestId("epic-sidebar-delete-selected-artifacts"),
+      ),
+    ).toBe(true);
+  });
+
   it("keeps Select all disabled when another tab filters the task's tree", async () => {
     const user = userEvent.setup();
     renderArtifactSections();
     const viewA = within(screen.getByTestId("artifact-view-a"));
     const viewB = within(screen.getByTestId("artifact-view-b"));
 
-    fireEvent.pointerDown(
-      viewA.getByRole("button", { name: "More artifact actions" }),
-      { button: 0, ctrlKey: false },
-    );
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Search artifacts" }),
-    );
-    const search = viewA.getByLabelText("Search artifacts");
-    fireEvent.pointerDown(
-      viewA.getByRole("button", { name: "More artifact actions" }),
-      { button: 0, ctrlKey: false },
-    );
-    await user.click(
-      screen.getByRole("menuitem", { name: "Select artifacts" }),
+    const search = await openSearchAndSelectArtifactsInView(
+      screen.getByTestId("artifact-view-a"),
     );
 
     await user.type(search, "no-matching-artifact-title");
@@ -295,14 +336,14 @@ describe("the Artifacts header's Delete on the index lane", () => {
   it("disables selection of hidden rows while artifact search has text", async () => {
     const user = userEvent.setup();
     renderArtifactSection();
-    openMoreMenu();
+    openMoreMenuIn(screen.getByTestId("artifact-view-a"));
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "Search artifacts" }),
     );
     const search = screen.getByLabelText("Search artifacts");
     await user.type(search, "no-matching-artifact-title");
 
-    openMoreMenu();
+    openMoreMenuIn(screen.getByTestId("artifact-view-a"));
     expect(
       screen
         .getByRole("menuitem", { name: "Select artifacts" })
@@ -316,7 +357,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
     await user.keyboard("{Escape}");
     await user.clear(search);
 
-    openMoreMenu();
+    openMoreMenuIn(screen.getByTestId("artifact-view-a"));
     expect(
       screen
         .getByRole("menuitem", { name: "Select artifacts" })
