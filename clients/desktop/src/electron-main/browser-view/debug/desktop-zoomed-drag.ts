@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { recordValue, stringValue } from "../guards";
 import { LONG_PRESS_DELAY_MS } from "./desktop-touch-gestures";
+import { DragLine } from "./drag-line";
 import { REST_MS } from "./embed-scroll";
 import { SCROLL_ROOM, sureWay, type SureWay } from "./page-scroll-room";
 import type {
@@ -132,7 +133,7 @@ interface ZoomedDrag {
   /** Taken back from there, the page would glide backwards from a lift. */
   endsCancelled: boolean;
   farthest: number;
-  last: Point;
+  readonly line: DragLine;
   /** The same place as the phone sent it. */
   lastSent: DesktopTouchPoint;
   aim: WheelAim | null;
@@ -408,16 +409,12 @@ export class DesktopZoomedDrag {
       if (finger === null || lastSent === undefined) return;
       drag.lastSent = lastSent;
       if (drag.velocity !== null) sampleVelocity(drag.velocity, finger, at);
-      const { last } = drag;
-      // Set first: the finger goes on while the page answers for the cancel.
-      drag.last = finger;
+      // Told first: the finger goes on while the page answers for the cancel.
+      const step = drag.line.moveTo(finger);
       if (drag.phase === "judging" && lastSent === drag.judgedAt)
         await this.takeUnlessRefused(drag, finger, at);
       else if (drag.phase === "taken" && drag.aim !== null)
-        this.scrollBy(drag.aim, {
-          x: last.x - finger.x,
-          y: last.y - finger.y,
-        });
+        this.scrollBy(drag.aim, { x: -step.x, y: -step.y });
       return;
     }
     if (plan.nextContactCount > 0) return;
@@ -467,7 +464,7 @@ export class DesktopZoomedDrag {
       isAnswerLate: false,
       endsCancelled: false,
       farthest: 0,
-      last: finger,
+      line: new DragLine(finger),
       lastSent,
       aim: null,
       shownScale: 1,
@@ -510,7 +507,11 @@ export class DesktopZoomedDrag {
     drag.judgedAt = point;
     drag.answerBy = this.port.now() + ANSWER_LIMIT_MS;
     const way = { x: finger.x - drag.start.x, y: finger.y - drag.start.y };
-    const isHandedOn = await this.inTime(drag, this.isHandedOn(drag, way));
+    drag.line.moveTo(finger);
+    const isHandedOn = await this.inTime(
+      drag,
+      this.isHandedOn(drag, drag.line.way),
+    );
     if (!this.isJudging(drag)) return input;
     if (isHandedOn !== true) {
       this.leaveWithPage(drag);
@@ -553,10 +554,8 @@ export class DesktopZoomedDrag {
       0,
       1 - JUDGE_AFTER_DIP / distance(finger, drag.start),
     );
-    this.scrollBy(aim, {
-      x: (drag.start.x - finger.x) * left,
-      y: (drag.start.y - finger.y) * left,
-    });
+    const { way } = drag.line;
+    this.scrollBy(aim, { x: -way.x * left, y: -way.y * left });
     // Not after that is answered: a lift would get past the steps that wait.
     drag.judged.resolve();
     await ended;
@@ -795,8 +794,9 @@ export class DesktopZoomedDrag {
       liftedAt - velocity.at > FINGER_REST_MS
     )
       return;
-    const perMsX = aim.locked === "x" ? 0 : velocity.perMsX / covered;
-    const perMsY = aim.locked === "y" ? 0 : velocity.perMsY / covered;
+    const kept = [aim.locked, drag.line.keptFrom];
+    const perMsX = kept.includes("x") ? 0 : velocity.perMsX / covered;
+    const perMsY = kept.includes("y") ? 0 : velocity.perMsY / covered;
     if (Math.hypot(perMsX, perMsY) < GLIDE_LAUNCH_DIP_PER_MS) return;
     const glide: Glide = {
       startedAt: this.port.now(),
