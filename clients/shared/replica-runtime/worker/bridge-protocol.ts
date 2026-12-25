@@ -1367,9 +1367,22 @@ export interface RuntimeWorkerCallMap {
       readonly docGuid: string;
       readonly generation: number;
       readonly update: Uint8Array | null;
+      /**
+       * `update` as the edits it was joined from, in their order. The body's
+       * queue sends them apart where one write would be too large.
+       */
+      readonly parts?: readonly Uint8Array[];
       readonly seedSnapshot: Uint8Array;
       /** What `update` places of earlier documents, when that can be said. */
       readonly placed?: ArtifactPlacing;
+      /**
+       * What the parts up to and including `part` place of earlier documents:
+       * stated with a write that ends there while later parts still wait.
+       */
+      readonly placedThrough?: readonly {
+        readonly part: number;
+        readonly placed: ArtifactPlacing;
+      }[];
     } & (
       | { readonly admission?: undefined; readonly attemptId?: undefined }
       | {
@@ -1420,7 +1433,15 @@ export interface RuntimeWorkerCallMap {
       readonly docGuid: string;
       readonly sessions: readonly string[];
     };
-    readonly response: { readonly records: readonly ArtifactSeedCoverage[] };
+    readonly response: {
+      readonly records: readonly ArtifactSeedCoverage[];
+      /** Set when at least one asked document came back `unread` with `askAgain: true`. */
+      readonly askAgain?: true;
+      /** Set when the answer contained an entry this app could not read. */
+      readonly unreadableEntry?: true;
+      /** Set when a `@1.10` server answered without naming an asked document. */
+      readonly missingAsked?: true;
+    };
   };
   readonly "body/read-carry": {
     readonly request: {
@@ -2522,7 +2543,14 @@ export const CALL_RESPONSE_PARSERS: {
       const record = artifactSeedCoverageSchema.safeParse(entry);
       return record.success ? [record.data] : [];
     });
-    return { records };
+    return {
+      records,
+      ...(value.askAgain === true ? { askAgain: true as const } : {}),
+      ...(value.unreadableEntry === true
+        ? { unreadableEntry: true as const }
+        : {}),
+      ...(value.missingAsked === true ? { missingAsked: true as const } : {}),
+    };
   },
   "body/pause-sending": (value) => (isRecord(value) ? {} : null),
   "body/read-carry": (value) => {

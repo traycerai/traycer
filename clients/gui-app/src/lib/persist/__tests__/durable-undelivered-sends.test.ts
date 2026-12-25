@@ -71,6 +71,40 @@ describe("undelivered sends on the desktop", () => {
     expect(await claim(after, id, "chat-2")).toBe(false);
   });
 
+  it("keeps an unsent chat message across a Chromium wipe and a relaunch", async () => {
+    const main = await start(null, nodeUndeliveredSendsFs);
+    await openWindow(main, "w1");
+    const { keepUnsentMessage } =
+      await import("@/stores/chats/unsent-message-store");
+    const message = {
+      messageId: "message-1",
+      userId: USER,
+      hostId: "host-1",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      content: MESSAGE_CONTENT,
+      restoreContent: MESSAGE_CONTENT,
+      browserAnnotations: [],
+      sender: { type: "user" as const, userId: USER },
+      settings: PICKED_SETTINGS,
+      accountContext: { type: "PERSONAL" as const },
+      sentFromHostId: null,
+      deliveryPolicy: "auto" as const,
+      worktreeIntent: null,
+      sentAt: 1_000,
+      reason: null,
+    };
+    expect(keepUnsentMessage(message)).toBe(true);
+
+    localStorage.clear();
+    await main.close();
+    const relaunched = await start(main.directory, nodeUndeliveredSendsFs);
+    await openWindow(relaunched, "w1");
+    const { readUnsentMessage } =
+      await import("@/stores/chats/unsent-message-store");
+    expect(readUnsentMessage("message-1")).toEqual(message);
+  });
+
   it("saves the stage account on the first write before it publishes the send", async () => {
     const snapshots: string[] = [];
     const fs: UndeliveredSendsFs = {

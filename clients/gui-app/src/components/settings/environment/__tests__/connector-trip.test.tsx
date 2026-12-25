@@ -34,7 +34,10 @@ import {
 } from "vitest";
 import { create } from "zustand";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import {
+  connectorServiceConnection,
+  type EnvironmentConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
@@ -76,13 +79,20 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { settingsEnvironmentListKey } from "@/hooks/environment/use-environment-list-query";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { tabNavigationController } from "@/lib/tab-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { authnHostRowFixture } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
+import type { HostPlacement } from "@/hooks/environment/use-host-own-environment";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { BotOverSettings } from "../bot-over-settings";
 import { ConnectorBotList } from "../connector-bots";
 import { EnvironmentMcpServersPage } from "../environment-mcp-servers";
+import { CONNECT_FAILED } from "../connector-refusal";
 import { SlackPickItems } from "../slack-bot-pick";
 import { chooseTrouble, connectorNamed } from "./connector-list-test-support";
 import {
@@ -92,9 +102,15 @@ import {
   type ConnectorReturnWire,
   type ConnectorRuntimeFixture,
 } from "./connector-return-runtime-test-support";
+import { handlers } from "./environment-mcp-servers-test-support";
+import { negotiateMethodsOn } from "./mcp-skills-test-support";
 import { SettingsOpenContext } from "./settings-presence-stand-in";
 import {
   TEAM_TEST_VIEWER,
+  answerTeamHostList,
+  authnAnswer,
+  teamEnvironmentList,
+  teamHostBoundary,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 
@@ -104,16 +120,36 @@ vi.mock(
     import("@/components/task-bots/__tests__/connector-settings-visit-mock"),
 );
 
+/** Whether the bot's computer is looked up, and not given. */
+const placement = vi.hoisted(() => ({ read: false }));
+
 /** The bot's computer is in the team's environment. */
-vi.mock("@/hooks/environment/use-host-own-environment", () => ({
-  useHostOwnEnvironment: () => ({
-    environmentId: "env-a",
-    resolved: true,
-    failed: false,
-    local: false,
-    retry: () => undefined,
-  }),
-}));
+vi.mock(
+  "@/hooks/environment/use-host-own-environment",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/environment/use-host-own-environment")
+      >();
+    const given: HostPlacement = {
+      environmentId: "env-a",
+      resolved: true,
+      failed: false,
+      local: false,
+      retry: () => undefined,
+    };
+    const useHostOwnEnvironment: typeof actual.useHostOwnEnvironment = (
+      _client,
+      hostId,
+      enabled,
+    ) => {
+      const { client } = teamHostBoundary;
+      const read = actual.useHostOwnEnvironment(client, hostId, enabled);
+      return placement.read ? read : given;
+    };
+    return { ...actual, useHostOwnEnvironment };
+  },
+);
 
 const EPIC = "task-dialog-channels";
 const BOT = "bot-dialog-channels";
@@ -138,11 +174,14 @@ const page: {
   offersSlack: boolean;
   /** Holds a trigger's removal, which the server then fails. */
   failingRemoval: Promise<void> | null;
+  /** The list of environments can't be read. */
+  listFails: boolean;
 } = {
   openedFrom: "task",
   listsBot: false,
   offersSlack: false,
   failingRemoval: null,
+  listFails: false,
 };
 
 /** How the browser's return is answered. */
@@ -246,6 +285,8 @@ beforeEach(() => {
   page.listsBot = false;
   page.offersSlack = false;
   page.failingRemoval = null;
+  page.listFails = false;
+  placement.read = false;
   setSystemTabModalApi({
     get active() {
       return settings.getState().open === true
@@ -288,11 +329,49 @@ function pickInSettings(botChatId: string, title: string): void {
   });
 }
 
+/** The bot's computer says it is a team's, and the team lists it. */
+function placeInTeam(harness: TeamPageHarness): void {
+  const { hostId } = mockLocalHostEntry;
+  negotiateMethodsOn(hostId, { "environment.status": { major: 1, minor: 4 } });
+  harness.messenger.setHandlers({
+    ...handlers({ servers: () => [], hostServers: [] }),
+    "environment.status": () =>
+      environmentStatusFixture({
+        principal: { kind: "team", teamName: "Acme" },
+      }),
+  });
+  answerTeamHostList(
+    harness,
+    "env-a",
+    authnAnswer(200, {
+      hosts: [
+        authnHostRowFixture({
+          hostId,
+          hostName: "Mac mini",
+          hostPlatform: "darwin",
+          enrolledByUserId: null,
+          hostKind: "personal",
+          boundAt: null,
+          online: true,
+          reportedAt: null,
+          items: [],
+          hasLocalRow: null,
+        }),
+      ],
+    }),
+  );
+  const list = harness.auth.listEnvironments.bind(harness.auth);
+  vi.spyOn(harness.auth, "listEnvironments").mockImplementation(() =>
+    page.listFails ? Promise.resolve({ kind: "no_response" }) : list(),
+  );
+}
+
 /** A bot's window, opened from its task, with Sentry offered and not connected. */
 async function openBot(
   slack: typeof DISABLED_SLACK | typeof NOT_CONNECTED_SLACK,
 ): Promise<OpenedBot> {
   const harness = mountServiceRows("editor", () => [sentryRows.now]);
+  if (placement.read) placeInTeam(harness);
   // As the app does, a read outlives the view that asked for it.
   harness.queryClient.setDefaultOptions({
     queries: {
@@ -317,15 +396,20 @@ async function openBot(
     channels: [slack],
     bindings: stored.bindings,
     descriptors: stored.descriptors,
-    optionsClosed: ["S1"],
+    optionsClosed: [],
     options: [],
     webhooks: webhookServer(stored.webhooks),
     ...(page.offersSlack ? { slackApp: { state: "none", refusal: null } } : {}),
   });
-  // A removal the server can undo, as it answers for a stored trigger.
+  // Sentry's places can be read once it is connected. Any other answer closes
+  // the new trigger's form again. A removal is one the server can undo.
   const send = server.client.send.bind(server.client);
   vi.spyOn(server.client, "send").mockImplementation(
     async (request, origin) => {
+      server.state.optionsClosed =
+        connectorServiceConnection(sentryRows.now) === "connected"
+          ? []
+          : ["S1"];
       if (request.op === "bindings.remove" && page.failingRemoval !== null) {
         await page.failingRemoval;
         return { kind: "unavailable" };
@@ -740,6 +824,61 @@ describe("Connect for Sentry in a bot's window", () => {
     expect(bot.runtime.opened).toHaveLength(1);
   });
 
+  it("opens Sentry's page on a new press soon after the environments could not be read", async () => {
+    placement.read = true;
+    page.listFails = true;
+    const bot = await openBot(DISABLED_SLACK);
+    await toSentry(bot.user);
+    await bot.user.click(await connectButton());
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      CONNECT_FAILED,
+    );
+    expect(windowShown()).toBe(true);
+
+    page.listFails = false;
+    await bot.user.click(await connectButton());
+
+    await waitForSentryPage();
+    expect(bot.runtime.opened).toHaveLength(1);
+    expect(windowShown()).toBe(false);
+  });
+
+  it("opens Sentry's page soon after a list that had answered was refused", async () => {
+    placement.read = true;
+    const bot = await openBot(DISABLED_SLACK);
+    await toSentry(bot.user);
+    await connectButton();
+    const { shareableTeams } = useAuthStore.getState();
+    const list = {
+      queryKey: settingsEnvironmentListKey(TEAM_TEST_VIEWER, shareableTeams),
+      retry: false,
+    };
+    const { queryClient } = bot.harness;
+    queryClient.setQueryData(list.queryKey, teamEnvironmentList("editor"));
+    await queryClient
+      .fetchQuery({
+        ...list,
+        queryFn: () =>
+          Promise.reject(
+            new HostRpcError({
+              code: "UNAUTHORIZED",
+              message: "Sign in again to manage settings.",
+              requestId: "environment-list",
+              method: "environment.list",
+              fatalDetails: null,
+            }),
+          ),
+      })
+      .catch(() => undefined);
+    expect(queryClient.getQueryState(list.queryKey)?.status).toBe("error");
+
+    await bot.user.click(await connectButton());
+
+    await waitForSentryPage();
+    expect(bot.runtime.opened).toHaveLength(1);
+    expect(windowShown()).toBe(false);
+  });
+
   it("still opens Slack's own view over the window", async () => {
     const bot = await openBot(NOT_CONNECTED_SLACK);
     await toTab(bot.user, /^Channels/);
@@ -845,6 +984,11 @@ describe("Connect for Sentry in a bot's window", () => {
     browserReturns(bot, "connected");
 
     await waitFor(() => expect(windowShown()).toBe(true));
+    // The new trigger's form stands in for the list until it is closed.
+    const form = await screen.findByRole("group", {
+      name: "New Sentry trigger",
+    });
+    await bot.user.click(within(form).getByRole("button", { name: "Cancel" }));
     expect(await screen.findByRole("button", { name: /^Undo: / })).toBeTruthy();
   });
 

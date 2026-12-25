@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -15,6 +16,8 @@ import {
   type SharedInUseItem,
   type StillLocalRow,
 } from "@/components/settings/move/retrospective-sheet";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/settings-navigation", () => ({
@@ -26,6 +29,9 @@ vi.mock("@/lib/settings-navigation", () => ({
 afterEach(() => {
   cleanup();
   navigateMock.mockReset();
+  useSettingsEnvironmentPickStore.setState({ pick: null });
+  useProvidersFocusStore.getState().clearFocusHarnessId();
+  useProvidersFocusStore.getState().clearFocusTab();
 });
 
 const OCT_14 = Date.UTC(2026, 9, 14, 12, 0, 0);
@@ -110,6 +116,48 @@ function openSheet() {
     onStopSharing,
   };
 }
+
+const smtpPassword: EnvironmentItemStatus = {
+  kind: "secret",
+  key: "NOTIFICATION_SMTP_PASSWORD",
+  os: "macos",
+  desiredRevision: 1,
+  status: "applied",
+  code: "ok",
+  args: { exitStatus: null, stage: null, durationMs: null, kind: null },
+  brokerEnforced: null,
+  minimumHostVersion: null,
+  appliedAs: null,
+};
+
+/** The sheet listing `sharedInUse`, with nothing shared from the room. */
+function renderSharing(sharedInUse: readonly SharedInUseItem[]): void {
+  render(
+    <RetrospectiveSheet
+      open
+      inventoryReady
+      hostName="MacBook Pro"
+      evidence={{ version: "1.5.2", at: OCT_14 }}
+      sharedInUse={sharedInUse}
+      roomShared={null}
+      appliedOn={["MacBook Pro"]}
+      stillLocal={STILL_LOCAL}
+      inventoryRead={null}
+      onOpenChange={vi.fn()}
+      onShown={vi.fn()}
+      onAcknowledged={vi.fn()}
+      onMoveToPersonal={vi.fn()}
+      onStopSharing={vi.fn()}
+    />,
+  );
+}
+
+/** One applied connector, secret and setup script. */
+const SHARED_BY_PAGE = sharedInUseFromItems([
+  { ...smtpPassword, kind: "mcp_server", key: "tickets", os: "any" },
+  smtpPassword,
+  { ...smtpPassword, kind: "setup_script", key: "bootstrap", os: "any" },
+]);
 
 describe("RetrospectiveSheet", () => {
   it("records shown when it opens and acknowledged only on Got it", () => {
@@ -260,39 +308,50 @@ describe("RetrospectiveSheet", () => {
   });
 
   it("shows an applied notification password as an ordinary secret", () => {
-    const smtpPassword: EnvironmentItemStatus = {
-      kind: "secret",
-      key: "NOTIFICATION_SMTP_PASSWORD",
-      os: "macos",
-      desiredRevision: 1,
-      status: "applied",
-      code: "ok",
-      args: { exitStatus: null, stage: null, durationMs: null, kind: null },
-      brokerEnforced: null,
-      minimumHostVersion: null,
-      appliedAs: null,
-    };
-    render(
-      <RetrospectiveSheet
-        open
-        inventoryReady
-        hostName="MacBook Pro"
-        evidence={{ version: "1.5.2", at: OCT_14 }}
-        sharedInUse={sharedInUseFromItems([smtpPassword])}
-        roomShared={null}
-        appliedOn={["MacBook Pro"]}
-        stillLocal={STILL_LOCAL}
-        inventoryRead={null}
-        onOpenChange={vi.fn()}
-        onShown={vi.fn()}
-        onAcknowledged={vi.fn()}
-        onMoveToPersonal={vi.fn()}
-        onStopSharing={vi.fn()}
-      />,
-    );
+    renderSharing(sharedInUseFromItems([smtpPassword]));
     const link = screen.getByRole("button", { name: "1 secret" });
     fireEvent.click(link);
     expect(navigateMock).toHaveBeenCalledWith("secrets");
     expect(screen.queryByText(/mail password/)).toBeNull();
+  });
+
+  it("opens Providers on the MCP tab for connectors, and links no page Local lacks, under a Local pick", () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "host-old", hostName: "Old laptop" },
+    });
+    renderSharing(SHARED_BY_PAGE);
+
+    for (const label of ["1 secret", "1 setup script", "1 MCP server"]) {
+      fireEvent.click(screen.getByText(label));
+    }
+
+    expect(navigateMock.mock.calls).toEqual([["providers"]]);
+    expect(useProvidersFocusStore.getState().focusTab).toBe("mcp");
+  });
+
+  it("shows a plain group's names to the keyboard under a Local pick", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "host-old", hostName: "Old laptop" },
+    });
+    renderSharing(SHARED_BY_PAGE);
+
+    act(() => screen.getByText("1 secret").focus());
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "NOTIFICATION_SMTP_PASSWORD",
+    );
+  });
+
+  it("opens the Connectors and setup script pages under a Personal pick", () => {
+    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
+    renderSharing(SHARED_BY_PAGE);
+
+    fireEvent.click(screen.getByRole("button", { name: "1 MCP server" }));
+    fireEvent.click(screen.getByRole("button", { name: "1 setup script" }));
+
+    expect(navigateMock.mock.calls).toEqual([
+      ["mcp-servers"],
+      ["machine-setup"],
+    ]);
   });
 });

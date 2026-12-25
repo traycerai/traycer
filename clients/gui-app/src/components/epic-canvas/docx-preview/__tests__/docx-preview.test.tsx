@@ -2,8 +2,8 @@
  * `DocxPreview`'s render, zoom, failure, search and re-render contracts
  * (docx-preview.tsx): it fetches the URL to a Blob, renders it through the
  * (mocked) `docx-preview` package into a SHADOW ROOT, measures the widest
- * page against the scroll container to fit-to-width, and runs the Word find
- * engine on a 250ms debounce while its search bar is open. `docx-preview`,
+ * page against the scroll container to fit-to-width, and answers the tile's
+ * find bar with the Word find engine. `docx-preview`,
  * `fetch`, `ResizeObserver` and the CSS Custom Highlight API are all fakes
  * here - jsdom implements none of the layout, custom-element or highlight
  * machinery this component depends on.
@@ -17,6 +17,11 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
+import {
+  expectSearchControlsToWorkTheAppBar,
+  watchForNotAvailable,
+} from "@/components/epic-canvas/document-preview/__tests__/document-find-controls";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { openActiveTileFind } from "@/lib/commands/tile-find";
@@ -225,6 +230,32 @@ async function waitForReady(pageCount: number): Promise<HTMLInputElement> {
   return field;
 }
 
+function inTile(viewer: ReactNode): ReactNode {
+  return (
+    <TileFindScope
+      node={{ id: "report", instanceId: "docx-tile", type: "workspace-file" }}
+      viewTabId="view-1"
+      tileId="pane-1"
+      epicId="epic-1"
+      isActive
+    >
+      {viewer}
+    </TileFindScope>
+  );
+}
+
+function findBox(): HTMLInputElement | null {
+  return screen.queryByRole<HTMLInputElement>("textbox", {
+    name: "Find in tile",
+  });
+}
+
+function typeInFindBox(words: string): void {
+  fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+    target: { value: words },
+  });
+}
+
 beforeEach(() => {
   resizeObservers.length = 0;
   vi.stubGlobal("ResizeObserver", ControllableResizeObserver);
@@ -234,9 +265,13 @@ beforeEach(() => {
   vi.stubGlobal(
     "Highlight",
     class {
-      readonly ranges: readonly Range[];
-      constructor(...ranges: readonly Range[]) {
+      readonly ranges: Range[];
+      constructor(...ranges: Range[]) {
         this.ranges = ranges;
+      }
+
+      add(range: Range): void {
+        this.ranges.push(range);
       }
     },
   );
@@ -488,81 +523,57 @@ describe("<DocxPreview />", () => {
   });
 
   describe("search", () => {
-    it("finds a match spanning two runs after the debounce and shows the live counter", async () => {
+    it("finds a match spanning two runs and shows the count", async () => {
       mockRenderAsyncWith([
         { widthPx: 400, paragraphs: [["Hel", "lo world"]] },
       ]);
 
-      render(<DocxPreview {...baseProps({})} />);
-      setScrollContainerWidth(832);
+      render(inTile(<DocxPreview {...baseProps({})} />));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Search document" }),
+      );
+      typeInFindBox("hello world");
 
+      expect(screen.getByText("1 of 1")).toBeTruthy();
+    });
+
+    it("shows No matches for a query with no match, also after stepping", async () => {
+      mockRenderAsyncWith([
+        { widthPx: 400, paragraphs: [["Hel", "lo world"]] },
+      ]);
+
+      render(inTile(<DocxPreview {...baseProps({})} />));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Search document" }),
+      );
+      typeInFindBox("not present");
+      expect(screen.getByText("No matches")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Next match" }));
+      expect(screen.getByText("No matches")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Previous match" }));
+      expect(screen.getByText("No matches")).toBeTruthy();
+    });
+
+    it("takes the highlights off when the bar is closed, and keeps its words", async () => {
+      mockRenderAsyncWith([
+        { widthPx: 400, paragraphs: [["Hel", "lo world"]] },
+      ]);
+
+      render(inTile(<DocxPreview {...baseProps({})} />));
       const searchButton = await screen.findByRole("button", {
         name: "Search document",
       });
       fireEvent.click(searchButton);
-      const input = screen.getByLabelText<HTMLInputElement>("Find in document");
+      typeInFindBox("hello world");
+      expect(CSS.highlights.size).toBe(1);
 
-      vi.useFakeTimers();
-      fireEvent.change(input, { target: { value: "hello world" } });
-      act(() => {
-        vi.advanceTimersByTime(250);
-      });
+      fireEvent.click(screen.getByRole("button", { name: "Close find" }));
+      expect(findBox()).toBeNull();
+      expect(CSS.highlights.size).toBe(0);
 
-      expect(screen.getByText("1 / 1")).toBeTruthy();
-    });
-
-    it("shows 0 results for a query with no match", async () => {
-      mockRenderAsyncWith([
-        { widthPx: 400, paragraphs: [["Hel", "lo world"]] },
-      ]);
-
-      render(<DocxPreview {...baseProps({})} />);
-      setScrollContainerWidth(832);
-
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Search document" }),
-      );
-      const input = screen.getByLabelText<HTMLInputElement>("Find in document");
-
-      vi.useFakeTimers();
-      fireEvent.change(input, { target: { value: "not present" } });
-      act(() => {
-        vi.advanceTimersByTime(250);
-      });
-
-      expect(screen.getByText("0 results")).toBeTruthy();
-
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
-      expect(screen.getByText("0 results")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Next match" }));
-      expect(screen.getByText("0 results")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Previous match" }));
-      expect(screen.getByText("0 results")).toBeTruthy();
-    });
-
-    it("clears the query when the search bar is closed", async () => {
-      mockRenderAsyncWith([
-        { widthPx: 400, paragraphs: [["Hel", "lo world"]] },
-      ]);
-
-      render(<DocxPreview {...baseProps({})} />);
-      setScrollContainerWidth(832);
-
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Search document" }),
-      );
-      fireEvent.change(
-        screen.getByLabelText<HTMLInputElement>("Find in document"),
-        { target: { value: "hello world" } },
-      );
-
-      fireEvent.click(screen.getByRole("button", { name: "Close search" }));
-      expect(screen.queryByLabelText("Find in document")).toBeNull();
-
-      fireEvent.click(screen.getByRole("button", { name: "Search document" }));
-      expect(
-        screen.getByLabelText<HTMLInputElement>("Find in document").value,
-      ).toBe("");
+      fireEvent.click(searchButton);
+      expect(findBox()?.value).toBe("hello world");
     });
   });
 
@@ -671,7 +682,7 @@ describe("<DocxPreview />", () => {
     scrollIntoView.mockRestore();
   });
 
-  it("re-renders on a url change, replacing the shadow contents and closing search", async () => {
+  it("re-renders on a url change, replacing the shadow contents and searching the new document for the same words", async () => {
     mockRenderAsyncWith([
       { widthPx: 400, paragraphs: [["Hel", "lo world"]] },
       { widthPx: 400, paragraphs: [["Second page"]] },
@@ -679,7 +690,9 @@ describe("<DocxPreview />", () => {
     const onRenderFailure = vi.fn();
 
     const { rerender } = render(
-      <DocxPreview {...baseProps({ onRenderFailure, url: "blob:one" })} />,
+      inTile(
+        <DocxPreview {...baseProps({ onRenderFailure, url: "blob:one" })} />,
+      ),
     );
     setScrollContainerWidth(832);
 
@@ -696,22 +709,23 @@ describe("<DocxPreview />", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Search document" }),
     );
-    expect(screen.getByLabelText("Find in document")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Find in document"), {
-      target: { value: "old query" },
-    });
+    typeInFindBox("different");
+    expect(screen.getByText("No matches")).toBeTruthy();
 
     mockRenderAsyncWith([{ widthPx: 400, paragraphs: [["Different text"]] }]);
     rerender(
-      <DocxPreview {...baseProps({ onRenderFailure, url: "blob:two" })} />,
+      inTile(
+        <DocxPreview {...baseProps({ onRenderFailure, url: "blob:two" })} />,
+      ),
     );
     setScrollContainerWidth(832);
 
     await waitFor(() => expect(state.renderAsync).toHaveBeenCalledTimes(2));
     await waitForReady(1);
-    // A new document resets every document-owned control - page, zoom and
-    // search state must not survive onto content that was never searched.
-    expect(screen.queryByLabelText("Find in document")).toBeNull();
+    // A new document resets the page and the zoom. An open search goes on in
+    // it, counted in its own text.
+    expect(findBox()?.value).toBe("different");
+    expect(screen.getByText("1 of 1")).toBeTruthy();
     expect(screen.getByLabelText<HTMLInputElement>("Page number").value).toBe(
       "1",
     );
@@ -770,49 +784,53 @@ describe("<DocxPreview />", () => {
   });
 });
 
-describe("<DocxPreview /> answering the app's Find", () => {
-  function renderInTile(): void {
-    render(
-      <TileFindScope
-        node={{ id: "report", instanceId: "docx-tile", type: "workspace-file" }}
-        viewTabId="view-1"
-        tileId="pane-1"
-        epicId="epic-1"
-        isActive
-      >
-        <DocxPreview {...baseProps({})} />
-      </TileFindScope>,
-    );
-  }
-
-  function pressFind(): void {
+describe("<DocxPreview /> under the app's Find", () => {
+  it("can be searched from a bar that was closed before the viewer came", async () => {
+    mockRenderAsyncWith([{ widthPx: 400, paragraphs: [["A harbour"]] }]);
+    const view = render(inTile(<p>Loading file</p>));
     act(() => {
       openActiveTileFind();
     });
-  }
+    typeInFindBox("harbour");
+    fireEvent.click(screen.getByRole("button", { name: "Close find" }));
 
-  it("opens its own search box with the cursor in it, and selects the words there on the next press", async () => {
-    mockRenderAsyncWith([{ widthPx: 400, paragraphs: [["Page one"]] }]);
-    renderInTile();
+    view.rerender(inTile(<DocxPreview {...baseProps({})} />));
     await waitForReady(1);
+    act(() => {
+      openActiveTileFind();
+    });
 
-    pressFind();
-    const searchBox =
-      screen.getByLabelText<HTMLInputElement>("Find in document");
-    expect(document.activeElement).toBe(searchBox);
-    expect(screen.queryByRole("textbox", { name: "Find in tile" })).toBeNull();
-
-    fireEvent.change(searchBox, { target: { value: "page" } });
-    act(() => searchBox.blur());
-    pressFind();
-
-    expect(document.activeElement).toBe(searchBox);
-    expect(searchBox.value).toBe("page");
-    expect(searchBox.selectionStart).toBe(0);
-    expect(searchBox.selectionEnd).toBe("page".length);
+    expect(findBox()?.value).toBe("harbour");
+    expect(screen.queryByText(/not available/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Match case" }));
+    expect(screen.getByText("1 of 1")).toBeTruthy();
   });
 
-  it("takes over from the app's bar once ready, with the words typed there while the document loaded", async () => {
+  it("opens and closes the app's bar from Find and from its own search controls", async () => {
+    mockRenderAsyncWith([{ widthPx: 400, paragraphs: [["Page one"]] }]);
+    render(inTile(<DocxPreview {...baseProps({})} />));
+    await waitForReady(1);
+
+    vi.useFakeTimers();
+    expectSearchControlsToWorkTheAppBar("Search document");
+  });
+
+  it("counts and steps through more hits than one function call can take", async () => {
+    // V8 throws on a call of somewhat over 100,000 arguments.
+    mockRenderAsyncWith([
+      { widthPx: 400, paragraphs: [["a".repeat(130_000)]] },
+    ]);
+    render(inTile(<DocxPreview {...baseProps({})} />));
+    await waitForReady(1);
+    fireEvent.click(screen.getByRole("button", { name: "Search document" }));
+
+    typeInFindBox("a");
+    expect(screen.getByText("1 of 130000")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Previous match" }));
+    expect(screen.getByText("130000 of 130000")).toBeTruthy();
+  });
+
+  it("takes words while the document loads without calling itself unsearchable, and searches them once ready", async () => {
     const rendering = new Deferred<unknown>();
     state.renderAsync.mockImplementation((_data, body) => {
       body.append(
@@ -822,29 +840,24 @@ describe("<DocxPreview /> answering the app's Find", () => {
       );
       return rendering.promise;
     });
-    renderInTile();
-    pressFind();
-    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
-      target: { value: "Pag" },
+    render(inTile(<DocxPreview {...baseProps({})} />));
+    const endWatch = watchForNotAvailable();
+    act(() => {
+      openActiveTileFind();
     });
+    typeInFindBox("Pag");
 
-    vi.useFakeTimers();
     await act(async () => {
       rendering.resolve(undefined);
       await rendering.promise;
     });
 
-    const searchBox =
-      screen.getByLabelText<HTMLInputElement>("Find in document");
-    expect(searchBox.value).toBe("Pag");
-    expect(document.activeElement).toBe(searchBox);
+    expect(await screen.findByText("1 of 2")).toBeTruthy();
+    expect(endWatch()).toBe(false);
+    const box = findBox();
+    expect(box?.value).toBe("Pag");
+    expect(document.activeElement).toBe(box);
     // The cursor waits after the words, ready for the next letter.
-    expect([searchBox.selectionStart, searchBox.selectionEnd]).toEqual([3, 3]);
-    expect(screen.queryByRole("textbox", { name: "Find in tile" })).toBeNull();
-
-    act(() => {
-      vi.advanceTimersByTime(250);
-    });
-    expect(screen.getByText("1 / 2")).not.toBeNull();
+    expect([box?.selectionStart, box?.selectionEnd]).toEqual([3, 3]);
   });
 });

@@ -26,7 +26,9 @@ export const PROVIDER_KEY_SECRET_NAMES: Partial<Record<ProviderId, string>> = {
  * - `key`: a live team key is set for the provider;
  * - `no plan`: neither, so the provider can't run on the team's hosts.
  *
- * `null` while either read is still out, so the rail never states a guess.
+ * `null` while a read that could change the word is still out, so the rail
+ * never states a guess. The secrets are only that for a provider that takes a
+ * team key.
  */
 export function teamProviderStateWord(input: {
   readonly providerId: ProviderId;
@@ -34,20 +36,18 @@ export function teamProviderStateWord(input: {
   readonly plans: readonly EnvironmentPlan[] | null;
   readonly secrets: readonly EnvironmentSecret[] | null;
 }): string | null {
-  if (input.plans === null || input.secrets === null) return null;
+  if (input.plans === null) return null;
   const linked = input.plans.some(
     (plan) => plan.harness === input.harnessId && plan.status === "linked",
   );
   if (linked) return "plan";
   const keyName = PROVIDER_KEY_SECRET_NAMES[input.providerId];
-  const keyed =
-    keyName !== undefined &&
-    input.secrets.some(
-      (secret) =>
-        secret.kind === "provider" &&
-        secret.name === keyName &&
-        !secret.revoked,
-    );
+  if (keyName === undefined) return "no plan";
+  if (input.secrets === null) return null;
+  const keyed = input.secrets.some(
+    (secret) =>
+      secret.kind === "provider" && secret.name === keyName && !secret.revoked,
+  );
   if (keyed) return "key";
   return "no plan";
 }

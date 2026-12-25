@@ -8,7 +8,9 @@ import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-lis
 export function useMayChangeTeamConfiguration(
   environmentId: string | null,
 ): boolean {
-  const environments = useEnvironmentListQuery(environmentId !== null);
+  const environments = useEnvironmentListQuery(
+    environmentId !== null ? "at-once" : false,
+  );
   if (environments.isError) return false;
   const team = environments.data?.environments.find(
     (environment) =>

@@ -165,6 +165,7 @@ export type ChatAccessFixture =
       readonly role: "viewer";
       readonly ownerUserId: string;
       readonly canAct: false;
+      readonly refusal: "not-owner" | "read-only-pool" | "agent";
     };
 
 export const ADMITTED_SAVED_CREATOR_ACCESS: ChatAccessFixture = {
@@ -176,11 +177,13 @@ export const POOL_VIEWER_ACCESS: ChatAccessFixture = {
   role: "viewer",
   ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
   canAct: false,
+  refusal: "not-owner",
 };
 export const HOST_VIEWER_ACCESS: ChatAccessFixture = {
   role: "viewer",
   ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
   canAct: false,
+  refusal: "not-owner",
 };
 export const HASH = "a".repeat(64);
 export const FIRST_TEXT = "fix the login bug";
@@ -200,6 +203,9 @@ const SETTINGS: ChatRunSettings = {
 export const hostChatSettings: { current: ChatRunSettings } = {
   current: SETTINGS,
 };
+
+/** When the list and every opened stream say the chat was archived. Reset for every test. */
+export const chatArchivedAt: { current: number | null } = { current: null };
 
 export function draftOf(text: string): JsonContent {
   return {
@@ -394,7 +400,7 @@ export function openStreamInTurn(
           title: CHAT_ARTIFACT.name,
           createdAt: 0,
           updatedAt: 0,
-          archivedAt: null,
+          archivedAt: chatArchivedAt.current,
           pinnedUserProviderHandle: null,
           isTitleEditedByUser: false,
           settings: hostChatSettings.current,
@@ -433,7 +439,7 @@ export function openStreamInTurn(
         chatRole: { kind: "bot" },
         accessVerdict: access.canAct
           ? { kind: "allowed" }
-          : { kind: "refused", code: "not-owner" },
+          : { kind: "refused", code: access.refusal },
         publication: { kind: "published" },
         queue: { status: "idle", items: [] },
         runStatus: turn === "streaming" ? "running" : "idle",
@@ -583,8 +589,8 @@ function chatStarterRecord(
     parentChatId: null,
     createdAt: 0,
     updatedAt: 0,
-    archived: false,
-    archivedAt: null,
+    archived: chatArchivedAt.current !== null,
+    archivedAt: chatArchivedAt.current,
     runSettingsSummary: null,
     revision: 1,
     visibility: "private",
@@ -835,6 +841,28 @@ export async function listSaysDropped(dropped: boolean): Promise<void> {
   expect(task.store.getState().evictedChatIds.has(CHAT_ARTIFACT.id)).toBe(
     dropped,
   );
+}
+
+/** The list's row after a restore, which leaves the chat dropped by its host. */
+export async function applyRestoredOwnChatRecord(): Promise<void> {
+  const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (task === null) throw new Error("expected the open task");
+  act(() => {
+    task.store.getState().applyChatRecords(
+      [
+        {
+          ...chatStarterRecord(SAVED_CREATOR_USER_ID, SAVED_CREATOR_USER_ID),
+          ownerEpoch: 0,
+          updatedAt: 2,
+          revision: 2,
+          evicted: true,
+        },
+      ],
+      null,
+    );
+  });
+  await settleLegendList();
+  expect(task.store.getState().evictedChatIds.has(CHAT_ARTIFACT.id)).toBe(true);
 }
 
 async function openFirstStream(
@@ -1097,6 +1125,7 @@ export function settleEvictedSendHostTier(): void {
 }
 
 export function resetEvictedSendFixture(): void {
+  chatArchivedAt.current = null;
   // The person made the fixture bot in this window, so it is open, and a
   // conversation, before its host states a kind.
   noteChatCreatedHere(CHAT_ARTIFACT.id);

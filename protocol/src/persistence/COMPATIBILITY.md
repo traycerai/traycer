@@ -122,22 +122,25 @@ only that property and its required-key entry; no released record changes.
 
 ### Logged removal: a ticket's and a story's assignee
 
-The assignee is leaving the contracts no release carries: epic 5.0, the scalars
-of a markdown revision and of the head that names it, and
-`epic.state.subscribe` 1.7. Each now accepts a ticket or a story without one,
-and keeps one that is there.
+The contracts no release carries have no assignee: epic 5.0 (the rows and the
+deleted rows), the scalars of a markdown revision and of the head that names it,
+`epic.state.subscribe` from 1.7, and the confirmed and local references of
+`epic.index.subscribe`, which carry that head.
 
-- **Order.** A reader built before this refuses a record without the field, so
-  no writer leaves it out until every reader accepts that.
+- **A stored row can still hold one.** A reader drops it. What stores a row it
+  has read has to take the name from the stored row, or the name is lost.
 - **The revision format stays 1.** A revision's id is the hash of its bytes, so
-  a stored one keeps the field for good. It decodes with the field and without
-  it, and the canonical check runs on the bytes as they are.
+  a stored one keeps the field for good. The canonical check runs on the bytes
+  as they are, and only then is the name dropped
+  (`markdownRevisionScalarsFromStoredSchema` reads scalars that lie outside a
+  revision). That schema accepts the field, so the `storage` surface lists it as
+  optional in a head. A new revision that names an assignee is refused.
 - **Older rows are unchanged.** A ticket and a story of epic 2.0, 3.0 and 4.0
   and of stream minors through 1.6 require the field in the row. Epic 4.0 and
   stream 1.6 also require it in the scalars of a ticket's or a story's markdown
   head; the older ones carry no markdown head. The arms down from 5.0 give a row
-  without one an empty assignee, and the arm to 4.0 a head without one too. The
-  revision that the head names keeps its bytes and its id.
+  an empty assignee, and the arm to 4.0 a head too. The revision that the head
+  names keeps its bytes and its id.
 
 ### Logged change: the delivery stamp's offline hint
 
@@ -1051,8 +1054,8 @@ connector proposal `channel` or `place`, and a trigger proposal `to` and
 - on an external message, what a webhook's request is drawn from. The bot
   reads the message's `content`.
 
-`chat.subscribe` 1.71 carries them all, on rows in full snapshots, tails and
-ranges and on `tool_call.completed`. Every line through 1.70 keeps its frozen
+`chat.subscribe` 1.72 carries them all, on rows in full snapshots, tails and
+ranges and on `tool_call.completed`. Every line through 1.71 keeps its frozen
 tool, text and question leaves, blocks and events. For those lines outbound
 projection removes the three keys, and sends no webhook card: the host drops
 its completion and the projection drops its block from rows. The other keys
@@ -1061,8 +1064,8 @@ nothing is frozen or removed for them. An outside-conversation key whose value
 a reader does not know reads as absent.
 
 An approval block may carry `connectorLine` too, for a change whose request
-was settled before the change was made. Its leaf is frozen through 1.70, the
-projection removes the key, and `connector_line.stamped` is not sent below 1.71.
+was settled before the change was made. Its leaf is frozen through 1.71, the
+projection removes the key, and `connector_line.stamped` is not sent below 1.72.
 
 No new reader floor: an older chat-sync reader keeps the raw block, which its
 preserved variant re-emits verbatim, and an external message keeps the floor

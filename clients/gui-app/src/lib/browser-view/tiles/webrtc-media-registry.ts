@@ -158,8 +158,15 @@ export interface MediaPeerHandlers {
  * rather than a patched global.
  */
 export interface MediaPeer {
-  /** setRemoteDescription(offer) -> createAnswer -> setLocalDescription. */
-  answerOffer(sdp: string): Promise<string>;
+  /**
+   * setRemoteDescription(offer) -> createAnswer -> setLocalDescription. A
+   * re-offer brings `renewedServers`, which the connection gathers with from
+   * here on; `null` keeps the ones it was created with.
+   */
+  answerOffer(
+    sdp: string,
+    renewedServers: readonly MediaIceServer[] | null,
+  ): Promise<string>;
   addRemoteCandidate(candidate: WebrtcIceCandidate): Promise<void>;
   /**
    * Passthrough to `RTCPeerConnection.getStats()` - the registry
@@ -314,6 +321,7 @@ const CONNECTION_FAILED_GRACE_MS =
 interface RoundOffer {
   readonly sdp: string;
   readonly port: WebrtcSignalPort;
+  readonly iceServers: readonly MediaIceServer[];
 }
 
 /** State of a peer, including the offer currently using it. */
@@ -581,7 +589,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
    */
   const negotiateRound = (started: ActiveRound, restarting: boolean): void => {
     const offer = started.offer;
-    const { port, sdp } = offer;
+    const { port, sdp, iceServers } = offer;
 
     const isCurrent = (): boolean =>
       round === started && started.offer === offer && negotiationPort === port;
@@ -590,7 +598,10 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
       if (!isCurrent()) return;
       started.answeringOffer = offer;
       try {
-        const answerSdp = await started.peer.answerOffer(sdp);
+        const answerSdp = await started.peer.answerOffer(
+          sdp,
+          restarting ? iceServers : null,
+        );
         if (!isCurrent()) return;
         started.remoteReady = true;
         for (const candidate of started.pendingCandidates.splice(0)) {
@@ -660,7 +671,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
       const currentId =
         negotiationPort === null ? null : snapshot.negotiationId;
       if (currentId !== null && negotiationId < currentId) return;
-      const offer: RoundOffer = { sdp, port };
+      const offer: RoundOffer = { sdp, port, iceServers };
       if (round !== null && negotiationId === currentId) {
         // Blocker fix: the staleness guard used to drop
         // this outright, silently swallowing the host's same-id ICE-restart
@@ -1005,6 +1016,20 @@ function preferH264IfCapable(
 }
 
 /**
+ * The host-delivered set (STUN + minted TURN) takes precedence; the literal is
+ * only the fallback for a host with no TURN configured - and for an older host
+ * that sends no `sdpOffer.iceServers` at all.
+ */
+function rtcIceServers(iceServers: readonly MediaIceServer[]): RTCIceServer[] {
+  if (iceServers.length === 0) return [{ urls: BROWSER_SCREENCAST_STUN_URL }];
+  return iceServers.map((server) => ({
+    urls: [...server.urls],
+    ...(server.username === null ? {} : { username: server.username }),
+    ...(server.credential === null ? {} : { credential: server.credential }),
+  }));
+}
+
+/**
  * The real peer. Adapting `RTCPeerConnection` here rather than exposing it is
  * what keeps the registry above DOM-free: track-death detection, the
  * end-of-candidates sentinel and track stopping all live in this function.
@@ -1014,19 +1039,7 @@ export function createBrowserMediaPeer(
   iceServers: readonly MediaIceServer[],
 ): MediaPeer {
   const connection = new RTCPeerConnection({
-    // The host-delivered set (STUN + minted TURN) takes precedence; this
-    // literal is only the fallback for a host with no TURN configured - and
-    // for an older host that sends no `sdpOffer.iceServers` at all.
-    iceServers:
-      iceServers.length === 0
-        ? [{ urls: BROWSER_SCREENCAST_STUN_URL }]
-        : iceServers.map((server) => ({
-            urls: [...server.urls],
-            ...(server.username === null ? {} : { username: server.username }),
-            ...(server.credential === null
-              ? {}
-              : { credential: server.credential }),
-          })),
+    iceServers: rtcIceServers(iceServers),
   });
   let stream: MediaStream | null = null;
   /** A4/F6: the video receiver, captured here so the stats sampler can tune its `jitterBufferTarget`. */
@@ -1115,7 +1128,11 @@ export function createBrowserMediaPeer(
   };
 
   return {
-    answerOffer: async (sdp) => {
+    answerOffer: async (sdp, renewedServers) => {
+      if (renewedServers !== null)
+        connection.setConfiguration({
+          iceServers: rtcIceServers(renewedServers),
+        });
       await connection.setRemoteDescription({ type: "offer", sdp });
       preferH264IfCapable(connection, sdp);
       const answer = await connection.createAnswer();

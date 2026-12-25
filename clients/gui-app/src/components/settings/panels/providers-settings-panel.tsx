@@ -68,7 +68,6 @@ import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options
 import { useProviderProfileSwitchHeld } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useHostClient } from "@/lib/host";
 import { useServedByCloud } from "@/lib/host/serving-decision";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import {
@@ -167,15 +166,12 @@ import {
   PROVIDERS_COPY,
   providerTabInputs,
   supportedTabsFor as resolveSupportedTabs,
-  tabsForView,
   type ProviderTabKey,
-  type ProvidersPanelView,
 } from "./provider-settings-tabs";
 
 type ProviderId = ProviderCliState["providerId"];
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
-import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { ProvidersDeepLink } from "./providers-deep-link";
 import { ProvidersGlobalStatus } from "./providers-global-status";
 
@@ -204,47 +200,17 @@ function initialActiveProviderId(
 }
 
 /**
- * The tabs `state` shows on the page `view` draws.
+ * The tabs `state` shows.
  *
  * The key has one place: Account, whenever this provider takes a key.
  * Profiles & Limits stays the profiles and usage tab and does not take the key.
  */
-function viewTabs(
+function providerTabs(
   state: ProviderCliState,
   permissionsTab: boolean,
-  view: ProvidersPanelView,
 ): readonly ProviderTabKey[] {
-  return tabsForView(
-    resolveSupportedTabs(providerTabInputs(state, permissionsTab)),
-    view,
-  );
+  return resolveSupportedTabs(providerTabInputs(state, permissionsTab));
 }
-
-/** Which page this panel is drawn as; Providers unless a section says so. */
-const ProvidersPanelViewContext =
-  createContext<ProvidersPanelView>("providers");
-
-const VIEW_COPY: Readonly<
-  Record<
-    ProvidersPanelView,
-    {
-      readonly title: string;
-      readonly description: string;
-      readonly empty: string;
-    }
-  >
-> = {
-  providers: {
-    ...PROVIDERS_COPY,
-    empty: "No providers on this host.",
-  },
-  "mcp-servers": {
-    title: "MCP servers",
-    description:
-      "The MCP servers each coding agent can use. Yours follow you to every host; one added on this computer stays here until you add it to Personal.",
-    empty: "No provider on this host supports MCP servers.",
-  },
-};
 
 /**
  * Providers on a Local row: the old page whole, about that one computer, so
@@ -254,28 +220,15 @@ function localProvidersDescription(hostName: string): string {
   return `Sign-ins, keys and tools for each coding agent on ${hostName}.`;
 }
 
-/**
- * Settings > Personal > MCP servers: the Providers rail and tab bodies,
- * narrowed to that one tab.
- */
-export function McpServersSettingsPanel(): ReactNode {
-  return (
-    <ProvidersPanelViewContext.Provider value="mcp-servers">
-      <ProvidersSettingsPanel />
-    </ProvidersPanelViewContext.Provider>
-  );
-}
-
 // Initial tab for the deep-linked (or first) provider: honor `focusTab` when
 // the target supports it, else the first supported tab in
 // {@link PROVIDER_TAB_ORDER} (account → usage → general → …).
 function initialActiveTab(
   state: ProviderCliState,
   permissionsTab: boolean,
-  view: ProvidersPanelView,
   resumedTab: ProviderTabKey | undefined,
 ): ProviderTabKey {
-  const tabs = viewTabs(state, permissionsTab, view);
+  const tabs = providerTabs(state, permissionsTab);
   // `focusTab` is a plain `string` in the store, so a deep link CAN name the
   // client-only `account` tab even though it is absent from the wire enum.
   const focusTab = useProvidersFocusStore.getState().focusTab ?? resumedTab;
@@ -292,9 +245,8 @@ function resolveTabForProvider(
   state: ProviderCliState,
   preferred: ProviderTabKey,
   permissionsTab: boolean,
-  view: ProvidersPanelView,
 ): ProviderTabKey {
-  const tabs = viewTabs(state, permissionsTab, view);
+  const tabs = providerTabs(state, permissionsTab);
   if (tabs.includes(preferred)) return preferred;
   return tabs[0] ?? "general";
 }
@@ -325,9 +277,7 @@ function focusedSettingsProfile(
 
 export function ProvidersSettingsPanel() {
   const source = useConfigurationSource();
-  const view = useContext(ProvidersPanelViewContext);
   if (source.kind === "pool") {
-    if (view === "mcp-servers") return <EnvironmentMcpServersPage />;
     return (
       <ProvidersDeepLink shownHostId={null}>
         <EnvironmentProviderSource key={source.environmentId} />
@@ -400,8 +350,6 @@ function ProvidersSettingsPanelInner({
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
 }) {
-  const view = useContext(ProvidersPanelViewContext);
-  const copy = VIEW_COPY[view];
   // On Traycer cloud with no computer listed, this view has nothing to read:
   // one line, the way to a computer, and no sentence.
   const noComputer =
@@ -412,12 +360,12 @@ function ProvidersSettingsPanelInner({
     !scope.listsFailed;
   const pick = useEnvironmentPick();
   const description =
-    view === "providers" && pick.kind === "local"
+    pick.kind === "local"
       ? localProvidersDescription(pick.hostName)
-      : copy.description;
+      : PROVIDERS_COPY.description;
   return (
     <ProvidersShell
-      title={copy.title}
+      title={PROVIDERS_COPY.title}
       description={description}
       // No host readout here — the sidebar states the scoped host one row
       // above and repeating it was the same fact printed twice.
@@ -444,16 +392,8 @@ function ProvidersSettingsPanelInner({
       // override precisely because the ambient client already IS the scoped
       // host's. Gating on `ready` alone would hide the control in the ordinary
       // no-explicit-pick case.
-      //
-      // The Secrets link does not read a host, so it stays up on every scope.
-      // The status DOES belong here and only on a usable scope: it reports a
-      // max over every provider and refreshes all of them. Settings live in
-      // the body (the Model list timeout is in each provider's CLI & Args).
       headerAction={
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <OpenSecretsLink />
-          {isHostScopeUsable(scope.status) ? <ProvidersGlobalStatus /> : null}
-        </div>
+        isHostScopeUsable(scope.status) ? <ProvidersGlobalStatus /> : null
       }
     >
       {noComputer ? (
@@ -473,22 +413,6 @@ function ProvidersSettingsPanelInner({
         </HostScopeGate>
       )}
     </ProvidersShell>
-  );
-}
-
-function OpenSecretsLink(): ReactNode {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      className="h-auto min-w-0 max-w-full shrink whitespace-normal"
-      onClick={() => {
-        navigateToSettingsSection("secrets");
-      }}
-    >
-      Open Secrets
-    </Button>
   );
 }
 
@@ -533,14 +457,13 @@ function ProvidersPanelBody({
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
 }): ReactNode {
-  const view = useContext(ProvidersPanelViewContext);
   const { canReset, wholeFileUnreadable, unreadableProviderIds } =
     useProviderSettingsFileResets(hostId);
   const antigravityAccountTabsAllowed =
     useAntigravityAccountTabsAllowed(hostId);
   const signInWaiting = useSignInWaitingOnHost(hostId);
   const signInHolds = useProvidersPageSignInHolds();
-  const linkEpoch = useProviderLinkEpoch(view);
+  const linkEpoch = useProviderLinkEpoch();
   const localSignIn = useContext(ScopedLocalSignInContext);
   const withKeptSaves = useWithKeptSaves(keptProviderSaves, hostId);
   if (query.isPending) {
@@ -698,34 +621,19 @@ function ProvidersPanelBody({
     : list.providers.map((state) =>
         stripAntigravityNativeCapabilitiesForPreV1016(state),
       );
-  // On MCP servers and Skills, only the providers that have that tab: the
-  // permissions tab is never one of them, so its gate does not matter here.
-  const providers =
-    view === "providers"
-      ? hostProviders.map((state) =>
-          state.profiles.some(
-            (profile) =>
-              profile.kind === "managed" &&
-              profile.terminalOnThisComputer === true,
-          )
-            ? {
-                ...state,
-                profiles: state.profiles.filter(
-                  (profile) => profile.kind !== "ambient",
-                ),
-              }
-            : state,
-        )
-      : hostProviders.filter(
-          (state) => viewTabs(state, false, view).length > 0,
-        );
-  if (providers.length === 0) {
-    return (
-      <div className="px-6 py-8 text-ui-sm text-muted-foreground">
-        {VIEW_COPY[view].empty}
-      </div>
-    );
-  }
+  const providers = hostProviders.map((state) =>
+    state.profiles.some(
+      (profile) =>
+        profile.kind === "managed" && profile.terminalOnThisComputer === true,
+    )
+      ? {
+          ...state,
+          profiles: state.profiles.filter(
+            (profile) => profile.kind !== "ambient",
+          ),
+        }
+      : state,
+  );
   const rail = (
     <ProvidersPageSignInHoldProvider value={signInHolds.hold}>
       <ProvidersRailLayout
@@ -883,10 +791,9 @@ function UnreadableProviderRows({
 /**
  * Counts links into Providers that arrive while its rail is mounted. The rail
  * reads a link only when it mounts, so each new link remounts it: on the
- * provider and tab a provider link names, or fresh for a plain one. A Skills
- * or Connectors rail never takes one.
+ * provider and tab a provider link names, or fresh for a plain one.
  */
-function useProviderLinkEpoch(view: ProvidersPanelView): string {
+function useProviderLinkEpoch(): string {
   const opens = useSettingsScopeStore((state) => state.opens.providers);
   const link = useProvidersFocusStore((state) => state.focusHarnessId);
   const [seen, setSeen] = useState(link);
@@ -895,7 +802,7 @@ function useProviderLinkEpoch(view: ProvidersPanelView): string {
     setSeen(link);
     if (link !== null) setEpoch((count) => count + 1);
   }
-  return view === "providers" ? `${epoch}:${opens}` : "";
+  return `${epoch}:${opens}`;
 }
 
 function ProvidersRailLayout({
@@ -909,7 +816,6 @@ function ProvidersRailLayout({
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
 }) {
-  const view = useContext(ProvidersPanelViewContext);
   const localSignIn = useContext(ScopedLocalSignInContext);
   const orderedProviders = useMemo(
     () => sortProviderStatesByProviderOrder(providers),
@@ -917,11 +823,6 @@ function ProvidersRailLayout({
   );
   const [initialFocus, setInitialFocus] = useState(() => {
     const focus = useProvidersFocusStore.getState();
-    // Every provider link names the Providers page: a Connectors rail mounted
-    // on the way there must leave it for that page.
-    if (view !== "providers") {
-      return { harnessId: null, profileId: null, startSignIn: false };
-    }
     // The intent is consumed only by the rail of the host it NAMES. A profile
     // deep link whose target is unreachable never mounts a rail
     // there, so the harness / profile / sign-in halves stay armed; without
@@ -1010,20 +911,14 @@ function ProvidersRailLayout({
   );
   const permissionsTab = catalogLineKnowsAutoMode(listHarnessesLine);
   const [activeTab, setActiveTab] = useState<ProviderTabKey>(() =>
-    initialActiveTab(active, permissionsTab, view, resumedAttempt?.tab),
+    initialActiveTab(active, permissionsTab, resumedAttempt?.tab),
   );
   useEffect(() => {
-    if (view !== "providers") return;
     const store = useProvidersFocusStore.getState();
     store.clearFocusHarnessId();
     store.clearFocusTab();
-  }, [view]);
-  const resolvedTab = resolveTabForProvider(
-    active,
-    activeTab,
-    permissionsTab,
-    view,
-  );
+  }, []);
+  const resolvedTab = resolveTabForProvider(active, activeTab, permissionsTab);
 
   const onSelectProvider = (providerId: ProviderId): void => {
     if (providerId !== active.providerId) localSignIn?.close();
@@ -1032,7 +927,7 @@ function ProvidersRailLayout({
     const next =
       orderedProviders.find((p) => p.providerId === providerId) ??
       orderedProviders[0];
-    setActiveTab(resolveTabForProvider(next, activeTab, permissionsTab, view));
+    setActiveTab(resolveTabForProvider(next, activeTab, permissionsTab));
   };
 
   return (
@@ -1045,15 +940,10 @@ function ProvidersRailLayout({
       }))}
       providerId={active.providerId}
       onSelect={onSelectProvider}
-      phone={
-        view === "providers"
-          ? {
-              kind: "list",
-              revealKey: initialFocus.harnessId === null ? null : 0,
-              onReopen: () => undefined,
-            }
-          : { kind: "select" }
-      }
+      phone={{
+        revealKey: initialFocus.harnessId === null ? null : 0,
+        onReopen: () => undefined,
+      }}
     >
       <ProviderDetail
         key={`${hostId}:${active.providerId}`}
@@ -1557,11 +1447,7 @@ function ProviderDetail({
     removedProfiles,
     canAddProfile,
   });
-  const tabs = viewTabs(
-    state,
-    permissionsTab,
-    useContext(ProvidersPanelViewContext),
-  );
+  const tabs = providerTabs(state, permissionsTab);
   // Bundled once here (rather than threaded as eight separate props) since
   // only the "usage" ("Profiles & Limits") tab body needs the profile-
   // management surface - the other tabs never see it.

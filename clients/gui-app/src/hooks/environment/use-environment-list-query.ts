@@ -46,6 +46,26 @@ export const ENVIRONMENT_DIRECTORY_QUERY_SCOPE = "authn-directory";
 // Stable params identity so the key stays referentially constant across renders.
 const EMPTY_PARAMS = {};
 
+/**
+ * Pause automatic mount retries after a failure so repeated mounts cannot loop
+ * on a refused or unavailable endpoint. Sign-in moves, manual retry, and window
+ * focus still re-read at once.
+ */
+const ENVIRONMENT_LIST_ERROR_RETRY_PAUSE_MS = 30_000;
+
+function shouldRetryEnvironmentListOnMount(query: {
+  readonly state: {
+    readonly status: string;
+    readonly errorUpdatedAt: number;
+  };
+}): boolean {
+  return (
+    query.state.status !== "error" ||
+    Date.now() - query.state.errorUpdatedAt >
+      ENVIRONMENT_LIST_ERROR_RETRY_PAUSE_MS
+  );
+}
+
 type Directory = readonly EnvironmentDescriptor[];
 type SettingsList = { environments: SettingsEnvironment[] };
 type PlacementList = {
@@ -96,19 +116,23 @@ export function settingsEnvironmentListKey(
   ];
 }
 
+/** On, and read again on every mount, also within the pause after a failure. */
+type AtOnce = "at-once";
+type PersonalAtOnce = "personal-at-once";
+
 /**
  * Keep the authority-bearing team list separate from the directory. A Personal
  * reader needs only the admitted owner row, even on servers that still have to
  * fetch a roster for each team. Both keys participate in list invalidations.
  */
 export function useEnvironmentListQuery(
-  enabled: boolean | "history",
+  enabled: boolean | "history" | AtOnce,
 ): UseQueryResult<SettingsList, HostRpcError>;
 export function useEnvironmentListQuery(
-  enabled: boolean | "personal",
+  enabled: boolean | "personal" | AtOnce | PersonalAtOnce,
 ): UseQueryResult<PlacementList, HostRpcError>;
 export function useEnvironmentListQuery(
-  enabled: boolean | "personal" | "history",
+  enabled: boolean | "personal" | "history" | AtOnce | PersonalAtOnce,
 ) {
   const client = useQueryClient();
   const auth = useHostBinding()?.auth ?? null;
@@ -124,6 +148,15 @@ export function useEnvironmentListQuery(
     cloud !== null &&
     viewerId.length > 0 &&
     authorized;
+  const onlyDirectory =
+    enabled === "personal" || enabled === "personal-at-once";
+  const mountPause =
+    enabled === "at-once" || enabled === "personal-at-once"
+      ? {}
+      : {
+          retryOnMount: shouldRetryEnvironmentListOnMount,
+          refetchOnMount: shouldRetryEnvironmentListOnMount,
+        };
   // The viewer and team identities partition both reads. Auth service objects
   // may be recreated without a change to the signed-in account.
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
@@ -151,14 +184,15 @@ export function useEnvironmentListQuery(
         return environments;
       }),
     ...(enabled === "history" ? { retry: false } : {}),
+    ...mountPause,
     refetchOnWindowFocus: false,
   });
   // Disabled queries can still rerender their observers. Subscribe only to
   // the requested view, keeping false as a passive reader of the full list.
   const personal = useQuery({
     ...directoryOptions,
-    enabled: active && enabled === "personal",
-    subscribed: enabled === "personal",
+    enabled: active && onlyDirectory,
+    subscribed: onlyDirectory,
     select: onlyPersonal,
   });
   const list = useQuery(
@@ -184,13 +218,14 @@ export function useEnvironmentListQuery(
           requireCurrentViewer(operation);
           return { environments };
         }),
-      enabled: active && (enabled === true || enabled === "history"),
+      enabled: active && !onlyDirectory,
+      ...mountPause,
       ...(enabled === "history"
         ? { retry: false, refetchOnMount: false, refetchOnReconnect: false }
         : {}),
-      subscribed: enabled !== "personal",
+      subscribed: !onlyDirectory,
       refetchOnWindowFocus: false,
     }),
   );
-  return enabled === "personal" ? personal : list;
+  return onlyDirectory ? personal : list;
 }

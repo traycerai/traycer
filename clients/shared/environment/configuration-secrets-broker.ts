@@ -105,6 +105,7 @@ async function send(
     method,
     `${environmentPath(environmentId)}/secrets${suffix}`,
     body,
+    null,
   );
   return { ...sent.answer, withheld: [sent.bearer, ...withheld] };
 }
