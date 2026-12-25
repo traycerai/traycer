@@ -161,6 +161,35 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  webhooks: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "webhooks",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  webhookRequests: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    bindingId: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "webhook-requests",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    bindingId,
+  ],
+  inUse: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "in-use",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
 };
 
 /**
@@ -242,4 +271,19 @@ export const botConnectorMutationKeys = {
     [...webhookWrites(scope, bot), "create"] as const,
   removeWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [...webhookWrites(scope, bot), "remove"] as const,
+  writeWebhooks: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.webhooks",
+      hashAppQueryKey(botConnectorQueryKeys.webhooks(scope, bot)),
+    ] as const,
+  sendWebhookRequest: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.sendWebhookRequest",
+      hashAppQueryKey(botConnectorQueryKeys.webhooks(scope, bot)),
+    ] as const,
+  removeInUse: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.removeInUse",
+      hashAppQueryKey(botConnectorQueryKeys.inUse(scope, bot)),
+    ] as const,
 };

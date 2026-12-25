@@ -50,6 +50,12 @@ import {
   type ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
 import {
+  connectorInUseQuerySchema,
+  connectorInUseRemoveSchema,
+  connectorInUseResponseReaderSchema,
+  type ConnectorInUseItem,
+} from "@traycer/protocol/environment/connector-in-use";
+import {
   slackAppDisconnectSchema,
   slackAppResponseReaderSchema,
   type SlackAppState,
@@ -76,6 +82,22 @@ import {
   type ConnectorMentionNameResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
+import {
+  connectorWebhookAnswerReaderSchema,
+  connectorWebhookConflictBodySchema,
+  connectorWebhookCreateSchema,
+  connectorWebhookKeyChangeSchema,
+  connectorWebhookKeyRevealResponseReaderSchema,
+  connectorWebhookParamsSchema,
+  connectorWebhookRequestAnswerReaderSchema,
+  connectorWebhookRequestParamsSchema,
+  connectorWebhookRequestsResponseReaderSchema,
+  connectorWebhookUpdateSchema,
+  connectorWebhooksResponseReaderSchema,
+  type ConnectorWebhook,
+  type ConnectorWebhookConflict,
+  type ConnectorWebhookRequest,
+} from "@traycer/protocol/environment/connector-webhooks";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import {
   CAPABILITIES_HEADER,
@@ -225,6 +247,62 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     bot: connectorBotKeySchema,
   }),
   z.strictObject({
+    op: z.literal("in-use.list"),
+    query: connectorInUseQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("in-use.remove"),
+    write: connectorInUseRemoveSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.list"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.create"),
+    write: connectorWebhookCreateSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.update"),
+    ...connectorWebhookParamsSchema.shape,
+    write: connectorWebhookUpdateSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.key.reveal"),
+    ...connectorWebhookParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.key.change"),
+    ...connectorWebhookParamsSchema.shape,
+    write: connectorWebhookKeyChangeSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.address.replace"),
+    ...connectorWebhookParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.test"),
+    ...connectorWebhookParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.requests"),
+    ...connectorWebhookParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.requests.send"),
+    ...connectorWebhookRequestParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.remove"),
+    ...connectorWebhookParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
     op: z.literal("webhook.get"),
     bot: connectorBotKeySchema,
   }),
@@ -241,6 +319,23 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
 export type BotConnectorSettingsRequest = z.infer<
   typeof botConnectorSettingsRequestSchema
 >;
+
+/** The writes that answer with the webhook as it is after them. */
+type ChangedWebhookAnswer = {
+  readonly [
+    Op in
+      | "webhooks.create"
+      | "webhooks.update"
+      | "webhooks.key.change"
+      | "webhooks.address.replace"
+      | "webhooks.test"
+  ]: { readonly op: Op; readonly webhook: ConnectorWebhook };
+}[
+  | "webhooks.create"
+  | "webhooks.update"
+  | "webhooks.key.change"
+  | "webhooks.address.replace"
+  | "webhooks.test"];
 
 export type BotConnectorSettingsAnswer =
   | {
@@ -343,6 +438,26 @@ export type BotConnectorSettingsAnswer =
       readonly op: "descriptors.list";
       readonly descriptors: ConnectorTriggerDescriptors;
     }
+  | {
+      readonly op: "in-use.list";
+      readonly items: ReadonlyArray<ConnectorInUseItem>;
+    }
+  | { readonly op: "in-use.remove" }
+  | {
+      readonly op: "webhooks.list";
+      readonly webhooks: ReadonlyArray<ConnectorWebhook>;
+    }
+  | ChangedWebhookAnswer
+  | { readonly op: "webhooks.key.reveal"; readonly key: string }
+  | {
+      readonly op: "webhooks.requests";
+      readonly requests: ReadonlyArray<ConnectorWebhookRequest>;
+    }
+  | {
+      readonly op: "webhooks.requests.send";
+      readonly request: ConnectorWebhookRequest;
+    }
+  | { readonly op: "webhooks.remove" }
   | { readonly op: "webhook.get"; readonly webhook: BotWebhook | null }
   | { readonly op: "webhook.create"; readonly webhook: IssuedBotWebhook }
   | { readonly op: "webhook.remove" };
@@ -358,6 +473,8 @@ export type BotConnectorSettingsAnswer =
  *                         a Slack channel write).
  *  - `not_connected`    — the install a channel write named is gone or no
  *                         longer the environment's current one (409).
+ *  - `webhook_refused`  — a webhook call that cannot be done, and why (409 on
+ *                         a webhook call).
  *  - `invalid`          — the server will not take this picture: not a PNG it
  *                         accepts, or too large (400, 413 on a picture call).
  *  - `unavailable`      — transport, timeout, 5xx, or an answer this build
@@ -371,6 +488,10 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "mention_taken" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "not_connected" }
+  | {
+      readonly kind: "webhook_refused";
+      readonly code: ConnectorWebhookConflict;
+    }
   | { readonly kind: "invalid" }
   | { readonly kind: "unavailable" };
 
@@ -398,6 +519,20 @@ function botQuery(bot: ConnectorBotKey): Record<string, string> {
     taskId: bot.taskId,
     botOwnerKey: bot.botOwnerKey,
     botChatId: bot.botChatId,
+  };
+}
+
+function webhookRoute(
+  method: EnvironmentHttpMethod,
+  path: string,
+  sent: { readonly query: ConnectorBotKey } | { readonly body: unknown },
+): RouteCall {
+  return {
+    root: "connector-bindings",
+    method,
+    path: path === "" ? "webhooks" : `webhooks/${path}`,
+    query: "query" in sent ? botQuery(sent.query) : null,
+    body: "body" in sent ? sent.body : null,
   };
 }
 
@@ -609,6 +744,58 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
+    case "in-use.list": {
+      const { botChatId, ...owner } = request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "in-use",
+        query: botChatId === undefined ? owner : { ...owner, botChatId },
+        body: null,
+      };
+    }
+    case "in-use.remove":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "in-use/remove",
+        query: null,
+        body: request.write,
+      };
+    case "webhooks.list":
+      return webhookRoute("GET", "", { query: request.bot });
+    case "webhooks.create":
+      return webhookRoute("POST", "", { body: request.write });
+    case "webhooks.update":
+      return webhookRoute("PATCH", request.bindingId, { body: request.write });
+    case "webhooks.key.reveal":
+      return webhookRoute("POST", `${request.bindingId}/key/reveal`, {
+        body: request.bot,
+      });
+    case "webhooks.key.change":
+      return webhookRoute("POST", `${request.bindingId}/key`, {
+        body: request.write,
+      });
+    case "webhooks.address.replace":
+      return webhookRoute("POST", `${request.bindingId}/address`, {
+        body: request.bot,
+      });
+    case "webhooks.test":
+      return webhookRoute("POST", `${request.bindingId}/test`, {
+        body: request.bot,
+      });
+    case "webhooks.requests":
+      return webhookRoute("GET", `${request.bindingId}/requests`, {
+        query: request.bot,
+      });
+    case "webhooks.requests.send":
+      return webhookRoute(
+        "POST",
+        `${request.bindingId}/requests/${request.requestId}/send`,
+        { body: request.bot },
+      );
+    case "webhooks.remove":
+      return webhookRoute("DELETE", request.bindingId, { query: request.bot });
     case "webhook.get":
       return {
         root: "connector-bindings",
@@ -819,6 +1006,57 @@ function answerOf(
         ? { op: request.op, descriptors: parsed.data }
         : null;
     }
+    case "in-use.list": {
+      const parsed = connectorInUseResponseReaderSchema.safeParse(body);
+      const { botChatId } = request.query;
+      return parsed.success &&
+        (botChatId === undefined ||
+          parsed.data.items.every((item) => item.botChatId === botChatId))
+        ? { op: request.op, items: parsed.data.items }
+        : null;
+    }
+    case "in-use.remove":
+      return { op: request.op };
+    case "webhooks.list": {
+      const parsed = connectorWebhooksResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, webhooks: parsed.data.webhooks }
+        : null;
+    }
+    case "webhooks.create":
+    case "webhooks.update":
+    case "webhooks.key.change":
+    case "webhooks.address.replace":
+    case "webhooks.test": {
+      const parsed = connectorWebhookAnswerReaderSchema.safeParse(body);
+      const named =
+        request.op === "webhooks.create"
+          ? request.write.bindingId
+          : request.bindingId;
+      return parsed.success && parsed.data.webhook.bindingId === named
+        ? { op: request.op, webhook: parsed.data.webhook }
+        : null;
+    }
+    case "webhooks.key.reveal": {
+      const parsed =
+        connectorWebhookKeyRevealResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, key: parsed.data.key } : null;
+    }
+    case "webhooks.requests": {
+      const parsed =
+        connectorWebhookRequestsResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, requests: parsed.data.requests }
+        : null;
+    }
+    case "webhooks.requests.send": {
+      const parsed = connectorWebhookRequestAnswerReaderSchema.safeParse(body);
+      return parsed.success && parsed.data.request.id === request.requestId
+        ? { op: request.op, request: parsed.data.request }
+        : null;
+    }
+    case "webhooks.remove":
+      return { op: request.op };
     case "webhook.get": {
       const parsed = botWebhookReadReaderSchema.safeParse(body);
       if (!parsed.success) return null;
@@ -881,6 +1119,12 @@ function conflictOf(
   if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
   if (notConnectedBodySchema.safeParse(body).success) {
     return { kind: "not_connected" };
+  }
+  if (request.op.startsWith("webhooks.")) {
+    const refused = connectorWebhookConflictBodySchema.safeParse(body);
+    return refused.success
+      ? { kind: "webhook_refused", code: refused.data.code }
+      : { kind: "unavailable" };
   }
   const refusal = botChannelRefusalBodySchema.safeParse(body);
   if (
