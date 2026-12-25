@@ -489,10 +489,10 @@ describe("the Teams row of a bot's Channels tab", () => {
     const server = mountTabs({ editor: {} });
     const add = await screen.findByRole("button", { name: "Add to a team" });
     expect(sectionButtons()).toEqual([
-      "Connect Discord",
+      "Add to GitHub",
+      "Add to Discord",
+      "Add to Teams",
       "Add to a team",
-      "Connect Teams",
-      "Connect GitHub",
     ]);
 
     await userEvent.click(add);
@@ -503,10 +503,10 @@ describe("the Teams row of a bot's Channels tab", () => {
 
     expect(await screen.findByRole("switch", { name: "Teams" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add to a team" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Connect Teams" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to Teams" })).toBeNull();
   });
 
-  it("offers only a disabled Connect to someone who cannot edit the bot", async () => {
+  it("offers only a disabled Teams tile to someone who cannot edit the bot", async () => {
     mountTabs({ viewer: { canEdit: false }, editor: {} });
 
     // The other tab, which can edit, shows that the environment was read.
@@ -514,10 +514,10 @@ describe("the Teams row of a bot's Channels tab", () => {
     const [viewer, editor] = screen.getAllByRole("region", {
       name: "Channels",
     });
-    const connect = within(viewer).getByRole("button", {
-      name: "Connect Teams",
+    const tile = within(viewer).getByRole("button", {
+      name: "Add to Teams",
     });
-    expect(connect).toHaveProperty("disabled", true);
+    expect(tile).toHaveProperty("disabled", true);
     expect(
       within(viewer).queryByRole("button", { name: "Add to a team" }),
     ).toBeNull();
@@ -531,8 +531,9 @@ describe("the Teams row of a bot's Channels tab", () => {
 
     const add = await screen.findByRole("button", { name: "Add to a team" });
     expect(add).toHaveProperty("disabled", true);
-    expect(
-      screen.getByRole("button", { name: "Connect Teams" }),
-    ).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Add to Teams" })).toHaveProperty(
+      "disabled",
+      true,
+    );
   });
 });

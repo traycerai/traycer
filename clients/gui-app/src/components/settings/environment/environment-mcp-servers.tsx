@@ -1065,6 +1065,7 @@ function EnvironmentMcpServers({
       cloud: origin,
       read: target.kind === "service" ? renderedRead : null,
       target,
+      forBots: [],
       name: label,
       current: () =>
         pageCurrent() &&

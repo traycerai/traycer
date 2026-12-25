@@ -9,18 +9,13 @@ import {
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
-import type {
-  ConnectorMentionChoice,
-  ConnectorMentionProject,
-} from "@traycer/protocol/environment/connector-mentions";
+import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   BOT,
   createServer,
   EDITABLE,
   ENABLED_SLACK,
-  GITLAB_DESCRIPTOR,
-  GITLAB_INSTALL,
   mount,
   NOT_CONNECTED_SLACK,
   opsOf,
@@ -103,22 +98,6 @@ const GITHUB_CHOICE: ConnectorMentionChoice = {
   scopes: [],
   names: [GITHUB_NAME_ZULU, GITHUB_NAME_ALPHA],
 };
-const GITLAB_WORKSPACE = "d".repeat(64);
-const GITLAB_NAME = {
-  installKey: GITLAB_INSTALL,
-  scopeKey: "project:42",
-  mentionName: "Triage Bot",
-  workspaceKey: GITLAB_WORKSPACE,
-  workspaceLabel: "Acme Workspace",
-  followsDisplayName: true,
-};
-const GITLAB_CHOICE: ConnectorMentionChoice = {
-  provider: "gitlab",
-  state: "everywhere",
-  scopes: [],
-  names: [GITLAB_NAME],
-};
-
 function serverFor(choice: ConnectorMentionChoice | undefined) {
   const selected = choice ?? LINEAR_CHOICE;
   return createServer({
@@ -831,173 +810,6 @@ describe("bot mention settings", () => {
     expect(screen.getByText("Alpha second repository")).toBeTruthy();
     expect(screen.queryByText("repo:alpha/second")).toBeNull();
   });
-
-  it("requires discard before reading a replacement project in the same GitLab workspace", async () => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      descriptors: [GITLAB_DESCRIPTOR],
-      mentions: [
-        {
-          ...GITLAB_CHOICE,
-          names: [{ ...GITLAB_NAME, followsDisplayName: false }],
-        },
-      ],
-      mentionName: {
-        mentionName: "Triage Bot",
-        version: "00000000-0000-4000-8000-000000000001",
-        workspaceLabel: "Acme Workspace",
-        workspaceKey: GITLAB_WORKSPACE,
-        followsDisplayName: false,
-      },
-    });
-    const user = userEvent.setup();
-    const mounted = mount(server, { ...EDITABLE, botName: "Other profile" });
-    await sectionLoaded();
-    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("GitLab");
-    await user.click(
-      within(submenu).getByRole("button", { name: "Edit mention name" }),
-    );
-    const input = within(submenu).getByRole("textbox", {
-      name: "Mention name",
-    });
-    await waitFor(() => expect(input.getAttribute("value")).toBe("Triage Bot"));
-    server.state.mentions = [
-      {
-        ...GITLAB_CHOICE,
-        names: [{ ...GITLAB_NAME, scopeKey: "project:43" }],
-      },
-    ];
-    await mounted.queryClient.invalidateQueries();
-    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(2));
-
-    expect(
-      within(submenu).getByText("Mention changes unavailable"),
-    ).toBeTruthy();
-    await user.click(
-      within(submenu).getByRole("button", { name: "Discard changes" }),
-    );
-    await user.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "GitLab" })).toBeNull(),
-    );
-    const reopened = await openService("GitLab");
-    await user.click(
-      within(reopened).getByRole("button", { name: "Edit mention name" }),
-    );
-    await waitFor(() =>
-      expect(opsOf(server, "mention-name.get")).toHaveLength(2),
-    );
-    const get = opsOf(server, "mention-name.get").at(-1);
-    expect(get?.op === "mention-name.get" ? get.query.scopeKey : null).toBe(
-      "project:43",
-    );
-  });
-
-  it("offers discard for a GitLab workspace that disappeared while its name is edited", async () => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      descriptors: [GITLAB_DESCRIPTOR],
-      mentions: [
-        {
-          ...GITLAB_CHOICE,
-          names: [{ ...GITLAB_NAME, followsDisplayName: false }],
-        },
-      ],
-      mentionName: {
-        mentionName: "Triage Bot",
-        version: "00000000-0000-4000-8000-000000000001",
-        workspaceLabel: "Acme Workspace",
-        workspaceKey: GITLAB_WORKSPACE,
-        followsDisplayName: false,
-      },
-    });
-    const user = userEvent.setup();
-    const mounted = mount(server, { ...EDITABLE, botName: "Other profile" });
-    await sectionLoaded();
-    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("GitLab");
-    await user.click(
-      within(submenu).getByRole("button", { name: "Edit mention name" }),
-    );
-    server.state.mentions = [
-      {
-        ...GITLAB_CHOICE,
-        names: [
-          {
-            ...GITLAB_NAME,
-            workspaceKey: "e".repeat(64),
-            workspaceLabel: "Other Workspace",
-          },
-        ],
-      },
-    ];
-    await mounted.queryClient.invalidateQueries();
-    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(2));
-
-    expect(
-      within(submenu).getByText("Mention changes unavailable"),
-    ).toBeTruthy();
-    await user.click(
-      within(submenu).getByRole("button", { name: "Discard changes" }),
-    );
-    await user.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "GitLab" })).toBeNull(),
-    );
-    expect(opsOf(server, "mention-name.check")).toHaveLength(0);
-  });
-});
-
-const PROJECT_ONE = { key: "project:42", label: "acme/one" };
-const PROJECT_TWO = { key: "project:43", label: "acme/two" };
-const PROJECT_THREE = { key: "project:44", label: "acme/three" };
-
-function gitlabServer(gitlabProjects: ConnectorMentionProject[] | null) {
-  return createServer({
-    channels: [NOT_CONNECTED_SLACK],
-    descriptors: [GITLAB_DESCRIPTOR],
-    mentions: [GITLAB_CHOICE],
-    gitlabProjects,
-    options: [PROJECT_ONE],
-  });
-}
-
-async function openGitlab(server: Server): Promise<HTMLElement> {
-  mount(server, EDITABLE);
-  await sectionLoaded();
-  const menu = await openService("GitLab");
-  await within(menu).findByRole("button", { name: "acme/one" });
-  return menu;
-}
-
-describe("GitLab projects Traycer can't reply in", () => {
-  it("marks each connected project Traycer can't reply in", async () => {
-    const server = gitlabServer([
-      { installKey: GITLAB_INSTALL, scopeKey: "project:42", replies: "ready" },
-      {
-        installKey: GITLAB_INSTALL,
-        scopeKey: "project:43",
-        replies: "unavailable",
-      },
-      { installKey: GITLAB_INSTALL, scopeKey: "project:44", replies: "plan" },
-    ]);
-    server.state.options = [PROJECT_ONE, PROJECT_TWO, PROJECT_THREE];
-    server.state.optionsByScopeKind = { "mention-project": [PROJECT_ONE] };
-    const menu = await openGitlab(server);
-
-    for (const name of ["acme/two", "acme/three"]) {
-      const project = await within(menu).findByRole("button", {
-        name: new RegExp(`^${name}`),
-      });
-      expect(
-        within(project).getByText("Hears events, can't reply"),
-      ).toBeTruthy();
-    }
-    expect(within(menu).getAllByText("Hears events, can't reply")).toHaveLength(
-      2,
-    );
-  });
 });
 
 describe("one editor menu at a time", () => {
@@ -1173,7 +985,7 @@ describe("a failed channels read leaves the mention part drawn", () => {
     const region = screen.getByRole("region", { name: "Channels" });
     expect(within(region).getByText("@traycerai Alpha Reviewer")).toBeTruthy();
     expect(within(region).getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect Slack" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
     const github = await openService("GitHub");
     expect(within(github).getByText("All repositories")).toBeTruthy();
 
@@ -1182,7 +994,7 @@ describe("a failed channels read leaves the mention part drawn", () => {
     await user.click(within(region).getByRole("button", { name: "Retry" }));
     await sectionLoaded();
     expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
-    expect(screen.getByRole("button", { name: "Connect Slack" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add to Slack" })).toBeTruthy();
   });
 
   it("keeps the mention part and Discard changes when a refetch fails over cached channels", async () => {

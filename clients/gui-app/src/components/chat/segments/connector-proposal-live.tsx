@@ -8,12 +8,17 @@ import {
   githubChoiceMatches,
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
-import { useCanEditProposals } from "./trigger-proposal-context";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  TriggerProposalContext,
+  useCanEditProposals,
+} from "./trigger-proposal-context";
+import { useGitlabForBots } from "@/hooks/bot-connectors/use-bot-gitlab";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   canCancelReturn,
   dismissFailedReturn,
+  type ConnectorForBot,
   type ReturnView,
 } from "@/components/settings/environment/connector-return-broker";
 import {
@@ -250,6 +255,7 @@ interface CapturedConnectPress {
   /** The card is still on screen for the same person and proposal. */
   readonly lifetime: () => boolean;
   readonly refused: (code: string, failed: ReturnView | null) => void;
+  readonly forBots: readonly ConnectorForBot[];
 }
 
 /**
@@ -272,6 +278,7 @@ async function runConnectPress(
         captured: captured.continuation,
         row,
         refused: captured.refused,
+        forBots: captured.forBots,
         ...("github" in row
           ? { githubConnected: captured.githubConnected }
           : {}),
@@ -541,6 +548,14 @@ function useProposalDismiss(
   };
 }
 
+/** The chat's bot goes on GitLab once the card's Connect ends. */
+function useCardForBots(catalogueId: string): readonly ConnectorForBot[] {
+  const session = useContext(TriggerProposalContext);
+  return useGitlabForBots(
+    catalogueId === "gitlab" ? (session?.bot ?? null) : null,
+  );
+}
+
 function LiveCard(
   props: ProposalProps & { readonly restrictPersonal: boolean },
 ) {
@@ -551,6 +566,7 @@ function LiveCard(
     authorizesCloudCapability(state.status),
   );
   const registeredConnect = useUnifiedConnectorConnect();
+  const forBots = useCardForBots(props.catalogueId);
   const [connecting, setConnecting] = useState(false);
   const connectingRef = useRef(false);
   const connect =
@@ -715,6 +731,7 @@ function LiveCard(
       continuation: renderedRead,
       row,
       githubConnected: setGithub,
+      forBots,
       connect,
       current: () => renderedRead.accessCurrent() && lifetime(),
       lifetime,

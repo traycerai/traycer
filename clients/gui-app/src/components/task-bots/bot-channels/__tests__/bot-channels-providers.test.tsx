@@ -19,6 +19,7 @@ import {
   connectRequests,
   handleInput,
   pendingFields,
+  serviceTile,
   signIn,
   signOut,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -28,7 +29,7 @@ const BOT_B = { ...BOT, botChatId: "chat-2" };
 setupBotChannelsHooks();
 
 async function createTelegramBot(user: UserEvent): Promise<void> {
-  await user.click(buttonNamed("Connect Telegram"));
+  await user.click(await serviceTile(user, "Telegram"));
   await user.click(await screen.findByRole("button", { name: "Create bot" }));
 }
 
@@ -71,7 +72,7 @@ describe("Channels section visibility", () => {
 
     const region = await sectionLoaded();
     expect(
-      within(region).getByRole("button", { name: "Connect Slack" }),
+      within(region).getByRole("button", { name: "Add to Slack" }),
     ).not.toBeNull();
     expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
   });
@@ -84,7 +85,7 @@ describe("Channels section visibility", () => {
     const region = await sectionLoaded();
     expect(within(region).getByText("Slack")).not.toBeNull();
     await user.click(
-      within(region).getByRole("button", { name: "Connect Slack" }),
+      within(region).getByRole("button", { name: "Add to Slack" }),
     );
 
     expect(connectRequests).toEqual(["slack"]);

@@ -28,6 +28,7 @@ import {
   binding,
   createServer,
   opsOf,
+  serviceTile,
   isChecked,
   type Server,
   UNCONNECTED_GITHUB,
@@ -129,7 +130,7 @@ describe("the bot settings dialog's Channels section", () => {
     });
     await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
     await user.click(
-      within(dialog).getByRole("button", { name: "Connect Slack" }),
+      within(dialog).getByRole("button", { name: "Add to Slack" }),
     );
 
     await screen.findByTestId("connector-settings-visit");
@@ -545,6 +546,47 @@ describe("the bot settings dialog's Channels section", () => {
     ]);
   });
 
+  it("keeps the narrowed repository when the mention write is refused, and offers Save again", async () => {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      descriptors: [
+        {
+          ...UNCONNECTED_GITHUB,
+          installs: [{ installKey: "G1", accountDisplayName: "acme-org" }],
+        },
+      ],
+      mentions: [{ provider: "github", state: "everywhere", scopes: [] }],
+      optionsByScopeKind: {
+        repo: [{ key: "repo:acme/two", label: "acme/two" }],
+      },
+      mentionsUpdateFailure: { kind: "not_found" },
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    const openGithub = async () => {
+      await user.click(
+        await within(dialog).findByRole("button", { name: "GitHub" }),
+      );
+      return screen.findByRole("dialog", { name: "GitHub" });
+    };
+    const menu = await openGithub();
+    await user.click(
+      await within(menu).findByRole("button", { name: "acme/two" }),
+    );
+    await user.keyboard("{Escape}");
+    await user.click(saveButton());
+
+    await screen.findByText("Couldn't save Channels. Save again to retry.");
+    const reopened = await openGithub();
+    expect(
+      within(reopened)
+        .getByRole("button", { name: "acme/two" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(saveButton().disabled).toBe(false);
+  });
+
   it("keeps the dialog open and the edit when a channel write fails, and says which field", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],
@@ -639,7 +681,7 @@ describe("the bot settings dialog's Channels section", () => {
       name: "Channels",
     });
     await user.click(
-      within(channels).getByRole("button", { name: "Connect Telegram" }),
+      within(channels).getByRole("button", { name: "Add to Telegram" }),
     );
     const telegram = await screen.findByRole("dialog", { name: "Telegram" });
     await user.click(
@@ -667,7 +709,7 @@ describe("the bot settings dialog's Channels section", () => {
     expect(screen.getByRole("dialog")).not.toBeNull();
     expect(opsOf(server, "channels.list")).toHaveLength(readsBeforeClaimAnswer);
     const telegramButton = within(reopened).getByRole("button", {
-      name: "Connect Telegram",
+      name: "Add to Telegram",
     });
     await user.click(telegramButton);
     const reopenedTelegram = await screen.findByRole("dialog", {
@@ -927,11 +969,9 @@ describe("the Connectors visit a bot's Slack switch opens", () => {
 
   it("is canceled once when another Connect takes its place", async () => {
     const user = userEvent.setup();
-    const { dialog } = await openVisit(user);
+    await openVisit(user);
 
-    await user.click(
-      within(dialog).getByRole("button", { name: "Connect Discord" }),
-    );
+    await user.click(await serviceTile(user, "Discord"));
 
     await waitFor(() => {
       expect(connectorVisit.calls.at(-1)).toMatchObject({

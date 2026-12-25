@@ -1410,9 +1410,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       answer: {
         op: "mentions.list",
         mentions,
-        gitlabProjects: null,
         chatMentions: null,
-        gitlabConnected: null,
       },
     });
     expect(sent[0]?.request.method).toBe("GET");
@@ -1423,32 +1421,25 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
     expect(sent[0]?.request.body).toBeNull();
   });
 
-  it("carries the GitLab projects and known chat choices beside the choices", async () => {
-    const gitlabProjects = [
-      {
-        installKey: "gitlab-install",
-        scopeKey: "project:43",
-        replies: "plan",
-      },
-    ];
+  it("carries the known chat choices, past the GitLab lists a server still sends", async () => {
     const chat = {
       provider: "teams",
       installKey: "tenant-1",
       state: "everywhere",
       names: [],
     };
-    const connected = {
-      installKey: "gitlab-install",
-      scopeKey: "project:44",
-      label: "acme/three",
-      state: "setting-up",
-    };
     const { transport } = transportAnswering(
       json(200, {
         mentions: [],
-        gitlabProjects,
+        gitlabProjects: [
+          {
+            installKey: "gitlab-install",
+            scopeKey: "project:43",
+            replies: "plan",
+          },
+        ],
         chatMentions: [chat, { provider: "matrix" }],
-        gitlabConnected: [connected, { state: "archived" }],
+        gitlabConnected: [{ state: "archived" }],
       }),
     );
 
@@ -1457,9 +1448,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       answer: {
         op: "mentions.list",
         mentions: [],
-        gitlabProjects,
         chatMentions: [chat],
-        gitlabConnected: [connected],
       },
     });
   });

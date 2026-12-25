@@ -1,5 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
+import type { UserEvent } from "@testing-library/user-event";
 import { createElement } from "react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
@@ -14,15 +15,14 @@ import type {
   ConnectorBotAudienceWrite,
   ConnectorServiceAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import type { ConnectorBotPeopleResponse } from "@traycer/protocol/environment/connector-bot-people";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   connectorChatMentionProviderSchema,
   connectorMentionProviderSchema,
   type ConnectorChatMention,
-  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
-  type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -86,6 +86,46 @@ export const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
   },
   installs: [{ installKey: GITLAB_INSTALL, accountDisplayName: "Acme" }],
 };
+
+export type GitlabConnection = NonNullable<GitlabBotResponse["connection"]>;
+export type GitlabBot = NonNullable<GitlabBotResponse["bot"]>;
+
+export const GITLAB_CONNECTION: GitlabConnection = {
+  installKey: "00000000-0000-4000-8000-000000000071",
+  state: "connected",
+  account: "sam",
+  projects: {
+    all: false,
+    count: 2,
+    connected: [
+      { id: "42", label: "acme/web" },
+      { id: "43", label: "acme/infra" },
+    ],
+  },
+};
+
+export const GITLAB_NAME: GitlabBot["names"][number] = {
+  username: "reviewer-acme",
+  scope: "group",
+  scopeId: "7",
+  scopeLabel: "acme",
+  url: "https://gitlab.com/acme",
+};
+
+/** A bot on GitLab, under one name and hearing every project. */
+export function gitlabBot(differs: Partial<GitlabBot>): GitlabBot {
+  return {
+    state: "on",
+    base: "reviewer",
+    ending: "-acme",
+    version: "00000000-0000-4000-8000-000000000072",
+    names: [GITLAB_NAME],
+    mentions: "all",
+    missing: [],
+    failure: null,
+    ...differs,
+  };
+}
 
 /** A Discord or Teams connection the bot answers in, as the mentions read lists it. */
 export function chatMention(
@@ -254,11 +294,16 @@ interface ServerState {
   descriptorsFailure: BotConnectorSettingsFailure | null;
   descriptorsGate: Promise<void> | null;
   mentions: ConnectorMentionChoice[];
-  gitlabProjects: ConnectorMentionProject[] | null;
   /** Discord and Teams; null is a server that cannot answer them. */
   chatMentions: ConnectorChatMention[] | null;
-  /** Every connected GitLab project; null is a server that cannot list them. */
-  gitlabConnected: ConnectorGitlabConnected[] | null;
+  /** The bot on GitLab; null is a server from before it, which answers not found. */
+  gitlab: GitlabBotResponse | null;
+  /** Fails each gitlab.get with this. */
+  gitlabReadFailure: BotConnectorSettingsFailure | null;
+  /** Fails each GitLab write with this, storing nothing. */
+  gitlabWriteFailure: BotConnectorSettingsFailure | null;
+  /** Holds each GitLab write until it settles. */
+  gitlabWriteGate: Promise<void> | null;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   mentionName: ConnectorMentionNameResponse;
@@ -930,9 +975,7 @@ function answerMentions(
           answer: {
             op: request.op,
             mentions: state.mentions,
-            gitlabProjects: state.gitlabProjects,
             chatMentions: state.chatMentions,
-            gitlabConnected: state.gitlabConnected,
           },
         }
       );
@@ -987,6 +1030,86 @@ function answerMentions(
       };
     }
   }
+}
+
+type GitlabRequest = Extract<
+  BotConnectorSettingsRequest,
+  {
+    op:
+      | "gitlab.get"
+      | "gitlab.add"
+      | "gitlab.rename"
+      | "gitlab.mentions"
+      | "gitlab.remove";
+  }
+>;
+
+function isGitlabRequest(
+  request: BotConnectorSettingsRequest,
+): request is GitlabRequest {
+  return request.op.startsWith("gitlab.");
+}
+
+/** The bot as a write leaves it. An add starts the server on it. */
+function gitlabAfter(
+  current: GitlabBotResponse,
+  request: Exclude<GitlabRequest, { op: "gitlab.get" }>,
+): GitlabBot | null {
+  const { bot, connection } = current;
+  switch (request.op) {
+    case "gitlab.add":
+      return bot?.state === "on"
+        ? { ...bot, missing: [] }
+        : gitlabBot({ state: "adding", names: [] });
+    case "gitlab.rename": {
+      if (bot === null) return null;
+      const { base } = request.write;
+      const names = bot.names.map((name, index) =>
+        index === 0 ? { ...name, username: `${base}${bot.ending}` } : name,
+      );
+      return { ...bot, base, names };
+    }
+    case "gitlab.mentions": {
+      if (bot === null) return null;
+      const { scopes } = request.write;
+      const mentions =
+        scopes === "all"
+          ? scopes
+          : (connection?.projects.connected ?? [])
+              .filter(({ id }) => scopes.includes(id))
+              .map(({ id, label }) => ({
+                projectId: id,
+                label,
+                connected: true,
+              }));
+      return { ...bot, mentions };
+    }
+    case "gitlab.remove":
+      return null;
+  }
+}
+
+function answerGitlab(
+  state: ServerState,
+  request: GitlabRequest,
+): BotConnectorSettingsResult {
+  const current = state.gitlab;
+  if (current === null) return { kind: "not_found" };
+  const { op } = request;
+  if (request.op === "gitlab.get")
+    return (
+      state.gitlabReadFailure ?? {
+        kind: "ok",
+        answer: { op: request.op, gitlab: current },
+      }
+    );
+  if (state.gitlabWriteFailure !== null) return state.gitlabWriteFailure;
+  const gitlab = { ...current, bot: gitlabAfter(current, request) };
+  state.gitlab = gitlab;
+  // A removal takes the bot's GitLab triggers with it.
+  if (op === "gitlab.remove")
+    state.bindings = state.bindings.filter((row) => row.provider !== "gitlab");
+  return { kind: "ok", answer: { op: request.op, gitlab } };
 }
 
 function answerBindings(
@@ -1115,6 +1238,7 @@ function answerSettings(
   }
   if (request.op === "usage.list") return { kind: "not_found" };
   if (request.op === "descriptors.list") return answerDescriptors(state);
+  if (isGitlabRequest(request)) return answerGitlab(state, request);
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
   if (isWhoCanMessageRequest(request))
     return answerWhoCanMessage(state, request);
@@ -1169,9 +1293,11 @@ export function createServer(init: Partial<ServerState>): Server {
     descriptorsFailure: null,
     descriptorsGate: null,
     mentions: [],
-    gitlabProjects: null,
     chatMentions: null,
-    gitlabConnected: null,
+    gitlab: null,
+    gitlabReadFailure: null,
+    gitlabWriteFailure: null,
+    gitlabWriteGate: null,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
     mentionName: {
@@ -1268,42 +1394,39 @@ export function createServer(init: Partial<ServerState>): Server {
   };
 }
 
+/** What holds each held request's answer, by op; any other goes straight out. */
+const GATES: Partial<
+  Record<
+    BotConnectorSettingsRequest["op"],
+    (state: ServerState) => Promise<void> | null
+  >
+> = {
+  "webhook.create": (state) => state.webhookWriteGate,
+  "webhook.remove": (state) => state.webhookWriteGate,
+  "descriptors.list": (state) => state.descriptorsGate,
+  "options.list": (state) => state.optionsGate,
+  "channels.claim": (state) => state.claimGate,
+  "channels.update": (state) => state.channelUpdateGate,
+  "service-audience.update": (state) => state.audienceUpdateGate,
+  "picture.update": (state) => state.pictureUpdateGate,
+  "bindings.remove": (state) => state.removeGate,
+  "people.remove": (state) => state.removeGate,
+  "slack-app.get": (state) => state.slackAppGetGate,
+  "slack-app.connect": (state) => state.slackAppConnectGate,
+  "slack-app.disconnect": (state) => state.slackAppDisconnectGate,
+  "gitlab.add": (state) => state.gitlabWriteGate,
+  "gitlab.rename": (state) => state.gitlabWriteGate,
+  "gitlab.mentions": (state) => state.gitlabWriteGate,
+  "gitlab.remove": (state) => state.gitlabWriteGate,
+  "mention-name.get": (state) => state.nameReadGate,
+  "mention-name.check": (state) => state.nameCheckGate,
+};
+
 function gateFor(
   state: ServerState,
   request: BotConnectorSettingsRequest,
 ): Promise<void> | null {
-  switch (request.op) {
-    case "webhook.create":
-    case "webhook.remove":
-      return state.webhookWriteGate;
-    case "descriptors.list":
-      return state.descriptorsGate;
-    case "options.list":
-      return state.optionsGate;
-    case "channels.claim":
-      return state.claimGate;
-    case "channels.update":
-      return state.channelUpdateGate;
-    case "service-audience.update":
-      return state.audienceUpdateGate;
-    case "picture.update":
-      return state.pictureUpdateGate;
-    case "bindings.remove":
-    case "people.remove":
-      return state.removeGate;
-    case "slack-app.get":
-      return state.slackAppGetGate;
-    case "slack-app.connect":
-      return state.slackAppConnectGate;
-    case "slack-app.disconnect":
-      return state.slackAppDisconnectGate;
-    case "mention-name.get":
-      return state.nameReadGate;
-    case "mention-name.check":
-      return state.nameCheckGate;
-    default:
-      return null;
-  }
+  return GATES[request.op]?.(state) ?? null;
 }
 
 export function opsOf<T extends BotConnectorSettingsRequest["op"]>(
@@ -1426,6 +1549,20 @@ export function inputNamed(name: string): HTMLInputElement {
   const element = screen.getByRole("textbox", { name });
   if (!(element instanceof HTMLInputElement)) throw new Error(name);
   return element;
+}
+
+/** A service's tile, opening the list's "Add" row first where the tiles wait behind it. */
+export async function serviceTile(
+  user: UserEvent,
+  service: string,
+): Promise<HTMLElement> {
+  const name = `Add to ${service}`;
+  const offered = await screen.findByRole("button", {
+    name: new RegExp(`^(Add|${name})$`),
+  });
+  if (offered.getAttribute("aria-expanded") === "false")
+    await user.click(offered);
+  return screen.findByRole("button", { name });
 }
 
 export function handleInput(): HTMLInputElement {

@@ -24,6 +24,7 @@ import {
   inputNamed,
   handleInput,
   isChecked,
+  serviceTile,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
@@ -34,10 +35,8 @@ setupBotChannelsHooks();
 
 async function createTelegramBot(user: UserEvent): Promise<void> {
   await closeSlackService(user);
-  const region = await sectionLoaded();
-  await user.click(
-    within(region).getByRole("button", { name: "Connect Telegram" }),
-  );
+  await sectionLoaded();
+  await user.click(await serviceTile(user, "Telegram"));
   await user.click(await screen.findByRole("button", { name: "Create bot" }));
   const close = screen.queryByRole("button", { name: "Close Telegram" });
   if (close !== null) await user.click(close);

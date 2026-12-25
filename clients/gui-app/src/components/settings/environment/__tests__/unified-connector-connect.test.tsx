@@ -658,6 +658,7 @@ function harness(options: Partial<HarnessOptions>): Harness {
     refused: () => undefined,
     read: null,
     target: { kind: "service", row: offered },
+    forBots: [],
   };
   return {
     requests,

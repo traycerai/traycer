@@ -1,6 +1,11 @@
 import type { ReactNode } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
   EnvironmentConnectorsResponse,
@@ -127,6 +132,11 @@ interface LiveHarness {
     environmentId: string,
     nth: number,
   ) => Response | Promise<Response> | undefined;
+  /** The bot whose chat holds the card, and its settings server; null is a worker chat. */
+  botChat: {
+    readonly bot: ConnectorBotKey;
+    readonly client: BotConnectorSettingsClient;
+  } | null;
 }
 
 /** The state a test file assigns, one object so importers can write it. */
@@ -136,6 +146,7 @@ export const harness: LiveHarness = {
   transport: null,
   servicesCalls: [],
   servicesRoute: () => undefined,
+  botChat: null,
 };
 
 let previousAuth: AuthSnapshot | null = null;
@@ -151,6 +162,7 @@ export function installLiveHarness(): void {
     releaseRegistration();
     harness.servicesCalls = [];
     harness.servicesRoute = () => undefined;
+    harness.botChat = null;
     const state = useAuthStore.getState();
     previousAuth = {
       status: state.status,
@@ -396,29 +408,33 @@ export function renderLive(props: {
     <QueryClientProvider client={client}>
       <RunnerHostScope runner={props.runner}>
         <OwnEnvironmentAuthProvider binding={holder.binding}>
-          <TriggerProposalProvider
-            bot={null}
-            hostId={HOST_ID}
-            canEdit={shown.canEdit}
+          <BotConnectorSettingsClientContext
+            value={harness.botChat?.client ?? null}
           >
-            <ChatViewerContext value={shown.viewer}>
-              <ChatTileSessionContext value={chatSession}>
-                <TranscriptHost chatId={CHAT_ID} hostId={hostHolder.hostId}>
-                  {props.runner === undefined ? null : (
-                    <UnifiedConnectorConnectMount />
-                  )}
-                  {shown.primary ? primaryProposal() : null}
-                  {props.peerBlockId === undefined
-                    ? null
-                    : proposal(
-                        props.peerBlockId,
-                        props.peerCatalogueId ?? props.catalogueId,
-                        false,
-                      )}
-                </TranscriptHost>
-              </ChatTileSessionContext>
-            </ChatViewerContext>
-          </TriggerProposalProvider>
+            <TriggerProposalProvider
+              bot={harness.botChat?.bot ?? null}
+              hostId={HOST_ID}
+              canEdit={shown.canEdit}
+            >
+              <ChatViewerContext value={shown.viewer}>
+                <ChatTileSessionContext value={chatSession}>
+                  <TranscriptHost chatId={CHAT_ID} hostId={hostHolder.hostId}>
+                    {props.runner === undefined ? null : (
+                      <UnifiedConnectorConnectMount />
+                    )}
+                    {shown.primary ? primaryProposal() : null}
+                    {props.peerBlockId === undefined
+                      ? null
+                      : proposal(
+                          props.peerBlockId,
+                          props.peerCatalogueId ?? props.catalogueId,
+                          false,
+                        )}
+                  </TranscriptHost>
+                </ChatTileSessionContext>
+              </ChatViewerContext>
+            </TriggerProposalProvider>
+          </BotConnectorSettingsClientContext>
         </OwnEnvironmentAuthProvider>
       </RunnerHostScope>
     </QueryClientProvider>

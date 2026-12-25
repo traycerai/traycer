@@ -52,10 +52,18 @@ import {
   ChannelTitle,
   TypedText,
   type ChannelRowMenu,
+  type ChannelService,
 } from "./channel-row";
 import { MentionDetails, MentionPanel } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
-import type { MentionProvider, MentionService } from "./mention-model";
+import type { MentionService } from "./mention-model";
+import { AddServices, type AddableService } from "./add-services";
+import { GitlabRow } from "./gitlab/gitlab-channel";
+import { hasGitlabRow, isGitlabUnsettled } from "./gitlab/gitlab-channel-model";
+import {
+  useGitlabChannel,
+  type GitlabChannel,
+} from "./gitlab/use-gitlab-channel";
 import { ChannelSubmenu } from "./channel-submenu";
 import {
   SlackAppChannel,
@@ -430,7 +438,7 @@ interface ChannelSectionProps {
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
   readonly onConnect: (
-    provider: BotChannelProvider | MentionProvider,
+    provider: ChannelService,
     success: () => void,
     options: BotChannelConnectOptions | undefined,
   ) => void;
@@ -464,22 +472,30 @@ function offersNothing({ channels, slackApp }: BotChannelsForm): boolean {
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { form, mentions } = props;
   const { channels } = form;
+  const { sandboxRemoved, removeLocked } = channelLocks(props);
+  const gitlab = useGitlabChannel({
+    bot: form.bot,
+    hostId: props.hostId,
+    removable: !removeLocked,
+    sandboxRemoved,
+  });
   useRenamedBotMentionsQuery(
     form.bot,
     !props.disabled && mentions.installed.length > 0 && !mentions.pending,
   );
-  // Slack and Telegram draw from the channels read, the rest from the
-  // mentions read, so neither hides the other by failing.
+  // Slack and Telegram draw from the channels read, GitLab from its own, the
+  // rest from the mentions read, so none hides another by failing.
   const chats = channels.isError ? null : (channels.data ?? null);
   const mentionPart =
     mentions.services.length > 0 ||
     mentions.unavailable ||
     mentions.failed ||
-    mentions.pending;
+    mentions.pending ||
+    gitlab.view.kind !== "none";
   if (!mentionPart && (chats === null || offersNothing(form)))
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
-        {props.sandboxRemoved === true ? <SandboxRemovedLine /> : null}
+        {sandboxRemoved ? <SandboxRemovedLine /> : null}
         {chats === null ? (
           <ChannelsReadStatus channels={channels} />
         ) : (
@@ -488,7 +504,12 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
       </div>
     );
   return (
-    <ChannelList {...props} channels={chats ?? []} chatsRead={chats !== null} />
+    <ChannelList
+      {...props}
+      gitlab={gitlab}
+      channels={chats ?? []}
+      chatsRead={chats !== null}
+    />
   );
 }
 
@@ -550,25 +571,71 @@ function ownSlackShown(
   return data === undefined || "installKey" in data;
 }
 
-/** Tall enough for a finger without making the row taller. */
-const CONNECT_CLASS = "pointer-coarse:-my-2 pointer-coarse:min-h-11";
-
-interface ServiceRow {
-  readonly provider: BotChannelProvider | MentionProvider;
-  readonly connected: boolean;
+interface ServiceEntry {
+  readonly provider: ChannelService;
+  /** The bot is in this chat service. */
+  readonly chats: boolean;
   readonly row: ReactNode;
+}
+
+function gitlabRows(
+  props: ChannelSectionProps,
+  gitlab: GitlabChannel,
+): ServiceEntry[] {
+  if (!hasGitlabRow(gitlab.view)) return [];
+  return [
+    {
+      provider: "gitlab",
+      chats: false,
+      row: (
+        <GitlabRow
+          channel={gitlab}
+          name={props.profile ?? ""}
+          onConnectors={() =>
+            props.onConnect("gitlab", gitlab.retryRead, undefined)
+          }
+        />
+      ),
+    },
+  ];
+}
+
+function gitlabTiles({ view, add }: GitlabChannel): AddableService[] {
+  return view.kind === "tile"
+    ? [{ provider: "gitlab", disabled: add === null, onPress: () => add?.() }]
+    : [];
+}
+
+/**
+ * One service is added at a time, so none is offered while GitLab's row is
+ * still being settled.
+ */
+function offersServices(
+  props: ChannelSectionProps,
+  { view }: GitlabChannel,
+): boolean {
+  const { form, mentions } = props;
+  return !(
+    channelLocks(props).sandboxRemoved ||
+    form.channels.isPending ||
+    mentions.loading ||
+    view.kind === "loading" ||
+    isGitlabUnsettled(view)
+  );
 }
 
 function ChannelList(
   props: ChannelSectionProps & {
+    readonly gitlab: GitlabChannel;
     readonly channels: readonly BotChannel[];
-    /** The channels read has a usable answer; without one only mentions draw. */
+    /** The channels read has a usable answer. */
     readonly chatsRead: boolean;
   },
 ): ReactNode {
-  const { form, channels, mentions, chatsRead } = props;
+  const { form, gitlab, channels, mentions, chatsRead } = props;
   const { panel } = form;
-  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [list, setList] = useState<HTMLElement | null>(null);
   const { sandboxRemoved, removeLocked, locked } = channelLocks(props);
   // A press here waits for a running name check, or leaves it to finish.
   const mentionRowLocked = locked || mentions.pending;
@@ -591,62 +658,19 @@ function ChannelList(
       onPress: () => setPanel(expanded ? null : provider),
     };
   }
-  function connectRow(
-    provider: ServiceRow["provider"],
-    disabled: boolean,
-    onPress: () => void,
-  ): ServiceRow | null {
-    if (sandboxRemoved) return null;
-    const expanded = panel === provider;
-    const connect = (
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        className={CONNECT_CLASS}
-        aria-label={`Connect ${connectorProviderLabel(provider)}`}
-        aria-expanded={provider === "telegram" ? expanded : undefined}
-        ref={expanded ? setAnchor : undefined}
-        disabled={disabled}
-        onClick={onPress}
-      >
-        {BOT_CHANNELS_COPY.connect}
-      </Button>
-    );
-    return {
-      provider,
-      connected: false,
-      row: (
-        <ChannelRow provider={provider} menu={null}>
-          <div className="ml-auto flex items-center gap-2">
-            {provider === "teams" && form.canEdit ? (
-              <BotAddToTeam
-                hostId={props.hostId}
-                disabled={disabled}
-                buttonClassName={CONNECT_CLASS}
-                onAdded={mentions.retry}
-              >
-                {connect}
-              </BotAddToTeam>
-            ) : (
-              connect
-            )}
-          </div>
-        </ChannelRow>
-      ),
-    };
+  /** Until the two reads agree, the mentions' row is the only one. */
+  function listedWithMentions(provider: BotChannelProvider): boolean {
+    return mentions.services.some((service) => service.provider === provider);
   }
-  function chatRow(entry: BotChannel): ServiceRow | null {
+  function chatRow(entry: BotChannel): ServiceEntry | null {
     const { provider } = entry;
-    // Until the two reads agree, the mentions' row is the only one.
-    if (mentions.services.some((service) => service.provider === provider))
-      return null;
+    if (listedWithMentions(provider)) return null;
     if (sandboxRemoved && entry.state === "connected" && !entry.enabled)
       return null;
     if (entry.state === "connected" && provider === "telegram")
       return {
         provider,
-        connected: true,
+        chats: true,
         row: (
           <ChannelRow provider={provider} menu={chatMenu(provider)}>
             <ChannelRowDetails>
@@ -655,14 +679,10 @@ function ChannelList(
           </ChannelRow>
         ),
       };
-    if (provider === "telegram") {
-      const { disabled, onPress } = chatMenu(provider);
-      return connectRow(provider, locked || disabled, onPress);
-    }
     if (entry.state === "connected" && provider === "slack")
       return {
         provider,
-        connected: true,
+        chats: true,
         row: (
           <ChannelRow provider={provider} menu={chatMenu(provider)}>
             <SlackRowControls
@@ -674,28 +694,16 @@ function ChannelList(
           </ChannelRow>
         ),
       };
-    // Discord and Teams are answered with the mentions once connected.
-    if (
-      entry.state === "connected" ||
-      (provider !== "slack" && !mentions.answersChats)
-    )
-      return null;
-    return connectRow(provider, locked, () =>
-      props.onConnect(provider, mentions.retry, undefined),
-    );
+    return null;
   }
-  function mentionRow(service: MentionService): ServiceRow | null {
+  function mentionRow(service: MentionService): ServiceEntry | null {
     const { provider, choice } = service;
-    if (choice === null)
-      return connectRow(provider, mentionRowLocked, () =>
-        props.onConnect(provider, mentions.retry, undefined),
-      );
-    if (sandboxRemoved && !service.answers) return null;
+    if (choice === null || (sandboxRemoved && !service.answers)) return null;
     const on = choice.state !== "removed";
     const expanded = mentions.active === service;
     return {
       provider,
-      connected: true,
+      chats: on && (provider === "discord" || provider === "teams"),
       row: (
         <ChannelRow
           provider={provider}
@@ -731,10 +739,10 @@ function ChannelList(
       ),
     };
   }
-  function ownSlackRow(): ServiceRow {
+  function ownSlackRow(): ServiceEntry {
     return {
       provider: "slack",
-      connected: true,
+      chats: form.slackApp.query.data?.state === "connected",
       row: (
         <ChannelRow provider="slack" menu={null}>
           <SlackAppChannel
@@ -747,17 +755,51 @@ function ChannelList(
       ),
     };
   }
-  const rows = [
+  function connectTile(
+    provider: Exclude<ChannelService, "gitlab">,
+    disabled: boolean,
+  ): AddableService {
+    return {
+      provider,
+      disabled,
+      onPress: () => props.onConnect(provider, mentions.retry, undefined),
+    };
+  }
+  function chatTile({ provider, state }: BotChannel): AddableService | null {
+    if (state === "connected" || listedWithMentions(provider)) return null;
+    if (provider === "telegram")
+      return {
+        provider,
+        disabled: locked,
+        // Its tile can fold away, so the panel hangs from the list.
+        onPress: () => {
+          setAnchor(list);
+          setPanel(provider);
+        },
+      };
+    // Discord and Teams are answered with the mentions once connected.
+    return provider === "slack" || mentions.answersChats
+      ? connectTile(provider, locked)
+      : null;
+  }
+  const rows: ServiceEntry[] = [
     ...(chatsRead && ownSlackShown(form, sandboxRemoved)
       ? [ownSlackRow()]
       : []),
     ...channels.flatMap((entry) => chatRow(entry) ?? []),
     ...mentions.services.flatMap((service) => mentionRow(service) ?? []),
-  ].sort(
-    (left, right) =>
-      Number(right.connected) - Number(left.connected) ||
-      placeOf(left.provider) - placeOf(right.provider),
-  );
+    ...gitlabRows(props, gitlab),
+  ].sort((left, right) => placeOf(left.provider) - placeOf(right.provider));
+  const addable = offersServices(props, gitlab)
+    ? [
+        ...channels.flatMap((entry) => chatTile(entry) ?? []),
+        ...mentions.services.flatMap(({ provider, choice }) =>
+          choice === null ? [connectTile(provider, mentionRowLocked)] : [],
+        ),
+        ...gitlabTiles(gitlab),
+      ]
+    : [];
+  const teams = addable.find(({ provider }) => provider === "teams");
   const active = channels.find((entry) => entry.provider === panel);
   return (
     <section
@@ -771,13 +813,35 @@ function ChannelList(
         locked={removeLocked}
         sandboxRemoved={sandboxRemoved}
       />
-      {rows.length === 0 ? null : (
-        <div className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60">
+      {gitlab.view.kind === "loading" && !mentions.loading ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      <div ref={setList} tabIndex={-1} className="outline-none">
+        <AddServices
+          services={addable}
+          inChatService={rows.some(({ chats }) => chats)}
+        >
           {rows.map(({ provider, row }) => (
             <Fragment key={provider}>{row}</Fragment>
           ))}
+        </AddServices>
+      </div>
+      {teams !== undefined && form.canEdit ? (
+        <div className="flex empty:hidden">
+          <BotAddToTeam
+            hostId={props.hostId}
+            disabled={teams.disabled}
+            buttonClassName="pointer-coarse:min-h-11"
+            onAdded={mentions.retry}
+          >
+            {null}
+          </BotAddToTeam>
         </div>
-      )}
+      ) : null}
       {mentions.active ? (
         <MentionPanel
           {...mentionProps}
@@ -806,7 +870,7 @@ function ChannelList(
 }
 
 /** Chat services first, then code and issues. */
-const SERVICE_ORDER: readonly ServiceRow["provider"][] = [
+const SERVICE_ORDER: readonly ChannelService[] = [
   "slack",
   "discord",
   "teams",
@@ -816,7 +880,7 @@ const SERVICE_ORDER: readonly ServiceRow["provider"][] = [
   "linear",
   "jira",
 ];
-function placeOf(provider: ServiceRow["provider"]): number {
+function placeOf(provider: ChannelService): number {
   return SERVICE_ORDER.indexOf(provider);
 }
 

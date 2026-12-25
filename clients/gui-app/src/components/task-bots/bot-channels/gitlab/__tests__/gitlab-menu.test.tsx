@@ -1,0 +1,253 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { toast } from "sonner";
+import { describe, expect, it, vi } from "vitest";
+import {
+  BOT,
+  createServer,
+  EDITABLE,
+  GITLAB_NAME,
+  gitlabBot,
+  inputNamed,
+  mount,
+  opsOf,
+  type Server,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { setupBotChannelsHooks } from "../../__tests__/bot-channels-support";
+import {
+  GITLAB_EVENTS,
+  gitlabTrigger,
+  onGitlab,
+  openRowMenu,
+  rowLine,
+} from "./gitlab-test-support";
+
+setupBotChannelsHooks();
+
+const BOT_ON_GITLAB = gitlabBot({});
+
+async function openNameWindow(
+  user: UserEvent,
+  server: Server,
+): Promise<HTMLElement> {
+  mount(server, EDITABLE);
+  const menu = await openRowMenu(user);
+  await user.click(within(menu).getByRole("menuitem", { name: "Change name" }));
+  return screen.findByRole("dialog", { name: "Name on GitLab" });
+}
+
+async function typeName(user: UserEvent, name: string): Promise<void> {
+  await user.clear(inputNamed("Name"));
+  await user.type(inputNamed("Name"), name);
+}
+
+function namedServer() {
+  return createServer({
+    channels: [],
+    descriptors: [GITLAB_EVENTS],
+    gitlab: onGitlab(BOT_ON_GITLAB),
+  });
+}
+
+describe("GitLab's row menu", () => {
+  it("copies the whole name people type", async () => {
+    const user = userEvent.setup();
+    mount(namedServer(), EDITABLE);
+    const menu = await openRowMenu(user);
+
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Copy @reviewer-acme" }),
+    );
+
+    expect(await navigator.clipboard.readText()).toBe("@reviewer-acme");
+  });
+
+  it("offers Copy alone to someone who may only read", async () => {
+    const user = userEvent.setup();
+    mount(namedServer(), { ...EDITABLE, canEdit: false });
+    const menu = await openRowMenu(user);
+
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Copy @reviewer-acme"]);
+  });
+
+  it("offers no new name before the bot has an account on GitLab", async () => {
+    const user = userEvent.setup();
+    mount(
+      createServer({
+        channels: [],
+        descriptors: [GITLAB_EVENTS],
+        gitlab: onGitlab(gitlabBot({ version: null, names: [] })),
+      }),
+      EDITABLE,
+    );
+    const menu = await openRowMenu(user);
+
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Remove from GitLab"]);
+  });
+});
+
+describe("the name window", () => {
+  it("saves the typed part under the version it read, and the row shows the new name", async () => {
+    const server = namedServer();
+    const user = userEvent.setup();
+    const dialog = await openNameWindow(user, server);
+    expect(inputNamed("Name").value).toBe("reviewer");
+    expect(within(dialog).getByText("-acme")).toBeTruthy();
+
+    await typeName(user, "review");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      opsOf(server, "gitlab.rename").map((request) => request.write),
+    ).toEqual([{ ...BOT, base: "review", version: BOT_ON_GITLAB.version }]);
+    await waitFor(() => expect(rowLine()).toBe("@review-acme"));
+  });
+
+  it("keeps a taken name as typed and says whose it is, until the person types", async () => {
+    const server = namedServer();
+    server.state.gitlabWriteFailure = {
+      kind: "gitlab_name_taken",
+      username: "review-acme",
+    };
+    const user = userEvent.setup();
+    const dialog = await openNameWindow(user, server);
+    await typeName(user, "review");
+
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "@review-acme is taken on GitLab",
+    );
+    expect(inputNamed("Name").value).toBe("review");
+    await user.type(inputNamed("Name"), "er");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("sends nothing for the name the bot has", async () => {
+    const server = namedServer();
+    const user = userEvent.setup();
+    const dialog = await openNameWindow(user, server);
+
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(opsOf(server, "gitlab.rename")).toEqual([]);
+  });
+});
+
+const SEVERAL_NAMES = ["web", "api", "docs"].map((path, index) => ({
+  ...GITLAB_NAME,
+  username: `reviewer-${path}`,
+  scope: "project" as const,
+  scopeId: String(42 + index),
+  scopeLabel: `acme/${path}`,
+}));
+const ONE_STAYS =
+  "@reviewer-acme stays in acme on GitLab, so old answers keep its name.";
+
+describe("Remove from GitLab", () => {
+  it.each([
+    { bot: "no trigger", names: [GITLAB_NAME], triggers: 0, says: ONE_STAYS },
+    {
+      bot: "one trigger",
+      names: [GITLAB_NAME],
+      triggers: 1,
+      says: `Its trigger stops. ${ONE_STAYS}`,
+    },
+    {
+      bot: "two triggers",
+      names: [GITLAB_NAME],
+      triggers: 2,
+      says: `Its 2 triggers stop. ${ONE_STAYS}`,
+    },
+    {
+      bot: "several names",
+      names: SEVERAL_NAMES,
+      triggers: 0,
+      says: "Its 3 names stay on GitLab, so old answers keep them.",
+    },
+  ])(
+    "says what stops and what stays for a bot with $bot",
+    async ({ names, triggers, says }) => {
+      const server = createServer({
+        channels: [],
+        descriptors: [GITLAB_EVENTS],
+        gitlab: onGitlab(gitlabBot({ names })),
+        bindings: ["b1", "b2"]
+          .slice(0, triggers)
+          .map((id) =>
+            gitlabTrigger(id, "project:42", "merge_request.opened", false),
+          ),
+      });
+      const user = userEvent.setup();
+      mount(server, EDITABLE);
+      await waitFor(() =>
+        expect(opsOf(server, "bindings.list")).toHaveLength(1),
+      );
+      const menu = await openRowMenu(user);
+
+      await user.click(
+        within(menu).getByRole("menuitem", { name: "Remove from GitLab" }),
+      );
+
+      const dialog = await screen.findByRole("dialog", {
+        name: "Remove Triage Bot from GitLab?",
+      });
+      expect(within(dialog).getByText(says)).toBeTruthy();
+      expect(opsOf(server, "gitlab.remove")).toEqual([]);
+    },
+  );
+
+  it("removes the bot, reads its triggers again and offers GitLab once more", async () => {
+    const server = namedServer();
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const menu = await openRowMenu(user);
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Remove from GitLab" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    const reads = opsOf(server, "bindings.list").length;
+
+    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await screen.findByRole("button", { name: "Add to GitLab" });
+    expect(opsOf(server, "gitlab.remove").map(({ bot }) => bot)).toEqual([BOT]);
+    expect(opsOf(server, "bindings.list").length).toBeGreaterThan(reads);
+    expect(
+      screen.queryByRole("button", { name: "GitLab settings" }),
+    ).toBeNull();
+  });
+
+  it("says so and keeps the row when the bot could not be removed", async () => {
+    const failed = vi.spyOn(toast, "error");
+    const server = namedServer();
+    server.state.gitlabWriteFailure = { kind: "unavailable" };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const menu = await openRowMenu(user);
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Remove from GitLab" }),
+    );
+
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Remove",
+      }),
+    );
+
+    await waitFor(() => expect(failed).toHaveBeenCalledWith("Couldn't remove"));
+    expect(
+      screen.getByRole("button", { name: "GitLab settings" }),
+    ).toBeTruthy();
+  });
+});

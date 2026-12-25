@@ -33,7 +33,6 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   ConnectorChatMention,
-  ConnectorGitlabConnected,
   ConnectorMentionChoice,
   ConnectorMentionNameResponse,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -1029,20 +1028,6 @@ const EVERY_CHAT_MENTION: ConnectorChatMention[] = (
     },
   ],
 }));
-const EVERY_GITLAB_PROJECT: ConnectorGitlabConnected[] = [
-  {
-    installKey: GITLAB_INSTALL_KEY,
-    scopeKey: "project:2",
-    label: "acme/website",
-    state: "setting-up",
-  },
-  {
-    installKey: GITLAB_INSTALL_KEY,
-    scopeKey: "project:3",
-    label: "acme/legacy",
-    state: "plan",
-  },
-];
 const EVERY_DESCRIPTOR: ConnectorTriggerDescriptor[] = [
   {
     ...LINEAR_DESCRIPTOR,
@@ -1124,9 +1109,7 @@ function connectorMentionAnswer(
         answer: {
           op: request.op,
           mentions,
-          gitlabProjects: null,
           chatMentions: EVERY_SERVICE ? EVERY_CHAT_MENTION : null,
-          gitlabConnected: EVERY_SERVICE ? EVERY_GITLAB_PROJECT : null,
         },
       };
     }

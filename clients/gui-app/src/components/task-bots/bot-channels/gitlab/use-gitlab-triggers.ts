@@ -1,0 +1,57 @@
+import type {
+  ConnectorBindingDetails,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import {
+  ALL_SCOPE,
+  unnamedPlace,
+} from "@/hooks/bot-triggers/bot-trigger-model";
+import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import {
+  ALL_PROJECTS,
+  gitlabPlaceLabel,
+  type GitlabConnection,
+} from "./gitlab-channel-model";
+
+export interface GitlabTrigger extends Pick<
+  ConnectorBindingDetails,
+  "id" | "paused" | "updatedAt"
+> {
+  readonly label: string;
+  readonly place: string;
+}
+
+export interface GitlabTriggers {
+  readonly rows: readonly GitlabTrigger[];
+  readonly supportsPause: boolean;
+}
+
+/** What starts the bot on GitLab without its name, as its Triggers tab lists it. */
+export function useGitlabTriggers(
+  bot: ConnectorBotKey,
+  connection: GitlabConnection | null,
+): GitlabTriggers {
+  const { data } = useBotConnectorBindings(bot);
+  const descriptors = useBotTriggerDescriptorsQuery(bot, true);
+  const events =
+    descriptors.data?.providers.find(({ provider }) => provider === "gitlab")
+      ?.bindingSchema.triggers ?? [];
+  const rows = (data?.bindings ?? []).flatMap((binding) => {
+    if (binding.provider !== "gitlab") return [];
+    const { id, paused, updatedAt, scopeKey } = binding;
+    const labels = binding.triggers.flatMap(({ kind }) => {
+      const event = events.find((item) => item.kind === kind);
+      if (event?.addressesBot === true) return [];
+      return [event?.label ?? kind];
+    });
+    if (labels.length === 0) return [];
+    const place =
+      scopeKey === ALL_SCOPE
+        ? ALL_PROJECTS
+        : (gitlabPlaceLabel(connection, scopeKey) ??
+          unnamedPlace("gitlab", scopeKey));
+    return [{ id, paused, updatedAt, label: labels.join(", "), place }];
+  });
+  return { rows, supportsPause: data?.supportsPause === true };
+}

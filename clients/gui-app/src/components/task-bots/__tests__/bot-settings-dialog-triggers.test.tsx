@@ -125,11 +125,11 @@ function SettingsBridge() {
 }
 
 it.each([
-  { section: "Channels", service: "Slack" },
-  { section: "Triggers", service: "Jira" },
+  { section: "Channels", service: "Slack", press: "Add to Slack" },
+  { section: "Triggers", service: "Jira", press: "Connect Jira" },
 ])(
   "opens $service Connectors setup from $section with another team selected",
-  async ({ section, service }) => {
+  async ({ section, service, press }) => {
     const picks = useSettingsEnvironmentPickStore.getState();
     const hosts = useSettingsHostScopeStore.getState();
     const settings = useSettingsSectionStore.getState();
@@ -175,9 +175,7 @@ it.each([
     if (section === "Triggers") {
       await user.click(region.getByRole("button", { name: "Add by hand" }));
     }
-    const setup = await region.findByRole("button", {
-      name: `Connect ${service}`,
-    });
+    const setup = await region.findByRole("button", { name: press });
     await user.click(setup);
     const visit = await screen.findByTestId("connector-settings-visit");
     expect(visit).toBeTruthy();

@@ -9,7 +9,7 @@ import type {
   ConnectorBotKey,
   ConnectorBindingDetails,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
+import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/gitlab/gitlab-channel-model";
 import { BotWebhookEndpoint } from "@/components/task-bots/bot-triggers/bot-webhook-endpoint";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";

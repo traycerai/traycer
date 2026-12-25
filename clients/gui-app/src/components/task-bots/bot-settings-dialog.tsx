@@ -17,7 +17,10 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotPrivacyField } from "@/components/task-bots/bot-privacy";
-import { isProjectOff } from "./bot-channels/mention-model";
+import {
+  gitlabStartScope,
+  isGitlabPlaceOff,
+} from "./bot-channels/gitlab/gitlab-channel-model";
 import {
   useBotMentions,
   type BotMentionsForm,
@@ -41,6 +44,7 @@ import { connectorSettingsIntent } from "@/lib/settings-navigation";
 import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent-store";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { useBotGitlabQuery } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
@@ -591,6 +595,10 @@ function ConnectorSections(props: {
 }): ReactNode {
   const { channels, triggers, sandboxRemoved } = props.connectors;
   const { visit, connect } = props;
+  const gitlab = useBotGitlabQuery(
+    channels.bot,
+    triggers.services.some(({ provider }) => provider === "gitlab"),
+  );
   const visitAllowed = !props.saving && (channels.canEdit || triggers.canEdit);
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
@@ -625,12 +633,14 @@ function ConnectorSections(props: {
           bot={channels.bot}
           sandboxRemoved={sandboxRemoved}
           saveMode="none"
-          projectOff={(binding) =>
-            props.connectors.mentions.services.some(
-              (service) =>
-                service.provider === binding.provider &&
-                isProjectOff(service, binding),
-            )
+          projectOff={({ provider, scopeKey }) =>
+            provider === "gitlab" &&
+            isGitlabPlaceOff(gitlab.data?.connection ?? null, scopeKey)
+          }
+          startScope={(provider) =>
+            provider === "gitlab"
+              ? gitlabStartScope(gitlab.data?.bot ?? null)
+              : null
           }
           onConnectors={(provider) =>
             connect(

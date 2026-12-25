@@ -937,7 +937,7 @@ describe("while the read of the Slack app is out", () => {
     [
       "not installed",
       { provider: "telegram", state: "not_connected" },
-      "Connect Telegram",
+      "Add to Telegram",
       "Create bot",
     ],
   ])(

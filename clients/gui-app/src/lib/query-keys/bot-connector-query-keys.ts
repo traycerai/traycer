@@ -134,6 +134,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  gitlab: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "gitlab",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   /** Every service's audience, which an older server answers as one. */
   audiences: (
     scope: BotConnectorReadScope,
@@ -207,8 +216,7 @@ export function isGitlabProjectRead(queryKey: readonly unknown[]): boolean {
   const [area, kind] = queryKey;
   return (
     area === "bot-connector-settings" &&
-    (kind === "mentions" ||
-      (kind === "options" && queryKey.at(-3) === "gitlab"))
+    (kind === "gitlab" || (kind === "options" && queryKey.at(-3) === "gitlab"))
   );
 }
 
@@ -276,6 +284,11 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.removePerson",
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
+    ] as const,
+  writeGitlab: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.gitlab",
+      hashAppQueryKey(botConnectorQueryKeys.gitlab(scope, bot)),
     ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>

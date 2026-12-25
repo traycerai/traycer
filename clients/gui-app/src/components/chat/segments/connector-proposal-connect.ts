@@ -1,4 +1,7 @@
-import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import type {
+  ConnectorForBot,
+  ReturnView,
+} from "@/components/settings/environment/connector-return-broker";
 import type { GithubChoice } from "@/components/settings/environment/connector-selection";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { useSyncExternalStore } from "react";
@@ -21,6 +24,8 @@ export interface UnifiedConnectorConnectInput {
   /** The combined-list row on screen. Create is fenced to this snapshot. */
   readonly row: EnvironmentConnectorSummary;
   readonly githubConnected?: (choice: GithubChoice) => void;
+  /** The bots that go on the service once it is connected. */
+  readonly forBots: readonly ConnectorForBot[];
   /** Why the press did not connect. `failed` is the attempt's own view, when it left one. */
   readonly refused: (code: string, failed: ReturnView | null) => void;
 }

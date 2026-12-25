@@ -40,6 +40,7 @@ import {
   EnvironmentCloudError,
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   GITHUB_CONNECT_COPY,
   connectorServiceConnection,
@@ -56,6 +57,7 @@ import type {
   ConnectorReturnEnvelope,
   ConnectorReturnResult,
   ConnectorReturnSelection,
+  ConnectorReturnStartBody,
 } from "@traycer/protocol/environment/connector-returns";
 import {
   CONNECT_FAILED,
@@ -79,6 +81,7 @@ import {
   unifiedConnectStep,
 } from "./connector-selection";
 import { runConnectorOperation } from "./connector-return-operation";
+import { sameConnectorBot } from "@/hooks/bot-connectors/connector-bot-key";
 
 export interface ConnectorRuntime {
   readonly client: QueryClient;
@@ -111,7 +114,16 @@ interface GithubTarget {
   readonly connected: ((choice: GithubChoice) => void) | null;
 }
 
+/** A bot that goes on the service once its Connect ends. */
+export interface ConnectorForBot {
+  readonly bot: ConnectorBotKey;
+  /** The service is connected. Never called for a cancel or a refusal. */
+  readonly connected: () => void;
+}
+
 export interface ConnectorPress {
+  /** The bots it was pressed for. The server puts the first on by itself. */
+  readonly forBots: readonly ConnectorForBot[];
   readonly environmentId: string;
   readonly cloud: EnvironmentCloud;
   readonly name: string;
@@ -199,6 +211,8 @@ export interface ReturnView {
   readonly workspace: string | null;
   /** Whether the open browser trip asks for the bot's approval. */
   readonly asksForEvents: boolean;
+  /** The bots it was pressed for. */
+  readonly bots: readonly ConnectorBotKey[];
 }
 
 type Attempt = ConnectorAttemptRecord;
@@ -378,6 +392,7 @@ async function restoreRecord(
       lifetime: current,
       read: null,
       refused: () => {},
+      forBots: [],
     },
     app,
   );
@@ -876,6 +891,7 @@ class Connection {
 
   readonly key: string;
   private readonly github: Pick<GithubTarget, "connected"> | null;
+  private forBots: readonly ConnectorForBot[];
 
   constructor(
     private readonly subject: ConnectionSubject,
@@ -887,6 +903,7 @@ class Connection {
     this.github = github;
     this.cloud = press.cloud;
     this.environmentId = press.environmentId;
+    this.forBots = press.forBots;
     this.view = {
       key,
       name: press.name,
@@ -905,7 +922,18 @@ class Connection {
       line: null,
       workspace: null,
       asksForEvents: false,
+      bots: press.forBots.map(({ bot }) => bot),
     };
+  }
+  /** A press for more bots while this attempt is under way. */
+  join(forBots: readonly ConnectorForBot[]): void {
+    const joining = forBots.filter(
+      ({ bot }) => !this.view.bots.some((held) => sameConnectorBot(held, bot)),
+    );
+    if (joining.length === 0) return;
+    this.forBots = [...this.forBots, ...joining];
+    this.view = { ...this.view, bots: this.forBots.map(({ bot }) => bot) };
+    publish();
   }
   /** The trip's return link always names its first attempt. */
   answersTo(attemptId: string): boolean {
@@ -1044,7 +1072,8 @@ class Connection {
     // The rows it starts from are being read again. It starts once they are.
     if (this.view.state.kind === "rereading") this.againOnceEnded = true;
     if (activeOwner(this.key)) return;
-    const { app, cloud, press } = this;
+    const { app, cloud } = this;
+    const press = { ...this.press, forBots: this.forBots };
     const session = () => app.stillCurrent(cloud);
     const live = press.lifetime();
     void beginOwner(
@@ -1121,7 +1150,7 @@ class Connection {
     }
     if (!this.live() || epoch !== this.epoch) return;
     if (target === null) {
-      this.remove();
+      this.finish();
       await this.app.refresh(environmentId, true, this.github !== null, false);
       return;
     }
@@ -1134,6 +1163,12 @@ class Connection {
     this.queuedReceipt = null;
     owners.delete(this.key);
     publish();
+  }
+  /** The service is connected, so the bots it was pressed for can go on it. */
+  private finish(): void {
+    const forBots = this.cancelling ? [] : this.forBots;
+    this.remove();
+    for (const { connected } of forBots) connected();
   }
   private fail(
     refusal: string | ConnectorFailure,
@@ -1234,7 +1269,7 @@ class Connection {
       target.kind === "service" && target.reconnect === true,
     );
     if (step?.kind === "done") {
-      this.remove();
+      this.finish();
       return null;
     }
     if (step?.kind === "unavailable")
@@ -1347,6 +1382,7 @@ class Connection {
       const answer = await startConnectorReturn(admission, {
         attemptId: attempt.attemptId,
         verifier: attempt.verifier,
+        ...this.startedFor(admission),
       });
       if (!owned()) return;
       if (!current() && answer.result.kind === "authorize") {
@@ -1366,6 +1402,13 @@ class Connection {
         this.remove();
       else await this.recoverStartError(error, starting, selection, epoch);
     }
+  }
+
+  /** Names the bot to a server that can put it on by itself. */
+  private startedFor(
+    admission: ConnectorReturnAdmission,
+  ): Pick<ConnectorReturnStartBody, "forBot"> {
+    return admission.startsForBot ? { forBot: this.forBots.at(0)?.bot } : {};
   }
 
   /** Ends on the server what was cancelled here before it had answered. */
@@ -1579,7 +1622,7 @@ class Connection {
         return;
       }
     }
-    this.remove();
+    this.finish();
   }
 
   private recoverCancellation(
@@ -2305,6 +2348,7 @@ export async function beginConnector(
   );
   const prior = activeOwner(key);
   if (prior) {
+    prior.join(press.forBots);
     prior.refresh();
     return;
   }

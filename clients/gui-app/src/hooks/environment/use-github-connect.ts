@@ -267,6 +267,7 @@ export function useGithubConnect(
         account: action.account,
         connected,
       },
+      forBots: [],
       refused: (code, _serverId, failed) => {
         if (!failed && live()) setNotice(githubRefusalLine(code, {}, null));
       },

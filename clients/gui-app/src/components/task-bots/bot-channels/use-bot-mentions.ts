@@ -1,7 +1,6 @@
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
@@ -21,6 +20,8 @@ import {
   type BotRename,
 } from "@/stores/task-bots/bot-rename-store";
 import {
+  mentionListing,
+  mentionProviderOf,
   mentionServices,
   mentionWrite,
   nameFollowsTitle,
@@ -52,6 +53,8 @@ export interface BotMentionsForm {
   /** The read that failed answered not found. */
   readonly notFound: boolean;
   readonly pending: boolean;
+  /** Nothing has answered yet. */
+  readonly loading: boolean;
   readonly unavailable: boolean;
   readonly saveBlocked: boolean;
   readonly writes: readonly BotSettingsFieldWrite[];
@@ -90,6 +93,15 @@ function withoutRetiredNames(
   }));
 }
 
+/** What the bot answers in isn't known yet. */
+function isFirstRead(
+  descriptors: { readonly isPending: boolean },
+  mentions: { readonly isPending: boolean },
+  supported: boolean,
+): boolean {
+  return descriptors.isPending || (supported && mentions.isPending);
+}
+
 function useMentionReads(bot: ConnectorBotKey) {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
@@ -101,7 +113,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     descriptors.data?.providers.some(
       (row) =>
         row.bindingSchema.mentionScope !== undefined &&
-        connectorMentionProviderSchema.safeParse(row.provider).success,
+        mentionProviderOf(row.provider) !== null,
     ) === true;
   const mentions = useQuery(
     queryOptions({
@@ -110,9 +122,9 @@ function useMentionReads(bot: ConnectorBotKey) {
       enabled: viewer.ready && supported,
       retry: retryBotConnectorRead,
       queryFn: async (): Promise<MentionListing> => {
-        const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
-          await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
-        return { mentions, gitlabProjects, chatMentions, gitlabConnected };
+        return mentionListing(
+          await sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
+        );
       },
     }),
   );
@@ -137,6 +149,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     answersChats: Boolean(mentions.data?.chatMentions),
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
+    loading: isFirstRead(descriptors, mentions, supported),
     live:
       rename === null
         ? live
@@ -214,6 +227,7 @@ export function useBotMentions(
     answersChats,
     notFound,
     pending,
+    loading,
     live,
   } = useMentionReads(bot);
   const editable = canEdit && viewer.ready && !failed && !pending;
@@ -357,19 +371,6 @@ export function useBotMentions(
         await refreshBotConnectorReads(client, {
           queryKey: botConnectorQueryKeys.bindings(viewer, bot),
         });
-        // A GitLab save can connect a project or release one.
-        const gitlab = draft.changes.get("gitlab");
-        if (gitlab)
-          await Promise.all([
-            refreshMentions(),
-            refreshBotConnectorReads(client, {
-              queryKey: botConnectorQueryKeys.options(viewer, bot, {
-                provider: "gitlab",
-                installKey: gitlab.installKey,
-                scopeKind: "mention-project",
-              }),
-            }),
-          ]);
         return saved.every(Boolean);
       },
     });
@@ -382,6 +383,7 @@ export function useBotMentions(
     failed,
     notFound,
     pending,
+    loading,
     unavailable,
     writes,
     saveBlocked:

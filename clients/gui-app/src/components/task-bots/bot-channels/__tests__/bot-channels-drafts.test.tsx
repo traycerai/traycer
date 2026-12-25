@@ -28,7 +28,7 @@ import {
 
 const FAST_WAIT = { interval: 5 };
 
-const LOCKED_BUTTON_NAME = /^(?:Connect Slack|Add channel)$/;
+const LOCKED_BUTTON_NAME = /^(?:Add to Slack|Add channel)$/;
 
 const REACTIONS = binding("b3", "channel:C1", [
   { kind: "thread_reply", parameters: {} },
@@ -1225,7 +1225,7 @@ describe("an answer from a session that has moved on", () => {
     expect(server.state.channels).toMatchObject([
       { state: "connected", enabled: true },
     ]);
-    expect(buttonNamed("Connect Slack")).not.toBeNull();
+    expect(buttonNamed("Add to Slack")).not.toBeNull();
     expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
   });
 });

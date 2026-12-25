@@ -27,6 +27,8 @@ export function BotTriggersSection(props: {
   readonly saveMode: "button" | "none";
   /** Whether a trigger's GitLab project is off the Connectors list. */
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
+  /** Where a new trigger starts, for a bot that is kept to one place. */
+  readonly startScope: (provider: ConnectorProviderId) => string | null;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
 }) {
   const { controller } = props;
@@ -75,6 +77,9 @@ export function BotTriggersSection(props: {
           disabled={controller.saving}
           onPick={(picked) => {
             justPicked.current = cardKey(picked);
+            const scopeKey = props.startScope(picked.provider);
+            if (scopeKey !== null)
+              controller.setNewScopeKey(cardKey(picked), scopeKey);
             setAdding(picked);
           }}
           onConnect={props.onConnectors}

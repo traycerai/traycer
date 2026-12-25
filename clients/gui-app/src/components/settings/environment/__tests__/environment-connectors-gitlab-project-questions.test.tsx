@@ -226,7 +226,7 @@ describe("the bots' GitLab reads after a save of the list", () => {
         scopeKind: "project",
       });
     const reads = [
-      botConnectorQueryKeys.mentions(scope, bot),
+      botConnectorQueryKeys.gitlab(scope, bot),
       options("gitlab"),
       options("sentry"),
     ].map((key) => watchRead(harness, key));

@@ -1,0 +1,398 @@
+import type { ReactNode } from "react";
+import { Check, ChevronDown, Copy } from "lucide-react";
+import { toast } from "sonner";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
+import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
+import { BotServiceAudience } from "@/components/task-bots/bot-people/bot-service-audience";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useBotServiceAudienceQuery } from "@/hooks/bot-connectors/use-bot-service-audience";
+import type { GitlabWrite } from "@/hooks/bot-connectors/use-bot-gitlab";
+import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { BotEditorOverlay } from "../../bot-editor-overlay";
+import { ChannelTitle } from "../channel-row";
+import { ChannelSubmenu } from "../channel-submenu";
+import {
+  ALL_PROJECTS,
+  PROJECT_OFF_NOTE,
+  firstOf,
+  gitlabMissingLine,
+  unconnectedMentions,
+  type GitlabBot,
+  type GitlabConnection,
+} from "./gitlab-channel-model";
+import type { GitlabChannel } from "./use-gitlab-channel";
+import type { GitlabTrigger, GitlabTriggers } from "./use-gitlab-triggers";
+
+interface GitlabPanelProps {
+  readonly channel: GitlabChannel;
+  readonly connection: GitlabConnection | null;
+  readonly bot: GitlabBot;
+  /** The bot's name in Traycer. */
+  readonly name: string;
+  readonly triggers: GitlabTriggers;
+  readonly anchor: HTMLElement | null;
+  readonly onConnectors: () => void;
+  readonly onClose: () => void;
+}
+
+/** What starts the bot on GitLab. Each choice applies at once. */
+export function GitlabPanel(props: GitlabPanelProps): ReactNode {
+  const { anchor, onClose } = props;
+  const phone = useBotEditorSheet();
+  const title = <ChannelTitle provider="gitlab" />;
+  if (phone)
+    return (
+      <BotEditorOverlay title={title} onClose={onClose}>
+        <div className="-mx-4 min-h-0 min-w-0 overflow-y-auto">
+          <PanelRows {...props} />
+        </div>
+      </BotEditorOverlay>
+    );
+  if (anchor === null) return null;
+  return (
+    <ChannelSubmenu
+      anchor={anchor}
+      name="GitLab"
+      title={title}
+      footer={null}
+      onClose={onClose}
+    >
+      <div className="-m-3">
+        <PanelRows {...props} />
+      </div>
+    </ChannelSubmenu>
+  );
+}
+
+/** A value's button, tall enough for a finger in the phone's sheet. */
+function usePanelButtonSize(): "default" | "xs" {
+  return useBotEditorSheet() ? "default" : "xs";
+}
+
+function PanelRows(props: GitlabPanelProps): ReactNode {
+  const { channel, connection, bot, name, triggers, onConnectors } = props;
+  const { writes, editable } = channel;
+  const locked = !editable || writes.holder !== null;
+  const save = (write: GitlabWrite): void => {
+    void writes.write(write).then((failure) => {
+      if (failure !== null) toast.error("Couldn't save");
+    });
+  };
+  const adding = writes.holder === "add";
+  const size = usePanelButtonSize();
+  return (
+    <div className="flex min-w-0 flex-col divide-y">
+      {triggers.rows.map((trigger) => (
+        <TriggerRow
+          key={trigger.id}
+          bot={channel.bot}
+          name={name}
+          trigger={trigger}
+          disabled={locked || !triggers.supportsPause}
+          onPaused={(paused) =>
+            save({
+              op: "pause",
+              bindingId: trigger.id,
+              updatedAt: trigger.updatedAt,
+              paused,
+            })
+          }
+        />
+      ))}
+      <div className="flex min-w-0 flex-col">
+        <PanelRow
+          title="Mentions"
+          detail={
+            <Receiver bot={channel.bot} name={name}>
+              {unconnectedMentions(bot).length === 0 ? null : (
+                <span className="text-warning-foreground">
+                  <Button
+                    type="button"
+                    variant="plain-link"
+                    size="inline-xs"
+                    onClick={onConnectors}
+                  >
+                    {PROJECT_OFF_NOTE}
+                  </Button>
+                </span>
+              )}
+            </Receiver>
+          }
+        >
+          <MentionPlaces
+            bot={bot}
+            connection={connection}
+            disabled={locked}
+            onChoose={(scopes) => save({ op: "mentions", scopes })}
+          />
+        </PanelRow>
+        <Names names={bot.names} />
+      </div>
+      {bot.missing.map(({ projectId, label, reason }) => (
+        <PanelRow
+          key={projectId}
+          title={label}
+          detail={
+            <Receiver bot={channel.bot} name={name}>
+              <span className="text-warning-foreground">
+                {gitlabMissingLine(reason)}
+              </span>
+            </Receiver>
+          }
+        >
+          <Button
+            type="button"
+            variant="outline"
+            size={size}
+            disabled={
+              locked || connection === null || connection.state === "ended"
+            }
+            onClick={() => save({ op: "add" })}
+          >
+            Try again
+            {adding ? <MutedAgentSpinner /> : null}
+          </Button>
+        </PanelRow>
+      ))}
+      <People bot={channel.bot} />
+    </div>
+  );
+}
+
+/** The bot's name in each place, once it has more than one. */
+function Names(props: { readonly names: GitlabBot["names"] }): ReactNode {
+  if (props.names.length < 2) return null;
+  return (
+    <>
+      <h3 className="px-3.5 pt-1 text-ui-xs font-medium text-muted-foreground">
+        Names
+      </h3>
+      <div className="flex min-w-0 flex-col divide-y">
+        {props.names.map(({ scope, scopeId, scopeLabel, username }) => (
+          <div
+            key={`${scope}:${scopeId}`}
+            className="flex min-w-0 items-center gap-2.5 px-3.5 py-2.5 text-ui-sm"
+          >
+            <span className="min-w-0 flex-1 truncate">{scopeLabel}</span>
+            <CopyName handle={`@${username}`} />
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/** Who can message the bot on GitLab, and everyone the team answered about. */
+function People(props: { readonly bot: ConnectorBotKey }): ReactNode {
+  const { bot } = props;
+  const audience = useBotServiceAudienceQuery(bot, "gitlab");
+  // Whoever may not read it sees no title over nothing either.
+  if (
+    audience.data === undefined &&
+    audience.isError &&
+    !isBotConnectorOutage(audience.error)
+  )
+    return null;
+  return (
+    <div className="flex min-w-0 flex-col">
+      <h3 className="px-3.5 pt-2.5 text-ui-sm font-medium">
+        {BOT_CONNECTION_COPY.audience}
+      </h3>
+      <BotServiceAudience bot={bot} provider="gitlab" />
+      <BotKnownPeople bot={bot} provider="gitlab" />
+    </div>
+  );
+}
+
+function PanelRow(props: {
+  readonly title: string;
+  readonly detail: ReactNode;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex min-w-0 items-center gap-2.5 px-3.5 py-2.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-ui-sm font-medium">{props.title}</span>
+        {props.detail}
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
+/** Who a row starts, then whatever the row adds to it. */
+function Receiver(props: {
+  readonly bot: ConnectorBotKey;
+  readonly name: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { bot, name, children } = props;
+  const chat = useMaybeEpicStore(
+    (state) => chatRow(state.chats.byId, bot.botChatId),
+    null,
+  );
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-muted-foreground">
+      <span aria-hidden className="flex shrink-0">
+        <BotMascot
+          chatId={bot.botChatId}
+          appearance={chat?.appearance ?? null}
+          size={14}
+        />
+      </span>
+      <span className="min-w-0 truncate">
+        {name}
+        {children === null ? null : <> · {children}</>}
+      </span>
+    </span>
+  );
+}
+
+function TriggerRow(props: {
+  readonly bot: ConnectorBotKey;
+  readonly name: string;
+  readonly trigger: GitlabTrigger;
+  readonly disabled: boolean;
+  readonly onPaused: (paused: boolean) => void;
+}): ReactNode {
+  const { trigger, onPaused } = props;
+  const { label, place, paused } = trigger;
+  return (
+    <PanelRow
+      title={label}
+      detail={
+        <Receiver bot={props.bot} name={props.name}>
+          {place}
+        </Receiver>
+      }
+    >
+      <ValueMenu
+        label={label}
+        shown={paused ? "Paused" : "On"}
+        value={paused ? "paused" : "on"}
+        choices={[
+          { value: "on", label: "On" },
+          { value: "paused", label: "Paused" },
+        ]}
+        disabled={props.disabled}
+        onChoose={(value) => onPaused(value === "paused")}
+      />
+    </PanelRow>
+  );
+}
+
+const ALL = "all";
+
+function MentionPlaces(props: {
+  readonly bot: GitlabBot;
+  readonly connection: GitlabConnection | null;
+  readonly disabled: boolean;
+  readonly onChoose: (scopes: "all" | [string]) => void;
+}): ReactNode {
+  const { bot, connection, onChoose } = props;
+  const { mentions } = bot;
+  const everywhere = mentions === "all";
+  return (
+    <ValueMenu
+      label="Mentions"
+      shown={
+        everywhere ? ALL_PROJECTS : firstOf(mentions.map(({ label }) => label))
+      }
+      value={
+        everywhere ? ALL : mentions.map(({ projectId }) => projectId).join(" ")
+      }
+      choices={[
+        { value: ALL, label: ALL_PROJECTS },
+        ...(connection?.projects.connected ?? []).map(({ id, label }) => ({
+          value: id,
+          label,
+        })),
+      ]}
+      disabled={props.disabled}
+      onChoose={(value) => onChoose(value === ALL ? ALL : [value])}
+    />
+  );
+}
+
+/** A row's value, and the choices it opens. */
+function ValueMenu(props: {
+  readonly label: string;
+  readonly shown: string;
+  readonly value: string;
+  readonly choices: readonly {
+    readonly value: string;
+    readonly label: string;
+  }[];
+  readonly disabled: boolean;
+  readonly onChoose: (value: string) => void;
+}): ReactNode {
+  const { shown, value, onChoose } = props;
+  const size = usePanelButtonSize();
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          size={size}
+          className="max-w-1/2"
+          aria-label={`${props.label}: ${shown}`}
+          disabled={props.disabled}
+        >
+          <span className="truncate">{shown}</span>
+          <ChevronDown aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-max min-w-36">
+        <DropdownMenuRadioGroup
+          value={value}
+          onValueChange={(next) => {
+            if (next !== value) onChoose(next);
+          }}
+        >
+          {props.choices.map((choice) => (
+            <DropdownMenuRadioItem key={choice.value} value={choice.value}>
+              {choice.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function CopyName(props: { readonly handle: string }): ReactNode {
+  const { handle } = props;
+  const size = usePanelButtonSize();
+  const { copied, copy } = useClipboardCopy({
+    resetMs: 2_000,
+    onSuccess: null,
+    onError: null,
+  });
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size={size}
+      aria-label={copied ? "Copied" : `Copy ${handle}`}
+      onClick={() => copy(handle)}
+    >
+      {handle}
+      {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+    </Button>
+  );
+}
