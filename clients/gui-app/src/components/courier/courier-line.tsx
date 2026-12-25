@@ -8,9 +8,12 @@ import {
   courierSkillChangesOf,
   type CourierSkillChange,
 } from "@/components/courier/courier-skills";
+import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierChatIdContext } from "@/components/courier/courier-thread-context";
 import { SkillsLine } from "@/components/chat/segments/skills-line";
+import type { AcceptedProposal } from "@/components/chat/segments/skill-change-standing";
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
+import { useWorkerSkillChangesReadAt } from "@/hooks/skill-store/use-worker-skill-changes";
 
 /**
  * The line a projected segment or row stands for, or `null` for one that is
@@ -38,21 +41,27 @@ export function CourierLine(props: {
 
 /**
  * A skills line of the conversation. It has a line for every change its own
- * agent made, loaded or not, and for those of its workers that were read.
+ * agent made, loaded or not, and for those of its workers that were read. A
+ * change of another agent of its bot can be one of those, until they are read
+ * again: an accept that said so meanwhile would go when that line comes.
  */
 function CourierSkillsLine(props: {
   readonly lineId: string;
   readonly changes: readonly CourierSkillChange[];
 }): ReactNode {
   const chatId = use(CourierChatIdContext);
+  const scope = useCourierChatScope();
   const workerChanges = [...use(WorkerSkillChangesContext).values()].flat();
-  return (
-    <SkillsLine
-      {...props}
-      drawsProposal={(proposal) =>
-        (chatId !== null && proposal.chatId === chatId) ||
-        workerChanges.some(({ change }) => change.version === proposal.version)
-      }
-    />
-  );
+  const workersReadAt = useWorkerSkillChangesReadAt(scope);
+  const drawsProposal = (proposal: AcceptedProposal): boolean => {
+    if (chatId !== null && proposal.chatId === chatId) return true;
+    if (workerChanges.some(({ change }) => change.version === proposal.version))
+      return true;
+    return (
+      scope !== null &&
+      proposal.botChatId === scope.botChatId &&
+      proposal.at > workersReadAt
+    );
+  };
+  return <SkillsLine {...props} drawsProposal={drawsProposal} />;
 }

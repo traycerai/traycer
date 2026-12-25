@@ -73,6 +73,10 @@ export interface AcceptedProposal {
   readonly version: string | null;
   /** The chat whose agent made it. */
   readonly chatId: string | null;
+  /** The bot that made it, or the one above the agent that did. */
+  readonly botChatId: string | null;
+  /** When it was accepted. */
+  readonly at: number;
 }
 
 /** Where a change stands for the person viewing it. */
@@ -194,6 +198,7 @@ export function standingOf(
   if (!change.settles || settled === null) return { ...applied, waited };
   return decisionStanding({ ...applied, onlyDecides: true }, home, {
     settled,
+    at: recorded?.entry.at ?? 0,
     reading,
   });
 }
@@ -204,10 +209,12 @@ function decisionStanding(
   home: SkillHome | null,
   {
     settled,
+    at,
     reading,
   }: {
     /** `undefined` where History has not told. */
     readonly settled: NonNullable<SkillHistoryVersion["settled"]> | undefined;
+    readonly at: number;
     readonly reading: boolean;
   },
 ): SkillChangeStanding {
@@ -217,6 +224,8 @@ function decisionStanding(
   const accepted: AcceptedProposal = {
     version: settled.request,
     chatId: settled.by.agent?.chatId ?? null,
+    botChatId: settled.by.bot?.chatId ?? null,
+    at,
   };
   // Another environment's list may never tell where the change stands.
   return { ...applied, accepted: home?.madeIn === true ? accepted : null };

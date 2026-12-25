@@ -59,8 +59,9 @@ export function SkillsLine(props: {
   /** In order, and all made in one environment. */
   readonly changes: readonly AgentSkillChange[];
   /**
-   * Whether this conversation draws a line for a change, which then turns into
-   * the accept of it. `null` where an accept is told where it was made.
+   * Whether this conversation has, or may be about to have, a line of its own
+   * for a change that was accepted, which then says so. `null` where an accept
+   * is told where it was made.
    */
   readonly drawsProposal: ((proposal: AcceptedProposal) => boolean) | null;
 }): ReactNode {
