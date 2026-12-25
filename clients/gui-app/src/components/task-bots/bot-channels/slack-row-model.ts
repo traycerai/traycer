@@ -193,10 +193,9 @@ function inSlackStatus(
   };
 }
 
-function inSlack(
-  name: string,
-  { canEdit, failed: write, pressFailed, service }: SlackRowFacts,
-): SlackRowState {
+function inSlack(name: string, facts: SlackRowFacts): SlackRowState {
+  const { failed: write, pressFailed, service } = facts;
+  const canEdit = facts.canEdit && service?.canEdit !== false;
   const permissions = service?.permissions ?? null;
   const state = (
     status: ServiceRowStatus,
@@ -216,6 +215,13 @@ function inSlack(
     return state(failed("Couldn't remove it. Try again."), buttons);
   if (pressFailed && outdated)
     return state(failed("Couldn't ask Slack. Try again."), buttons);
+  if (service?.permissionsTurnedDown === true)
+    return state(
+      failed("A Slack admin turned down the new permissions."),
+      canEdit
+        ? [...copyRequest(service), button("permissions", "Try again", "other")]
+        : buttons,
+    );
   if (outdated) return state(plain("Needs new permissions in Slack"), buttons);
   return state(inSlackStatus(name, permissions, service), buttons);
 }
@@ -315,17 +321,29 @@ function stillOpen(
   return null;
 }
 
-/** Somebody has to connect Slack before this bot can be added. */
+/** Whom to ask where this person can't connect Slack or add the bot. */
+function whomToAsk({
+  account,
+  canEdit,
+  reconnect,
+  whoCanConnect,
+}: ChatService): string | null {
+  if (canEdit === false) {
+    if (whoCanConnect === null)
+      return "Ask a team admin to let you add it to Slack.";
+    if (account !== null && !reconnect)
+      return `${whoCanConnect} can let you add it to Slack.`;
+  }
+  return whoCanConnect === null ? null : `${whoCanConnect} can connect Slack`;
+}
+
+/** What has to happen first, by somebody else or in Slack, to add this bot. */
 export function needsConnection(
   service: ChatService | null,
 ): SlackRowState | null {
   if (service === null) return null;
-  if (service.whoCanConnect !== null)
-    return row(
-      plain(`${service.whoCanConnect} can connect Slack`),
-      copyRequest(service),
-      "Dismiss",
-    );
+  const line = whomToAsk(service);
+  if (line !== null) return row(plain(line), copyRequest(service), "Dismiss");
   return service.reconnect
     ? row(plain("Not in Slack yet"), [CONNECT_AGAIN], "Dismiss")
     : null;
@@ -357,6 +375,18 @@ function readOnly(
   );
 }
 
+/** For a bot's owner whom the server refuses every change. */
+function withoutRight(
+  app: Exclude<SlackAppState, { readonly state: "connected" }>,
+  facts: SlackRowFacts,
+): SlackRowState | null {
+  const state = stillOpen(app, facts) ?? underWay(app, facts);
+  if (state === null)
+    return facts.asked ? needsConnection(facts.service) : null;
+  const buttons = state.buttons.filter(({ press }) => press === "copy_request");
+  return row(state.status, buttons, null);
+}
+
 /**
  * How the bot stands with Slack. Null while it is out of Slack with nothing to
  * say, so that Slack is offered among the services to add.
@@ -372,6 +402,7 @@ export function slackRowState(facts: SlackRowFacts): SlackRowState | null {
         )
       : row(waiting("Loading"), [], null);
   if (app.state === "connected") return inSlack(app.name, facts);
+  if (facts.service?.canEdit === false) return withoutRight(app, facts);
   const state = outsideSlack(app, facts);
   return state === null || facts.canEdit ? state : readOnly(state, facts);
 }

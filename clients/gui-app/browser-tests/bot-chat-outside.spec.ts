@@ -42,12 +42,8 @@ const PICTURES: ReadonlyArray<Picture> = [
     press: "Add to Slack",
     ready: "Couldn't connect.",
   },
-  {
-    view: "ask-cant",
-    long: false,
-    press: "Add to Slack",
-    ready: "Dana Reed can connect Slack",
-  },
+  shown("ask-cant", "Dana Reed can connect Slack"),
+  shown("ask-let", "Dana Reed can let you add it to Slack."),
   shown("ask-added", "Added to Slack"),
   shown("ask-dismissed", "Dismissed"),
   shown("lines", "Removed in Slack · comes back with no channels"),
@@ -71,6 +67,7 @@ const OPEN_CARDS: ReadonlyArray<string> = [
   "ask-approval",
   "ask-failed",
   "ask-cant",
+  "ask-let",
   "raise",
 ];
 

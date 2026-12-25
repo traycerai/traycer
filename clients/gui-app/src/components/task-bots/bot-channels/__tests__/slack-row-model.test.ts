@@ -178,6 +178,31 @@ describe("slackRowState", () => {
       },
       "Needs new permissions in Slack | Open in Slack |  | ",
     ],
+    [
+      "new permissions that were turned down",
+      {
+        app: IN_SLACK,
+        service: service({
+          permissions: "needs_request",
+          permissionsTurnedDown: true,
+          requestText: "Please approve",
+        }),
+      },
+      "A Slack admin turned down the new permissions. | Copy request, Try again |  | in_slack",
+    ],
+    [
+      "new permissions turned down, without the right to change connectors",
+      {
+        app: IN_SLACK,
+        service: service({
+          canEdit: false,
+          permissions: "needs_request",
+          permissionsTurnedDown: true,
+          requestText: "Please approve",
+        }),
+      },
+      "A Slack admin turned down the new permissions. | Open in Slack |  | ",
+    ],
     ["being added", { app: CREATING }, "Adding @Reviewer |  | Cancel | "],
     ["a Connect out", { holder: "connect" }, "Adding @Reviewer |  | Cancel | "],
     [
@@ -397,6 +422,88 @@ describe("slackRowState", () => {
       "a wait, for a person who only looks",
       { app: WAITING, canEdit: false },
       "Waiting for approval |  |  | ",
+    ],
+    [
+      "out of Slack, not pressed, without the right to change connectors",
+      { service: service({ canEdit: false, removed: true }) },
+      null,
+    ],
+    [
+      "who can let a person add it",
+      {
+        asked: true,
+        service: service({
+          canEdit: false,
+          whoCanConnect: "Dana Reed",
+          requestText: "Please",
+        }),
+      },
+      "Dana Reed can let you add it to Slack. | Copy request | Dismiss | ",
+    ],
+    [
+      "nobody named to let a person add it",
+      {
+        asked: true,
+        service: service({ canEdit: false, requestText: "Please" }),
+      },
+      "Ask a team admin to let you add it to Slack. | Copy request | Dismiss | ",
+    ],
+    [
+      "who can connect Slack, without the right, where none is connected",
+      {
+        asked: true,
+        service: service({
+          canEdit: false,
+          account: null,
+          whoCanConnect: "Dana Reed",
+          requestText: "Please",
+        }),
+      },
+      "Dana Reed can connect Slack | Copy request | Dismiss | ",
+    ],
+    [
+      "who can connect Slack, without the right, where it must be connected again",
+      {
+        asked: true,
+        service: service({
+          canEdit: false,
+          reconnect: true,
+          whoCanConnect: "Dana Reed",
+          requestText: "Please",
+        }),
+      },
+      "Dana Reed can connect Slack | Copy request | Dismiss | ",
+    ],
+    [
+      "a wait, without the right to change connectors",
+      {
+        app: WAITING,
+        service: service({
+          canEdit: false,
+          requestText: "Please approve",
+          waiting: { for: "workspace", turnedDown: false },
+        }),
+      },
+      "Waiting for approval | Copy request |  | ",
+    ],
+    [
+      "turned down, without the right to change connectors",
+      {
+        service: service({
+          canEdit: false,
+          requestText: "Please approve",
+          waiting: { for: "workspace", turnedDown: true },
+        }),
+      },
+      "A Slack admin turned this down. | Copy request |  | ",
+    ],
+    [
+      "new permissions, without the right to change connectors",
+      {
+        app: IN_SLACK,
+        service: service({ canEdit: false, permissions: "refused" }),
+      },
+      "Needs new permissions in Slack | Open in Slack |  | ",
     ],
   ])("draws %s", (_name, facts, row) => {
     expect(drawn(facts)).toBe(row);

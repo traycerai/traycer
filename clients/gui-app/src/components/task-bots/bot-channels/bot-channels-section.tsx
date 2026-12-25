@@ -621,9 +621,15 @@ function MentionStatus({
 /** A removed sandbox locks every edit except removing a connection. */
 function channelLocks(props: ChannelSectionProps) {
   const sandboxRemoved = props.sandboxRemoved === true;
-  const removeLocked = !props.form.canEdit || props.disabled;
+  const addLocked = !props.form.canEdit || props.disabled;
+  const removeLocked = addLocked || !props.mentions.canEdit;
   return {
     sandboxRemoved,
+    /**
+     * Holds a service's tile. Slack's row and the Connectors page say who can
+     * connect it to somebody who can't.
+     */
+    addLocked,
     removeLocked,
     locked: removeLocked || sandboxRemoved,
     // The row of a bot's own app offers nobody what they may not change.
@@ -720,7 +726,7 @@ function ChannelList(
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const section = useRef<HTMLElement>(null);
   const keyboard = useKeyboardStays(section);
-  const { sandboxRemoved, removeLocked, locked, ownAppLocked } =
+  const { sandboxRemoved, addLocked, removeLocked, locked, ownAppLocked } =
     channelLocks(props);
   // A press here waits for a running name check, or leaves it to finish.
   const mentionRowLocked = locked || mentions.pending;
@@ -838,7 +844,7 @@ function ChannelList(
       (provider !== "slack" && !mentions.answersChats)
     )
       return null;
-    return addable(provider, locked, () =>
+    return addable(provider, addLocked, () =>
       props.onConnect(provider, mentions.retry),
     );
   }
@@ -851,7 +857,7 @@ function ChannelList(
     if (provider === "teams" && form.teamsApp.own && !service.answers)
       return null;
     if (choice === null)
-      return addable(provider, mentionRowLocked, () =>
+      return addable(provider, addLocked || mentions.pending, () =>
         props.onConnect(provider, mentions.retry),
       );
     if (sandboxRemoved && !service.answers) return null;
@@ -863,7 +869,7 @@ function ChannelList(
         <ChannelRow
           provider={provider}
           menu={
-            on
+            on && mentions.canEdit
               ? {
                   expanded,
                   disabled: props.disabled,
@@ -899,7 +905,7 @@ function ChannelList(
   function ownSlack(): ListedService | AddableService | null {
     if (!chatsRead || !ownSlackShown(form, sandboxRemoved)) return null;
     if (slack.state === null)
-      return addable("slack", ownAppLocked || slack.busy || !slack.canAdd, () =>
+      return addable("slack", addLocked || slack.busy || !slack.canAdd, () =>
         slack.press("add"),
       );
     return {

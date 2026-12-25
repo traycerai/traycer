@@ -1287,6 +1287,35 @@ describe("Add again and Try again when somebody has to connect Slack first", () 
   );
 });
 
+describe("a bot's owner who may not change the connectors", () => {
+  it("is told whom to ask on a press, and Dismiss brings the tile back without a write", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServices: [
+        slackService({
+          canEdit: false,
+          whoCanConnect: "Dana Reed",
+          requestText: "Please",
+        }),
+      ],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await user.click(await findTile());
+
+    await screen.findByText("Dana Reed can let you add it to Slack.");
+    expect(buttonNamed("Copy request").disabled).toBe(false);
+
+    await user.click(buttonNamed("Dismiss"));
+
+    expect(await findTile()).not.toBeNull();
+    expect(opsOf(server, "slack-app.connect")).toEqual([]);
+    expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+});
+
 describe("Add again on a bot removed in Slack", () => {
   it("says why Slack refused it, in place of the removal", async () => {
     const server = createServer({
