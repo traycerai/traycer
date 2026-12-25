@@ -909,12 +909,14 @@ describe("changing the teams", () => {
 describe("listening in Teams", () => {
   const ALERTS = placeRow({
     place: "T1:alerts",
-    name: "Engineering › Alerts",
+    group: "Engineering",
+    name: "Alerts",
     level: "everything",
   });
   const GENERAL = placeRow({
     place: "T1:general",
-    name: "Engineering › General",
+    group: "Engineering",
+    name: "General",
     level: "mentions",
   });
 
@@ -1055,7 +1057,7 @@ describe("listening in Teams", () => {
       name: "Listening in Teams",
     });
     const level = await within(panel).findByRole("combobox", {
-      name: `What it hears in ${ALERTS.name}`,
+      name: "What it hears in Engineering › Alerts",
     });
 
     expect(level.hasAttribute("disabled")).toBe(true);

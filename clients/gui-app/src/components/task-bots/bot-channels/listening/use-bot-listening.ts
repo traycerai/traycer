@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChannelRowMenu } from "@/components/task-bots/bot-channels/channel-row";
 import type { BotListeningPanelProps } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
-import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import { fullRowName } from "@/components/task-bots/bot-channels/listening/listening-names";
 import {
   settleBotListening,
   useBotSettingsDialogStore,
@@ -56,7 +56,7 @@ export function useBotListening(args: {
     return { menu: null, panel: null, everythingIn: [], close };
   const everythingIn = (places.data?.places ?? [])
     .filter((row) => row.level === "everything")
-    .map((row) => placeName(row.name, row.kind));
+    .map(fullRowName);
   return {
     menu: {
       expanded: open,
