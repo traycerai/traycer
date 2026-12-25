@@ -31,6 +31,7 @@ import {
   scene,
   settle,
   userRow,
+  type Mounted,
 } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
@@ -698,6 +699,168 @@ describe("messages from outside, in a bot's thread", () => {
       ).toBe("Dan Kim");
     },
   );
+});
+
+type OutsideSender = Extract<
+  Extract<OpenMessage, { readonly role: "user" }>["message"],
+  { readonly kind: "external" }
+>["sender"];
+
+/** A message that came in from Slack as `sender`, stored under the viewer. */
+function sentAs(messageId: string, sender: OutsideSender): OpenMessage {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId: VIEWER_ID },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender,
+      replyable: true,
+      late: false,
+      place: ENG,
+    },
+    timestamp: 1,
+    sessionAnchor: null,
+  };
+}
+
+const MAIN_BOT = "bot-main";
+
+describe.each([
+  ["a worker's chat", { chatKind: "agent", parentId: MAIN_BOT }],
+  ["a thread", { chatKind: "thread", threadOf: MAIN_BOT }],
+] as const)("messages in the Detailed view of %s", (_chat, record) => {
+  async function drawDetailed(
+    messages: ReadonlyArray<OpenMessage>,
+  ): Promise<Mounted> {
+    const mounted = mount({
+      ...scene(null, rowsOf(messages)),
+      courierSkin: false,
+    });
+    const store = __getOpenEpicRegistryForTests().peek(EPIC_ID)?.store;
+    if (store === undefined) throw new Error("the task is not warm");
+    act(() => {
+      store.setState(({ chats }) => ({
+        chats: {
+          allIds: [MAIN_BOT, BOT],
+          byId: {
+            [MAIN_BOT]: { ...chats.byId[BOT], id: MAIN_BOT },
+            [BOT]: { ...chats.byId[BOT], ...record },
+          },
+        },
+      }));
+    });
+    await settle();
+    return mounted;
+  }
+
+  function nameLineOf(id: string, words: string): HTMLElement {
+    const line = within(rowOfMessage(id)).getByText(
+      (_, element) =>
+        element?.hasAttribute("data-chat-find-unit") === true &&
+        element.textContent === words,
+    ).parentElement;
+    if (line === null) throw new Error(`${words} stands on no line`);
+    return line;
+  }
+
+  function sideOf(id: string): "start" | "end" {
+    const { classList } = displayColumnOf(id);
+    expect(classList.contains("items-start")).toBe(
+      !classList.contains("items-end"),
+    );
+    return classList.contains("items-start") ? "start" : "end";
+  }
+
+  it("stands what a person wrote outside at the start: their picture, then their mark, name and time over the message", async () => {
+    await drawDetailed([sentFromOutside(VIEWER_ID, "Dan Kim", 1)]);
+
+    const row = within(rowOfMessage("Dan Kim"));
+    const picture = row.getByTestId("person-avatar");
+    expect(picture.textContent).toBe("DK");
+    const nameLine = nameLineOf("Dan Kim", "Dan Kim · #eng");
+    expect(within(nameLine).getByRole("img", { name: "Slack" })).toBeTruthy();
+    expect(nameLine.querySelector("time")).toBeTruthy();
+    expect(picture.compareDocumentPosition(nameLine)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(nameLine.compareDocumentPosition(displayColumnOf("Dan Kim"))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(sideOf("Dan Kim")).toBe("start");
+  });
+
+  it("leaves the reader's and a teammate's messages at the end", async () => {
+    await drawDetailed([
+      sentBy(VIEWER_ID, "mine", 1),
+      sentBy("user-dana", "theirs", 2),
+      sentFromOutside(VIEWER_ID, "Dan Kim", 3),
+    ]);
+
+    expect(sideOf("mine")).toBe("end");
+    expect(sideOf("theirs")).toBe("end");
+  });
+
+  it("gives a line saying what happened there no picture", async () => {
+    await drawDetailed([reactedOutside("Dan Kim", 1)]);
+
+    const row = rowOfMessage("Dan Kim");
+    expect(row.textContent).toContain("Dan Kim reacted 👍");
+    expect(within(row).queryByTestId("person-avatar")).toBeNull();
+    expect(row.querySelector("[data-user-message-display]")).toBeNull();
+  });
+
+  it.each([
+    [
+      "an app",
+      { displayName: "Deploybot", provider: "slack", standing: "app" },
+      "Deploybot · #eng",
+    ],
+    [
+      "an event that names no one",
+      { displayName: null, provider: "slack" },
+      "Slack · Event · #eng",
+    ],
+  ] as const)(
+    "leaves a message from %s at the end, with no picture",
+    async (_from, sender, name) => {
+      await drawDetailed([sentAs("event", sender)]);
+
+      expect(nameLineOf("event", name)).toBeTruthy();
+      expect(
+        within(rowOfMessage("event")).queryByTestId("person-avatar"),
+      ).toBeNull();
+      expect(sideOf("event")).toBe("end");
+    },
+  );
+
+  it("shows a webhook's request under no one, with an outside writer's message at the start", async () => {
+    await drawDetailed([
+      sentToWebhook(VIEWER_ID, 1),
+      sentFromOutside(VIEWER_ID, "Dan Kim", 2),
+    ]);
+
+    const request = rowOfMessage("request");
+    expect(request.textContent).toContain("Disk is full");
+    expect(within(request).queryByTestId("person-avatar")).toBeNull();
+    expect(request.querySelector("[data-outside-writer]")).toBeNull();
+    expect(
+      within(rowOfMessage("Dan Kim")).getByTestId("person-avatar").textContent,
+    ).toBe("DK");
+  });
+
+  it("draws one picture of the outside writer once the bubbles are back", async () => {
+    const mounted = await drawDetailed([
+      sentFromOutside(VIEWER_ID, "Dan Kim", 1),
+    ]);
+    mounted.update({ courierSkin: true });
+    await settle();
+
+    expect(
+      within(rowOfMessage("Dan Kim")).getAllByTestId("person-avatar"),
+    ).toHaveLength(1);
+  });
 });
 
 describe("messages from outside, read by somebody other than the bot's owner", () => {
