@@ -5567,6 +5567,7 @@ describe("<HarnessModelPicker />", () => {
         followSelectionRef: null,
         onOpenChange: null,
         footer: null,
+        listsHarness: null,
       };
     }
 
@@ -5603,6 +5604,34 @@ describe("<HarnessModelPicker />", () => {
     async function openJudgePicker(): Promise<HTMLInputElement> {
       return openPickerByTriggerName("Judge face");
     }
+
+    it("still lists a provider the host never judges on in a composer's picker", async () => {
+      const codex: HarnessOption = { ...CODEX_HARNESS, canJudge: false };
+      queryMock.harnesses = [codex, CLAUDE_HARNESS];
+      queryMock.catalogHarnesses = [
+        catalogHarness(codex, codexModels()),
+        catalogHarness(CLAUDE_HARNESS, claudeModels()),
+      ];
+      renderPicker({ embedding: null });
+
+      await openPickerByTriggerName(/^GPT-5\.5/);
+
+      expect(screen.getByRole("tab", { name: "Codex" })).not.toBeNull();
+    });
+
+    it("leaves an unlisted provider off the rail while the model catalog has not answered", async () => {
+      queryMock.catalogHarnesses = [];
+      const embedding: HarnessModelPickerEmbedding = {
+        ...markedEmbedding(),
+        listsHarness: (row) => row.id !== "claude",
+      };
+      renderPicker({ embedding });
+
+      await openJudgePicker();
+
+      expect(screen.getByRole("tab", { name: "Codex" })).not.toBeNull();
+      expect(screen.queryByRole("tab", { name: "Claude" })).toBeNull();
+    });
 
     it("commits a rail click onto the embedding's provider-switch slug, not composer memory", async () => {
       seedProviderMemory();
@@ -5944,6 +5973,7 @@ describe("<HarnessModelPicker />", () => {
           followSelectionRef: null,
           onOpenChange: input.spies.onOpenChange,
           footer: input.footer,
+          listsHarness: null,
         };
       }
 

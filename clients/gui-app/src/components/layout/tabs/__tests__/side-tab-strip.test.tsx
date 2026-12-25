@@ -544,6 +544,14 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   };
 });
 
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
+
 // The foot's controls each bring a host, auth or runner dependency of their
 // own; what this suite asks of the foot is that it stands, in order.
 vi.mock("@/components/layout/header/header-actions", () => ({

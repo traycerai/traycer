@@ -2,6 +2,7 @@ import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useChatActions } from "@/hooks/chats/use-chat-actions";
 import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { queuedMessage } from "@/lib/factory-dashboard/__tests__/queued-message-fixture";
 import {
   REMOVED_REQUEST_SETTLE_MS,
@@ -39,7 +40,7 @@ it.each([
     const removed = vi.fn(() => Promise.resolve("settled" as const));
     const stop = watchRemovedRequests("epic-1", removed);
     const { result } = renderHook(() => useChatActions(chat));
-    const content = contentWithRequests(["request-2"]);
+    const content = sendable(contentWithRequests(["request-2"]));
 
     result.current.submitQueueEdit({
       queueItemId: item.queueItemId,

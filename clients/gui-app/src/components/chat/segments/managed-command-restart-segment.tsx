@@ -13,6 +13,7 @@ import { useChatContainerId } from "@/components/chat/chat-container-context";
 import { useManagedCommandPresence } from "@/stores/managed-commands/managed-commands-for-chat";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { SegmentCard, SegmentCardHeaderActionCell } from "./segment-card";
+import { ManagedCommandName } from "./managed-command-name";
 import { ManagedCommandPanel } from "./managed-command-panel";
 import { useManagedCommandOpen } from "./use-managed-command-open";
 import { SegmentRow } from "./segment-row";
@@ -81,9 +82,11 @@ export function ManagedCommandRestartSegment(
       {/* No cwd on the card, same as the start card: the delta phrase says
           "cwd changed" when that is what this restart did, and the output
           window's details popover has the effective directory. */}
-      <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground/85">
-        {managedCommandRestartTitle(restart)}
-      </span>
+      <ManagedCommandName
+        title={managedCommandRestartTitle(restart)}
+        description={restart.description}
+        findUnitId={props.headerFindUnitId}
+      />
       <ManagedCommandHostPill
         shellHostId={shellHostId}
         chatHostId={chatHostId}
@@ -163,7 +166,7 @@ export function ManagedCommandRestartSegment(
         tone="default"
         stickyHeader
         expandable
-        headerFindUnitId={props.headerFindUnitId}
+        headerFindUnitId={null}
         bodyFindUnitId={null}
         className={undefined}
         footer={null}
@@ -187,7 +190,7 @@ export function ManagedCommandRestartSegment(
       headerPosition="normal"
       bodyOverflow="hidden"
       expandable
-      headerFindUnitId={props.headerFindUnitId}
+      headerFindUnitId={null}
       bodyFindUnitId={null}
       className={undefined}
     />

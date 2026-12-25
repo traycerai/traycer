@@ -267,6 +267,8 @@ interface CatalogCall {
 export const kit = {
   // Adds the Cursor harness and its Max Mode model to the catalog.
   withCursor: false,
+  // The Codex row says the host never runs its Auto judge on it.
+  codexNeverJudges: false,
   // Every read returns fresh arrays (and fresh catalog entries) each call.
   unstableCatalog: false,
   // Every `client` a host-backed read was handed, and whether it was enabled.
@@ -325,6 +327,7 @@ export const kit = {
 
 export function resetKit(): void {
   kit.withCursor = false;
+  kit.codexNeverJudges = false;
   kit.unstableCatalog = false;
   kit.catalogCalls = [];
   kit.fallbackCatalogueCalls = [];
@@ -478,10 +481,10 @@ function modelsOf(harnessId: string): ReadonlyArray<ModelOption> {
 }
 
 export function catalogModule() {
-  const build = (withCursor: boolean) => {
+  const build = (withCursor: boolean, codex: HarnessOption) => {
     const harnesses = withCursor
-      ? [CLAUDE_HARNESS, CODEX_HARNESS, CURSOR_HARNESS]
-      : [CLAUDE_HARNESS, CODEX_HARNESS];
+      ? [CLAUDE_HARNESS, codex, CURSOR_HARNESS]
+      : [CLAUDE_HARNESS, codex];
     return {
       harnesses,
       catalog: harnesses.map((entry) => ({
@@ -495,9 +498,15 @@ export function catalogModule() {
   // Referentially stable per variant, like react-query's structural sharing:
   // a fresh array per render would feed the catalog sync effect a new input on
   // every render. `kit.unstableCatalog` opts into exactly that, on purpose.
-  const STABLE = { plain: build(false), cursor: build(true) };
+  const unjudgedCodex: HarnessOption = { ...CODEX_HARNESS, canJudge: false };
+  const STABLE = {
+    plain: build(false, CODEX_HARNESS),
+    cursor: build(true, CODEX_HARNESS),
+    unjudged: build(false, unjudgedCodex),
+  };
   const current = () => {
-    if (kit.unstableCatalog) return build(kit.withCursor);
+    if (kit.unstableCatalog) return build(kit.withCursor, CODEX_HARNESS);
+    if (kit.codexNeverJudges) return STABLE.unjudged;
     return kit.withCursor ? STABLE.cursor : STABLE.plain;
   };
   const harnessesNow = () => current().harnesses;

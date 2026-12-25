@@ -18,6 +18,8 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import type { InitialChatHandoffScope } from "@/stores/epics/initial-chat-handoff-store";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A refused send comes back to the composer through the handoff driver. The
@@ -96,7 +98,7 @@ function refusedSend(): {
     pendingReturn: undefined,
   });
   const sent = harness.handle.store.getState().sendMessage({
-    content: CONTENT,
+    content: sendable(CONTENT),
     sender: { type: "user", userId: IDENTITY.userId },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(CONTENT),
@@ -134,6 +136,7 @@ function mount(
         draftTarget: props.target,
         scope: SCOPE,
         profileUserId: IDENTITY.userId,
+        supplyFiles: supplyWithNoComputer,
         getDraftBlobBridgeSupported,
         isQueueEditOpen,
       }),

@@ -41,6 +41,7 @@ import {
   modelDisplayLabel,
 } from "@/components/home/data/landing-options";
 import {
+  harnessCanJudge,
   judgeModelUnavailable,
   judgeProfileUnavailable,
   offeredJudgeProfileIds,
@@ -204,6 +205,18 @@ function runJudgeDefaultModel(
 }
 
 /**
+ * Whether the host judges on the run harness. `true` until the catalog has
+ * answered, so the fallback is not called missing on a cold load.
+ */
+function runHarnessCanJudge(
+  harnessId: GuiHarnessId | null,
+  harnesses: ReadonlyArray<GuiHarnessOption> | undefined,
+): boolean {
+  const row = harnesses?.find((candidate) => candidate.id === harnessId);
+  return row === undefined || harnessCanJudge(row);
+}
+
+/**
  * {@link autoJudgeTarget} for this composer's run, from the `autoJudge.get`
  * record (`undefined` while it has not answered). Extracted for the complexity
  * ceiling, like its neighbours.
@@ -221,6 +234,7 @@ function runJudgeTarget(
     runHarnessId: harnessId,
     runModelSlug,
     runJudgeDefaultModel: runJudgeDefaultModel(harnessId, harnesses),
+    runHarnessCanJudge: runHarnessCanJudge(harnessId, harnesses),
   });
 }
 

@@ -113,7 +113,8 @@ export function landingDraftIdOfOwnSurfaceKey(
 }
 
 /**
- * The pin a sandbox handed to a staging surface is written to. A stage under
+ * The pin a sandbox handed to a staging surface is written to. A task's stage
+ * hands it to the task's next bot ({@link newBotSurfaceKey}). A stage under
  * a landing draft's own key ({@link landingDraftOwnSurfaceKey}) is a setup
  * draft's, kept apart only so that the window's other drafts never take it (a
  * draft opened for one machine stages nothing: its picker is fixed). That
@@ -123,22 +124,33 @@ export function stagedSandboxPinSurfaceKey(
   stageSurfaceKey: string,
   windowSurfaceKey: string,
 ): string {
-  return stageSurfaceKey.startsWith(LANDING_DRAFT_OWN_SURFACE_PREFIX)
-    ? windowSurfaceKey
-    : stageSurfaceKey;
+  if (stageSurfaceKey.startsWith(LANDING_DRAFT_OWN_SURFACE_PREFIX))
+    return windowSurfaceKey;
+  const epicId = newBotTaskOfStage(stageSurfaceKey);
+  return epicId === null ? stageSurfaceKey : newBotSurfaceKey(epicId);
+}
+
+/** The task whose New bot dialog stages under this key, `null` for any other. */
+export function newBotTaskOfStage(stageSurfaceKey: string): string | null {
+  return stageSurfaceKey.startsWith(NEW_CONVERSATION_SURFACE_PREFIX)
+    ? stageSurfaceKey.slice(NEW_CONVERSATION_SURFACE_PREFIX.length)
+    : null;
+}
+
+const NEW_CONVERSATION_SURFACE_PREFIX = surfaceHostKey("new-conversation", "");
+
+/** Where a task's New bot dialog stages a sandbox. */
+export function newConversationSurfaceKey(epicId: string): string {
+  return `${NEW_CONVERSATION_SURFACE_PREFIX}${epicId}`;
 }
 
 /**
- * The in-Epic new-conversation modal's placement pin: one per EPIC, on every
- * device that opens it. Deliberately NOT the window-keyed `composer` pin the
- * modal used to share with the landing composer: the two never show at once
- * (the modal always has an Epic behind it, the landing composer never does),
- * so nothing was kept in agreement by sharing - and the sharing made "where
- * does a new agent in THIS Epic go" answer with wherever the window's landing
- * chip last pointed, which is not a fact about the Epic.
+ * The host chosen for a task's next bot while no draft has taken it: picked in
+ * an empty dialog, or a sandbox the person started for the task. A draft with
+ * a host of its own never reads it.
  */
-export function newConversationSurfaceKey(epicId: string): string {
-  return surfaceHostKey("new-conversation", epicId);
+export function newBotSurfaceKey(epicId: string): string {
+  return surfaceHostKey("new-bot", epicId);
 }
 
 export { isSurfacePinDeposed, type SurfacePinFleetView };
@@ -414,6 +426,14 @@ export function subscribeSurfaceHostSelection(
   };
 }
 
+/**
+ * A Send, or a pick kept elsewhere than under `surfaceKey`, supersedes a
+ * placement pending there just as a write of the pin does.
+ */
+export function announceSurfaceHostPick(surfaceKey: string): void {
+  for (const listener of repeatPickListeners) listener(surfaceKey);
+}
+
 export const useSurfaceHostSelectionStore =
   create<SurfaceHostSelectionStoreState>()(
     persist(
@@ -436,7 +456,7 @@ export const useSurfaceHostSelectionStore =
             return;
           }
           if (existing === selection) {
-            for (const listener of repeatPickListeners) listener(surfaceKey);
+            announceSurfaceHostPick(surfaceKey);
             return;
           }
           withPreferenceOperation(

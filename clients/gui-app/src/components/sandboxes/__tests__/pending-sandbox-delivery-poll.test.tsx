@@ -19,6 +19,7 @@ import {
   __resetDocumentVisibilitySubscribersForTests,
   __setBrowserDocumentHiddenForTests,
 } from "@/lib/dom/document-visibility";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   MESSAGE_CONTENT,
   pendingSend,
@@ -60,7 +61,7 @@ function claimedAgo(ago: number): void {
           initialMessage: {
             messageId: "claimed-message",
             clientActionId: "claimed-action",
-            content: MESSAGE_CONTENT,
+            content: sendable(MESSAGE_CONTENT),
             sender: { type: "user", userId: "user-1" },
             settings: PICKED_SETTINGS,
             accountContext: { type: "PERSONAL" },

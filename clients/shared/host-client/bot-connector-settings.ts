@@ -60,6 +60,23 @@ import {
   type ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
 import {
+  chatServiceAnswerReaderSchema,
+  chatServicesOf,
+  chatServicesResponseReaderSchema,
+  chatServiceWriteSchema,
+  type ChatService,
+  type ChatServicesOfBot,
+} from "@traycer/protocol/environment/connector-chat-services";
+import {
+  connectorPlaceAnswerReaderSchema,
+  connectorPlaceRefusalBodySchema,
+  connectorPlacesQuerySchema,
+  connectorPlacesResponseReaderSchema,
+  connectorPlaceWriteSchema,
+  type ConnectorPlaceRow,
+  type ConnectorPlacesResponse,
+} from "@traycer/protocol/environment/connector-places";
+import {
   slackAppDisconnectSchema,
   slackAppResponseReaderSchema,
   type SlackAppState,
@@ -215,6 +232,26 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: teamsAppDisconnectSchema,
   }),
   z.strictObject({
+    op: z.literal("chat-services.list"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("chat-services.task"),
+    taskId: connectorBotKeySchema.shape.taskId,
+  }),
+  z.strictObject({
+    op: z.literal("chat-services.update"),
+    write: chatServiceWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("places.list"),
+    query: connectorPlacesQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("places.update"),
+    write: connectorPlaceWriteSchema,
+  }),
+  z.strictObject({
     op: z.literal("mentions.list"),
     bot: connectorBotKeySchema,
   }),
@@ -352,6 +389,31 @@ export type BotConnectorSettingsAnswer =
   | ({ readonly op: "teams-app.submit" } & TeamsAppResponse)
   | ({ readonly op: "teams-app.disconnect" } & TeamsAppResponse)
   | {
+      readonly op: "chat-services.list";
+      /** Null when this server does not serve them: rows draw from the channel list. */
+      readonly services: readonly ChatService[] | null;
+    }
+  | {
+      readonly op: "chat-services.task";
+      /** Null when this server does not serve them. */
+      readonly bots: readonly ChatServicesOfBot[] | null;
+    }
+  | {
+      readonly op: "chat-services.update";
+      readonly service: ChatService;
+      /** The service's page to open for the person, if the press needs one. */
+      readonly openUrl: string | null;
+    }
+  | {
+      readonly op: "places.list";
+      /** Null when this server does not serve them: no panel is offered. */
+      readonly page: ConnectorPlacesResponse | null;
+    }
+  | {
+      readonly op: "places.update";
+      readonly place: ConnectorPlaceRow;
+    }
+  | {
       readonly op: "mentions.list";
       readonly mentions: readonly ConnectorMentionChoice[];
       /** Null when this server cannot connect a project from here. */
@@ -428,6 +490,8 @@ export type BotConnectorSettingsAnswer =
  *  - `stale`            — a versioned write lost to a newer one; read again (409).
  *  - `channel_refused`  — Slack refused the handle for a known reason (409 on
  *                         a Slack channel write).
+ *  - `place_refused`    — a place's level cannot be set; `message` is the
+ *                         server's sentence for the person (409 on a place).
  *  - `not_connected`    — the install a channel write named is gone or no
  *                         longer the environment's current one (409).
  *  - `invalid`          — the server will not take this picture: not a PNG it
@@ -444,6 +508,7 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "stale" }
   | { readonly kind: "mention_taken" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
+  | { readonly kind: "place_refused"; readonly message: string }
   | { readonly kind: "not_connected" }
   | { readonly kind: "invalid" }
   | { readonly kind: "unsupported" }
@@ -633,6 +698,41 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "chat-services.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "chat-services",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "chat-services.task":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "chat-services",
+        query: { taskId: request.taskId },
+        body: null,
+      };
+    case "chat-services.update":
+    case "places.update":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: request.op === "places.update" ? "places" : "chat-services",
+        query: null,
+        body: request.write,
+      };
+    case "places.list": {
+      const { cursor, ...rest } = request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "places",
+        query: cursor === undefined ? rest : { ...rest, cursor },
+        body: null,
+      };
+    }
     case "mentions.list":
       return {
         root: "connector-bindings",
@@ -893,6 +993,39 @@ function answerOf(
       const parsed = teamsAppChoicesResponseReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, choices: parsed.data } : null;
     }
+    case "chat-services.list": {
+      const parsed = chatServicesResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? {
+            op: request.op,
+            services: chatServicesOf(parsed.data.bots, request.bot),
+          }
+        : null;
+    }
+    case "chat-services.task": {
+      const parsed = chatServicesResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
+    }
+    case "chat-services.update": {
+      const parsed = chatServiceAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.service.provider === request.write.provider
+        ? { op: request.op, ...parsed.data }
+        : null;
+    }
+    case "places.list": {
+      const parsed = connectorPlacesResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, page: parsed.data } : null;
+    }
+    case "places.update": {
+      const parsed = connectorPlaceAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.place.place === request.write.place &&
+        parsed.data.place.thread === request.write.thread &&
+        parsed.data.place.level === request.write.level
+        ? { op: request.op, place: parsed.data.place }
+        : null;
+    }
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
@@ -1047,6 +1180,11 @@ function conflictOf(
       return { kind: "stale" };
   }
   if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
+  if (request.op === "places.update") {
+    const refused = connectorPlaceRefusalBodySchema.safeParse(body);
+    if (refused.success)
+      return { kind: "place_refused", message: refused.data.message };
+  }
   if (notConnectedBodySchema.safeParse(body).success) {
     return { kind: "not_connected" };
   }
@@ -1087,6 +1225,31 @@ function failureOf(
       return conflictOf(request, body);
     default:
       return { kind: "unavailable" };
+  }
+}
+
+/** A read of a route that an older server does not have, as its own answer. */
+function notOfferedAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsAnswer | null {
+  switch (request.op) {
+    case "slack-app.get":
+      return { op: request.op, slackApp: { state: "unavailable" } };
+    case "teams-app.get":
+      return {
+        op: request.op,
+        teamsApp: { state: "unavailable" },
+        environmentId: null,
+        botAddress: null,
+      };
+    case "chat-services.list":
+      return { op: request.op, services: null };
+    case "chat-services.task":
+      return { op: request.op, bots: null };
+    case "places.list":
+      return { op: request.op, page: null };
+    default:
+      return null;
   }
 }
 
@@ -1155,23 +1318,9 @@ export async function botConnectorSettingsViaHttp(
     abort.clear();
   }
   const body = parsedText(answer.text);
-  if (checked.data.op === "slack-app.get" && answer.status === 404) {
-    return {
-      kind: "ok",
-      answer: { op: "slack-app.get", slackApp: { state: "unavailable" } },
-    };
-  }
-  if (checked.data.op === "teams-app.get" && answer.status === 404) {
-    return {
-      kind: "ok",
-      answer: {
-        op: "teams-app.get",
-        teamsApp: { state: "unavailable" },
-        environmentId: null,
-        botAddress: null,
-      },
-    };
-  }
+  const notOffered =
+    answer.status === 404 ? notOfferedAnswer(checked.data) : null;
+  if (notOffered !== null) return { kind: "ok", answer: notOffered };
   if (answer.status < 200 || answer.status >= 300) {
     return failureOf(request, answer.status, body);
   }
