@@ -9,8 +9,9 @@ import type { LoopbackAddress } from "@traycer/protocol/host/loopback-tunnel";
  *   every other destination, the Mac's LAN included, is dialled from the Mac,
  *   as in any tab they open.
  * - `via-home`: a tab of a machine whose outgoing traffic its own gateway
- *   governs. Everything goes to the home, which looks the name up and opens
- *   the connection; nothing is dialled or looked up on the Mac.
+ *   governs. Every request goes to the home, which looks the name up and opens
+ *   the connection. Only a page's calls (WebRTC) and `dns-prefetch` hints, which
+ *   no proxy carries, leave from the Mac.
  */
 export type RemoteEgressMode = "direct" | "via-home";
 

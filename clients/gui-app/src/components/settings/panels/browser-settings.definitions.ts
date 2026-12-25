@@ -117,7 +117,7 @@ export const BROWSER = defineSettingsSection("browser", {
     search: { contributesTo: "page" },
     label: "Saved website sessions",
     description:
-      "Shared with connected Traycer hosts. Removing a site may sign you out there.",
+      "Shared with your connected computers and Linux sandboxes. Removing a site may sign you out there.",
     availableWhen: alwaysAvailable,
     keywords: [],
   },
