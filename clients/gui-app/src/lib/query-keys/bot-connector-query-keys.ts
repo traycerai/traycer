@@ -172,15 +172,6 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
-  webhook: (
-    scope: BotConnectorReadScope,
-    bot: ConnectorBotKey,
-  ): readonly unknown[] => [
-    "bot-connector-settings",
-    "webhook",
-    ...scopeParts(scope),
-    ...botParts(bot),
-  ],
   webhooks: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -252,14 +243,7 @@ export function isGitlabProjectCount(queryKey: readonly unknown[]): boolean {
 }
 
 // Mutation keys use TanStack's structural comparison. Match the same client
-// instance and session as the address read without walking the live client.
-function webhookWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
-  return [
-    "bot-connector-settings.webhook",
-    hashAppQueryKey(botConnectorQueryKeys.webhook(scope, bot)),
-  ] as const;
-}
-
+// instance and session as the read without walking the live client.
 function channelWrites(scope: BotConnectorReadScope, bot: ConnectorBotKey) {
   return [
     "bot-connector-settings.updateChannel",
@@ -306,11 +290,6 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
     ] as const,
-  webhookWrites,
-  createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
-    [...webhookWrites(scope, bot), "create"] as const,
-  removeWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
-    [...webhookWrites(scope, bot), "remove"] as const,
   writeWebhooks: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
       "bot-connector-settings.webhooks",

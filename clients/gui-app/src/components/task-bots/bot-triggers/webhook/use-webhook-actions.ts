@@ -57,24 +57,28 @@ export function useWebhookActions(
       at: Date.now(),
       mark: webhookRequestMark(webhook),
     });
-  const write = async (
+  const send = (
+    kind: WebhookWrite,
+    request: BotWebhookWrite,
+  ): Promise<WebhookOutcome> => {
+    if (!mayWrite()) return Promise.resolve("refused");
+    return mutateAsync(request).then(
+      () => "done",
+      (error: unknown) =>
+        // Someone else removed it first.
+        kind === "remove" && isBotConnectorNotFound(error)
+          ? "done"
+          : webhookOutcomeOf(error),
+    );
+  };
+  const write = (
     kind: WebhookWrite,
     request: BotWebhookWrite,
   ): Promise<WebhookOutcome> => {
     const release = slot.take(kind);
-    if (release === null) return "held";
+    if (release === null) return Promise.resolve("held");
     recordPress(bindingId, null);
-    try {
-      if (!mayWrite()) return "refused";
-      await mutateAsync(request);
-      return "done";
-    } catch (error) {
-      // Someone else removed it first.
-      if (kind === "remove" && isBotConnectorNotFound(error)) return "done";
-      return webhookOutcomeOf(error);
-    } finally {
-      release();
-    }
+    return send(kind, request).finally(release);
   };
 
   return {

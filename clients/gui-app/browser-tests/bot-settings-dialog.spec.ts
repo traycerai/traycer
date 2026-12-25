@@ -647,7 +647,6 @@ test.describe("desktop Slack channel submenu", () => {
       (operation) =>
         !operation.endsWith(".list") &&
         operation !== "picture.get" &&
-        operation !== "webhook.get" &&
         operation !== "options.list" &&
         operation !== "slack-app.get",
     );

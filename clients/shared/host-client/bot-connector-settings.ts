@@ -118,23 +118,6 @@ import {
 /** The routes run on the server's `standard` forward tier (60 s); the margin lets its own answer arrive first. */
 const BOT_CONNECTOR_SETTINGS_TIMEOUT_MS = 70_000;
 
-const botWebhookReaderSchema = z.object({
-  installKey: z.string().uuid(),
-  url: z.string().url(),
-});
-const botWebhookReadReaderSchema = z.union([
-  botWebhookReaderSchema,
-  z.object({ installKey: z.null(), url: z.null() }),
-]);
-const issuedBotWebhookReaderSchema = botWebhookReaderSchema.extend({
-  key: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
-});
-
-/** A bot's generic webhook: the address a sender posts its events to. */
-export type BotWebhook = z.infer<typeof botWebhookReaderSchema>;
-/** A webhook as created, with the key its sender presents; never read again. */
-export type IssuedBotWebhook = z.infer<typeof issuedBotWebhookReaderSchema>;
-
 // IPC and HTTP both validate the call. The normalized target carries null,
 // while the server's GET omits the scope outside GitLab.
 const mentionNameTarget = z.preprocess((value) => {
@@ -328,18 +311,6 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     ...connectorWebhookParamsSchema.shape,
     bot: connectorBotKeySchema,
   }),
-  z.strictObject({
-    op: z.literal("webhook.get"),
-    bot: connectorBotKeySchema,
-  }),
-  z.strictObject({
-    op: z.literal("webhook.create"),
-    bot: connectorBotKeySchema,
-  }),
-  z.strictObject({
-    op: z.literal("webhook.remove"),
-    bot: connectorBotKeySchema,
-  }),
 ]);
 
 export type BotConnectorSettingsRequest = z.infer<
@@ -496,10 +467,7 @@ export type BotConnectorSettingsAnswer =
       readonly op: "webhooks.requests.send";
       readonly request: ConnectorWebhookRequest;
     }
-  | { readonly op: "webhooks.remove" }
-  | { readonly op: "webhook.get"; readonly webhook: BotWebhook | null }
-  | { readonly op: "webhook.create"; readonly webhook: IssuedBotWebhook }
-  | { readonly op: "webhook.remove" };
+  | { readonly op: "webhooks.remove" };
 
 /**
  * A non-`ok` answer:
@@ -863,30 +831,6 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
       );
     case "webhooks.remove":
       return webhookRoute("DELETE", request.bindingId, { query: request.bot });
-    case "webhook.get":
-      return {
-        root: "connector-bindings",
-        method: "GET",
-        path: "webhook",
-        query: botQuery(request.bot),
-        body: null,
-      };
-    case "webhook.create":
-      return {
-        root: "connector-bindings",
-        method: "POST",
-        path: "webhook",
-        query: null,
-        body: { ...botQuery(request.bot), preset: "generic" },
-      };
-    case "webhook.remove":
-      return {
-        root: "connector-bindings",
-        method: "DELETE",
-        path: "webhook",
-        query: botQuery(request.bot),
-        body: null,
-      };
   }
 }
 
@@ -1140,20 +1084,6 @@ function answerOf(
         : null;
     }
     case "webhooks.remove":
-      return { op: request.op };
-    case "webhook.get": {
-      const parsed = botWebhookReadReaderSchema.safeParse(body);
-      if (!parsed.success) return null;
-      return {
-        op: request.op,
-        webhook: parsed.data.installKey === null ? null : parsed.data,
-      };
-    }
-    case "webhook.create": {
-      const parsed = issuedBotWebhookReaderSchema.safeParse(body);
-      return parsed.success ? { op: request.op, webhook: parsed.data } : null;
-    }
-    case "webhook.remove":
       return { op: request.op };
   }
 }

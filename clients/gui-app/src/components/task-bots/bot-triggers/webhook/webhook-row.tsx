@@ -255,7 +255,7 @@ function WebhookRowBody(props: {
   const { webhook, form, actions } = props;
   const { draft } = form;
   const [failure, setFailure] = useState<string | null>(null);
-  const [changed, setChanged] = useState(false);
+  const changed = useRef(false);
   const typed = draft?.bindingId === webhook.bindingId ? draft : null;
   const saving = actions.writing === "save";
   const text = typed ?? webhook;
@@ -268,12 +268,12 @@ function WebhookRowBody(props: {
     void actions
       .save(
         // Told that someone changed it, a second Save is over their text.
-        changed ? textOf(webhook) : typed.from,
+        changed.current ? textOf(webhook) : typed.from,
         { name: typed.name.trim(), instruction: typed.instruction },
       )
       .then((outcome) => {
         if (outcome === "held") return;
-        setChanged(outcome === "changed");
+        changed.current = outcome === "changed";
         if (outcome === "done") {
           form.dropDraft();
           form.focusRow(webhook.bindingId);
