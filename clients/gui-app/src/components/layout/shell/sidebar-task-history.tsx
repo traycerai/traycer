@@ -433,8 +433,10 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
           data-testid="mobile-nav-task-scroller"
           // `overscroll-contain` for the same reason as History's scroller: the
           // webview's own bounce would move under the pull's indicator.
+          // `touch-pan-y` leaves a sideways drag to the sidebar that holds the
+          // list: a scroller does not inherit its panel's.
           className={cn(
-            "h-full overflow-y-auto overscroll-contain",
+            "h-full touch-pan-y overflow-y-auto overscroll-contain",
             LIST_FADE_CLASS,
             !pull.isPulling && SETTLE_CLASS,
           )}

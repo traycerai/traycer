@@ -49,7 +49,7 @@ const testState: {
   backfillTasks: ReadonlyMap<string, ListTaskLight>;
   /** The id lists the activity projection asked that batch about. */
   backfillIdCalls: ReadonlyArray<string>[];
-  /** The search objects `DrawerTaskList` passed to `useHistoryQuery`. */
+  /** The search objects the task list passed to `useHistoryQuery`. */
   historyQuerySearches: HistorySearchState[];
   /** What the header's bell shows, which the Notifications row mirrors. */
   bellState: NotificationBellState;
@@ -422,7 +422,11 @@ import { NotificationFeedModeContext } from "@/lib/notifications/notification-fe
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
+  type HistorySearchPatch,
 } from "@/lib/history-search";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tabItemId } from "@/stores/tabs/layout";
+import type { TabRef } from "@/stores/tabs/types";
 
 function historyItem(overrides: {
   readonly id: string;
@@ -621,6 +625,7 @@ describe("MobileNavDrawer", () => {
   afterEach(() => {
     cleanup();
     useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     vi.useRealTimers();
     useMobileNavStore.setState({ open: false });
@@ -643,13 +648,12 @@ describe("MobileNavDrawer", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
 
-    it("starts with the header's three buttons, then Home, New task and the task list", async () => {
+    it("starts with the header's two buttons, then Home, New task and the task list", async () => {
       renderDrawer();
 
       const rows = [
         await screen.findByTestId("mobile-nav-close"),
         screen.getByTestId("mobile-notifications-button"),
-        screen.getByTestId("history-button"),
         screen.getByTestId("mobile-nav-home"),
         screen.getByTestId("mobile-nav-new-task"),
         await screen.findByTestId("mobile-nav-task-list"),
@@ -660,6 +664,7 @@ describe("MobileNavDrawer", () => {
             Node.DOCUMENT_POSITION_FOLLOWING,
         ).not.toBe(0);
       });
+      expect(screen.queryByTestId("history-button")).toBeNull();
     });
 
     it("keeps the pool label out of the phone Tasks drawer while the pool serves", async () => {
@@ -693,15 +698,6 @@ describe("MobileNavDrawer", () => {
       });
       // It does not open a plain draft of its own.
       expect(rowSpies.activateTabIntent).not.toHaveBeenCalled();
-      expect(useMobileNavStore.getState().open).toBe(false);
-    });
-
-    it("opens History and closes the drawer", async () => {
-      renderDrawer();
-
-      fireEvent.click(await screen.findByTestId("history-button"));
-
-      expect(rowSpies.openHistory).toHaveBeenCalledTimes(1);
       expect(useMobileNavStore.getState().open).toBe(false);
     });
 
@@ -1491,63 +1487,168 @@ describe("MobileNavDrawer", () => {
     });
   });
 
-  describe("independent of All tasks search and filters", () => {
-    it("always queries all tasks sorted by activity regardless of All tasks search, filters, or sort", async () => {
+  describe("History's remembered search", () => {
+    function rememberSearch(patch: HistorySearchPatch): void {
+      useHistorySearchStore.setState({
+        search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, patch),
+      });
+    }
+
+    it("asks History with the remembered search and sort, and again when they change", async () => {
+      rememberSearch({
+        query: "match",
+        sort: "oldest",
+        sortExplicit: true,
+      });
+      renderDrawer();
+
+      const input = await screen.findByRole("searchbox", {
+        name: "Search tasks",
+      });
+      expect(input.getAttribute("value")).toBe("match");
+      expect(screen.getByRole("button", { name: /^Sort: / })).toBeTruthy();
+      expect(testState.historyQuerySearches.at(-1)).toMatchObject({
+        query: "match",
+        sort: "oldest",
+        sortExplicit: true,
+      });
+
+      act(() => {
+        useHistorySearchStore.getState().update({
+          query: "another",
+          sort: "created-desc",
+        });
+      });
+
+      expect(testState.historyQuerySearches.at(-1)).toMatchObject({
+        query: "another",
+        sort: "created-desc",
+      });
+    });
+
+    it("keeps the order a narrowed list was answered in, with no running task lifted into it", async () => {
       testState.items = [
-        historyItem({
-          id: "older",
-          title: "Older task",
-          updatedAtMs: NOW_MS - DAY_MS,
-          recentAtMs: NOW_MS - HOUR_MS,
-        }),
+        historyItem({ id: "a", title: "listed", updatedAtMs: NOW_MS }),
       ];
       testState.workingEpicIds = new Set(["z"]);
       testState.backfillTasks = new Map([
-        [
-          "z",
-          backfillTask({
-            id: "z",
-            title: "running",
-            updatedAtMs: NOW_MS - 90 * DAY_MS,
-          }),
-        ],
+        ["z", backfillTask({ id: "z", title: "running", updatedAtMs: NOW_MS })],
       ]);
-      testState.activity = { z: "turn" };
-      useHistorySearchStore.setState({
-        search: patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
-          query: "match",
-          repos: ["acme/web"],
-          chatHosts: ["host-a"],
-          ownershipScopes: ["mine"],
-          labelNames: ["bug"],
-          sort: "oldest",
-          sortExplicit: true,
-        }),
-      });
-
+      rememberSearch({ query: "listed" });
       renderDrawer();
+
       const rows = await screen.findAllByTestId("mobile-nav-task-row");
 
-      expect(testState.historyQuerySearches.length).toBeGreaterThan(0);
-      for (const search of testState.historyQuerySearches) {
-        expect(search).toEqual(DEFAULT_HISTORY_SEARCH);
-      }
-      expect(rows.length).toBe(2);
-      expect(rows[0]?.textContent).toContain("running");
-      expect(rows[1]?.textContent).toContain("1h ago");
-      expect(rows[1]?.textContent).not.toContain("Yesterday");
-      expect(testState.backfillIdCalls.at(-1)).toContain("z");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.textContent).toContain("listed");
+    });
 
-      const callsBefore = testState.historyQuerySearches.length;
+    it.each([
+      { narrowing: "a search", patch: { query: "nothing like it" } },
+      { narrowing: "a filter", patch: { repos: ["acme/web"] } },
+    ])("says no tasks match when $narrowing leaves none", async (row) => {
+      rememberSearch(row.patch);
+      renderDrawer();
+
+      expect(await screen.findByText("No tasks match")).toBeTruthy();
+      expect(screen.queryByText("No tasks yet")).toBeNull();
+    });
+
+    it("marks the filter button only while filters narrow the list, with their count", async () => {
+      rememberSearch({ query: "match" });
+      renderDrawer();
+      const button = await screen.findByTestId("sidebar-task-history-filter");
+
+      expect(button.getAttribute("aria-label")).toBe("Filter");
+      expect(button.hasAttribute("data-filtered")).toBe(false);
+      expect(button.textContent).toBe("");
+
       act(() => {
         useHistorySearchStore.getState().update({
-          query: "another filter",
-          sort: "created-desc",
-          sortExplicit: true,
+          repos: ["acme/web"],
+          ownershipScopes: ["mine"],
         });
       });
-      // The drawer does not subscribe to the All tasks search store.
-      expect(testState.historyQuerySearches.length).toBe(callsBefore);
+
+      expect(button.getAttribute("aria-label")).toBe("Filter, 2 applied");
+      expect(button.hasAttribute("data-filtered")).toBe(true);
+      expect(button.textContent).toBe("2");
+    });
+
+    it("clears the filters from the filter surface, keeping the search and sort, and Done closes it", async () => {
+      rememberSearch({
+        query: "match",
+        sort: "oldest",
+        sortExplicit: true,
+        repos: ["acme/web"],
+        ownershipScopes: ["mine"],
+      });
+      renderDrawer();
+      expect(screen.queryByTestId("sidebar-task-history-filters")).toBeNull();
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Filter, 2 applied" }),
+      );
+      const filters = await screen.findByTestId("sidebar-task-history-filters");
+      expect(within(filters).getByText("Filter tasks")).toBeTruthy();
+      const clear = within(filters).getByRole("button", { name: "Clear" });
+
+      fireEvent.click(clear);
+
+      expect(useHistorySearchStore.getState().search).toMatchObject({
+        query: "match",
+        sort: "oldest",
+        sortExplicit: true,
+        repos: [],
+        ownershipScopes: [],
+      });
+      expect(clear.hasAttribute("disabled")).toBe(true);
+
+      fireEvent.click(within(filters).getByRole("button", { name: "Done" }));
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("sidebar-task-history-filters")).toBeNull();
+      });
+    });
+  });
+
+  describe("the task on screen", () => {
+    /** Tabs for tasks `a` and `b`, `b`'s in front. */
+    function openTwoTaskTabs(): void {
+      const refs = ["a", "b"].map((epicId): TabRef => {
+        useEpicCanvasStore
+          .getState()
+          .seedEpic(epicId, { tabId: `tab-${epicId}`, name: epicId }, []);
+        return { kind: "epic", id: `tab-${epicId}` };
+      });
+      useTabsStore.setState({
+        version: 2,
+        items: refs.map((ref) => ({ kind: "tab", id: tabItemId(ref), ref })),
+        activeItemId: tabItemId({ kind: "epic", id: "tab-b" }),
+        stripOrder: refs,
+        systemTabs: { history: null, settings: null },
+      });
+    }
+
+    it("marks its row and no other", async () => {
+      testState.items = ["a", "b", "c"].map((id) =>
+        historyItem({ id, title: id, updatedAtMs: NOW_MS }),
+      );
+      openTwoTaskTabs();
+      renderDrawer();
+
+      const rows = await screen.findAllByTestId("mobile-nav-task-row");
+
+      expect(
+        rows.map((row) => [
+          row.getAttribute("aria-pressed"),
+          row.hasAttribute("data-open-task"),
+        ]),
+      ).toEqual([
+        [null, false],
+        ["true", true],
+        [null, false],
+      ]);
     });
   });
 
