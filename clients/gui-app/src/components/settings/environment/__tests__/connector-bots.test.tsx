@@ -55,14 +55,16 @@ const ROW_LOOK: ChatAppearance = {
 function ConnectorBots(props: {
   readonly catalogueId: string;
   readonly bots: readonly ConnectorUsageBot[];
+  readonly more: number;
 }): ReactNode {
-  const { catalogueId, bots } = props;
+  const { catalogueId, bots, more } = props;
   const [open, setOpen] = useState(false);
   const usedBy = {
     environmentId: "env-a",
     installKey: "install-a",
     connectedBy: null,
     bots,
+    more,
   };
   return (
     <>
@@ -83,14 +85,16 @@ function ConnectorBots(props: {
   );
 }
 
-/** Renders the bots of a connector, opens the list and returns its Edit buttons. */
-async function openBots(
+async function renderBots(
   catalogueId: string,
   bots: readonly ConnectorUsageBot[],
-): Promise<readonly HTMLElement[]> {
+  more: number,
+): Promise<void> {
   const router = createRouter({
     routeTree: createRootRoute({
-      component: () => <ConnectorBots catalogueId={catalogueId} bots={bots} />,
+      component: () => (
+        <ConnectorBots catalogueId={catalogueId} bots={bots} more={more} />
+      ),
     }),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
@@ -100,6 +104,14 @@ async function openBots(
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+}
+
+/** Renders the bots of a connector, opens the list and returns its Edit buttons. */
+async function openBots(
+  catalogueId: string,
+  bots: readonly ConnectorUsageBot[],
+): Promise<readonly HTMLElement[]> {
+  await renderBots(catalogueId, bots, 0);
   await userEvent.click(
     screen.getByRole("button", {
       name: bots.length === 1 ? "1 bot" : `${bots.length} bots`,
@@ -174,6 +186,15 @@ describe("a connector's bots", () => {
     await userEvent.click(other);
     expect(useBotSettingsDialogStore.getState().target).toBe(target);
     expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+  });
+
+  it("counts the bots it can't name on the button, and says how many under the list", async () => {
+    await renderBots("teams", [BOT], 2);
+
+    await userEvent.click(screen.getByRole("button", { name: "3 bots" }));
+
+    expect(screen.getByText("2 more bots")).toBeDefined();
+    expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(1);
   });
 
   it("opens a non-channel connector's bot on the Triggers tab", async () => {

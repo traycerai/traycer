@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChannelRowMenu } from "@/components/task-bots/bot-channels/channel-row";
 import type { BotListeningPanelProps } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
+import { fullRowName } from "@/components/task-bots/bot-channels/listening/listening-names";
 import {
   settleBotListening,
   useBotSettingsDialogStore,
@@ -19,8 +20,16 @@ import {
 export function useBotListening(args: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  /** One of the Discord servers a bot is in. Null: all of the service. */
+  readonly installKey: string | null;
+  /** Discord keeps messages that mention no bot from Traycer. */
+  readonly mentionsOnly: boolean;
+  /** Opens when somebody asks for the service, where it has several rows. */
+  readonly first: boolean;
   /** Whether the bot is in the service; null while that loads. */
   readonly connected: boolean | null;
+  /** How many teams the bot is in. Null for a service without teams. */
+  readonly teams: number | null;
   readonly disabled: boolean;
   /** The levels show, and cannot be changed. */
   readonly locked: boolean;
@@ -29,24 +38,38 @@ export function useBotListening(args: {
 }): {
   readonly menu: ChannelRowMenu | null;
   readonly panel: BotListeningPanelProps | null;
+  /** Places where the bot hears everything, in the order the server gave them. */
+  readonly everythingIn: readonly string[];
+  readonly close: () => void;
 } {
-  const { bot, provider, connected } = args;
+  const { bot, provider, installKey, connected, first } = args;
   const requested = useBotSettingsDialogStore(
-    (state) => state.target?.listening === provider,
+    (state) => first && state.target?.listening === provider,
   );
   const [open, setOpen] = useState(requested);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (requested) settleBotListening();
   }, [requested]);
-  const places = useBotSetPlacesQuery(bot, provider, connected === true);
+  const places = useBotSetPlacesQuery(
+    bot,
+    provider,
+    installKey,
+    connected === true,
+  );
   const absent = connected === false || places.data === null;
+  // Asked for while the row was already here, say once it reconnected.
+  if (requested && !absent && !open) setOpen(true);
   // A service the bot leaves and joins again does not bring the panel back.
   if (absent && open) setOpen(false);
+  const close = () => setOpen(false);
   // Until the first answer nobody knows whether there is a list to open. A
   // read that failed has one, with its Retry.
   if (absent || connected === null || !places.isFetched)
-    return { menu: null, panel: null };
+    return { menu: null, panel: null, everythingIn: [], close };
+  const everythingIn = (places.data?.places ?? [])
+    .filter((row) => row.level === "everything")
+    .map(fullRowName);
   return {
     menu: {
       expanded: open,
@@ -58,10 +81,15 @@ export function useBotListening(args: {
       ? {
           bot,
           provider,
+          installKey,
+          mentionsOnly: args.mentionsOnly,
+          teams: args.teams,
           anchor,
           locked: args.locked,
-          onClose: () => setOpen(false),
+          onClose: close,
         }
       : null,
+    everythingIn,
+    close,
   };
 }

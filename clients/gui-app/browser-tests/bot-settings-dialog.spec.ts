@@ -759,7 +759,7 @@ test.describe("clamped and phone Slack channel submenu", () => {
 });
 
 test.describe("phone Channels list", () => {
-  test("gives the Discord switch and copy button touch targets of their own", async ({
+  test("gives the Teams switch and copy button touch targets of their own", async ({
     page,
   }) => {
     await page
@@ -779,8 +779,8 @@ test.describe("phone Channels list", () => {
       has: page.getByRole("tablist", { name: "Edit bot" }),
     });
     await editor.getByRole("tab", { name: "Channels" }).click();
-    const discord = editor.getByRole("switch", { name: "Discord" });
-    await expect(discord).toBeChecked();
+    const teams = editor.getByRole("switch", { name: "Teams" });
+    await expect(teams).toBeChecked();
 
     // Touch goes on only now: it hides the row menu the steps above press.
     const cdp = await page.context().newCDPSession(page);
@@ -798,14 +798,16 @@ test.describe("phone Channels list", () => {
 
     const dialogs = page.locator('[role="dialog"]');
     await expect(dialogs).toHaveCount(1);
-    const copy = editor.getByRole("button", { name: "Copy /traycer" });
+    const copy = editor.getByRole("button", {
+      name: "Copy @Traycer Release helper",
+    });
     await copy.scrollIntoViewIfNeeded();
     await expectTouchTarget(copy);
     await tapCorner(cdp, copy);
     await expect(editor.getByRole("button", { name: "Copied" })).toBeVisible();
     await expect(dialogs).toHaveCount(1);
 
-    const label = discord.locator("xpath=..");
+    const label = teams.locator("xpath=..");
     await expectTouchTarget(label);
     await tapCorner(cdp, label);
     // The tap reached the switch: its change is sent.

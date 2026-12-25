@@ -10,6 +10,10 @@ import {
 } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
+import {
+  TEAMS_OWN_APPS_USAGE_KEY,
+  type TeamsConnection,
+} from "@traycer/protocol/environment/connector-teams-app";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
@@ -25,6 +29,7 @@ export const HOST_ID = "connector-list-host";
 const ENVIRONMENT_PATH = `/api/v3/environments/${ENVIRONMENT_ID}/`;
 const GENERATION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PHASE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb";
+const TEAMS_CONNECTION = "connector-installs/teams/connection";
 const HOUR = 3_600_000;
 /** Who connected the services. */
 const CONNECTOR_USER = "u-1";
@@ -121,6 +126,11 @@ export function githubAccount(
   };
 }
 
+export const TEAMS_REQUEST = {
+  ask: "full",
+  link: "https://platform.traycer.ai/connect/teams/fixture",
+} as const;
+
 /** The environment as the server holds it. A scene moves it as the server would. */
 export class ConnectorListWorld {
   private readonly services = new Map<string, ServiceState>();
@@ -150,6 +160,8 @@ export class ConnectorListWorld {
   /** Whether one browser trip can collect a service's two approvals. */
   oneTrip = true;
   differs: string | null = null;
+  /** The connection of bots' own Teams apps. Null: a server without them. */
+  teams: TeamsConnection | null = null;
   readonly requests: string[] = [];
 
   constructor() {
@@ -368,19 +380,31 @@ export class ConnectorListWorld {
   usage(): ConnectorUsageResponse {
     return {
       environmentId: ENVIRONMENT_ID,
-      installs: [...this.bots].flatMap(([id, count]) =>
-        id === "webhook"
+      installs: [
+        ...[...this.bots].flatMap(([id, count]) =>
+          id === "webhook"
+            ? []
+            : [
+                {
+                  provider: EVENTS[id] ?? "github",
+                  installKey: this.installKey(id),
+                  ...(id in EVENTS && { ownershipGeneration: GENERATION }),
+                  connectedBy:
+                    this.connectedBy === null ? null : CONNECTOR_USER,
+                  ...this.countedBots(count),
+                },
+              ],
+        ),
+        ...(this.teams === null
           ? []
           : [
               {
-                provider: EVENTS[id] ?? "github",
-                installKey: this.installKey(id),
-                ...(id in EVENTS && { ownershipGeneration: GENERATION }),
-                connectedBy: this.connectedBy === null ? null : CONNECTOR_USER,
-                ...this.countedBots(count),
+                provider: "teams" as const,
+                installKey: TEAMS_OWN_APPS_USAGE_KEY,
+                ...this.countedBots(0),
               },
-            ],
-      ),
+            ]),
+      ],
       webhooks: this.countedBots(this.bots.get("webhook") ?? 0),
     };
   }
@@ -421,6 +445,7 @@ export class ConnectorListWorld {
     const route = pathname.slice(ENVIRONMENT_PATH.length);
     if (route.startsWith("connector-returns/"))
       return this.respondToReturn(route.split("/").slice(1), request);
+    if (route === TEAMS_CONNECTION) return this.respondToTeams(request);
     if (request.method === "GET") return this.read(route);
     this.requests.push(`${request.method} ${route}`);
     if (route === "mcp-servers") return this.saveServer(request.body);
@@ -458,6 +483,16 @@ export class ConnectorListWorld {
         revision: 1,
       });
     return new Promise(() => undefined);
+  }
+
+  /** A change of the connection is always the end of its request. */
+  private respondToTeams(
+    request: EnvironmentTransportRequest,
+  ): EnvironmentTransportAnswer {
+    if (this.teams === null) return { status: 404, text: "{}" };
+    if (request.method === "POST")
+      this.teams = { state: "not_connected", askName: null };
+    return jsonEnvironmentAnswer({ teams: this.teams });
   }
 
   /** An address with "oauth" in it signs in in the browser, any other not. */
@@ -863,6 +898,8 @@ export class ConnectorListWorld {
           (entry) => entry.signIn === "browser_fixed_client",
         ).map((entry) => entry.id),
         continuesToEvents: this.oneTrip,
+        discordBots: true,
+        teamsOwnApps: this.teams !== null,
       });
     const [subject, operation] = route;
     this.requests.push(operation);

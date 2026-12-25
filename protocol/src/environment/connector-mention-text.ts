@@ -26,15 +26,9 @@ export function connectorMentionText(mentionName: string): string | null {
   return prefix === null ? null : `${prefix}, …`;
 }
 
-/** What a person types to reach a bot in a chat channel. */
-export function connectorChatMentionText(
-  provider: "discord" | "teams",
-  mentionName: string,
-): string {
-  const name = normalizeConnectorMentionName(mentionName);
-  return provider === "teams"
-    ? `@Traycer ${name}`
-    : `/traycer, then pick ${name}`;
+/** What a person types to reach a bot in a Teams channel. */
+export function connectorTeamsMentionText(mentionName: string): string {
+  return `@Traycer ${normalizeConnectorMentionName(mentionName)}`;
 }
 
 export function matchesConnectorMention(

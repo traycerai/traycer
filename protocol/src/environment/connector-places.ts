@@ -27,6 +27,11 @@ export const connectorPlacesQuerySchema = lazySchema(() =>
      * every place the bot is in and every thread it follows.
      */
     view: z.enum(["set", "all"]),
+    /**
+     * Discord, where a bot can be in several servers: only this one's. A server
+     * that lists no Discord servers refuses it.
+     */
+    installKey: z.string().min(1).max(255).optional(),
     cursor: cursor.optional(),
   }),
 );
@@ -43,6 +48,11 @@ export const connectorPlaceRowSchema = lazySchema(() =>
     thread: identifier.nullable(),
     name: placeName,
     kind: outsidePlaceSchema.shape.kind,
+    /**
+     * What the service lists the place under, as a Teams channel's team. `name`
+     * is then the place's own name alone. Missing or null: under nothing.
+     */
+    group: placeName.nullable().optional(),
     /** A thread's own place, as shown. Null on a place. */
     inPlace: placeName.nullable(),
     level: listeningLevelSchema,

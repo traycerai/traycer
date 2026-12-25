@@ -33,6 +33,7 @@ import {
   connectorNamed,
   connectorsNamed,
   isTile,
+  listedConnectors,
 } from "./connector-list-test-support";
 
 // No service, category or address holds either word.
@@ -106,7 +107,7 @@ describe("searching Connectors by a workspace name", () => {
     {
       row: "a service with no tools",
       catalogueId: "teams",
-      name: "Microsoft Teams",
+      name: "Teams",
       listed: false,
       tools: null,
       shows: true,
@@ -291,4 +292,30 @@ describe("searching Connectors by a workspace name", () => {
       expect(sentryTile.hasAttribute("data-settings-anchor-flash")).toBe(true);
     });
   });
+});
+
+it("finds Teams under Microsoft's name", async () => {
+  const harness = mountEnvPage({
+    servers: () => [],
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({ servers: [] }),
+    services: () => ({
+      connectors: [
+        serviceWithWorkspace("teams", null, "disconnected"),
+        serviceWithWorkspace("discord", null, "disconnected"),
+      ],
+    }),
+  });
+  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+  await waitFor(() => connectorNamed("Teams"));
+
+  fireEvent.change(
+    screen.getByRole("searchbox", { name: "Search connectors" }),
+    {
+      target: { value: "microsoft" },
+    },
+  );
+
+  expect(listedConnectors()).toEqual({ rows: [], tiles: ["Teams"] });
 });

@@ -103,9 +103,12 @@ export function useSlackPage(hostId: string, botChatId: string): SlackPage {
       pressed.auth.currentAuthEra().identity === pressed.viewerId;
     let stop = (): void => undefined;
     let told = false;
+    let over = false;
     const tell = (end: SlackPageEnd, cancelledHere: boolean): void => {
-      if (told) return;
+      if (over) return;
       told = true;
+      // A retry keeps these callbacks, and may connect after a refusal.
+      over = end !== "attempt_failed";
       stop();
       if (end !== "attempt_failed")
         changeTripBots(environment, (bots) =>
@@ -136,7 +139,7 @@ export function useSlackPage(hostId: string, botChatId: string): SlackPage {
         tell(attempt === null ? "failed" : "attempt_failed", false),
       ended: tell,
     }).finally(() => {
-      if (returnView(key) === null) tell("failed", false);
+      if (!told && returnView(key) === null) tell("failed", false);
     });
   };
   return {

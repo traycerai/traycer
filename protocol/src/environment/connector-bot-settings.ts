@@ -27,6 +27,13 @@ export const connectorBotKeySchema = lazySchema(() =>
   }),
 );
 export type ConnectorBotKey = z.infer<typeof connectorBotKeySchema>;
+/**
+ * The one id authn knows a bot by. A client has it only from the server, and
+ * authn asks whose it is before it keeps it.
+ */
+export const connectorBotAddressSchema = lazySchema(() =>
+  z.string().min(1).max(36),
+);
 
 const proposalRef = lazySchema(() => z.string().trim().min(1).max(64));
 
@@ -370,21 +377,30 @@ const channelList = lazySchema(() =>
     ),
 );
 
+const channelsAnswer = lazySchema(() =>
+  z.object({
+    channels: channelList,
+    /**
+     * Whether the server would take this person's change to the bot's
+     * channels. Only a caller that names
+     * `CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY` is told; absent, only a
+     * refused write says so.
+     * It is also true for a bot whose computer was removed, where the server
+     * lets only turning a channel off through.
+     */
+    mayChange: z.boolean().optional(),
+  }),
+);
+
 /** An empty list means no platform is offered for this bot; at most one entry per platform otherwise. */
 export const botChannelsResponseSchema = lazySchema(() =>
-  z.strictObject({
-    channels: channelList,
-  }),
+  channelsAnswer.strict(),
 );
 /**
  * A variant's keys stay strict: a reader that dropped an unknown key could
  * turn a state this build does not know into one it does.
  */
-export const botChannelsResponseReaderSchema = lazySchema(() =>
-  z.object({
-    channels: channelList,
-  }),
-);
+export const botChannelsResponseReaderSchema = channelsAnswer;
 export type BotChannelsResponse = z.infer<typeof botChannelsResponseSchema>;
 
 /** Slack: enabling or renaming names the handle; disabling retires it with null. */
@@ -617,7 +633,10 @@ export const connectorStandingActionSchema = lazySchema(() =>
 export type ConnectorStandingAction = z.infer<
   typeof connectorStandingActionSchema
 >;
-/** The action that lets a bot set up its own triggers in a service. */
+/**
+ * The action that lets a bot set itself up in a service: its triggers there,
+ * and in Discord the servers it joins.
+ */
 export const CONNECTOR_SET_UP_ACTION = "set_up";
 /** That action's `label`, for every service. */
 export function connectorSetUpLabel(service: string): string {

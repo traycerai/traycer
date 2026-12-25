@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import {
-  isBotConnectorNotFound,
+  botConnectorRefusal,
   retryBotConnectorRead,
   sendBotConnectorRead,
   useBotConnectorViewer,
@@ -34,7 +34,7 @@ export function useEditableBots(
           });
           return bots;
         } catch (error) {
-          if (isBotConnectorNotFound(error)) return [];
+          if (botConnectorRefusal(error) === "not_found") return [];
           throw error;
         }
       },

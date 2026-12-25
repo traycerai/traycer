@@ -126,7 +126,9 @@ export function externalEventLines(event: ExternalEvent): {
 }
 
 /** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
-function outsidePlaceLabel(place: Pick<OutsidePlace, "kind" | "name">): string {
+export function outsidePlaceLabel(
+  place: Pick<OutsidePlace, "kind" | "name">,
+): string {
   return place.kind === "direct"
     ? "direct message"
     : connectorHeaderLabel(place.name);
@@ -180,6 +182,11 @@ export function externalNoteSentence(
       return {
         who: null,
         words: `${connectorProviderLabel(external.sender.provider)} paused messages from ${courierClockLabel(note.from)} to ${courierClockLabel(note.to)}. Mentions in between may be missing.`,
+      };
+    case "missed":
+      return {
+        who: null,
+        words: `I lost ${connectorProviderLabel(external.sender.provider)} from ${courierClockLabel(note.from)} to ${courierClockLabel(note.to)}. I’m answering what I missed now.`,
       };
     case "given_back":
       return {

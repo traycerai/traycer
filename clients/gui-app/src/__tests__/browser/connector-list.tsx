@@ -10,6 +10,7 @@ import {
   type ConnectorReturnDelivery,
 } from "@traycer-clients/shared/platform/connector-return";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import type { TeamsConnection } from "@traycer/protocol/environment/connector-teams-app";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
@@ -20,9 +21,11 @@ import {
   ConnectorListWorld,
   ENVIRONMENT_ID,
   HOST_ID,
+  TEAMS_REQUEST,
   githubAccount,
   type AttemptAnswer,
 } from "./connector-list-world";
+import { ConnectorListDiscord } from "./connector-list-discord";
 import { ConnectorPageHarness } from "./connector-page-harness";
 import { ConnectorPageRunner } from "./connector-page-runner";
 import { connectorReturnRunner } from "./connector-return-runner";
@@ -46,6 +49,10 @@ interface ConnectorListProbe {
   readonly connect: (id: string) => void;
   /** Ends it with the service's tools alone connected. */
   readonly finishTools: (id: string) => void;
+  /** What was asked of Discord's servers, without the reads. */
+  readonly discordCalls: () => readonly string[];
+  /** Fails every later call of this kind, until told otherwise. */
+  readonly failDiscord: (op: string | null) => void;
   readonly attempts: () => readonly string[];
   readonly deliver: (delivery: ConnectorReturnDelivery) => void;
   readonly rereadPage: () => Promise<void>;
@@ -62,6 +69,13 @@ declare global {
 const query = new URLSearchParams(window.location.search);
 const viewer = query.get("role") === "viewer";
 const world = new ConnectorListWorld();
+const discord = new ConnectorListDiscord();
+
+/** Linear and GitLab, which every Discord scene stands above. */
+function besideDiscord(): void {
+  world.connect("linear", "Acme", 3);
+  world.connect("gitlab", "acme", 3);
+}
 
 const ACME_OAUTH = {
   name: "Acme",
@@ -83,6 +97,21 @@ const ACME_FILES = {
   command: "npx",
   args: ["-y", "@acme/files-mcp"],
   authType: "NO_AUTH",
+} as const;
+
+/** Bots with apps of their own in Teams, beside two other connectors. */
+function teams(connection: TeamsConnection): void {
+  world.connect("linear", "Acme", 3);
+  world.connect("slack", "Acme", 1);
+  world.teams = connection;
+}
+
+const TEAMS_CONNECTED = {
+  state: "connected",
+  access: "full",
+  organization: "acme.com",
+  fullAsked: null,
+  signIn: null,
 } as const;
 
 /** Sentry waits for Acme's admin. The link ends `hours` from now. */
@@ -117,6 +146,19 @@ function listening(lastEvent: ConnectorUsageBot["lastEvent"]): void {
 
 /** What is connected, by the name the page's address gives. */
 const SCENES: Readonly<Record<string, () => void>> = {
+  teamsAsked: () =>
+    teams({ state: "asked", answer: "waiting", request: TEAMS_REQUEST }),
+  teamsFullAsked: () =>
+    teams({
+      ...TEAMS_CONNECTED,
+      access: "each",
+      fullAsked: { answer: "waiting", request: TEAMS_REQUEST },
+    }),
+  teamsSignInEnded: () =>
+    teams({
+      ...TEAMS_CONNECTED,
+      signIn: { reason: "ended", name: "Sam Lee", request: TEAMS_REQUEST },
+    }),
   empty: () => undefined,
   one: () => {
     world.connect("notion", null, 0);
@@ -239,6 +281,78 @@ const SCENES: Readonly<Record<string, () => void>> = {
   twoTrips: () => {
     world.oneTrip = false;
   },
+  discordNew: () => {
+    besideDiscord();
+    discord.served = true;
+  },
+  discordUnread: () => {
+    besideDiscord();
+    discord.fail("discord.servers");
+  },
+  discordBotsUnread: () => {
+    besideDiscord();
+    discord.served = true;
+    discord.fail("bots.list");
+  },
+  discordNoBots: () => {
+    besideDiscord();
+    discord.served = true;
+    discord.bots = [];
+  },
+  discordOne: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 1, {});
+  },
+  discordThree: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 3, {});
+    discord.account = { linked: true, name: "Sam Rivera" };
+  },
+  discordNoAccountName: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 3, {});
+    discord.account = { linked: true, name: null };
+  },
+  discordLongAccountName: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 3, {});
+    // Discord allows 32 letters.
+    discord.account = { linked: true, name: "W".repeat(32) };
+  },
+  discordTwoServers: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 2, {});
+    discord.join("Pixel Club", 1, {});
+  },
+  discordRemoved: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 3, {});
+    discord.lose("Acme HQ");
+  },
+  discordLeaving: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 3, {});
+    discord.slow = true;
+  },
+  discordReconnecting: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 3, {
+      reconnectingSince: "2026-12-25T11:02:00.000Z",
+    });
+  },
+  discordNameless: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 3, { answersAsTraycer: true });
+  },
+  discordNameTaken: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 1, {});
+    discord.refusal = "name_taken";
+  },
+  discordAdmin: () => {
+    besideDiscord();
+    discord.waitForAdmin();
+  },
   sentryAsked: () => askAdmin("sentry_admin_requested", 24),
   sentryLinkEnded: () => askAdmin("sentry_admin_link_ended", -1),
   sentryApproved: () => askAdmin("sentry_admin_approved", 0),
@@ -276,8 +390,13 @@ const base = new ConnectorPageRunner({
     displayName: "Sam's Mac",
     availability: "available",
   },
-  onRequest: (request) => world.respond(request),
-  answerBots: (request) => world.answerBots(request),
+  onRequest: (request) => discord.respond(request) ?? world.respond(request),
+  answerBots: (request) => {
+    const answered = discord.answer(request, ENVIRONMENT_ID);
+    return answered === null
+      ? world.answerBots(request)
+      : Promise.resolve(answered);
+  },
 });
 
 /** Where the attempts outlast the page, for `?back=` to find them. */
@@ -371,8 +490,13 @@ window.__connectorList = {
   requests: () => [...world.requests],
   opened: connectorReturn.opened,
   breakBrowser: connectorReturn.breakBrowser,
-  finish: (id, account, bots) => world.finish(id, account, bots),
+  finish: (id, account, bots) => {
+    if (id === "discord") discord.finish(account);
+    world.finish(id, account, bots);
+  },
   connect: (id) => world.connect(id, null, 0),
+  discordCalls: () => [...discord.calls],
+  failDiscord: (op) => discord.fail(op),
   finishTools: (id) => world.finishTools(id),
   attempts: connectorReturn.attempts,
   deliver: connectorReturn.deliver,

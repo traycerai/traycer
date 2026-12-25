@@ -6,6 +6,7 @@
 export const environmentMutationKeys = {
   connectorReturn: () => ["environment.connectorReturn"] as const,
   githubPersonUnlink: () => ["environment.githubPerson.unlink"] as const,
+  discordAccountUnlink: () => ["environment.discordAccount.unlink"] as const,
   setupRetry: () => ["environment.setup.retry"] as const,
   moveDiagnosticsExport: () => ["environment.move.diagnosticsExport"] as const,
   undo: () => ["environment.undo"] as const,
