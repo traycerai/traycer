@@ -1,4 +1,10 @@
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { sandboxHostEntryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { pickNewBotHost } from "@/lib/composer/new-bot-pick";
 import {
   computerDrafts,
   EMPTY_DOCUMENT,
@@ -10,10 +16,17 @@ import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import {
   resumePendingSandboxMessageReturn,
   returnPendingSandboxSend,
+  returnPendingSandboxSendToSandbox,
 } from "@/lib/sandboxes/pending-sandbox-send";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
+import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
+import {
+  surfaceHostKey,
+  useSurfaceHostSelectionStore,
+} from "@/stores/host/surface-host-selection-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   MESSAGE_CONTENT,
@@ -26,6 +39,7 @@ const HOST_ID = "host-a";
 beforeEach(() => {
   localStorage.clear();
   useNewConversationModalStore.getState().resetForTests();
+  useSurfaceHostSelectionStore.getState().resetForTests();
   useAuthStore
     .getState()
     .setSignedIn(
@@ -84,6 +98,127 @@ it("in a browser, keeps the message beside an empty draft listed last, and delet
     settings: picked,
   });
 });
+
+const HELD_SANDBOX = "sbx-held";
+const HOLD_MARK = surfaceHostKey("in-use", "draft:epic-1");
+const DESTINATION: ReturnedSandbox = {
+  target: {
+    kind: "existing",
+    hostId: "sbx-sent",
+    sandboxId: "sbx-sent-id",
+    name: "box",
+    configuration: { kind: "personal" },
+    verb: "resume",
+  },
+  clientRequestId: null,
+};
+const HELD = { hostId: HELD_SANDBOX, chosenBy: "hold" } as const;
+
+const boxNow = () =>
+  useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"];
+
+function hold(): void {
+  const drafts = useNewConversationModalStore.getState();
+  drafts.setSettings("epic-1", PICKED_SETTINGS);
+  drafts.setPlacedHost("epic-1", HELD);
+}
+
+function setFoldersAside(): void {
+  const drafts = useNewConversationModalStore.getState();
+  drafts.addResolvedFolders("epic-1", emptyLandingDraftWorkspaceSnapshot(), [
+    {
+      path: "/set/aside",
+      name: "aside",
+      repoIdentifier: null,
+      hostId: HOST_ID,
+    },
+  ]);
+  drafts.keepWorkspaceAside("epic-1");
+}
+
+it.each([
+  {
+    since: "a computer picked since",
+    arrange: () => {
+      useNewConversationModalStore
+        .getState()
+        .setSettings("epic-1", PICKED_SETTINGS);
+      pickNewBotHost("epic-1", HOST_ID);
+    },
+    destination: null,
+    placedHost: { hostId: HOST_ID, chosenBy: "person" },
+    folders: undefined,
+    mark: undefined,
+  },
+  {
+    since: "folders set aside since",
+    arrange: setFoldersAside,
+    destination: null,
+    placedHost: undefined,
+    folders: ["/set/aside"],
+    mark: undefined,
+  },
+  {
+    since: "a host held since, for a message with no sandbox to go to",
+    arrange: hold,
+    destination: null,
+    placedHost: HELD,
+    folders: undefined,
+    mark: HELD_SANDBOX,
+  },
+  {
+    since: "its own sandbox, and not a host held since",
+    arrange: hold,
+    destination: DESTINATION,
+    placedHost: undefined,
+    folders: undefined,
+    mark: undefined,
+  },
+])(
+  "in a browser, a returned message keeps $since",
+  async ({ arrange, destination, placedHost, folders, mark }) => {
+    const locks = installFakeWebLocks();
+    onTestFinished(() => locks.restore());
+    // Only a sandbox the directory lists is marked as in use.
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (hostId) =>
+          hostId === HELD_SANDBOX
+            ? sandboxHostEntryFixture(HELD_SANDBOX, "awake", false)
+            : null,
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+    onTestFinished(resetHostConnectionRegistryForTest);
+    usePendingSandboxSendStore.getState().add(pendingSend({ id: "send-1" }));
+    const owner = holdPendingSandboxSendOwnership("send-1");
+    onTestFinished(owner.release);
+    expect(await owner.ready).toBe(true);
+    arrange();
+    const marks = () =>
+      useSurfaceHostSelectionStore.getState().selections[HOLD_MARK];
+    if (arrange === hold) expect(marks()).toBe(HELD_SANDBOX);
+
+    if (destination === null) returnPendingSandboxSend("send-1");
+    else
+      returnPendingSandboxSendToSandbox("send-1", {
+        kind: "stage",
+        ...destination,
+      });
+    await resumePendingSandboxMessageReturn("send-1");
+
+    const box = boxNow();
+    expect(box?.content).toEqual(MESSAGE_CONTENT);
+    expect(box?.placedHost).toEqual(placedHost);
+    expect(box?.returnedSandbox).toEqual(
+      destination === null ? undefined : { ...destination, userId: "user-1" },
+    );
+    expect(box?.workspace).toBeNull();
+    expect(box?.keptWorkspace?.folders).toEqual(folders);
+    expect(marks()).toBe(mark);
+  },
+);
 
 const OTHER_TEXT = {
   type: "doc",

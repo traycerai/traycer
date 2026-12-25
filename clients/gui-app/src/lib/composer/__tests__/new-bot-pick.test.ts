@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { letGoOfStagedNewBotHost } from "@/lib/composer/new-bot-pick";
+import {
+  letGoOfStagedNewBotHost,
+  pickNewBotHost,
+} from "@/lib/composer/new-bot-pick";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -38,6 +42,25 @@ beforeEach(() => {
   const drafts = useNewConversationModalStore.getState();
   drafts.setContent(EPIC, TEXT_DOC);
   drafts.setPlacedHost(EPIC, { hostId: SLEEPING_SANDBOX, chosenBy: "person" });
+});
+
+describe("pickNewBotHost", () => {
+  it("keeps the pick with a draft that has only a model chosen, not with the task", () => {
+    useNewConversationModalStore.getState().resetForTests();
+    useNewConversationModalStore.getState().setSettings(EPIC, PICKED_SETTINGS);
+
+    pickNewBotHost(EPIC, OTHER_HOST);
+
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC]
+        ?.placedHost,
+    ).toEqual({ hostId: OTHER_HOST, chosenBy: "person" });
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey(EPIC)
+      ],
+    ).toBeUndefined();
+  });
 });
 
 describe("letGoOfStagedNewBotHost", () => {

@@ -80,7 +80,11 @@ export function returnBesidePick(
     ...(isFieldRecord(picked.placedHost) &&
     picked.placedHost.chosenBy === "person"
       ? { placedHost: picked.placedHost }
-      : { placedHost: placedHost ?? picked.placedHost, returnedSandbox }),
+      : {
+          placedHost:
+            placedHost ?? (returnedSandbox ? undefined : picked.placedHost),
+          returnedSandbox,
+        }),
     ...(follows === undefined ? {} : { accountFollowsDefault: follows }),
     selection: null,
     draftId: picked.draftId,

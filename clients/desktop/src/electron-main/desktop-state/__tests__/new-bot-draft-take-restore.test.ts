@@ -205,6 +205,82 @@ describe("putting a taken message back into a New bot box", () => {
     });
   });
 
+  const ownHost = { hostId: "picked-host", chosenBy: "person" };
+  const heldHost = { hostId: "held-host", chosenBy: "hold" };
+  const sentHost = { hostId: "sent-host", chosenBy: "person" };
+  const returnedSandbox = {
+    target: { kind: "existing", hostId: "sent-sandbox" },
+    clientRequestId: null,
+    userId: "acct-a",
+  };
+  const setAside = { folders: ["/set-aside"] };
+
+  it.each([
+    {
+      keeps: "the host the person picked, and not where the message was going",
+      picked: { placedHost: ownHost },
+      sent: { placedHost: sentHost, returnedSandbox },
+      kept: { placedHost: ownHost },
+    },
+    {
+      keeps: "where the message was going, over a held host",
+      picked: { placedHost: heldHost },
+      sent: { placedHost: sentHost, returnedSandbox },
+      kept: { placedHost: sentHost, returnedSandbox },
+    },
+    {
+      keeps: "the message's sandbox alone, and not a held host",
+      picked: { placedHost: heldHost },
+      sent: { returnedSandbox },
+      kept: { returnedSandbox },
+    },
+    {
+      keeps: "a held host when the message names none",
+      picked: { placedHost: heldHost },
+      sent: {},
+      kept: { placedHost: heldHost },
+    },
+    {
+      keeps: "folders set aside, and not the message's folders",
+      picked: { workspace: null, keptWorkspace: setAside },
+      sent: { workspace: sentChoices.workspace },
+      kept: { workspace: null, keptWorkspace: setAside },
+    },
+    {
+      keeps: "the message's folders, set aside or not, when none was picked",
+      picked: { settings: pickedChoices.settings, workspace: null },
+      sent: { workspace: sentChoices.workspace, keptWorkspace: setAside },
+      kept: { workspace: sentChoices.workspace, keptWorkspace: setAside },
+    },
+  ])("keeps $keeps", async ({ picked, sent, kept }) => {
+    await saveBox(boxRow(PICKED_HERE, picked));
+
+    expect(
+      service.restoreChatDraftTake(
+        {
+          ...take,
+          submitted: JSON.stringify({
+            draftId: "submitted",
+            content: typed("the sent message"),
+            settings: sentChoices.settings,
+            ...sent,
+          }),
+        },
+        false,
+      ),
+    ).toBe(true);
+
+    const box = await savedBox();
+    if (!isFieldRecord(box)) throw new Error("expected a saved draft");
+    expect(box.content).toEqual(typed("the sent message"));
+    expect({
+      placedHost: box.placedHost,
+      returnedSandbox: box.returnedSandbox,
+      workspace: box.workspace,
+      keptWorkspace: box.keptWorkspace,
+    }).toEqual(kept);
+  });
+
   it.each([
     { holding: "text", row: { content: typed("another draft") } },
     { holding: "captures", row: { captures: { userId: "acct-a" } } },
