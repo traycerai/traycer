@@ -47,6 +47,7 @@ import {
   type BotChannelUpdate,
 } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
 import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
+import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
 import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
 import {
   useSlackChannelOptionsQuery,
@@ -334,6 +335,8 @@ export function useBotChannelsForm(args: {
   const slack = connectedSlack(channels.data);
   const installKey = slack?.installKey ?? null;
   const bindings = useSlackChannelBindingsQuery(bot, installKey);
+  // Not found offers no Retry, so coming back is what reads them again.
+  useReadOnReturn(bindings.refetch, isBotConnectorNotFound(bindings.error));
   const options = useSlackChannelOptionsQuery(bot, installKey);
 
   const {

@@ -6,6 +6,7 @@ import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   botConnectorReadsOf,
+  isBotConnectorNotFound,
   isBotConnectorOutage,
   refreshBotConnectorReads,
   retryBotConnectorRead,
@@ -13,6 +14,7 @@ import {
   useBotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
@@ -144,6 +146,12 @@ function useMentionReads(bot: ConnectorBotKey) {
       },
     }),
   );
+  // Not found offers no Retry, so coming back is what reads these again.
+  useReadOnReturn(
+    descriptors.refetch,
+    isBotConnectorNotFound(descriptors.error),
+  );
+  useReadOnReturn(mentions.refetch, isBotConnectorNotFound(mentions.error));
   const rows =
     descriptors.isSuccess && supported && mentions.isSuccess
       ? mentionServices(descriptors.data.providers, mentions.data)

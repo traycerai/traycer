@@ -12,6 +12,7 @@ import type {
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   addTile,
+  binding,
   BOT,
   chatMention,
   connectRequests,
@@ -1126,6 +1127,54 @@ describe.each([
     expect(screen.queryByRole("region", { name: "Channels" })).toBeNull();
     expect(telegramTile()).toBeNull();
     expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+  });
+});
+
+describe("an editor whose bot was once not found", () => {
+  const NOT_FOUND = { kind: "not_found" } as const;
+
+  it.each([
+    ["from the start", true],
+    ["after it had loaded", false],
+  ])("has every row again on return, %s", async (_name, fromTheStart) => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [
+        binding("b1", "channel:C1", [{ kind: "mention", parameters: {} }]),
+      ],
+      descriptors: [GITHUB_DESCRIPTOR],
+      mentions: [GITHUB_CHOICE],
+    });
+    const refuse = (failure: typeof NOT_FOUND | null): void => {
+      server.state.channelsFailure = failure;
+      server.state.bindingsFailure = failure;
+      server.state.descriptorsFailure = failure;
+      server.state.mentionsFailure = failure;
+    };
+    if (fromTheStart) refuse(NOT_FOUND);
+    const { queryClient } = mount(server, EDITABLE);
+    if (!fromTheStart) {
+      await screen.findByRole("switch", { name: "GitHub" });
+      await idle(queryClient);
+      refuse(NOT_FOUND);
+      await act(() => queryClient.invalidateQueries());
+    }
+    await screen.findByText("channels failed");
+    await idle(queryClient);
+    expect(screen.queryByRole("switch")).toBeNull();
+
+    refuse(null);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(await screen.findByRole("switch", { name: "GitHub" })).toBeTruthy();
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Slack" }));
+    expect(
+      await screen.findByRole("button", { name: /^Starts on for #general:/ }),
+    ).toBeTruthy();
   });
 });
 
