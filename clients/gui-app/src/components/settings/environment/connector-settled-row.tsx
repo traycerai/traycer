@@ -333,7 +333,7 @@ function SettledRow(
   const { listing, page, toolsServer } = props;
   const { service, catalogueId, name } = listing;
   const bots = connectorBots(service, page.usage);
-  const [open, setOpen] = useRowPanel(bots);
+  const [open, setOpen] = useRowPanel(bots, page.usage);
   const { difference, addToTeam } = rowExtras(listing, page);
   // A connector that is off still offers Tools; its panel says none are listed.
   const hasTools = toolsServer !== null;

@@ -886,7 +886,7 @@ function EnvironmentMcpServers({
     services.isSuccess,
     environmentId,
   );
-  const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
+  const usage = useConnectorUsageQuery(usageEnvId, services.isAwaited);
   const slack = useSlackServiceQuery(usageEnvId);
   const github = useGithubConnect(
     services,
@@ -1397,11 +1397,7 @@ function EnvironmentMcpServers({
       disconnect={disconnect}
       onCloseDisconnect={() => setDisconnect(null)}
       adding={adding}
-      offered={offeredServices(
-        listings,
-        github,
-        githubServers.managed.length + githubServers.legacy.length,
-      )}
+      offered={offeredServices(listings, github, githubServers.legacy.length)}
       onConnect={connectFromForm}
       onAdded={(switchedOn, name) => {
         setIssue(
@@ -1601,7 +1597,7 @@ function useVisitReady(
   return (
     matches &&
     services.isSuccess &&
-    !services.isFetching &&
+    !services.isAwaited &&
     services.answer !== null &&
     services.answer.sequence !== arrival.sequence &&
     services.isViewAllowed()

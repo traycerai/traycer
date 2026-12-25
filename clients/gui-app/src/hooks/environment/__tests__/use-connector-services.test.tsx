@@ -2,7 +2,7 @@ import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type {
   ConnectorServiceActionSnapshot,
@@ -12,6 +12,8 @@ import {
   captureConnectorServicesContinuation,
   useConnectorServices,
 } from "../use-connector-services";
+import { WAITING_ACCOUNT } from "@/components/settings/environment/__tests__/environment-connectors-github-test-support";
+import { githubRow } from "@/components/settings/environment/__tests__/environment-connectors-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createOwnEnvironmentAuthRuntime,
@@ -139,6 +141,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   queryClient.clear();
   transport.restore();
@@ -656,5 +659,33 @@ describe("useConnectorServices", () => {
     await waitFor(() => expect(result.current.accessRefused).toBe(true));
     expect(result.current.isViewAllowed()).toBe(false);
     expect(captureSignedIn()).toBeNull();
+  });
+
+  it("reads once a minute for two views of one environment", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // A second view takes the answer the first one has.
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+    });
+    route = (url, method) =>
+      url.pathname === CONNECTOR_PATH && method === "GET"
+        ? jsonResponse(200, {
+            connectors: [githubRow([WAITING_ACCOUNT], false)],
+          })
+        : undefined;
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const view = () =>
+      renderHook(() => useConnectorServices(ENVIRONMENT_ID), { wrapper });
+    const first = view();
+    await waitFor(() => expect(first.result.current.data).toBeDefined());
+
+    await pass(30_000);
+    view();
+    await pass(35_000);
+    expect(connectorRequests()).toHaveLength(2);
+    await pass(60_000);
+    expect(connectorRequests()).toHaveLength(3);
+    await pass(60_000);
+    expect(connectorRequests()).toHaveLength(4);
   });
 });

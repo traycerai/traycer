@@ -6,7 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   WIRE_PHASE_ID,
   wireEnvelope,
@@ -588,5 +588,27 @@ describe("connecting in the row", () => {
     within(row).getByRole("button", { name: "Try again" });
     await user.click(within(row).getByRole("button", { name: "Dismiss" }));
     await addPress();
+  });
+});
+
+describe("a row left open while its request waits", () => {
+  it("stands connected, with the bot's name, within a minute of the owner's approval", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      world.state.accounts = [WAITING];
+      const server = githubServer([], {});
+      world.mount(server, {});
+      await rowSaying("Waiting for a GitHub owner");
+
+      world.state.accounts = [ACME];
+      server.state.descriptors = [descriptor([ACME])];
+      server.state.mentions = [onGithub([ACME])];
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+      await rowSaying(ADDRESS);
+      expect(screen.queryByText("Waiting for a GitHub owner")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -959,6 +959,23 @@ export function githubStandsConnected(
 }
 
 /**
+ * Whether the account's request goes on. Its owner answers on GitHub, so while
+ * one does, the accounts are read again every `GITHUB_REQUEST_REREAD_MS`.
+ */
+export function githubRequestGoesOn({
+  status,
+  reason,
+}: Pick<GithubConnectorAccount, "status" | "reason">): boolean {
+  return (
+    status === "awaiting_approval" &&
+    reason !== "declined" &&
+    reason !== "installed_not_connected"
+  );
+}
+
+export const GITHUB_REQUEST_REREAD_MS = 60_000;
+
+/**
  * What the button on an account's own line does: start with that account, or
  * open its page on GitHub, where an owner can lift a suspension. Null: no
  * button.

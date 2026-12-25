@@ -1,4 +1,4 @@
-import type { QueryClient, QueryFilters } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import {
   closeGithubAccounts,
   connectGithubAccount,
@@ -39,10 +39,7 @@ import {
   type GithubAccountToConnect,
   type GithubListAsker,
 } from "@/stores/settings/github-accounts-store";
-import { environmentQueryKeys } from "@/lib/query-keys";
-import { invalidateConfigurationReads } from "./environment-host-list-key";
-import { connectorServicesScopeKey } from "./use-connector-services";
-import { invalidateBotConnectorSettings } from "./use-direct-connector-action";
+import { rereadGithub } from "./github-reread";
 
 /** The sign-in and environment a GitHub operation belongs to, view or no view. */
 export interface GithubOperationScope {
@@ -50,32 +47,6 @@ export interface GithubOperationScope {
   readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
   readonly viewerId: string;
-}
-
-async function reread(client: QueryClient, scope: QueryFilters): Promise<void> {
-  await client.cancelQueries(scope);
-  await client.invalidateQueries(scope);
-}
-
-/** Reads GitHub's row again, and with `changed` everything that rests on it. */
-export async function rereadGithub(
-  { client, environmentId, viewerId }: GithubOperationScope,
-  changed: boolean,
-): Promise<void> {
-  invalidateConfigurationReads(client, environmentId, [
-    "environment.configuration.mcpServers.list",
-    "environment.configuration.items",
-  ]);
-  if (changed) {
-    void invalidateBotConnectorSettings(client);
-    void reread(client, { queryKey: ["auth", "sandbox-grants"] });
-    void reread(client, {
-      queryKey: environmentQueryKeys.githubAccounts(environmentId, viewerId),
-    });
-  }
-  await reread(client, {
-    queryKey: connectorServicesScopeKey(environmentId, viewerId),
-  });
 }
 
 function refusedCode(error: unknown): string {

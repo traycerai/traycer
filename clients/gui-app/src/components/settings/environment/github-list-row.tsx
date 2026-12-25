@@ -31,6 +31,7 @@ import {
   connectorBots,
   connectorConfigured,
   connectorSwitchedOff,
+  githubToolsAlone,
   hasGithubTools,
 } from "./connector-list-model";
 import {
@@ -70,13 +71,8 @@ export function GithubListRow(
   const { page, connection, managed, legacy } = props;
   const accounts = connection.row?.github.accounts ?? [];
   const { listed, added } = githubConnectLines(accounts, connection.connects);
-  // Tools stay reachable while the accounts themselves can't be read.
-  const unmatched = managed.filter(
-    (server) =>
-      !accounts.some((account) => account.toolsServerId === server.serverId),
-  );
-  const lines =
-    accounts.length + added.length + unmatched.length + legacy.length;
+  const alone = githubToolsAlone(connection, managed);
+  const lines = accounts.length + added.length + alone.length + legacy.length;
   return (
     <>
       <GithubHead
@@ -107,7 +103,7 @@ export function GithubListRow(
               connect={connect}
             />
           ))}
-          {unmatched.map((server) => (
+          {alone.map((server) => (
             <GithubToolsLine
               key={server.serverId}
               page={page}
@@ -182,7 +178,7 @@ function GithubSettledHead(props: GithubHeadProps): ReactNode {
   const { page, connection } = props;
   const { disconnecting } = connection;
   const bots = connectorBots(connection.row, page.usage);
-  const [open, setOpen] = useRowPanel(bots);
+  const [open, setOpen] = useRowPanel(bots, page.usage);
   const github = connection.row?.github;
   const accounts = github?.accounts ?? [];
   // An account on its way out no longer counts.
@@ -346,7 +342,7 @@ function GithubUserMenu(props: {
   );
 }
 
-/** An account's tools while the account itself isn't in the row. */
+/** An account's tools while the accounts themselves can't be read. */
 function GithubToolsLine(props: {
   readonly page: ConnectorRowPage;
   readonly server: ConfigurationConnectorServer;

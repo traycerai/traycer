@@ -34,6 +34,7 @@ import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import {
   connectorConfigured,
   connectorSwitchedOff,
+  githubToolsAlone,
   matchesSearch,
   slackStanding,
   type ConnectorListing,
@@ -485,11 +486,13 @@ function githubConnected(
 
 function githubWords(
   accounts: readonly GithubConnectorAccount[],
-  { managed, legacy }: GithubListing,
+  { connection, managed, legacy }: GithubListing,
 ): readonly string[] {
   return [
     ...accounts.map((account) => account.accountLogin ?? ""),
-    ...managed.map((server) => server.managedGithub?.accountLogin ?? ""),
+    ...githubToolsAlone(connection, managed).map(
+      (server) => server.managedGithub?.accountLogin ?? "",
+    ),
     ...legacy.flatMap((server) => [server.name, connectorAddress(server)]),
   ];
 }
@@ -502,7 +505,8 @@ function githubEntry(
   const { row } = connection;
   const accounts = row?.github.accounts ?? [];
   const attempted = githubAttempted(connection);
-  const holds = accounts.length + managed.length + legacy.length > 0;
+  const alone = githubToolsAlone(connection, managed);
+  const holds = accounts.length + alone.length + legacy.length > 0;
   if (!github.hasService && !holds && !attempted) return null;
   const connected = githubConnected(accounts, github);
   const category = serviceCategory(GITHUB);
