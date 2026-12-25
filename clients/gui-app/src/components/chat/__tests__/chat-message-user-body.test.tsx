@@ -3349,6 +3349,49 @@ describe("<UserMessageBody /> a message from a place outside", () => {
         .some((found) => head?.contains(found) !== true),
     ).toBe(words);
   });
+
+  const ISSUE_THREAD: typeof PLACE = {
+    ...PLACE,
+    name: "KAN project",
+    kind: "project",
+    thread: "10042",
+    threadTitle: "KAN-12 Checkout is down",
+    threadReference: "KAN-12",
+  };
+
+  it.each<{
+    readonly note: NonNullable<
+      NonNullable<ChatMessageModel["externalMessage"]>["note"]
+    >;
+    readonly line: string;
+  }>([
+    {
+      note: { kind: "edited" },
+      line: "Priya Shah edited a message in KAN-12",
+    },
+    {
+      note: { kind: "deleted" },
+      line: "Priya Shah deleted a message in KAN-12",
+    },
+    {
+      note: { kind: "reaction", emoji: "👍", removed: false },
+      line: "Priya Shah reacted 👍 to the bot’s post in KAN-12",
+    },
+    {
+      note: { kind: "press", label: "Ship it" },
+      line: "Priya Shah pressed “Ship it” in KAN-12",
+    },
+    {
+      note: { kind: "stopped" },
+      line: "Priya Shah stopped the thread in KAN-12",
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      line: "Priya Shah set “KAN-12 Checkout is down” in KAN project to Everything",
+    },
+  ])("names the thread's short name: $line", ({ note, line }) => {
+    expect(headLine(outsideMessage({ note, place: ISSUE_THREAD }))).toBe(line);
+  });
 });
 
 describe("<ChatMessage /> delivery status in the sender overline", () => {

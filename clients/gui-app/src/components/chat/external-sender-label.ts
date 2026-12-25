@@ -227,20 +227,20 @@ export function externalNoteSentence(
       return {
         who,
         words: note.removed
-          ? `removed ${note.emoji} from ${botName}’s post${inPlace(place)}`
-          : `reacted ${note.emoji} to ${botName}’s post${inPlace(place)}`,
+          ? `removed ${note.emoji} from ${botName}’s post${inThread(place)}`
+          : `reacted ${note.emoji} to ${botName}’s post${inThread(place)}`,
       };
     case "press": {
       const label = connectorHeaderLabel(note.label);
       const button = label.length === 0 ? "a button" : `“${label}”`;
-      return { who, words: `pressed ${button}${inPlace(place)}` };
+      return { who, words: `pressed ${button}${inThread(place)}` };
     }
     case "added":
       return { who, words: `added ${botName} to ${heardPlace(place)}` };
     case "removed":
       return { who, words: `removed ${botName} from ${heardPlace(place)}` };
     case "stopped":
-      return { who, words: `stopped the thread${inPlace(place)}` };
+      return { who, words: `stopped the thread${inThread(place)}` };
     case "level":
       return { who, words: levelWords(note, place) };
   }
@@ -264,10 +264,19 @@ function inPlace(
   return ` in ${placeName(outsidePlaceLabel(place), place.kind)}`;
 }
 
+/**
+ * Where a line about one message or thread says it was: the thread's short name,
+ * " in KAN-12", where its service has one, else the place.
+ */
+function inThread(place: ExternalMessagePlace | undefined): string {
+  const reference = place === undefined ? "" : threadReferenceLabel(place);
+  return reference.length > 0 ? ` in ${reference}` : inPlace(place);
+}
+
 function messageIn(place: ExternalMessagePlace | undefined): string {
   return place?.kind === "direct"
     ? "a direct message"
-    : `a message${inPlace(place)}`;
+    : `a message${inThread(place)}`;
 }
 
 /** What came in where a bot hears everything: "214 posts in 24 h". */
