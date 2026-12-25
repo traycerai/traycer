@@ -89,10 +89,16 @@ const MENTIONED_GITHUB = {
   installs: [GITHUB_DESCRIPTOR.installs[0]],
 };
 
-// Slack's own page, which needs the host runtime this window does not mount.
+// The services' own pages, which need the host runtime this window does not
+// mount.
 vi.mock(
   "@/hooks/bot-connectors/use-slack-page",
   () => import("@/components/task-bots/bot-channels/__tests__/slack-page-mock"),
+);
+vi.mock(
+  "@/hooks/bot-connectors/use-discord-page",
+  () =>
+    import("@/components/task-bots/bot-channels/__tests__/discord-page-mock"),
 );
 
 vi.mock(

@@ -9,6 +9,10 @@ import type {
   ConnectorReturnStore,
 } from "@traycer-clients/shared/platform/connector-return";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import {
+  LINEAR_ADMIN_NEEDED,
+  LINEAR_NO_TEAMS,
+} from "@traycer/protocol/environment/connector-installs";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
@@ -55,6 +59,10 @@ type ProposalScene =
   | "phone-chat"
   | "linear-chat-1"
   | "linear-chat-waiting"
+  | "linear-chat-admin"
+  | "linear-chat-admin-reading"
+  | "linear-chat-no-teams"
+  | "linear-chat-no-teams-reading"
   | "github-chat-1"
   | "github-chat-waiting";
 
@@ -128,15 +136,25 @@ function buildWorld(scene: ProposalScene): {
     case "chat-viewer":
       role = "viewer";
       break;
-    case "chat-reading":
-      world.hold(LIST_READ);
-      break;
     case "chat-reading-ended":
       world.endSentryApproval("Acme", 0);
       world.hold(LIST_READ);
       break;
     case "chat-2":
       world.connect("sentry", "Acme", 1);
+      break;
+    case "linear-chat-admin":
+    case "linear-chat-admin-reading":
+      world.change("linear", {
+        events: "awaiting_approval",
+        reason: LINEAR_ADMIN_NEEDED,
+        account: "Acme",
+      });
+      break;
+    case "linear-chat-no-teams":
+    case "linear-chat-no-teams-reading":
+      world.connect("linear", "Acme", 1);
+      world.change("linear", { reason: LINEAR_NO_TEAMS });
       break;
     case "chat-code":
       world.answer("preview", {
@@ -147,6 +165,7 @@ function buildWorld(scene: ProposalScene): {
     default:
       break;
   }
+  if (scene.endsWith("-reading")) world.hold(LIST_READ);
   return { world, role };
 }
 

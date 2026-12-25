@@ -7,7 +7,7 @@ import {
   levelLabel,
 } from "@/components/task-bots/bot-channels/listening/listening-levels";
 import { ignoreTypedLetter } from "@/components/task-bots/ignore-typed-letter";
-import { rowName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import { fullRowName } from "@/components/task-bots/bot-channels/listening/listening-names";
 import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import {
   Select,
@@ -35,20 +35,32 @@ function failureText(error: Error): string {
 export function ListeningLevelSelect(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  readonly installKey: string | null;
+  /** Discord keeps messages that mention no bot from Traycer. */
+  readonly mentionsOnly: boolean;
   readonly row: ConnectorPlaceRow;
   readonly offered: readonly ListeningLevel[];
   readonly locked: boolean;
 }): ReactNode {
-  const { row } = props;
+  const { mentionsOnly, row } = props;
   const words = listeningWords(props.provider);
   const phone = useBotEditorSheet();
-  const save = useBotPlaceLevelSave(props.bot, props.provider, row);
+  const save = useBotPlaceLevelSave(
+    props.bot,
+    props.provider,
+    props.installKey,
+    row,
+  );
   // Holds the level being saved, which is drawn until its save has settled.
   const slot = useWriteSlot<ListeningLevel>();
   const [open, setOpen] = useState(false);
   const saving = slot.holder !== null;
   const level = slot.holder ?? row.level;
-  const choices = levelChoices(props.offered, row.level);
+  const choices = levelChoices(
+    // Named all the same, with the reason it is off.
+    mentionsOnly ? ["everything", "mentions"] : props.offered,
+    row.level,
+  );
   function pick(value: string): void {
     const picked = choices.find((choice) => choice === value);
     if (picked === undefined) return;
@@ -70,7 +82,7 @@ export function ListeningLevelSelect(props: {
       >
         <SelectTrigger
           size={phone ? "sm" : "xs"}
-          aria-label={`What it hears in ${rowName(row, words)}`}
+          aria-label={`What it hears in ${fullRowName(row, words)}`}
           // Not `disabled`, which would drop the focus of whoever just picked.
           aria-disabled={saving}
           className="shrink-0 pointer-coarse:min-h-11"
@@ -79,11 +91,20 @@ export function ListeningLevelSelect(props: {
           <SelectValue />
         </SelectTrigger>
         <SelectContent align="end">
-          {choices.map((choice) => (
-            <SelectItem key={choice} value={choice}>
-              {levelLabel(words, row, choice)}
-            </SelectItem>
-          ))}
+          {choices.map((choice) =>
+            mentionsOnly && choice !== "mentions" ? (
+              <SelectItem key={choice} value={choice} align="start" disabled>
+                <span className="flex flex-col">
+                  {levelLabel(words, row, choice)}
+                  <span className="text-ui-xs">Not allowed by Discord</span>
+                </span>
+              </SelectItem>
+            ) : (
+              <SelectItem key={choice} value={choice}>
+                {levelLabel(words, row, choice)}
+              </SelectItem>
+            ),
+          )}
         </SelectContent>
       </Select>
       {save.isError && !saving && save.variables !== row.level ? (

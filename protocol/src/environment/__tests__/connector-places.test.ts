@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  connectorPlaceRowSchema,
   connectorPlacesQuerySchema,
   connectorPlacesResponseReaderSchema,
   connectorPlaceWriteSchema,
@@ -73,6 +74,18 @@ describe("reading a bot's places", () => {
     };
 
     expect(connectorPlacesResponseReaderSchema.parse(answer)).toEqual(answer);
+  });
+
+  it("keeps the group of a place that the service lists under one", () => {
+    const answer = {
+      ...ANSWER,
+      places: [{ ...ROW, name: "General", group: "Engineering" }],
+    };
+
+    expect(connectorPlacesResponseReaderSchema.parse(answer)).toEqual(answer);
+    expect(connectorPlaceRowSchema.parse(answer.places[0])).toEqual(
+      answer.places[0],
+    );
   });
 
   it("keeps a row whose setBy it cannot read, as set by nobody", () => {

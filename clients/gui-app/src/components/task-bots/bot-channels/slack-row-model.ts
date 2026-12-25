@@ -322,15 +322,17 @@ function stillOpen(
 /** Whom to ask where this person can't connect the service or add the bot. */
 export function whomToAsk(
   { account, canEdit, reconnect, whoCanConnect }: ChatService,
-  name: "Slack" | "Linear",
+  serviceName: string,
 ): string | null {
   if (canEdit === false) {
     if (whoCanConnect === null)
-      return `Ask a team admin to let you add it to ${name}.`;
+      return `Ask a team admin to let you add it to ${serviceName}.`;
     if (account !== null && !reconnect)
-      return `${whoCanConnect} can let you add it to ${name}.`;
+      return `${whoCanConnect} can let you add it to ${serviceName}.`;
   }
-  return whoCanConnect === null ? null : `${whoCanConnect} can connect ${name}`;
+  return whoCanConnect === null
+    ? null
+    : `${whoCanConnect} can connect ${serviceName}`;
 }
 
 /** What has to happen first, by somebody else or in Slack, to add this bot. */
@@ -345,9 +347,34 @@ export function needsConnection(
     : null;
 }
 
-/** For somebody who only looks: the line without anything to press. */
-function readOnly(state: SlackRowState): SlackRowState {
-  return { ...row(state.status, [], null), attempt: null };
+/** Whether a press on Slack adds the bot, or tells whom to ask for that. */
+export function slackPressLeadsOn(
+  canEdit: boolean,
+  service: ChatService | null,
+): boolean {
+  return (
+    canEdit ||
+    (service !== null &&
+      (service.whoCanConnect !== null || service.canEdit === false))
+  );
+}
+
+/**
+ * For somebody who may not change the bot: the line, and whom to ask. What is
+ * left to press writes nothing.
+ */
+function readOnly(
+  state: SlackRowState,
+  { asked, service }: SlackRowFacts,
+): SlackRowState {
+  const tellsWhom = slackPressLeadsOn(false, service);
+  return row(
+    state.status,
+    state.buttons.filter(
+      ({ press }) => press === "copy_request" || (press === "add" && tellsWhom),
+    ),
+    asked ? "Dismiss" : null,
+  );
 }
 
 /** For a bot's owner whom the server refuses every change. */
@@ -379,7 +406,7 @@ export function slackRowState(facts: SlackRowFacts): SlackRowState | null {
   if (app.state === "connected") return inSlack(app.name, facts);
   if (facts.service?.canEdit === false) return withoutRight(app, facts);
   const state = outsideSlack(app, facts);
-  return state === null || facts.canEdit ? state : readOnly(state);
+  return state === null || facts.canEdit ? state : readOnly(state, facts);
 }
 
 /** A press or an add under way, and a Cancel of it that did not go through. */

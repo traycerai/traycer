@@ -74,10 +74,10 @@ import {
   type EpicShareableTeam,
 } from "@/stores/auth/auth-store";
 
-// The mounted runtime only opens a link to take a team's page; no tile is needed.
+// No tile is needed: a card's link and the mounted runtime's go to `openLink`.
 vi.mock("@/lib/links/open-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/links/open-link")>()),
-  useOpenLink: () => () => Promise.resolve(),
+  useOpenLink: () => (url: string) => harness.openLink(url),
 }));
 
 export const EPIC_ID = "epic-1";
@@ -127,6 +127,7 @@ interface LiveHarness {
     environmentId: string,
     nth: number,
   ) => Response | Promise<Response> | undefined;
+  openLink: (url: string) => Promise<void>;
 }
 
 /** The state a test file assigns, one object so importers can write it. */
@@ -136,6 +137,7 @@ export const harness: LiveHarness = {
   transport: null,
   servicesCalls: [],
   servicesRoute: () => undefined,
+  openLink: () => Promise.resolve(),
 };
 
 let previousAuth: AuthSnapshot | null = null;
@@ -566,7 +568,7 @@ export const teamDirectory: EnvironmentListResponseV11 = {
 
 export function serveDirectory(
   directory: EnvironmentListResponseV11,
-  route: (url: URL, method: string) => Response | undefined,
+  route: (url: URL, method: string) => Response | Promise<Response> | undefined,
 ): void {
   harness.transport?.restore();
   harness.transport = installOwnEnvironmentTransport(

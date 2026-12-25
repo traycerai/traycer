@@ -30,7 +30,7 @@ export interface LinearChannelArgs {
   /** The window holds every control. */
   readonly disabled: boolean;
   /** Linear can't be asked for here, not even to learn who can connect it. */
-  readonly addLocked: boolean;
+  readonly connectLocked: boolean;
   /** Nothing here can be changed. */
   readonly locked: boolean;
   /** Not even the bot's place in Linear can be taken away. */
@@ -94,7 +94,11 @@ export function LinearChannelRow(
   const listening = useBotListening({
     bot,
     provider: "linear",
+    installKey: null,
+    mentionsOnly: false,
+    first: true,
     connected: true,
+    teams: null,
     disabled: props.disabled,
     locked,
     settings: (
