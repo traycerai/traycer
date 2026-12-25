@@ -1353,6 +1353,142 @@ describe("DesktopTouchGestures", () => {
     release();
   });
 
+  const LINK_POINT = { id: 1, x: 40, y: 170 };
+
+  /** Sends one step the tab accepts, and returns the types the page got. */
+  async function pageGets(
+    harness: TouchGesturesVmHarness,
+    type: "touchStart" | "touchMove" | "touchEnd",
+    touchPoints: Parameters<typeof dispatchTouch>[2],
+  ): Promise<unknown[]> {
+    const before = harness.touchEventsSent().length;
+    await expect(
+      dispatchTouch(harness.session, type, touchPoints),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    return harness
+      .touchEventsSent()
+      .slice(before)
+      .map((command) => command.params["type"]);
+  }
+
+  it.each([
+    { target: "link", point: LINK_POINT },
+    { target: "image", point: { id: 1, x: 40, y: 250 } },
+  ])(
+    "takes a finger that moves on from the page once a $target menu is open",
+    async ({ target, point }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [point]);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(harness.gestureEvents).toContainEqual({
+        kind: "touchContextMenu",
+        menu: expect.objectContaining({ target }),
+      });
+
+      const moved = { ...point, y: point.y - 40 };
+      expect(await pageGets(harness, "touchMove", [moved])).toEqual([
+        "touchCancel",
+      ]);
+      expect(
+        await pageGets(harness, "touchMove", [{ ...moved, y: moved.y - 40 }]),
+      ).toEqual([]);
+      expect(await pageGets(harness, "touchEnd", [])).toEqual([]);
+      expect(
+        await pageGets(harness, "touchStart", [{ ...point, id: 2 }]),
+      ).toEqual(["touchStart"]);
+      release();
+    },
+  );
+
+  it.each([
+    { where: "on text", point: { id: 1, x: 40, y: 55 }, emptySpot: false },
+    {
+      where: "on an empty spot",
+      point: { id: 1, x: 200, y: 340 },
+      emptySpot: true,
+    },
+  ])(
+    "leaves a moving finger to the page under the menu of a long press $where",
+    async ({ point, emptySpot }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      if (emptySpot) harness.caretUnderPoint = null;
+      const release = await harness.ready();
+      await dispatchTouch(harness.session, "touchStart", [point]);
+      await vi.advanceTimersByTimeAsync(501);
+      expect(harness.gestureEvents).toContainEqual({
+        kind: "touchContextMenu",
+        menu: expect.objectContaining({ target: "text" }),
+      });
+
+      expect(
+        await pageGets(harness, "touchMove", [{ ...point, y: point.y - 30 }]),
+      ).toEqual(["touchMove"]);
+      release();
+    },
+  );
+
+  it.each([
+    { scale: 1, movedTo: 130 },
+    // 8 px of this page are 16 on the tile, past the slop.
+    { scale: 2, movedTo: 162 },
+  ])(
+    "goes on scrolling a finger that had moved past the slop when a link's menu came, at page scale $scale",
+    async ({ scale, movedTo }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const answer = harness.webContents.debugger.sendCommand.bind(
+        harness.webContents.debugger,
+      );
+      harness.webContents.debugger.sendCommand = async (
+        method,
+        params,
+        sessionId,
+      ) => {
+        const sent = await answer(method, params, sessionId);
+        return method === "Page.getLayoutMetrics"
+          ? {
+              cssVisualViewport: {
+                pageX: 0,
+                pageY: 0,
+                offsetX: 0,
+                offsetY: 0,
+                scale,
+                clientWidth: 390,
+                clientHeight: 844,
+              },
+              cssContentSize: { width: 390, height: 844 },
+            }
+          : sent;
+      };
+      const release = await harness.ready();
+      // The page answers the context click only after the finger has moved.
+      harness.session.setLongPressContextMenuDispatcher(() =>
+        Promise.resolve(),
+      );
+      await dispatchTouch(harness.session, "touchStart", [LINK_POINT]);
+      await vi.advanceTimersByTimeAsync(501);
+      await dispatchTouch(harness.session, "touchMove", [
+        { ...LINK_POINT, y: movedTo },
+      ]);
+      harness.emitGuestEvent("contextmenu", { target: harness.link });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.gestureEvents).toContainEqual({
+        kind: "touchContextMenu",
+        menu: expect.objectContaining({ target: "link" }),
+      });
+
+      expect(
+        await pageGets(harness, "touchMove", [
+          { ...LINK_POINT, y: movedTo - 40 },
+        ]),
+      ).toEqual(["touchMove"]);
+      release();
+    },
+  );
+
   it("ends a pinch joined to a long press, so that a later pan is not pulled back", async () => {
     vi.useFakeTimers();
     const harness = new TouchGesturesVmHarness();

@@ -1183,6 +1183,7 @@ export class BrowserDebugSession {
       const refused = refusal();
       if (refused !== null) throw new Error(refused);
     };
+    if (this.touchGestures.hasTakenFinger()) return {};
     // The command itself: a long press knows its finger's start by it.
     const rawTouchInput: DesktopTouchInput = command;
     const caughtUp = await this.touchZoom.catchUpBefore(
