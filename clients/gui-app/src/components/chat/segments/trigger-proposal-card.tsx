@@ -8,7 +8,11 @@ import type {
 import { ConnectorMark } from "@/components/settings/environment/connector-mark";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { proposalFindUnitId, triggerProposalText } from "./proposal-card-text";
+import {
+  isEventFound,
+  proposalFindUnitId,
+  triggerProposalText,
+} from "./proposal-card-text";
 import { REQUEST_END_TARGET } from "./request-look";
 
 function renderTriggerStatus(status: string | null, name: string) {
@@ -72,7 +76,12 @@ export function TriggerProposalCard(props: {
         ) : null}
       </div>
       <div className="flex flex-wrap gap-2 text-ui-xs wrap-anywhere">
-        <span className="rounded bg-foreground/6 px-2 py-1">{eventLabel}</span>
+        <span
+          data-find-skip={isEventFound(proposal) ? undefined : ""}
+          className="rounded bg-foreground/6 px-2 py-1"
+        >
+          {eventLabel}
+        </span>
         {filters.map((filter) => (
           <span
             key={filter}

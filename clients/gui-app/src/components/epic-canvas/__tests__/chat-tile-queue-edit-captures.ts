@@ -11,16 +11,6 @@ import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutatio
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
-
-/** Nobody signed in, for a tile that asks whose connector settings to read. */
-export const SIGNED_OUT_AUTH = {
-  currentAuthEra: (): AuthEra => ({ identity: null, credentialGeneration: 0 }),
-  getRequestContextProvider: () => ({
-    onChange: () => () => undefined,
-    onBearerRotated: () => () => undefined,
-  }),
-};
 
 export const liveCloneFixture: {
   current: {
