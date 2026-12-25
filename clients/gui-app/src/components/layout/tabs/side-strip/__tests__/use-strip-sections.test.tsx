@@ -497,6 +497,88 @@ describe("useStripSections", () => {
     expect(sections()).toEqual(everyUpdate);
   });
 
+  it("times a To review task by its latest message that counts under the chosen setting", () => {
+    const marked = epicTab("epic-marked");
+    const unmarked = epicTab("epic-unmarked");
+    const tabs = [marked, unmarked];
+    const layoutItems = tabs.map(tabItem);
+    const completion = (entryId: string, at: number, epicId: string) =>
+      cloudRow({
+        entryId,
+        at,
+        epicId,
+        entry: { kind: "agent.stopped", failed: false },
+      });
+    const reply = (
+      entryId: string,
+      at: number,
+      epicId: string,
+      reading: "must_read" | "skippable",
+    ) => {
+      const row = completion(entryId, at, epicId);
+      return {
+        ...row,
+        entry: {
+          ...row.entry,
+          payload: {
+            kind: "chat" as const,
+            epicId,
+            chatId: `chat-${entryId}`,
+            agentName: "Agent",
+            taskTitle: epicId,
+            outcome: "completed" as const,
+            personReply: { preview: "Done", count: 1, reading },
+          },
+        },
+      };
+    };
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          reply("important", 1_000, "epic-marked", "must_read"),
+          reply("aside", 2_000, "epic-marked", "skippable"),
+          completion("plain", 3_000, "epic-unmarked"),
+          reply("later-aside", 4_000, "epic-unmarked", "skippable"),
+        ],
+        summary: { totalCount: 4, unreadCount: 4, attentionCount: 0 },
+        version: 1,
+      });
+    });
+    const unread = { ...NO_FLAGS, unreadDone: true, unreadWorthReading: true };
+    const controller = {
+      headerItemIds: layoutItems.map((item) => item.id),
+      layoutItems,
+      tabs,
+    };
+    const { result } = renderHook(() => useStripSections(controller), {
+      wrapper: wrapperOf(
+        { "epic-marked": unread, "epic-unmarked": unread },
+        new Set(
+          tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
+        ),
+      ),
+    });
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+    const reviewTimes = () =>
+      result.current
+        .flatMap(({ entries }) => entries)
+        .flatMap((entry) =>
+          entry.kind === "tabs" ? entry.members.map(({ row }) => row) : [],
+        )
+        .map((row) => (row.section === "to-review" ? row.at : null));
+
+    expect(reviewTimes()).toEqual([2_000, 4_000]);
+    highlight("worth-reading");
+    expect(reviewTimes()).toEqual([1_000, 3_000]);
+    highlight("all");
+    expect(reviewTimes()).toEqual([2_000, 4_000]);
+  });
+
   describe("a task worked only on another machine", () => {
     const tab = epicTab("epic-remote");
     const layoutItems = [tabItem(tab)];

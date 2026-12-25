@@ -1057,7 +1057,6 @@ function TabItemBody(
     tab.instanceId,
   );
   const stateMark = useChatTabMarkKind(tab);
-  const unreadReply = useUnreadReply({ epicId, chatId: tab.id }, tab.hostId);
   const isActivePane = useIsActivePane(tabId, groupId);
   const leaderModifier = useCanvasTabLeaderModifierForIndex(
     index,
@@ -1280,7 +1279,11 @@ function TabItemBody(
               leaderBadge={leaderBadge}
               pinClose={isActive}
               taskPane={taskPane}
-              unread={stateMark === "bot" ? unreadReply : null}
+              bot={
+                stateMark === "bot"
+                  ? { epicId, chatId: tab.id, hostId: tab.hostId }
+                  : null
+              }
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}
@@ -1318,6 +1321,12 @@ interface CanvasLeaderBadge {
   readonly hint: string;
 }
 
+interface TabBot {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string | null;
+}
+
 interface TabItemLabelSlotProps {
   readonly displayTitle: string;
   readonly isArchived: boolean;
@@ -1334,11 +1343,8 @@ interface TabItemLabelSlotProps {
    * the button never cuts the title, and take a longer title before cutting.
    */
   readonly taskPane: boolean;
-  /**
-   * Whether the bot sent the person a message they have not read, which makes
-   * its name bold; `null` for a tab that is no bot's.
-   */
-  readonly unread: boolean | null;
+  /** The bot whose name the title is; `null` for a tab that is no bot's. */
+  readonly bot: TabBot | null;
   readonly onClose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly tabInstanceId: string;
   readonly tabIndex: number;
@@ -1375,14 +1381,14 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     leaderBadge,
     pinClose,
     taskPane,
-    unread,
+    bot,
     onClose,
     tabInstanceId,
     tabIndex,
     stateDot,
   } = props;
   const stateSlot = stateDot !== null;
-  const titleWeight = titleWeightClass(isActive, unread);
+  const titleWeight = isActive ? "font-medium" : "font-normal";
 
   if (isEditing) {
     return (
@@ -1427,7 +1433,8 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
               <TabDisplayTitle
                 displayTitle={displayTitle}
                 isArchived={isArchived}
-                keepsBoldWidth={unread !== null}
+                bot={bot}
+                keepsBoldWidth
               />
             </span>
           </TooltipTrigger>
@@ -1448,6 +1455,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
             <TabDisplayTitle
               displayTitle={displayTitle}
               isArchived={isArchived}
+              bot={bot}
               keepsBoldWidth={false}
             />
           </span>
@@ -1492,15 +1500,11 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
   );
 }
 
-function titleWeightClass(isActive: boolean, unread: boolean | null): string {
-  if (unread === true) return UNREAD_NAME_CLASS;
-  return isActive ? "font-medium" : "font-normal";
-}
-
 function TabDisplayTitle(props: {
   readonly displayTitle: string;
   readonly isArchived: boolean;
-  /** As wide as the title is in bold, so its weight never moves the strip. */
+  readonly bot: TabBot | null;
+  /** A bot's title is as wide as in bold, so its weight never moves the strip. */
   readonly keepsBoldWidth: boolean;
 }): ReactNode {
   return (
@@ -1515,17 +1519,43 @@ function TabDisplayTitle(props: {
           </span>
         </>
       ) : null}
-      <span
-        data-title={props.displayTitle}
-        className={cn(
-          "min-w-0 flex-1 truncate",
-          props.keepsBoldWidth &&
-            "before:invisible before:block before:h-0 before:overflow-hidden before:font-bold before:content-[attr(data-title)]",
-        )}
-      >
-        {props.displayTitle}
-      </span>
+      {props.bot === null ? (
+        <span className="min-w-0 flex-1 truncate">{props.displayTitle}</span>
+      ) : (
+        <BotTabTitle
+          displayTitle={props.displayTitle}
+          bot={props.bot}
+          keepsBoldWidth={props.keepsBoldWidth}
+        />
+      )}
     </>
+  );
+}
+
+/**
+ * A bot's name in its tab, bold while the bot has a message for the person
+ * that they have not read. It reads that itself, so a message draws the name
+ * again and no tab.
+ */
+function BotTabTitle(props: {
+  readonly displayTitle: string;
+  readonly bot: TabBot;
+  readonly keepsBoldWidth: boolean;
+}): ReactNode {
+  const { epicId, chatId, hostId } = props.bot;
+  const unread = useUnreadReply({ epicId, chatId }, hostId);
+  return (
+    <span
+      data-title={props.displayTitle}
+      className={cn(
+        "min-w-0 flex-1 truncate",
+        unread && UNREAD_NAME_CLASS,
+        props.keepsBoldWidth &&
+          "before:invisible before:block before:h-0 before:overflow-hidden before:font-bold before:content-[attr(data-title)]",
+      )}
+    >
+      {props.displayTitle}
+    </span>
   );
 }
 

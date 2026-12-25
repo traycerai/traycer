@@ -1,5 +1,8 @@
 import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
-import { knownFeedPayload } from "@/lib/notifications/feed-payload";
+import {
+  isSkippableReply,
+  knownFeedPayload,
+} from "@/lib/notifications/feed-payload";
 import {
   HOST_NOTIFICATION_PENDING_PROMPT_KINDS,
   type HostNotificationCloudEntryV214,
@@ -750,13 +753,9 @@ function terminalIndicatorContribution(
     unreadDone,
     // The row's own count is its entity's already, from the feed pass.
     unreadCount: 0,
-    unreadWorthReading: unreadDone && !isSkippableReply(entry),
+    unreadWorthReading:
+      unreadDone && !isSkippableReply(knownFeedPayload(entry)),
   };
-}
-
-function isSkippableReply(entry: HostNotificationCloudEntryV214): boolean {
-  const known = knownFeedPayload(entry);
-  return known?.kind === "chat" && known.personReply?.reading === "skippable";
 }
 
 /** The host's `MAX(CASE WHEN ...)` aggregate: any contributing row lights the

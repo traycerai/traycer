@@ -482,6 +482,20 @@ describe("the Highlight unread messages row", () => {
 
     expect(useLayoutStore.getState().arrangement.highlightUnread).toBe("all");
   });
+
+  it("offers a revert only while the value differs from the shipped default", () => {
+    render(<AreaRows surface="agent" place="leading" />);
+    const revert = {
+      name: "Reset highlight unread messages to default: All updates",
+    };
+    expect(screen.queryByRole("button", revert)).toBeNull();
+
+    pick("Highlight unread messages", "Important only");
+    fireEvent.click(screen.getByRole("button", revert));
+
+    expect(useLayoutStore.getState().arrangement.highlightUnread).toBe("all");
+    expect(screen.queryByRole("button", revert)).toBeNull();
+  });
 });
 
 /**

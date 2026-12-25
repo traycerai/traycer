@@ -9,6 +9,7 @@ import { useAccountActivityCoverage } from "@/hooks/agent/use-account-activity-c
 import { useEpicWaitingReasons } from "@/hooks/epic/use-epic-activity-status";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import { notificationEntityFromPayload } from "@/lib/notifications";
 import {
@@ -50,10 +51,12 @@ const OUTCOME_OF_SEVERITY: Readonly<
 
 /**
  * Per task, the time of the latest unread notification row of each outcome:
- * the moment a task in To review finished.
+ * the moment a task in To review finished. A row that `highlightUnread` keeps
+ * from putting its task there gives no time either.
  */
 function latestUnreadTimesOf(
   rows: ReadonlyArray<MergedNotificationRow>,
+  highlightUnread: HighlightUnread,
 ): Readonly<Record<ReviewOutcome, ReadonlyMap<string, number>>> {
   const latest: Record<ReviewOutcome, Map<string, number>> = {
     done: new Map(),
@@ -65,6 +68,7 @@ function latestUnreadTimesOf(
     if (row.readAt !== null || outcome === undefined || epicId === undefined) {
       continue;
     }
+    if (highlightUnread === "worth-reading" && row.skippable === true) continue;
     latest[outcome].set(
       epicId,
       Math.max(latest[outcome].get(epicId) ?? row.createdAt, row.createdAt),
@@ -124,8 +128,8 @@ export function useStripSections(
   );
   const waitingByEpic = useEpicWaitingReasons(epicIds);
   const unreadTimes = useMemo(
-    () => latestUnreadTimesOf(notificationRows),
-    [notificationRows],
+    () => latestUnreadTimesOf(notificationRows, highlightUnread),
+    [notificationRows, highlightUnread],
   );
   return useMemo(() => {
     const entries = stripItems.map((item): StripTabEntry => {
