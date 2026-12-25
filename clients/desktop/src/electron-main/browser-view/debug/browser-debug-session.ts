@@ -806,6 +806,8 @@ export class BrowserDebugSession {
     // What the tab's touch and layout were last asked for is put back later.
     this.touchRevision += 1;
     this.failCommandsInFlight();
+    // While the page can still be told.
+    this.touchGestures.dropHandleDrag();
     const letGo = this.touchFrames.letGo();
     if (letGo === null) {
       this.replaceAttachment();
