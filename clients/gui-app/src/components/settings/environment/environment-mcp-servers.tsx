@@ -102,6 +102,7 @@ import {
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
+import { connectorApprovalWait } from "./connector-approval";
 import {
   attemptFailure,
   availableConnectorName,
@@ -163,6 +164,17 @@ interface ConnectorVisit {
   ) => void;
 }
 
+function waitsForSomeoneElse(row: EnvironmentConnectorSummary): boolean {
+  const wait = connectorApprovalWait(row);
+  if (wait !== null) return wait.phase !== "approved";
+  return (
+    "github" in row &&
+    row.github.accounts.some(
+      (account) => githubAccountStart(account)?.kind === "open",
+    )
+  );
+}
+
 export function EnvironmentMcpServersPage(props: {
   readonly visit?: ConnectorVisit;
 }): ReactNode {
@@ -171,13 +183,12 @@ export function EnvironmentMcpServersPage(props: {
   const services = useConnectorServices(
     source.kind === "pool" ? source.environmentId : null,
   );
-  // An owner lifts a suspension on GitHub, so the row changes behind this page.
+  // An owner lifts a suspension on GitHub, and an admin approves in the
+  // service, so the row changes behind this page.
   // A Connect view doesn't reread: its Connect is out of reach during a read.
-  const suspended = services.data?.connectors
-    .flatMap((row) => ("github" in row ? row.github.accounts : []))
-    .some((account) => githubAccountStart(account)?.kind === "open");
+  const changesElsewhere = services.data?.connectors.some(waitsForSomeoneElse);
   useRereadOnReturn(
-    props.visit === undefined && suspended === true,
+    props.visit === undefined && changesElsewhere === true,
     services.refetch,
   );
   if (props.visit?.catalogueId === "github") {

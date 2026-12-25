@@ -71,6 +71,7 @@ export function ConnectorApprovalRow(props: {
               <CopyApprovalMessage
                 message={wait.message}
                 url={approval.url}
+                endsAt={approval.endsAt}
                 ended={phase === "link-ended"}
                 onRenew={async () => (await renewal.mutateAsync()).url}
                 onRenewFailed={() =>
@@ -114,11 +115,12 @@ export function ConnectorApprovalRow(props: {
 function CopyApprovalMessage(props: {
   readonly message: (url: string | null) => string;
   readonly url: string | null;
+  readonly endsAt: string | null;
   readonly ended: boolean;
   readonly onRenew: () => Promise<string | null>;
   readonly onRenewFailed: () => void;
 }): ReactNode {
-  const { message, ended } = props;
+  const { message, ended, endsAt } = props;
   const { take, holder } = useWriteSlot<"renew">();
   const { copied, copy, copyWith } = useClipboardCopy({
     resetMs: 2_000,
@@ -132,12 +134,18 @@ function CopyApprovalMessage(props: {
     void text.catch(props.onRenewFailed).finally(release);
     copyWith(() => writeClipboardTextWhenReady(text));
   };
+  const press = (): void => {
+    // A computer that slept past the end can show the old link a little longer.
+    const over = endsAt !== null && Date.parse(endsAt) <= Date.now();
+    if (ended || over) copyNew();
+    else copy(message(props.url));
+  };
   return (
     <Button
       type="button"
       variant="outline"
       disabled={holder !== null}
-      onClick={() => (ended ? copyNew() : copy(message(props.url)))}
+      onClick={press}
     >
       {copied ? <Check aria-hidden /> : null}
       {copyLabel(copied, ended)}

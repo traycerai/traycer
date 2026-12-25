@@ -390,6 +390,123 @@ describe("Sentry's row while its admin has to approve", () => {
   });
 });
 
+describe("Sentry's row while the person is away", () => {
+  it.each(["sentry_admin_requested", "sentry_admin_link_ended"] as const)(
+    "reads the list again on a return to the window and offers Connect once approved (%s)",
+    async (reason) => {
+      const { harness, change } = mountSentry(
+        "editor",
+        waiting(
+          reason,
+          approval(reason === "sentry_admin_requested" ? OLD_LINK : null, true),
+        ),
+        [],
+      );
+      renderPage(harness);
+      await sentryRow(
+        reason === "sentry_admin_requested" ? WAITING : LINK_ENDED,
+      );
+      await settled(harness);
+      change(
+        waiting("sentry_admin_approved", {
+          url: null,
+          endsAt: null,
+          yours: true,
+        }),
+      );
+
+      fireEvent.focus(window);
+
+      const row = await sentryRow(APPROVED);
+      await waitForOffer(() => expect(offeredBy(row)).toContain("Connect"));
+    },
+  );
+
+  it("reads nothing on a return to the window once the admin approved", async () => {
+    const { harness } = mountSentry(
+      "editor",
+      waiting("sentry_admin_approved", {
+        url: null,
+        endsAt: null,
+        yours: true,
+      }),
+      [],
+    );
+    renderPage(harness);
+    await sentryRow(APPROVED);
+    await settled(harness);
+    const reads = requestsOf(harness, SERVICES_READ);
+
+    fireEvent.focus(window);
+
+    expect(harness.queryClient.isFetching()).toBe(0);
+    await settled(harness);
+    expect(requestsOf(harness, SERVICES_READ)).toBe(reads);
+  });
+
+  it("reads the list again when the computer wakes, unless its screen is locked", async () => {
+    const { harness } = mountSentry(
+      "editor",
+      waiting("sentry_admin_requested", approval(OLD_LINK, true)),
+      [],
+    );
+    const onSystemResumed = vi.spyOn(harness.runnerHost, "onSystemResumed");
+    renderPage(harness);
+    await sentryRow(WAITING);
+    await settled(harness);
+    const resume = (screenLocked: boolean) => {
+      for (const [handler] of onSystemResumed.mock.calls)
+        handler({ backgroundedForMs: null, screenLocked });
+    };
+    const reads = requestsOf(harness, SERVICES_READ);
+
+    resume(true);
+    expect(harness.queryClient.isFetching()).toBe(0);
+    resume(false);
+
+    expect(harness.queryClient.isFetching()).toBe(1);
+    await settled(harness);
+    expect(requestsOf(harness, SERVICES_READ)).toBe(reads + 1);
+  });
+
+  it("asks for a new link, and copies only it, when the old one ended while the computer slept", async () => {
+    const start = Date.now();
+    vi.useFakeTimers({ now: start, toFake: ["Date"] });
+    const { harness, change } = mountSentry(
+      "editor",
+      waiting("sentry_admin_requested", approval(OLD_LINK, true)),
+      [],
+    );
+    harness.cloudResponses.set(RENEW_ROUTE, () => {
+      const renewed = approval(NEW_LINK, true);
+      change(waiting("sentry_admin_requested", renewed));
+      return jsonAnswer(200, { approval: renewed });
+    });
+    userEvent.setup();
+    renderPage(harness);
+    const row = await sentryRow(WAITING);
+    await settled(harness);
+    await navigator.clipboard.writeText("untouched");
+    const held = holdNext(harness, RENEW_ROUTE);
+    // Past the end, with the row's own timer not yet fired.
+    vi.setSystemTime(start + 120_000);
+    expect(offeredBy(row)).toEqual(["Copy message", "Cancel"]);
+
+    choose(row, "Copy message");
+    await held.asked();
+    expect(await navigator.clipboard.readText()).toBe("untouched");
+    held.release(null);
+
+    await sentryRow(WAITING);
+    await settled(harness);
+    await waitFor(async () =>
+      expect(await navigator.clipboard.readText()).toContain(NEW_LINK),
+    );
+    expect(await navigator.clipboard.readText()).not.toContain(OLD_LINK);
+    expect(requestsOf(harness, RENEW_ROUTE)).toBe(1);
+  });
+});
+
 describe("Sentry's row once Sentry ended the connection or its approval", () => {
   it("says Not connected, keeps its bots, and reconnects", async () => {
     const { harness } = mountSentry("editor", accessEnded, []);
