@@ -54,6 +54,7 @@ export function lit(
     unreadFailure: false,
     unreadDone: false,
     unreadCount: 0,
+    unreadWorthReading: false,
     ...flags,
   };
 }

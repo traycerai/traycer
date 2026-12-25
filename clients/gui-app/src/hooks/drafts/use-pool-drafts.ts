@@ -8,6 +8,7 @@ import {
   useQueryClient,
   type QueryClient,
   type QueryFunction,
+  type QueryKey,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -22,6 +23,7 @@ import {
   writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
+import { cloudDraftChanges } from "@/lib/drafts/cloud-draft-changes";
 import { rebindCloudDraftImageClientForHost } from "@/lib/drafts/cloud-draft-image-recovery";
 import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import {
@@ -146,33 +148,97 @@ export function usePoolDrafts(refreshOnOpen: boolean) {
   );
 }
 
-function refreshPoolDrafts(
+/** Reads a list again. False when that read failed. */
+async function readListAgain(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+): Promise<boolean> {
+  const loading = queryClient.getQueryState(queryKey);
+  await queryClient.invalidateQueries({ queryKey, exact: true });
+  // A first load in flight may have read before the change, and the
+  // invalidation only joined it. However many changes it joined, one more
+  // read after it has them all.
+  if (loading?.data === undefined && loading?.fetchStatus === "fetching") {
+    await queryClient.invalidateQueries(
+      { queryKey, exact: true },
+      { cancelRefetch: false },
+    );
+  }
+  return queryClient.getQueryState(queryKey)?.status !== "error";
+}
+
+/** Reads the cloud's lists again. False when one was not read. */
+async function refreshPoolDrafts(
   queryClient: QueryClient,
   viewerUserId: string | null,
-  landing: boolean,
-): void {
+  /** The scope whose cloud directory is read too, or null for the list alone. */
+  directoryScopeId: string | null,
+): Promise<boolean> {
   if (
     viewerUserId === null ||
     viewerUserId !== draftViewer(useAuthStore.getState())
   )
-    return;
-  void queryClient.invalidateQueries({
-    queryKey: poolDraftListOptions(viewerUserId, null).queryKey,
-    exact: true,
-  });
+    return false;
+  const reads = [
+    readListAgain(
+      queryClient,
+      poolDraftListOptions(viewerUserId, null).queryKey,
+    ),
+  ];
   // A landing draft also has a local mirror. The directory's normal ingest
   // and absence sweep reconcile it without disturbing unsaved local edits.
-  if (!landing) return;
-  const taskId = draftsCloudScopeId(POOL_HOST_ID);
-  if (taskId !== null)
-    void queryClient.invalidateQueries({
-      queryKey: cloudChatListQueryKey({
-        hostId: POOL_HOST_ID,
-        taskId,
-        viewerUserId,
-      }),
-      exact: true,
-    });
+  if (directoryScopeId !== null) {
+    reads.push(
+      readListAgain(
+        queryClient,
+        cloudChatListQueryKey({
+          hostId: POOL_HOST_ID,
+          taskId: directoryScopeId,
+          viewerUserId,
+        }),
+      ),
+    );
+  }
+  return (await Promise.all(reads)).every((read) => read);
+}
+
+/** The change count each query client's lists were last read at. */
+const listsReadAt = new WeakMap<QueryClient, number>();
+
+/**
+ * For a surface that shows the person's cloud drafts. While it is on screen
+ * it keeps the change stream open, and the cloud's lists are read again once
+ * for each change another device made: at the change, or as soon as the
+ * window or the surface is shown again.
+ */
+export function useCloudDraftListsFollowChanges(onScreen: boolean): void {
+  const queryClient = use(QueryClientContext) ?? appQueryClient;
+  useEffect(() => {
+    if (!onScreen) return;
+    const readWhenBehind = (): void => {
+      const count = cloudDraftChanges.changeCount();
+      const readAt = listsReadAt.get(queryClient) ?? 0;
+      if (document.visibilityState !== "visible" || count === readAt) return;
+      // Before the answer, so that a second surface does not read too.
+      listsReadAt.set(queryClient, count);
+      void refreshPoolDrafts(
+        queryClient,
+        draftViewer(useAuthStore.getState()),
+        cloudDraftChanges.scopeId() ?? draftsCloudScopeId(POOL_HOST_ID),
+      ).then((read) => {
+        // What was not read is tried again when a surface is next shown.
+        if (!read && listsReadAt.get(queryClient) === count)
+          listsReadAt.set(queryClient, readAt);
+      });
+    };
+    const unfollow = cloudDraftChanges.follow(readWhenBehind);
+    document.addEventListener("visibilitychange", readWhenBehind);
+    readWhenBehind();
+    return () => {
+      unfollow();
+      document.removeEventListener("visibilitychange", readWhenBehind);
+    };
+  }, [onScreen, queryClient]);
 }
 
 /** Only the opened row needs its head. A listing carries no hand-back marker. */
@@ -280,7 +346,12 @@ export function useSavePoolDraft() {
   return {
     capture: (): PoolDraftSavePress => ({ viewer, write: takeWritePress() }),
     mutateAsync,
-    refresh: () => refreshPoolDrafts(queryClient, viewer, landingSaved.current),
+    refresh: () =>
+      void refreshPoolDrafts(
+        queryClient,
+        viewer,
+        landingSaved.current ? draftsCloudScopeId(POOL_HOST_ID) : null,
+      ),
   };
 }
 
@@ -317,7 +388,11 @@ export function useDeletePoolDraft() {
         ) {
           clearMirror?.();
         }
-        refreshPoolDrafts(queryClient, viewer, landing);
+        void refreshPoolDrafts(
+          queryClient,
+          viewer,
+          landing ? draftsCloudScopeId(POOL_HOST_ID) : null,
+        );
       },
     },
     queryClient,

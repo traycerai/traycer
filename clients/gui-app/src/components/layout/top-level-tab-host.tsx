@@ -79,6 +79,7 @@ import {
 } from "@/components/epic-canvas/pane-activation";
 import { TabSurfaceActivityProvider } from "./tab-surface-activity";
 import { TaskLookupOwners } from "./task-lookup-owners";
+import { TaskEntranceLayer } from "./task-entrance-layer";
 import { SurfacePresentationBoundary } from "./surface-presentation-boundary";
 import {
   TopLevelSurfaceOwnActivationContext,
@@ -299,6 +300,13 @@ export function TopLevelTabHost() {
           surfaceFocusIntents={surfaceFocusIntents}
         />
       ) : null}
+      <TaskEntranceLayer
+        frontTabId={
+          mounts.find(
+            ({ tab, activity }) => tab.kind === "epic" && activity.focused,
+          )?.tab.id ?? null
+        }
+      />
       {renderedActiveItem?.kind === "split" ? (
         <>
           <FillableSplitSlots item={renderedActiveItem} />

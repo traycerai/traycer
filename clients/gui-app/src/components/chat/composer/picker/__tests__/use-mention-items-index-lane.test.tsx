@@ -111,7 +111,11 @@ vi.mock("../use-github-mention-sections", () => ({
   }),
 }));
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
-  useCloudEpicTasksQuery: () => ({ tasks: [] }),
+  useCloudEpicTasksQuery: () => ({
+    tasks: [],
+    pageIdentity: "mention-page",
+    refetchOnScreen: () => Promise.resolve(undefined),
+  }),
 }));
 vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
   useWorktreeListBindingsForEpicForClient: () => ({ rows: [] }),

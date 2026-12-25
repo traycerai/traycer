@@ -12,6 +12,7 @@ import {
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -79,6 +80,7 @@ import {
   chatSubscribeV168,
   chatSubscribeV169,
   chatSubscribeV170,
+  chatSubscribeV171,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1401,10 +1403,12 @@ import {
   hostNotificationsClearAllV11,
   hostNotificationsIndicatorStateUpgradeV10ToV11,
   hostNotificationsIndicatorStateUpgradeV11ToV12,
+  hostNotificationsIndicatorStateUpgradeV12ToV13,
   hostNotificationsIndicatorStateV10,
   hostNotificationsIndicatorStateV11,
   hostNotificationsIndicatorStateV12,
   hostNotificationsTaskIndicatorChatsV10,
+  hostNotificationsIndicatorStateV13,
   hostNotificationsListUpgradeV10ToV20,
   hostNotificationsListUpgradeV20ToV21,
   hostNotificationsListUpgradeV21ToV22,
@@ -13704,7 +13708,7 @@ const HOST_RPC_NOTIFICATION_METHODS = {
   "host.notifications.indicatorState": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: hostNotificationsIndicatorStateV10,
@@ -13719,6 +13723,11 @@ const HOST_RPC_NOTIFICATION_METHODS = {
           contract: hostNotificationsIndicatorStateV12,
           upgradeFromPreviousVersion:
             hostNotificationsIndicatorStateUpgradeV11ToV12,
+        },
+        3: {
+          contract: hostNotificationsIndicatorStateV13,
+          upgradeFromPreviousVersion:
+            hostNotificationsIndicatorStateUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -16783,7 +16792,7 @@ type HostRpcNotificationMethodMap = {
   readonly "host.notifications.indicatorState": {
     readonly degrade: { readonly kind: "unsupported" };
     readonly 1: {
-      readonly latestMinor: 2;
+      readonly latestMinor: 3;
       readonly versions: {
         readonly 0: {
           readonly contract: typeof hostNotificationsIndicatorStateV10;
@@ -16796,6 +16805,10 @@ type HostRpcNotificationMethodMap = {
         readonly 2: {
           readonly contract: typeof hostNotificationsIndicatorStateV12;
           readonly upgradeFromPreviousVersion: typeof hostNotificationsIndicatorStateUpgradeV11ToV12;
+        };
+        readonly 3: {
+          readonly contract: typeof hostNotificationsIndicatorStateV13;
+          readonly upgradeFromPreviousVersion: typeof hostNotificationsIndicatorStateUpgradeV12ToV13;
         };
       };
       readonly downgradePathsFromLatest: Record<never, never>;
@@ -18281,7 +18294,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -18586,6 +18599,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.70: a secret request answered by the app's own save (`requestSecretSaved`), and the snapshot's `environmentSecretsUsable` (stripped below).
         [CHAT_SUBSCRIBE_SECRET_SAVED_MINOR]: {
           contract: chatSubscribeV170,
+        },
+        // @1.71: a send whose words were spoken on a call (`spoken`), and the same mark on a queued prompt (stripped below in both directions).
+        [CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR]: {
+          contract: chatSubscribeV171,
         },
       },
     },

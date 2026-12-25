@@ -176,6 +176,31 @@ describe("<EpicMigrationModal />", () => {
     expect(screen.getByTestId("epic-migration-retry-button")).toBeTruthy();
   });
 
+  it.each([
+    [
+      "CONTENT_IN_NEW_TASK",
+      "This task can't be opened. Its content is in a new task with the same name.",
+    ],
+    [
+      "CONTENT_ON_OTHER_COMPUTER",
+      "This task can't be opened here. Open it on the computer where it was created.",
+    ],
+  ])("offers no Retry where it can't help (%s)", (failureCode, message) => {
+    epicSelectorsMockState.migration = {
+      status: "error",
+      phase: null,
+      chunksDone: 0,
+      chunksTotal: 0,
+      failureCode,
+    };
+
+    render(<EpicMigrationModal tabId="tab-a" />);
+
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByTestId("epic-migration-retry-button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+  });
+
   it("renders the viewer 'not allowed' state with a Close-tab button and no Retry", () => {
     epicSelectorsMockState.migration = {
       status: "not-allowed",

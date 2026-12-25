@@ -1,21 +1,28 @@
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { useTrayProjectionStore } from "@/stores/tray/tray-projection-store";
 
 const mocks = vi.hoisted(() => ({
   useHistoryQuery: vi.fn(),
-  useOptimisticActivityHistoryItems: vi.fn(),
 }));
 
 vi.mock("@/hooks/home/use-history-query", () => ({
   useHistoryQuery: mocks.useHistoryQuery,
 }));
 
-vi.mock("@/hooks/home/use-optimistic-activity-history-items", () => ({
-  useOptimisticActivityHistoryItems: mocks.useOptimisticActivityHistoryItems,
+vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
+  useEpicGetTaskContexts: () => ({
+    tasksById: new Map(),
+    localHomedTaskIds: new Set<string>(),
+    isFetching: false,
+    error: null,
+    refetch: () => Promise.resolve(),
+    refetchBatches: [],
+  }),
 }));
 
+import { observeOwnHistoryRecordChange } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useTrayEpicsSource } from "@/hooks/tray/use-tray-epics-source";
 
 function historyItem(overrides: Partial<HistoryItem>): HistoryItem {
@@ -51,32 +58,45 @@ function Source(): null {
 describe("useTrayEpicsSource", () => {
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     mocks.useHistoryQuery.mockReset();
-    mocks.useOptimisticActivityHistoryItems.mockReset();
     useTrayProjectionStore.getState().reset();
   });
 
-  it("keeps tray task ordering subscribed to own-record activity while History is closed", () => {
-    const epicA = historyItem({
-      epicId: "epic-a",
-      title: "Epic A",
-      updatedAtMs: 100,
+  it("lifts a row for own activity for ten minutes, without reading the list", async () => {
+    vi.useFakeTimers();
+    const refetchTasks = vi.fn(() => Promise.resolve(undefined));
+    const items = [
+      historyItem({ epicId: "epic-b", title: "Epic B", recentAtMs: 200 }),
+      historyItem({ epicId: "epic-a", title: "Epic A", recentAtMs: 100 }),
+    ];
+    mocks.useHistoryQuery.mockReturnValue({
+      data: { items },
+      currentUserId: "user-tray",
+      hostId: "host-1",
+      activityRefreshScope: "tray-recent",
+      refetchTasks,
     });
-    const epicB = historyItem({
-      epicId: "epic-b",
-      title: "Epic B",
-      updatedAtMs: 200,
-    });
-    const durableItems = [epicA, epicB];
-    const activeItems = [epicB, epicA];
-    mocks.useHistoryQuery.mockReturnValue({ data: { items: durableItems } });
-    mocks.useOptimisticActivityHistoryItems.mockReturnValue(activeItems);
-
+    const trayOrder = () =>
+      useTrayProjectionStore.getState().epics.map((epic) => epic.epicId);
     render(<Source />);
+    expect(trayOrder()).toEqual(["epic-b", "epic-a"]);
 
-    expect(mocks.useOptimisticActivityHistoryItems).toHaveBeenCalled();
-    expect(
-      useTrayProjectionStore.getState().epics.map((epic) => epic.epicId),
-    ).toEqual(["epic-b", "epic-a"]);
+    act(() => {
+      observeOwnHistoryRecordChange("user-tray", "epic-a", Date.now());
+    });
+    expect(trayOrder()).toEqual(["epic-a", "epic-b"]);
+
+    // Past the activity layer's debounce and every retry it has, and short of
+    // the ten minutes a stamp lasts.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+    });
+    expect(trayOrder()).toEqual(["epic-a", "epic-b"]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(trayOrder()).toEqual(["epic-b", "epic-a"]);
+    expect(refetchTasks).not.toHaveBeenCalled();
   });
 });

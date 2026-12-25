@@ -168,6 +168,7 @@ function indicators() {
         unreadFailure: botsListState.unreadFailures.has(id),
         unreadDone: botsListState.unreadReplies.has(id),
         unreadCount: botsListState.unreadFailures.has(id) ? 1 : 0,
+        unreadWorthReading: botsListState.unreadReplies.has(id),
       },
     ]),
   );

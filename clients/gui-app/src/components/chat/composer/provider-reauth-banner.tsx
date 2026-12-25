@@ -83,7 +83,10 @@ import { chatNoun } from "@/lib/display-title";
 
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import {
+  useEnvironmentItemsQuery,
+  type ItemsPage,
+} from "@/hooks/environment/use-environment-items-query";
 import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
 import {
   ITEM_READS,
@@ -1087,6 +1090,11 @@ function PastedKeyCustody(props: {
 
 const SAVE_FAILED = "Couldn't save these settings.";
 
+const REAUTH_ITEMS: ItemsPage = {
+  name: "provider-reauth",
+  kinds: ["env_override"],
+};
+
 /** The pasted token's put: the token itself is read at dispatch, never kept. */
 interface TokenPut {
   readonly environmentId: string;
@@ -1118,13 +1126,11 @@ function useEnvironmentTokenSave(enabled: boolean): {
     enabled,
   );
   const environmentId = own.environmentId;
-  const items = useEnvironmentCloudQuery({
-    method: "environment.configuration.items",
-    params: { environmentId: environmentId ?? "" },
-    cacheKeyIdentity: ["provider-reauth"],
-    mapResponse: (response) => response.items,
+  const items = useEnvironmentItemsQuery({
+    page: REAUTH_ITEMS,
+    environmentId: environmentId ?? "",
     enabled: environmentId !== null,
-    poll: false,
+    mapItems: (rows) => rows,
   });
   const submitted = useSubmittedSecretInput<string>(SAVE_FAILED);
   const queryClient = useQueryClient();

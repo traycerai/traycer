@@ -474,6 +474,22 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
       reason: "an alias of an earlier schema; `.extend` clones",
     },
   ],
+  [
+    "method-on-non-schema SPRITE_SHEET_FILE_NAME_PATTERN.exec (protocol/src/host/environment/sprite-sheets.ts)",
+    {
+      count: 1,
+      reason:
+        "the regex is a module-scope literal with only the i flag, so `.exec` keeps no lastIndex between calls; the call sits in spriteSheetGridOf, which the file-name schema's refine callback calls at parse time, not at build",
+    },
+  ],
+  [
+    "method-on-unknown-provenance match.toLowerCase (protocol/src/host/environment/sprite-sheets.ts)",
+    {
+      count: 1,
+      reason:
+        "`match[4]` is the extension the regex captured, a string, and `.toLowerCase()` returns a new string",
+    },
+  ],
 ]);
 
 const PLANTED_HELPER_SOURCE = `export const helperLog: string[] = [];
@@ -1504,6 +1520,10 @@ const REGEX_PREMISES: readonly {
     file: "protocol/src/host/workspace/unary-schemas.ts",
     name: "ABSOLUTE_HOST_PATH",
   },
+  {
+    file: "protocol/src/host/environment/sprite-sheets.ts",
+    name: "SPRITE_SHEET_FILE_NAME_PATTERN",
+  },
 ];
 const CALLBACK_METHODS = [
   "refine",
@@ -1520,7 +1540,7 @@ const CALLBACK_METHODS = [
 ];
 
 describe("allow-list premises", () => {
-  it("each module-scope regex the allow-list calls `.test` on is a literal with neither a g nor a y flag", () => {
+  it("each module-scope regex the allow-list calls `.test` or `.exec` on is a literal with neither a g nor a y flag", () => {
     for (const { file, name } of REGEX_PREMISES) {
       const initializer = topLevelInitializer(file, name);
       expect(ts.isRegularExpressionLiteral(initializer), name).toBe(true);
