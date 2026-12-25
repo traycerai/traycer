@@ -253,7 +253,7 @@ function NameInDiscord(props: {
       <div className="flex flex-wrap gap-2">
         <Input
           id={id}
-          className="flex-1 basis-36"
+          className="flex-1 basis-36 max-sm:basis-full"
           value={name}
           maxLength={DISCORD_NAME_LIMIT}
           autoComplete="off"
