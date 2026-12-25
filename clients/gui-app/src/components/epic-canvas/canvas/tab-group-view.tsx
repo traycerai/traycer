@@ -88,6 +88,7 @@ import {
   useChatTileSessionBinding,
   useExistingChatSessionClosure,
   type ChatSessionClosure,
+  useChatHostCannotOpen,
   useExistingChatSessionHandle,
   useTileSessionAddress,
   useChatSessionHandle,
@@ -1184,9 +1185,11 @@ function selectPoolCopyRoute(args: {
   readonly observesPool: boolean;
   readonly ownerProven: boolean;
   readonly poolHandle: ChatSessionStoreHandle | null;
+  readonly keepsOwner: boolean;
 }): { readonly ownerWon: boolean; readonly readsPool: boolean } {
   const { scoped, prior, observesPool, ownerProven, poolHandle } = args;
-  if (!observesPool) return { ownerWon: false, readsPool: false };
+  if (!observesPool || args.keepsOwner)
+    return { ownerWon: false, readsPool: false };
   // A connecting lease can start the initial pool route. Once the owner has
   // served, its reconnect stays on that route until the owner goes away.
   const routedToPool =
@@ -1298,6 +1301,29 @@ function observesPoolCopy(
   );
 }
 
+/**
+ * Whether a chat's running host cannot open it now and the cloud refused its
+ * copy: the tile stays with the host, which goes on trying.
+ */
+function useKeepsOwnerWithoutCopy(input: {
+  readonly chat: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly hostId: string | null;
+  };
+  readonly ownerState: ChatPeerState;
+  readonly refusal: PoolChatCopyRefusal | null;
+  readonly prior: PoolFallbackState | null;
+}): boolean {
+  const cannotOpen = useChatHostCannotOpen(input.chat);
+  return (
+    cannotOpen &&
+    input.ownerState === "ready" &&
+    input.refusal !== null &&
+    !hasPoolCopyEpisode(input.prior)
+  );
+}
+
 function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
   const { activeTab, epicId, scoped } = args;
   const viewer = useAuthStore((state) => state.profile?.userId ?? null);
@@ -1330,12 +1356,19 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
       scoped,
       viewer,
     });
+  const keepsOwner = useKeepsOwnerWithoutCopy({
+    chat: { epicId, chatId: activeTab.id, hostId },
+    ownerState: scoped.ownerState,
+    refusal,
+    prior,
+  });
   const { ownerWon, readsPool } = selectPoolCopyRoute({
     scoped,
     prior,
     observesPool,
     ownerProven,
     poolHandle,
+    keepsOwner,
   });
   const { handshake, context } = useReadyPoolChatHandshake(readsPool, viewer);
   const epic = useMaybeOpenEpicHandle();

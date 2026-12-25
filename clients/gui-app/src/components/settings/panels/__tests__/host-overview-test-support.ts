@@ -39,6 +39,7 @@ import type {
 } from "@traycer/protocol/host/status/index";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 
 /**
  * The Overview's whole RPC surface, over one in-memory `HostClient`.
@@ -407,6 +408,7 @@ export function buildOverviewHostFixture(options: {
     invalidator: options.invalidator ?? {
       invalidateHostScope: () => undefined,
     },
+    schedulingPolicy: hostRpcSchedulingPolicy,
     // REQUIRED for the requester below: `captureAuthority` re-resolves a
     // requester's entry against the live directory and refuses one it cannot
     // find. `bind()` used to satisfy that lookup through the client's own

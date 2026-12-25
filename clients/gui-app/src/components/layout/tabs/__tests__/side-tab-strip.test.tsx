@@ -42,11 +42,11 @@ import {
 } from "@tanstack/react-router";
 import { pointerEvent } from "@/components/epic-canvas/canvas/__tests__/test-pointer-events";
 import { useLandingPaneAnchorStore } from "@/components/home/terminal-panel/landing-pane-anchor-store";
-import { SampleSceneContext } from "@/components/sample-workspace/sample-scene-context";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { useStripDisclosureStore } from "@/components/layout/tabs/side-strip/strip-disclosure";
+import { stripTaskRowId } from "@/components/layout/tabs/side-strip/strip-task-group";
 import {
   chatProjection,
   coolAllEpics,
@@ -121,6 +121,7 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -139,7 +140,6 @@ import {
 import { TASK_LIST_SECTION_ROWS_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import {
   holdChatSession,
@@ -669,7 +669,7 @@ const LEFT_STRIP: StripOptions = {
   phoneForm: null,
 };
 
-/** The phone shell's open-tab rows, at a width that fits the expanded strip. */
+/** The phone shell's sidebar beside the content, which lists the task history. */
 const PHONE_EXPANDED_STRIP: StripOptions = {
   ...LEFT_STRIP,
   phoneForm: "expanded",
@@ -687,6 +687,59 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
     ...actual,
     isMobileViewport: () => phone.viewport,
     useIsMobileViewport: () => phone.viewport,
+  };
+});
+
+// The phone strip lists History's tasks: here, one row for each task that has
+// a tab, plus whatever a case lists without one.
+const historyRows = vi.hoisted(
+  (): { unopened: ReadonlyArray<string>; queries: number } => ({
+    unopened: [],
+    queries: 0,
+  }),
+);
+vi.mock("@/hooks/home/use-history-query", async () => {
+  const { useMemo } = await import("react");
+  const { historyItem } =
+    await import("@/components/epics/__tests__/history-item-fixture");
+  const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+  return {
+    useHistoryQuery: () => {
+      historyRows.queries += 1;
+      const tabsById = useEpicCanvasStore((state) => state.tabsById);
+      const data = useMemo(() => {
+        const open = Object.values(tabsById).flatMap((tab) =>
+          tab === undefined ? [] : [{ id: tab.epicId, title: tab.name }],
+        );
+        const listed = [
+          ...open,
+          ...historyRows.unopened.map((id) => ({ id, title: id })),
+        ];
+        return {
+          items: listed.map((task) =>
+            historyItem({ id: task.id, epicId: task.id, title: task.title }),
+          ),
+          hostRequiresCloudToList: false,
+        };
+      }, [tabsById]);
+      return {
+        data,
+        sort: "recent",
+        createdSortAvailable: true,
+        isPending: false,
+        cloudPagePending: false,
+        isFetching: false,
+        error: null,
+        refetch: () => Promise.resolve(),
+        refetchTasks: () => Promise.resolve(),
+        fetchNextPage: () => undefined,
+        hasNextPage: false,
+        isFetchingNextPage: false,
+        currentUserId: "u1",
+        activityRefreshScope: "fixture",
+        hostId: null,
+      };
+    },
   };
 });
 
@@ -829,6 +882,9 @@ function setHomeTabEnabled(enabled: boolean): void {
 }
 
 function resetStores(): void {
+  useMobileNavStore.setState({ open: false });
+  historyRows.unopened = [];
+  historyRows.queries = 0;
   useCloudNotificationsStore.getState().reset();
   __resetTabNavigationControllerForTesting();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -865,6 +921,15 @@ function openEpicTabs(names: ReadonlyArray<string>): ReadonlyArray<TabRef> {
     systemTabs: { history: null, settings: null },
   });
   return refs;
+}
+
+/** The task history's row for the task open in tab `tabId`. */
+function historyRowOfTab(tabId: string): HTMLElement {
+  const row = screen
+    .getAllByRole("button")
+    .find((node) => node.id === stripTaskRowId(tabId));
+  if (row === undefined) throw new Error(`no history row for ${tabId}`);
+  return row;
 }
 
 /** Writes the arrangement's `sidebarSide` alone, leaving every other field. */
@@ -1114,18 +1179,16 @@ describe("<SideTabStrip />", () => {
       },
     );
 
-    it("lists the person's own labels by name ignoring case before other people's, and skips a system label and a label with no colour", async () => {
+    it("lists a team's labels by name ignoring case, and skips a system label and a label with no colour", async () => {
       const [alpha] = openEpicTabs(["Alpha", "Beta"]);
+      const teamLabel = (name: string, color: string | null) =>
+        customTaskLabel({ ownerId: "team-1", name, color });
       organization.setTaskLabels(alpha.id, [
-        customTaskLabel({
-          ownerId: "user-bbb",
-          name: "Aardvark",
-          color: "#333333",
-        }),
+        teamLabel("Zebra", "#333333"),
         systemTaskLabel("imported"),
-        ownTaskLabel("Zebra", "#222222"),
-        ownTaskLabel("Plain", null),
-        ownTaskLabel("apple", "#111111"),
+        teamLabel("Mango", "#222222"),
+        teamLabel("Plain", null),
+        teamLabel("apple", "#111111"),
       ]);
       await renderStrip("/elsewhere", LEFT_STRIP);
 
@@ -1134,30 +1197,6 @@ describe("<SideTabStrip />", () => {
         pieces: ["#111111", "#222222", "#333333"],
         dots: 0,
       });
-    });
-
-    it("lists other people's labels by owner id, then by name", async () => {
-      const [alpha] = openEpicTabs(["Alpha", "Beta"]);
-      organization.setTaskLabels(alpha.id, [
-        customTaskLabel({
-          ownerId: "user-bbb",
-          name: "Aardvark",
-          color: "#333333",
-        }),
-        customTaskLabel({
-          ownerId: "user-aaa",
-          name: "Zulu",
-          color: "#222222",
-        }),
-        ownTaskLabel("Zebra", "#111111"),
-      ]);
-      await renderStrip("/elsewhere", LEFT_STRIP);
-
-      expect(barOf(taskListRowOf("e-alpha")).pieces).toEqual([
-        "#111111",
-        "#222222",
-        "#333333",
-      ]);
     });
 
     it("redraws a mounted row as a label is added, recoloured and removed", async () => {
@@ -1266,68 +1305,39 @@ describe("<SideTabStrip />", () => {
       );
     });
 
-    it("shows a one-count needs-you ping from an interview flag without a waiting conversation", async () => {
-      openEpicTabs(["Alpha", "Beta"]);
-      waitingState.byEpicId.set("e-beta", "reply");
+    it("lists History's tasks, open in a tab or not, and no open-tab rows", async () => {
+      openEpicTabs(["Alpha"]);
+      historyRows.unopened = ["Never opened"];
       await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
-      const beta = screen.getByTestId("tab-epic-e-beta");
-      const needs = within(beta).getByTestId("side-tab-needs-you-ping");
-      expect(needs.dataset["pingCount"]).toBe("1");
-      expect(needs.querySelector(".sr-only")?.textContent).toBe("Needs you");
-      expect(within(beta).queryByTestId("side-tab-waiting-chip")).toBeNull();
+      expect(
+        screen
+          .getAllByRole("button")
+          .filter((node) => node.dataset.testid === "mobile-nav-task-row")
+          .map((row) => row.textContent),
+      ).toEqual([
+        expect.stringContaining("Alpha"),
+        expect.stringContaining("Never opened"),
+      ]);
+      expect(screen.queryByRole("tab")).toBeNull();
     });
 
-    it("shows an amber flag when the indicator says a request waits but no prompt can be counted", async () => {
+    it("asks History for nothing until the slid-over sidebar first comes on, then keeps the list", async () => {
       openEpicTabs(["Alpha"]);
-      indicatorState.value = {
-        epics: { "e-alpha": { ...NO_FLAGS, pendingApproval: true } },
-        chats: {},
-      };
-      await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+      await renderStrip("/elsewhere", { ...LEFT_STRIP, phoneForm: "hidden" });
 
-      const row = screen.getByTestId("tab-epic-e-alpha");
-      const needs = within(row).getByTestId("side-tab-needs-you-ping");
-      expect(needs.querySelector("[aria-hidden]")?.textContent).toBe("1");
-      expect(needs.querySelector(".sr-only")?.textContent).toBe("Needs you");
-    });
+      expect(historyRows.queries).toBe(0);
+      expect(screen.queryByTestId("sidebar-task-history")).toBeNull();
 
-    it("does not show a stale indicator request once its live chat answers", async () => {
-      openEpicTabs(["Alpha"]);
-      useCloudNotificationsStore.getState().reset();
-      const chatId = "chat-live-alpha";
-      warmEpic("e-alpha", [chatProjection(chatId, { chatKind: "bot" })]);
-      useCloudNotificationsStore.getState().applySnapshot({
-        rows: [
-          cloudRow({
-            entryId: "live-alpha",
-            at: 1000,
-            epicId: "e-alpha",
-            entry: { kind: "approval.requested", agentTitle: "Alpha agent" },
-          }),
-        ],
-        summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
-        version: 1,
+      act(() => {
+        useMobileNavStore.getState().setOpen(true);
       });
-      useCloudNotificationsStore.setState({ connectionState: "connected" });
-      indicatorState.value = {
-        epics: { "e-alpha": { ...NO_FLAGS, pendingApproval: true } },
-        chats: {},
-      };
-      holdChatSession({
-        epicId: "e-alpha",
-        chatId,
-        connectionStatus: "open",
-        pendingApprovals: [],
+      expect(screen.getByTestId("sidebar-task-history")).toBeTruthy();
+
+      act(() => {
+        useMobileNavStore.getState().setOpen(false);
       });
-      try {
-        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
-        const row = screen.getByTestId("tab-epic-e-alpha");
-        expect(within(row).queryByTestId("side-tab-needs-you-ping")).toBeNull();
-      } finally {
-        disposeAllChatSessions();
-        coolAllEpics();
-      }
+      expect(screen.getByTestId("sidebar-task-history")).toBeTruthy();
     });
   });
 
@@ -2459,7 +2469,7 @@ describe("<SideTabStrip />", () => {
         ).not.toBeNull();
       });
 
-      it("nests a warm task's agents in a group its row names, and the chevron folds it to the agents waiting on you", async () => {
+      it("nests a warm task's agents, the waiting ones first, in a group its row names", async () => {
         openEpicTabs(["Alpha"]);
         warmEpic("e-alpha", [
           chatProjection("c-run", { title: "Runs", updatedAt: 1 }),
@@ -2477,13 +2487,11 @@ describe("<SideTabStrip />", () => {
         };
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
-        const row = screen.getByTestId("tab-epic-e-alpha");
+        const row = historyRowOfTab("e-alpha");
         const group = screen.getByTestId("strip-agent-group");
         expect(group.getAttribute("role")).toBe("group");
         expect(group.getAttribute("aria-labelledby")).toBe(row.id);
-        expect(row.getAttribute("aria-controls")).toBe(group.id);
-        // The active task opens expanded.
-        expect(row.getAttribute("aria-expanded")).toBe("true");
+        // The open task shows all of them.
         expect(agentIds(group)).toEqual([
           "strip-agent-c-wait",
           "strip-agent-c-run",
@@ -2492,13 +2500,6 @@ describe("<SideTabStrip />", () => {
         // Agents are plain buttons in a tablist that still holds only tabs.
         expect(within(group).queryAllByRole("tab")).toHaveLength(0);
         expect(group.querySelector("[aria-selected]")).toBeNull();
-
-        fireEvent.click(within(row).getByTestId("side-tab-disclosure"));
-
-        expect(row.getAttribute("aria-expanded")).toBe("false");
-        expect(agentIds(screen.getByTestId("strip-agent-group"))).toEqual([
-          "strip-agent-c-wait",
-        ]);
       });
 
       it("names an agent titled like its task by its own title, in normal text", async () => {
@@ -2551,95 +2552,12 @@ describe("<SideTabStrip />", () => {
         expect(drawn).not.toContain(null);
       });
 
-      it("toggles another task's agents from its chevron without activating the task, on Enter as on a click, the rows taking the meter's place and giving it back", async () => {
-        openEpicTabs(["Alpha", "Beta"]);
-        warmEpic("e-beta", [
-          // The task's title was taken from its first agent's.
-          chatProjection("b-run", { title: "Beta" }),
-          chatProjection("b-run-2", { title: "B runs too" }),
-        ]);
-        titleWarmEpic("e-beta", "Beta");
-        busy("e-beta", ["b-run", "b-run-2"]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const beta = screen.getByTestId("tab-epic-e-beta");
-        const chevron = within(beta).getByTestId("side-tab-disclosure");
-        expect(beta.getAttribute("aria-expanded")).toBe("false");
-        // Collapsed with nobody waiting: the group it controls is hidden.
-        expect(screen.getByTestId("strip-agent-group").hidden).toBe(true);
-        expect(within(beta).getByTestId("side-tab-meter")).toBeTruthy();
-
-        // The row activates on Enter; the chevron inside it must not.
-        fireEvent.keyDown(chevron, { key: "Enter" });
-        await flushNav();
-        expect(beta.getAttribute("aria-selected")).toBe("false");
-
-        fireEvent.click(chevron);
-        await flushNav();
-
-        expect(beta.getAttribute("aria-expanded")).toBe("true");
-        expect(beta.getAttribute("aria-selected")).toBe("false");
-        expect(screen.getByTestId("strip-agent-group").hidden).toBe(false);
-        // Expanded agents remain nested while the task keeps its meter.
-        expect(within(beta).getByTestId("side-tab-meter")).toBeTruthy();
-        expect(beta.querySelector("[data-status-glyph]")).toBeNull();
-
-        fireEvent.click(chevron);
-        await flushNav();
-
-        expect(within(beta).getByTestId("side-tab-meter")).toBeTruthy();
-      });
-
-      it("puts the chevron at the trailing edge, before a yielding glyph's cell and before the close, on a Needs you row as on a Working one", async () => {
-        openEpicTabs(["Alpha", "Beta", "Gamma"]);
-        warmEpic("e-beta", [chatProjection("b-wait", { title: "B waits" })]);
-        warmEpic("e-gamma", [chatProjection("g-run", { title: "G runs" })]);
-        busy("e-gamma", ["g-run"]);
-        indicatorState.value = {
-          epics: { "e-beta": { ...NO_FLAGS, pendingApproval: true } },
-          chats: { "b-wait": { ...NO_FLAGS, pendingApproval: true } },
-        };
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const inOrder = (row: HTMLElement): ReadonlyArray<string> =>
-          Array.from(
-            within(row)
-              .getByTestId("side-tab-trailing")
-              .querySelectorAll(
-                '[data-testid="side-tab-disclosure"], [data-status-glyph], [data-testid="side-tab-needs-you-ping"], [data-testid^="tab-close-"]',
-              ),
-          ).map(
-            (node) =>
-              node.getAttribute("data-status-glyph") ??
-              (node.getAttribute("data-testid") === "side-tab-needs-you-ping"
-                ? "needs-you"
-                : null) ??
-              node
-                .getAttribute("data-testid")
-                ?.replace(/^tab-close-.*/, "close") ??
-              "",
-          );
-        expect(inOrder(screen.getByTestId("tab-epic-e-beta"))).toEqual([
-          "needs-you",
-          "side-tab-disclosure",
-          "close",
-        ]);
-        expect(inOrder(screen.getByTestId("tab-epic-e-gamma"))).toEqual([
-          "side-tab-disclosure",
-          "running",
-          "close",
-        ]);
-      });
-
-      it("gives a cold task no chevron, only its needs-you row, opened through the notification's activation", async () => {
+      it("gives a cold task only its needs-you row, opened through the notification's activation", async () => {
         openEpicTabs(["Alpha"]);
         seedApproval("e-alpha", "chat-cold");
         busy("e-alpha", ["agent-1"]);
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
-        const row = screen.getByTestId("tab-epic-e-alpha");
-        expect(within(row).queryByTestId("side-tab-disclosure")).toBeNull();
-        expect(row.hasAttribute("aria-expanded")).toBe(false);
         const group = screen.getByTestId("strip-agent-group");
         expect(agentIds(group)).toEqual(["strip-agent-host:approval-0"]);
         const needsYou = within(group).getByTestId(
@@ -2654,6 +2572,21 @@ describe("<SideTabStrip />", () => {
         expect(activateSpy.mock.calls[0][0]).toMatchObject({
           feedId: "host:approval-0",
         });
+      });
+
+      it("puts a slid-over sidebar away as an agent is picked from it", async () => {
+        openEpicTabs(["Alpha"]);
+        warmEpic("e-alpha", [chatProjection("a-1", { title: "Alpha agent" })]);
+        busy("e-alpha", ["a-1"]);
+        useMobileNavStore.setState({ open: true });
+        await renderStrip("/elsewhere", {
+          ...LEFT_STRIP,
+          phoneForm: "hidden",
+        });
+
+        fireEvent.click(screen.getByTestId("strip-agent-a-1"));
+
+        expect(useMobileNavStore.getState().open).toBe(false);
       });
 
       it("shows five agents, then Show N more, which expands the rest in place", async () => {
@@ -2681,6 +2614,29 @@ describe("<SideTabStrip />", () => {
         expect(within(rest).getAllByRole("button")).toHaveLength(7);
       });
 
+      it("nests only the waiting agents of a task that is not in front, even one the person expanded elsewhere", async () => {
+        openEpicTabs(["Alpha", "Beta"]);
+        warmEpic("e-beta", [
+          chatProjection("b-run", { title: "Runs", updatedAt: 1 }),
+          chatProjection("b-wait", { title: "Waits", updatedAt: 2 }),
+        ]);
+        __setAgentActivityStateForTests(
+          { "e-beta": { working: ["b-run"], turn: ["b-run"] } },
+          "local",
+          "connected",
+        );
+        indicatorState.value = {
+          epics: {},
+          chats: { "b-wait": { ...NO_FLAGS, pendingApproval: true } },
+        };
+        useStripDisclosureStore.setState({ expanded: { "e-beta": true } });
+        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+
+        const group = screen.getByTestId("strip-agent-group");
+        expect(agentIds(group)).toEqual(["strip-agent-b-wait"]);
+        expect(within(group).queryByTestId("strip-agent-show-more")).toBeNull();
+      });
+
       it("opens an agent's chat in its task's canvas, activating the task first when it is not in front", async () => {
         openEpicTabs(["Alpha", "Beta"]);
         warmEpic("e-alpha", [chatProjection("a-1", { title: "Alpha agent" })]);
@@ -2693,6 +2649,11 @@ describe("<SideTabStrip />", () => {
           "local",
           "connected",
         );
+        // A task that is not in front nests only the agents waiting on you.
+        indicatorState.value = {
+          epics: {},
+          chats: { "b-1": { ...NO_FLAGS, pendingApproval: true } },
+        };
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
         const tilesOf = (tabId: string): ReadonlyArray<string | undefined> =>
           Object.values(
@@ -2703,21 +2664,14 @@ describe("<SideTabStrip />", () => {
         fireEvent.click(screen.getByTestId("strip-agent-a-1"));
         expect(tilesOf("e-alpha")).toContain("a-1");
 
-        // Beta is a warm task that is not in front: its group is collapsed
-        // until expanded, and opening from it brings its task to the front.
-        fireEvent.click(
-          within(screen.getByTestId("tab-epic-e-beta")).getByTestId(
-            "side-tab-disclosure",
-          ),
-        );
         fireEvent.click(screen.getByTestId("strip-agent-b-1"));
         await flushNav();
 
         expect(tilesOf("e-beta")).toContain("b-1");
         await waitFor(() => {
-          expect(
-            screen.getByTestId("tab-epic-e-beta").getAttribute("aria-selected"),
-          ).toBe("true");
+          expect(useTabsStore.getState().activeItemId).toBe(
+            tabItemId({ kind: "epic", id: "e-beta" }),
+          );
         });
       });
 
@@ -3167,13 +3121,7 @@ describe("<SideTabStrip />", () => {
       activateSpy.mockClear();
     });
 
-    function freezeClock(): void {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      vi.setSystemTime(new Date("2026-06-01T12:00:00Z"));
-    }
-
     afterEach(() => {
-      vi.useRealTimers();
       coolAllEpics();
       __resetAgentActivityStoreForTests();
       __resetHostNotificationsStoreForTests();
@@ -3429,7 +3377,7 @@ describe("<SideTabStrip />", () => {
         },
         chats: {},
       };
-      await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+      await renderStrip("/elsewhere", LEFT_STRIP);
       const titleOf = (epic: string): HTMLElement =>
         within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
           "side-tab-title",
@@ -3490,1185 +3438,8 @@ describe("<SideTabStrip />", () => {
       );
     }
 
-    function sectionHeader(section: string): HTMLElement {
-      return screen.getByTestId(`side-strip-section-${section}`);
-    }
-
-    function sectionSecondLineOf(epic: string): string | null {
-      return (
-        within(screen.getByTestId(`tab-epic-${epic}`)).queryByTestId(
-          "side-tab-section-detail",
-        )?.textContent ?? null
-      );
-    }
-
-    function sectionTrailingOf(agentId: string): ReadonlyArray<string | null> {
-      const children = Array.from(
-        screen.getByTestId(`strip-agent-${agentId}`).children,
-      );
-      const nameIndex = children.findIndex((node) =>
-        node.classList.contains("header-tab-title-text"),
-      );
-      if (nameIndex === -1) {
-        throw new Error(`expected title text in strip-agent-${agentId}`);
-      }
-      return children.slice(nameIndex + 1).map((node) => node.textContent);
-    }
-
     // The sections are off on the phone for now, see useSectionedStrip.
-    describe.skip("in the phone shell's expanded strip", () => {
-      it("lists the tasks under Needs you, To review, Working and Idle, each section in the tab order", async () => {
-        openSectionedTasks();
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(listed()).toEqual([
-          "side-strip-section-needs-you",
-          "tab-epic-e-gamma",
-          "side-strip-section-to-review",
-          "tab-epic-e-delta",
-          "tab-epic-e-epsilon",
-          "side-strip-section-working",
-          "tab-epic-e-beta",
-          "side-strip-section-idle",
-          "tab-epic-e-alpha",
-          "tab-epic-e-zeta",
-        ]);
-        expect(
-          ["needs-you", "to-review", "working", "idle"].map(
-            (section) => sectionHeader(section).textContent,
-          ),
-        ).toEqual(["Needs you1", "To review2", "Working1", "Idle2"]);
-        expect(screen.queryByTestId("side-strip-tasks-label")).toBeNull();
-      });
-
-      it("leaves out a section with nothing in it", async () => {
-        openEpicTabs(["Alpha", "Beta"]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(listed()).toEqual([
-          "side-strip-section-idle",
-          "tab-epic-e-alpha",
-          "tab-epic-e-beta",
-        ]);
-      });
-
-      it("draws each header as a button the tablist holds beside its tabs, amber only for Needs you", async () => {
-        openSectionedTasks();
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const tablist = screen.getByRole("tablist");
-        for (const section of ["needs-you", "to-review", "working", "idle"]) {
-          const button = sectionHeader(section);
-          expect(button.tagName).toBe("BUTTON");
-          // In its sticky row, a plain box with no role of its own.
-          const row = button.parentElement;
-          expect(row?.parentElement).toBe(tablist);
-          expect(row?.getAttribute("role")).toBeNull();
-          expect(button.getAttribute("aria-expanded")).toBe("true");
-        }
-        expect(sectionHeader("needs-you").className).toContain(
-          "text-warning-foreground",
-        );
-        for (const section of ["to-review", "working", "idle"]) {
-          expect(sectionHeader(section).className).not.toContain(
-            "text-warning-foreground",
-          );
-        }
-        expect(screen.getAllByRole("tab")).toHaveLength(6);
-      });
-
-      it("folds and unfolds a section from its header, leaving the others alone", async () => {
-        openSectionedTasks();
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        fireEvent.click(sectionHeader("idle"));
-
-        expect(sectionHeader("idle").getAttribute("aria-expanded")).toBe(
-          "false",
-        );
-        // A folded section keeps its header and its whole count, and only its rows go.
-        expect(sectionHeader("idle").textContent).toBe("Idle2");
-        expect(screen.queryByTestId("tab-epic-e-zeta")).toBeNull();
-        expect(screen.getByTestId("tab-epic-e-beta")).toBeTruthy();
-        expect(screen.getByTestId("tab-epic-e-gamma")).toBeTruthy();
-
-        fireEvent.click(sectionHeader("idle"));
-
-        expect(sectionHeader("idle").getAttribute("aria-expanded")).toBe(
-          "true",
-        );
-        expect(screen.getByTestId("tab-epic-e-zeta")).toBeTruthy();
-      });
-
-      it("keeps the current task's row, and its agents while it is expanded, in a folded section", async () => {
-        openEpicTabs(["Alpha", "Beta"]);
-        warmEpic("e-alpha", [
-          chatProjection("a-run", { title: "Runs" }),
-          chatProjection("a-bg", { title: "Watches" }),
-        ]);
-        __setAgentActivityStateForTests(
-          {
-            "e-alpha": { working: ["a-run", "a-bg"], turn: ["a-run"] },
-            "e-beta": { working: ["b-run"], turn: ["b-run"] },
-          },
-          "local",
-          "connected",
-        );
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        fireEvent.click(sectionHeader("working"));
-        try {
-          // Alpha is in front and expanded; Beta goes, and the count stays whole.
-          expect(sectionHeader("working").textContent).toBe("Working2");
-          expect(screen.getByTestId("tab-epic-e-alpha")).toBeTruthy();
-          expect(screen.getByTestId("strip-agent-a-bg")).toBeTruthy();
-          expect(screen.queryByTestId("tab-epic-e-beta")).toBeNull();
-        } finally {
-          // The fold is kept for the session, so this case hands it back open.
-          fireEvent.click(sectionHeader("working"));
-        }
-      });
-
-      it("names the waiting agent by its chat's own title, not the name its prompt was filed under", async () => {
-        openSectionedTasks();
-        // The chat was titled after it asked: its prompt still carries the
-        // fallback it was filed with.
-        warmEpic("e-gamma", [
-          chatProjection("c-gamma", { title: "Using Ask Question Tool" }),
-        ]);
-        seedPrompts([
-          {
-            id: "approval-gamma",
-            epicId: "e-gamma",
-            chatId: "c-gamma",
-            agentTitle: "Untitled agent",
-            taskTitle: "Gamma",
-            minutesAgo: 2,
-          },
-        ]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(sectionSecondLineOf("e-gamma")).toBe(
-          "Approve · Using Ask Question Tool",
-        );
-      });
-
-      it("says only what the person is asked when the waiting agent is named as its task is", async () => {
-        openSectionedTasks();
-        warmEpic("e-gamma", [chatProjection("c-gamma", { title: "Gamma" })]);
-        seedPrompts([
-          {
-            id: "approval-gamma",
-            epicId: "e-gamma",
-            chatId: "c-gamma",
-            agentTitle: "Untitled agent",
-            taskTitle: "Gamma",
-            minutesAgo: 2,
-          },
-        ]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(sectionSecondLineOf("e-gamma")).toBe("Approve");
-      });
-
-      it("makes only the unread reply bold, and clears that weight while approval or failure remains", async () => {
-        openSectionedTasks();
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const titleOf = (epic: string): HTMLElement =>
-          within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
-            "side-tab-title",
-          );
-        let activeId = "e-alpha";
-        const update = (gammaUnread: boolean, epsilonUnread: boolean): void => {
-          indicatorState.value = {
-            epics: {
-              "e-gamma": {
-                ...NO_FLAGS,
-                pendingApproval: true,
-                unreadDone: gammaUnread,
-              },
-              "e-delta": { ...NO_FLAGS, unreadDone: true },
-              "e-epsilon": {
-                ...NO_FLAGS,
-                unreadFailure: true,
-                unreadDone: epsilonUnread,
-              },
-            },
-            chats: {},
-          };
-          activeId = activeId === "e-alpha" ? "e-zeta" : "e-alpha";
-          act(() => {
-            useTabsStore.setState({
-              activeItemId: tabItemId({ kind: "epic", id: activeId }),
-            });
-          });
-        };
-
-        expect(titleOf("e-gamma").className).not.toContain("font-bold");
-        expect(titleOf("e-epsilon").className).not.toContain("font-bold");
-        expect(titleOf("e-gamma").className).not.toContain("font-semibold");
-        expect(titleOf("e-epsilon").className).not.toContain("font-semibold");
-        expect(titleOf("e-gamma").className).not.toContain("font-semibold");
-        expect(titleOf("e-epsilon").className).not.toContain("font-semibold");
-        update(true, true);
-        for (const epic of ["e-gamma", "e-epsilon"]) {
-          expect(titleOf(epic).className).toContain("font-bold");
-          expect(titleOf(epic).className).not.toContain("font-semibold");
-          expect(titleOf(epic).textContent.match(/, unread/g)).toHaveLength(1);
-        }
-        update(false, false);
-        expect(titleOf("e-gamma").className).not.toContain("font-bold");
-        expect(titleOf("e-gamma").className).not.toContain("font-semibold");
-        expect(titleOf("e-epsilon").className).not.toContain("font-bold");
-        expect(titleOf("e-epsilon").className).not.toContain("font-semibold");
-        expect(titleOf("e-gamma").textContent).not.toContain(", unread");
-        expect(titleOf("e-epsilon").textContent).not.toContain(", unread");
-      });
-
-      it("uses the reply cue once on an unread task and leaves it out of the expanded hover card", async () => {
-        openSectionedTasks();
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-        vi.useFakeTimers({ shouldAdvanceTime: true });
-
-        const row = screen.getByTestId("tab-epic-e-delta");
-        const title = within(row).getByTestId("side-tab-title");
-        expect(title.textContent.match(/, unread/g)).toHaveLength(1);
-        fireEvent.pointerEnter(row, { pointerType: "mouse" });
-        fireEvent.mouseEnter(row);
-        await act(async () => vi.advanceTimersByTimeAsync(1000));
-        const card = document.querySelector<HTMLElement>(
-          '[data-slot="hover-card-content"]',
-        );
-        if (card === null) throw new Error("expanded row card did not open");
-        expect(card.textContent).not.toContain("Done, unread");
-        expect(card.querySelector('[data-status-glyph="done"]')).toBeNull();
-      });
-
-      it("keeps Needs you detail and shows To review detail only for a failure", async () => {
-        openSectionedTasks();
-        seedPrompts([
-          {
-            id: "approval-gamma",
-            epicId: "e-gamma",
-            chatId: "c-gamma",
-            agentTitle: "Deploy agent",
-            taskTitle: "Gamma",
-            minutesAgo: 2,
-          },
-        ]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const secondLine = (epic: string): string | null =>
-          within(screen.getByTestId(`tab-epic-${epic}`)).queryByTestId(
-            "side-tab-section-detail",
-          )?.textContent ?? null;
-        expect(secondLine("e-gamma")).toBe("Approve · Deploy agent");
-        // The header says "to review"; the line says only how it ended.
-        expect(secondLine("e-delta")).toBeNull();
-        expect(secondLine("e-epsilon")).toBe("Failed");
-        expect(secondLine("e-beta")).toBeNull();
-        expect(secondLine("e-alpha")).toBeNull();
-        // The wait runs from the request, on the title's line, muted amber.
-        expect(
-          within(screen.getByTestId("tab-epic-e-gamma")).getByTestId(
-            "side-tab-section-time",
-          ).textContent,
-        ).toBe("2m");
-        // A two-line row carries no chip: its second line says it.
-        expect(screen.queryByTestId("side-tab-waiting-chip")).toBeNull();
-        expect(screen.queryByTestId("task-row-failed-ping")).toBeNull();
-        expect(screen.queryByTestId("side-tab-failed-ping")).toBeNull();
-        // Only the unread reply makes a task title bold; sections keep their
-        // own second lines and muted idle tone.
-        const title = (epic: string): string =>
-          within(screen.getByTestId(`tab-epic-${epic}`)).getByTestId(
-            "side-tab-title",
-          ).className;
-        expect(title("e-gamma")).not.toContain("font-bold");
-        expect(title("e-gamma")).not.toContain("font-semibold");
-        expect(title("e-delta")).toContain("font-bold");
-        expect(title("e-delta")).not.toContain("font-semibold");
-        expect(title("e-epsilon")).not.toContain("font-bold");
-        expect(title("e-epsilon")).not.toContain("font-semibold");
-        expect(title("e-beta")).not.toContain("font-bold");
-        expect(title("e-beta")).not.toContain("font-semibold");
-        expect(screen.getByTestId("tab-epic-e-zeta").className).toContain(
-          "text-muted-foreground",
-        );
-        expect(screen.getByTestId("tab-epic-e-beta").className).not.toContain(
-          "text-muted-foreground",
-        );
-      });
-
-      it("counts the other requests as +N, and shows no agent, wait or count for a task waiting with no prompt loaded", async () => {
-        openEpicTabs(["Alpha", "Beta"]);
-        indicatorState.value = {
-          epics: {
-            "e-alpha": { ...NO_FLAGS, pendingApproval: true },
-            "e-beta": { ...NO_FLAGS, pendingInterview: true },
-          },
-          chats: {},
-        };
-        seedPrompts([
-          {
-            id: "approval-1",
-            epicId: "e-alpha",
-            chatId: "c-1",
-            agentTitle: "Deploy agent",
-            taskTitle: "Alpha",
-            minutesAgo: 5,
-          },
-          {
-            id: "approval-2",
-            epicId: "e-alpha",
-            chatId: "c-2",
-            agentTitle: "Test agent",
-            taskTitle: "Alpha",
-            minutesAgo: 1,
-          },
-        ]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const alpha = screen.getByTestId("tab-epic-e-alpha");
-        // The oldest request, and the one other behind it.
-        expect(
-          within(alpha).getByTestId("side-tab-section-detail").textContent,
-        ).toBe("Approve · Deploy agent+1");
-        expect(
-          within(alpha).getByTestId("side-tab-section-time").textContent,
-        ).toBe("5m");
-        const beta = screen.getByTestId("tab-epic-e-beta");
-        expect(
-          within(beta).getByTestId("side-tab-section-detail").textContent,
-        ).toBe("Reply");
-        expect(within(beta).queryByTestId("side-tab-section-time")).toBeNull();
-      });
-
-      it("counts tasks in the Needs you header and the Notifications pill alike: a split pair once, a task with several requests once", async () => {
-        openSplitPair("left");
-        indicatorState.value = {
-          epics: {
-            "e-alpha": { ...NO_FLAGS, pendingApproval: true },
-            "e-beta": { ...NO_FLAGS, pendingApproval: true },
-          },
-          chats: {},
-        };
-        const prompt = (id: string, epicId: string): Prompt => ({
-          id,
-          epicId,
-          chatId: `c-${id}`,
-          agentTitle: "Deploy agent",
-          taskTitle: epicId,
-          minutesAgo: 1,
-        });
-        seedPrompts([
-          prompt("alpha-1", "e-alpha"),
-          prompt("beta-1", "e-beta"),
-          prompt("beta-2", "e-beta"),
-          prompt("elsewhere-1", "e-elsewhere"),
-        ]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        // The pair and the task with no tab: two tasks, from four requests.
-        expect(sectionHeader("needs-you").textContent).toBe("Needs you2");
-        expect(screen.getByTestId("side-strip-inbox-count").textContent).toBe(
-          "2",
-        );
-      });
-
-      it("gives a prompt whose task has no tab in the strip a Needs you row of its own, opened through the notification's activation", async () => {
-        openSectionedTasks();
-        seedPrompts([
-          {
-            id: "approval-gamma",
-            epicId: "e-gamma",
-            chatId: "c-gamma",
-            agentTitle: "Deploy agent",
-            taskTitle: "Gamma",
-            minutesAgo: 3,
-          },
-          {
-            id: "approval-elsewhere",
-            epicId: "e-elsewhere",
-            chatId: "c-elsewhere",
-            agentTitle: "Release agent",
-            taskTitle: "Release task",
-            minutesAgo: 7,
-          },
-        ]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        // After the strip's own tasks, inside Needs you; the block is gone.
-        expect(listed().slice(0, 3)).toEqual([
-          "side-strip-section-needs-you",
-          "tab-epic-e-gamma",
-          "strip-needs-you-prompt",
-        ]);
-        expect(sectionHeader("needs-you").textContent).toBe("Needs you2");
-        expect(screen.queryByTestId("side-strip-needs-you")).toBeNull();
-        const prompt = screen.getByTestId("strip-needs-you-prompt");
-        expect(prompt.textContent).toContain("Release task");
-        expect(
-          prompt.querySelector(".header-tab-title-text")?.className,
-        ).not.toContain("font-bold");
-        expect(
-          prompt.querySelector(".header-tab-title-text")?.className,
-        ).not.toContain("font-semibold");
-        expect(prompt.textContent).toContain("Approve · Release agent");
-        expect(prompt.textContent).toContain("7m");
-
-        fireEvent.click(prompt);
-
-        expect(activateSpy).toHaveBeenCalledTimes(1);
-        expect(activateSpy.mock.calls[0]?.[0]).toMatchObject({
-          feedId: "host:approval-elsewhere",
-        });
-      });
-
-      it("nests no needs-you rows under a Needs you task and, expanded, lists all its agents with the waiting one first, which then says the request in place of the task's line", async () => {
-        openEpicTabs(["Alpha", "Gamma"]);
-        warmEpic("e-gamma", [
-          chatProjection("c-run", { title: "Runs", updatedAt: 1 }),
-          chatProjection("c-wait", { title: "Waits", updatedAt: 2 }),
-        ]);
-        // The waiting agent's own chat indicator has not arrived, and the
-        // activity plane still has it busy in the background: the prompt that
-        // names it is what says it waits, as it does for the task's line.
-        __setAgentActivityStateForTests(
-          { "e-gamma": { working: ["c-run", "c-wait"], turn: ["c-run"] } },
-          "local",
-          "connected",
-        );
-        indicatorState.value = {
-          epics: { "e-gamma": { ...NO_FLAGS, pendingApproval: true } },
-          chats: {},
-        };
-        seedPrompts([
-          {
-            id: "approval-gamma",
-            epicId: "e-gamma",
-            chatId: "c-wait",
-            agentTitle: "Waits",
-            taskTitle: "Gamma",
-            minutesAgo: 1,
-          },
-        ]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const row = screen.getByTestId("tab-epic-e-gamma");
-        // Its second line names the request: nothing is nested under it.
-        expect(
-          within(row).getByTestId("side-tab-section-detail").textContent,
-        ).toBe("Approve · Waits");
-        expect(
-          within(row).getByTestId("side-tab-section-time").textContent,
-        ).toBe("1m");
-        expect(screen.getByTestId("strip-agent-group").hidden).toBe(true);
-        expect(screen.queryByTestId("strip-agent-c-wait")).toBeNull();
-        expect(
-          screen.queryByTestId("strip-agent-host:approval-gamma"),
-        ).toBeNull();
-
-        fireEvent.click(within(row).getByTestId("side-tab-disclosure"));
-
-        expect(row.getAttribute("aria-expanded")).toBe("true");
-        expect(
-          Array.from(
-            screen
-              .getByTestId("strip-agent-group")
-              .querySelectorAll('[data-testid^="strip-agent-"]'),
-          ).map((node) => node.getAttribute("data-testid")),
-        ).toEqual(["strip-agent-c-wait", "strip-agent-c-run"]);
-        // The waiting agent says what it asks and how long it has waited, so
-        // the task's line and wait go.
-        expect(sectionTrailingOf("c-wait")).toEqual(["1m", "Approve"]);
-        expect(within(row).queryByTestId("side-tab-section-detail")).toBeNull();
-        expect(within(row).queryByTestId("side-tab-section-time")).toBeNull();
-      });
-
-      it("has an expanded task's waiting agent ask for a reply, with no line on the task", async () => {
-        openEpicTabs(["Alpha", "Gamma"]);
-        warmEpic("e-gamma", [chatProjection("c-ask", { title: "Asks" })]);
-        indicatorState.value = {
-          epics: { "e-gamma": { ...NO_FLAGS, pendingInterview: true } },
-          chats: { "c-ask": { ...NO_FLAGS, pendingInterview: true } },
-        };
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const row = screen.getByTestId("tab-epic-e-gamma");
-        expect(
-          within(row).getByTestId("side-tab-section-detail").textContent,
-        ).toBe("Reply");
-
-        fireEvent.click(within(row).getByTestId("side-tab-disclosure"));
-
-        // No prompt is loaded, so there is no wait to show.
-        expect(sectionTrailingOf("c-ask")).toEqual(["Reply"]);
-        expect(within(row).queryByTestId("side-tab-section-detail")).toBeNull();
-      });
-
-      it("keeps an expanded task's line for a request no agent below says, naming only that one", async () => {
-        openEpicTabs(["Alpha", "Gamma"]);
-        warmEpic("e-gamma", [chatProjection("c-wait", { title: "Waits" })]);
-        indicatorState.value = {
-          epics: { "e-gamma": { ...NO_FLAGS, pendingApproval: true } },
-          chats: { "c-wait": { ...NO_FLAGS, pendingApproval: true } },
-        };
-        seedPrompts([
-          {
-            id: "approval-wait",
-            epicId: "e-gamma",
-            chatId: "c-wait",
-            agentTitle: "Waits",
-            taskTitle: "Gamma",
-            minutesAgo: 5,
-          },
-          {
-            id: "approval-gone",
-            epicId: "e-gamma",
-            chatId: "c-gone",
-            agentTitle: "Gone agent",
-            taskTitle: "Gamma",
-            minutesAgo: 1,
-          },
-        ]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const row = screen.getByTestId("tab-epic-e-gamma");
-        expect(
-          within(row).getByTestId("side-tab-section-detail").textContent,
-        ).toBe("Approve · Waits+1");
-        expect(
-          within(row).getByTestId("side-tab-section-time").textContent,
-        ).toBe("5m");
-
-        fireEvent.click(within(row).getByTestId("side-tab-disclosure"));
-
-        expect(sectionTrailingOf("c-wait")).toEqual(["5m", "Approve"]);
-        // The line and its wait are the request no row below holds.
-        expect(
-          within(row).getByTestId("side-tab-section-detail").textContent,
-        ).toBe("Approve · Gone agent");
-        expect(
-          within(row).getByTestId("side-tab-section-time").textContent,
-        ).toBe("1m");
-      });
-
-      it("keeps a two-line row's time, then the chevron, then the close, at the trailing edge", async () => {
-        openEpicTabs(["Alpha", "Gamma"]);
-        warmEpic("e-gamma", [chatProjection("c-run", { title: "Runs" })]);
-        isWorking("e-gamma", "c-run");
-        indicatorState.value = {
-          epics: {
-            "e-gamma": {
-              ...NO_FLAGS,
-              pendingApproval: true,
-            },
-          },
-          chats: {},
-        };
-        seedPrompts([
-          {
-            id: "approval-gamma",
-            epicId: "e-gamma",
-            chatId: "c-gamma",
-            agentTitle: "Deploy agent",
-            taskTitle: "Gamma",
-            minutesAgo: 2,
-          },
-        ]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(
-          Array.from(
-            within(screen.getByTestId("tab-epic-e-gamma"))
-              .getByTestId("side-tab-trailing")
-              .querySelectorAll(
-                '[data-status-glyph], [data-testid="side-tab-section-time"], [data-testid="side-tab-disclosure"], [data-testid^="tab-close-"]',
-              ),
-          ).map(
-            (node) =>
-              node.getAttribute("data-status-glyph") ??
-              (node.getAttribute("data-testid") ?? "").replace(
-                /^tab-close-.*/,
-                "close",
-              ),
-          ),
-        ).toEqual(["side-tab-section-time", "side-tab-disclosure", "close"]);
-      });
-
-      it("lets a one-line row's meter and glyph yield to the chevron and the close, where a chip stayed", async () => {
-        openEpicTabs(["Alpha", "Beta", "Gamma"]);
-        warmEpic("e-beta", [
-          chatProjection("b-1", { title: "One" }),
-          chatProjection("b-2", { title: "Two" }),
-        ]);
-        __setAgentActivityStateForTests(
-          {
-            "e-beta": { working: ["b-1", "b-2"], turn: ["b-1", "b-2"] },
-            "e-gamma": { working: ["g-1"], turn: ["g-1"] },
-          },
-          "local",
-          "connected",
-        );
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const yields = (epic: string, status: string): boolean => {
-          const trailing = within(
-            screen.getByTestId(`tab-epic-${epic}`),
-          ).getByTestId("side-tab-trailing");
-          const node = trailing.querySelector(status);
-          return (
-            node
-              ?.closest("span.col-start-1")
-              ?.className.includes("group-hover/side-tab:opacity-0") ?? false
-          );
-        };
-        expect(yields("e-beta", '[data-testid="side-tab-meter"]')).toBe(true);
-        expect(yields("e-gamma", "[data-status-glyph]")).toBe(true);
-      });
-
-      it("keeps the current task's tint and its always-shown close in whichever section it is in", async () => {
-        openSectionedTasks();
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        // Alpha is in front and idle.
-        const alpha = screen.getByTestId("tab-epic-e-alpha");
-        expect(alpha.getAttribute("aria-selected")).toBe("true");
-        expect(alpha.getAttribute("data-active")).toBe("true");
-        expect(alpha.querySelector('[data-revealed="always"]')).not.toBeNull();
-        expect(
-          screen
-            .getByTestId("tab-epic-e-zeta")
-            .querySelector('[data-revealed="always"]'),
-        ).toBeNull();
-      });
-
-      it("moves a task between sections as its state changes, in place of a reorder", async () => {
-        openSectionedTasks();
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-        expect(sectionHeader("working").textContent).toBe("Working1");
-
-        act(() => {
-          __setAgentActivityStateForTests(
-            {
-              "e-beta": { working: ["c-beta"], turn: ["c-beta"] },
-              "e-zeta": { working: ["c-zeta"], turn: ["c-zeta"] },
-            },
-            "local",
-            "connected",
-          );
-        });
-
-        expect(sectionHeader("working").textContent).toBe("Working2");
-        expect(sectionHeader("idle").textContent).toBe("Idle1");
-        expect(useTabsStore.getState().stripOrder.map((ref) => ref.id)).toEqual(
-          ["e-alpha", "e-beta", "e-gamma", "e-delta", "e-epsilon", "e-zeta"],
-        );
-      });
-
-      it("announces a task arriving in Needs you once, and no other move", async () => {
-        openSectionedTasks();
-        freezeClock();
-        const releasePrompt = (id: string, minutesAgo: number) => ({
-          id,
-          epicId: "e-release",
-          chatId: "c-release",
-          agentTitle: "Release agent",
-          taskTitle: "Release task",
-          minutesAgo,
-        });
-        const betaPrompt = {
-          id: "approval-beta",
-          epicId: "e-beta",
-          chatId: "c-beta",
-          agentTitle: "Beta agent",
-          taskTitle: "Beta",
-          minutesAgo: 0,
-        };
-        seedPrompts([
-          releasePrompt("approval-first", 7),
-          releasePrompt("approval-second", 3),
-        ]);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-        const region = screen.getByTestId("strip-needs-you-announcement");
-        const spoken = new MutationObserver(() => undefined);
-        spoken.observe(region, { childList: true, subtree: true });
-        // Gamma and the tab-less Release task were waiting when the list
-        // appeared: nothing to announce.
-        expect(region.textContent).toBe("");
-        const approval = { ...NO_FLAGS, pendingApproval: true };
-
-        // Beta, which was running, now asks for an approval, a minute on.
-        vi.setSystemTime(Date.now() + MINUTE_MS);
-        seedPrompts([
-          releasePrompt("approval-first", 8),
-          releasePrompt("approval-second", 4),
-          betaPrompt,
-        ]);
-        act(() => {
-          indicatorState.value = {
-            epics: {
-              "e-gamma": approval,
-              "e-beta": approval,
-              "e-delta": { ...NO_FLAGS, unreadDone: true },
-              "e-epsilon": { ...NO_FLAGS, unreadFailure: true },
-            },
-            chats: {},
-          };
-          // The strip reads its indicators when it renders; a new active tab does.
-          useTabsStore.setState({
-            activeItemId: tabItemId({ kind: "epic", id: "e-zeta" }),
-          });
-        });
-        expect(sectionHeader("needs-you").textContent).toBe("Needs you3");
-        expect(region.textContent).toBe("Beta needs you");
-        expect(spoken.takeRecords().length).toBeGreaterThan(0);
-
-        // Delta and Epsilon are read, leaving To review, and Zeta starts working:
-        // moves, but not into Needs you.
-        act(() => {
-          indicatorState.value = {
-            epics: { "e-gamma": approval, "e-beta": approval },
-            chats: {},
-          };
-          isWorking("e-zeta", "c-zeta");
-          useTabsStore.setState({
-            activeItemId: tabItemId({ kind: "epic", id: "e-alpha" }),
-          });
-        });
-        expect(screen.queryByTestId("side-strip-section-to-review")).toBeNull();
-        expect(region.textContent).toBe("Beta needs you");
-        expect(spoken.takeRecords()).toEqual([]);
-
-        // Release task's oldest prompt is answered and it still waits on the
-        // other: the same task, not an arrival.
-        seedPrompts([releasePrompt("approval-second", 4), betaPrompt]);
-        expect(
-          screen.getByTestId("strip-needs-you-prompt").textContent,
-        ).toContain("Release task");
-        expect(region.textContent).toBe("Beta needs you");
-        expect(spoken.takeRecords()).toEqual([]);
-        spoken.disconnect();
-      });
-
-      it("announces only a task whose request was made after the list appeared, not one the stores were late to fill in", async () => {
-        openEpicTabs(["Alpha", "Gamma", "Zeta"]);
-        freezeClock();
-        const prompt = (epic: string, title: string, minutesAgo: number) => ({
-          id: `approval-${epic}`,
-          epicId: `e-${epic}`,
-          chatId: `c-${epic}`,
-          agentTitle: `${title} agent`,
-          taskTitle: title,
-          minutesAgo,
-        });
-        const approval = { ...NO_FLAGS, pendingApproval: true };
-        const waiting = (
-          epics: ReadonlyArray<string>,
-          activeEpic: string,
-        ): void => {
-          act(() => {
-            indicatorState.value = {
-              epics: Object.fromEntries(epics.map((epic) => [epic, approval])),
-              chats: {},
-            };
-            // The strip reads its indicators when it renders; a new active tab does.
-            useTabsStore.setState({
-              activeItemId: tabItemId({ kind: "epic", id: activeEpic }),
-            });
-          });
-        };
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-        const region = screen.getByTestId("strip-needs-you-announcement");
-        expect(region.textContent).toBe("");
-
-        // The host's state lands after the list appeared: the session says Gamma
-        // waits, then its notification arrives, made four minutes before the
-        // list did. The task was waiting already; it is not news.
-        waiting(["e-gamma"], "e-zeta");
-        seedPrompts([prompt("gamma", "Gamma", 4)]);
-        expect(sectionHeader("needs-you").textContent).toBe("Needs you1");
-        expect(region.textContent).toBe("");
-
-        // A minute on, the session says Alpha waits: no request time yet, so
-        // nothing is said until its notification lands, made after the list
-        // appeared, and then it is.
-        vi.setSystemTime(Date.now() + MINUTE_MS);
-        waiting(["e-gamma", "e-alpha"], "e-alpha");
-        expect(sectionHeader("needs-you").textContent).toBe("Needs you2");
-        expect(region.textContent).toBe("");
-        seedPrompts([prompt("gamma", "Gamma", 5), prompt("alpha", "Alpha", 0)]);
-        expect(region.textContent).toBe("Alpha needs you");
-      });
-
-      it("numbers the Alt-digit badges in the order the sections draw the tabs, and the digit opens that tab", async () => {
-        openEpicTabs(["Alpha", "Beta"]);
-        isWorking("e-beta", "c-beta");
-        const router = buildRouter(
-          "/elsewhere",
-          PHONE_EXPANDED_STRIP,
-          undefined,
-        );
-        render(
-          <KeybindingProvider router={router}>
-            <RouterProvider router={router} />
-          </KeybindingProvider>,
-        );
-        await screen.findByTestId("tab-epic-e-alpha");
-
-        // Beta is drawn first, under Working, though Alpha is first in the strip.
-        vi.useFakeTimers();
-        try {
-          fireEvent.keyDown(window, {
-            code: "MetaLeft",
-            key: "Meta",
-            metaKey: true,
-          });
-          act(() => {
-            vi.advanceTimersByTime(300);
-          });
-          expect(
-            within(screen.getByTestId("tab-epic-e-beta")).getByTestId(
-              "tab-digit-1",
-            ),
-          ).toBeDefined();
-          expect(
-            within(screen.getByTestId("tab-epic-e-alpha")).getByTestId(
-              "tab-digit-2",
-            ),
-          ).toBeDefined();
-        } finally {
-          vi.useRealTimers();
-        }
-        fireEvent.keyUp(window, { code: "MetaLeft", key: "Meta" });
-
-        fireEvent.keyDown(window, { code: "Digit1", key: "1", altKey: true });
-        await flushNav();
-
-        expect(router.state.location.pathname).toContain("e-beta");
-      });
-
-      it("steps to the next tab in the order the sections draw them", async () => {
-        openEpicTabs(["Alpha", "Beta", "Gamma"]);
-        isWorking("e-beta", "c-beta");
-        useKeybindingStore.setState({
-          bindings: { ...getDefaultBindings(), "epic.next": "alt+j" },
-        });
-        try {
-          const router = buildRouter(
-            "/elsewhere",
-            PHONE_EXPANDED_STRIP,
-            undefined,
-          );
-          render(
-            <KeybindingProvider router={router}>
-              <RouterProvider router={router} />
-            </KeybindingProvider>,
-          );
-          await screen.findByTestId("tab-epic-e-alpha");
-          // Beta is drawn first, under Working, then Alpha and Gamma under Idle.
-          fireEvent.keyDown(window, { code: "Digit1", key: "1", altKey: true });
-          await flushNav();
-          expect(router.state.location.pathname).toContain("e-beta");
-
-          fireEvent.keyDown(window, { code: "KeyJ", key: "j", altKey: true });
-          await flushNav();
-
-          // The row drawn below Beta, where the strip's own order has Gamma.
-          expect(router.state.location.pathname).toContain("e-alpha");
-        } finally {
-          useKeybindingStore.setState({ bindings: getDefaultBindings() });
-        }
-      });
-
-      it("frames the layout editor's sample task as a Needs you row with its agents nested", async () => {
-        const real: TabRef = { kind: "epic", id: "e-real" };
-        const sample: TabRef = {
-          kind: "sample-workspace",
-          id: "sample-workspace",
-        };
-        useEpicCanvasStore
-          .getState()
-          .seedEpic(real.id, { tabId: real.id, name: "Real task" }, []);
-        useTabsStore.setState({
-          version: 2,
-          items: [real, sample].map((ref) => ({
-            kind: "tab",
-            id: tabItemId(ref),
-            ref,
-          })),
-          activeItemId: tabItemId(sample),
-          stripOrder: [real, sample],
-          systemTabs: { history: null, settings: null },
-        });
-        render(
-          <SampleSceneContext.Provider value>
-            <RouterProvider
-              router={buildRouter(
-                "/elsewhere",
-                PHONE_EXPANDED_STRIP,
-                undefined,
-              )}
-            />
-          </SampleSceneContext.Provider>,
-        );
-        await screen.findByTestId("side-tab-strip");
-
-        expect(listed()).toEqual([
-          "side-strip-section-needs-you",
-          "tab-sample-workspace-sample-workspace",
-          "side-strip-section-idle",
-          "tab-epic-e-real",
-        ]);
-        expect(
-          within(
-            screen.getByTestId("tab-sample-workspace-sample-workspace"),
-          ).getByTestId("side-tab-section-detail").textContent,
-        ).toBe("Reply · Plan the migration");
-        expect(
-          within(screen.getByTestId("strip-agent-group"))
-            .getAllByRole("button")
-            .map((agent) => agent.getAttribute("data-status")),
-        ).toEqual(["waiting", "failed", "turn"]);
-      });
-    });
-
     describe("in the phone shell's expanded strip", () => {
-      it("shows tasks in strip order under Tasks, without section headers", async () => {
-        openSectionedTasks();
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(screen.queryByTestId(/^side-strip-section-/)).toBeNull();
-        expect(screen.getByTestId("side-strip-tasks-label")).toBeTruthy();
-        expect(
-          screen
-            .getAllByRole("tab")
-            .map((tab) => tab.getAttribute("data-testid")),
-        ).toEqual([
-          "tab-epic-e-alpha",
-          "tab-epic-e-beta",
-          "tab-epic-e-gamma",
-          "tab-epic-e-delta",
-          "tab-epic-e-epsilon",
-          "tab-epic-e-zeta",
-        ]);
-      });
-
-      it("draws needs-you and failed counts on the phone's rows", async () => {
-        openEpicTabs(["Alpha", "Beta", "Gamma", "Delta"]);
-        useCloudNotificationsStore.getState().reset();
-        const rows = [
-          cloudRow({
-            entryId: "ask-alpha",
-            at: 1000,
-            epicId: "e-alpha",
-            entry: { kind: "approval.requested", agentTitle: "Alpha agent" },
-          }),
-          cloudRow({
-            entryId: "ask-gamma",
-            at: 998,
-            epicId: "e-gamma",
-            entry: { kind: "approval.requested", agentTitle: "Gamma agent" },
-          }),
-        ];
-        useCloudNotificationsStore.getState().applySnapshot({
-          rows,
-          summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
-          version: 1,
-        });
-        useCloudNotificationsStore.setState({ connectionState: "connected" });
-        indicatorState.value = {
-          epics: {
-            "e-beta": { ...NO_FLAGS, unreadFailure: true },
-            "e-gamma": { ...NO_FLAGS, unreadFailure: true },
-          },
-          chats: {},
-        };
-
-        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
-        const pills = (id: string) => {
-          const row = screen.getByTestId(`tab-epic-${id}`);
-          const read = (testId: string) => {
-            const pill = within(row).queryByTestId(testId);
-            return pill === null
-              ? null
-              : [
-                  pill.querySelector("[aria-hidden]")?.textContent,
-                  pill.querySelector(".sr-only")?.textContent,
-                ];
-          };
-          return {
-            needs: read("side-tab-needs-you-ping"),
-            failed: read("side-tab-failed-ping"),
-          };
-        };
-        expect(pills("e-alpha")).toEqual({
-          needs: ["1", "1 needs you"],
-          failed: null,
-        });
-        expect(pills("e-beta")).toEqual({
-          needs: null,
-          failed: ["1", "Failed"],
-        });
-        expect(pills("e-gamma")).toEqual({
-          needs: ["1", "1 needs you"],
-          failed: ["1", "Failed"],
-        });
-        expect(pills("e-delta")).toEqual({ needs: null, failed: null });
-      });
-
-      it("leaves a late waiting bit out of a phone row's glyph and meter", async () => {
-        openEpicTabs(["Alpha"]);
-        useCloudNotificationsStore.getState().reset();
-        warmEpic("e-alpha", [
-          chatProjection("chat-live-alpha", { chatKind: "bot" }),
-          chatProjection("c-alpha-other", { chatKind: "bot" }),
-        ]);
-        useCloudNotificationsStore.getState().applySnapshot({
-          rows: [
-            cloudRow({
-              entryId: "live-alpha",
-              at: 1000,
-              epicId: "e-alpha",
-              entry: { kind: "approval.requested", agentTitle: "Alpha agent" },
-            }),
-          ],
-          summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
-          version: 1,
-        });
-        useCloudNotificationsStore.setState({ connectionState: "connected" });
-        holdChatSession({
-          epicId: "e-alpha",
-          chatId: "chat-live-alpha",
-          connectionStatus: "open",
-          pendingApprovals: [],
-        });
-        indicatorState.value = {
-          epics: { "e-alpha": { ...NO_FLAGS, pendingApproval: true } },
-          chats: {},
-        };
-        __setAgentActivityStateForTests(
-          {
-            "e-alpha": {
-              working: ["c-alpha-other"],
-              turn: ["c-alpha-other"],
-            },
-          },
-          "local",
-          "connected",
-        );
-
-        try {
-          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
-          const alpha = screen.getByTestId("tab-epic-e-alpha");
-          expect(
-            within(alpha).queryByTestId("side-tab-needs-you-ping"),
-          ).toBeNull();
-          expect(
-            Array.from(alpha.querySelectorAll("[data-pip]"), (pip) =>
-              pip.getAttribute("data-pip"),
-            ),
-          ).toEqual([]);
-          expect(
-            alpha.querySelector('[data-testid="header-tab-approval-e-alpha"]'),
-          ).toBeNull();
-          expect(alpha.querySelector('[data-pip="waiting"]')).toBeNull();
-        } finally {
-          disposeAllChatSessions();
-          coolAllEpics();
-          __resetAgentActivityStoreForTests();
-          useCloudNotificationsStore.getState().reset();
-        }
-      });
-
-      it("counts a sibling chat when another bot answers live", async () => {
-        openEpicTabs(["Alpha"]);
-        useCloudNotificationsStore.getState().reset();
-        warmEpic("e-alpha", [
-          chatProjection("chat-live-a", { chatKind: "bot" }),
-          chatProjection("chat-waiting-b", { chatKind: "bot" }),
-        ]);
-        useCloudNotificationsStore.getState().applySnapshot({
-          rows: [
-            cloudRow({
-              entryId: "live-a",
-              at: 1000,
-              epicId: "e-alpha",
-              entry: { kind: "approval.requested", agentTitle: "Bot A" },
-            }),
-            cloudRow({
-              entryId: "waiting-b",
-              at: 999,
-              epicId: "e-alpha",
-              entry: { kind: "approval.requested", agentTitle: "Bot B" },
-            }),
-          ],
-          summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
-          version: 1,
-        });
-        useCloudNotificationsStore.setState({ connectionState: "connected" });
-        holdChatSession({
-          epicId: "e-alpha",
-          chatId: "chat-live-a",
-          connectionStatus: "open",
-          pendingApprovals: [],
-        });
-        indicatorState.value = {
-          epics: { "e-alpha": { ...NO_FLAGS, pendingApproval: true } },
-          chats: {},
-        };
-
-        try {
-          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
-          const ping = within(
-            screen.getByTestId("tab-epic-e-alpha"),
-          ).getByTestId("side-tab-needs-you-ping");
-          expect(ping.dataset["pingCount"]).toBe("1");
-          expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
-          expect(ping.querySelector(".sr-only")?.textContent).toBe(
-            "1 needs you",
-          );
-        } finally {
-          disposeAllChatSessions();
-          coolAllEpics();
-          useCloudNotificationsStore.getState().reset();
-        }
-      });
-
-      it("keeps an unreadable sibling request flagged while another bot is live", async () => {
-        openEpicTabs(["Alpha"]);
-        warmEpic("e-alpha", [
-          chatProjection("chat-live-a", { chatKind: "bot" }),
-          chatProjection("chat-other-b", { chatKind: "bot" }),
-        ]);
-        holdChatSession({
-          epicId: "e-alpha",
-          chatId: "chat-live-a",
-          connectionStatus: "open",
-          pendingApprovals: [],
-        });
-        indicatorState.value = {
-          epics: { "e-alpha": { ...NO_FLAGS, pendingApproval: true } },
-          chats: {},
-        };
-
-        try {
-          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
-          const ping = within(
-            screen.getByTestId("tab-epic-e-alpha"),
-          ).getByTestId("side-tab-needs-you-ping");
-          expect(ping.dataset["pingCount"]).toBe("1");
-          expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("1");
-          expect(ping.querySelector(".sr-only")?.textContent).toBe("Needs you");
-        } finally {
-          disposeAllChatSessions();
-          coolAllEpics();
-          useCloudNotificationsStore.getState().reset();
-        }
-      });
-
       it("clears the answered chat from nested agents and the task count", async () => {
         openEpicTabs(["Alpha"]);
         useCloudNotificationsStore.getState().reset();
@@ -4766,240 +3537,21 @@ describe("<SideTabStrip />", () => {
                 !liveAgent.getAttribute("aria-label")?.includes("Approve"),
             ).toBe(true);
           });
-          const row = screen.getByTestId("tab-epic-e-alpha");
-          const ping = within(row).getByTestId("side-tab-needs-you-ping");
+          const row = historyRowOfTab("e-alpha");
+          const ping = within(row).getByTestId(
+            "mobile-nav-task-needs-you-ping",
+          );
           expect(ping.dataset["pingCount"]).toBe("2");
           expect(ping.querySelector("[aria-hidden]")?.textContent).toBe("2");
           expect(ping.querySelector(".sr-only")?.textContent).toBe(
             "2 need you",
           );
-          expect(screen.getByRole("tab", { name: /2 need you/ })).toBe(row);
-          expect(row.querySelector("[data-status-glyph]")).toBeNull();
-          expect(row.querySelectorAll("[data-pip]")).toHaveLength(0);
+          expect(screen.getByRole("button", { name: /2 need you/ })).toBe(row);
         } finally {
           disposeAllChatSessions();
           coolAllEpics();
           useCloudNotificationsStore.getState().reset();
         }
-      });
-
-      it("leaves a cleared failure bit out of the phone row's glyph", async () => {
-        openEpicTabs(["Alpha"]);
-        useCloudNotificationsStore.getState().reset();
-        useCloudNotificationsStore.getState().applySnapshot({
-          rows: [],
-          summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
-          version: 1,
-        });
-        useCloudNotificationsStore.setState({ connectionState: "connected" });
-        warmEpic("e-alpha", [chatProjection("c-alpha", { chatKind: "bot" })]);
-        const handle = __getOpenEpicRegistryForTests().peek("e-alpha");
-        if (handle === null) throw new Error("the task session did not open");
-        handle.store.setState({ chatRecordListAuthoritative: true });
-        hostsAnswered.state.pending.delete("host-a");
-        hostsAnswered.state.answers.set("host-a", {
-          epics: {},
-          chats: {},
-          complete: true,
-        });
-        hostsAnswered.changed();
-        indicatorState.value = {
-          epics: { "e-alpha": { ...NO_FLAGS, unreadFailure: true } },
-          chats: {},
-        };
-
-        try {
-          await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
-          const alpha = screen.getByTestId("tab-epic-e-alpha");
-          expect(
-            within(alpha).queryByTestId("side-tab-failed-ping"),
-          ).toBeNull();
-          expect(
-            alpha.querySelector('[data-status-glyph="failure"]'),
-          ).toBeNull();
-        } finally {
-          disposeAllChatSessions();
-          coolAllEpics();
-          hostsAnswered.state.answers.delete("host-a");
-          hostsAnswered.changed();
-        }
-      });
-
-      it("keeps a terminal failure on the phone row's glyph", async () => {
-        disposeAllChatSessions();
-        coolAllEpics();
-        useAppLocalNotificationsStore.setState({ byId: {} });
-        openEpicTabs(["Alpha"]);
-        useCloudNotificationsStore.getState().reset();
-        useCloudNotificationsStore.getState().applySnapshot({
-          rows: [],
-          summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
-          version: 1,
-        });
-        useCloudNotificationsStore.setState({ connectionState: "connected" });
-        indicatorState.value = {
-          epics: {},
-          chats: {},
-        };
-        useAppLocalNotificationsStore.setState({
-          byId: {
-            terminal: {
-              id: "terminal",
-              updatedAt: 1,
-              readAt: null,
-              kind: "terminal.closed",
-              sourceRef: "terminal",
-              payload: { kind: "chat", epicId: "e-alpha", chatId: "c-term" },
-              message: "Terminal closed",
-              detail: null,
-              displayedUpdatedAt: null,
-            },
-          },
-        });
-
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-        try {
-          const alpha = screen.getByTestId("tab-epic-e-alpha");
-          expect(
-            within(alpha).queryByTestId("side-tab-failed-ping"),
-          ).toBeNull();
-          expect(
-            alpha.querySelector('[data-status-glyph="failure"]'),
-          ).not.toBeNull();
-        } finally {
-          useAppLocalNotificationsStore.setState({ byId: {} });
-        }
-      });
-
-      it("does not flag an archived bot worker's known request on the phone row", async () => {
-        openEpicTabs(["Alpha"]);
-        useCloudNotificationsStore.getState().reset();
-        warmEpic("e-alpha", [
-          chatProjection("c-archived", {
-            chatKind: "bot",
-            archivedAt: 1,
-          }),
-          chatProjection("chat-archived-worker", {
-            chatKind: "agent",
-            parentId: "c-archived",
-          }),
-        ]);
-        indicatorState.value = {
-          epics: { "e-alpha": { ...NO_FLAGS, pendingApproval: true } },
-          chats: {},
-        };
-        useCloudNotificationsStore.getState().applySnapshot({
-          rows: [
-            cloudRow({
-              entryId: "archived-worker",
-              at: 1000,
-              epicId: "e-alpha",
-              entry: {
-                kind: "approval.requested",
-                agentTitle: "Archived worker",
-              },
-            }),
-          ],
-          summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
-          version: 1,
-        });
-        useCloudNotificationsStore.setState({ connectionState: "connected" });
-
-        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
-
-        try {
-          const alpha = screen.getByTestId("tab-epic-e-alpha");
-          expect(
-            within(alpha).queryByTestId("side-tab-needs-you-ping"),
-          ).toBeNull();
-        } finally {
-          coolAllEpics();
-          useCloudNotificationsStore.getState().reset();
-        }
-      });
-
-      it("updates only the phone strip row whose needs-you count changed", async () => {
-        openEpicTabs(["Alpha", "Beta"]);
-        useCloudNotificationsStore.getState().reset();
-        const alphaRequest = cloudRow({
-          entryId: "ask-alpha",
-          at: 1000,
-          epicId: "e-alpha",
-          entry: { kind: "approval.requested", agentTitle: "Alpha agent" },
-        });
-        const betaRequest = cloudRow({
-          entryId: "ask-beta",
-          at: 999,
-          epicId: "e-beta",
-          entry: { kind: "approval.requested", agentTitle: "Beta agent" },
-        });
-        const rows = [betaRequest];
-        useCloudNotificationsStore.getState().applySnapshot({
-          rows,
-          summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
-          version: 1,
-        });
-        useCloudNotificationsStore.setState({ connectionState: "connected" });
-        needsYouRenderProbe.rowCalls = {};
-        needsYouRenderProbe.countMapCalls = 0;
-
-        await renderCloudPhoneStrip(PHONE_EXPANDED_STRIP);
-        const alpha = screen.getByTestId("tab-epic-e-alpha");
-        const beta = screen.getByTestId("tab-epic-e-beta");
-        const betaPing = within(beta).getByTestId("side-tab-needs-you-ping");
-        expect(
-          within(alpha).queryByTestId("side-tab-needs-you-ping"),
-        ).toBeNull();
-        expect(betaPing.querySelector("[aria-hidden]")?.textContent).toBe("1");
-        const betaRenders = needsYouRenderProbe.rowCalls["e-beta"] ?? 0;
-        const mapCalls = needsYouRenderProbe.countMapCalls;
-
-        act(() => {
-          useCloudNotificationsStore.getState().applySnapshot({
-            rows: [betaRequest, alphaRequest],
-            summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
-            version: 2,
-          });
-        });
-        await waitFor(() => {
-          expect(
-            within(alpha)
-              .getByTestId("side-tab-needs-you-ping")
-              .querySelector("[aria-hidden]")?.textContent,
-          ).toBe("1");
-        });
-        const alphaRendersAfterAdd =
-          needsYouRenderProbe.rowCalls["e-alpha"] ?? 0;
-        expect(alphaRendersAfterAdd).toBeGreaterThan(0);
-        expect(needsYouRenderProbe.rowCalls["e-beta"] ?? 0).toBe(betaRenders);
-        expect(needsYouRenderProbe.countMapCalls - mapCalls).toBe(1);
-
-        const betaRendersAfterAdd = needsYouRenderProbe.rowCalls["e-beta"] ?? 0;
-        const mapCallsAfterAdd = needsYouRenderProbe.countMapCalls;
-        act(() => {
-          useCloudNotificationsStore.getState().applySnapshot({
-            rows,
-            summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
-            version: 3,
-          });
-        });
-        await waitFor(() => {
-          expect(
-            within(alpha).queryByTestId("side-tab-needs-you-ping"),
-          ).toBeNull();
-        });
-        expect(needsYouRenderProbe.rowCalls["e-alpha"]).toBeGreaterThan(
-          alphaRendersAfterAdd,
-        );
-        expect(needsYouRenderProbe.rowCalls["e-beta"] ?? 0).toBe(
-          betaRendersAfterAdd,
-        );
-        expect(needsYouRenderProbe.countMapCalls - mapCallsAfterAdd).toBe(1);
-        expect(betaPing.querySelector("[aria-hidden]")?.textContent).toBe("1");
-        expect(alpha.isConnected).toBe(true);
-        expect(beta.isConnected).toBe(true);
-        cleanup();
-        useCloudNotificationsStore.getState().reset();
       });
 
       it("follows flat strip order for Alt-digit and next/previous navigation", async () => {
@@ -5022,7 +3574,7 @@ describe("<SideTabStrip />", () => {
               <RouterProvider router={router} />
             </KeybindingProvider>,
           );
-          await screen.findByTestId("tab-epic-e-alpha");
+          await screen.findByTestId("sidebar-task-history");
 
           fireEvent.keyDown(window, { code: "Digit2", key: "2", altKey: true });
           await waitFor(() =>
@@ -5060,9 +3612,9 @@ describe("<SideTabStrip />", () => {
         ]);
         await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
 
-        const gamma = screen.getByTestId("tab-epic-e-gamma");
+        const gamma = historyRowOfTab("e-gamma");
         expect(
-          within(gamma).getByTestId("side-tab-needs-you-ping"),
+          within(gamma).getByTestId("mobile-nav-task-needs-you-ping"),
         ).toBeTruthy();
         expect(
           screen
@@ -5070,58 +3622,6 @@ describe("<SideTabStrip />", () => {
             .parentElement?.contains(gamma),
         ).toBe(true);
         expect(screen.getByTestId("strip-agent-c-gamma")).toBeTruthy();
-      });
-
-      it("keeps unread reply weight on its task title", async () => {
-        openSectionedTasks();
-        indicatorState.value = {
-          epics: { "e-delta": { ...NO_FLAGS, unreadDone: true } },
-          chats: {},
-        };
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const title = within(
-          screen.getByTestId("tab-epic-e-delta"),
-        ).getByTestId("side-tab-title");
-        expect(title.className).toContain("font-bold");
-        expect(title.className).not.toContain("font-semibold");
-        expect(title.textContent.match(/, unread/g)).toHaveLength(1);
-      });
-
-      it("clears bold after reading while the failure ping remains", async () => {
-        openEpicTabs(["Alpha", "Beta"]);
-        indicatorState.value = {
-          epics: {
-            "e-alpha": {
-              ...NO_FLAGS,
-              unreadDone: true,
-              unreadFailure: true,
-            },
-          },
-          chats: {},
-        };
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const alpha = screen.getByTestId("tab-epic-e-alpha");
-        const title = within(alpha).getByTestId("side-tab-title");
-        expect(title.className).toContain("font-bold");
-        expect(title.className).not.toContain("font-semibold");
-        expect(within(alpha).getByTestId("side-tab-failed-ping")).toBeTruthy();
-
-        indicatorState.value = {
-          epics: { "e-alpha": { ...NO_FLAGS, unreadFailure: true } },
-          chats: {},
-        };
-        act(() => {
-          useTabsStore.setState({
-            activeItemId: tabItemId({ kind: "epic", id: "e-beta" }),
-          });
-        });
-
-        expect(title.className).not.toContain("font-bold");
-        expect(title.className).not.toContain("font-semibold");
-        expect(title.textContent).not.toContain(", unread");
-        expect(within(alpha).getByTestId("side-tab-failed-ping")).toBeTruthy();
       });
     });
 
@@ -5256,315 +3756,23 @@ describe("<SideTabStrip />", () => {
     });
   });
 
-  describe("the trailing status and the close", () => {
-    interface StatusCase {
-      readonly name: string;
-      /** The host's flags for the task. */
-      readonly flags: Partial<typeof NO_FLAGS>;
-      /** An unread failure of the task's terminal, which the app records itself. */
-      readonly terminalFailure: boolean;
-      readonly turn: number;
-      readonly background: number;
-      readonly generating: boolean;
-      readonly shows: string;
-    }
-
-    const NONE = {
-      flags: {},
-      terminalFailure: false,
-      turn: 0,
-      background: 0,
-      generating: false,
-    } as const;
-
-    // The status table, top row first: what each state shows on an inactive
-    // row, and the states that a row above it outranks.
-    const STATUS_CASES: ReadonlyArray<StatusCase> = [
-      {
-        ...NONE,
-        name: "1 a reply over an approval",
-        flags: { pendingInterview: true, pendingApproval: true },
-        shows: "Needs you ping",
-      },
-      {
-        ...NONE,
-        name: "1 an approval",
-        flags: { pendingApproval: true },
-        shows: "Needs you ping",
-      },
-      {
-        ...NONE,
-        name: "1 an approval over an unread failure",
-        flags: { unreadFailure: true, pendingApproval: true },
-        shows: "Failed ping",
-      },
-      {
-        ...NONE,
-        name: "1 an approval over several agents",
-        flags: { pendingApproval: true },
-        turn: 2,
-        shows: "Needs you ping",
-      },
-      {
-        ...NONE,
-        name: "2 an unread failure",
-        flags: { unreadFailure: true },
-        shows: "Failed ping",
-      },
-      {
-        ...NONE,
-        name: "2 an unread failure over several agents",
-        flags: { unreadFailure: true },
-        turn: 2,
-        shows: "Failed ping",
-      },
-      {
-        ...NONE,
-        name: "4 several agents",
-        turn: 2,
-        shows: "meter",
-      },
-      {
-        ...NONE,
-        name: "4 a turn and a background agent, over an unread done",
-        flags: { unreadDone: true },
-        turn: 1,
-        background: 1,
-        shows: "meter",
-      },
-      {
-        ...NONE,
-        name: "5 one agent running a turn",
-        turn: 1,
-        shows: "running glyph",
-      },
-      {
-        ...NONE,
-        name: "5 a running turn over a terminal failure",
-        terminalFailure: true,
-        turn: 1,
-        shows: "running glyph",
-      },
-      {
-        ...NONE,
-        name: "6 background work only",
-        background: 1,
-        shows: "background glyph",
-      },
-      {
-        ...NONE,
-        name: "7 an unread done",
-        flags: { unreadDone: true },
-        shows: "nothing",
-      },
-      {
-        ...NONE,
-        name: "7 an unread done over a terminal failure",
-        flags: { unreadDone: true },
-        terminalFailure: true,
-        shows: "failure glyph",
-      },
-      {
-        ...NONE,
-        name: "8 a terminal failure",
-        terminalFailure: true,
-        shows: "failure glyph",
-      },
-      {
-        ...NONE,
-        name: "10 a title still generating",
-        generating: true,
-        shows: "spinner",
-      },
-      { ...NONE, name: "11 idle, nothing unread", shows: "nothing" },
-    ];
-
-    beforeEach(() => {
-      openEpicTabs(["Alpha", "Beta"]);
-    });
-
+  describe("the rail tile's unread mark", () => {
     afterEach(() => {
       __resetAgentActivityStoreForTests();
-      useAppLocalNotificationsStore.setState({ byId: {} });
       indicatorState.value = { epics: {}, chats: {} };
-      useLayoutStore.setState({ ...OPEN_SIDEBAR_SNAPSHOT });
-    });
-
-    function setBeta(input: Omit<StatusCase, "name" | "shows">): void {
-      indicatorState.value = {
-        epics: { "e-beta": { ...NO_FLAGS, ...input.flags } },
-        chats: {},
-      };
-      if (input.terminalFailure) {
-        useAppLocalNotificationsStore.setState({
-          byId: {
-            terminal: {
-              id: "terminal",
-              updatedAt: 1,
-              readAt: null,
-              kind: "terminal.closed",
-              sourceRef: "terminal",
-              payload: { kind: "chat", epicId: "e-beta", chatId: "c-term" },
-              message: "Terminal closed",
-              detail: null,
-              displayedUpdatedAt: null,
-            },
-          },
-        });
-      }
-      const turn = Array.from(
-        { length: input.turn },
-        (_, i) => `t${String(i)}`,
-      );
-      const background = Array.from(
-        { length: input.background },
-        (_, i) => `b${String(i)}`,
-      );
-      __setAgentActivityStateForTests(
-        { "e-beta": { working: [...turn, ...background], turn } },
-        "local",
-        "connected",
-      );
-      if (input.generating) {
-        useEpicCanvasStore.getState().markEpicTitlePending("e-beta", "Beta");
-      }
-    }
-
-    /** What a row's trailing edge shows, apart from its close. */
-    function shownBy(row: HTMLElement): string {
-      const slot = within(row).getByTestId("side-tab-trailing");
-      if (
-        row.querySelector(
-          '[data-testid="task-row-failed-ping"], [data-testid="side-tab-failed-ping"]',
-        )
-      ) {
-        return "Failed ping";
-      }
-      const needs = slot.querySelector(
-        '[data-testid="side-tab-needs-you-ping"]',
-      );
-      if (needs !== null) return "Needs you ping";
-      if (slot.querySelector('[data-testid="side-tab-meter"]')) return "meter";
-      const glyph = slot.querySelector("[data-status-glyph]");
-      if (glyph !== null) {
-        return `${glyph.getAttribute("data-status-glyph") ?? ""} glyph`;
-      }
-      if (slot.querySelector('[data-testid^="header-tab-title-generating"]')) {
-        return "spinner";
-      }
-      return "nothing";
-    }
-
-    /** The cell a close button sits in, with whatever yields to it. */
-    function pipsOf(node: HTMLElement): ReadonlyArray<string | null> {
-      return Array.from(
-        within(node)
-          .getByTestId("side-tab-meter")
-          .querySelectorAll("[data-pip]"),
-      ).map((pip) => pip.getAttribute("data-pip"));
-    }
-
-    function closeCellOf(row: HTMLElement): HTMLElement {
-      const cell = within(row).getByTestId("tab-close-epic-e-beta")
-        .parentElement?.parentElement;
-      if (cell === null || cell === undefined) throw new Error("no close cell");
-      return cell;
-    }
-
-    describe("in the phone shell's expanded strip", () => {
-      it.each(STATUS_CASES)("$name: shows $shows", async (row) => {
-        setBeta(row);
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(shownBy(screen.getByTestId("tab-epic-e-beta"))).toBe(row.shows);
-      });
-
-      it("has a glyph yield to the close in the one cell it shares, its label still in the row", async () => {
-        setBeta({ ...NONE, turn: 1 });
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const beta = screen.getByTestId("tab-epic-e-beta");
-        const glyph = within(beta).getByRole("status", {
-          name: "Task activity in progress",
-        });
-        expect(closeCellOf(beta).contains(glyph)).toBe(true);
-        expect(within(beta).getAllByRole("status")).toContain(glyph);
-      });
-
-      it("keeps the one-count needs-you flag when the prompt is not available", async () => {
-        setBeta({ ...NONE, flags: { pendingApproval: true } });
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const beta = screen.getByTestId("tab-epic-e-beta");
-        const needs = within(beta).getByTestId("side-tab-needs-you-ping");
-        expect(needs.dataset["pingCount"]).toBe("1");
-        expect(needs.querySelector(".sr-only")?.textContent).toBe("Needs you");
-        expect(within(beta).queryByTestId("side-tab-waiting-chip")).toBeNull();
-      });
-
-      it("keeps the meter, with the close joining after it", async () => {
-        setBeta({ ...NONE, turn: 2 });
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const beta = screen.getByTestId("tab-epic-e-beta");
-        const meter = within(beta).getByTestId("side-tab-meter");
-        expect(closeCellOf(beta).contains(meter)).toBe(false);
-        expect(
-          meter.compareDocumentPosition(
-            within(beta).getByTestId("tab-close-epic-e-beta"),
-          ),
-        ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-      });
-
-      it("keeps the unread title and its accessible word beside the always-revealed close, with no done mark", async () => {
-        indicatorState.value = {
-          epics: { "e-alpha": { ...NO_FLAGS, unreadDone: true } },
-          chats: {},
-        };
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        const alpha = screen.getByTestId("tab-epic-e-alpha");
-        const title = within(alpha).getByTestId("side-tab-title");
-        const close = within(alpha).getByTestId("tab-close-epic-e-alpha");
-        expect(title.className).toContain("font-bold");
-        expect(title.className).not.toContain("font-semibold");
-        expect(title.textContent.match(/, unread/g)).toHaveLength(1);
-        expect(close.parentElement?.dataset.revealed).toBe("always");
-        expect(alpha.querySelector('[data-status-glyph="done"]')).toBeNull();
-      });
-
-      it("gives a rename input the whole row, with no status and no close", async () => {
-        setBeta({ ...NONE, flags: { pendingApproval: true } });
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        fireEvent.contextMenu(screen.getByTestId("tab-epic-e-beta"));
-        fireEvent.click(await screen.findByText("Edit Title"));
-
-        const beta = screen.getByTestId("tab-epic-e-beta");
-        await within(beta).findByTestId("tab-title-input-epic-e-beta");
-        expect(within(beta).queryByTestId("side-tab-trailing")).toBeNull();
-        expect(within(beta).queryByTestId("side-tab-waiting-chip")).toBeNull();
-        expect(within(beta).queryByTestId("tab-close-epic-e-beta")).toBeNull();
-      });
-
-      it("omits the unread pip from a row's meter", async () => {
-        setBeta({
-          ...NONE,
-          flags: { unreadDone: true },
-          turn: 1,
-          background: 1,
-        });
-        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-        expect(pipsOf(screen.getByTestId("tab-epic-e-beta"))).toEqual([
-          "turn",
-          "background",
-        ]);
-      });
     });
 
     it("marks an unread rail tile with bold monogram letters while its meter counts agents", async () => {
-      setBeta({ ...NONE, flags: { unreadDone: true }, turn: 1, background: 1 });
+      openEpicTabs(["Alpha", "Beta"]);
+      indicatorState.value = {
+        epics: { "e-beta": { ...NO_FLAGS, unreadDone: true } },
+        chats: {},
+      };
+      __setAgentActivityStateForTests(
+        { "e-beta": { working: ["t0", "b0"], turn: ["t0"] } },
+        "local",
+        "connected",
+      );
       await renderStrip("/elsewhere", LEFT_STRIP);
 
       act(() => {
@@ -5576,7 +3784,13 @@ describe("<SideTabStrip />", () => {
       ).firstElementChild;
       expect(unreadLetters?.classList.contains("font-bold")).toBe(true);
       expect(unreadLetters?.classList.contains("text-foreground")).toBe(true);
-      expect(pipsOf(tile)).toEqual(["turn", "background"]);
+      expect(
+        Array.from(
+          within(tile)
+            .getByTestId("side-tab-meter")
+            .querySelectorAll("[data-pip]"),
+        ).map((pip) => pip.getAttribute("data-pip")),
+      ).toEqual(["turn", "background"]);
     });
   });
 
@@ -6152,7 +4366,7 @@ describe("<SideTabStrip />", () => {
     it.each([
       { surface: "desktop collapsed rail", strip: LEFT_STRIP, collapsed: true },
       {
-        surface: "phone plain list",
+        surface: "phone task history",
         strip: PHONE_EXPANDED_STRIP,
         collapsed: false,
       },
@@ -6164,7 +4378,10 @@ describe("<SideTabStrip />", () => {
         openEpicTabs(["Alpha", "Beta"]);
         await renderStrip("/elsewhere", strip);
 
-        const row = screen.getByTestId("tab-epic-e-alpha");
+        const row =
+          strip.phoneForm === null
+            ? screen.getByTestId("tab-epic-e-alpha")
+            : historyRowOfTab("e-alpha");
         row.focus();
         expect(document.activeElement).toBe(row);
 
@@ -6283,48 +4500,6 @@ describe("<SideTabStrip />", () => {
       const read = await selectedRow();
       expect(within(read).queryByTestId("task-row-failed-ping")).toBeNull();
       expect(read.textContent).not.toContain("Stopped");
-    });
-
-    it("updates the mounted phone row from an epic failure flag to host failures and clears it", async () => {
-      openEpicTabs(["Alpha"]);
-      warmEpic("e-alpha", [BOT, OTHER_BOT]);
-      indicatorState.value = {
-        epics: { "e-alpha": { ...NO_FLAGS, unreadFailure: true } },
-        chats: {},
-      };
-      hostsAnswered.state.pending.add("host-a");
-      hostsAnswered.state.answers.set("host-a", {
-        epics: {},
-        chats: {},
-        complete: true,
-      });
-      hostsAnswered.changed();
-      const handle = __getOpenEpicRegistryForTests().peek("e-alpha");
-      if (handle === null) throw new Error("the task session did not open");
-      handle.store.setState({ chatRecordListAuthoritative: true });
-      await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
-
-      const row = screen.getByTestId("tab-epic-e-alpha");
-      const pending = within(row).getByTestId("side-tab-failed-ping");
-      expect(pending.dataset["pingCount"]).toBe("1");
-      expect(pending.querySelector("[aria-hidden]")?.textContent).toBe("1");
-      expect(pending.querySelector(".sr-only")?.textContent).toBe("Failed");
-      expect(row.isConnected).toBe(true);
-
-      settleChats("e-alpha", [BOT.id, OTHER_BOT.id]);
-      await waitFor(() => {
-        const settled = within(row).getByTestId("side-tab-failed-ping");
-        expect(settled.dataset["pingCount"]).toBe("2");
-        expect(settled.querySelector("[aria-hidden]")?.textContent).toBe("2");
-        expect(settled.querySelector(".sr-only")?.textContent).toBe("2 failed");
-        expect(row.isConnected).toBe(true);
-      });
-
-      settleChats("e-alpha", []);
-      await waitFor(() => {
-        expect(within(row).queryByTestId("side-tab-failed-ping")).toBeNull();
-        expect(row.isConnected).toBe(true);
-      });
     });
 
     it("shows the Failed ping beside the meter while an agent works and the failure is unread", async () => {

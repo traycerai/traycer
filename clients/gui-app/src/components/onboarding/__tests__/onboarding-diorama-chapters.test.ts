@@ -25,10 +25,10 @@ describe("diorama chapters", () => {
       expect(chapter.durationMs).toBeGreaterThanOrEqual(4500);
     }
     expect(DIORAMA_CHAPTERS.map((chapter) => chapter.durationMs)).toEqual([
-      4500, 6000, 5500, 4500,
+      4500, 6500, 5500, 4500,
     ]);
     expect(dioramaChapterStarts(DIORAMA_CHAPTERS)).toEqual([
-      0, 4500, 10500, 16000,
+      0, 4500, 11000, 16500,
     ]);
   });
 
@@ -133,11 +133,14 @@ describe("diorama chapters", () => {
     }
   });
 
-  it("drops, moves its spotlight, then opens the browser, all in Open", () => {
+  it("drops, picks the Browsers panel, then opens the browser, all in Open", () => {
     const [, open] = DIORAMA_CHAPTERS;
-    expect(open.beats.map((beat) => beat.atMs)).toEqual([0, 2350, 3200, 3900]);
+    expect(open.beats.map((beat) => beat.atMs)).toEqual([
+      0, 2350, 3200, 3800, 4700,
+    ]);
     expect(open.beats.map((beat) => beat.stage)).toEqual([
       "single",
+      "tiled",
       "tiled",
       "tiled",
       "browsing",
@@ -145,13 +148,23 @@ describe("diorama chapters", () => {
     expect(open.beats.map((beat) => beat.ring)).toEqual([
       "canvas",
       "canvas",
+      "rail",
+      "browsers",
+      "browsers",
+    ]);
+    // The row the last click lands on is only drawn while the rail shows
+    // Browsers.
+    expect(open.beats.map((beat) => beat.panel)).toEqual([
+      "chats",
+      "chats",
+      "chats",
       "browsers",
       "browsers",
     ]);
     expect(dioramaBeatAt(open, 2349)).toBe(0);
     expect(dioramaBeatAt(open, 2350)).toBe(1);
     expect(dioramaBeatAt(open, 3200)).toBe(2);
-    expect(dioramaBeatAt(open, 5999)).toBe(3);
+    expect(dioramaBeatAt(open, 6499)).toBe(4);
   });
 
   it("carries the split forward once the drop has happened", () => {
@@ -180,9 +193,9 @@ describe("diorama chapters", () => {
     expect(panels.beats.map((beat) => beat.panel)).toEqual([
       "chats",
       "terminals",
+      "browsers",
       "git",
-      "pulls",
-      "files",
+      "sharing",
       "chats",
     ]);
     // Browse starts where Panels left off, so the sidebar must be back on

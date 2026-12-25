@@ -3,7 +3,9 @@ import {
   ProviderEnabledAction,
   ProviderTabPlaceholder,
 } from "./computer-provider-section";
-import { useAccountProfileSetEnabledForClient } from "@/hooks/providers/use-account-profile-set-enabled";
+import { useAccountProfileSwitchesForClient } from "@/hooks/providers/use-account-profile-set-enabled";
+import { useWithKeptSaves } from "@/hooks/environment/use-kept-saves";
+import { keptProviderSaves } from "@/lib/environment/kept-saves";
 import { ConnectComputerAction } from "@/components/host/connect-computer-action";
 import { useConfigurationKey } from "@/components/settings/environment/use-configuration-key";
 import {
@@ -63,7 +65,7 @@ import {
   useHostSupportsMethod,
 } from "@/hooks/host/use-host-supports-method";
 import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options";
-import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
+import { useProviderProfileSwitchHeld } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useHostClient } from "@/lib/host";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
@@ -540,6 +542,7 @@ function ProvidersPanelBody({
   const signInHolds = useProvidersPageSignInHolds();
   const linkEpoch = useProviderLinkEpoch(view);
   const localSignIn = useContext(ScopedLocalSignInContext);
+  const withKeptSaves = useWithKeptSaves(keptProviderSaves, hostId);
   if (query.isPending) {
     return <SettingsPageLoading />;
   }
@@ -679,9 +682,9 @@ function ProvidersPanelBody({
         </div>
       );
     }
-    list = kept;
+    list = withKeptSaves(kept);
   } else {
-    list = query.data;
+    list = withKeptSaves(query.data);
   }
   if (list.providers.length === 0) {
     return (
@@ -1054,7 +1057,7 @@ function ProvidersRailLayout({
     >
       <ProviderDetail
         key={`${hostId}:${active.providerId}`}
-        state={active}
+        listed={active}
         providers={orderedProviders}
         profileRecordsEnvironmentId={profileRecordsEnvironmentId}
         activeTab={resolvedTab}
@@ -1436,7 +1439,7 @@ function startsFocusedProfileReauth(input: {
 }
 
 function ProviderDetail({
-  state,
+  listed,
   providers,
   profileRecordsEnvironmentId,
   activeTab,
@@ -1448,7 +1451,7 @@ function ProviderDetail({
   onInitialSignInOpened,
   permissionsTab,
 }: {
-  readonly state: ProviderListState;
+  readonly listed: ProviderListState;
   readonly providers: readonly ProviderCliState[];
   readonly profileRecordsEnvironmentId: string | undefined;
   readonly activeTab: ProviderTabKey;
@@ -1461,7 +1464,7 @@ function ProviderDetail({
   /** Whether the host supports auto mode, which is what draws the Permissions tab. */
   readonly permissionsTab: boolean;
 }) {
-  const providerId = state.providerId;
+  const providerId = listed.providerId;
   // Whichever host `useHostClient()` currently resolves to - the app-wide
   // default, or the Settings-selected host if `ProvidersSettingsPanel`
   // re-provided `HostRuntimeContext` for a non-default selection. Every
@@ -1469,6 +1472,14 @@ function ProviderDetail({
   // internally to the same effect; the add-profile dialog needs it as an
   // explicit prop since it's also reused by the picker's tab-scoped flow.
   const hostClient = useHostClient();
+  const switches = useAccountProfileSwitchesForClient(hostClient, providerId, {
+    profiles: listed.profiles,
+    environmentId: profileRecordsEnvironmentId,
+  });
+  const state =
+    switches.profiles === listed.profiles
+      ? listed
+      : { ...listed, profiles: [...switches.profiles] };
   // The API-key draft outlives the `account` tab body that renders it. Radix
   // keeps every pane's div in the DOM but unmounts an inactive pane's BODY,
   // so holding this inside the section
@@ -1506,12 +1517,7 @@ function ProviderDetail({
         localSignIn?.needed === true ? [] : state.profiles,
       ),
   );
-  const setProfileEnabled = useAccountProfileSetEnabledForClient(
-    hostClient,
-    providerId,
-    { profiles: state.profiles, environmentId: profileRecordsEnvironmentId },
-  );
-  const profileEnablementPending = useProviderProfileEnablementPending(
+  const profileEnablementPending = useProviderProfileSwitchHeld(
     hostClient,
     providerId,
   );
@@ -1578,7 +1584,7 @@ function ProviderDetail({
     localSignIn,
     profileEnablementPending,
     onSetProfileEnabled: (profileId, enabled) =>
-      setProfileEnabled.mutate({
+      switches.setEnabled({
         providerId,
         profileId: profileId ?? "ambient",
         enabled,

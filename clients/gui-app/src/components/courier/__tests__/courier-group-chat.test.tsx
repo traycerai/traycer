@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ExternalMessagePlace } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
@@ -648,38 +649,44 @@ describe("messages from outside, in a bot's thread", () => {
   );
 });
 
+/** The bot asks, and request `r1`'s answer is delivered apart from its card. */
+function answeredRows(
+  settled: ChatRequestSettlement,
+): ReadonlyArray<ChatMessage> {
+  const approval = {
+    id: "approval",
+    kind: "approval" as const,
+    toolName: "bash",
+    description: null,
+    inputSummary: "ls",
+    inputDetail: null,
+    decision: { approved: true, reason: null },
+    request: stampOf("r1", null, settled),
+  };
+  return [
+    userRow(0, "Is the deploy green?", 100),
+    {
+      ...bubbleRow(1, "May I run it?", 110, false),
+      segments: [approval],
+    },
+    // Another bubble between, so the answer is drawn apart from its card.
+    bubbleRow(2, "Working on it.", 115, false),
+    {
+      ...userRow(3, "", 120),
+      id: requestAnswerMessageId("r1"),
+      agentSenderInfo: {
+        agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+        senderTitle: null,
+        expectReply: false,
+        responseId: null,
+      },
+    },
+  ];
+}
+
 describe("an answer to the bot's request, in a chat the viewer does not own", () => {
   it("sits on the left as another person's when the owner gave it, and as the viewer's once the owner is their team", async () => {
-    const approval = {
-      id: "approval",
-      kind: "approval" as const,
-      toolName: "bash",
-      description: null,
-      inputSummary: "ls",
-      inputDetail: null,
-      decision: { approved: true, reason: null },
-      request: stampOf("r1", null, settlement({ by: "owner" })),
-    };
-    const rows: ReadonlyArray<ChatMessage> = [
-      userRow(0, "Is the deploy green?", 100),
-      {
-        ...bubbleRow(1, "May I run it?", 110, false),
-        segments: [approval],
-      },
-      // Another bubble between, so the answer is drawn apart from its card.
-      bubbleRow(2, "Working on it.", 115, false),
-      {
-        ...userRow(3, "", 120),
-        id: requestAnswerMessageId("r1"),
-        agentSenderInfo: {
-          agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
-          senderTitle: null,
-          expectReply: false,
-          responseId: null,
-        },
-      },
-    ];
-    mount(scene(null, rows));
+    mount(scene(null, answeredRows(settlement({ by: "owner" }))));
     await settle();
 
     const answer = rowOfMessage(requestAnswerMessageId("r1"));
@@ -700,4 +707,30 @@ describe("an answer to the bot's request, in a chat the viewer does not own", ()
     expect(own.querySelector('[data-courier-author="person"]')).toBeNull();
     expect(within(own).queryByText("Teammate")).toBeNull();
   });
+
+  it.each([
+    { whose: "a colleague's", byUserId: "user-dana", name: "Dana Okafor" },
+    { whose: "the viewer's own", byUserId: VIEWER_ID, name: undefined },
+  ])(
+    "sits on its giver's side on a team's computer: $whose",
+    async ({ byUserId, name }) => {
+      mount({
+        ...scene(null, answeredRows(settlement({ by: "owner", byUserId }))),
+        members: (id) =>
+          id === "user-dana"
+            ? { displayName: "Dana Okafor", avatarUrl: null }
+            : null,
+      });
+      ownChatBy("env_team");
+      await settle();
+
+      const answer = rowOfMessage(requestAnswerMessageId("r1"));
+      expect(
+        answer.querySelector("[data-courier-author-name]")?.textContent,
+      ).toBe(name);
+      expect(displayColumnOf(requestAnswerMessageId("r1")).classList).toContain(
+        name === undefined ? "items-end" : "items-start",
+      );
+    },
+  );
 });

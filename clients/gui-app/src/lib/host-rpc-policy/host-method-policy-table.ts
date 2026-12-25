@@ -21,6 +21,7 @@ import { moveIsRunning } from "@/lib/environment/move-in-progress";
 import { ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/artifact-image-prepare-response-timeout";
 import { CATALOG_LIST_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/catalog-list-response-timeout";
 import { CHAT_FILE_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-file-read-response-timeout";
+import { HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/host-service-register-response-timeout";
 import { PROVIDER_PACK_DISCOVERY_CHECK_TIMEOUT_MS } from "@/lib/host-rpc-policy/provider-pack-discovery-check-timeout";
 import { SIMULATOR_OPEN_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/simulator-open-response-timeout";
 import { RATE_LIMIT_USAGE_RESPONSE_TIMEOUT_MS } from "@/lib/rate-limits/rate-limit-timing";
@@ -615,10 +616,13 @@ export const HOST_METHOD_POLL_TABLE = {
   // FIFO, like `host.update.install` and for the same reason: these mutate the
   // host's own lifecycle, so two in flight must never collapse to "the latest".
   // Unpolled — a service registration changes only when someone changes it, and
-  // the status read above is what refreshes after a write.
+  // the status read above is what refreshes after a write. `register` runs the
+  // CLI's service-install wait (`HOST_START_ADOPTION_ACK_WAIT_MS`), so it
+  // rides `HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS` instead of the 30 s
+  // transport default.
   "host.service.register": {
     mode: "fifo",
-    joinResponseTimeoutMs: null,
+    joinResponseTimeoutMs: HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS,
     poll: null,
   },
   "host.service.deregister": {
@@ -1200,6 +1204,12 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.getTaskContexts": { ...LATEST_SCHEDULING, poll: null },
   // Creating an epic persists a new collaboration root.
   "epic.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  // The first open creates the person's assistant task.
+  "epic.openAssistant": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Batch deletion permanently removes the selected epics.
   "epic.batchDelete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Preparing folders persists their repo-to-workspace mappings.

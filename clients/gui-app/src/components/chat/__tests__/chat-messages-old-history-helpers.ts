@@ -21,6 +21,7 @@ import {
   __getOpenEpicRegistryForTests,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { UNRESOLVED_MEMBERS } from "@/lib/identity/member-directory";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import {
@@ -275,6 +276,7 @@ export function scene(
     visible: true,
     getMessageActions: null,
     tileFind: null,
+    members: UNRESOLVED_MEMBERS,
     onVisibleOrdinalRangeChange: noViewportReport,
   };
 }
