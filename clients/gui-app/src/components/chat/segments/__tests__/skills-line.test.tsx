@@ -777,30 +777,32 @@ describe("the menu of a skills line that counts several", () => {
 
   it("puts the skills that come while it is open last, in the order they come", async () => {
     const user = userEvent.setup();
-    const harness = prepareHarness(new SkillStoreShell());
-    const chat = (skillIds: readonly string[]): ReactNode => (
+    const harness = prepareHarness(storeWithProposals(true));
+    const chat = (arrived: readonly string[]): ReactNode => (
       <harness.Wrapper>
-        {line(
-          "line",
-          skillIds.map((skillId) => change({ skillId })),
-        )}
+        {line("line", [
+          proposal("waits"),
+          ...["notes", ...arrived].map((skillId) => change({ skillId })),
+        ])}
       </harness.Wrapper>
     );
-    const view = render(chat(["notes", "refused"]));
+    const view = render(chat([]));
+    await within(region("line")).findByRole("button", { name: "Review" });
     await user.click(
-      await screen.findByRole("button", { name: "Show these 2 skills" }),
+      screen.getByRole("button", { name: "Show these 2 skills" }),
     );
     const menu = screen.getByRole("menu");
-    const before = listed(menu).skills;
+    expect(listed(menu).skills).toEqual(["waits", "notes"]);
 
-    view.rerender(chat(["notes", "refused", "guide"]));
-    expect(listed(menu).skills).toEqual([...before, "guide"]);
+    view.rerender(chat(["guide"]));
+    expect(listed(menu).skills).toEqual(["waits", "notes", "guide"]);
 
-    view.rerender(chat(["notes", "refused", "guide", "waits", "waits-too"]));
+    view.rerender(chat(["guide", "refused", "waits-too"]));
     expect(listed(menu).skills).toEqual([
-      ...before,
-      "guide",
       "waits",
+      "notes",
+      "guide",
+      "refused",
       "waits-too",
     ]);
   });
