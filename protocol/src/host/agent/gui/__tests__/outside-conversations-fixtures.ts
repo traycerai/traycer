@@ -53,6 +53,7 @@ export const EXTERNAL_MESSAGE = {
     shared: true,
     thread: "1700.1",
     threadTitle: "Checkout is down",
+    answerIn: "1700.1#note",
     message: "1700.2",
     asked: true,
     botsInARow: 2,
