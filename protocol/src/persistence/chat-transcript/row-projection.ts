@@ -1763,6 +1763,28 @@ interface WalkEntry {
   readonly lastUserTimestamp: number | null;
 }
 
+/** A user record that a change gave another session anchor. */
+interface ReplacedAnchor {
+  readonly position: number;
+  readonly sessionAnchor: ChatSessionAnchor;
+}
+
+/**
+ * The anchor `after` gives a user record, when that is all it changes of what
+ * the walk reads. `null` for any other change, and for an anchor taken away:
+ * the one in effect after the record is then an earlier record's.
+ */
+function replacedAnchorOf(
+  before: TranscriptMessageFoldFacts,
+  after: TranscriptMessageFoldFacts,
+): ChatSessionAnchor | null {
+  return before.role === "user" &&
+    after.role === "user" &&
+    before.timestamp === after.timestamp
+    ? after.sessionAnchor
+    : null;
+}
+
 /**
  * The projection as a fold that can continue from a persisted state.
  *
@@ -1777,8 +1799,11 @@ interface WalkEntry {
  * The record walk - session anchor, legacy anchor timestamp, the profile
  * walk's attempt spans - runs over fold facts from the state's
  * {@link TranscriptWalkRegion}, and widens to the whole chat (facts only)
- * when a change reaches before it. Only the turns whose walked state then
- * differs from what their rows were projected with are re-described.
+ * when a change reaches before it. A replaced session anchor does not widen
+ * it: the anchor reaches only the turns that start between its record and the
+ * next one with an anchor, so the facts are read from its record on. Only the
+ * turns whose walked state then differs from what their rows were projected
+ * with are re-described.
  *
  * Sans-IO: records it does not hold it asks for by yielding a
  * {@link TranscriptFoldLoad}, and the driver resumes it with the answer. The
@@ -1832,6 +1857,8 @@ export function* foldTranscriptRows(
   let walkNeeded = false;
   // Whether the walk has to start before the region.
   let widen = false;
+  // The earliest record before the region whose anchor this change replaced.
+  let replacedAnchor: ReplacedAnchor | null = null;
   let messagesThrough = prior.messagesThrough;
 
   const noteFacts = (
@@ -1869,7 +1896,17 @@ export function* foldTranscriptRows(
       }
       if (!transcriptMessageFoldFactsEqual(touch.previous.facts, facts)) {
         walkNeeded = true;
-        if (beforeRegion(touch.position)) widen = true;
+        if (beforeRegion(touch.position)) {
+          const sessionAnchor = replacedAnchorOf(touch.previous.facts, facts);
+          if (sessionAnchor === null) {
+            widen = true;
+          } else if (
+            replacedAnchor === null ||
+            touch.position < replacedAnchor.position
+          ) {
+            replacedAnchor = { position: touch.position, sessionAnchor };
+          }
+        }
         noteFacts(touch.previous.facts, touch.message.messageId);
       }
     }
@@ -2200,6 +2237,33 @@ export function* foldTranscriptRows(
     if (beforeRegion(record.position)) widen = true;
   }
 
+  // --- Anchors replaced before the region. ---
+  // The anchor now in effect at each turn that starts between a replaced one
+  // and the region. A turn's other walked values do not read an anchor, so
+  // they stay as its rows were projected. The walk below continues from the
+  // anchor in effect at the region's start.
+  const reanchored = new Map<string, ChatSessionAnchor>();
+  let startRegion: TranscriptWalkRegion = region;
+  if (replacedAnchor !== null && !widen) {
+    const facts = (yield* loadFacts({
+      kind: "facts-from",
+      position: replacedAnchor.position,
+    })).filter((positioned) => beforeRegion(positioned.position));
+    yield* loadTurnFacts(assistantTurnKeysOf(facts));
+    let sessionAnchor = replacedAnchor.sessionAnchor;
+    for (const positioned of facts) {
+      if (positioned.facts.role === "user") {
+        sessionAnchor = positioned.facts.sessionAnchor ?? sessionAnchor;
+        continue;
+      }
+      const turnKey = positioned.facts.turnKey;
+      if (turnFacts.get(turnKey)?.firstPosition === positioned.position) {
+        reanchored.set(turnKey, sessionAnchor);
+      }
+    }
+    startRegion = { ...region, anchorBefore: sessionAnchor };
+  }
+
   // --- The walk, over fold facts. ---
   const walkedEntries = new Map<string, WalkEntry>();
   const walkedUnprovable = new Map<string, boolean>();
@@ -2208,7 +2272,7 @@ export function* foldTranscriptRows(
   if (walkNeeded) {
     let walkRegion: TranscriptWalkRegion = widen
       ? EMPTY_TRANSCRIPT_FOLD_STATE.region
-      : region;
+      : startRegion;
     let walkFacts = yield* loadFacts({
       kind: "facts-from",
       position: walkRegion.from,
@@ -2398,7 +2462,11 @@ export function* foldTranscriptRows(
   const unitStates = new Map<string, TranscriptTurnUnitState>();
   {
     const turnByUnitKey = new Map<string, string>();
-    for (const turnKey of [...touchedTurns, ...walkedUnprovable.keys()]) {
+    for (const turnKey of [
+      ...touchedTurns,
+      ...walkedUnprovable.keys(),
+      ...reanchored.keys(),
+    ]) {
       turnByUnitKey.set(turnRowUnitKey(turnKey), turnKey);
     }
     const unitKeys = [
@@ -2431,12 +2499,15 @@ export function* foldTranscriptRows(
     }
     return {
       lastUserTimestamp: entry.lastUserTimestamp,
-      sessionAnchor: entry.sessionAnchor,
+      sessionAnchor: reanchored.get(turnKey) ?? entry.sessionAnchor,
       profileWalkUnprovable,
     };
   };
   // A walked turn whose state moved is re-described with it.
-  for (const turnKey of walkedUnprovable.keys()) {
+  for (const turnKey of new Set([
+    ...walkedUnprovable.keys(),
+    ...reanchored.keys(),
+  ])) {
     const stored = unitStates.get(turnKey);
     const next = unitStateOf(turnKey);
     if (

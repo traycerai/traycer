@@ -35,6 +35,7 @@ import {
   TRANSCRIPT_FOLD_STATE_VERSION,
   TRANSCRIPT_MESSAGE_FOLD_FACTS_VERSION,
   turnRowUnitKey,
+  userRowUnitKey,
   type TranscriptFoldChange,
   type TranscriptFoldLoad,
   type TranscriptFoldLoadResult,
@@ -115,6 +116,14 @@ function anchor(profileId: string): ChatSessionAnchor {
     accountUuid: null,
     accentColor: null,
   };
+}
+
+/** An anchor whose turn ended at `turnTailUuid`. */
+function endedAnchor(
+  profileId: string,
+  turnTailUuid: string,
+): ChatSessionAnchor {
+  return { ...anchor(profileId), turnTailUuid };
 }
 
 const ANCHORS: readonly (ChatSessionAnchor | null)[] = [
@@ -618,6 +627,19 @@ function assertRowParityWith(
   ).toEqual(byComparator);
 }
 
+/** The turn end of the anchor on `turnKey`'s first assistant row. */
+function turnEndOf(
+  store: RowFoldStore,
+  turnKey: string,
+): string | null | undefined {
+  for (const row of store.rowsSorted()) {
+    if (row.source.kind !== "assistant-slice") continue;
+    if (row.source.turnKey !== turnKey) continue;
+    return row.context.sessionAnchor?.turnTailUuid;
+  }
+  return undefined;
+}
+
 interface StepOptions {
   readonly mayDecline: boolean;
 }
@@ -671,6 +693,11 @@ interface Features {
    * otherwise take, so families without it draw the same ops as before.
    */
   readonly eventRows: boolean;
+  /**
+   * Rewrites of a user record's anchor alone - see {@link anchorEditOp}. Drawn
+   * ahead of the shared mix, only where enabled.
+   */
+  readonly anchorEdits: boolean;
 }
 
 const LIVE_CHAT_FEATURES: Features = {
@@ -684,6 +711,7 @@ const LIVE_CHAT_FEATURES: Features = {
   legacyRecords: false,
   activeTurnFlips: true,
   eventRows: false,
+  anchorEdits: false,
 };
 
 const HISTORY_EDIT_FEATURES: Features = {
@@ -725,6 +753,22 @@ const CHECKPOINT_HEAVY_FEATURES: Features = {
   checkpointHeavy: true,
 };
 
+/** History edits and events, plus rewrites that keep a user record's timestamp. */
+const ANCHOR_EDIT_FEATURES: Features = {
+  ...BATCH_FEATURES,
+  anchorEdits: true,
+};
+
+/**
+ * What a family's {@link anchorEditOp} changes reached: those that read facts
+ * from before the walk region without reading the whole chat, and the assistant
+ * rows whose anchor such a change moved.
+ */
+interface AnchorEditTally {
+  readsFromBeforeRegion: number;
+  reanchoredRows: number;
+}
+
 /** P1: counters the checkpoint-heavy fuzz reports at the end of its run. */
 interface CheckpointFuzzStats {
   ops: number;
@@ -751,6 +795,7 @@ type FuzzOpKind =
   | "user"
   | "assistant"
   | "history-edit"
+  | "anchor-edit"
   | "event-rows"
   | "pause"
   | "checkpoint"
@@ -765,6 +810,7 @@ type FuzzOpKind =
 function opKindsEnabledBy(features: Features): readonly FuzzOpKind[] {
   const kinds: FuzzOpKind[] = ["user", "assistant", "turn-end"];
   if (features.historyEdits) kinds.push("history-edit");
+  if (features.anchorEdits) kinds.push("anchor-edit");
   if (features.eventRows) kinds.push("event-rows");
   if (features.pauseEvents) kinds.push("pause");
   if (features.checkpoints) kinds.push("checkpoint");
@@ -793,6 +839,7 @@ interface ChatModel {
   readonly checkpointStats: CheckpointFuzzStats;
   /** How many ops each branch of {@link randomOp} drew. */
   readonly opKinds: Map<FuzzOpKind, number>;
+  readonly anchorEditTally: AnchorEditTally;
 }
 
 function newModel(): ChatModel {
@@ -805,6 +852,7 @@ function newModel(): ChatModel {
     checkpointPaths: new Map(),
     checkpointStats: newCheckpointFuzzStats(),
     opKinds: new Map(),
+    anchorEditTally: { readsFromBeforeRegion: 0, reanchoredRows: 0 },
   };
 }
 
@@ -1082,6 +1130,89 @@ function eventRowsOp(
   }
 }
 
+/** Each assistant row's anchor, as stored. */
+function assistantRowAnchors(store: RowFoldStore): Map<string, string> {
+  const anchors = new Map<string, string>();
+  for (const row of store.rowsSorted()) {
+    if (row.source.kind !== "assistant-slice") continue;
+    anchors.set(
+      row.rowId,
+      JSON.stringify(row.context.sessionAnchor ?? null),
+    );
+  }
+  return anchors;
+}
+
+/** The position the stored walk region starts at, `null` for the whole chat. */
+function regionFromOf(store: RowFoldStore): number | null {
+  const state = JSON.parse(store.stateJson()) as TranscriptFoldState;
+  return state.region.from;
+}
+
+/** `null` gains an anchor; an anchor mostly only gets another turn end. */
+function editedAnchor(
+  r: () => number,
+  held: ChatSessionAnchor | null,
+): ChatSessionAnchor | null {
+  if (held === null) return anchor(pick(r, ["a", "b"]));
+  const roll = r();
+  if (roll < 0.7) return { ...held, turnTailUuid: freshId("tail") };
+  if (roll < 0.85) return anchor(held.profileId === "a" ? "b" : "a");
+  return null;
+}
+
+/**
+ * Rewrites one live user record's anchor and keeps its timestamp: the newest
+ * record half the time, otherwise any.
+ */
+function anchorEditOp(
+  store: RowFoldStore,
+  model: ChatModel,
+  r: () => number,
+  label: string,
+): ApplyResult {
+  const users = store
+    .projectionInput()
+    .messages.filter((message) => message.role === "user");
+  if (users.length === 0) {
+    return applyStep(
+      store,
+      emptyChange(null),
+      { mayDecline: false },
+      label,
+    );
+  }
+  countOpKind(model, "anchor-edit");
+  const user = r() < 0.5 ? users[users.length - 1] : pick(r, users);
+  const rewritten = userMessage(
+    user.messageId,
+    user.timestamp,
+    editedAnchor(r, user.sessionAnchor),
+  );
+  const regionFrom = regionFromOf(store);
+  const before = assistantRowAnchors(store);
+  const result = applyStep(
+    store,
+    { upserts: [rewritten], removes: [], events: [], activeTurnId: null },
+    { mayDecline: false },
+    label,
+  );
+  const reads = result.loads.filter((load) => load.kind === "facts-from");
+  const readFromBeforeRegion =
+    regionFrom !== null &&
+    reads.every((load) => load.position !== null) &&
+    reads.some((load) => Number(load.position) < regionFrom);
+  if (readFromBeforeRegion) {
+    model.anchorEditTally.readsFromBeforeRegion += 1;
+    for (const [rowId, held] of assistantRowAnchors(store)) {
+      if (before.get(rowId) !== held) {
+        model.anchorEditTally.reanchoredRows += 1;
+      }
+    }
+  }
+  return result;
+}
+
 /**
  * P1: the share of the checkpoint-heavy family's ops that
  * {@link checkpointHeavyOp} takes before the shared mix in {@link randomOp} is
@@ -1093,6 +1224,9 @@ function eventRowsOp(
  * runner. The ops this draw does not take keep the shared distribution.
  */
 const CHECKPOINT_HEAVY_OP_SHARE = 0.3;
+
+/** The share of the anchor-edit family's ops that {@link anchorEditOp} takes. */
+const ANCHOR_EDIT_OP_SHARE = 0.25;
 
 function countOpKind(model: ChatModel, kind: FuzzOpKind): void {
   model.opKinds.set(kind, (model.opKinds.get(kind) ?? 0) + 1);
@@ -1123,6 +1257,10 @@ function randomOp(
       { mayDecline: false },
       label,
     );
+  }
+
+  if (features.anchorEdits && r() < ANCHOR_EDIT_OP_SHARE) {
+    return anchorEditOp(store, model, r, label);
   }
 
   const x = r();
@@ -1315,6 +1453,10 @@ function runFuzzedFamily(
   describe(`fuzz family: ${name}`, () => {
     // Per family, never a module global: one family cannot borrow another's count.
     const rewriteTally = { assistantRewrites: 0 };
+    const anchorTally: AnchorEditTally = {
+      readsFromBeforeRegion: 0,
+      reanchoredRows: 0,
+    };
     for (let seed = 1; seed <= seeds; seed += 1) {
       it(`seed ${seed}`, () => {
         const store = new RowFoldStore(`chat-${name}-${seed}`);
@@ -1324,6 +1466,9 @@ function runFuzzedFamily(
           randomOp(store, model, r, features, `${name} seed ${seed} op ${op}`);
         }
         rewriteTally.assistantRewrites += store.assistantRewrites;
+        anchorTally.readsFromBeforeRegion +=
+          model.anchorEditTally.readsFromBeforeRegion;
+        anchorTally.reanchoredRows += model.anchorEditTally.reanchoredRows;
         expect(
           store.declines,
           `${name} seed ${seed}: unexpected declines`,
@@ -1335,6 +1480,13 @@ function runFuzzedFamily(
       // Without this the family could pass having never rewritten one.
       it("rewrote an assistant record in place", () => {
         expect(rewriteTally.assistantRewrites).toBeGreaterThan(0);
+      });
+    }
+    if (features.anchorEdits) {
+      // Without this every edit could have landed in the region or widened.
+      it("moved turns' anchors by reading from before the walk region", () => {
+        expect(anchorTally.readsFromBeforeRegion).toBeGreaterThan(0);
+        expect(anchorTally.reanchoredRows).toBeGreaterThan(0);
       });
     }
     if (features.eventRows) {
@@ -1375,6 +1527,7 @@ runFuzzedFamily("d-legacy-scattered", LEGACY_FEATURES, 6, 40);
 runFuzzedFamily("e-events-no-flips", NO_FLIP_FEATURES, 6, 40);
 runFuzzedFamily("f-batches", BATCH_FEATURES, 6, 40);
 runFuzzedFamily("g-event-rows", EVENT_ROWS_FEATURES, 8, 50);
+runFuzzedFamily("h-anchor-edits", ANCHOR_EDIT_FEATURES, 8, 50);
 
 // ---------------------------------------------------------------------------
 // P1/P2: the checkpoint-heavy fuzz. `checkpointHeavyOp` supplies the ops;
@@ -3282,7 +3435,7 @@ describe("mechanism tests on a large chat", () => {
     assertRowParity(store, "streaming upsert mechanism");
   });
 
-  it("an edit of an early user sessionAnchor issues facts-from position: null (widen) and still continues", () => {
+  it("a rewrite of an early user record that moves its timestamp reads the whole chat and still continues", () => {
     const { store, earlyUserId } = buildLargeChat();
     const rewritten = userMessage(earlyUserId, 1000, anchor("hopped"));
     const result = store.apply({
@@ -3295,6 +3448,184 @@ describe("mechanism tests on a large chat", () => {
     const factsFrom = result.loads.filter((load) => load.kind === "facts-from");
     expect(factsFrom.some((load) => load.position === null)).toBe(true);
     assertRowParity(store, "widen mechanism");
+  });
+
+  const STRETCH_TURNS = 12;
+  const stretchTurnKeys = Array.from(
+    { length: STRETCH_TURNS },
+    (_, i) => `stretch-t${i}`,
+  );
+
+  /**
+   * A last user record with an anchor, followed by enough finished turns that
+   * the record lies before the walk region.
+   */
+  function appendAnchoredStretch(store: RowFoldStore): void {
+    store.apply({
+      upserts: [
+        userMessage("anchored-user", 5000, endedAnchor("a", "tail-1")),
+      ],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+    stretchTurnKeys.forEach((turnKey, i) => {
+      const ts = 5001 + i;
+      store.apply({
+        upserts: [attemptMessage(`a-${turnKey}`, turnKey, ts, true)],
+        removes: [],
+        events: [turnEvent("turn.completed", ts, turnKey, null)],
+        activeTurnId: null,
+      });
+    });
+  }
+
+  it("another turn end on a user record before the region reads facts from that record on, and the next turn carries it", () => {
+    const { store } = buildLargeChat();
+    appendAnchoredStretch(store);
+
+    const result = store.apply({
+      upserts: [
+        userMessage("anchored-user", 5000, endedAnchor("a", "tail-2")),
+      ],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+
+    expect(result.continued).toBe(true);
+    const recordsFromUser = 1 + STRETCH_TURNS;
+    for (const load of result.loads) {
+      if (load.kind === "facts-from") expect(load.position).not.toBeNull();
+      if (load.kind === "facts-from" || load.kind === "facts-of-turns") {
+        expect(load.resultCount).toBeLessThanOrEqual(recordsFromUser);
+      }
+    }
+    expect([...result.touchedUnitKeys].sort()).toEqual(
+      [
+        userRowUnitKey("anchored-user"),
+        ...stretchTurnKeys.map(turnRowUnitKey),
+      ].sort(),
+    );
+    assertRowParity(store, "replaced anchor mechanism");
+
+    store.apply({
+      upserts: [attemptMessage("a-next", "next-turn", 6000, true)],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+    expect(turnEndOf(store, "next-turn")).toBe("tail-2");
+    assertRowParity(store, "turn after a replaced anchor");
+  });
+
+  it("an anchor taken away from a user record before the region reads the whole chat", () => {
+    const { store } = buildLargeChat();
+    appendAnchoredStretch(store);
+
+    const result = store.apply({
+      upserts: [userMessage("anchored-user", 5000, null)],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+
+    expect(result.continued).toBe(true);
+    expect(
+      result.loads.some(
+        (load) => load.kind === "facts-from" && load.position === null,
+      ),
+    ).toBe(true);
+    assertRowParity(store, "anchor taken away");
+  });
+
+  it("anchors replaced in one change are read from the earlier record, and stop at the next anchor", () => {
+    const store = new RowFoldStore("chat-replaced-anchors");
+    const stretches = ["first", "second", "third", "fourth"];
+    let ts = 1000;
+    const userTs = new Map<string, number>();
+    for (const name of stretches) {
+      ts += 1;
+      userTs.set(name, ts);
+      store.apply({
+        upserts: [userMessage(name, ts, endedAnchor("a", `${name}-old`))],
+        removes: [],
+        events: [],
+        activeTurnId: null,
+      });
+      for (const turnKey of [`${name}-t1`, `${name}-t2`, `${name}-t3`]) {
+        ts += 1;
+        store.apply({
+          upserts: [attemptMessage(`a-${turnKey}`, turnKey, ts, true)],
+          removes: [],
+          events: [],
+          activeTurnId: null,
+        });
+      }
+    }
+    const rewritten = (name: string): Message =>
+      userMessage(
+        name,
+        userTs.get(name) ?? 0,
+        endedAnchor("a", `${name}-new`),
+      );
+
+    // The earliest record is neither the first nor the last touch.
+    const result = store.apply({
+      upserts: [rewritten("second"), rewritten("first"), rewritten("third")],
+      removes: [],
+      events: [],
+      activeTurnId: null,
+    });
+
+    expect(result.continued).toBe(true);
+    expect(
+      result.loads.filter(
+        (load) => load.kind === "facts-from" && load.position === null,
+      ),
+    ).toEqual([]);
+    expect(turnEndOf(store, "first-t1")).toBe("first-new");
+    expect(turnEndOf(store, "second-t1")).toBe("second-new");
+    expect(turnEndOf(store, "third-t1")).toBe("third-new");
+    expect(turnEndOf(store, "fourth-t1")).toBe("fourth-old");
+    expect(result.touchedUnitKeys).not.toContain(turnRowUnitKey("fourth-t1"));
+    assertRowParity(store, "several replaced anchors");
+  });
+
+  it("another turn end on a mid-turn steer leaves the turn around it and moves the turns after it", () => {
+    const store = new RowFoldStore("chat-steer-anchor");
+    const apply = (upserts: readonly Message[]) =>
+      store.apply({ upserts, removes: [], events: [], activeTurnId: null });
+    apply([userMessage("opener", 1000, endedAnchor("a", "opener-tail"))]);
+    apply([attemptMessage("a-host-1", "host-turn", 1001, true)]);
+    apply([userMessage("steer", 1002, endedAnchor("a", "steer-old"))]);
+    apply([
+      assistantMessage(
+        "a-host-2",
+        "host-turn",
+        1003,
+        [steerBlock(1003, "q-steer", "steer", "safe_point")],
+        { turnProfile: true, startedAt: 1001 },
+      ),
+    ]);
+    // Enough turns that the steer lies before the walk region.
+    for (let i = 1; i <= STRETCH_TURNS; i += 1) {
+      apply([attemptMessage(`a-later-${i}`, `later-${i}`, 1003 + i, true)]);
+    }
+
+    const result = apply([
+      userMessage("steer", 1002, endedAnchor("a", "steer-new")),
+    ]);
+
+    expect(result.continued).toBe(true);
+    expect(
+      result.loads.filter(
+        (load) => load.kind === "facts-from" && load.position === null,
+      ),
+    ).toEqual([]);
+    expect(turnEndOf(store, "host-turn")).toBe("opener-tail");
+    expect(turnEndOf(store, "later-1")).toBe("steer-new");
+    assertRowParity(store, "replaced anchor on a nested steer");
   });
 
   it("a turn whose walked state did not change is absent from the re-described units", () => {

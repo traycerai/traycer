@@ -364,7 +364,9 @@ export const TRANSCRIPT_FOLD_STATE_VERSION = 4;
  * re-walked, over fold facts and never bodies, whenever a walk fact there
  * moves. A walk fact moving BEFORE it widens that walk to the whole chat -
  * still facts only - rather than declining the increment; only the turns whose
- * walked state then differs from their stored state are re-described.
+ * walked state then differs from their stored state are re-described. A user
+ * record's replaced session anchor is the exception: the turns it reaches are
+ * found from that record on, and {@link anchorBefore} follows it.
  *
  * The region never splits a turn: every record of a turn is on one side of
  * {@link TranscriptWalkRegion.from}. A new record for a turn that started
