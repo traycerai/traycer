@@ -31,9 +31,10 @@ const MUTED_TEXT = "text-ui-sm text-muted-foreground";
 /** The task's charged sandboxes, each opening its own charge, a page at a time. */
 export function DashboardSandboxList(props: {
   readonly view: TaskSandboxView;
+  readonly onRetry: (() => void) | null;
   readonly paging: SandboxUsagePaging;
 }): ReactNode {
-  const { view, paging } = props;
+  const { view, onRetry, paging } = props;
   const { rows } = view;
   const firstRead = view.loading && rows.length === 0;
   const totalNote = sandboxTotalNote(view);
@@ -41,6 +42,7 @@ export function DashboardSandboxList(props: {
     <div className="flex flex-col gap-2" data-testid="dashboard-sandbox-list">
       {firstRead ? <DashboardListLoading lines="two" /> : null}
       {totalNote === null ? null : <p className={MUTED_TEXT}>{totalNote}</p>}
+      <RetrySandboxes onRetry={view.loading ? null : onRetry} />
       {rows.length === 0 ? null : (
         <SandboxTable rows={rows} loading={view.loading} />
       )}
@@ -71,6 +73,26 @@ export function DashboardSandboxList(props: {
           </Button>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** "Try again" under charges that could not be read. */
+export function RetrySandboxes(props: {
+  readonly onRetry: (() => void) | null;
+}): ReactNode {
+  if (props.onRetry === null) return null;
+  return (
+    <div>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        data-usage-export-exclude=""
+        onClick={props.onRetry}
+      >
+        Try again
+      </Button>
     </div>
   );
 }

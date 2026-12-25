@@ -1,7 +1,10 @@
 import { useId, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { DashboardListLoading } from "@/components/factory-dashboard/dashboard-list-loading";
-import { DashboardSandboxList } from "@/components/factory-dashboard/dashboard-sandbox-list";
+import {
+  DashboardSandboxList,
+  RetrySandboxes,
+} from "@/components/factory-dashboard/dashboard-sandbox-list";
 import { ChartControls } from "@/components/factory-dashboard/changes/chart-menu";
 import {
   FactoryWidgetCard,
@@ -118,7 +121,11 @@ function SandboxesLine(props: {
         />
       </div>
       <div id={listId} hidden={!expanded}>
-        <DashboardSandboxList view={view} paging={sandboxes.paging} />
+        <DashboardSandboxList
+          view={view}
+          onRetry={sandboxes.onRetry}
+          paging={sandboxes.paging}
+        />
         {orderNote(sandboxes).map((note) => (
           <p key={note} className="text-ui-xs text-muted-foreground">
             {note}
@@ -155,9 +162,16 @@ function SandboxesTable(props: {
       ]}
     >
       {view === null ? (
-        <WithoutSandboxes without={sandboxes.without} />
+        <WithoutSandboxes
+          without={sandboxes.without}
+          onRetry={sandboxes.onRetry}
+        />
       ) : (
-        <DashboardSandboxList view={view} paging={sandboxes.paging} />
+        <DashboardSandboxList
+          view={view}
+          onRetry={sandboxes.onRetry}
+          paging={sandboxes.paging}
+        />
       )}
     </FactoryWidgetCard>
   );
@@ -165,13 +179,17 @@ function SandboxesTable(props: {
 
 function WithoutSandboxes(props: {
   readonly without: DashboardSandboxes["without"];
+  readonly onRetry: (() => void) | null;
 }): ReactNode {
   if (props.without === "loading") return <DashboardListLoading lines="two" />;
   return (
-    <p className="text-ui-sm text-muted-foreground">
-      {props.without === "unavailable"
-        ? SANDBOX_USAGE_UNAVAILABLE
-        : "No sandbox charges in this period."}
-    </p>
+    <div className="flex flex-col gap-2">
+      <p className="text-ui-sm text-muted-foreground">
+        {props.without === "unavailable"
+          ? SANDBOX_USAGE_UNAVAILABLE
+          : "No sandbox charges in this period."}
+      </p>
+      <RetrySandboxes onRetry={props.onRetry} />
+    </div>
   );
 }

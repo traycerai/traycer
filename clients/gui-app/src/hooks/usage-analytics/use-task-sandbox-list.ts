@@ -42,6 +42,8 @@ export function useTaskSandboxList(input: {
 }): {
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly loading: boolean;
+  /** Reads the charges again; `null` unless the last read of them failed. */
+  readonly retry: (() => Promise<unknown>) | null;
   readonly paging: SandboxUsagePaging;
 } {
   const { reporting } = input;
@@ -62,6 +64,7 @@ export function useTaskSandboxList(input: {
   return {
     summary: isEnabled && !reloading && !unread ? (query.data ?? null) : null,
     loading: reporting.membershipPending || (isEnabled && reloading),
+    retry: isEnabled && unread ? query.refetch : null,
     paging: {
       hasMore: isEnabled && query.hasNextPage,
       loadingMore: isFetchingNextPage,

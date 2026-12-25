@@ -191,6 +191,12 @@ function usageGaps(response: UsageSummaryResponse): readonly string[] {
   return absent === null ? [] : [absent];
 }
 
+/** That a figure is of this computer's usage alone, where it is. */
+function scopeNotes(response: UsageSummaryResponse): readonly string[] {
+  const note = servedByScopeNote(response.servedBy, null);
+  return note === null ? [] : [note];
+}
+
 /** The task's model cost for the period; unknown is never free. */
 export function usageCostFigure(response: UsageSummaryResponse): string {
   const { totals } = response.summary;
@@ -217,8 +223,7 @@ export function usageChartNotes(
   metric: UsageWidgetMetric,
 ): readonly string[] {
   const { factCount } = response.summary.totals;
-  const local = servedByScopeNote(response.servedBy, null);
-  const scope = local === null ? [] : [local];
+  const scope = scopeNotes(response);
   if (factCount === 0) return scope;
   switch (metric) {
     case "usage.cost":
@@ -273,6 +278,7 @@ export function usageStat(
 ): UsageStat {
   const { totals, buckets } = response.summary;
   const tiles = buildUsageStatTiles(totals, buckets);
+  const scope = scopeNotes(response);
   switch (metric) {
     case "usage.cost":
       return {
@@ -289,6 +295,7 @@ export function usageStat(
             ? []
             : [`${String(Math.round(cached))}% of input cached`]),
           ...usageGaps(response),
+          ...scope,
         ],
         more: tokenBreakdown(tiles),
       };
@@ -296,17 +303,19 @@ export function usageStat(
     case "usage.turns":
       return {
         value: formatUsageMetric(totals.factCount, metric),
-        details: [],
+        details: scope,
         more: null,
       };
     case "usage.output": {
       const reasoning = tiles.output.reasoningTokens;
       return {
         value: formatUsageMetric(tiles.output.outputTokens, metric),
-        details:
-          reasoning === null
+        details: [
+          ...(reasoning === null
             ? []
-            : [`${formatMetricValue(reasoning, "tokens")} reasoning`],
+            : [`${formatMetricValue(reasoning, "tokens")} reasoning`]),
+          ...scope,
+        ],
         more: null,
       };
     }
@@ -316,7 +325,7 @@ export function usageStat(
           tiles.cacheSavings.knownCacheSavingsUsd,
           metric,
         ),
-        details: [ESTIMATED_NOTE],
+        details: [ESTIMATED_NOTE, ...scope],
         more: null,
       };
   }
