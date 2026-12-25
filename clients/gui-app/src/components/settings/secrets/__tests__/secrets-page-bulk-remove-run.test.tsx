@@ -151,8 +151,8 @@ describe("the list read after each request", () => {
 
     await reportNewRevision(harness);
 
-    // The page's own read, asked again, is held too.
-    expect(lists).toHaveLength(2);
+    // Held: the page's own read, the report's, and the revision check's.
+    expect(lists).toHaveLength(3);
     expect(rowOf("STRIPE_KEY").textContent).toContain("Removing");
     expect(
       within(rowOf("STRIPE_KEY"))
@@ -188,7 +188,8 @@ describe("the list read after each request", () => {
     });
 
     await reportNewRevision(harness);
-    expect(lists).toHaveLength(2);
+    // The page's own read, the report's, and the revision check's.
+    expect(lists).toHaveLength(3);
     expect(held).toHaveLength(1);
 
     lists[0]();
@@ -197,7 +198,7 @@ describe("the list read after each request", () => {
     });
     held[1]();
     await waitFor(() => {
-      expect(lists.length).toBeGreaterThan(2);
+      expect(lists.length).toBeGreaterThan(3);
     });
     for (const release of lists) release();
     await waitFor(() => {

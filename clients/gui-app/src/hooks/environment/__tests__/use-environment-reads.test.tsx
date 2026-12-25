@@ -67,6 +67,9 @@ describe("a Personal revision change", () => {
     let mcpAsked = 0;
     const handlers: MockHandlerMap<HostRpcRegistry> = {
       "environment.status": () => status,
+      "environment.configuration.revision": () => ({
+        revision: String(status.receivedRevision),
+      }),
       "environment.list": () => {
         listAsked += 1;
         return {
@@ -120,8 +123,10 @@ describe("a Personal revision change", () => {
     await waitFor(() => {
       expect(screen.getByTestId("revision").textContent).toBe("2");
     });
+    // Read for the computer's report, and again for the new revision.
     await waitFor(() => {
-      expect(mcpAsked).toBe(2);
+      expect(mcpAsked).toBe(3);
+      expect(harness.queryClient.isFetching()).toBe(0);
     });
   });
 });
