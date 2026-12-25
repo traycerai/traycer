@@ -5,8 +5,10 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
-    /** Brings the next message of `?scene=reading`. */
+    /** Brings the next message of `?scene=reading` or `?scene=asked`. */
     __nextMessage?: () => void;
+    /** Leaves the chat's tab, or with `null` comes back to it. */
+    __hideChat?: (hidden: "kept" | "collapsed" | null) => void;
   }
 }
 
@@ -298,6 +300,14 @@ async function nextMessage(page: Page): Promise<void> {
   await nextFrames(page, 4);
 }
 
+async function hideChat(
+  page: Page,
+  hidden: "kept" | "collapsed" | null,
+): Promise<void> {
+  await page.evaluate((next) => window.__hideChat?.(next), hidden);
+  await nextFrames(page, 4);
+}
+
 function toggle(page: Page, reference: string): Locator {
   return page
     .getByTestId("outside-fold")
@@ -328,8 +338,8 @@ for (const width of WIDTHS) {
     const seen = await paragraphsInView(page);
     expect(seen.length).toBeGreaterThan(3);
 
-    // An issue, its answer, then one more issue.
-    for (let arrived = 0; arrived < 3; arrived += 1) {
+    // An issue, its answer, one more issue, then the person's own message.
+    for (let arrived = 0; arrived < 4; arrived += 1) {
       await nextMessage(page);
       expect(await paragraphsInView(page)).toEqual(seen);
     }
@@ -374,9 +384,61 @@ for (const width of WIDTHS) {
     });
     await expect(last).toBeInViewport();
     await saveShot(page, `reading-end-${String(width)}.png`);
+
+    // At the chat's end, the person's own message folds what stayed open.
+    await nextMessage(page);
+    await nextMessage(page);
+    await nextMessage(page);
+    await expect(page.getByText(BUSY_DAY_QUESTION)).toBeInViewport();
+    await scrollUpTo(page, toggle(page, READ));
+    await expectFold(page, READ, false);
+    await expectFold(page, NEXT, false);
   });
 
-  test(`an issue left behind folds as another arrives, and all at a message, ${String(width)}`, async ({
+  test(`the person's own message folds what they read only at the chat's end, ${String(width)}`, async ({
+    page,
+  }) => {
+    await open(page, width, "scene=asked");
+    await expect(page.getByText(`${READ}, paragraph 24.`)).toBeInViewport();
+    await nextFrames(page, 2);
+    await nextMessage(page);
+    await expect(page.getByText(BUSY_DAY_QUESTION)).toBeInViewport();
+    await expectFold(page, READ, false);
+
+    await open(page, width, "scene=asked");
+    await scrollUpTo(page, page.getByText(`${READ}, paragraph 9.`));
+    const seen = await paragraphsInView(page);
+    expect(seen.length).toBeGreaterThan(3);
+    await nextMessage(page);
+    expect(await paragraphsInView(page)).toEqual(seen);
+    await scrollUpTo(page, toggle(page, READ));
+    await expectFold(page, READ, true);
+  });
+
+  for (const hidden of ["kept", "collapsed"] as const) {
+    test(`an answer being read is there after the tab was left, ${hidden}, ${String(width)}`, async ({
+      page,
+    }) => {
+      await open(page, width, "scene=reading");
+      await scrollUpTo(page, page.getByText(`${READ}, paragraph 9.`));
+      const seen = await paragraphsInView(page);
+      expect(seen.length).toBeGreaterThan(3);
+
+      // An issue comes while the tab is left, then its answer and one more.
+      for (const arrivals of [1, 2]) {
+        await hideChat(page, hidden);
+        for (let arrived = 0; arrived < arrivals; arrived += 1) {
+          await nextMessage(page);
+        }
+        await hideChat(page, null);
+        expect(await paragraphsInView(page)).toEqual(seen);
+      }
+      await scrollUpTo(page, toggle(page, READ));
+      await expectFold(page, READ, true);
+    });
+  }
+
+  test(`an issue left behind folds as another arrives, ${String(width)}`, async ({
     page,
   }) => {
     await open(page, width, "scene=reading");
@@ -388,10 +450,8 @@ for (const width of WIDTHS) {
     await nextMessage(page);
     expect(await paragraphsInView(page)).toEqual(seen);
 
-    // The person's own message.
-    await nextMessage(page);
     await scrollUpTo(page, toggle(page, READ));
     await expectFold(page, READ, false);
-    await expectFold(page, NEXT, false);
+    await expectFold(page, NEXT, true);
   });
 }

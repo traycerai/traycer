@@ -79,7 +79,8 @@ interface Exchange {
  * it and something newer follows, so the latest answer is never folded away. A
  * message to the person that does not name it is never part of it. One the
  * reader has on the screen when it would fold gets its divider and stays open,
- * until something newer finds it off the screen or they send a message.
+ * until something newer finds it off the screen or, following the chat's end,
+ * they send a message.
  */
 export function foldOutsideExchanges(input: {
   readonly rows: ReadonlyArray<TranscriptListRow>;
@@ -91,6 +92,8 @@ export function foldOutsideExchanges(input: {
   /** The issues as last drawn, `null` before the first draw. */
   readonly before: DrawnIssues | null;
   readonly isOnScreen: (rowKey: string) => boolean;
+  /** Whether the reader follows the chat's end, not reading further up. */
+  readonly followsEnd: boolean;
 }): FoldedOutsideRows {
   const { rows, turnEvents, waitingEvents } = input;
   const exchanges = foldableExchanges(rows);
@@ -169,8 +172,9 @@ export function unfoldedOutsideRows(
 
 /**
  * The folding issues that stay open by themselves. Each time another issue
- * starts to fold, these are the ones drawn in full and on the screen; what the
- * reader closes, and what stood before a message they have now sent, folds.
+ * starts to fold, these are the ones drawn in full and on the screen. What the
+ * reader closes folds, and so does what stands before a message they have now
+ * sent, unless they have scrolled up from the chat's end.
  */
 function issuesKeptOpen(input: {
   readonly rows: ReadonlyArray<TranscriptListRow>;
@@ -178,18 +182,22 @@ function issuesKeptOpen(input: {
   readonly closedEvents: ReadonlySet<string>;
   readonly before: DrawnIssues | null;
   readonly isOnScreen: (rowKey: string) => boolean;
+  readonly followsEnd: boolean;
 }): ReadonlySet<string> {
-  const { rows, folding, closedEvents, before, isOnScreen } = input;
+  const { rows, folding, closedEvents, before, isOnScreen, followsEnd } = input;
   if (before === null) return NONE_KEPT;
   const issues = [...folding].filter(({ issue }) => issue);
   const another = issues.some(
     ({ event }) => !before.folding.has(event.model.id),
   );
   const sent = lastSentRow(rows);
-  const sentNow = sent !== null && sent.id !== before.lastSent;
+  const foldsAbove =
+    followsEnd && sent !== null && sent.id !== before.lastSent
+      ? sent.index
+      : -1;
   return new Set(
     issues
-      .filter(({ event }) => !sentNow || rows.indexOf(event) > sent.index)
+      .filter(({ event }) => rows.indexOf(event) > foldsAbove)
       .map(({ event }) => event.model.id)
       .filter((id) => !closedEvents.has(id))
       .filter((id) =>

@@ -308,6 +308,7 @@ interface Reading {
   readonly closed: ReadonlyArray<string>;
   readonly before: DrawnIssues | null;
   readonly isOnScreen: (rowKey: string) => boolean;
+  readonly followsEnd: boolean;
 }
 
 const EVERYTHING = (): boolean => true;
@@ -323,7 +324,13 @@ function draw(
 ): Drawn {
   return drawAs(
     messages,
-    { open, closed: [], before: null, isOnScreen: NOTHING },
+    {
+      open,
+      closed: [],
+      before: null,
+      isOnScreen: NOTHING,
+      followsEnd: true,
+    },
     withRows,
   );
 }
@@ -337,6 +344,7 @@ function redraw(previous: Drawn, messages: ReadonlyArray<Message>): Drawn {
       closed: [],
       before: previous.drawnIssues,
       isOnScreen: EVERYTHING,
+      followsEnd: true,
     },
     asListed,
   );
@@ -399,6 +407,7 @@ function drawAs(
       closedEvents: new Set(reading.closed),
       before: reading.before,
       isOnScreen: reading.isOnScreen,
+      followsEnd: reading.followsEnd,
     }),
   };
 }
@@ -1482,6 +1491,7 @@ function arrival(
       closed: [],
       before: previous.drawnIssues,
       isOnScreen: (key) => onScreen.includes(key),
+      followsEnd: true,
     },
     asListed,
   );
@@ -1501,7 +1511,13 @@ describe("foldOutsideExchanges: an issue on the screen as it would fold", () => 
   it("folds on a chat's first draw whatever is on the screen", () => {
     const drawn = drawAs(
       ARRIVED,
-      { open: [], closed: [], before: null, isOnScreen: EVERYTHING },
+      {
+        open: [],
+        closed: [],
+        before: null,
+        isOnScreen: EVERYTHING,
+        followsEnd: true,
+      },
       asListed,
     );
 
@@ -1614,6 +1630,7 @@ describe("foldOutsideExchanges: an issue on the screen as it would fold", () => 
           closed: [],
           before: drawKept().drawnIssues,
           isOnScreen: EVERYTHING,
+          followsEnd: true,
         },
         (rows) =>
           rows.map((row) =>
@@ -1646,6 +1663,49 @@ describe("foldOutsideExchanges: an issue on the screen as it would fold", () => 
 
     expect(shape(next.rows)).toEqual(["old", ...KEPT]);
   });
+
+  const mine = ownerRow("mine", DAY_ONE + 100);
+
+  it.each([
+    {
+      does: "keeps the one on their screen as it starts to fold",
+      before: () => draw(FIRST_DRAW, [], asListed),
+      messages: [...FIRST_DRAW, mine],
+      onScreen: ["issue"],
+      drawn: [`issue (${ONE_ISSUE})`, "assistant:t1 end", "mine"],
+    },
+    {
+      does: "leaves one already kept open",
+      before: drawKept,
+      messages: [...ARRIVED, mine],
+      onScreen: [],
+      drawn: [...KEPT, "mine"],
+    },
+    {
+      does: "folds one off their screen as it starts to",
+      before: () => draw(FIRST_DRAW, [], asListed),
+      messages: [...FIRST_DRAW, mine],
+      onScreen: [],
+      drawn: [`issue [${ONE_ISSUE}]`, "mine"],
+    },
+  ])(
+    "for a message sent by a reader who scrolled up, $does",
+    ({ before, messages, onScreen, drawn }) => {
+      const next = drawAs(
+        messages,
+        {
+          open: [],
+          closed: [],
+          before: before().drawnIssues,
+          isOnScreen: (key) => onScreen.includes(key),
+          followsEnd: false,
+        },
+        asListed,
+      );
+
+      expect(shape(next.rows)).toEqual(drawn);
+    },
+  );
 
   const asking = question("request", DAY_ONE + 2, "issue");
 
@@ -1691,6 +1751,7 @@ describe("foldOutsideExchanges: an issue on the screen as it would fold", () => 
           closed: ["issue"],
           before: previous.drawnIssues,
           isOnScreen: EVERYTHING,
+          followsEnd: true,
         },
         asListed,
       );

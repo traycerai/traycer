@@ -19,7 +19,7 @@ import { SteppedConversation } from "./stepped-conversation";
  * another, then a question of the person's. `?scene=reading` is a folded
  * issue and one with a long answer, and `window.__nextMessage()` brings each
  * message after it: an issue, its long answer, one more issue, then the
- * person's question.
+ * person's question. `?scene=asked` opens the same, and only the question comes.
  */
 
 const BOT_NAME = "Incident triage";
@@ -272,17 +272,28 @@ const READING: ReadonlyArray<ReadonlyArray<Message>> = [
   [PERSON_QUESTION],
 ];
 
+/** The scenes that open with their first step, the rest still to come. */
+const STEPS: ReadonlyMap<
+  string | null,
+  ReadonlyArray<ReadonlyArray<Message>>
+> = new Map([
+  ["reading", READING],
+  ["asked", [READING[0], [PERSON_QUESTION]]],
+]);
+
 const scene = new URLSearchParams(window.location.search).get("scene");
+const steps = STEPS.get(scene);
 const worker = scene === "worker";
 mountFixturePage(() => (
   <OutsideEventBot bindingId={TRIGGER_ID} paused={scene === "paused"} added>
-    {scene === "reading" ? (
-      <SteppedConversation botName={BOT_NAME} steps={READING} />
+    {steps !== undefined ? (
+      <SteppedConversation botName={BOT_NAME} steps={steps} />
     ) : (
       <SavedConversation
         botName={worker ? "Sentry triage" : BOT_NAME}
         kind={worker ? "agent" : "bot"}
         messages={sceneMessages(scene)}
+        hidden={null}
       />
     )}
   </OutsideEventBot>

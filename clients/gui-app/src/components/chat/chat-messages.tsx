@@ -3680,13 +3680,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(() => {
     committedEndInsetRef.current = endInset;
   }, [endInset]);
-  const visibleRef = useRef(visible);
-  useLayoutEffect(() => {
-    visibleRef.current = visible;
-  }, [visible]);
   const isRowOnScreen = useCallback((rowKey: string): boolean => {
     const scrollNode = chatTimelineRef.current?.getScrollableNode();
-    if (!visibleRef.current || scrollNode === undefined) return false;
+    if (scrollNode === undefined) return false;
     const row = queryMountedChatRowRoot(scrollNode, rowKey);
     if (row === null) return false;
     const view = scrollNode.getBoundingClientRect();
@@ -3695,6 +3691,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const viewBottom = view.bottom - committedEndInsetRef.current;
     return box.bottom > view.top && box.top < viewBottom;
   }, []);
+  const readerFollowsEndRef = useRef<() => boolean>(() => true);
+  const readerFollowsEnd = useCallback(() => readerFollowsEndRef.current(), []);
   const {
     rows: chatRows,
     closedOver: closedOutsideRows,
@@ -3705,7 +3703,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     turnEvents: outsideEvents,
     waitingEvents,
     openStore: activityGroupOpenStore,
+    visible,
     isOnScreen: isRowOnScreen,
+    followsEnd: readerFollowsEnd,
   });
   const dependentOmittedRowIds = useMemo(
     () =>
@@ -4386,6 +4386,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     : "free-scrolling";
   const timelineScrollModeRef =
     useRef<ChatTimelineScrollMode>(initialScrollMode);
+  useLayoutEffect(() => {
+    readerFollowsEndRef.current = () =>
+      timelineScrollModeRef.current === "following-end";
+  }, []);
   const logMount = useEffectEvent((): void => {
     appLogger.info("[transcript] mounted", {
       epicId,

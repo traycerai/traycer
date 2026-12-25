@@ -99,6 +99,11 @@ const messages = [
 ];
 mountFixturePage(() => (
   <OutsideEventBot bindingId={TRIGGER_ID} paused={false} added={!asks}>
-    <SavedConversation botName={BOT_NAME} kind="bot" messages={messages} />
+    <SavedConversation
+      botName={BOT_NAME}
+      kind="bot"
+      messages={messages}
+      hidden={null}
+    />
   </OutsideEventBot>
 ));

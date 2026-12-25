@@ -18,6 +18,7 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { issueMessage } from "@/components/courier/__tests__/issue-message-fixture";
 import { makeMessageAt } from "./chat-message-fixtures";
 import {
   BOT,
@@ -160,30 +161,6 @@ const HEARD_AND_TOLD: readonly ChatMessage[] = [
 ];
 
 const DIAGNOSIS = "The guava query times out.";
-
-/** An issue a trigger brought, as the row at `index`. */
-function issueMessage(
-  index: number,
-  reference: string,
-  createdAt: number,
-): ChatMessage {
-  return {
-    ...userRow(index, "TypeError in checkout", createdAt),
-    externalMessage: {
-      sender: { displayName: null, provider: "sentry" },
-      replyable: false,
-      late: false,
-      event: {
-        title: "TypeError in checkout",
-        url: null,
-        reference,
-        facts: [],
-        triggers: [],
-        batch: null,
-      },
-    },
-  };
-}
 
 /** The bot's answer to the person about the first issue. */
 const DIAGNOSED: ChatMessage = {

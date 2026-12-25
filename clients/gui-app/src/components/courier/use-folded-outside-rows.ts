@@ -15,7 +15,8 @@ import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
  * `rows` with the finished outside exchanges folded, for the bot's conversation
  * (`folds`). An issue on the screen as it would fold stays open, which only the
  * last committed draw and its layout can tell: both are read while rendering,
- * once for each change of the rows, and the draw is written on commit.
+ * once for each change of the rows, and the draw is written on commit. A tab
+ * left by a reader who had scrolled up counts as showing what it showed then.
  */
 export function useFoldedOutsideRows(input: {
   readonly folds: boolean;
@@ -23,13 +24,24 @@ export function useFoldedOutsideRows(input: {
   readonly turnEvents: OutsideTurnEvents;
   readonly waitingEvents: ReadonlySet<string>;
   readonly openStore: StoreApi<ActivityGroupOpenState>;
+  readonly visible: boolean;
   readonly isOnScreen: (rowKey: string) => boolean;
+  readonly followsEnd: () => boolean;
 }): FoldedOutsideRows {
-  const { folds, rows, turnEvents, waitingEvents, openStore, isOnScreen } =
-    input;
+  const { folds, rows, turnEvents, waitingEvents, openStore } = input;
+  const { visible, isOnScreen, followsEnd } = input;
   const opened = useChosenOutsideEvents(openStore, "openIds");
   const closed = useChosenOutsideEvents(openStore, "closedIds");
   const drawnRef = useRef<DrawnIssues | null>(null);
+  // Read as the tab is left, before that commit can collapse its box.
+  const leftOnScreen = useMemo((): ReadonlySet<string> | null => {
+    if (visible) return null;
+    const drawn = followsEnd() ? null : drawnRef.current;
+    return new Set(
+      [...(drawn?.rowKeys.values() ?? [])].flat().filter(isOnScreen),
+    );
+  }, [followsEnd, isOnScreen, visible]);
+  const leftRef = useRef(leftOnScreen);
   const folded = useMemo(
     () =>
       folds
@@ -40,13 +52,28 @@ export function useFoldedOutsideRows(input: {
             openEvents: new Set(opened),
             closedEvents: new Set(closed),
             before: drawnRef.current,
-            isOnScreen,
+            // As the tab is shown again, its box may still be collapsed.
+            isOnScreen: (rowKey) =>
+              (leftOnScreen ?? leftRef.current)?.has(rowKey) ??
+              isOnScreen(rowKey),
+            followsEnd: followsEnd(),
           })
         : unfoldedOutsideRows(rows),
-    [closed, folds, isOnScreen, opened, rows, turnEvents, waitingEvents],
+    [
+      closed,
+      folds,
+      followsEnd,
+      isOnScreen,
+      leftOnScreen,
+      opened,
+      rows,
+      turnEvents,
+      waitingEvents,
+    ],
   );
   useLayoutEffect(() => {
     drawnRef.current = folded.drawnIssues;
-  }, [folded]);
+    leftRef.current = leftOnScreen;
+  }, [folded, leftOnScreen]);
   return folded;
 }

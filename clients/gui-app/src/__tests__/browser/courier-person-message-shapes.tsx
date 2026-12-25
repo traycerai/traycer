@@ -189,5 +189,10 @@ const messages = savedMessages(
   shapeParam === "new" || shapeParam === "reactions" ? shapeParam : "today",
 );
 mountFixturePage(() => (
-  <SavedConversation botName={BOT_NAME} kind="bot" messages={messages} />
+  <SavedConversation
+    botName={BOT_NAME}
+    kind="bot"
+    messages={messages}
+    hidden={null}
+  />
 ));
