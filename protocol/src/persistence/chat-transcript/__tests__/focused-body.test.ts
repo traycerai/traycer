@@ -56,7 +56,7 @@ function turnInputOf(
   live: boolean,
 ): FocusedTurnInput {
   const rows = projectTranscriptRows(chat(messages, events));
-  const { turns } = focusedRowClasses(rows, messages, events);
+  const { turns } = focusedRowClasses(rows, messages, events, null);
   const models = turns.get(turnKey);
   if (models === undefined || models === "unknown") {
     throw new Error(`turn ${turnKey} has no slice models`);
@@ -253,7 +253,7 @@ describe("focusedTurnBody", () => {
     );
   });
 
-  it("filters person steers via richTextCopy, and strips agent steer senders/content", () => {
+  it("keeps a person steer's content whole, and strips an agent steer's sender", () => {
     const personDoc = {
       type: "doc",
       content: [
@@ -298,7 +298,7 @@ describe("focusedTurnBody", () => {
             content: [
               {
                 type: "paragraph",
-                content: [{ type: "text", text: "PRIVATE-STEER-TEXT" }],
+                content: [{ type: "text", text: "agent words" }],
               },
             ],
           },
@@ -326,7 +326,7 @@ describe("focusedTurnBody", () => {
       throw new Error("expected copied steer blocks");
     }
 
-    expect(personSteerCopy.content).toEqual(richTextCopy(personDoc));
+    expect(personSteerCopy.content).toEqual(personDoc);
     expect(agentSteerCopy.sender).toEqual({
       type: "agent",
       harnessId: "traycer",
@@ -335,15 +335,17 @@ describe("focusedTurnBody", () => {
       reply: { expectsReply: false },
       inReplyTo: null,
     });
-    expect(agentSteerCopy.content).toEqual({ type: "doc" });
+    // Another agent's words are drawn on its line, filtered as rich text.
+    expect(agentSteerCopy.content).toEqual(
+      richTextCopy(agentSteerCopy.content),
+    );
+    expect(JSON.stringify(agentSteerCopy.content)).toContain("agent words");
 
     const json = JSON.stringify(body.records);
     for (const marker of [
-      "PRIVATE-D",
       "PRIVATE-N",
       "PRIVATE-R",
       "PRIVATE-IN",
-      "PRIVATE-STEER-TEXT",
       "PRIVATE-AGENT-MSG",
     ]) {
       expect(json).not.toContain(marker);
@@ -381,15 +383,35 @@ describe("focusedTurnBody", () => {
       return { messages: [original, turn], original };
     }
 
-    it("declines a turn whose steer row draws another agent's message, even under a request-answer id", () => {
-      for (const messageId of ["msg-a1", "request-answer:qa"]) {
-        const { messages } = steeredBody(
-          messageId,
-          { ...SYSTEM_AGENT_SENDER, agentId: "agent-1" },
-          "PRIVATE-AGENT",
-        );
-        expect(declinedOf(messages, [], "t-1", false)).toBe("uncopyable-steer");
-      }
+    const otherAgent = {
+      ...SYSTEM_AGENT_SENDER,
+      agentId: "agent-1",
+      displayName: "PRIVATE-NAME",
+      reply: { expectsReply: true, responseId: "PRIVATE-REPLY" },
+    };
+
+    it("copies another agent's steered message by who sent it and what it said", () => {
+      const { messages } = steeredBody("msg-a1", otherAgent, "agent words");
+      const body = buildTurnBody(messages, [], "t-1", false);
+      const copy = body.records.find((record) => record.messageId === "msg-a1");
+
+      const json = JSON.stringify(copy);
+      expect(json).toContain("agent words");
+      expect(json).toContain("agent-1");
+      expect(json).not.toContain("PRIVATE-");
+    });
+
+    it("sends another agent's steered message under a request-answer id whole", () => {
+      const { messages, original } = steeredBody(
+        "request-answer:qa",
+        otherAgent,
+        "agent words",
+      );
+      const body = buildTurnBody(messages, [], "t-1", false);
+
+      expect(
+        body.records.find((record) => record.messageId === "request-answer:qa"),
+      ).toEqual(original);
     });
 
     it("keeps a steered system request answer as an identity-only copy", () => {
@@ -1083,18 +1105,69 @@ describe("focusedTurnBody declines", () => {
     });
   });
 
-  it("gives a slice sent whole no layout", () => {
+  it("declines a turn holding a recovery reply", () => {
     const turn = assistantTurnWith(
-      [sendToPerson({ blockId: "send-1" })],
+      [
+        text({
+          blockId: "recovery",
+          externalReply: { sendId: "send-1", status: "posted" },
+        }),
+      ],
       "t-full",
       {},
     );
-    const input = turnInputOf([turn], [], "t-full", false);
-    const model = input.models.get(0);
-    if (model === undefined) throw new Error("expected a model");
-    const full = new Map([[0, { ...model, focusedClass: "full" as const }]]);
-    expect(bodyOf({ ...input, models: full }).slices.has(0)).toBe(false);
-    expect(bodyOf(input).slices.has(0)).toBe(true);
+
+    expect(declinedOf([turn], [], "t-full", false)).toBe("whole-row");
+  });
+
+  it("copies a send to an agent by its receiver and outcome, never its words", () => {
+    const turn = assistantTurnWith(
+      [
+        toolCall({
+          blockId: "send-agent",
+          toolName: "traycer_send_message",
+          status: "errored",
+          error: "PRIVATE-ERROR",
+          inputSummary: "PRIVATE-INPUT",
+          agentMessageSend: {
+            receiverAgentId: "bot-2",
+            message: "PRIVATE-WORDS",
+            responseId: "PRIVATE-RESPONSE",
+            expectReply: true,
+          },
+          agentMessageReceipt: {
+            receiverAgentId: "bot-2",
+            messageId: "received-1",
+          },
+          agentMessageDelivery: {
+            targetHostId: "PRIVATE-HOST",
+            eventId: "PRIVATE-EVENT",
+            state: "failed",
+          },
+        }),
+      ],
+      "t-agent-send",
+      {},
+    );
+    const body = buildTurnBody([turn], [], "t-agent-send", false);
+    const [copy] = assistantBlocksOf(body);
+    if (copy?.type !== "tool_call") throw new Error("expected the send");
+
+    expect(copy.agentMessageSend).toEqual({
+      receiverAgentId: "bot-2",
+      message: "",
+      responseId: null,
+      expectReply: false,
+    });
+    expect(copy.agentMessageReceipt).toEqual({
+      receiverAgentId: "bot-2",
+      messageId: "received-1",
+    });
+    expect(copy.agentMessageDelivery?.state).toBe("failed");
+    expect(copy.error).not.toBeNull();
+    expect(JSON.stringify(body.records)).not.toContain("PRIVATE-");
+    expect(body.slices.get(0)?.partIds).toEqual(["send-agent"]);
+    expect(body.slices.get(0)?.exchangeAgentIds).toEqual(["bot-2"]);
   });
 });
 

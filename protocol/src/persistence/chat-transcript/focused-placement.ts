@@ -11,11 +11,22 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * `BOTS_VIEW_RULE_VERSION`.
  */
 
-/** A row's blocks with each HTML or canvas create/update card placed. */
+export interface PlacedArtifactCards {
+  /** A row's blocks with each HTML or canvas create/update card placed. */
+  readonly ordered: readonly OpenContentBlock[];
+  /**
+   * The blocks those cards were placed by: each card's place is the same over
+   * any of the row's blocks that keep these, with their type of block and
+   * their times.
+   */
+  readonly anchorIds: readonly string[];
+}
+
 export function placeArtifactCards(
   blocks: readonly OpenContentBlock[],
-): readonly OpenContentBlock[] {
+): PlacedArtifactCards {
   const ordered: OpenContentBlock[] = [];
+  const anchorIds = new Set<string>();
   for (const block of blocks) {
     if (
       block.type !== "artifact_operation" ||
@@ -25,17 +36,25 @@ export function placeArtifactCards(
       ordered.push(block);
       continue;
     }
-    ordered.splice(
-      insertionIndex(
-        ordered,
-        block.timestamp,
-        block.blockId.startsWith(ARTIFACT_CREATE_SWEEP_PREFIX),
-      ),
-      0,
-      block,
+    const { index, anchorId } = insertionPlace(
+      ordered,
+      block.timestamp,
+      block.blockId.startsWith(ARTIFACT_CREATE_SWEEP_PREFIX),
     );
+    ordered.splice(index, 0, block);
+    if (anchorId !== null) anchorIds.add(anchorId);
   }
-  return ordered;
+  return { ordered, anchorIds: [...anchorIds] };
+}
+
+/**
+ * When a block started, as a card's place reads it: a call's completion moves
+ * its timestamp past the cards it wrote.
+ */
+export function blockStartedAt(block: OpenContentBlock): number {
+  return block.type === "tool_call" || block.type === "subagent"
+    ? (block.startedAt ?? block.timestamp)
+    : block.timestamp;
 }
 
 /** The id prefix of a card the host's create sweep wrote. */
@@ -45,29 +64,27 @@ const ARTIFACT_CREATE_SWEEP_PREFIX = "artifact-create-sweep:";
  * Where a card written at `timestamp` goes among the blocks already placed:
  * after the last one that started by then (an older sweep card, which carries
  * its drain time, only after activity), else before the closing text, else at
- * the end; then past cards placed at or before it.
+ * the end; then past cards placed at or before it. The anchor is the block that
+ * decided it, `null` for the end.
  */
-function insertionIndex(
+function insertionPlace(
   ordered: readonly OpenContentBlock[],
   timestamp: number,
   sweep: boolean,
-): number {
+): { readonly index: number; readonly anchorId: string | null } {
   const legacySweep =
     sweep && ordered.every((candidate) => candidate.timestamp <= timestamp);
   let insertion = -1;
+  let anchorId: string | null = null;
   for (let index = ordered.length - 1; index >= 0; index -= 1) {
     const candidate = ordered[index];
     const activity =
       candidate.type === "tool_call" ||
       candidate.type === "command" ||
       candidate.type === "file_change";
-    // A call's completion moves its timestamp past the cards it wrote.
-    const anchorTimestamp =
-      candidate.type === "tool_call" || candidate.type === "subagent"
-        ? (candidate.startedAt ?? candidate.timestamp)
-        : candidate.timestamp;
-    if (anchorTimestamp <= timestamp && (!legacySweep || activity)) {
+    if (blockStartedAt(candidate) <= timestamp && (!legacySweep || activity)) {
       insertion = index + 1;
+      anchorId = candidate.blockId;
       break;
     }
   }
@@ -75,7 +92,12 @@ function insertionIndex(
     const closingText = ordered.findLastIndex(
       (candidate) => candidate.type === "text",
     );
-    insertion = closingText === -1 ? ordered.length : closingText;
+    if (closingText === -1) {
+      insertion = ordered.length;
+    } else {
+      insertion = closingText;
+      anchorId = ordered[closingText].blockId;
+    }
   }
   for (;;) {
     const next = ordered[insertion];
@@ -84,7 +106,7 @@ function insertionIndex(
       next.type !== "artifact_operation" ||
       next.timestamp > timestamp
     ) {
-      return insertion;
+      return { index: insertion, anchorId };
     }
     insertion += 1;
   }

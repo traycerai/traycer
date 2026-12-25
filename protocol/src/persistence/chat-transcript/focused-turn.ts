@@ -13,6 +13,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/focused-segments";
 import { placeArtifactCards } from "@traycer/protocol/persistence/chat-transcript/focused-placement";
 import {
+  isSendToPerson,
   personMessageOf,
   personReactionOf,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
@@ -69,6 +70,8 @@ export interface FocusedSliceModel {
    * renderer draws them (late artifact cards placed, `focused-placement.ts`).
    */
   readonly segments: readonly FocusedSegment[];
+  /** The blocks its late artifact cards were placed by (`focused-placement.ts`). */
+  readonly cardAnchorIds: readonly string[];
   /**
    * Ids of the segments the focused view draws (lifted ones included). A set:
    * which segments are drawn, not the order they are drawn in.
@@ -83,6 +86,13 @@ export interface FocusedSliceModel {
    * call stamped with a reaction is one whether or not it is also drawn.
    */
   readonly decorationIds: readonly string[];
+  /**
+   * Ids of top-level sends to another agent known to have reached it or
+   * failed: each a line while that agent is one of the task's bots.
+   */
+  readonly exchangeIds: readonly string[];
+  /** The agents those sends went to, each once, in order. */
+  readonly exchangeAgentIds: readonly string[];
   readonly manualRungAnchorId: string | null;
   readonly routingSettledNoticeId: string | null;
 }
@@ -126,6 +136,7 @@ export function focusedTurnSlices(
   const turnEnded = retryTurnEnded(input.events, blocks);
 
   const sliceSegments = new Map<number, readonly FocusedSegment[]>();
+  const sliceCardAnchorIds = new Map<number, readonly string[]>();
   const hiddenSlices = new Set<number>();
   for (const entry of entries) {
     const indices = homed.get(entry.chunkIndex) ?? entry.blockIndices;
@@ -154,9 +165,11 @@ export function focusedTurnSlices(
         codexRetryVisibility(input.harnessId, block.code, turnEnded) !==
           "hidden",
     );
+    const placed = placeArtifactCards(visible);
+    sliceCardAnchorIds.set(entry.chunkIndex, placed.anchorIds);
     sliceSegments.set(
       entry.chunkIndex,
-      sliceSegmentsOf(placeArtifactCards(visible), input.harnessId, turnEnded),
+      sliceSegmentsOf(placed.ordered, input.harnessId, turnEnded),
     );
   }
 
@@ -188,6 +201,7 @@ export function focusedTurnSlices(
       entry.chunkIndex,
       sliceModelOf(
         segments,
+        sliceCardAnchorIds.get(entry.chunkIndex) ?? [],
         hiddenSlices.has(entry.chunkIndex),
         anchorHere ? anchor.id : null,
         routingSettledNoticeId,
@@ -253,6 +267,7 @@ function lastReceiptNoticeId(
  */
 function sliceModelOf(
   segments: readonly FocusedSegment[],
+  cardAnchorIds: readonly string[],
   hidden: boolean,
   manualRungAnchorId: string | null,
   routingSettledNoticeId: string | null,
@@ -261,6 +276,8 @@ function sliceModelOf(
   const pendingInterviewIds: string[] = [];
   const pendingApprovalIds: string[] = [];
   const decorationIds: string[] = [];
+  const exchangeIds: string[] = [];
+  const exchangeAgentIds = new Set<string>();
   // A recovery reply the bots view draws from the agent's own text, with
   // the images that text resolves: only the whole row carries them.
   let wholeRow = false;
@@ -274,11 +291,18 @@ function sliceModelOf(
     for (const segment of segments) {
       const block = segment.block;
       switch (segment.kind) {
-        case "tool":
+        case "tool": {
           if (block.type !== "tool_call") break;
-          if (toolDraws(block)) drawnIds.push(segment.id);
+          const receiver = exchangeReceiverOf(block);
+          if (receiver === null) {
+            if (toolDraws(block)) drawnIds.push(segment.id);
+          } else if (hasSendOutcome(block)) {
+            exchangeIds.push(segment.id);
+            exchangeAgentIds.add(receiver);
+          }
           if (personReactionOf(block) !== null) decorationIds.push(segment.id);
           break;
+        }
         case "card":
           drawnIds.push(...liftedIds(segment.children));
           break;
@@ -342,16 +366,34 @@ function sliceModelOf(
       drawnIds,
       pendingInterviewIds,
       decorationIds,
+      exchangeIds,
     ),
     hidden,
     segments,
+    cardAnchorIds,
     drawnIds,
     pendingInterviewIds,
     pendingApprovalIds,
     decorationIds,
+    exchangeIds,
+    exchangeAgentIds: [...exchangeAgentIds],
     manualRungAnchorId,
     routingSettledNoticeId,
   };
+}
+
+/**
+ * The agents whose being the task's bots would draw a slice's row, or `null`
+ * for a row drawn or sent whole whoever they are, and for one that holds no
+ * send to another agent.
+ */
+export function sliceExchangeAgentIds(
+  model: FocusedSliceModel,
+): readonly string[] | null {
+  if (model.focusedClass === "drawn" || model.focusedClass === "full") {
+    return null;
+  }
+  return model.exchangeAgentIds.length === 0 ? null : model.exchangeAgentIds;
 }
 
 /** The ids of a segment, and of those nested under it, carrying the bot's reaction. */
@@ -371,22 +413,53 @@ function sliceClassOf(
   drawnIds: readonly string[],
   pendingInterviewIds: readonly string[],
   decorationIds: readonly string[],
+  exchangeIds: readonly string[],
 ): FocusedRowClass {
   if (wholeRow) return "full";
   if (drawnIds.length > 0) return "drawn";
   if (pendingInterviewIds.length > 0) return "pending";
   if (decorationIds.length > 0) return "decoration";
+  if (exchangeIds.length > 0) return "exchange";
   return "none";
 }
 
 type ToolCallBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 
+/** A call drawn as the card of the request it raised, whatever else it carries. */
+function drawsRequest(block: ToolCallBlock): boolean {
+  const request = block.request ?? null;
+  return (
+    request !== null && (request.input !== null || request.secret !== null)
+  );
+}
+
+/**
+ * `agentReceiverOf`: the agent a top-level send to another agent went to, or
+ * `null` for any other call and for one drawn as the request it raised. Such
+ * a send is its line or nothing, whatever other stamp it carries.
+ */
+function exchangeReceiverOf(block: ToolCallBlock): string | null {
+  if (drawsRequest(block)) return null;
+  const send = block.agentMessageSend ?? null;
+  if (send === null || isSendToPerson(send)) return null;
+  return block.agentMessageReceipt?.receiverAgentId ?? send.receiverAgentId;
+}
+
+/**
+ * `sendOutcome`: whether a send to another agent is known to have reached it
+ * or to have failed. One still going out, or cut off before its result, is
+ * neither.
+ */
+export function hasSendOutcome(block: ToolCallBlock): boolean {
+  const delivery = block.agentMessageDelivery?.state;
+  if (delivery === "failed" || delivery === "expired") return true;
+  if (block.status === "completed") return true;
+  return block.status === "errored" && !block.stopped;
+}
+
 /** `projectToolSegment`: a top-level call the bots view draws. */
 function toolDraws(block: ToolCallBlock): boolean {
-  const request = block.request ?? null;
-  if (request !== null && (request.input !== null || request.secret !== null)) {
-    return true;
-  }
+  if (drawsRequest(block)) return true;
   const message = personMessageOf(block);
   if (message !== null) return message.reached;
   return liftedToolCard(block);
@@ -396,9 +469,7 @@ function toolDraws(block: ToolCallBlock): boolean {
 function liftedToolCard(block: ToolCallBlock): boolean {
   if ((block.artifact ?? null) !== null || block.skillChange !== undefined)
     return true;
-  const request = block.request ?? null;
-  if (request !== null && (request.input !== null || request.secret !== null))
-    return false;
+  if (drawsRequest(block)) return false;
   return (
     (block.agentMessageSend ?? null) === null &&
     (block.triggerProposal !== undefined ||
