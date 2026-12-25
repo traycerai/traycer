@@ -271,6 +271,10 @@ export interface ToolSegment {
   // app lays into the turn it was made in, which no block of the chat holds.
   // Absent for the agent's own.
   readonly skillChangeBy?: SkillChangeWorker;
+  // Set with `skillChangeBy`: whether that change decided what waited on the
+  // skill, which `skillChange` calls an update even when it left the skill as
+  // it was.
+  readonly skillChangeSettles?: boolean;
   // The person's message a send to them answers, as the host read it from the
   // conversation when it accepted the send (`chat.subscribe@1.52`). Absent for
   // every other call and from an older host.
