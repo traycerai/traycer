@@ -45,6 +45,9 @@ function createSource(
     applyChatRecordTouches: () => {},
     applyChatRecordDeltas: () => {},
     applyConfirmedChatMutation: () => {},
+    applyLookedUpChatRows: () => {},
+    applyScopedChatRecords: () => null,
+    settleScopedChatRefresh: () => [],
     markChatRecordListAuthoritative: () => {},
     markChatRecordListNotAuthoritative: () => {},
     beginPendingChatCreation: () => {},
@@ -317,6 +320,7 @@ describe("commands.apply", () => {
         detachTransport: record("detachTransport"),
         applyChatRecordDeltas: record("applyChatRecordDeltas"),
         applyConfirmedChatMutation: record("applyConfirmedChatMutation"),
+        applyLookedUpChatRows: record("applyLookedUpChatRows"),
         markChatRecordListAuthoritative: record("markAuthoritative"),
         markChatRecordListNotAuthoritative: record("markNotAuthoritative"),
         beginPendingChatCreation: record("beginPendingChatCreation"),
@@ -346,6 +350,10 @@ describe("commands.apply", () => {
           chatId: "chat-1",
         },
       },
+    });
+    ports.commands.apply({
+      kind: "apply-looked-up-chat-rows",
+      payload: { records: [], answeredForViewer: "user-1", issuedAtSeq: 9 },
     });
     ports.commands.apply({
       kind: "mark-chat-records-authoritative",
@@ -385,6 +393,7 @@ describe("commands.apply", () => {
     expect(calls).toEqual([
       "applyChatRecords([],7)",
       'applyConfirmedChatMutation({"kind":"remove","ownerUserId":"user-1","originHostId":"host-1","chatId":"chat-1"})',
+      'applyLookedUpChatRows([],"user-1",9)',
       "markAuthoritative()",
       "markNotAuthoritative()",
       'clearPendingChatCreation("chat-1")',

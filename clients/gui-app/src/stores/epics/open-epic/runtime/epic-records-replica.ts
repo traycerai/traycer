@@ -1,5 +1,10 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ConfirmedChatMutation,
+  ScopedChatRefreshRequest,
+  ScopedChatSnapshotReceipt,
+  ScopedChatSnapshotRequest,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
@@ -163,8 +168,18 @@ export interface EpicRecordsReplica {
    * rows are still current and only their recency moved.
    */
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
+  applyScopedChatRecords(
+    request: ScopedChatSnapshotRequest,
+  ): ScopedChatSnapshotReceipt | null;
+  settleScopedChatRefresh(request: ScopedChatRefreshRequest): readonly string[];
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  /** Rows a read by id answered for `answeredForViewer`, applied as point reads. */
+  applyLookedUpChatRows(
+    records: readonly CompatibleChatRecordSummary[],
+    answeredForViewer: string,
+    issuedAtSeq: number,
+  ): void;
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
   /**
@@ -1167,11 +1182,55 @@ export function createEpicRecordsReplica(
       );
     },
 
+    applyScopedChatRecords(request): ScopedChatSnapshotReceipt | null {
+      if (isDisposed()) return null;
+      let receipt: ScopedChatSnapshotReceipt | null = null;
+      publishRecordApply(
+        chatTable,
+        () => {
+          const applied = chatTable.applyScopedRecords(request);
+          receipt = applied?.receipt ?? null;
+          return applied?.publication ?? null;
+        },
+        chatRecordPatch,
+      );
+      return receipt;
+    },
+
+    settleScopedChatRefresh(request): readonly string[] {
+      if (isDisposed()) return [];
+      let accepted: readonly string[] = [];
+      publishRecordApply(
+        chatTable,
+        () => {
+          const applied = chatTable.settleScopedRefresh(
+            request.outcomes,
+            request.answeredForViewer,
+            request.issuedAtSeq,
+          );
+          accepted = applied.accepted;
+          return applied.publication;
+        },
+        chatRecordPatch,
+      );
+      return accepted;
+    },
+
     applyConfirmedChatMutation(mutation): void {
       if (isDisposed()) return;
       publishRecordApply(
         chatTable,
         () => chatTable.applyConfirmedMutation(mutation),
+        (publication) => ({ chatRecords: publication.chatRecords }),
+      );
+    },
+
+    applyLookedUpChatRows(records, answeredForViewer, issuedAtSeq): void {
+      if (isDisposed()) return;
+      publishRecordApply(
+        chatTable,
+        () =>
+          chatTable.applyLookedUpRows(records, answeredForViewer, issuedAtSeq),
         (publication) => ({ chatRecords: publication.chatRecords }),
       );
     },

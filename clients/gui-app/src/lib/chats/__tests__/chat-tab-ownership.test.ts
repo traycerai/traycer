@@ -104,6 +104,7 @@ function recordRefs(
         publicId: null,
         listedHarnessId: null,
         runSettingsSummary: null,
+        readById: null,
         ...row,
       },
     ]),

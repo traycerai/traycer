@@ -476,6 +476,7 @@ const cloudListMock = vi.hoisted<{
   current: { isEnabled: true, isPending: false, isError: false, error: null },
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatViewerId: () => "",
   useCloudChatList: () => ({
     data: { chats: cloudChatsMock.current },
     dataUpdatedAt: 1,
@@ -638,6 +639,8 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string) => ({ mockHostId: hostId }),
+  useOptionalHostClientForHostId: (hostId: string | null) =>
+    hostId === null ? null : { mockHostId: hostId },
   useHostDirectoryEntryForHostId: (hostId: string | null) => {
     if (hostId === null) return null;
     if (

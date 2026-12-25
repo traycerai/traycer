@@ -78,6 +78,7 @@ import {
   type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { TabSurfaceActivityProvider } from "./tab-surface-activity";
+import { TaskLookupOwners } from "./task-lookup-owners";
 import { TaskEntranceLayer } from "./task-entrance-layer";
 import { SurfacePresentationBoundary } from "./surface-presentation-boundary";
 import {
@@ -244,6 +245,10 @@ export function TopLevelTabHost() {
       { tab: task, owner: tab, placement, activity },
     ];
   });
+  // The same array while the same tabs are mounted: a split divider's drag
+  // rebuilds `mounts` on every move, and the task reads they feed need not
+  // follow it.
+  const mountedTabs = useSameTabs(mounts.map((mount) => mount.tab));
   useRemeasureMovedSurfaces(
     new Map(
       mounts.flatMap((mount) =>
@@ -271,6 +276,7 @@ export function TopLevelTabHost() {
     >
       <PhaseMigrationControllerHost />
       <TaskMoveControllerHost />
+      <TaskLookupOwners openTabs={headerTabs} mountedTabs={mountedTabs} />
       {homeIsMounted ? (
         <TopLevelSurfaceMount
           mount={homeMount}
@@ -589,6 +595,17 @@ function useHomeTabDisabledFallback(
       replace: true,
     });
   }, [activeItemId, enabled, navigate]);
+}
+
+/** `tabs` as the same array while it holds the same tabs in the same order. */
+function useSameTabs(tabs: ReadonlyArray<HeaderTab>): ReadonlyArray<HeaderTab> {
+  const [held, setHeld] = useState(tabs);
+  const same =
+    held.length === tabs.length &&
+    held.every((tab, index) => tab === tabs[index]);
+  // Taken up during render, as `useMountedSurfaceKeys` does below.
+  if (!same) setHeld(tabs);
+  return same ? held : tabs;
 }
 
 /**

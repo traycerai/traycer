@@ -232,9 +232,14 @@ export type TreeDeleteDisclosureInput =
  * one reading of {@link TreeDeleteDisclosureInput}'s `nestedAgentsKnown`.
  */
 export function selectNestedAgentsKnown(
-  state: Pick<OpenEpicState, "chatRecordListAuthoritative">,
+  state: Pick<
+    OpenEpicState,
+    "chatRecordListAuthoritative" | "chatListCoverage"
+  >,
 ): boolean {
-  return state.chatRecordListAuthoritative;
+  return (
+    state.chatListCoverage === "whole" && state.chatRecordListAuthoritative
+  );
 }
 
 /**

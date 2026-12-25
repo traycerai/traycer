@@ -935,8 +935,12 @@ export interface EpicCanvasStore {
     focusTabId: string,
   ) => NestedFocusTarget | null;
   /**
-   * Retires closed tile instances of a task, as a confirmed deletion retires
-   * an agent's: their reopen and Back/Forward entries go. Closes nothing.
+   * Retires tile instances of a task, open or closed, as a confirmed deletion
+   * retires an agent's: an open one closes in the same write without a
+   * Back/Forward capture, so it evicts no other tile's payload from its tab's
+   * bounded cache, and their reopen and Back/Forward entries go. They are
+   * retired for good: no later write publishes one again. A pending-create
+   * mark stays while a tile of its id is open in an open tab.
    */
   retireChatTileInstances: (
     epicId: string,
@@ -1104,6 +1108,9 @@ let applyingDesktopProjection = false;
 // Declared before the store is created: its first hydration may merge.
 let canvasWriteRule: CanvasWriteRule | null = null;
 const retiredChatTileInstances = new Set<string>();
+// Instances an own confirmed delete retired. Kept out of every later write,
+// whether or not a canvas rule is installed.
+const ownDeleteRetiredChatTileInstances = new Set<string>();
 /** The ruling a hydration merged in, run once the hydration is published. */
 let hydrationRulingOwed: (() => void) | null = null;
 /** The last load of the saved layout was taken, not refused. */
@@ -1868,6 +1875,41 @@ function withoutRetiredMembers(
   return next;
 }
 
+/**
+ * `next` keeping each pending-create mark `state` held that a tile of that id
+ * open in an open tab still has. The mark names a bare id, so retiring one
+ * instance must not lift it from another instance of the id whose create is
+ * catching up. A closed tab's preserved canvas holds no open tile.
+ */
+function keepingPendingCreatesOfOpenTiles(
+  state: EpicCanvasStore,
+  next: EpicCanvasStore,
+): EpicCanvasStore {
+  if (next.pendingCreateArtifactIds === state.pendingCreateArtifactIds) {
+    return next;
+  }
+  const openIds = new Set(
+    next.openTabOrder.flatMap((tabId) =>
+      Object.values(next.canvasByTabId[tabId]?.tilesByInstanceId ?? {}).flatMap(
+        (tile) =>
+          tile === undefined || tile.type === "terminal" ? [] : [tile.id],
+      ),
+    ),
+  );
+  const kept = [...state.pendingCreateArtifactIds].filter(
+    (id) => openIds.has(id) && !next.pendingCreateArtifactIds.has(id),
+  );
+  return kept.length === 0
+    ? next
+    : {
+        ...next,
+        pendingCreateArtifactIds: new Set([
+          ...next.pendingCreateArtifactIds,
+          ...kept,
+        ]),
+      };
+}
+
 function canvasForExistingTab(
   state: EpicCanvasStore,
   tabId: string,
@@ -2136,6 +2178,46 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           });
         }
         return placed;
+      };
+      // Takes `members`, which the caller has already put in a retired set,
+      // off every canvas of `epicId` in the one write `retire` makes. Each is
+      // marked unrestorable before the write, and its reopen entries are
+      // pruned and the mark forgotten after it is published, so the first
+      // notification any subscriber sees has no member left to copy, move or
+      // restore. The closes count as closes. Returns the state before the write.
+      const retireTileInstances = (
+        epicId: string,
+        members: ReadonlySet<string>,
+        retire: (state: EpicCanvasStore) => EpicCanvasStore,
+      ): EpicCanvasStore => {
+        markTileInstancesUnrestorable(members);
+        const before = get();
+        // Captures reading positions into the reading-position service
+        // only; it writes neither this store nor tab recovery.
+        flushChatTabViewportHandoff(
+          emptiedPaneHandoffTargets(before, epicId, members),
+        );
+        try {
+          set(retire);
+        } finally {
+          try {
+            pruneRecoveryTiles(
+              (tile, ownerEpicId) =>
+                ownerEpicId === epicId && members.has(tile.instanceId),
+            );
+          } finally {
+            forgetUnrestorableTileInstances(members);
+          }
+        }
+        const after = get();
+        for (const [tabId, tab] of Object.entries(before.tabsById)) {
+          if (tab?.epicId !== epicId) continue;
+          trackClosedCanvasTiles(
+            before.canvasByTabId[tabId],
+            after.canvasByTabId[tabId],
+          );
+        }
+        return before;
       };
       return {
         tabsById: {},
@@ -3614,49 +3696,26 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         retireRefusedChatTiles: (epicId, members, focusTabId) => {
-          markTileInstancesUnrestorable(members);
-          const before = get();
-          const focusBefore = currentNestedFocusTargetForTab(
-            before,
-            focusTabId,
-          );
-          // Captures reading positions into the reading-position service
-          // only; it writes neither this store nor tab recovery.
-          flushChatTabViewportHandoff(
-            emptiedPaneHandoffTargets(before, epicId, members),
-          );
           markRetiredChatTileInstances(members);
-          try {
-            set((state) => withoutRetiredMembers(state, epicId, members));
-          } finally {
-            try {
-              pruneRecoveryTiles(
-                (tile, ownerEpicId) =>
-                  ownerEpicId === epicId && members.has(tile.instanceId),
-              );
-            } finally {
-              forgetUnrestorableTileInstances(members);
-            }
-          }
-          const after = get();
-          for (const [tabId, tab] of Object.entries(before.tabsById)) {
-            if (tab?.epicId !== epicId) continue;
-            trackClosedCanvasTiles(
-              before.canvasByTabId[tabId],
-              after.canvasByTabId[tabId],
-            );
-          }
+          const before = retireTileInstances(epicId, members, (state) =>
+            withoutRetiredMembers(state, epicId, members),
+          );
           return changedNestedFocusTarget(
-            focusBefore,
-            currentNestedFocusTargetForTab(after, focusTabId),
+            currentNestedFocusTargetForTab(before, focusTabId),
+            currentNestedFocusTargetForTab(get(), focusTabId),
           );
         },
 
         retireChatTileInstances: (epicId, instanceIds) => {
-          closeRetiringTiles(get, epicId, [], (tile) =>
-            instanceIds.has(tile.instanceId),
+          for (const id of instanceIds) {
+            ownDeleteRetiredChatTileInstances.add(id);
+          }
+          retireTileInstances(epicId, instanceIds, (state) =>
+            keepingPendingCreatesOfOpenTiles(
+              state,
+              withoutRetiredMembers(state, epicId, instanceIds),
+            ),
           );
-          forgetUnrestorableTileInstances(instanceIds);
         },
 
         closeTilesOnHosts: (hostIds) => {
@@ -4675,6 +4734,30 @@ export function markRetiredChatTileInstances(
 
 export function __resetRetiredChatTileInstancesForTests(): void {
   retiredChatTileInstances.clear();
+  ownDeleteRetiredChatTileInstances.clear();
+}
+
+/**
+ * `incoming` without any retired instance. One an own delete retired keeps a
+ * pending-create mark another open tile of its id still needs; one the canvas
+ * rule or a refusal retired is taken out as a close takes it. An instance in
+ * both sets is taken out first, as an own delete's.
+ */
+function withoutRetiredInstances(incoming: EpicCanvasStore): EpicCanvasStore {
+  const withoutOwnDeleted =
+    ownDeleteRetiredChatTileInstances.size === 0
+      ? incoming
+      : keepingPendingCreatesOfOpenTiles(
+          incoming,
+          withoutRetiredMembers(
+            incoming,
+            null,
+            ownDeleteRetiredChatTileInstances,
+          ),
+        );
+  return retiredChatTileInstances.size === 0
+    ? withoutOwnDeleted
+    : withoutRetiredMembers(withoutOwnDeleted, null, retiredChatTileInstances);
 }
 
 function canvasVisibilityChanged(
@@ -4690,8 +4773,9 @@ function canvasVisibilityChanged(
 
 /**
  * The accepted write `resolved` as the canvas rule leaves it, with what to run
- * once it is published, or `null` when the rule changes nothing. Reject any
- * previously retired instance before running the rule on the incoming state.
+ * once it is published, or `null` when nothing changes it. Reject any
+ * previously retired instance, whether or not a rule is installed, before
+ * running the rule on the incoming state.
  * Revealing a preserved canvas counts as an arrival. Retired tiles are marked
  * unrestorable first and leave every canvas without a Back/Forward capture in
  * this one write; their reopen entries are pruned and their marks forgotten
@@ -4714,21 +4798,23 @@ function ruledCanvasWrite(
     tabsById: resolved.tabsById ?? state.tabsById,
     openTabOrder: resolved.openTabOrder ?? state.openTabOrder,
   };
-  if (canvasWriteRule === null || !canvasVisibilityChanged(state, placement)) {
-    return null;
-  }
   let filtered: EpicCanvasStore | null = null;
   if (
-    retiredChatTileInstances.size > 0 &&
+    retiredChatTileInstances.size + ownDeleteRetiredChatTileInstances.size >
+      0 &&
     placement.canvasByTabId !== state.canvasByTabId
   ) {
     const incoming = { ...state, ...resolved };
-    const withoutRetired = withoutRetiredMembers(
-      incoming,
-      null,
-      retiredChatTileInstances,
-    );
+    const withoutRetired = withoutRetiredInstances(incoming);
     if (withoutRetired !== incoming) filtered = withoutRetired;
+  }
+  if (canvasWriteRule === null || !canvasVisibilityChanged(state, placement)) {
+    return filtered === null
+      ? null
+      : {
+          next: capClosedTilePayloads(state, filtered),
+          afterPublish: () => {},
+        };
   }
   const ruling = canvasWriteRule(state, filtered ?? placement, receipt);
   if (ruling === "refused") return ruling;

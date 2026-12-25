@@ -161,6 +161,7 @@ function openTask({ listHostId, list }: Case) {
             listedHarnessId: null,
             runSettingsSummary: null,
             deltaSeq: null,
+            readById: null,
           },
         },
       },

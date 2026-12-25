@@ -1,5 +1,6 @@
 import "../../../../__tests__/test-browser-apis";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
@@ -61,8 +62,12 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
+  useOptionalHostClientForHostId: () => null,
 }));
-vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
   useCloudChatList: () => ({
     data: { chats: [] },
     isEnabled: false,
@@ -105,8 +110,16 @@ function paletteNewBot(epicId: string): boolean {
 }
 
 function openerNewBot(epicId: string): boolean {
-  const { result } = renderHook(() =>
-    useBotsOpenerItems(commandContext(epicId)),
+  const queryClient = new QueryClient();
+  const { result } = renderHook(
+    () => useBotsOpenerItems(commandContext(epicId)),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    },
   );
   return result.current.some((item) => item.id === "open:chats:new");
 }

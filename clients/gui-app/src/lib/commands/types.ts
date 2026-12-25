@@ -180,6 +180,13 @@ export interface CommandItem {
    * every notice out.
    */
   readonly statusNotice?: "loading" | "error" | "empty" | "truncated";
+  /**
+   * The row after a host's title search matches that loads its next page:
+   * `loading` while that page is on its way, `failed` when it did not come.
+   */
+  readonly searchContinuation?: "available" | "loading" | "failed";
+  /** The row under a failed title search's notice that asks it again. */
+  readonly searchRetry?: true;
   /** Artifact-tree presentation metadata used by the Artifacts opener. */
   readonly artifactTreeRow?: {
     readonly epicId: string;

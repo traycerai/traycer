@@ -27,6 +27,10 @@ import {
 } from "./actions";
 import { EMPTY_RECORDS } from "./canvas-desktop-projection";
 import {
+  removalOutranksPresence,
+  type ChatRemovalFact,
+} from "@/lib/chats/chat-removal-fact";
+import {
   resolveTabIdForEpic,
   useEpicCanvasStore,
   type EpicCanvasStore,
@@ -133,20 +137,25 @@ export function useEpicArtifactRecords(
  * backed + pending-create-exempt" decision itself from drifting between the
  * two - only the presence lookup differs.
  *
- * `isCloudKnown` is the same shape, added for the SAME-host counterpart of
- * the cross-host exemption above: a chat can be
- * bound to THIS device's active host and still have no local record - a
- * leased identity that never adopted its rows - which is a different chat
- * than one this host's registry has genuinely tombstoned. `epic.listCloudChats`
- * already excludes locally-tombstoned rows (the host-side filter is the
- * source of truth for "deleted"; this predicate does not re-derive it), so
- * "still cloud-known" is sufficient here without a separate local-tombstone
- * check.
+ * Whether a chat is gone is `chatRemoval`: the caller's answer from
+ * `chatRemovalFact`, the one place that decides it, with the cloud chat list
+ * the caller reads as its evidence. A same-host chat with no record is gone on
+ * any fact; a fact that outranks presence also ends a chat bound to another
+ * host or held under the same id by another owner.
  */
 export interface TileRefLivenessCheck {
   readonly hasLiveRecord: (id: string) => boolean;
-  readonly isCloudKnown: (id: string) => boolean;
-  readonly recordListAuthorizesChatAbsence: boolean;
+  readonly chatRemoval: (ref: EpicCanvasTileRef) => ChatRemovalFact | null;
+}
+
+/** Whether `ref` is a chat whose removal fact outranks every exemption. */
+export function chatRemovalOutranksPresence(
+  ref: EpicCanvasTileRef,
+  liveness: Pick<TileRefLivenessCheck, "chatRemoval">,
+): boolean {
+  return (
+    ref.type === "chat" && removalOutranksPresence(liveness.chatRemoval(ref))
+  );
 }
 
 /**
@@ -174,8 +183,9 @@ export function isTileRefRecordLive(
   liveness: TileRefLivenessCheck,
   projectionHostId: string | null,
 ): boolean {
-  const { hasLiveRecord, isCloudKnown } = liveness;
   if (!isTileRefRecordBacked(ref)) return true;
+  const removal = ref.type === "chat" ? liveness.chatRemoval(ref) : null;
+  if (removalOutranksPresence(removal)) return false;
   // With no projection host yet, a disabled record query cannot classify a
   // ref as same-host or cross-host and therefore cannot prove it disappeared.
   if (isHostAuthoritativeRef(ref) && projectionHostId === null) return true;
@@ -196,10 +206,9 @@ export function isTileRefRecordLive(
     return true;
   }
   if (pendingCreateArtifactIds.has(ref.id)) return true;
-  if (hasLiveRecord(ref.id)) return true;
+  if (liveness.hasLiveRecord(ref.id)) return true;
   if (ref.type !== "chat") return false;
-  if (isCloudKnown(ref.id)) return true;
-  return !liveness.recordListAuthorizesChatAbsence;
+  return removal === null;
 }
 
 export function makeSelectEpicCanvas(tabId: string | undefined) {

@@ -162,6 +162,41 @@ function admitQualifiedEvictionRow(
 }
 
 /**
+ * The evictions held once a partial list has landed. Each row it carries
+ * restates its own; one it leaves out keeps what was last stated, where
+ * `keeps` its key. `rows` have been folded into the watermarks already, so a
+ * row the main thread refused states nothing here either.
+ */
+export function evictionsAfterPartialSnapshot(
+  held: ReadonlyMap<string, AdmittedChatEviction>,
+  rows: readonly ChatRecordEvictionRow[],
+  watermarks: ChatRecordEvictionWatermarks,
+  keeps: (key: string) => boolean,
+): Map<string, AdmittedChatEviction> {
+  const next = new Map([...held].filter(([key]) => keeps(key)));
+  for (const row of rows) {
+    if (!statesQualifiedWatermark(row)) continue;
+    const { ownerUserId, originHostId, chatId } = row;
+    const key = chatRecordKey(ownerUserId, originHostId, chatId);
+    const rank = chatRecordWatermarkRank(row.ownerEpoch);
+    if (watermarks.rowRank(key) !== rank) continue;
+    if (
+      row.evicted &&
+      !isBehindChatWatermark(
+        rank,
+        watermarks.latestChatRank(ownerUserId, chatId),
+        undefined,
+      )
+    ) {
+      next.set(key, { ownerUserId, chatId, rank });
+    } else {
+      next.delete(key);
+    }
+  }
+  return next;
+}
+
+/**
  * The set a snapshot states, fenced by each chat's transfer watermark, or the
  * SAME set when it states what is held so a quiet poll publishes no new
  * identity.

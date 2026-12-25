@@ -106,6 +106,12 @@ import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { wasUpdateRestartRefusedBeforeEntry } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
+import { epicPreviewArchivedBotsV10 } from "@traycer/protocol/host/epic/archived-bot-preview";
+import {
+  epicPreviewArchivedThreadsV10,
+  previewArchivedThreadsAnswerForRequest,
+  previewArchivedThreadsRequestSchema,
+} from "@traycer/protocol/host/epic/archived-thread-preview";
 import type { HostToken } from "@traycer-clients/shared/auth/host-token-store";
 import type {
   HostTokenMintFailure,
@@ -4951,7 +4957,11 @@ describe("WsRpcClient", () => {
     expect(sockets[0].socket.closed).toEqual({ code: 1000, reason: "ok" });
   });
 
-  it("rejects sandbox setup against the released floor without dispatching", async () => {
+  async function expectUnsupportedAgainstReleasedFloor(
+    call: (
+      client: BoundWsRpcClient<typeof hostRpcRegistry>,
+    ) => Promise<unknown>,
+  ): Promise<void> {
     const { manifest: releasedFloorManifest } = splitConnectionManifest(
       hostRpcRegistry,
       RELEASED_FLOOR_METHOD_NAMES,
@@ -4974,11 +4984,7 @@ describe("WsRpcClient", () => {
       authorityForBearer(ctx.credentials),
     );
 
-    const pending = client.request("sandboxSetup.recordTaskStarted", {
-      epicId: "epic-1",
-      setupEpicId: "setup-epic-1",
-      repository: { owner: "traycerai", repo: "traycer" },
-    });
+    const pending = call(client);
     await flush();
     sockets[0].socket.fireOpen();
     await flush();
@@ -4995,6 +5001,182 @@ describe("WsRpcClient", () => {
       );
     });
     expect(sockets[0].sent.map((frame) => frame.kind)).not.toContain("request");
+  }
+
+  it("rejects sandbox setup against the released floor without dispatching", async () => {
+    await expectUnsupportedAgainstReleasedFloor((client) =>
+      client.request("sandboxSetup.recordTaskStarted", {
+        epicId: "epic-1",
+        setupEpicId: "setup-epic-1",
+        repository: { owner: "traycerai", repo: "traycer" },
+      }),
+    );
+  });
+
+  it("rejects task indicator chats against the released floor without dispatching", async () => {
+    await expectUnsupportedAgainstReleasedFloor((client) =>
+      client.request("host.notifications.taskIndicatorChats", {
+        epicId: "epic-1",
+      }),
+    );
+  });
+
+  // Another owner on another host than the viewer and the serving host, so
+  // the answer shows no identity substituted for the parent's own.
+  const previewParent = {
+    chatId: "bot-a",
+    ownerUserId: "user-2",
+    originHostId: "host-2",
+  };
+  const previewRequest = previewArchivedThreadsRequestSchema.parse({
+    kind: "first",
+    epicId: "epic-1",
+    hasDocReplica: false,
+    view: null,
+    parents: [previewParent],
+  });
+  const previewRow = {
+    kind: "archive-thread-preview",
+    chatId: "a-1",
+    ownerUserId: "user-2",
+    originHostId: "host-2",
+    title: "First",
+    createdAt: 10,
+    updatedAt: 10,
+    archived: true,
+    archivedAt: 11,
+    threadOf: "bot-a",
+    chatKind: "thread",
+    pendingMove: false,
+  };
+  const previewAnswer = (row: object) => ({
+    kind: "pages",
+    epicId: "epic-1",
+    hasDocReplica: false,
+    viewerUserId: "user-1",
+    servingHostId: "host-1",
+    previousView: null,
+    view: "view-1",
+    transition: { kind: "bootstrap" },
+    groups: [
+      {
+        kind: "page",
+        parent: previewParent,
+        after: null,
+        rows: [row],
+        next: null,
+      },
+    ],
+  });
+
+  /** Sends the preview over a host that advertises it, answering with `answer`. */
+  async function sendAdvertisedPreview(answer: unknown) {
+    const { manifest: releasedFloorManifest } = splitConnectionManifest(
+      hostRpcRegistry,
+      RELEASED_FLOOR_METHOD_NAMES,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const { factory, sockets } = makeFactory();
+    const ctx = makeRequestContext("t");
+    const client = new BoundWsRpcClient(
+      new WsRpcClient<typeof hostRpcRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: hostRpcRegistry,
+        requestId: () => "req-preview",
+        webSocketFactory: factory,
+        dialTimeoutMs: 1000,
+        frameTimeoutMs: 1000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      }),
+      authorityForBearer(ctx.credentials),
+    );
+    const pending = client.request(
+      epicPreviewArchivedThreadsV10.method,
+      previewRequest,
+    );
+    await flush();
+    sockets[0].socket.fireOpen();
+    await flush();
+    // The method is optional: the connection manifest stays the released floor.
+    sockets[0].socket.fireMessage({
+      kind: "openAck",
+      manifest: releasedFloorManifest,
+      optionalManifest: {
+        [epicPreviewArchivedThreadsV10.method]: { major: 1, minor: 0 },
+      },
+    });
+    await flush();
+    const requestFrame = expectRequestFrame(sockets[0].sent[1]);
+    sockets[0].socket.fireMessage({
+      kind: "response",
+      requestId: "req-preview",
+      method: epicPreviewArchivedThreadsV10.method,
+      schemaVersion: { major: 1, minor: 0 },
+      result: answer,
+      error: null,
+    });
+    return { pending, requestFrame };
+  }
+
+  const previewAuthority = {
+    viewerUserId: "user-1",
+    servingHostId: "host-1",
+    currentView: null,
+    requestGeneration: 1,
+    currentGeneration: 1,
+    knownParents: [previewParent],
+    certifiedParents: new Map<string, typeof previewParent>(),
+  };
+
+  it("rejects an archived bot preview against the released floor without dispatching", async () => {
+    await expectUnsupportedAgainstReleasedFloor((client) =>
+      client.request(epicPreviewArchivedBotsV10.method, {
+        kind: "first",
+        epicId: "epic-1",
+        hasDocReplica: false,
+        view: null,
+      }),
+    );
+  });
+
+  it("rejects an archived thread preview against the released floor without dispatching", async () => {
+    await expectUnsupportedAgainstReleasedFloor((client) =>
+      client.request(epicPreviewArchivedThreadsV10.method, previewRequest),
+    );
+  });
+
+  it("sends an archived thread preview the host advertises, and its answer pairs with the request", async () => {
+    const answer = previewAnswer(previewRow);
+    const { pending, requestFrame } = await sendAdvertisedPreview(answer);
+
+    expect(requestFrame.method).toBe(epicPreviewArchivedThreadsV10.method);
+    expect(requestFrame.schemaVersion).toEqual({ major: 1, minor: 0 });
+    expect(requestFrame.params).toEqual(previewRequest);
+    const result = await pending;
+    expect(result).toEqual(answer);
+    expect(
+      previewArchivedThreadsAnswerForRequest(
+        previewRequest,
+        result,
+        previewAuthority,
+      ),
+    ).toEqual(answer);
+  });
+
+  it("rejects an archived thread preview with an extra row field at the publication boundary", async () => {
+    const { pending } = await sendAdvertisedPreview(
+      previewAnswer({ ...previewRow, visibility: "task" }),
+    );
+    const result = await pending;
+
+    expect(
+      previewArchivedThreadsAnswerForRequest(
+        previewRequest,
+        result,
+        previewAuthority,
+      ),
+    ).toBeNull();
   });
 
   describe("fallback degrade version anchoring", () => {

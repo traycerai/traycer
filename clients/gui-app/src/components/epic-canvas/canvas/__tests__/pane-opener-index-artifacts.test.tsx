@@ -81,6 +81,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => hostClientFor.current,
+  useOptionalHostClientForHostId: () => hostClientFor.current,
 }));
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =

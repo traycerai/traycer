@@ -16,6 +16,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { scrollPanelToBottom } from "./task-panel-archive-paging";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import * as failureContext from "@/components/notifications/notification-indicator-context";
 import {
@@ -110,6 +111,7 @@ const HOST = "host-a";
 const OWNER = "owner-user";
 const TASK_A = "task-a";
 const TASK_SMALL = "task-small";
+const TASK_PAGING = "task-paging";
 
 function pad(n: number): string {
   return String(n).padStart(4, "0");
@@ -210,6 +212,47 @@ function smallTask(): ChatProjection[] {
   ];
 }
 
+/**
+ * Two live bots, the first with 7 archived threads, and 7 archived bots, so a
+ * thread page and a scroll each change one part of the list.
+ */
+function pagingTask(): ChatProjection[] {
+  const base = { userId: OWNER, hostId: HOST, createdAt: 1 };
+  return [
+    chatProjection("page-bot-0", {
+      ...base,
+      title: "Page bot 0",
+      chatKind: "bot",
+      updatedAt: 20,
+    }),
+    chatProjection("page-bot-1", {
+      ...base,
+      title: "Page bot 1",
+      chatKind: "bot",
+      updatedAt: 10,
+    }),
+    ...Array.from({ length: 7 }, (_, index) =>
+      chatProjection(`page-th-${index}`, {
+        ...base,
+        title: `Page thread ${index}`,
+        chatKind: "thread",
+        threadOf: "page-bot-0",
+        parentId: "page-bot-0",
+        createdAt: 100 - index,
+        archivedAt: 50 + index,
+      }),
+    ),
+    ...Array.from({ length: 7 }, (_, index) =>
+      chatProjection(`page-arch-${index}`, {
+        ...base,
+        title: `Page archived ${index}`,
+        chatKind: "bot",
+        archivedAt: 900 - index,
+      }),
+    ),
+  ];
+}
+
 let queryClient: QueryClient;
 
 function handleOf(epicId: string) {
@@ -259,6 +302,7 @@ let failureEntityCounts: number[];
 let listRows: ListRows[];
 let tabA: string;
 let tabSmall: string;
+let tabPaging: string;
 
 function resetCounts(): void {
   vi.mocked(classify.classifyTaskChat).mockClear();
@@ -273,14 +317,16 @@ function expectNoClassifying(): void {
   expect(roleReads()).toBeLessThan(DRAWN_ROW_ROLE_READS_MAX);
 }
 
-/** The Archived group's rows and each archived thread's row, in order. */
+/** The archived bots' rows, and any archived thread's, in order. */
 function archivedRowsOf(rows: ListRows): ListRows {
   return rows.filter((row) => row.key.includes("archived"));
 }
 
 beforeEach(() => {
   taskPanelLayout.reset();
-  taskPanelLayout.setViewport(700);
+  // Short enough that the 24 live rows overflow it: the first page of
+  // archived bots is revealed by a scroll, not by an empty viewport.
+  taskPanelLayout.setViewport(400);
   queryClient = new QueryClient();
   useAuthStore.setState({
     profile: { userId: OWNER, userName: "P", email: "p@example.com" },
@@ -288,6 +334,7 @@ beforeEach(() => {
   for (const [epicId, chats] of [
     [TASK_A, largeTask()],
     [TASK_SMALL, smallTask()],
+    [TASK_PAGING, pagingTask()],
   ] as const) {
     warmEpic(epicId, chats);
     const handle = handleOf(epicId);
@@ -296,6 +343,7 @@ beforeEach(() => {
   }
   tabA = useEpicCanvasStore.getState().openEpicTab(TASK_A, "A");
   tabSmall = useEpicCanvasStore.getState().openEpicTab(TASK_SMALL, "Small");
+  tabPaging = useEpicCanvasStore.getState().openEpicTab(TASK_PAGING, "Paging");
 
   const classifyCalls = vi.spyOn(classify, "classifyTaskChat");
   const settledCalls = vi.spyOn(classify, "settledTaskChatRole");
@@ -336,9 +384,8 @@ describe("the Bots panel of a 3,594-record task", () => {
     expect(screen.getAllByTestId("task-panel-bot-row").length).toBeGreaterThan(
       0,
     );
-    expect(screen.getByText("Archived")).toBeTruthy();
     const firstArchived = archivedRowsOf(listRows[listRows.length - 1]);
-    expect(firstArchived.length).toBeGreaterThan(0);
+    expect(firstArchived).toHaveLength(3);
     first.unmount();
 
     resetCounts();
@@ -367,7 +414,7 @@ describe("the Bots panel of a 3,594-record task", () => {
     expect(screen.getAllByTestId("task-panel-bot-row")).toHaveLength(1);
     resetCounts();
     view.rerender(openPanel(TASK_A, tabA));
-    expect(screen.getByText("Archived")).toBeTruthy();
+    expect(archivedRowsOf(listRows[listRows.length - 1])).toHaveLength(3);
     expectNoClassifying();
   });
 
@@ -421,5 +468,50 @@ describe("the Bots panel of a 3,594-record task", () => {
     }
 
     expect(botDeleteGuardSpies.botDeletePlan).not.toHaveBeenCalled();
+  });
+
+  it("keeps the rows a thread page or a root scroll does not change", () => {
+    act(() => {
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(TASK_PAGING, CHAT_ARCHIVE_VISIBILITY.All);
+    });
+    taskPanelLayout.setViewport(120);
+    render(openPanel(TASK_PAGING, tabPaging));
+    const rowsNow = (): Map<string, ListRows[number]> =>
+      new Map(listRows[listRows.length - 1].map((row) => [row.key, row]));
+    const unchanged = (
+      before: Map<string, ListRows[number]>,
+      after: Map<string, ListRows[number]>,
+      changing: (key: string) => boolean,
+    ): void => {
+      const kept = [...before.keys()].filter((key) => !changing(key));
+      expect(kept.length).toBeGreaterThan(0);
+      for (const key of kept) expect(after.get(key)).toBe(before.get(key));
+    };
+
+    const first = rowsNow();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show more threads for Page bot 0" }),
+    );
+    const paged = rowsNow();
+    expect(paged.size).toBeGreaterThan(first.size);
+    unchanged(
+      first,
+      paged,
+      (key) =>
+        key.startsWith("archived-thread:") ||
+        key.startsWith("more-threads:") ||
+        key.startsWith("archived-threads:"),
+    );
+
+    scrollPanelToBottom();
+    const scrolled = rowsNow();
+    expect(
+      [...scrolled.keys()].filter((key) => key.startsWith("archived:")).length,
+    ).toBeGreaterThan(
+      [...paged.keys()].filter((key) => key.startsWith("archived:")).length,
+    );
+    unchanged(paged, scrolled, () => false);
   });
 });

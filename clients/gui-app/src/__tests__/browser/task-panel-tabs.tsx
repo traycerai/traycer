@@ -464,6 +464,51 @@ const ARCHIVED_CHATS = {
   ),
 };
 
+// `?archivedBots=N` adds N archived bots, "Archived bot 000" first, and shows
+// what was archived; `?archivedThreads=M` gives the first M archived threads,
+// for the Bots panel's paging of archived bots and their threads.
+const ARCHIVED_BOT_COUNT = Number(
+  new URLSearchParams(window.location.search).get("archivedBots") ?? "0",
+);
+const ARCHIVED_THREAD_COUNT = Number(
+  new URLSearchParams(window.location.search).get("archivedThreads") ?? "0",
+);
+const ARCHIVED_BOT_CHATS = Object.fromEntries(
+  Array.from({ length: ARCHIVED_BOT_COUNT }, (_, index) => {
+    const id = `task-panel-tabs-archived-bot-${String(index).padStart(3, "0")}`;
+    return [
+      id,
+      chatProjection(id, {
+        title: `Archived bot ${String(index).padStart(3, "0")}`,
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        chatKind: "bot",
+        createdAt: NOW - 400_000 + index,
+        updatedAt: NOW - 300_000 + index,
+        archivedAt: NOW - 10_000 - index,
+      }),
+    ];
+  }),
+);
+const ARCHIVED_BOT_THREAD_CHATS = Object.fromEntries(
+  Array.from({ length: ARCHIVED_THREAD_COUNT }, (_, index) => {
+    const id = `task-panel-tabs-archived-bot-thread-${String(index).padStart(3, "0")}`;
+    return [
+      id,
+      chatProjection(id, {
+        title: `Archived bot thread ${String(index).padStart(3, "0")}`,
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        chatKind: "thread",
+        threadOf: "task-panel-tabs-archived-bot-000",
+        createdAt: NOW - 390_000 + index,
+        updatedAt: NOW - 290_000 + index,
+        archivedAt: NOW - 10_000,
+      }),
+    ];
+  }),
+);
+
 // `?conductors=N` adds N bots titled "Conductor 0000", "Conductor 0001", ... for
 // a search with hundreds of title matches.
 const CONDUCTOR_COUNT = Number(
@@ -506,6 +551,8 @@ const SEEDED_CHATS = {
   ...(WITH_THREAD ? THREAD_CHATS : {}),
   ...(WITH_ARCHIVED ? ARCHIVED_CHATS : {}),
   ...CONDUCTOR_CHATS,
+  ...ARCHIVED_BOT_CHATS,
+  ...ARCHIVED_BOT_THREAD_CHATS,
 };
 
 const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [
@@ -541,7 +588,7 @@ SESSION.store.setState({
   tree: fixtureTreeSlice(TREE_ENTRIES),
 });
 
-if (WITH_ARCHIVED) {
+if (WITH_ARCHIVED || ARCHIVED_BOT_COUNT > 0) {
   useLeftPanelStore
     .getState()
     .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);

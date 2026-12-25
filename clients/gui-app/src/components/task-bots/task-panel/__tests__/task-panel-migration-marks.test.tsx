@@ -56,6 +56,12 @@ import {
   noteChatCreatedHere,
   forgetChatCreatedHere,
 } from "@/lib/bots-in-tasks/created-here";
+import {
+  TEAM_CENSUS_DONE,
+  TEAM_ORPHAN,
+  TEAM_PARENT,
+  TEAM_RECORD_OWNER,
+} from "./team-orphan-fixture";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { useOpenTaskBots } from "../use-task-bots";
 
@@ -90,18 +96,6 @@ const EPIC_ID = "epic-migration-marks";
 const HOST = "host-a";
 const OWNER = "owner-1";
 const indicators = createNotificationIndicatorsStore({ epics: {}, chats: {} });
-
-const DONE: ChatMigrationResult = {
-  runId: 1,
-  quiet: false,
-  outcome: "done",
-  reason: null,
-  kindlessAreUpdating: false,
-  chatCreateReadiness: "ready",
-  uncheckedChatIds: [],
-  setAsideChatIds: [],
-  counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
-};
 
 function named(chatId: string) {
   return { ownerUserId: OWNER, chatId };
@@ -140,12 +134,8 @@ function warmTask(): void {
 }
 
 const TEAM_BOT = "team-bot";
-const TEAM_ORPHAN = "team-orphan";
 const TEAM_THREAD = "team-thread";
 const TEAM_CREATED_HERE = "team-created-here";
-const TEAM_PARENT = "team-parent";
-
-const TEAM_RECORD_OWNER = "env_team_census";
 
 function teamRecord(
   chatId: string,
@@ -271,7 +261,7 @@ function setResult(result: Partial<ChatMigrationResult>): void {
       chatMigration: {
         generation: "generation-1",
         seq: 1,
-        result: { ...DONE, ...result },
+        result: { ...TEAM_CENSUS_DONE, ...result },
         lastFinished: null,
       },
     });

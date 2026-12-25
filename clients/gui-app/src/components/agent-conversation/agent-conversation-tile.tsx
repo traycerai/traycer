@@ -409,15 +409,24 @@ function mergedPairEvents(
 }
 
 /**
- * Whether a side of the conversation is gone: its record was retracted while
- * this app knew it, deleted or no longer shared. A chat simply missing from
- * this device's lists is not gone; its messages still show. A conversation
- * names its chats by id alone, so a retraction on any host counts.
+ * Whether a side of the conversation is gone. A chat simply missing from this
+ * device's lists is not gone; its messages still show.
+ *
+ * With every chat of the task listed, a side is gone once its record was
+ * retracted while this app knew it, deleted or no longer shared: a conversation
+ * names its chats by id alone, so a retraction on any host counts. With only
+ * unarchived chats listed, no side is said to be gone: the tab names each
+ * side by a bare chat id, which another host's chat can share, so no row or
+ * removal it holds is known to be the side's own.
  */
 function useConversationSideGone(from: string, to: string): boolean {
+  const coverage = useMaybeEpicStore(
+    (state) => state.chatListCoverage,
+    "whole",
+  );
   const fromRetracted = useEpicChatRetractedOnAnyHost(from);
   const toRetracted = useEpicChatRetractedOnAnyHost(to);
-  return fromRetracted || toRetracted;
+  return coverage === "whole" && (fromRetracted || toRetracted);
 }
 
 /** One quiet line over the conversation once a side has gone, with Close. */

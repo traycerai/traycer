@@ -15,6 +15,10 @@ import {
 } from "@/lib/epic-selectors";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
+import { useReadChatsById } from "@/hooks/chats/use-read-chats-by-id";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+
+const NO_PEER_IDS: readonly string[] = [];
 
 /** Same-task titles stay live; historical cross-task cards resolve on their host. */
 export function useA2AMessagePeer(
@@ -44,6 +48,7 @@ export function useA2AMessagePeer(
     [peer],
   );
   const [live] = useRegisteredEpicLiveAgents(refs);
+  useReadOpenTaskPeer(peer);
 
   // A local prefix match cannot establish the destination task. A missing
   // or ambiguous conversation stays unlinked; only older hosts keep the
@@ -63,6 +68,23 @@ export function useA2AMessagePeer(
   }
   if (peer === null) return null;
   return { ...peer, title: peerSenderTitle(peerTitle(peer, live?.title)) };
+}
+
+/**
+ * Reads by id a task agent the host resolved as `peer` in the open task, so
+ * one the task does not hold, such as an archived one, is named as a held
+ * one is. Nothing for a bot, another task, or none.
+ */
+function useReadOpenTaskPeer(peer: AgentMessagePeer | null): void {
+  const openTask = useMaybeOpenEpicHandle();
+  const peerId =
+    peer !== null && peer.bot === null && openTask?.epicId === peer.epicId
+      ? peer.agentId
+      : null;
+  useReadChatsById(
+    openTask?.store ?? null,
+    useMemo(() => (peerId === null ? NO_PEER_IDS : [peerId]), [peerId]),
+  );
 }
 
 /**

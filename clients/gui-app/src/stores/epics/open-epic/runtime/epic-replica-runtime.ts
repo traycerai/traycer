@@ -93,6 +93,9 @@ import type {
   LanePinEvidence,
   OwedSource,
   RuntimeWriteAdoptionRequest,
+  ScopedChatRefreshRequest,
+  ScopedChatSnapshotReceipt,
+  ScopedChatSnapshotRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ConfirmedStructuralWrite,
@@ -286,7 +289,16 @@ export interface EpicReplicaRuntime {
   /** Withdraw the record list's authority for a new viewer. */
   markChatRecordListNotAuthoritative(): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
+  applyScopedChatRecords(
+    request: ScopedChatSnapshotRequest,
+  ): ScopedChatSnapshotReceipt | null;
+  settleScopedChatRefresh(request: ScopedChatRefreshRequest): readonly string[];
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyLookedUpChatRows(
+    records: readonly CompatibleChatRecordSummary[],
+    answeredForViewer: string,
+    issuedAtSeq: number,
+  ): void;
   republishRecordsForCurrentUser(): void;
   /**
    * Re-run the projection because the VIEWER changed, not because the doc did.
@@ -2646,9 +2658,16 @@ export function createEpicReplicaRuntime(
     applyConfirmedChatMutation: (mutation) => {
       records.applyConfirmedChatMutation(mutation);
     },
+    applyLookedUpChatRows: (recordRows, answeredForViewer, issuedAtSeq) => {
+      records.applyLookedUpChatRows(recordRows, answeredForViewer, issuedAtSeq);
+    },
     applyChatRecordDeltas: (deltas) => {
       records.applyChatRecordDeltas(deltas);
     },
+    applyScopedChatRecords: (request) =>
+      records.applyScopedChatRecords(request),
+    settleScopedChatRefresh: (request) =>
+      records.settleScopedChatRefresh(request),
     reprojectForViewerChange: () => {
       records.project();
     },

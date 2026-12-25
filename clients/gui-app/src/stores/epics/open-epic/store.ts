@@ -71,22 +71,36 @@ import type {
 import type {
   ChatRecordHeadStamp,
   CompatibleChatRecordSummary,
+  UnarchivedRecordListStamp,
 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  createScopedChatRecordApplication,
+  deletedChatKeys,
+  foldedRowPlanes,
+  invalidateScopedChatListForChanges,
+  keepsWithEntry,
+  type ScopedChatRecordApplication,
+  type ScopedChatRecordFolds,
+} from "./scoped-chat-records";
+import { refreshOmittedChats } from "@/lib/chats/ensure-chats-held";
 import {
   EMPTY_CHAT_RECORD_HEADS,
   chatRecordBatch,
   chatRecordKey,
   chatRecordWatermarkRank,
   dropChatRecordEntry,
+  parseChatRecordKey,
 } from "./chat-record-head";
 import { EMPTY_CHAT_RECORD_STARTERS } from "./chat-record-starters";
 import {
+  applyChatRecordRefPointReads,
   applyChatRecordRefRemoval,
   applyChatRecordRefUpsert,
   chatRecordRefBatch,
   chatRecordRefsForNewViewer,
   chatRecordRefsFromSnapshot,
   EMPTY_CHAT_RECORD_REFS,
+  withoutChatRecordRefPointReads,
   type ChatRecordRefRow,
   type ChatRecordRefs,
 } from "./chat-record-refs";
@@ -95,6 +109,8 @@ import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundati
 import {
   EMPTY_EVICTED_CHAT_IDS,
   evictedChatIdsOfSnapshot,
+  evictionsAfterPartialSnapshot,
+  type AdmittedChatEviction,
   type ChatRecordEvictionRow,
   type ChatRecordEvictionWatermarks,
 } from "./chat-record-evictions";
@@ -510,7 +526,24 @@ export interface PendingChatCreationsRead {
   readonly isCurrent: () => boolean;
 }
 
-export interface OpenEpicState {
+/**
+ * What the session's chat list covers: every chat of the task, or its
+ * unarchived chats only. See {@link OpenEpicState.chatListCoverage}.
+ */
+export type ChatListCoverage = "whole" | "unarchived";
+
+/** A chat by its record identity, as a confirmed delete names it. */
+export interface ConfirmedChatDeletion {
+  readonly ownerUserId: string;
+  readonly originHostId: string;
+  readonly chatId: string;
+}
+
+const EMPTY_ABSENT_CHAT_IDS: ReadonlySet<string> = new Set();
+const NO_CONFIRMED_CHAT_DELETIONS: readonly ConfirmedChatDeletion[] =
+  Object.freeze([]);
+
+export interface OpenEpicState extends ScopedChatRecordApplication {
   readonly epicId: string;
   /**
    * React remount token for live-`Y` bindings, mapped from the runtime's
@@ -616,6 +649,21 @@ export interface OpenEpicState {
     StoreApi<number>,
     "getState" | "subscribe"
   >;
+  /**
+   * {@link OpenEpicState.chatRecordListAnswerSequence} of the last answer that
+   * restated the list's rows (a snapshot, not `unchanged`), or zero since the
+   * last viewer reset. Moved only while the list is not proven whole: nothing
+   * reads it otherwise, so a quiet whole list wakes no subscriber.
+   */
+  readonly chatRecordSnapshotSequence: number;
+  /** The stamp of an accepted unarchived snapshot, while its facts still hold. */
+  readonly scopedChatListStamp: UnarchivedRecordListStamp | null;
+  /** Changes on a records subscription boundary or a delta for this task. */
+  readonly chatRecordsStreamInvalidationSeq: number;
+  /** Scoped snapshots stamp the refs they name individually. */
+  readonly chatRecordRefsAreScoped: boolean;
+  /** A new scoped list authority has invalidated the old one and is landing. */
+  readonly scopedChatSnapshotReplacing: boolean;
   /** Projected adapter arm - see `EpicControlProjection`. */
   readonly installedArm: EpicAdapterArm | null;
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
@@ -657,6 +705,91 @@ export interface OpenEpicState {
    * was revoked.
    */
   readonly chatRetractions: ChatRetractions;
+  /**
+   * Whether the chat list covers every chat of the task (`whole`) or its
+   * unarchived chats only. Under `whole` a chat the answered list does not
+   * hold is gone; under `unarchived` it may only be archived, so nothing but a
+   * removal fact says it is gone (`chatRemovalFact`). Main-thread.
+   *
+   * What the held rows prove, which can lag
+   * {@link OpenEpicState.requestedChatListCoverage}: narrowing to `unarchived`
+   * moves it at once, widening to `whole` only once a whole snapshot asked
+   * under the current {@link OpenEpicState.chatListCoverageEpoch} is in the
+   * projection ({@link OpenEpicState.confirmWholeChatListCoverage}).
+   */
+  readonly chatListCoverage: ChatListCoverage;
+  /** The coverage the session's list read asks for. Main-thread. */
+  readonly requestedChatListCoverage: ChatListCoverage;
+  /**
+   * Moves whenever the requested coverage or its serving host changes. A list
+   * answer asked under another epoch is applied nowhere.
+   */
+  readonly chatListCoverageEpoch: number;
+  /**
+   * Asks for `coverage` from `hostId`. A change drops the unarchived stamp and
+   * moves the epoch; narrowing also moves
+   * {@link OpenEpicState.chatListCoverage}, since `unarchived` claims less than
+   * any held list.
+   */
+  readonly requestChatListCoverage: (
+    coverage: ChatListCoverage,
+    hostId: string,
+  ) => void;
+  /**
+   * Moves {@link OpenEpicState.chatListCoverage} to `whole` once the whole
+   * snapshot just passed to {@link OpenEpicState.applyChatRecords} is in the
+   * projection and was taken whole, if `whole` is still asked for under
+   * `epoch` by the same viewer. Taken whole: no apply since the snapshot's
+   * dispatch moved `chatSnapshotIncompleteSeq` from
+   * `snapshotIncompleteSeqAtDispatch`, so no row a write since its dispatch
+   * holds (an answer read before it, applied after) was kept over it.
+   * Resolves whether the list is proven whole.
+   */
+  readonly confirmWholeChatListCoverage: (
+    epoch: number,
+    snapshotIncompleteSeqAtDispatch: number | null,
+  ) => Promise<boolean>;
+  /**
+   * Chats a read by id answered `absent`: no visible row in a complete,
+   * successful answer. As strong as absence from the answered whole list, and
+   * never proof of deletion. Main-thread. A row for the id from any source
+   * drops it; a new viewer drops them all
+   * ({@link OpenEpicState.forgetAbsentChatIds}). The serving host is the
+   * handle's for life, so a re-point starts empty.
+   */
+  readonly absentIds: ReadonlySet<string>;
+  /**
+   * Counts {@link OpenEpicState.forgetAbsentChatIds} calls. A read by id
+   * records absence only under the count it was sent at, so an answer to a
+   * request sent before a reset records nothing after it.
+   */
+  readonly absentIdsGeneration: number;
+  /**
+   * Records `ids` a read by id sent at `generation` answered `absent`, leaving
+   * out any id now held. Nothing when the generation has moved on.
+   */
+  readonly recordAbsentChatIds: (
+    ids: readonly string[],
+    generation: number,
+  ) => void;
+  /**
+   * Withdraws the reference rows reads by id wrote for `ids`, which a newer
+   * read answered names no chat (`absent` or not a chat), leaving out any id
+   * now held. Rows the list wrote stay. Nothing for no such id.
+   */
+  readonly withdrawReadChatRecordRefs: (ids: readonly string[]) => void;
+  /**
+   * Deletes this app made and the owning host confirmed, by record identity.
+   * Main-thread: recorded where the confirmation is handed to the worker,
+   * whose own set of them it cannot read.
+   */
+  readonly confirmedChatDeletions: readonly ConfirmedChatDeletion[];
+  /**
+   * Forgets every {@link OpenEpicState.absentIds} entry. Each was answered under this
+   * session's host, the signed-in viewer and the list's epoch, so a change of
+   * any of them calls this.
+   */
+  readonly forgetAbsentChatIds: () => void;
   /** Projected - see `EpicRecordsProjection.holdsPendingChatCreations`. */
   readonly holdsPendingChatCreations: boolean;
   /** Projected - see `EpicRecordsProjection.recordStandIns`. */
@@ -1089,6 +1222,22 @@ export interface OpenEpicState {
   ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
+  /**
+   * Hold the rows a read by id answered for `answeredForViewer`, each its id's
+   * current visible winner, archived ones included. They do not answer the
+   * list, and the worker drops them once the viewer has changed.
+   * `issuedAtSeq` is where {@link OpenEpicState.peekChatIngestSeq} stood when
+   * the read left: a row written after it is not replaced. Each row also
+   * joins {@link OpenEpicState.chatRecordRefs} with its owner, host and public
+   * id, as a reference reads it, and its head, starter, permission mode and
+   * eviction are taken in as a listed row's are; the reader passes no row of
+   * an id whose references moved while the read was out.
+   */
+  applyLookedUpChatRows: (
+    records: readonly CompatibleChatRecordSummary[],
+    answeredForViewer: string,
+    issuedAtSeq: number,
+  ) => void;
   /**
    * Which STORE GENERATION the ingest counter above belongs to. The
    * counters are per-store and restart at zero when an epic session is
@@ -1892,6 +2041,69 @@ function withoutExternalFacts(chats: ChatsSlice): ChatsSlice {
 }
 
 /**
+ * A row for an id the session held as `absent`, from any source, ends that
+ * answer: the patch that delivers the row drops the id.
+ */
+function absentIdsLessHeld(
+  absentIds: ReadonlySet<string>,
+  projected: Partial<Pick<OpenEpicState, "chats">>,
+): Partial<Pick<OpenEpicState, "absentIds">> {
+  const chats = projected.chats;
+  if (absentIds.size === 0 || chats === undefined) return {};
+  const remaining = [...absentIds].filter(
+    (id) => !Object.hasOwn(chats.byId, id),
+  );
+  return remaining.length === absentIds.size
+    ? {}
+    : { absentIds: new Set(remaining) };
+}
+
+/**
+ * Current scoped stream rows can restore presence without being projected.
+ * One at or below its own record's last removal restores none.
+ */
+function scopedStreamPresence(
+  state: OpenEpicState,
+  deltas: readonly ChatRecordDelta[],
+  removalRank: (key: string) => number | undefined,
+): Partial<Pick<OpenEpicState, "absentIds">> {
+  if (state.absentIds.size === 0 || state.chatListCoverage !== "unarchived") {
+    return {};
+  }
+  let absentIds: Set<string> | null = null;
+  for (const delta of deltas) {
+    if (delta.kind !== "upsert") continue;
+    const { chatId, ownerUserId, originHostId, ownerEpoch } = delta.record;
+    if (!state.absentIds.has(chatId)) continue;
+    const removed = removalRank(
+      chatRecordKey(ownerUserId, originHostId, chatId),
+    );
+    if (removed !== undefined && chatRecordWatermarkRank(ownerEpoch) <= removed)
+      continue;
+    const deletedHere = state.confirmedChatDeletions.some(
+      (deletion) =>
+        deletion.chatId === chatId &&
+        deletion.ownerUserId === ownerUserId &&
+        deletion.originHostId === originHostId,
+    );
+    if (deletedHere) continue;
+    absentIds ??= new Set(state.absentIds);
+    absentIds.delete(chatId);
+  }
+  return absentIds === null ? {} : { absentIds };
+}
+
+/** A snapshot's place among the answers, kept while the list is not proven whole. */
+function snapshotSequencePatch(
+  state: OpenEpicState,
+  answerSequence: number,
+): Partial<Pick<OpenEpicState, "chatRecordSnapshotSequence">> {
+  return state.chatListCoverage === "whole"
+    ? {}
+    : { chatRecordSnapshotSequence: answerSequence };
+}
+
+/**
  * The title the projection currently shows for a node on any of the three
  * record planes, `null` when none holds it. Read by the rename-in-flight
  * release to tell a rolled-back overlay from one still displayed.
@@ -2345,6 +2557,8 @@ export function createOpenEpicStore(
    * worker that threw is a real fault, and swallowing it as "the session
    * closed" would turn a bug into a silent no-op.
    */
+  /** The host the requested chat list coverage was asked of. */
+  let chatListCoverageHostId: string | null = null;
   const callOrNullOnTeardown = async <T>(
     call: () => Promise<T>,
   ): Promise<T | null> => {
@@ -3106,6 +3320,7 @@ export function createOpenEpicStore(
       displayedWriterByArtifactId,
       ...(projected.isDirty === undefined ? {} : projectDirtyState(current)),
       ...(bindingEpoch === undefined ? {} : { bindingVersion: bindingEpoch }),
+      ...absentIdsLessHeld(current.absentIds, projected),
     });
     // The outcome belongs to this projection even if a subscriber disposed
     // the handle while it was being published.
@@ -7185,6 +7400,7 @@ export function createOpenEpicStore(
   });
 
   const chatRecordListAnswerSequence = createStore<number>(() => 0);
+  let mainThreadEvictedByKey = new Map<string, AdmittedChatEviction>();
   const store = create<OpenEpicState>()(
     persist(
       (set, get, api) => {
@@ -7192,15 +7408,7 @@ export function createOpenEpicStore(
         const mainThreadRowWatermarks = new Map<string, number>();
         const mainThreadRemovalWatermarks = new Map<string, number>();
         const mainThreadOwnerChatWatermarks = new Map<string, number>();
-        let mainThreadEvictedByKey = new Map<
-          string,
-          {
-            readonly ownerUserId: string;
-            readonly chatId: string;
-            readonly rank: number;
-          }
-        >();
-        const syncAdmittedEvictedChatIds = (): void => {
+        const admittedEvictedChatIds = (): ReadonlySet<string> => {
           const next =
             mainThreadEvictedByKey.size === 0
               ? EMPTY_EVICTED_CHAT_IDS
@@ -7210,13 +7418,14 @@ export function createOpenEpicStore(
                   ),
                 );
           const held = get().evictedChatIds;
-          if (
-            next.size === held.size &&
+          return next.size === held.size &&
             [...next].every((id) => held.has(id))
-          ) {
-            return;
-          }
-          set({ evictedChatIds: next });
+            ? held
+            : next;
+        };
+        const syncAdmittedEvictedChatIds = (): void => {
+          const next = admittedEvictedChatIds();
+          if (next !== get().evictedChatIds) set({ evictedChatIds: next });
         };
         const retireSupersededEvictions = (removed: boolean): void => {
           let dropped = removed;
@@ -7382,6 +7591,29 @@ export function createOpenEpicStore(
           retireSupersededEvictions(droppedEvicted);
           return key;
         };
+        const retainMainThreadWatermarks: ScopedChatRecordFolds["retainWatermarks"] =
+          (keepsRow, keepsRemoval) => {
+            mainThreadOwnerChatWatermarks.clear();
+            const retain = (
+              watermarks: Map<string, number>,
+              keeps: (key: string) => boolean,
+            ): void => {
+              for (const [key, rank] of watermarks) {
+                const copy = keeps(key) ? parseChatRecordKey(key) : null;
+                if (copy === null) {
+                  watermarks.delete(key);
+                } else {
+                  noteMainThreadOwnerChatWatermark(
+                    copy.ownerUserId,
+                    copy.chatId,
+                    rank,
+                  );
+                }
+              }
+            };
+            retain(mainThreadRowWatermarks, keepsRow);
+            retain(mainThreadRemovalWatermarks, keepsRemoval);
+          };
         const writeStatePatch = (patch: Partial<OpenEpicState>): void => {
           if (Object.keys(patch).length > 0) set(patch);
         };
@@ -7395,8 +7627,211 @@ export function createOpenEpicStore(
             payload: { records, issuedAtSeq },
           });
         };
+        const partialEvictionsPatch = (
+          rows: readonly CompatibleChatRecordSummary[],
+          keeps: (key: string) => boolean,
+        ): Partial<Pick<OpenEpicState, "evictedChatIds">> => {
+          mainThreadEvictedByKey = evictionsAfterPartialSnapshot(
+            mainThreadEvictedByKey,
+            rows,
+            evictionWatermarks,
+            keeps,
+          );
+          const evictedChatIds = admittedEvictedChatIds();
+          return evictedChatIds === get().evictedChatIds
+            ? {}
+            : { evictedChatIds };
+        };
+        /** Stream folds that arrived while a new authority's list was landing. */
+        const heldStreamFolds: Array<() => void> = [];
+        /**
+         * Folds stream deltas into this thread's planes. The worker takes a
+         * delta after the list it was sent behind, so while a list replaces the
+         * authority a fold waits for it: judged by what the previous authority
+         * stated, a removal or a row could be refused here and taken there. One
+         * held for a viewer who has since changed is dropped.
+         */
+        const foldStreamDeltas = (fold: () => void): void => {
+          if (!get().scopedChatSnapshotReplacing) {
+            fold();
+            return;
+          }
+          const { viewerGeneration } = get().chatRecordRefs;
+          heldStreamFolds.push(() => {
+            if (get().chatRecordRefs.viewerGeneration === viewerGeneration) {
+              fold();
+            }
+          });
+        };
+        /**
+         * `deltas` less the rows of copies the person deleted, which the worker
+         * refuses too: one sent before the delete can arrive after it, and no
+         * partial list would ever take it away again. A whole list does.
+         */
+        const withoutDeletedRows = (
+          deltas: readonly ChatRecordDelta[],
+        ): readonly ChatRecordDelta[] => {
+          const state = get();
+          if (
+            state.chatListCoverage === "whole" ||
+            state.confirmedChatDeletions.length === 0
+          ) {
+            return deltas;
+          }
+          const deleted = deletedChatKeys(state);
+          return deltas.filter(
+            (delta) =>
+              delta.kind === "remove" ||
+              !deleted.has(
+                chatRecordKey(
+                  delta.record.ownerUserId,
+                  delta.record.originHostId,
+                  delta.record.chatId,
+                ),
+              ),
+          );
+        };
+        const foldChatRecordMetadata = (
+          deltas: readonly ChatRecordDelta[],
+        ): void => {
+          // Rows between two removals land as one patch.
+          const rows: Extract<ChatRecordDelta, { kind: "upsert" }>["record"][] =
+            [];
+          const landRows = (): void => {
+            writeStatePatch(mainThreadRowsPatch(get(), rows.splice(0), null));
+          };
+          for (const delta of withoutDeletedRows(deltas)) {
+            if (delta.kind === "upsert") {
+              rows.push(delta.record);
+              continue;
+            }
+            landRows();
+            const removedKey = admitMainThreadRemoval(delta);
+            if (removedKey !== null) {
+              const held = get().chatRecordHeads;
+              const heads = dropChatRecordEntry(held, removedKey);
+              if (heads !== held) set({ chatRecordHeads: heads });
+              const heldStarters = get().chatRecordStarters;
+              const starters = dropChatRecordEntry(heldStarters, removedKey);
+              if (starters !== heldStarters) {
+                set({ chatRecordStarters: starters });
+              }
+              const heldModes = get().chatRecordInitialPermissionModes;
+              const modes = dropChatRecordEntry(heldModes, removedKey);
+              if (modes !== heldModes) {
+                set({ chatRecordInitialPermissionModes: modes });
+              }
+            }
+          }
+          landRows();
+        };
+        const foldChatRecordRefs = (
+          deltas: readonly ChatRecordDelta[],
+          answeredForViewer: string | null,
+        ): void => {
+          const viewer =
+            useAuthStore.getState().contextMetadata?.userId ?? null;
+          if (answeredForViewer === null || answeredForViewer !== viewer) {
+            return;
+          }
+          const current = get();
+          const heldRefs = current.chatRecordRefs;
+          const nextRefs = withoutDeletedRows(deltas).reduce(
+            (refs, delta) =>
+              delta.kind === "upsert"
+                ? applyChatRecordRefUpsert(
+                    refs,
+                    delta.record,
+                    Object.hasOwn(delta.record, "publicId"),
+                  )
+                : applyChatRecordRefRemoval(refs, delta),
+            heldRefs,
+          );
+          writeStatePatch({
+            ...scopedStreamPresence(
+              current,
+              deltas,
+              evictionWatermarks.removalRank,
+            ),
+            ...(nextRefs === heldRefs ? {} : { chatRecordRefs: nextRefs }),
+          });
+        };
+        /**
+         * Retires what this thread holds of a copy the person deleted, as the
+         * stream's own removal would. A partial list never leaves the copy out
+         * as gone, so a removal frame that is lost would keep it for good.
+         */
+        const retireDeletedCopy = (deletion: ConfirmedChatDeletion): void => {
+          const { ownerUserId, originHostId, chatId } = deletion;
+          const { byKey } = get().chatRecordRefs;
+          const key = chatRecordKey(ownerUserId, originHostId, chatId);
+          if (!Object.hasOwn(byKey, key)) return;
+          const removal: ChatRecordDelta = {
+            kind: "remove",
+            epicId,
+            chatId,
+            ownerUserId,
+            originHostId,
+            ownerEpoch: byKey[key].ownerEpoch,
+            reason: "deleted",
+          };
+          foldChatRecordMetadata([removal]);
+          foldChatRecordRefs(
+            [removal],
+            useAuthStore.getState().contextMetadata?.userId ?? null,
+          );
+        };
+        const chatRecordFolds: ScopedChatRecordFolds = {
+          rowsPatch: (current, rows) =>
+            mainThreadRowsPatch(current, rows, null),
+          evictionsPatch: partialEvictionsPatch,
+          retainWatermarks: retainMainThreadWatermarks,
+        };
+        const scopedRecords = createScopedChatRecordApplication(
+          api,
+          {
+            applySnapshot: async (request) => {
+              chatCreationInputSeq += 1;
+              const answer = await callOrNullOnTeardown(() =>
+                runtime.port.call(
+                  "chat-records/apply-scoped-snapshot",
+                  request,
+                  NO_TRANSFER,
+                ),
+              );
+              return answer?.applied ?? null;
+            },
+            settleRefresh: async (request) => {
+              const answer = await callOrNullOnTeardown(() =>
+                runtime.port.call(
+                  "chat-records/settle-scoped-refresh",
+                  request,
+                  NO_TRANSFER,
+                ),
+              );
+              return answer?.accepted ?? [];
+            },
+          },
+          chatRecordFolds,
+          {
+            readViewer: () =>
+              useAuthStore.getState().contextMetadata?.userId ?? "",
+            refreshOmitted: (targets, generation) =>
+              refreshOmittedChats(store, targets, generation),
+            replayStreamFolds: () => {
+              for (
+                let fold = heldStreamFolds.shift();
+                fold !== undefined;
+                fold = heldStreamFolds.shift()
+              ) {
+                fold();
+              }
+            },
+          },
+        );
         return {
           epicId,
+          ...scopedRecords,
           // The React remount token starts where the runtime's binding epoch
           // does; every later value IS that epoch, translated on delivery.
           bindingVersion: EMPTY_ROOMS_PROJECTION.bindingEpoch,
@@ -7483,12 +7918,121 @@ export function createOpenEpicStore(
             EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
           // List-only, like the head: restated by each snapshot.
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
+          chatListCoverage: "whole",
+          requestedChatListCoverage: "whole",
+          chatListCoverageEpoch: 0,
+          requestChatListCoverage: (coverage, hostId) => {
+            const current = get();
+            const hostChanged =
+              chatListCoverageHostId !== null &&
+              chatListCoverageHostId !== hostId;
+            chatListCoverageHostId = hostId;
+            // The first host asked of is no change: nothing was asked before.
+            if (
+              current.requestedChatListCoverage === coverage &&
+              !hostChanged
+            ) {
+              return;
+            }
+            set({
+              requestedChatListCoverage: coverage,
+              chatListCoverageEpoch: current.chatListCoverageEpoch + 1,
+              scopedChatListStamp: null,
+              ...(coverage === "unarchived"
+                ? { chatListCoverage: "unarchived" as const }
+                : {}),
+            });
+            // What a whole list would have dropped on its next answer.
+            if (coverage === "unarchived") {
+              foldStreamDeltas(() => {
+                get().confirmedChatDeletions.forEach(retireDeletedCopy);
+              });
+            }
+          },
+          confirmWholeChatListCoverage: async (
+            epoch,
+            snapshotIncompleteSeqAtDispatch,
+          ) => {
+            const isAsked = (state: OpenEpicState): boolean =>
+              !state.writeSessionEnded &&
+              state.chatListCoverage !== "whole" &&
+              state.requestedChatListCoverage === "whole" &&
+              state.chatListCoverageEpoch === epoch;
+            const start = get();
+            if (!isAsked(start) || snapshotIncompleteSeqAtDispatch === null) {
+              return start.chatListCoverage === "whole";
+            }
+            const viewerGeneration = start.chatRecordRefs.viewerGeneration;
+            // A call answers after every command posted before it is applied
+            // and published, so the snapshot's rows are in the projection by
+            // the time this one does.
+            const answer = await callOrNullOnTeardown(() =>
+              runtime.port.call("chat-creations/read", {}, NO_TRANSFER),
+            ).catch((cause: unknown) => {
+              appLogger.error(
+                "[open-epic] could not confirm the whole chat list",
+                { epicId: options.epicId },
+                cause,
+              );
+              return null;
+            });
+            const current = get();
+            if (
+              answer !== null &&
+              isAsked(current) &&
+              current.chatRecordRefs.viewerGeneration === viewerGeneration &&
+              current.chatSnapshotIncompleteSeq ===
+                snapshotIncompleteSeqAtDispatch
+            ) {
+              set({ chatListCoverage: "whole" });
+            }
+            return get().chatListCoverage === "whole";
+          },
+          absentIds: EMPTY_ABSENT_CHAT_IDS,
+          absentIdsGeneration: 0,
+          recordAbsentChatIds: (ids, generation) => {
+            const current = get();
+            if (generation !== current.absentIdsGeneration) return;
+            const added = ids.filter(
+              (id) =>
+                !current.absentIds.has(id) &&
+                !Object.hasOwn(current.chats.byId, id),
+            );
+            if (added.length === 0) return;
+            set({ absentIds: new Set([...current.absentIds, ...added]) });
+          },
+          withdrawReadChatRecordRefs: (ids) => {
+            const current = get();
+            const unheld = ids.filter(
+              (id) => !Object.hasOwn(current.chats.byId, id),
+            );
+            if (unheld.length === 0) return;
+            const chatRecordRefs = withoutChatRecordRefPointReads(
+              current.chatRecordRefs,
+              new Set(unheld),
+            );
+            if (chatRecordRefs !== current.chatRecordRefs) {
+              set({ chatRecordRefs });
+            }
+          },
+          confirmedChatDeletions: NO_CONFIRMED_CHAT_DELETIONS,
+          forgetAbsentChatIds: () => {
+            set({
+              absentIds: EMPTY_ABSENT_CHAT_IDS,
+              absentIdsGeneration: get().absentIdsGeneration + 1,
+            });
+          },
           chatRecordListReaders: 0,
           chatRecordListFailed: false,
           chatPublicationRedirectRevision: null,
           chatPublicationRedirectRevisionSupported: null,
           chatPublicationTargetCoverage: [],
           chatRecordListAnswerSequence,
+          chatRecordSnapshotSequence: 0,
+          scopedChatListStamp: null,
+          chatRecordsStreamInvalidationSeq: 0,
+          chatRecordRefsAreScoped: false,
+          scopedChatSnapshotReplacing: false,
           ingestFenceIdentity: mintedIngestFenceIdentity,
           lastFocusedArtifactId: null,
           lastFocusedThreadId: null,
@@ -7905,6 +8449,10 @@ export function createOpenEpicStore(
             writeStatePatch({
               ...publicationRedirectPatch(current, snapshot, coverage),
               ...metadata,
+              ...snapshotSequencePatch(current, snapshot.answerSequence),
+              ...(current.chatRecordRefsAreScoped
+                ? { chatRecordRefsAreScoped: false }
+                : {}),
             });
             chatRecordListAnswerSequence.setState(snapshot.answerSequence);
             sendChatRecords(rows, snapshot.issuedAtSeq);
@@ -7947,8 +8495,19 @@ export function createOpenEpicStore(
             });
           },
           setChatRecordListFailed: (failed) => {
-            if (get().chatRecordListFailed === failed) return;
-            set({ chatRecordListFailed: failed });
+            const current = get();
+            if (current.chatRecordListFailed === failed) {
+              if (failed && current.scopedChatListStamp !== null) {
+                set({ scopedChatListStamp: null });
+              }
+              return;
+            }
+            set({
+              chatRecordListFailed: failed,
+              ...(failed && current.scopedChatListStamp !== null
+                ? { scopedChatListStamp: null }
+                : {}),
+            });
             if (failed) {
               runtime.command({
                 kind: "retire-provisional-records",
@@ -7962,17 +8521,45 @@ export function createOpenEpicStore(
             answerSequence,
             snapshotChatIds,
           ) => {
-            writeStatePatch(
-              publicationRedirectPatch(
-                get(),
+            const current = get();
+            writeStatePatch({
+              ...publicationRedirectPatch(
+                current,
                 { revision, supported },
                 snapshotChatIds,
               ),
-            );
+              ...(snapshotChatIds === null
+                ? {}
+                : snapshotSequencePatch(current, answerSequence)),
+            });
             chatRecordListAnswerSequence.setState(answerSequence);
           },
           applyConfirmedChatMutation: (mutation) => {
             chatCreationInputSeq += 1;
+            if (mutation.kind === "remove") {
+              const { ownerUserId, originHostId, chatId } = mutation;
+              const held = get().confirmedChatDeletions;
+              if (
+                !held.some(
+                  (deletion) =>
+                    deletion.chatId === chatId &&
+                    deletion.ownerUserId === ownerUserId &&
+                    deletion.originHostId === originHostId,
+                )
+              ) {
+                set({
+                  confirmedChatDeletions: [
+                    ...held,
+                    { ownerUserId, originHostId, chatId },
+                  ],
+                });
+              }
+              if (get().chatListCoverage === "unarchived") {
+                foldStreamDeltas(() =>
+                  retireDeletedCopy({ ownerUserId, originHostId, chatId }),
+                );
+              }
+            }
             runtime.command({
               kind: "apply-confirmed-chat-mutation",
               payload: {
@@ -7984,61 +8571,51 @@ export function createOpenEpicStore(
               },
             });
           },
-          applyChatRecordRefDeltas: (deltas, answeredForViewer) => {
+          applyLookedUpChatRows: (records, answeredForViewer, issuedAtSeq) => {
+            if (records.length === 0 || get().scopedChatSnapshotReplacing)
+              return;
             const viewer =
               useAuthStore.getState().contextMetadata?.userId ?? null;
-            if (answeredForViewer === null || answeredForViewer !== viewer) {
-              return;
+            if (viewer === answeredForViewer) {
+              const current = get();
+              const held = current.chatRecordRefs;
+              const next = applyChatRecordRefPointReads(
+                held,
+                records.map((row) => ({
+                  row,
+                  readById: isChatVisibleToUser(
+                    row.origin,
+                    row.ownerUserId,
+                    viewer,
+                    answeredForViewer,
+                  )
+                    ? "projected"
+                    : "unprojected",
+                })),
+              );
+              writeStatePatch({
+                ...foldedRowPlanes(current, records, chatRecordFolds, {
+                  refs: next,
+                  keeps: keepsWithEntry(held, next),
+                }),
+                ...(next === held ? {} : { chatRecordRefs: next }),
+              });
             }
-            const heldRefs = get().chatRecordRefs;
-            const nextRefs = deltas.reduce(
-              (refs, delta) =>
-                delta.kind === "upsert"
-                  ? applyChatRecordRefUpsert(
-                      refs,
-                      delta.record,
-                      Object.hasOwn(delta.record, "publicId"),
-                    )
-                  : applyChatRecordRefRemoval(refs, delta),
-              heldRefs,
+            runtime.command({
+              kind: "apply-looked-up-chat-rows",
+              payload: { records, answeredForViewer, issuedAtSeq },
+            });
+          },
+          applyChatRecordRefDeltas: (deltas, answeredForViewer) => {
+            foldStreamDeltas(() =>
+              foldChatRecordRefs(deltas, answeredForViewer),
             );
-            if (nextRefs !== heldRefs) set({ chatRecordRefs: nextRefs });
           },
           applyChatRecordDeltas: (deltas) => {
+            invalidateScopedChatListForChanges(api, deltas);
             // The main-thread caches' push half, scoped by `ChatRef` and
             // ordered by transfer watermark before each plane's own rule.
-            // Rows between two removals land as one patch.
-            const rows: Extract<
-              ChatRecordDelta,
-              { kind: "upsert" }
-            >["record"][] = [];
-            const landRows = (): void => {
-              writeStatePatch(mainThreadRowsPatch(get(), rows.splice(0), null));
-            };
-            for (const delta of deltas) {
-              if (delta.kind === "upsert") {
-                rows.push(delta.record);
-                continue;
-              }
-              landRows();
-              const removedKey = admitMainThreadRemoval(delta);
-              if (removedKey !== null) {
-                const held = get().chatRecordHeads;
-                const heads = dropChatRecordEntry(held, removedKey);
-                if (heads !== held) set({ chatRecordHeads: heads });
-                const heldStarters = get().chatRecordStarters;
-                const starters = dropChatRecordEntry(heldStarters, removedKey);
-                if (starters !== heldStarters) {
-                  set({ chatRecordStarters: starters });
-                }
-                const heldModes = get().chatRecordInitialPermissionModes;
-                const modes = dropChatRecordEntry(heldModes, removedKey);
-                if (modes !== heldModes) {
-                  set({ chatRecordInitialPermissionModes: modes });
-                }
-              }
-            }
-            landRows();
+            foldStreamDeltas(() => foldChatRecordMetadata(deltas));
             chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-chat-record-deltas",
@@ -8465,17 +9042,34 @@ export function createOpenEpicStore(
       payload: {},
     });
     chatRecordListAnswerSequence.setState(0);
+    // A whole list restates every eviction; a partial one only its rows'.
+    const resetsPartialPlanes =
+      store.getState().chatListCoverage === "unarchived";
+    if (resetsPartialPlanes) mainThreadEvictedByKey = new Map();
     store.setState({
       chatRecordListFailed: false,
       chatPublicationRedirectRevision: null,
       chatPublicationRedirectRevisionSupported: null,
       chatPublicationTargetCoverage: [],
+      chatRecordSnapshotSequence: 0,
+      scopedChatListStamp: null,
+      chatRecordRefsAreScoped: false,
+      ...(resetsPartialPlanes
+        ? {
+            chatRecordHeads: EMPTY_CHAT_RECORD_HEADS,
+            chatRecordStarters: EMPTY_CHAT_RECORD_STARTERS,
+            chatRecordInitialPermissionModes:
+              EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES,
+            evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
+          }
+        : {}),
       // Every row the previous viewer's list served, and its public id, goes
       // now: the next viewer's chips match only what its own list serves.
       chatRecordRefs: chatRecordRefsForNewViewer(
         store.getState().chatRecordRefs,
       ),
     });
+    store.getState().forgetAbsentChatIds();
     // Re-derive the record slices from the RETAINED raw rows, then re-project.
     // The slices are built for one owner (a `byId` keyed on `chatId` can hold
     // no more), so a user switch has to rebuild them rather than merely

@@ -70,22 +70,7 @@ export function useHeaderTabIndicators(
   const epicIds = useStableValue(derivedEpicIds, shallow);
   const chatEpicIds = useLiveChatEpicIdsForEpics(epicIds);
   const chatIds = useMemo(() => Object.keys(chatEpicIds), [chatEpicIds]);
-  const epicHostIds = useMemo(() => {
-    const hostIds: Map<string, ReadonlySet<string>> = new Map();
-    for (const tab of tabs) {
-      if (tab.kind !== "epic" || tab.hostId === null) continue;
-      const epicHostIds = hostIds.get(tab.epicId);
-      hostIds.set(
-        tab.epicId,
-        new Set(
-          epicHostIds === undefined
-            ? [tab.hostId]
-            : [...epicHostIds, tab.hostId],
-        ),
-      );
-    }
-    return hostIds;
-  }, [tabs]);
+  const epicHostIds = useMemo(() => taskTabHostIds(tabs), [tabs]);
   const chatScopes = useMemo(
     () =>
       chatIndicatorHostScopes(
@@ -108,6 +93,27 @@ export function useHeaderTabIndicators(
     enabled: epicIds.length > 0,
   });
   return { epicIds, indicators, chatEpicIds, chatScopes };
+}
+
+/**
+ * Each task with an epic tab among `tabs`, with the hosts its tabs are on
+ * (none for a tab bound to no host): the hosts the strip asks about every
+ * chat of the task.
+ */
+export function taskTabHostIds(
+  tabs: ReadonlyArray<HeaderTab>,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const hostIds = new Map<string, Set<string>>();
+  for (const tab of tabs) {
+    if (tab.kind !== "epic") continue;
+    let taskHostIds = hostIds.get(tab.epicId);
+    if (taskHostIds === undefined) {
+      taskHostIds = new Set();
+      hostIds.set(tab.epicId, taskHostIds);
+    }
+    if (tab.hostId !== null) taskHostIds.add(tab.hostId);
+  }
+  return hostIds;
 }
 
 export function splitSlotLabel(

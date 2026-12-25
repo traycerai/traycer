@@ -348,6 +348,18 @@ export function lastReturnedToNestedFocusRequestSeq(
   );
 }
 
+/** The latest tile choice or return to a request in this tab. */
+export function lastUserNestedFocusNavigationSeq(
+  epicId: string,
+  tabId: string,
+): number {
+  const signals = tabSignalsByTab.get(pendingKey(epicId, tabId));
+  return Math.max(
+    signals?.choseTileSeq ?? 0,
+    ...(signals?.returnedToRequestSeqs.values() ?? []),
+  );
+}
+
 /**
  * Drop a tab's stamp when its sampling surface goes, so a stamp is released
  * promptly rather than waiting for {@link MAX_TRACKED_TABS} to evict it.

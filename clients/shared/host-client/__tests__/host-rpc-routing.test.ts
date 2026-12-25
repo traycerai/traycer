@@ -722,6 +722,8 @@ describe("decideHostRpcDispatch", () => {
       "epic.listCommentThreads",
       "epic.listTaskHosts",
       "epic.prepareArtifactImage",
+      "epic.previewArchivedBots",
+      "epic.previewArchivedThreads",
       "epic.readArtifactObject",
       "epic.recordViewed",
       "epic.renameArtifact",

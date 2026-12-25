@@ -64,6 +64,7 @@ vi.mock("@/hooks/composer/use-epic-mention-entries", () => ({
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => false,
+  useHostMethodSchemaVersion: () => null,
 }));
 vi.mock("../use-github-mention-sections", () => ({
   useGithubMentionSections: () => ({

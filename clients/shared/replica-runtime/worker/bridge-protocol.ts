@@ -228,8 +228,12 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 37 binds a task-authorized state line to the status subscription
  * cycle that selected it.
+ *
+ * Version 38 adds `apply-looked-up-chat-rows` and the scoped chat snapshot and
+ * refresh calls. A v37 worker throws on the unknown command, which is fatal
+ * for the runtime.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 37;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 38;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -788,6 +792,18 @@ export interface RuntimeCommandMap {
   };
   "apply-chat-record-deltas": { readonly deltas: readonly ChatRecordDelta[] };
   "apply-confirmed-chat-mutation": { readonly mutation: ConfirmedChatMutation };
+  /**
+   * Rows a read by id answered, each its id's current visible winner, archived
+   * ones included. Applied as point reads: they neither answer the list nor
+   * retract what they omit. Dropped unless the worker's viewer is still the
+   * one the read was answered for. `issuedAtSeq` is the chat ingest counter
+   * when the read left: a row the table wrote after it is newer than the read.
+   */
+  "apply-looked-up-chat-rows": {
+    readonly records: readonly CompatibleChatRecordSummary[];
+    readonly answeredForViewer: string;
+    readonly issuedAtSeq: number;
+  };
   "mark-chat-records-authoritative": Record<string, never>;
   "mark-chat-records-not-authoritative": Record<string, never>;
   /**
@@ -877,6 +893,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "apply-chat-record-touches": true,
   "apply-chat-record-deltas": true,
   "apply-confirmed-chat-mutation": true,
+  "apply-looked-up-chat-rows": true,
   "mark-chat-records-authoritative": true,
   "mark-chat-records-not-authoritative": true,
   "begin-pending-chat-creation": true,
@@ -1144,6 +1161,47 @@ export type RuntimeWriteAdoptionRequest =
     }
   | { readonly phase: "cancel" };
 
+/** The exact retained row an unarchived snapshot omitted. */
+export interface ScopedChatRefreshTarget {
+  readonly chatId: string;
+  readonly ownerUserId: string;
+  readonly originHostId: string;
+  readonly revision: number;
+  readonly rowSeq: number;
+  readonly token: number;
+}
+
+export type ScopedChatRefreshOutcome =
+  | {
+      readonly kind: "row";
+      readonly target: ScopedChatRefreshTarget;
+      readonly row: CompatibleChatRecordSummary;
+    }
+  | {
+      readonly kind: "absent" | "notChat";
+      readonly target: ScopedChatRefreshTarget;
+    };
+
+export interface ScopedChatSnapshotRequest {
+  readonly records: readonly CompatibleChatRecordSummary[];
+  readonly answerSequence: number;
+  readonly issuedAtSeq: number;
+  readonly answeredForViewer: string;
+  readonly replaceAuthority: boolean;
+}
+
+export interface ScopedChatSnapshotReceipt {
+  readonly omitted: readonly ScopedChatRefreshTarget[];
+  /** Indexes of the input rows current enough to supply list metadata. */
+  readonly observed: readonly number[];
+}
+
+export interface ScopedChatRefreshRequest {
+  readonly outcomes: readonly ScopedChatRefreshOutcome[];
+  readonly issuedAtSeq: number;
+  readonly answeredForViewer: string;
+}
+
 export interface RuntimeWorkerCallMap {
   /**
    * The chat creations the worker holds open, for a session swap to carry.
@@ -1157,6 +1215,16 @@ export interface RuntimeWorkerCallMap {
   "chat-creations/read": {
     request: Record<string, never>;
     response: { readonly creations: readonly unknown[] };
+  };
+  "chat-records/apply-scoped-snapshot": {
+    request: ScopedChatSnapshotRequest;
+    /** Returned after publication. Null means the worker declined the answer. */
+    response: { readonly applied: ScopedChatSnapshotReceipt | null };
+  };
+  "chat-records/settle-scoped-refresh": {
+    request: ScopedChatRefreshRequest;
+    /** Only the outcomes the worker accepted after checking the retained row. */
+    response: { readonly accepted: readonly string[] };
   };
   /**
    * Enqueue one epic write command on the runtime's queue.
@@ -2053,6 +2121,8 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "command/enqueue": true,
   "command/adopt-replacement": true,
   "chat-creations/read": true,
+  "chat-records/apply-scoped-snapshot": true,
+  "chat-records/settle-scoped-refresh": true,
 };
 
 export const RUNTIME_WORKER_CALL_KINDS: readonly RuntimeWorkerCallKind[] =
@@ -2132,6 +2202,14 @@ const CALL_BUILDERS: {
   }),
   "chat-creations/read": (request) => ({
     kind: "chat-creations/read",
+    request,
+  }),
+  "chat-records/apply-scoped-snapshot": (request) => ({
+    kind: "chat-records/apply-scoped-snapshot",
+    request,
+  }),
+  "chat-records/settle-scoped-refresh": (request) => ({
+    kind: "chat-records/settle-scoped-refresh",
     request,
   }),
 };
@@ -2287,6 +2365,25 @@ export function isWorkerToMainFrame(
   );
 }
 
+function isScopedChatRefreshTarget(
+  value: unknown,
+): value is ScopedChatRefreshTarget {
+  return (
+    isRecord(value) &&
+    typeof value.chatId === "string" &&
+    typeof value.ownerUserId === "string" &&
+    typeof value.originHostId === "string" &&
+    typeof value.revision === "number" &&
+    Number.isFinite(value.revision) &&
+    typeof value.rowSeq === "number" &&
+    Number.isSafeInteger(value.rowSeq) &&
+    value.rowSeq > 0 &&
+    typeof value.token === "number" &&
+    Number.isSafeInteger(value.token) &&
+    value.token > 0
+  );
+}
+
 /**
  * Per-call response parsers, keyed by call kind.
  *
@@ -2311,6 +2408,36 @@ export const CALL_RESPONSE_PARSERS: {
     if (!isRecord(value)) return null;
     const creations: unknown = value.creations;
     return Array.isArray(creations) ? { creations } : null;
+  },
+  "chat-records/apply-scoped-snapshot": (value) => {
+    if (!isRecord(value)) return null;
+    const applied: unknown = value.applied;
+    if (applied === null) return { applied: null };
+    if (!isRecord(applied)) return null;
+    const omitted: unknown = applied.omitted;
+    const observed: unknown = applied.observed;
+    if (
+      !Array.isArray(omitted) ||
+      !omitted.every(isScopedChatRefreshTarget) ||
+      !Array.isArray(observed) ||
+      !observed.every(
+        (index): index is number =>
+          typeof index === "number" &&
+          Number.isSafeInteger(index) &&
+          index >= 0,
+      )
+    ) {
+      return null;
+    }
+    return { applied: { omitted, observed } };
+  },
+  "chat-records/settle-scoped-refresh": (value) => {
+    if (!isRecord(value)) return null;
+    const accepted: unknown = value.accepted;
+    return Array.isArray(accepted) &&
+      accepted.every((id): id is string => typeof id === "string")
+      ? { accepted }
+      : null;
   },
   "command/adopt-replacement": (value) => {
     if (!isRecord(value)) return null;

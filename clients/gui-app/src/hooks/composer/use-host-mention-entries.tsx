@@ -23,12 +23,9 @@ export function useHostMentionEntries(
   step: MentionFlowStep,
   query: string,
   existing: RankedRootSearch,
-  source: {
-    readonly hosts: ReadonlyArray<MentionHost>;
-    readonly answered: boolean;
-  },
+  source: { readonly hosts: ReadonlyArray<MentionHost> },
 ): RankedRootSearch {
-  const { hosts, answered } = source;
+  const { hosts } = source;
   return useMemo(() => {
     const inHosts = step.kind === "provider" && step.providerId === "hosts";
     if (step.kind !== "root" && !inHosts) return existing;
@@ -116,10 +113,9 @@ export function useHostMentionEntries(
       pickedAt: null,
       serverRank: null,
     }));
-    const ranked = rankRootSearchEntries(
+    return rankRootSearchEntries(
       [...(existing.candidates ?? []), ...candidates],
       rootRankingQuery(query),
     );
-    return { ...ranked, matchedCount: answered ? ranked.matchedCount : null };
-  }, [existing, hosts, query, step, answered]);
+  }, [existing, hosts, query, step]);
 }

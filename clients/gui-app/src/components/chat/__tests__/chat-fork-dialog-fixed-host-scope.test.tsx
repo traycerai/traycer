@@ -138,6 +138,8 @@ vi.mock("@/hooks/epic/use-epic-attach-environment-mutation", () => ({
 
 vi.mock("@/hooks/host/use-host-query", () => ({
   useHostQuery: () => ({ data: undefined }),
+  useHostQueryEntryHash: () => "host-query-entry",
+  useHostQueryWithResponseMap: () => ({ data: undefined }),
 }));
 
 vi.mock("@/components/home/pickers/harness-model-picker", () => ({

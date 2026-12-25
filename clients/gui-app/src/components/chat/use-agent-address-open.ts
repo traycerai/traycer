@@ -73,8 +73,13 @@ import {
 } from "@/lib/tab-navigation";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
+import {
+  CHAT_READ_WAIT_MS,
+  whenChatLookupSettles,
+} from "@/lib/chats/ensure-chats-held";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
+  agentChatUnanswered,
   decideAgentChipClick,
   decideAgentOpen,
   decideOfflineAgentChipClick,
@@ -175,7 +180,11 @@ function agreesWithHeldAgentExpectation(
  * lookup answered (no host to ask, a method it lacks, a check it could not
  * make, a fault), a chat the pool will serve still opens on the drawn identity
  * and is compared on the pool's first answer; a chat a computer serves takes
- * {@link decideOfflineAgentChipClick}, or the lookup's own notice. `shown` is the agent the chip stands for: the host's
+ * {@link decideOfflineAgentChipClick}, or the lookup's own notice. While the
+ * open task lists only unarchived chats, a chat id it has no row of is read
+ * by id beside the re-check, and the same click decides once that read
+ * answers; one that fails, finds no chat or does not answer in time opens
+ * nothing. `shown` is the agent the chip stands for: the host's
  * draw-time answer, or the address and public id of the list row it was drawn
  * from.
  */
@@ -279,6 +288,14 @@ export function useAgentAddressOpen(args: {
           ownTask.store.getState(),
           shown.identity.chatId,
         )?.state === "pending";
+      // While the task lists only unarchived chats, a chat id it has no row
+      // of may be archived: the click reads it by id beside its re-check and
+      // decides once that read answers.
+      const chatReadPending = (): boolean =>
+        ownTask !== null &&
+        agentOpenTaskServed(ownTask) &&
+        agentChatUnanswered(ownTask.store.getState(), shown);
+      const chatReadPendingAtClick = askClient !== null && chatReadPending();
       const focusLoadingTile = (): boolean =>
         focusLoadingAgentTile({
           agent: shown,
@@ -287,7 +304,12 @@ export function useAgentAddressOpen(args: {
           modifiers,
           navigate: navigateNested,
         });
-      if (!recordPendingAtClick && focusLoadingTile()) return;
+      if (
+        !recordPendingAtClick &&
+        !chatReadPendingAtClick &&
+        focusLoadingTile()
+      )
+        return;
       const click = new AbortController();
       // The one intent this click opens with, and asks about: whether the
       // open lands on a tile already open is decided on it, in the same
@@ -350,11 +372,15 @@ export function useAgentAddressOpen(args: {
           host !== null &&
           listedAgentMatchIn(handle, shown, host) === "absent"
         ) {
-          invalidateTaskChatRecords(
-            queryClient,
-            host,
-            handle.store.getState().ingestFenceIdentity,
-          );
+          // A list of unarchived chats cannot bring an archived one back.
+          const state = handle.store.getState();
+          if (state.chatListCoverage === "whole") {
+            invalidateTaskChatRecords(
+              queryClient,
+              host,
+              state.ingestFenceIdentity,
+            );
+          }
           return AGENT_NOT_LISTED_NOTICE;
         }
         if (support === false)
@@ -720,11 +746,51 @@ export function useAgentAddressOpen(args: {
                   ? { kind: "unchecked" }
                   : { kind: "fault", error },
             );
-      // A record not answered at the click is waited for, once and bounded,
-      // beside the re-check; one already answered decides as it always did.
+      // The read by id runs beside the re-check, within the click's own
+      // cancellation, and ends with it. A read that failed or found no chat, a
+      // `gone` that leaves the chat unanswered (another copy's retraction,
+      // which the reader does not read past), or a read still out after
+      // CHAT_READ_WAIT_MS, ends the whole click at once, the re-check
+      // included, as one that opens nothing: a row that lands later does not
+      // open it.
+      const chatReadSettled = (task: OpenEpicStoreHandle): Promise<unknown> => {
+        const refuse = (): void => {
+          if (click.signal.aborted) return;
+          toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
+          click.abort();
+        };
+        const timer = window.setTimeout(refuse, CHAT_READ_WAIT_MS);
+        return whenChatLookupSettles(
+          task.store,
+          shown.identity.chatId,
+          () => !chatReadPending(),
+          click.signal,
+        )
+          .then((verdict) => {
+            if (
+              verdict === "failed" ||
+              verdict === "notChat" ||
+              (verdict === "gone" && chatReadPending())
+            ) {
+              refuse();
+            }
+          })
+          .finally(() => {
+            window.clearTimeout(timer);
+          });
+      };
+      // What the task had not answered at the click, the artifact record or the
+      // chat's row, is waited for, once and bounded, beside the re-check; a
+      // click with both answered decides as it always did.
       const run = (): Promise<void> => {
-        if (hold !== null && recordPendingAtClick) {
-          return Promise.all([lookUp(), hold.settled]).then(([lookup]) =>
+        if (recordPendingAtClick || chatReadPendingAtClick) {
+          return Promise.all([
+            lookUp(),
+            recordPendingAtClick ? hold?.settled : undefined,
+            ownTask !== null && chatReadPendingAtClick
+              ? chatReadSettled(ownTask)
+              : undefined,
+          ]).then(([lookup]) =>
             click.signal.aborted || focusLoadingTile()
               ? undefined
               : decideAndAct(lookup),

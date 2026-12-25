@@ -210,6 +210,7 @@ const NODE: ChatOpeningTileRef = {
 const hostStub = {
   getRequestContextUserId: () => "user-1",
   getActiveHostId: () => SANDBOX_HOST,
+  resolveHostById: () => null,
   onChange: () => () => undefined,
   request: () => new Promise<never>(() => undefined),
   requestWithOptions: () => new Promise<never>(() => undefined),

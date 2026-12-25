@@ -107,19 +107,18 @@ export function forgetChatGreeting(chatId: string): void {
 }
 
 /**
- * Forget the greetings of `taskId`'s chats that are not in `chatIds`, once
- * each has had time to arrive. `chatIds` must come from a chat list that has
- * answered: rows read before it can lack chats that still exist.
+ * Forget the greetings of `taskId`'s chats that `isRemoved` says are gone,
+ * once each has had time to arrive.
  */
 export function pruneChatGreetings(
   taskId: string,
-  chatIds: ReadonlySet<string>,
+  isRemoved: (chatId: string) => boolean,
   now: number,
 ): void {
   const gone = (chatId: string, greeting: ChatGreeting): boolean =>
     greeting.taskId === taskId &&
-    !chatIds.has(chatId) &&
-    now - greeting.recordedAt > MISSING_CHAT_GRACE_MS;
+    now - greeting.recordedAt > MISSING_CHAT_GRACE_MS &&
+    isRemoved(chatId);
   const byChatId = useChatGreetingStore.getState().byChatId;
   if (!Object.entries(byChatId).some(([id, greeting]) => gone(id, greeting))) {
     return;

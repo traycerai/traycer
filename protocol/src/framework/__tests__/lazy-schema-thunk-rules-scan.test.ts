@@ -216,6 +216,38 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "unresolved-module @traycer/protocol/utils/text/utf8:utf8ByteLength (protocol/src/host/epic/archived-bot-preview.ts)",
+    {
+      count: 3,
+      reason:
+        "The identity and title refinements and the serialized reply check call protocol/utils/text/utf8.ts outside the scanned src tree. Each measures a fresh TextEncoder result for its own value at parse time; the reply check runs only once validation raised no issue and reads a fresh JSON string.",
+    },
+  ],
+  [
+    "unresolved-module @traycer/protocol/utils/text/utf8:utf8ByteLength (protocol/src/host/epic/archived-thread-preview.ts)",
+    {
+      count: 3,
+      reason:
+        "The identity and title refinements and the serialized reply check call protocol/utils/text/utf8.ts outside the scanned src tree. Each measures a fresh TextEncoder result for its own value at parse time; the reply check reads a fresh JSON string.",
+    },
+  ],
+  [
+    "unresolved-module @traycer/protocol/utils/text/utf8:utf8ByteLength (protocol/src/host/epic/chat-records.ts)",
+    {
+      count: 1,
+      reason:
+        "The page reply refinement calls protocol/utils/text/utf8.ts outside the scanned src tree. For a page of more than one row it measures a fresh TextEncoder result of a fresh JSON string at parse time.",
+    },
+  ],
+  [
+    "unresolved-module @traycer/protocol/utils/text/utf8:utf8ByteLength (protocol/src/host/notifications/host-notifications.ts)",
+    {
+      count: 2,
+      reason:
+        "The task indicator id refinement and the id list refinement call protocol/utils/text/utf8.ts outside the scanned src tree. The id check measures one id's fresh TextEncoder result; the list check adds the byte lengths of ids already validated into a local total. Both run at parse time and keep no state.",
+    },
+  ],
+  [
     "method-on-non-schema PADDED_BASE64.test (protocol/src/environment/connector-bot-picture.ts)",
     {
       count: 1,

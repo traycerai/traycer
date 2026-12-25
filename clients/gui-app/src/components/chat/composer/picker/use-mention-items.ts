@@ -9,6 +9,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import { useStore } from "zustand";
@@ -81,6 +82,7 @@ import {
   type MentionStepEntries,
   type MentionWorkspaceRequest,
 } from "@/lib/composer/mentions";
+import { withChatSearchRows } from "@/lib/composer/mentions/chat-search-rows";
 import { shouldCloseMentionForNoMatches } from "@/lib/composer/mentions/mention-dismissal";
 import { useGithubMentionSections } from "./use-github-mention-sections";
 import { buildEpicMentionSuggestionsFromTasks } from "@/lib/composer/mentions/local-epic-suggestions";
@@ -108,12 +110,15 @@ import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
 import {
   NO_TASK_BOT_MENTION_ENTRIES,
   taskBotMentionEntries,
+  type HeldTaskChats,
   type TaskBotMentionEntries,
 } from "./task-bot-mention-entries";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
+import { useChatTitleMentionSearch } from "./use-chat-title-mention-search";
 
 import {
   pruneHeldTeamMentions,
+  type ComposerPickerCommit,
   type ComposerPickerItem,
   type ComposerPickerStore,
 } from "./composer-picker-store";
@@ -148,16 +153,26 @@ export interface UseMentionItemsParams {
 
 interface MentionPickerSlice {
   readonly hasPublishedItems: boolean;
+  /** The query the published rows were built for, `null` before any. */
+  readonly publishedQuery: string | null;
   readonly active: boolean;
   readonly sessionId: number | null;
+  /**
+   * The current opening's commit, which `openPicker` sets afresh each time
+   * the menu opens: an opening's identity. A session id names the editor's
+   * suggestion renderer, which opens the menu many times.
+   */
+  readonly opening: ComposerPickerCommit | null;
   readonly query: string;
   readonly step: MentionFlowStep;
 }
 
 function selectMentionSlice(state: {
+  itemsForQuery: string | null;
   itemsForStepId: string | null;
   open: boolean;
   sessionId: number | null;
+  commit: ComposerPickerCommit | null;
   kind: "mention" | "slash" | null;
   query: string;
   step: MentionFlowStep;
@@ -165,10 +180,12 @@ function selectMentionSlice(state: {
   return {
     active: state.open && state.kind === "mention",
     hasPublishedItems: state.itemsForStepId !== null,
+    publishedQuery: state.kind === "mention" ? state.itemsForQuery : null,
     // Watched so a swap to a session with an identical query and step still
     // republishes the rows `openPicker` just dropped. See the slash picker's
     // slice for the swap this guards.
     sessionId: state.kind === "mention" ? state.sessionId : null,
+    opening: state.kind === "mention" ? state.commit : null,
     query: state.kind === "mention" ? state.query : "",
     step: state.kind === "mention" ? state.step : ROOT_MENTION_STEP,
   };
@@ -228,7 +245,15 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   } = params;
 
   const slice = useStore(pickerStore, useShallow(selectMentionSlice));
-  const { active, sessionId, query, step, hasPublishedItems } = slice;
+  const {
+    active,
+    sessionId,
+    opening,
+    query,
+    step,
+    hasPublishedItems,
+    publishedQuery,
+  } = slice;
   const debouncedQuery = useDebouncedValue(query, MENTION_QUERY_DEBOUNCE_MS);
 
   // The Epic's attached roots (binding running dirs + workspace paths on this
@@ -253,27 +278,48 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   // threading them as an eager prop from the chat tile: a record's `updatedAt`
   // bumps on every streaming-throttle tick (~80ms), which re-identified the
   // records array and re-rendered the whole composer + its Radix chrome.
-  // Snapshot them when the picker opens (`active` flips): the query filters
-  // the lists downstream, and a chat added or removed while the picker is open
-  // shows on the next open. `handle === null` is the landing composer (no open
-  // epic).
+  // Snapshot them at each opening of the picker, which `opening` names even
+  // when one opening follows another with no closed render between: the query
+  // filters the lists downstream, and a chat added or removed while the picker
+  // is open shows on the next open. A title search reads its rows against this
+  // same snapshot. `handle === null` is the landing composer (no open epic).
   const handle = useMaybeOpenEpicHandle();
-  const taskBotEntries = useMemo<TaskBotMentionEntries>(() => {
-    if (!active || handle === null || currentEpicId === null) {
-      return NO_TASK_BOT_MENTION_ENTRIES;
+  const heldChats = useMemo<HeldTaskChats | null>(() => {
+    if (opening === null || handle === null || currentEpicId === null) {
+      return null;
     }
     const state = handle.store.getState();
-    return taskBotMentionEntries({
+    const epicTitle = taskMentionTitle(state.epic.title);
+    return {
       state,
-      epicId: currentEpicId,
-      epicTitle: taskMentionTitle(state.epic.title),
-      currentChatId,
-    });
-  }, [active, handle, currentEpicId, currentChatId]);
+      epicTitle,
+      entries: taskBotMentionEntries({
+        state,
+        epicId: currentEpicId,
+        epicTitle,
+        currentChatId,
+      }),
+    };
+  }, [opening, handle, currentEpicId, currentChatId]);
+  // On a host that answers title searches, typed text finds the task's chats
+  // there - archived ones and ones the task does not hold included - in the
+  // held chat rows' place.
+  const chatSearch = useChatTitleMentionSearch({
+    active,
+    opening,
+    step,
+    query,
+    epicId: epicIdOrEmpty,
+    currentChatId,
+    handle,
+    held: heldChats,
+    limit: MENTION_RESULT_LIMIT,
+  });
+  const heldChatEntries = heldChatRows(heldChats, chatSearch.replacesHeld);
   const botPageEntries = useBotPageEntries(
     active,
     currentEpicId,
-    taskBotEntries.bots,
+    heldChatEntries.bots,
   );
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
@@ -386,9 +432,10 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   }, [pickHostId, pickerStore]);
 
   // The current epic's COMPLETE local artifact set, read the same churn-free way
-  // (via `getState`) as the chats above. Cloud `epic.mention*` returns at most
-  // 25 artifacts per kind across all epics, so on a large epic some of the
-  // current epic's artifacts never make the cut; merging the local set in
+  // (via `getState`) and at the same openings as the chats above. Cloud
+  // `epic.mention*` returns at most 25 artifacts per kind across all epics, so
+  // on a large epic some of the current epic's artifacts never make the cut;
+  // merging the local set in
   // (see `enrichedArtifactEntries`) guarantees the user always sees every
   // artifact of the epic they're working in. Unlike chats, the artifact mention
   // providers don't query-filter downstream, so filter by the (debounced) query
@@ -411,7 +458,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     ReadonlyArray<EpicMentionArtifactSuggestion>
   >(() => {
     if (
-      !active ||
+      opening === null ||
       handle === null ||
       currentEpicId === null ||
       indexSession !== null
@@ -429,7 +476,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       ? entries
       : entries.filter((entry) => isMarkdownArtifactKind(entry.artifactType));
   }, [
-    active,
+    opening,
     handle,
     currentEpicId,
     debouncedQuery,
@@ -670,6 +717,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   }, [enrichedRemoteEpicEntries, localEpicSuggestions]);
 
   const mentionHostDirectory = useHostDirectoryListQuery(active);
+  const hostsAnswered =
+    !mentionHostDirectory.isPending && !mentionHostDirectory.isError;
   const mentionHosts = useMemo(
     () =>
       (mentionHostDirectory.data ?? [])
@@ -678,23 +727,34 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     [mentionHostDirectory.data],
   );
 
+  const rootWorkspaceFetching = workspaceFetchingAtRoot(
+    step,
+    workspaceRequests.length,
+    workspaceFetching,
+  );
+  // While a chat title search supplies the chat rows, a list can publish over
+  // a workspace refetch (see `holdPublishedItems`). It leaves out every
+  // workspace row until each workspace request has answered: a request asking
+  // again keeps rows of the last query, or ones its answer is replacing.
+  const workspaceRowsWithheld =
+    chatSearch.replacesHeld && rootWorkspaceFetching;
   const resolvedContext = useMemo<ComposerMentionProviderContext>(
     () => ({
       roots: mentionRoots,
       query,
       limit: MENTION_RESULT_LIMIT,
       workspaceEntries:
-        workspaceRequests.length > 0
+        workspaceRequests.length > 0 && !workspaceRowsWithheld
           ? workspaceEntries
           : EMPTY_WORKSPACE_ENTRIES,
       epicEntries: epicRequests.length > 0 ? epicEntries : EMPTY_EPIC_ENTRIES,
       currentEpicId,
       teamMembers: collaborators.data?.ownerTeam?.members ?? [],
-      botEntries: taskBotEntries.bots,
+      botEntries: heldChatEntries.bots,
       botPageEntries,
-      threadEntries: taskBotEntries.threads,
-      unlistedChatEntries: taskBotEntries.unlisted,
-      workerEntries: taskBotEntries.workers,
+      threadEntries: heldChatEntries.threads,
+      unlistedChatEntries: heldChatEntries.unlisted,
+      workerEntries: heldChatEntries.workers,
       terminalEntries: epicTerminalEntries,
       browserTabEntries,
       epicAttachedRoots,
@@ -710,7 +770,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     [
       currentEpicId,
       collaborators.data,
-      taskBotEntries,
+      heldChatEntries,
       botPageEntries,
       epicTerminalEntries,
       epicAttachedRoots,
@@ -726,6 +786,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       recentPicks,
       workspaceEntries,
       workspaceRequests.length,
+      workspaceRowsWithheld,
     ],
   );
 
@@ -737,18 +798,27 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     [active, resolvedContext, step],
   );
 
-  const stepEntries = useHostMentionEntries(step, query, liveStepEntries, {
+  const hostStepEntries = useHostMentionEntries(step, query, liveStepEntries, {
     hosts: mentionHosts,
-    answered: !mentionHostDirectory.isPending && !mentionHostDirectory.isError,
   });
-  // Only an accepted setItems publication earns a hold. openPicker and
-  // setStep clear the store's stamp; a render attempt publishes nothing.
-  const holdPublishedItems =
-    hasPublishedItems &&
-    step.kind === "root" &&
-    workspaceRequests.length > 0 &&
-    workspaceFetching &&
-    !workspaceLoading;
+  const stepEntries = useMemo(
+    () =>
+      withChatSearchRows(hostStepEntries, chatSearch.rows, chatSearch.matches),
+    [chatSearch, hostStepEntries],
+  );
+  const searchedInOpening = useSearchedInOpening(
+    chatSearch.replacesHeld,
+    opening,
+  );
+  const holdPublishedItems = holdsPublishedList({
+    hasPublishedItems,
+    publishedForQuery: publishedQuery === query,
+    searchedInOpening,
+    workspaceRefetching: rootWorkspaceFetching && !workspaceLoading,
+    searchReplacesHeld: chatSearch.replacesHeld,
+    searchLoading: chatSearch.loading,
+  });
+
   const entries = stepEntries.entries;
 
   const items = useMemo<ReadonlyArray<ComposerPickerItem>>(
@@ -780,6 +850,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       ),
       membersPending: collaborators.isLoading,
       githubPending: github.loading,
+      chatSearchPending: chatSearch.loading,
     });
 
   const fetching =
@@ -798,6 +869,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       // them being broken.
       membersPending: collaborators.isFetching,
       githubPending: github.checking,
+      chatSearchPending: chatSearch.fetching,
     });
 
   const artifactRefresh = useArtifactRefresh({
@@ -817,14 +889,20 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     rowCount: items.length,
     hostId: readiness.hostId,
     epicId: epicIdOrEmpty,
+    chatSearchStatus: chatSearch.status,
   });
 
+  // `opening` reruns this and the publications below for each opening of the
+  // menu: `openPicker` drops what they wrote, and the next opening of the same
+  // session can ask for the same text and step. Each writes only while the
+  // store still holds the opening it was built for: the store checks the
+  // session, which every opening of one editor shares.
   useEffect(() => {
     if (!active || sessionId === null) return;
-    pickerStore
-      .getState()
-      .setStepChrome({ sessionId, step, chrome: stepChrome });
-  }, [active, pickerStore, sessionId, step, stepChrome]);
+    const state = pickerStore.getState();
+    if (state.commit !== opening) return;
+    state.setStepChrome({ sessionId, step, chrome: stepChrome });
+  }, [active, opening, pickerStore, sessionId, step, stepChrome]);
 
   useEffect(() => {
     // While the workspace lane refetches, the store keeps the list it already
@@ -832,6 +910,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     // refuses to commit from it (see `commitActiveItem`) - rather than taking
     // that list re-ranked under the live query and then the host's answer.
     if (!active || sessionId === null) return;
+    const state = pickerStore.getState();
+    if (state.commit !== opening) return;
     if (holdPublishedItems) {
       pruneHeldTeamMentions(
         pickerStore,
@@ -840,7 +920,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       );
       return;
     }
-    pickerStore.getState().setItems({
+    state.setItems({
       sessionId,
       kind: "mention",
       query,
@@ -861,16 +941,21 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     resolvedContext.teamMembers,
     items,
     loading,
+    opening,
     pickerStore,
     query,
     sessionId,
     step,
   ]);
 
+  // `step` reruns it after `setStep`, which clears the flag as `openPicker`
+  // does, while the same cached read may still be refetching.
   useEffect(() => {
     if (!active) return;
-    pickerStore.getState().setFetching(fetching);
-  }, [active, fetching, pickerStore]);
+    const state = pickerStore.getState();
+    if (state.commit !== opening) return;
+    state.setFetching(fetching);
+  }, [active, fetching, opening, pickerStore, step]);
 
   // Zero-real-match dismissal: once every source has settled for the CURRENT
   // query (debounce flushed, nothing loading or refetching) and the ranked
@@ -882,9 +967,12 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     stepKind: step.kind,
     query,
     debouncedQuery,
-    matchedCount: stepEntries.matchedCount,
+    // Hosts rank among the other rows, so no count is final until the host
+    // list answers.
+    matchedCount: hostsAnswered ? stepEntries.matchedCount : null,
     loading,
     fetching,
+    chatSearchUnsettled: chatSearch.unsettled,
     workspaceRequestCount: workspaceRequests.length,
     workspaceError,
     epicRequestCount: epicRequests.length,
@@ -918,10 +1006,19 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   useEffect(() => {
     if (!dismissForNoMatches || sessionId === null) return;
     const state = pickerStore.getState();
-    // A stale effect must never fire the CURRENT session's dismiss handle:
-    // this verdict was computed for `sessionId`, but the store may already
-    // belong to a successor session by the time the effect runs.
-    if (state.sessionId !== sessionId) return;
+    // A stale effect must never fire the CURRENT opening's dismiss handle:
+    // this verdict was computed for `sessionId`'s `opening`, at root, for
+    // `query`, but by the time the effect runs the store may belong to a
+    // successor session or a later opening of this one, or the text or step
+    // may have moved on.
+    if (
+      state.sessionId !== sessionId ||
+      state.commit !== opening ||
+      state.query !== query ||
+      state.step.kind !== "root"
+    ) {
+      return;
+    }
     // Prefer the session's dismissal handle: it also ends the tiptap
     // suggestion session, so the zero-match close cannot leak into the next
     // `@` occurrence. Bare `closeSession` is the fallback for owners that
@@ -931,7 +1028,79 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       return;
     }
     state.closeSession(sessionId);
-  }, [dismissForNoMatches, pickerStore, sessionId]);
+  }, [dismissForNoMatches, opening, pickerStore, query, sessionId]);
+}
+
+/** The held chat rows the menu lists: none while a title search stands in. */
+function heldChatRows(
+  held: HeldTaskChats | null,
+  searchReplacesHeld: boolean,
+): TaskBotMentionEntries {
+  return held === null || searchReplacesHeld
+    ? NO_TASK_BOT_MENTION_ENTRIES
+    : held.entries;
+}
+
+/** Whether the root's workspace requests are out, a first load or a refetch. */
+function workspaceFetchingAtRoot(
+  step: MentionFlowStep,
+  workspaceRequestCount: number,
+  workspaceFetching: boolean,
+): boolean {
+  return step.kind === "root" && workspaceRequestCount > 0 && workspaceFetching;
+}
+
+/**
+ * Whether a chat title search has stood in for the held chat rows in this
+ * opening of the menu. The opening is taken up during render, as React
+ * documents for state that follows a value, and only ever moves to the
+ * current one. Boxed, since state set to a function would be called as an
+ * updater.
+ */
+function useSearchedInOpening(
+  searchReplacesHeld: boolean,
+  opening: ComposerPickerCommit | null,
+): boolean {
+  const [searched, setSearched] = useState<{
+    readonly opening: ComposerPickerCommit | null;
+  }>({ opening: null });
+  if (searchReplacesHeld && opening !== searched.opening) {
+    setSearched({ opening });
+  }
+  return opening !== null && searched.opening === opening;
+}
+
+/**
+ * Whether the root keeps the list it published while the workspace lane
+ * refetches over rows it already had, instead of publishing the rows it has
+ * now. Only an accepted setItems publication earns that; openPicker and
+ * setStep clear the store's stamp, and a render attempt publishes nothing.
+ *
+ * In an opening of the menu where no chat title search has stood in for the
+ * held chat rows, the list is held as it always was. Once one has, only a list
+ * built for an earlier query is held, and only until the search answers this
+ * text. The store refuses to commit from an earlier query's list, while a
+ * list held for this same query could be one the search made, and would stay
+ * committable after the search's rows it shows were taken back; and the
+ * search's matches, failure and retry are never held behind another query's
+ * list.
+ */
+function holdsPublishedList(input: {
+  readonly hasPublishedItems: boolean;
+  /** The published list was built for the current query. */
+  readonly publishedForQuery: boolean;
+  /** A chat title search has stood in for the held chat rows this opening. */
+  readonly searchedInOpening: boolean;
+  readonly workspaceRefetching: boolean;
+  readonly searchReplacesHeld: boolean;
+  readonly searchLoading: boolean;
+}): boolean {
+  if (!input.hasPublishedItems || !input.workspaceRefetching) return false;
+  if (!input.searchReplacesHeld && !input.searchedInOpening) return true;
+  return (
+    !input.publishedForQuery &&
+    (!input.searchReplacesHeld || input.searchLoading)
+  );
 }
 
 function useMentionTeam(
@@ -969,6 +1138,7 @@ interface SourcePendingInput {
   readonly indexPending: boolean;
   readonly membersPending: boolean;
   readonly githubPending: boolean;
+  readonly chatSearchPending: boolean;
 }
 
 function anySourcePending(input: SourcePendingInput): boolean {
@@ -977,7 +1147,8 @@ function anySourcePending(input: SourcePendingInput): boolean {
     (input.workspaceRequested && input.workspacePending) ||
     (input.epicRequested && (input.epicPending || input.indexPending)) ||
     input.membersPending ||
-    input.githubPending
+    input.githubPending ||
+    input.chatSearchPending
   );
 }
 
@@ -1142,6 +1313,8 @@ interface MentionStepChromeInput {
   readonly hostId: string | null;
   /** Artifacts are per-epic, so the epic is this refresh button's target. */
   readonly epicId: string;
+  /** The chat title search's notice under the rows, once it failed. */
+  readonly chatSearchStatus: MentionStepChromeStatus | null;
 }
 
 /**
@@ -1167,6 +1340,7 @@ function useMentionStepChrome(
     rowCount,
     hostId,
     epicId,
+    chatSearchStatus,
   } = input;
   // `refetch` is rebuilt every render (it closes over the current query array),
   // so publishing it directly would change the chrome's identity on every pass
@@ -1180,6 +1354,11 @@ function useMentionStepChrome(
   return useMemo<MentionStepChrome | null>(() => {
     if (!active) return null;
     if (githubChrome !== null) return githubChrome;
+    // A chat title search runs at root and on the chat categories, which have
+    // no chrome of their own.
+    if (chatSearchStatus !== null) {
+      return { ...EMPTY_STEP_CHROME, appendedStatus: chatSearchStatus };
+    }
     // A failed search for this task's artifacts says so below the rows, in
     // place of a settled "nothing matched": on the Artifacts step, whose list
     // is its answer, and on a root list with nothing else to show.
@@ -1211,6 +1390,7 @@ function useMentionStepChrome(
   }, [
     active,
     artifactFetching,
+    chatSearchStatus,
     epicId,
     githubChrome,
     hostId,
@@ -1262,6 +1442,11 @@ interface MentionNoMatchVerdictInput {
    * pair it with here.
    */
   readonly githubErrored: boolean;
+  /**
+   * The chat title search is pending, failed or has pages left: no list it
+   * contributes to is a settled answer.
+   */
+  readonly chatSearchUnsettled: boolean;
   readonly membersErrored: boolean;
   readonly referenceQuery: boolean;
 }
@@ -1295,7 +1480,7 @@ export function mentionNoMatchDismissVerdict(
       query: input.query,
       debouncedQuery: input.debouncedQuery,
       matchedCount: input.matchedCount,
-      loading: input.loading || terminalPending,
+      loading: input.loading || terminalPending || input.chatSearchUnsettled,
       fetching: input.fetching,
       sourcesErrored,
       referenceQuery: input.referenceQuery,

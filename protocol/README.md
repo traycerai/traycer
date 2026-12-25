@@ -80,6 +80,123 @@ See [`src/persistence/COMPATIBILITY.md`](src/persistence/COMPATIBILITY.md) for
 the same-major rules, breaking-change policy, and frozen epic-schema review
 workflow.
 
+## Optional archived-bot previews
+
+`epic.previewArchivedBots@1.0` is an unpolled read for an addressed peer
+that advertises it. A first request names the canonical task, replica mode
+and previous view, or `null` for bootstrap. A continuation carries the same
+scope, the current view, and its opaque cursor.
+
+The serving peer resolves visibility, ownership, winning rows and settled
+roles before selecting the archived bots. A bot must have a title or at least
+one eligible archived thread. A pending move cannot qualify. The exact parent's
+archived thread count uses the same settled, visible thread membership as
+`epic.previewArchivedThreads`, including untitled threads and excluding
+workers. Zero is a certified count. Each row carries the chat, owner and origin
+IDs, title, archive and update times, appearance when available, and count.
+Opening, restoring and routing use their existing reads.
+
+A page returns up to three roots in descending order by
+`archivedAt ?? updatedAt`, breaking ties by ascending JavaScript string chat
+ID. Every page, including empty and terminal first pages, carries a view
+receipt. A next cursor indicates a further root on that cut and binds the exact
+view and exclusive last rank. The producer authenticates both tokens for this method and
+binds them to the admitted viewer, serving authority, canonical task, replica
+mode and source lifetime. Recheck access and the cut at delivery. A stable
+continuation preserves the view and starts strictly after the accepted boundary.
+A stable view certifies the entire ordered result, including retained suffixes
+and EOF. A stable first read returns the same first page and next cursor. The
+caller compares them to the accepted first page. Bootstrap with a null view
+once that evidence is retired. A distinct token alone cannot prove rank
+progress.
+
+A reset carries a new first page and view. An expired continuation carries
+only the scope and request echoes. Clear any retained root prefix and dependent
+thread prefixes before publishing either outcome. Unavailable answers provide
+only their reason and echoes, with no new view or EOF evidence. The root view
+loses continuity on a root addition, removal, rank move, display change or
+winner replacement anywhere in the ordered result, including replacement at
+the same owner and origin. It also loses continuity when eligible child
+membership or preview metadata changes even at the same count. Reset the
+first read or expire the continuation, even when the first page remains
+identical. Use the same transition if the serving peer loses the old scope or
+cannot account for its changes. Preserve genuine access refusals.
+
+Call `previewArchivedBotsAnswerForRequest` at publication with the accepted
+first page, current cursor, last accepted row (`lastRow`), set of accepted
+winner IDs (`heldChatIds`), current task and replica mode. Update the boundary
+and add IDs to that same set when appending a page. Clear both with the prefix.
+Capture a local generation at dispatch. Invalidation, resume and authority changes retire old roots and
+dependent threads and fence in-flight replies. A thread reset or invalidation
+of a retained archived parent also retires that root view. The two methods
+have independent tokens. A root count and a later thread page can describe
+different cuts if a change intervenes.
+
+IDs and titles are bounded by UTF-8 bytes, tokens use the base64url alphabet,
+and the strict response schema caps the encoded body at 128 KiB. The serving
+adapter checks the full response envelope. An incomplete or oversized page
+fails without advancing its cursor.
+
+## Optional archived-thread previews
+
+`epic.previewArchivedThreads@1.0` stays off the released floor. A caller uses it
+only on an addressed peer that advertises it. The existing record reads and
+their negotiated versions are independent of preview browsing.
+
+A first request names the canonical task ID, a replica mode, up to eight
+distinct exact bot parents and the previous view token, or `null` for bootstrap. A continuation
+names one parent and supplies both the current view and its cursor. The producer
+rechecks the viewer, the serving authority and the winning parent. Active and
+archived bot parents may qualify. It resolves visibility, winner and role before
+filtering or limiting. An archived thread must match the parent's chat ID via
+`threadOf`, match its owner and origin, and have no pending move. The viewer and
+serving host come from the admitted request and endpoint. The active-thread
+Mine filter leaves the archive population intact.
+
+Every successful batch returns a view token, including empty and terminal
+pages. The producer authenticates opaque tokens for this method and binds the
+view to the viewer, admitted visibility, task, replica mode, ordering and
+serving authority lifetime. The cursor also binds the exact parent, group
+generation and exclusive last `(createdAt, chatId)` rank. Page order is
+millisecond creation time descending and JavaScript string ID ascending. A
+continuing page carries three display rows. A terminal page can be shorter.
+Opening a chat, routing its transcript,
+mutating it and ingesting a held record use their existing independent reads.
+
+Apply the response transition before installing any page in the same
+publication. A delta accounts for every affected parent in the prior view and
+current request scope, including both sides of a move and parents that became
+empty. Different exact versions of a parent ID can be requested together. At
+most one is certified by a page. Accepting a new winner requires withdrawing the
+previously certified exact parent or resetting the view. The producer sends a
+reset when completeness or scope cannot be
+certified, including after lost history, overflow or replacement. Reset and
+invalidation of a continuation's own parent expire it. A stable sibling
+continuation can still serve. On resume or invalidation, revalidate against the
+prior view even for an empty or terminal group. A continuation is sent only on
+an explicit action.
+
+The transport checks the envelope and can pass the result through on the
+negotiated version. The preview consumer calls
+`previewArchivedThreadsAnswerForRequest` before publication. It parses the
+method's strict schema and checks the ordered exact parent and cursor echoes,
+task and replica mode, current authority, view and local publication generation.
+Advance the generation on a task or authority change. Use the exact parents of
+all still-retained certified groups, including empty and terminal pages, for
+withdrawal checks. Before publishing, verify the group's current request and
+cursor, and check the suffix against its prefix and other retained groups. Opaque
+tokens carry serving evidence, and the producer establishes a coherent winner
+cut across parents. Unavailable replies carry only a reason and request echoes.
+An incomplete group preserves the distinction between a failed read and a
+certified empty page.
+
+IDs and titles are bounded by UTF-8 bytes. Cursor and view tokens use only the
+base64url alphabet. The schema bounds invalidations and the encoded reply
+body, reserving headroom inside the 1 MiB pool budget for framing. The serving
+adapter checks the actual encoded envelope. A winning row outside the domain,
+or a result that cannot fit including JSON escaping, requires an explicit
+non-success. Preserve the full page or fail it without advancing its cursor.
+
 ## Opening a new minor on a stream — the pins a local run does not reach
 
 Freezing the old line and registering the new one is the visible half. These

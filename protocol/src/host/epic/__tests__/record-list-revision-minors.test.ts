@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  chatRecordRowFixture,
+  recordListStampFixture,
+} from "@traycer/protocol/host/epic/__fixtures__/chat-record-rows";
+import {
   epicListChatRecordsUpgradeV110ToV111,
   epicListChatRecordsUpgradeV111ToV112,
   epicListChatRecordsUpgradeV112ToV113,
@@ -41,28 +45,8 @@ import {
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 
-const stamp = { epoch: "epoch-1", revision: 3, touchRevision: 1 };
-const row = {
-  chatId: "chat-1",
-  ownerUserId: "user-1",
-  originHostId: "host-1",
-  title: "Protocol layer",
-  isTitleEditedByUser: true,
-  parentChatId: null,
-  createdAt: 1_753_000_000_000,
-  updatedAt: 1_753_000_100_000,
-  archived: false,
-  archivedAt: null,
-  runSettingsSummary: "claude",
-  revision: 7,
-  visibility: "private",
-  origin: "own",
-  docResident: false,
-  evicted: false,
-  starterUserId: "user-1",
-  pendingMove: true,
-  initialPermissionMode: "full_access",
-} as const;
+const stamp = recordListStampFixture;
+const row = chatRecordRowFixture;
 
 describe("pending chat-record protocol", () => {
   it("installs list minor 7 and requires pendingMove on rows", () => {
@@ -176,7 +160,6 @@ describe("epic.listChatRecords@1.8 publicId", () => {
       minor: 8,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(16);
     expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
     expect(line.versions[8]?.contract).toBe(epicListChatRecordsV18);
     expect(line.versions[8]?.upgradeFromPreviousVersion).toBe(
@@ -236,7 +219,6 @@ describe("epic.listChatRecords@1.12 external thread metadata", () => {
       major: 1,
       minor: 12,
     });
-    expect(line.latestMinor).toBe(16);
     expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
     expect(line.versions[12]?.contract).toBe(epicListChatRecordsV112);
     expect(line.versions[12]?.upgradeFromPreviousVersion).toBe(

@@ -71,6 +71,26 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import {
+  AGENT_MATCH_UNAVAILABLE_NOTICE,
+  AGENT_NOT_LISTED_NOTICE,
+} from "@/lib/chats/address-open-notices";
+import {
+  attachChatLookupTransport,
+  CHAT_READ_WAIT_MS,
+} from "@/lib/chats/ensure-chats-held";
+import {
+  answerListUnchanged,
+  createLookupHost,
+  LOOKUP_VIEWER,
+  lookupFailure,
+  lookupRow,
+  openLookupSessionFor,
+  signInLookupViewer,
+  type LookupHost,
+  type LookupReply,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
 
 /**
  * A route that names an agent by its public id (`focusAgentPublicId`) asks
@@ -205,7 +225,10 @@ vi.mock(
 // request waits.
 const readiness = vi.hoisted(() => ({ canExecute: true }));
 
-vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-reactive-host-readiness")
+  >()),
   useReactiveHostReadiness: () => ({
     hostId: "host-1",
     isReady: true,
@@ -514,6 +537,14 @@ function mountWith(
     writeCommand: null,
   });
   prepare(handle);
+  return mountHandle(props, handle);
+}
+
+/** The route mounted over the open task's `handle`. */
+function mountHandle(
+  props: RouteProps,
+  handle: OpenEpicStoreHandle,
+): { readonly rerender: () => void; readonly unmount: () => void } {
   const tree = (): ReactNode => (
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={handle}>
@@ -1302,10 +1333,12 @@ describe("a route that names a bare id", () => {
       agentTarget: null,
       agentAnswer: null,
       requestedArtifactId: "bare-chat-1",
+      routeRequestId: "bare-chat-1",
       requestKeyId: "bare-chat-1",
       activeSatisfiesRequest: false,
       asking: false,
       holdsLanding: false,
+      readsOnReturn: false,
     });
     expect(mocks.request).not.toHaveBeenCalled();
   });
@@ -2436,6 +2469,420 @@ describe("publishing an answer the viewer may no longer use", () => {
       ).toBeNull();
     },
   );
+});
+
+describe("a route that names an agent whose chat the task does not hold, while it lists only unarchived chats", () => {
+  let lookupHost: LookupHost;
+  let detach: () => void;
+  let task: OpenEpicStoreHandle;
+
+  /** The agent the host answers with: the viewer's own chat of this task. */
+  function ownAgent(): ReferencedAgent {
+    const base = agentAnswer({ taskId: TASK_ID });
+    return {
+      ...base,
+      identity: { ...base.identity, ownerUserId: LOOKUP_VIEWER },
+    };
+  }
+
+  function archivedChatRow(): LookupReply {
+    return {
+      kind: "rows",
+      chats: [
+        lookupRow(CHAT_ID, {
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: HOST_ID,
+          publicId: PUBLIC_ID,
+          title: "Fix the build",
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      absent: [],
+      notChat: [],
+    };
+  }
+
+  function mountRoute(): { readonly unmount: () => void } {
+    return mountHandle(
+      {
+        focusArtifactId: undefined,
+        focusAgentPublicId: PUBLIC_ID,
+        active: null,
+      },
+      task,
+    );
+  }
+
+  beforeEach(() => {
+    signInLookupViewer(LOOKUP_VIEWER);
+    task = openLookupSessionFor(TASK_ID);
+    task.store.setState({ chatRecordListAuthoritative: true });
+    lookupHost = createLookupHost(17, LOOKUP_VIEWER);
+    recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
+    detach = attachChatLookupTransport(task.store, lookupHost.transport);
+    answerWith(ownAgent());
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    detach();
+    task.dispose();
+    lookupHost.queryClient.clear();
+  });
+
+  it("keeps asking while the chat is read by id, and opens it once the read answers", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    lookupHost.answer = () => gate.promise;
+
+    mountRoute();
+
+    await waitFor(() => {
+      expect(lookupHost.requests).toEqual([[CHAT_ID]]);
+    });
+    expect(latestRequest()).toMatchObject({
+      asking: true,
+      agentTarget: null,
+    });
+
+    gate.resolve(archivedChatRow());
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(latestRequest()).toMatchObject({
+      asking: false,
+      requestedArtifactId: CHAT_ID,
+      agentTarget: { id: CHAT_ID, type: "chat", hostId: HOST_ID },
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("reads nothing and refuses with the unavailable notice, never the not-listed one, when the stream has only retracted another computer's copy of the id", async () => {
+    task.store.setState({
+      chatRetractions: {
+        [CHAT_ID]: { "another-host": { [LOOKUP_VIEWER]: "deleted" } },
+      },
+    });
+    lookupHost.answer = archivedChatRow;
+
+    mountRoute();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        AGENT_MATCH_UNAVAILABLE_NOTICE,
+        expect.anything(),
+      );
+    });
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(lookupHost.requests).toEqual([]);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+  });
+
+  it("refuses with the not-listed notice, reading nothing, when this app's confirmed delete of the chat's owner and host was made", async () => {
+    task.store.setState({
+      confirmedChatDeletions: [
+        {
+          chatId: CHAT_ID,
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: HOST_ID,
+        },
+      ],
+    });
+    lookupHost.answer = archivedChatRow;
+    mocks.settleAttempt.mockImplementation((hostId) => {
+      recordNegotiatedStreamMethodVersions(
+        hostId,
+        new Map([
+          [
+            "chat.subscribe",
+            { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR - 1 },
+          ],
+        ]),
+      );
+      return Promise.resolve("settled");
+    });
+
+    mountRoute();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        AGENT_NOT_LISTED_NOTICE,
+        expect.anything(),
+      );
+    });
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(lookupHost.requests).toEqual([]);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+  });
+
+  it.each([
+    [
+      "a read the host refuses",
+      (): LookupReply => {
+        throw lookupFailure("FORBIDDEN");
+      },
+    ],
+    [
+      "an id that names no chat",
+      (): LookupReply => ({
+        kind: "rows",
+        chats: [],
+        absent: [],
+        notChat: [CHAT_ID],
+      }),
+    ],
+  ] as const)(
+    "refuses with the unavailable notice, not a not-listed one, and opens nothing, after %s",
+    async (_name, answer) => {
+      lookupHost.answer = answer;
+
+      mountRoute();
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          AGENT_MATCH_UNAVAILABLE_NOTICE,
+          expect.anything(),
+        );
+      });
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(latestRequest()).toMatchObject({
+        asking: false,
+        agentTarget: null,
+      });
+    },
+  );
+
+  it("opens again from the cached answer on a Back to the same request, asking neither the resolver nor the reader again", async () => {
+    lookupHost.answer = archivedChatRow;
+    const first = mountRoute();
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    first.unmount();
+    latest = null;
+
+    mountRoute();
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+    expect(lookupHost.requests).toEqual([[CHAT_ID]]);
+  });
+
+  it("sends one read by id for a Back to the same request while the first read is still out, and opens once it lands", async () => {
+    const gate = Promise.withResolvers<LookupReply>();
+    lookupHost.answer = () => gate.promise;
+    const first = mountRoute();
+    await waitFor(() => {
+      expect(lookupHost.requests).toEqual([[CHAT_ID]]);
+    });
+    first.unmount();
+    latest = null;
+    mountRoute();
+
+    gate.resolve(archivedChatRow());
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(lookupHost.requests).toEqual([[CHAT_ID]]);
+  });
+
+  it("refuses with the unavailable notice once its read has not answered within the wait, and not before", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    lookupHost.answer = () => new Promise<LookupReply>(() => undefined);
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS - 1);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+    expect(latestRequest()).toMatchObject({ asking: true, agentTarget: null });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+      expect.anything(),
+    );
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+  });
+
+  it("reads the chat once for the request: after the read fails, a list that answers again asks nothing more and opens nothing late", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    lookupHost.answer = () => {
+      throw lookupFailure("RPC_ERROR");
+    };
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+      expect.anything(),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    const requested = lookupHost.requests.length;
+    answerListUnchanged(task.store);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+
+    expect(lookupHost.requests).toHaveLength(requested);
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+  });
+
+  it("stays refused once its read has run past the wait, whatever row the same read then delivers", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const gate = Promise.withResolvers<LookupReply>();
+    lookupHost.answer = () => gate.promise;
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+      expect.anything(),
+    );
+    vi.useRealTimers();
+    gate.resolve(archivedChatRow());
+    await waitFor(() => {
+      expect(Object.hasOwn(task.store.getState().chats.byId, CHAT_ID)).toBe(
+        true,
+      );
+    });
+
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+    expect(lookupHost.requests).toEqual([[CHAT_ID]]);
+  });
+
+  /** A read of the chat has written its row into the task's references, and the worker has not yet published the chat. */
+  function seedPointReadAheadOfProjection(): void {
+    const held = task.store.getState().chatRecordRefs;
+    task.store.setState({
+      chatRecordRefs: {
+        ...held,
+        byKey: {
+          ...held.byKey,
+          [chatRecordKey(LOOKUP_VIEWER, HOST_ID, CHAT_ID)]: {
+            chatId: CHAT_ID,
+            ownerUserId: LOOKUP_VIEWER,
+            hostId: HOST_ID,
+            title: "Fix the build",
+            publicId: PUBLIC_ID,
+            pendingMove: false,
+            ownerEpoch: 0,
+            listedHarnessId: null,
+            runSettingsSummary: null,
+            deltaSeq: held.seq + 1,
+            readById: "projected",
+          },
+        },
+        seq: held.seq + 1,
+      },
+    });
+  }
+
+  it("keeps asking while the worker has not published a chat a read has listed, and opens once it has", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    seedPointReadAheadOfProjection();
+    lookupHost.answer = () => new Promise<LookupReply>(() => undefined);
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS - 1);
+    });
+
+    expect(latestRequest()).toMatchObject({ asking: true, agentTarget: null });
+    expect(toastError).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    task.store.getState().applyChatRecords(
+      [
+        lookupRow(CHAT_ID, {
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: HOST_ID,
+          publicId: PUBLIC_ID,
+          title: "Fix the build",
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      null,
+    );
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("refuses with the unavailable notice, and opens nothing, when the worker never publishes a chat a read has listed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    seedPointReadAheadOfProjection();
+    lookupHost.answer = () => new Promise<LookupReply>(() => undefined);
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+      expect.anything(),
+    );
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+  });
+
+  it("sends no read while no transport is attached, then exactly one once it is, and opens on that visit", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    detach();
+    lookupHost.answer = archivedChatRow;
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS - 1_000);
+    });
+    expect(lookupHost.requests).toEqual([]);
+    expect(latestRequest()).toMatchObject({ asking: true, agentTarget: null });
+    detach = attachChatLookupTransport(task.store, lookupHost.transport);
+    vi.useRealTimers();
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(lookupHost.requests).toEqual([[CHAT_ID]]);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("refuses once with the unavailable notice, and sends no read, when no transport is attached by the wait", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    detach();
+    lookupHost.answer = archivedChatRow;
+
+    mountRoute();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      AGENT_MATCH_UNAVAILABLE_NOTICE,
+      expect.anything(),
+    );
+    expect(lookupHost.requests).toEqual([]);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+  });
 });
 
 describe("a route that names an agent whose computer is away", () => {

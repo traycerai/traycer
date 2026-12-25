@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type {
@@ -19,7 +20,9 @@ import {
   heldIndicatorRead,
   HOST_A,
   HOST_B,
+  harnessRequestUsers,
   indicatorReadBehavior,
+  taskIndicatorChatsHosts,
 } from "./chat-indicator-host-scopes-state";
 
 /**
@@ -61,7 +64,7 @@ export function lit(
  * does, since it is computed over that host's own SQLite rows. A host asked
  * about someone else's chat returns nothing for it.
  */
-type OwnedIndicatorRows = ReadonlyArray<
+export type OwnedIndicatorRows = ReadonlyArray<
   readonly [string, Record<string, HostNotificationsIndicatorState>]
 >;
 
@@ -126,6 +129,16 @@ export function createHarnessForHosts(
           }
           return { epics: {}, chats, complete: true };
         },
+        "host.notifications.taskIndicatorChats": (params) => {
+          taskIndicatorChatsHosts.requests.push({
+            hostId: entry.hostId,
+            epicId: params.epicId,
+          });
+          const answer = taskIndicatorChatsHosts.answers.get(entry.hostId);
+          return answer === undefined
+            ? { kind: "chats", chatIds: [] }
+            : answer(params.epicId);
+        },
       },
     });
     messenger.subscribe((event) => {
@@ -143,8 +156,16 @@ export function createHarnessForHosts(
       findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
       messenger,
     });
+    const requestUserId = harnessRequestUsers.get(entry.hostId);
+    const base = createAuthenticatedUserFixture(undefined);
     spine.setRequestContext(
-      createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "token",
+        ...(requestUserId === undefined
+          ? {}
+          : { user: { ...base, user: { ...base.user, id: requestUserId } } }),
+      }),
     );
     hosts.set(entry.hostId, stub);
     clientsByHostId.value.set(entry.hostId, spine.createRequester(entry));

@@ -37,7 +37,7 @@ export function sectionsOf(
   );
 }
 
-export function epicTab(epicId: string): HeaderTab {
+export function epicTab(epicId: string): Extract<HeaderTab, { kind: "epic" }> {
   return {
     kind: "epic",
     id: `tab-${epicId}`,

@@ -59,7 +59,15 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
-import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
+import {
+  markExplicitNestedFocusIntent,
+  markReturnedToNestedFocusRequest,
+  nestedFocusRequestIdentity,
+  resetNestedFocusNavigationIntentsForTests,
+} from "@/lib/nested-focus-navigation-intent";
+import type { ChatRecordRefRow } from "@/stores/epics/open-epic/chat-record-refs";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   makeSelectActiveEpicArtifactId,
@@ -72,8 +80,28 @@ import {
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
+import {
+  attachChatLookupTransport,
+  CHAT_READ_WAIT_MS,
+  chatLookupVerdict,
+} from "@/lib/chats/ensure-chats-held";
+import {
+  answerListUnchanged,
+  allAbsent,
+  createLookupHost,
+  LOOKUP_VIEWER,
+  lookupFailure,
+  lookupRow,
+  openLookupSessionFor,
+  signInLookupViewer,
+  type LookupReply,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
 
 /**
  * The route's focus sync with the question it waits on both real: a route that
@@ -110,6 +138,46 @@ const recordsStore = vi.hoisted(() => {
     get: () => records,
     set(next: ReadonlyArray<TestRecord>): void {
       records = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+});
+
+/** Whether the task's snapshot has loaded: the route reads it through the mocked selector. */
+const snapshotGate = vi.hoisted(() => {
+  let loaded = true;
+  const listeners = new Set<() => void>();
+  const publish = (next: boolean): void => {
+    loaded = next;
+    for (const listener of listeners) listener();
+  };
+  return {
+    get: () => loaded,
+    /** Holds the snapshot back until the returned release is called, as a slow host would. */
+    hold(): () => void {
+      publish(false);
+      return () => publish(true);
+    },
+    reset: () => publish(true),
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+});
+
+/** Whether the task's chat list has answered: the route reads it through the mocked selector. */
+const listAnswered = vi.hoisted(() => {
+  let answered = true;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => answered,
+    set(next: boolean): void {
+      answered = next;
       for (const listener of listeners) listener();
     },
     subscribe: (listener: () => void): (() => void) => {
@@ -187,7 +255,10 @@ vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
   useCanvasHostId: () => "host-1",
 }));
 
-vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-reactive-host-readiness")
+  >()),
   useReactiveHostReadiness: () => ({
     hostId: "host-1",
     isReady: true,
@@ -225,10 +296,12 @@ vi.mock("@/lib/epic-selectors", () => ({
   epicNodeRecency: () => ({}),
   useEpicArtifactRecords: (): ReadonlyArray<TestRecord> =>
     useSyncExternalStore(recordsStore.subscribe, recordsStore.get),
-  useEpicChatRecordListAuthoritative: () => true,
+  useEpicChatRecordListAuthoritative: () =>
+    useSyncExternalStore(listAnswered.subscribe, listAnswered.get),
   useEpicChatRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => null,
-  useEpicSnapshotLoaded: () => true,
+  useEpicSnapshotLoaded: () =>
+    useSyncExternalStore(snapshotGate.subscribe, snapshotGate.get),
   useEpicShown: () => true,
 }));
 
@@ -285,11 +358,14 @@ async function answerHandled(): Promise<void> {
   });
 }
 
+/** The request as the route's answer signal last saw it. */
+const seenRequest: { latest: RouteFocusRequest | null } = { latest: null };
+
 function RouteAnswerSignal(props: {
   readonly intent: EpicRouteFocusIntent;
 }): null {
   const { intent } = props;
-  const { asking } = useRouteFocusRequest({
+  const request = useRouteFocusRequest({
     epicId: intent.epicId,
     tabId: intent.tabId,
     focusArtifactId: intent.focusArtifactId,
@@ -299,6 +375,10 @@ function RouteAnswerSignal(props: {
     activeArtifactRef: null,
     boundHostId: null,
   });
+  const { asking } = request;
+  useEffect(() => {
+    seenRequest.latest = request;
+  }, [request]);
   useEffect(() => {
     if (!asking) routeAnswered.resolve();
   }, [asking]);
@@ -530,27 +610,58 @@ function mountWith(
   });
   handleHostIds.set(handle, HOST_ID);
   prepare(handle);
-  const routeAt = (at: EpicRouteFocusIntent): ReactNode => (
+  return mountHandle(intent, handle);
+}
+
+/** The route mounted over the open task's `handle`; returns its next navigation. */
+function mountHandle(
+  intent: EpicRouteFocusIntent,
+  handle: OpenEpicStoreHandle,
+): (next: EpicRouteFocusIntent) => void {
+  return mountSwappable(intent, handle).navigate;
+}
+
+/** The route mounted over `handle`, which can be navigated and, in place, handed another task handle. */
+function mountSwappable(
+  intent: EpicRouteFocusIntent,
+  handle: OpenEpicStoreHandle,
+): {
+  readonly navigate: (next: EpicRouteFocusIntent) => void;
+  readonly swap: (next: OpenEpicStoreHandle) => void;
+} {
+  let at = intent;
+  let held = handle;
+  const route = (): ReactNode => (
     <QueryClientProvider client={queryClient}>
-      <EpicSessionContext value={handle}>
+      <EpicSessionContext value={held}>
         <Route intent={at} />
       </EpicSessionContext>
     </QueryClientProvider>
   );
-  const view = render(routeAt(intent));
-  return (next) => {
-    view.rerender(routeAt(next));
+  const view = render(route());
+  return {
+    navigate: (next) => {
+      at = next;
+      view.rerender(route());
+    },
+    swap: (next) => {
+      held = next;
+      view.rerender(route());
+    },
   };
 }
 
 beforeEach(() => {
   routeAnswered = Promise.withResolvers<void>();
+  seenRequest.latest = null;
   mountedBodies.clear();
   tileLeaves.armed = null;
   beforePublication.armed = null;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, "Route");
   recordsStore.set([]);
+  snapshotGate.reset();
+  listAnswered.set(true);
   hostMocks.navigate.mockClear();
   toastError.mockClear();
   queryClient = new QueryClient({
@@ -580,6 +691,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   hostMocks.request.mockReset();
   vi.mocked(installChatOpenExpectation).mockReset();
@@ -1645,4 +1757,564 @@ describe("placing a published answer the viewer may no longer use", () => {
       expect(toastError).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("an answered agent whose chat the task stops listing, while it lists only unarchived chats", () => {
+  /** The task lists only unarchived chats and lists the answered one, as the open is decided on. */
+  function listOnlyUnarchived(handle: OpenEpicStoreHandle): void {
+    listTheChat(handle);
+    handle.store.setState({ chatListCoverage: "unarchived" });
+    getOpenEpicRegistry().acquire(EPIC_ID, () => handle);
+  }
+
+  /** The chat leaves the list: the task has no row of it and no removal fact, so it may be archived. */
+  function chatLeavesList(handle: OpenEpicStoreHandle | null): void {
+    handle?.store.setState({ chats: { allIds: [], byId: {} } });
+  }
+
+  afterEach(() => {
+    getOpenEpicRegistry().release(EPIC_ID, "discard", null);
+  });
+
+  it("opens nothing, and files no expectation, when the chat leaves the list between the answer and the route's filing", async () => {
+    let session: OpenEpicStoreHandle | null = null;
+    let left = false;
+    tileLeaves.armed = {
+      when: answerStatesExpectation,
+      happens: () => {
+        left = true;
+        chatLeavesList(session);
+      },
+    };
+    answerNow(agentAnswer(EPIC_ID));
+
+    mountWith(INTENT, (handle) => {
+      session = handle;
+      listOnlyUnarchived(handle);
+    });
+
+    await waitFor(() => {
+      expect(left).toBe(true);
+    });
+    await answerHandled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(openTiles()).toEqual([]);
+    expect(expectationOfTheChat()).toBeNull();
+  });
+
+  it("places nothing, and takes back what it filed, when the chat leaves the list between the filing and the placement", async () => {
+    let session: OpenEpicStoreHandle | null = null;
+    answerNow(agentAnswer(EPIC_ID));
+    const install = vi.mocked(installChatOpenExpectation);
+    const file = install.getMockImplementation();
+    if (file === undefined) throw new Error("the install has no real body");
+    install.mockImplementationOnce((address, expected, askedText) => {
+      const filed = file(address, expected, askedText);
+      chatLeavesList(session);
+      return filed;
+    });
+
+    mountWith(INTENT, (handle) => {
+      session = handle;
+      listOnlyUnarchived(handle);
+    });
+
+    await waitFor(() => {
+      expect(installChatOpenExpectation).toHaveBeenCalled();
+    });
+    await answerHandled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(openTiles()).toEqual([]);
+    expect(expectationOfTheChat()).toBeNull();
+  });
+
+  it("places nothing for a request the person retired, and says nothing, when another owner's record of the chat comes and goes on the same URL and timestamp", async () => {
+    let session: OpenEpicStoreHandle | null = null;
+    const viewer = useAuthStore.getState().contextMetadata?.userId ?? "";
+    const otherOwnersRecord: ChatRecordRefRow = {
+      chatId: CHAT_ID,
+      ownerUserId: "owner-key-other",
+      originHostId: HOST_ID,
+      title: "Fix the build",
+      publicId: PUBLIC_ID,
+      pendingMove: false,
+      ownerEpoch: 0,
+      runSettingsSummary: null,
+    };
+    recordsStore.set([
+      {
+        id: BYSTANDER_ID,
+        parentId: null,
+        name: "Bystander",
+        type: "spec",
+        hostId: HOST_ID,
+      },
+    ]);
+    useEpicCanvasStore.getState().openTileInTab(
+      TAB_ID,
+      makeOpenableNodeRef({
+        id: BYSTANDER_ID,
+        instanceId: "inst-bystander",
+        type: "spec",
+        name: "Bystander",
+        hostId: HOST_ID,
+      }),
+    );
+    const release = holdAnswer(agentAnswer(EPIC_ID));
+    const navigate = mountWith(INTENT, (handle) => {
+      session = handle;
+      listOnlyUnarchived(handle);
+    });
+    await waitFor(() => {
+      expect(hostMocks.request).toHaveBeenCalledTimes(1);
+    });
+
+    // The person closes the only other tile; the URL does not change.
+    act(() => {
+      closeTileIn(TAB_ID, "inst-bystander");
+      recordsStore.set([]);
+      markExplicitNestedFocusIntent(EPIC_ID, TAB_ID);
+    });
+    release();
+    await waitFor(() => {
+      expect(seenRequest.latest?.agentTarget).toMatchObject({ id: CHAT_ID });
+    });
+    await answerHandled();
+    expect(openTiles()).toEqual([]);
+
+    // A plain address collision: another owner's record under the chat's id.
+    act(() => {
+      session?.store
+        .getState()
+        .applyChatRecordRefs([otherOwnersRecord], null, true, viewer);
+    });
+    expect(openTiles()).toEqual([]);
+
+    act(() => {
+      session?.store.getState().applyChatRecordRefs([], null, true, viewer);
+    });
+    expect(seenRequest.latest?.agentTarget).toMatchObject({ id: CHAT_ID });
+    expect(openTiles()).toEqual([]);
+    expect(toastError).not.toHaveBeenCalled();
+    expect(expectationOfTheChat()).toBeNull();
+    expect(hostMocks.request).toHaveBeenCalledTimes(1);
+
+    // Control: a genuine later request for the same agent is served.
+    navigate({ ...INTENT, focusedAt: 2 });
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+    });
+  });
+});
+
+describe("an optional focus of a chat id the task does not hold, while it lists only unarchived chats", () => {
+  const BARE_INTENT: EpicRouteFocusIntent = {
+    ...INTENT,
+    focusedAt: 9_000,
+    focusArtifactId: CHAT_ID,
+    focusAgentPublicId: undefined,
+  };
+
+  function chatRecord(hostId: string): TestRecord {
+    return {
+      id: CHAT_ID,
+      parentId: null,
+      name: "Fix the build",
+      type: "chat",
+      hostId,
+    };
+  }
+
+  /** The requested id as a record the task's list supplies, which a landing does not prefer to the bystander. */
+  function listedChat(): TestRecord {
+    return {
+      id: CHAT_ID,
+      parentId: null,
+      name: "Fix the build",
+      type: "spec",
+      hostId: HOST_ID,
+    };
+  }
+
+  /** A chat of the task the landing opens once the request is over. */
+  function bystander(): TestRecord {
+    return {
+      id: BYSTANDER_ID,
+      parentId: null,
+      name: "Bystander",
+      type: "spec",
+      hostId: HOST_ID,
+    };
+  }
+
+  function bareRequest(): string {
+    const identity = nestedFocusRequestIdentity(BARE_INTENT);
+    if (identity === null) throw new Error("the intent names no request");
+    return identity;
+  }
+
+  /** The route over a task for the viewer, whose reads by id `answer` serves, for a request bound to `boundHostId`. */
+  function mountOptional(
+    answer: () => LookupReply | Promise<LookupReply>,
+    boundHostId: string | null,
+  ) {
+    signInLookupViewer(LOOKUP_VIEWER);
+    markOptionalFocusRequest(
+      { epicId: EPIC_ID, artifactId: CHAT_ID, focusedAt: 9_000 },
+      boundHostId,
+    );
+    const task = openLookupSessionFor(EPIC_ID);
+    task.store.setState({ chatRecordListAuthoritative: true });
+    handleHostIds.set(task, HOST_ID);
+    const host = createLookupHost(17, LOOKUP_VIEWER);
+    host.answer = answer;
+    const detach = attachChatLookupTransport(task.store, host.transport);
+    const { navigate, swap } = mountSwappable(BARE_INTENT, task);
+    onTestFinished(() => {
+      detach();
+      task.dispose();
+      host.queryClient.clear();
+    });
+    return { task, host, navigate, swap };
+  }
+
+  /** The task's projection of the chat, as the route's own records follow it. */
+  function followProjection(
+    task: OpenedStoreForTest,
+    record: TestRecord,
+  ): void {
+    const follow = task.store.subscribe((state) => {
+      if (Object.hasOwn(state.chats.byId, CHAT_ID)) {
+        act(() => {
+          recordsStore.set([bystander(), record]);
+        });
+      }
+    });
+    onTestFinished(follow);
+  }
+
+  function archivedChatRow(originHostId: string): LookupReply {
+    return {
+      kind: "rows",
+      chats: [
+        lookupRow(CHAT_ID, {
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId,
+          title: "Fix the build",
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      absent: [],
+      notChat: [],
+    };
+  }
+
+  it("waits for the read by id and for the task's projection of the chat, and opens the chat once the task holds it", async () => {
+    recordsStore.set([bystander()]);
+    const gate = Promise.withResolvers<LookupReply>();
+    const { task, host } = mountOptional(() => gate.promise, null);
+    // The route's records are the task's own: the chat is among them as soon
+    // as the task's projection holds it, and not before.
+    const follow = task.store.subscribe((state) => {
+      if (Object.hasOwn(state.chats.byId, CHAT_ID)) {
+        act(() => {
+          recordsStore.set([chatRecord(HOST_ID), bystander()]);
+        });
+      }
+    });
+    onTestFinished(follow);
+    await waitFor(() => {
+      expect(host.requests).toEqual([[CHAT_ID]]);
+    });
+    expect(openTiles()).toEqual([]);
+
+    gate.resolve({
+      kind: "rows",
+      chats: [
+        lookupRow(CHAT_ID, {
+          ownerUserId: LOOKUP_VIEWER,
+          originHostId: HOST_ID,
+          title: "Fix the build",
+          archived: true,
+          archivedAt: 5,
+        }),
+      ],
+      absent: [],
+      notChat: [],
+    });
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+    });
+  });
+
+  it("is over once the host answers it has no chat of the id, so the landing goes on without it", async () => {
+    recordsStore.set([bystander()]);
+    const { task, host } = mountOptional(() => allAbsent([CHAT_ID]), null);
+
+    await waitFor(() => {
+      expect(chatLookupVerdict(task.store, CHAT_ID)).toBe("gone");
+    });
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
+    });
+    expect(host.requests).toEqual([[CHAT_ID]]);
+  });
+
+  it("reads the chat once for the request: after the read fails, a list that answers again asks nothing more", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    recordsStore.set([bystander()]);
+    const { task, host } = mountOptional(() => {
+      throw lookupFailure("RPC_ERROR");
+    }, null);
+
+    await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    await vi.advanceTimersByTimeAsync(31_000);
+    await vi.advanceTimersByTimeAsync(31_000);
+    const requested = host.requests.length;
+    expect(requested).toBeGreaterThan(0);
+    answerListUnchanged(task.store);
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    expect(host.requests).toHaveLength(requested);
+    expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
+  });
+
+  it("does not drop a request bound to another host the moment a retraction of another copy of the id arrives, and is over at the wait", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    recordsStore.set([bystander()]);
+    const { task } = mountOptional(
+      () => new Promise<LookupReply>(() => undefined),
+      "host-other",
+    );
+    task.store.setState({
+      chatRetractions: {
+        [CHAT_ID]: { [HOST_ID]: { [LOOKUP_VIEWER]: "deleted" } },
+      },
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS - 1);
+    });
+    expect(openTiles()).toEqual([]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    vi.useRealTimers();
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
+    });
+  });
+
+  it("sends a fresh read, and does not drop the request, for a second notification of the chat after its first batch of reads was exhausted and a list answer released it, and lands on the chat once the read brings it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    recordsStore.set([bystander()]);
+    const second = Promise.withResolvers<LookupReply>();
+    let failing = true;
+    const { task, host, navigate } = mountOptional(() => {
+      if (failing) throw lookupFailure("RPC_ERROR");
+      return second.promise;
+    }, HOST_ID);
+    followProjection(task, chatRecord(HOST_ID));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    vi.useRealTimers();
+    expect(chatLookupVerdict(task.store, CHAT_ID)).toBe("failed");
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
+    });
+    failing = false;
+    answerListUnchanged(task.store);
+    const readsBefore = host.requests.length;
+
+    markOptionalFocusRequest(
+      { epicId: EPIC_ID, artifactId: CHAT_ID, focusedAt: 9_500 },
+      HOST_ID,
+    );
+    navigate({ ...BARE_INTENT, focusedAt: 9_500 });
+
+    await waitFor(() => {
+      expect(host.requests.length).toBeGreaterThan(readsBefore);
+    });
+    expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
+    second.resolve(archivedChatRow(HOST_ID));
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toContain(CHAT_ID);
+    });
+  });
+
+  it("reads afresh when the person comes back to the notification's own entry after choosing a tile, though the first visit's read ran past the wait: the chat opens", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    recordsStore.set([bystander()]);
+    const gate = Promise.withResolvers<LookupReply>();
+    const { task } = mountOptional(() => gate.promise, null);
+    followProjection(task, listedChat());
+    act(() => {
+      markExplicitNestedFocusIntent(EPIC_ID, TAB_ID);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    vi.useRealTimers();
+    gate.resolve(archivedChatRow(HOST_ID));
+    await waitFor(() => {
+      expect(Object.hasOwn(task.store.getState().chats.byId, CHAT_ID)).toBe(
+        true,
+      );
+    });
+
+    act(() => {
+      markReturnedToNestedFocusRequest(EPIC_ID, TAB_ID, bareRequest());
+    });
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toContain(CHAT_ID);
+    });
+  });
+
+  it("reads afresh when Back returns to the notification after another request that held its chat with no read, though the first visit's read ran past the wait and is still out: the chat opens once that read brings it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const HELD_ID = "chat-held-y";
+    const heldRecord: TestRecord = {
+      id: HELD_ID,
+      parentId: null,
+      name: "Held",
+      type: "chat",
+      hostId: HOST_ID,
+    };
+    recordsStore.set([bystander()]);
+    const gate = Promise.withResolvers<LookupReply>();
+    const { task, host, navigate } = mountOptional(() => gate.promise, null);
+    const follow = task.store.subscribe((state) => {
+      if (Object.hasOwn(state.chats.byId, CHAT_ID)) {
+        act(() => {
+          recordsStore.set([bystander(), heldRecord, listedChat()]);
+        });
+      }
+    });
+    onTestFinished(follow);
+    act(() => {
+      markExplicitNestedFocusIntent(EPIC_ID, TAB_ID);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    vi.useRealTimers();
+    task.store
+      .getState()
+      .applyChatRecords(
+        [lookupRow(HELD_ID, { ownerUserId: LOOKUP_VIEWER })],
+        null,
+      );
+    recordsStore.set([bystander(), heldRecord]);
+    markOptionalFocusRequest(
+      { epicId: EPIC_ID, artifactId: HELD_ID, focusedAt: 9_100 },
+      null,
+    );
+    navigate({ ...BARE_INTENT, focusArtifactId: HELD_ID, focusedAt: 9_100 });
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toContain(HELD_ID);
+    });
+    expect(host.requests).toEqual([[CHAT_ID]]);
+
+    const history = createMemoryHistory({
+      initialEntries: [
+        `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=${CHAT_ID}&focusedAt=9000`,
+        `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=${HELD_ID}&focusedAt=9100`,
+      ],
+      initialIndex: 1,
+    });
+    const unobserve = observeNestedFocusTraversals(history);
+    onTestFinished(unobserve);
+    act(() => {
+      history.back();
+    });
+    navigate(BARE_INTENT);
+
+    expect(openTiles().map((tile) => tile.id)).not.toContain(CHAT_ID);
+    gate.resolve(archivedChatRow(HOST_ID));
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toContain(CHAT_ID);
+    });
+    expect(host.requests).toEqual([[CHAT_ID]]);
+  });
+
+  it("starts again from a replacement store's own coverage: a notification read on a partial store runs no wait against a store that lists every chat, and focuses the chat once that list supplies it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    recordsStore.set([bystander()]);
+    const { host, swap } = mountOptional(
+      () => new Promise<LookupReply>(() => undefined),
+      null,
+    );
+    const whole = openLookupSessionFor(EPIC_ID);
+    onTestFinished(() => {
+      whole.dispose();
+    });
+    whole.store.setState({ chatListCoverage: "whole" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(host.requests).toEqual([[CHAT_ID]]);
+    listAnswered.set(false);
+
+    swap(whole);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS + 1);
+    });
+    vi.useRealTimers();
+    act(() => {
+      recordsStore.set([bystander(), listedChat()]);
+      listAnswered.set(true);
+    });
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toContain(CHAT_ID);
+    });
+    expect(host.requests).toEqual([[CHAT_ID]]);
+  });
+
+  it("stays over when the read that outran the wait brings the chat before the task's snapshot loads: the tab lands as it would have without the request", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    recordsStore.set([bystander()]);
+    const releaseSnapshot = snapshotGate.hold();
+    const gate = Promise.withResolvers<LookupReply>();
+    const { task, host } = mountOptional(() => gate.promise, null);
+    followProjection(task, chatRecord(HOST_ID));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    vi.useRealTimers();
+    expect(host.requests).toEqual([[CHAT_ID]]);
+    expect(openTiles()).toEqual([]);
+
+    gate.resolve(archivedChatRow("host-elsewhere"));
+    await waitFor(() => {
+      expect(Object.hasOwn(task.store.getState().chats.byId, CHAT_ID)).toBe(
+        true,
+      );
+    });
+    act(() => {
+      releaseSnapshot();
+    });
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([BYSTANDER_ID]);
+    });
+  });
 });

@@ -1,3 +1,5 @@
+import { epicPreviewArchivedBotsV10 } from "@traycer/protocol/host/epic/archived-bot-preview";
+import { epicPreviewArchivedThreadsV10 } from "@traycer/protocol/host/epic/archived-thread-preview";
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
@@ -1064,6 +1066,10 @@ import {
   epicListChatRecordsV115,
   epicListChatRecordsUpgradeV115ToV116,
   epicListChatRecordsV116,
+  epicListChatRecordsUpgradeV116ToV117,
+  epicListChatRecordsV117,
+  epicListChatRecordsUpgradeV117ToV118,
+  epicListChatRecordsV118,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsUpgradeV10ToV11,
@@ -1084,6 +1090,8 @@ import {
   epicListCloudChatsUpgradeV14ToV15,
   epicListCloudChatsV16,
   epicListCloudChatsUpgradeV15ToV16,
+  epicListCloudChatsV17,
+  epicListCloudChatsUpgradeV16ToV17,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
@@ -1400,6 +1408,7 @@ import {
   hostNotificationsIndicatorStateV10,
   hostNotificationsIndicatorStateV11,
   hostNotificationsIndicatorStateV12,
+  hostNotificationsTaskIndicatorChatsV10,
   hostNotificationsIndicatorStateV13,
   hostNotificationsListUpgradeV10ToV20,
   hostNotificationsListUpgradeV20ToV21,
@@ -11462,9 +11471,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // known. @1.5 adds positive evidence of writing without a known time. @1.6
   // adds optional `ownVisibility` per row and `sharingDefault` beside them; a
   // @1.5 peer's answer upgrades with both absent, a server that does not say.
+  // @1.7 adds the request's archive filter, an optional key an older host's
+  // schema strips; rows are unchanged from @1.6.
   "epic.listCloudChats": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         3: {
           contract: epicListCloudChatsV13,
@@ -11483,6 +11494,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListCloudChatsV16,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV15ToV16,
           // No `responseGrowthProjectionGated`: zod strips both keys for a 1.5 peer.
+        },
+        7: {
+          contract: epicListCloudChatsV17,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV16ToV17,
         },
       },
       downgradePathsFromLatest: {},
@@ -11672,82 +11687,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         0: {
           contract: epicChatReplicaReadV10,
           upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  // The store-backed chat RECORD channel (chat-sync-v2 ticket 49). Optional and
-  // host-LOCAL for the same reason as the two above: it answers out of this
-  // host's own chat registry, which is the only place those rows exist.
-  // @1.7 is the only installed minor. It adds `pendingMove` to each row, and
-  // @1.0-@1.6 are retired with it: every client at compatibility epoch 4
-  // speaks @1.7, a client below that epoch is refused before it reaches this
-  // method, and an older minor would serve a terminal agent's pending row as
-  // a chat it could open.
-  // @1.8 says on each row the chat's public id when the host knows it
-  // (`publicId`, required and nullable); a @1.7 peer's rows upgrade with null.
-  // @1.10 says on each row what the chat is as a bot (appearance, thread
-  // origin, its kind), optional added keys; a @1.9 peer's rows upgrade
-  // unchanged. @1.11 adds the bot's description and @1.12 the external
-  // conversation of a thread, each an optional added key. @1.13 adds each
-  // row's transfer watermark; a @1.12 peer's rows upgrade with `null`, which
-  // the app records nothing from. @1.14 adds `firstMessageAt`, an optional
-  // key; a @1.13 peer's rows upgrade with it absent, which reads as written.
-  // @1.15 adds positive evidence of writing without a known time.
-  // @1.16 says on each row what the chat's parent is (`parentKind`,
-  // required); a @1.15 peer's rows upgrade with `unconfirmed`.
-  "epic.listChatRecords": {
-    1: {
-      latestMinor: 16,
-      versions: {
-        7: {
-          contract: epicListChatRecordsV17,
-          upgradeFromPreviousVersion: null,
-        },
-        8: {
-          contract: epicListChatRecordsV18,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV17ToV18,
-          // No `responseGrowthProjectionGated`: zod strips `publicId` for a 1.7 peer.
-        },
-        9: {
-          contract: epicListChatRecordsV19,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV18ToV19,
-        },
-        10: {
-          contract: epicListChatRecordsV110,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV19ToV110,
-          // No `responseGrowthProjectionGated`: zod strips the optional bot facts for a 1.9 peer.
-        },
-        11: {
-          contract: epicListChatRecordsV111,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV110ToV111,
-          // No `responseGrowthProjectionGated`: zod strips the optional description for a 1.10 peer.
-        },
-        12: {
-          contract: epicListChatRecordsV112,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV111ToV112,
-          // No `responseGrowthProjectionGated`: zod strips the optional external conversation for a 1.11 peer.
-        },
-        13: {
-          contract: epicListChatRecordsV113,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
-          // No `responseGrowthProjectionGated`: zod strips the watermark for a 1.12 peer.
-        },
-        14: {
-          contract: epicListChatRecordsV114,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV113ToV114,
-          // No `responseGrowthProjectionGated`: zod strips `firstMessageAt` for a 1.13 peer.
-        },
-        15: {
-          contract: epicListChatRecordsV115,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV114ToV115,
-        },
-        16: {
-          contract: epicListChatRecordsV116,
-          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV115ToV116,
-          // No `responseGrowthProjectionGated`: zod strips the parent kind for a 1.15 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -13790,6 +13729,19 @@ const HOST_RPC_NOTIFICATION_METHODS = {
           contract: hostNotificationsIndicatorStateV13,
           upgradeFromPreviousVersion:
             hostNotificationsIndicatorStateUpgradeV12ToV13,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.notifications.taskIndicatorChats": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostNotificationsTaskIndicatorChatsV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -16026,6 +15978,131 @@ const HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION = {
 } as const;
 
 /**
+ * A sixth cut for the TS7056 declaration-emit reason given on
+ * `HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION`: the base literal crossed the
+ * ceiling when `epic.listChatRecords` gained its selects. These are that
+ * method and the archive previews beside it.
+ */
+const HOST_RPC_CHAT_RECORDS_REGISTRY_DEFINITION = {
+  // The store-backed chat RECORD channel (chat-sync-v2 ticket 49). Optional and
+  // host-LOCAL, because it answers out of this host's own chat registry, which
+  // is the only place those rows exist.
+  // @1.7 is the only installed minor. It adds `pendingMove` to each row, and
+  // @1.0-@1.6 are retired with it: every client at compatibility epoch 4
+  // speaks @1.7, a client below that epoch is refused before it reaches this
+  // method, and an older minor would serve a terminal agent's pending row as
+  // a chat it could open.
+  // @1.8 says on each row the chat's public id when the host knows it
+  // (`publicId`, required and nullable); a @1.7 peer's rows upgrade with null.
+  // @1.10 says on each row what the chat is as a bot (appearance, thread
+  // origin, its kind), optional added keys; a @1.9 peer's rows upgrade
+  // unchanged. @1.11 adds the bot's description and @1.12 the external
+  // conversation of a thread, each an optional added key. @1.13 adds each
+  // row's transfer watermark; a @1.12 peer's rows upgrade with `null`, which
+  // the app records nothing from. @1.14 adds `firstMessageAt`, an optional
+  // key; a @1.13 peer's rows upgrade with it absent, which reads as written.
+  // @1.15 adds positive evidence of writing without a known time.
+  // @1.16 says on each row what the chat's parent is (`parentKind`,
+  // required); a @1.15 peer's rows upgrade with `unconfirmed`.
+  // @1.17 adds the request's `select` and a reply arm for each select. @1.18
+  // adds a coverage preference that reuses the whole and unarchived reply arms.
+  "epic.listChatRecords": {
+    1: {
+      latestMinor: 18,
+      versions: {
+        7: {
+          contract: epicListChatRecordsV17,
+          upgradeFromPreviousVersion: null,
+        },
+        8: {
+          contract: epicListChatRecordsV18,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV17ToV18,
+          // No `responseGrowthProjectionGated`: zod strips `publicId` for a 1.7 peer.
+        },
+        9: {
+          contract: epicListChatRecordsV19,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV18ToV19,
+        },
+        10: {
+          contract: epicListChatRecordsV110,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV19ToV110,
+          // No `responseGrowthProjectionGated`: zod strips the optional bot facts for a 1.9 peer.
+        },
+        11: {
+          contract: epicListChatRecordsV111,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV110ToV111,
+          // No `responseGrowthProjectionGated`: zod strips the optional description for a 1.10 peer.
+        },
+        12: {
+          contract: epicListChatRecordsV112,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV111ToV112,
+          // No `responseGrowthProjectionGated`: zod strips the optional external conversation for a 1.11 peer.
+        },
+        13: {
+          contract: epicListChatRecordsV113,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV112ToV113,
+          // No `responseGrowthProjectionGated`: zod strips the watermark for a 1.12 peer.
+        },
+        14: {
+          contract: epicListChatRecordsV114,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV113ToV114,
+          // No `responseGrowthProjectionGated`: zod strips `firstMessageAt` for a 1.13 peer.
+        },
+        15: {
+          contract: epicListChatRecordsV115,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV114ToV115,
+        },
+        16: {
+          contract: epicListChatRecordsV116,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV115ToV116,
+          // No `responseGrowthProjectionGated`: zod strips the parent kind for a 1.15 peer.
+        },
+        17: {
+          contract: epicListChatRecordsV117,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV116ToV117,
+          // The added arms answer a request carrying `select`, which only a
+          // 1.17 caller can send: an older caller's request upgrades with none,
+          // and is answered `snapshot` or `unchanged`.
+          responseGrowthProjectionGated: true,
+        },
+        18: {
+          contract: epicListChatRecordsV118,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV117ToV118,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.previewArchivedBots": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicPreviewArchivedBotsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.previewArchivedThreads": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicPreviewArchivedThreadsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+} as const;
+
+/**
  * A fifth cut for the TS7056 declaration-emit reason given on
  * `HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION`: the base literal crossed the
  * ceiling when the task dashboard opened `@2` lines. These are the task and
@@ -16738,6 +16815,19 @@ type HostRpcNotificationMethodMap = {
       readonly downgradePathsFromLatest: Record<never, never>;
     };
   };
+  readonly "host.notifications.taskIndicatorChats": {
+    readonly degrade: { readonly kind: "unsupported" };
+    readonly 1: {
+      readonly latestMinor: 0;
+      readonly versions: {
+        readonly 0: {
+          readonly contract: typeof hostNotificationsTaskIndicatorChatsV10;
+          readonly upgradeFromPreviousVersion: null;
+        };
+      };
+      readonly downgradePathsFromLatest: Record<never, never>;
+    };
+  };
 };
 
 // A duplicate method would let the last spread silently override an earlier
@@ -16765,6 +16855,20 @@ type HostRpcDashboardMethods = typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION &
   typeof HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION;
 
 type DuplicateHostRpcMethodNames =
+  | Extract<
+      keyof typeof HOST_RPC_CHAT_RECORDS_REGISTRY_DEFINITION,
+      | keyof HostRpcDashboardMethods
+      | keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION
+      | keyof HostRpcEnvironmentRedesignMethods
+      | keyof HostRpcEnvironmentMethods
+      | keyof HostRpcBaseMethods
+      | keyof typeof HOST_RPC_PROVIDERS_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_EDITING_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_DRAFTS_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_NOTIFICATION_METHODS
+      | keyof typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION
+      | keyof typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION
+    >
   | Extract<
       keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
       | keyof typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION
@@ -16909,6 +17013,7 @@ type HostRpcRegistryDefinition = HostRpcBaseMethods &
   typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION &
   typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION &
   HostRpcDashboardMethods &
+  typeof HOST_RPC_CHAT_RECORDS_REGISTRY_DEFINITION &
   HostRpcNotificationMethodMap &
   Record<AssertNever<DuplicateHostRpcMethodNames>, never>;
 
@@ -16926,6 +17031,7 @@ const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
   ...HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
   ...HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION,
+  ...HOST_RPC_CHAT_RECORDS_REGISTRY_DEFINITION,
   ...HOST_RPC_NOTIFICATION_METHODS,
 };
 

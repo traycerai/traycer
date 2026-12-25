@@ -12,6 +12,7 @@ import { chatRow } from "@/components/task-bots/chat-rows";
 import { revealChatInTaskPanel } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
+import { TaskPanelScrollerContext } from "@/components/task-bots/task-panel/task-rail-context";
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import {
   createNotificationIndicatorsStore,
@@ -51,7 +52,15 @@ const ARCHIVED_BOT_IDS = Array.from(
   (_, index) => `task-panel-resize-archived-${String(index).padStart(3, "0")}`,
 );
 const NOW = Date.now();
-const LIVE = new URLSearchParams(window.location.search).get("live") === "1";
+const SEARCH = new URLSearchParams(window.location.search);
+const LIVE = SEARCH.get("live") === "1";
+// The first archived bot carries archived threads, to page them by the button.
+const WITH_THREADS = SEARCH.get("threads") === "1";
+const THREAD_BOT_ID = ARCHIVED_BOT_IDS[0];
+const THREAD_IDS = Array.from(
+  { length: WITH_THREADS ? 8 : 0 },
+  (_, index) => `task-panel-resize-thread-${String(index).padStart(3, "0")}`,
+);
 const LIVE_BOT_IDS = Array.from(
   { length: 120 },
   (_, index) => `task-panel-resize-live-${String(index).padStart(3, "0")}`,
@@ -117,25 +126,41 @@ const SESSION = openFixtureSession({
   context: makeMeta(),
 });
 handleHostIds.set(SESSION, HOST_ID);
+const THREADS = THREAD_IDS.map((id, index) =>
+  chatProjection(id, {
+    title: `Archived thread ${String(index).padStart(3, "0")}`,
+    chatKind: "thread",
+    threadOf: THREAD_BOT_ID,
+    hostId: HOST_ID,
+    userId: "task-panel-resize-owner",
+    createdAt: NOW - 100_000 + index,
+    updatedAt: NOW - 50_000 + index,
+    archivedAt: NOW - 30_000,
+  }),
+);
 SESSION.store.setState({
   chats: {
-    allIds: LIVE ? LIVE_BOT_IDS : ARCHIVED_BOT_IDS,
-    byId: Object.fromEntries(
-      (LIVE ? LIVE_BOT_IDS : ARCHIVED_BOT_IDS).map((id, index) => [
-        id,
-        chatProjection(id, {
-          title: LIVE
-            ? `Bot ${String(index).padStart(3, "0")}`
-            : archivedTitle(index),
-          chatKind: "bot",
-          hostId: HOST_ID,
-          userId: "task-panel-resize-owner",
-          createdAt: NOW - 120_000 + index,
-          updatedAt: NOW - 60_000 + index,
-          archivedAt: LIVE ? null : NOW - 30_000,
-        }),
-      ]),
-    ),
+    allIds: [...(LIVE ? LIVE_BOT_IDS : ARCHIVED_BOT_IDS), ...THREAD_IDS],
+    byId: Object.fromEntries([
+      ...THREADS.map((thread) => [thread.id, thread] as const),
+      ...(LIVE ? LIVE_BOT_IDS : ARCHIVED_BOT_IDS).map(
+        (id, index) =>
+          [
+            id,
+            chatProjection(id, {
+              title: LIVE
+                ? `Bot ${String(index).padStart(3, "0")}`
+                : archivedTitle(index),
+              chatKind: "bot",
+              hostId: HOST_ID,
+              userId: "task-panel-resize-owner",
+              createdAt: NOW - 120_000 + index,
+              updatedAt: NOW - 60_000 + index,
+              archivedAt: LIVE ? null : NOW - 30_000,
+            }),
+          ] as const,
+      ),
+    ]),
   },
 });
 useLeftPanelStore
@@ -209,6 +234,7 @@ function LiveBots(): ReactNode {
 
 export function TaskPanelBotsResizeFixture(): ReactNode {
   const [suspended, setSuspended] = useState(false);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     window.__botsResizeSuspense = {
       suspend: () => setSuspended(true),
@@ -246,26 +272,31 @@ export function TaskPanelBotsResizeFixture(): ReactNode {
               <EpicViewTabContext value={TAB_ID}>
                 <main className="bg-canvas p-4 text-canvas-foreground">
                   <div
+                    ref={setScroller}
                     data-testid="task-panel-bots-scrollport"
                     className="min-h-0 overflow-y-auto px-2 pt-1.5 pb-2"
                     style={{ height: 460, overflowY: "auto", width: 320 }}
                   >
-                    <Suspense
-                      fallback={<div data-testid="suspended-bots">Loading</div>}
-                    >
-                      <SuspendList active={suspended} />
-                      {LIVE ? (
-                        <LiveBots />
-                      ) : (
-                        <TaskPanelBotsTab
-                          epicId={EPIC_ID}
-                          tabId={TAB_ID}
-                          sessionHostId={HOST_ID}
-                          bots={[]}
-                          frontBotId={null}
-                        />
-                      )}
-                    </Suspense>
+                    <TaskPanelScrollerContext value={scroller}>
+                      <Suspense
+                        fallback={
+                          <div data-testid="suspended-bots">Loading</div>
+                        }
+                      >
+                        <SuspendList active={suspended} />
+                        {LIVE ? (
+                          <LiveBots />
+                        ) : (
+                          <TaskPanelBotsTab
+                            epicId={EPIC_ID}
+                            tabId={TAB_ID}
+                            sessionHostId={HOST_ID}
+                            bots={[]}
+                            frontBotId={null}
+                          />
+                        )}
+                      </Suspense>
+                    </TaskPanelScrollerContext>
                   </div>
                 </main>
               </EpicViewTabContext>

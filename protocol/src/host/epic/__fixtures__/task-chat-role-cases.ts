@@ -94,6 +94,13 @@ export const TASK_CHAT_ROLE_CASES: ReadonlyArray<TaskChatRoleCase> = [
     role: "thread",
   },
   {
+    name: "an unlabelled thread under a parent the task does not show",
+    isThread: true,
+    parent: "not-shown",
+    chatKind: null,
+    role: "thread",
+  },
+  {
     name: "a chat on an artifact",
     isThread: false,
     parent: "artifact",

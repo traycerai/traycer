@@ -1616,6 +1616,53 @@ describe("<TestEpicSessionTab />", () => {
     expect(handle.store.getState().lastFocusedArtifactId).toBe("own-art");
   });
 
+  it("starts the session that replaces a re-pointed one with no absent chat ids", async () => {
+    const fixture = openLaneFixture();
+    const seenHandles: OpenEpicStoreHandle[] = [];
+    const tab = () => (
+      <TestEpicSessionTab epicId="fixture-epic" tabId="fixture-epic">
+        <HandleProbe
+          onHandle={(handle) => {
+            seenHandles.push(handle);
+          }}
+        />
+      </TestEpicSessionTab>
+    );
+    const view = render(tab());
+    await waitFor(() => expect(fixture.opens.state).toBe(1));
+    fixture.openLaneStreams(0);
+    fixture.deliverLaneSnapshots(0);
+    await waitFor(() => {
+      expect(seenHandles.at(-1)?.store.getState().snapshotLoaded).toBe(true);
+    });
+    const firstHandle = seenHandles.at(-1);
+    if (firstHandle === undefined) {
+      throw new Error("expected initial handle");
+    }
+    act(() => {
+      firstHandle.store.setState({
+        chatListCoverage: "unarchived",
+        absentIds: new Set(["absent-chat"]),
+      });
+    });
+
+    act(() => {
+      hostState.id = "host-b";
+      view.rerender(tab());
+    });
+    await waitFor(() => expect(fixture.opens.state).toBe(2));
+    expect([...firstHandle.store.getState().absentIds]).toEqual([
+      "absent-chat",
+    ]);
+    fixture.openLaneStreams(1);
+    fixture.deliverLaneSnapshots(1);
+    await waitFor(() => {
+      expect(seenHandles.at(-1)).not.toBe(firstHandle);
+    });
+
+    expect(seenHandles.at(-1)?.store.getState().absentIds.size).toBe(0);
+  });
+
   it("addresses a re-point candidate's lane unary to the host it was CONSTRUCTED against, not the still-mounted session's host", async () => {
     const fixture = createEpicSessionFixture();
     try {

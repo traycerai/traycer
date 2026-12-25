@@ -35,6 +35,8 @@ export function stubCore(
     enqueueWriteCommand: () => Promise.resolve({ outcome: "refused" as const }),
     adoptReplacementWrites: () => false,
     readPendingChatCreations: () => [],
+    applyScopedChatRecords: () => null,
+    settleScopedChatRefresh: () => [],
     dispose: () => {},
   };
   return { ...base, ...overrides };

@@ -225,6 +225,7 @@ describe("useMovedChatPlacements", () => {
         listedHarnessId: null,
         runSettingsSummary: null,
         deltaSeq: null,
+        readById: null,
       },
       fresh: {
         chatId: "chat-a",
@@ -237,6 +238,7 @@ describe("useMovedChatPlacements", () => {
         listedHarnessId: null,
         runSettingsSummary: null,
         deltaSeq: 1,
+        readById: null,
       },
     };
     const owners = {
@@ -301,6 +303,7 @@ describe("useMovedChatPlacements", () => {
         listedHarnessId: null,
         runSettingsSummary: null,
         deltaSeq: null,
+        readById: null,
       },
       ownerStaying: {
         chatId: "chat-a",
@@ -313,6 +316,7 @@ describe("useMovedChatPlacements", () => {
         listedHarnessId: null,
         runSettingsSummary: null,
         deltaSeq: 2,
+        readById: null,
       },
       movedTarget: {
         chatId: "chat-a",
@@ -325,6 +329,7 @@ describe("useMovedChatPlacements", () => {
         listedHarnessId: null,
         runSettingsSummary: null,
         deltaSeq: 1,
+        readById: null,
       },
     };
     harness.chatRecordRefsRemovedAt = {
@@ -378,6 +383,7 @@ describe("useMovedChatPlacements", () => {
         listedHarnessId: null,
         runSettingsSummary: null,
         deltaSeq: null,
+        readById: null,
       },
       stayingOtherOwner: {
         chatId: "chat-a",
@@ -390,6 +396,7 @@ describe("useMovedChatPlacements", () => {
         listedHarnessId: null,
         runSettingsSummary: null,
         deltaSeq: 2,
+        readById: null,
       },
       movedContinuation: {
         chatId: "chat-a",
@@ -402,6 +409,7 @@ describe("useMovedChatPlacements", () => {
         listedHarnessId: null,
         runSettingsSummary: null,
         deltaSeq: 1,
+        readById: null,
       },
     };
     const view = renderHook(() =>

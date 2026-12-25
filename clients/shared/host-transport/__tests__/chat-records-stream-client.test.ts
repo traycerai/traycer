@@ -25,6 +25,7 @@ import type {
   ServerFrameHandler,
   StatusChangeHandler,
   StreamCloseReason,
+  StreamContinuity,
   StreamConnectionStatus,
 } from "../i-stream-session";
 import {
@@ -39,6 +40,7 @@ import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/clie
 class StubSession implements IStreamSession {
   private serverFrameHandler: ServerFrameHandler = () => undefined;
   private statusChangeHandler: StatusChangeHandler = () => undefined;
+  private invalidServerFrameHandler: () => void = () => undefined;
   negotiatedSchemaVersion: SchemaVersion | null = {
     major: 1,
     minor: CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING,
@@ -50,6 +52,10 @@ class StubSession implements IStreamSession {
 
   onServerFrame(handler: ServerFrameHandler): void {
     this.serverFrameHandler = handler;
+  }
+
+  onInvalidServerFrame(handler: () => void): void {
+    this.invalidServerFrameHandler = handler;
   }
 
   onStatusChange(handler: StatusChangeHandler): void {
@@ -69,11 +75,17 @@ class StubSession implements IStreamSession {
     this.serverFrameHandler(frame, null);
   }
 
+  /** The session reporting an outer envelope that failed validation. */
+  emitInvalidServerFrame(): void {
+    this.invalidServerFrameHandler();
+  }
+
   emitStatus(
     status: Parameters<StatusChangeHandler>[0],
     reason: StreamCloseReason | null,
+    continuity: StreamContinuity,
   ): void {
-    this.statusChangeHandler(status, reason, null, null);
+    this.statusChangeHandler(status, reason, null, continuity);
   }
 }
 
@@ -148,6 +160,7 @@ function headStamp(
 interface StatusCall {
   readonly status: StreamConnectionStatus;
   readonly reason: StreamCloseReason | null;
+  readonly continuity: StreamContinuity;
 }
 
 interface Harness {
@@ -162,6 +175,8 @@ interface Harness {
   readonly listRevisions: RecordListRevision[];
   readonly client: ChatRecordsStreamClient;
   readonly statuses: StatusCall[];
+  /** How many frames the client reported as unparseable, in order of arrival. */
+  readonly invalidFrames: number[];
   readonly wsStreamClient: WsStreamClient<typeof hostStreamRpcRegistry>;
 }
 
@@ -171,6 +186,7 @@ function harness(): Harness {
   const deltas: ChatRecordDelta[] = [];
   const listRevisions: RecordListRevision[] = [];
   const statuses: StatusCall[] = [];
+  const invalidFrames: number[] = [];
   const client = new ChatRecordsStreamClient({
     wsStreamClient,
     callbacks: {
@@ -178,10 +194,22 @@ function harness(): Harness {
         deltas.push(delta);
         listRevisions.push(listRevision);
       },
-      onConnectionStatus: (status, reason) => statuses.push({ status, reason }),
+      onConnectionStatus: (status, reason, continuity) =>
+        statuses.push({ status, reason, continuity }),
+      onInvalidFrame: () => {
+        invalidFrames.push(invalidFrames.length + 1);
+      },
     },
   });
-  return { session, deltas, listRevisions, client, statuses, wsStreamClient };
+  return {
+    session,
+    deltas,
+    listRevisions,
+    client,
+    statuses,
+    invalidFrames,
+    wsStreamClient,
+  };
 }
 
 function listRevision(
@@ -239,6 +267,7 @@ describe("ChatRecordsStreamClient", () => {
       },
     ]);
     expect(h.listRevisions).toEqual([upsertStamp, removeStamp]);
+    expect(h.invalidFrames).toEqual([]);
     h.client.close();
   });
 
@@ -266,6 +295,7 @@ describe("ChatRecordsStreamClient", () => {
       record: row({ chatId: "chat-a", revision: 9 }),
     });
     expect(h.deltas).toEqual([]);
+    expect(h.invalidFrames).toEqual([1, 2]);
     h.client.close();
   });
 
@@ -324,6 +354,16 @@ describe("ChatRecordsStreamClient", () => {
       listRevision: listRevision({ revision: 6 }),
     });
     expect(h.deltas).toEqual([]);
+    expect(h.invalidFrames).toEqual([1, 2]);
+    h.client.close();
+  });
+
+  it("reports a session-level invalid envelope as one invalid frame, with no delta and no status", () => {
+    const h = harness();
+    h.session.emitInvalidServerFrame();
+    expect(h.invalidFrames).toEqual([1]);
+    expect(h.deltas).toEqual([]);
+    expect(h.statuses).toEqual([]);
     h.client.close();
   });
 
@@ -332,6 +372,7 @@ describe("ChatRecordsStreamClient", () => {
     h.session.emitFrame({ kind: "pong", hasBinaryPayload: false });
     expect(h.deltas).toEqual([]);
     expect(h.listRevisions).toEqual([]);
+    expect(h.invalidFrames).toEqual([]);
     h.client.close();
   });
 
@@ -438,6 +479,7 @@ describe("ChatRecordsStreamClient", () => {
       });
 
       expect(h.deltas).toEqual([]);
+      expect(h.invalidFrames).toEqual([1]);
       h.client.close();
     });
   });
@@ -448,6 +490,7 @@ describe("ChatRecordsStreamClient", () => {
       h.session.emitFrame({ kind: "pong", hasBinaryPayload: false });
       expect(h.deltas).toEqual([]);
       expect(h.listRevisions).toEqual([]);
+      expect(h.invalidFrames).toEqual([]);
       h.client.close();
     });
 
@@ -467,6 +510,7 @@ describe("ChatRecordsStreamClient", () => {
       });
 
       expect(h.deltas).toEqual([]);
+      expect(h.invalidFrames).toEqual([1]);
       h.client.close();
     });
 
@@ -490,6 +534,7 @@ describe("ChatRecordsStreamClient", () => {
       // declared degrade. The alternative is to succeed with the unknown
       // minor's fields stripped, which has no symptom at all.
       expect(h.deltas).toEqual([]);
+      expect(h.invalidFrames).toEqual([1]);
       h.client.close();
     });
 
@@ -698,11 +743,15 @@ describe("ChatRecordsStreamClient", () => {
   it("reports connection status and closes its session idempotently", () => {
     const h = harness();
     const reason: StreamCloseReason = { kind: "caller" };
-    h.session.emitStatus("reconnecting", null);
-    h.session.emitStatus("closed", reason);
+    h.session.emitStatus("reconnecting", null, null);
+    h.session.emitStatus("reconnecting", null, "held");
+    h.session.emitStatus("open", null, "continued");
+    h.session.emitStatus("closed", reason, null);
     expect(h.statuses).toEqual([
-      { status: "reconnecting", reason: null },
-      { status: "closed", reason },
+      { status: "reconnecting", reason: null, continuity: null },
+      { status: "reconnecting", reason: null, continuity: "held" },
+      { status: "open", reason: null, continuity: "continued" },
+      { status: "closed", reason, continuity: null },
     ]);
 
     h.client.close();

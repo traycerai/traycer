@@ -276,9 +276,7 @@ describe("useStripSections", () => {
             "epic-done": { ...NO_FLAGS, unreadDone: true },
             "epic-split-failed": { ...NO_FLAGS, unreadFailure: true },
           },
-          new Set(
-            tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
-          ),
+          new Set(tabs.map((tab) => tab.epicId)),
         ),
       },
     );
@@ -461,9 +459,7 @@ describe("useStripSections", () => {
           "epic-failed": { ...unread, unreadFailure: true },
           "epic-asking": { ...unread, pendingInterview: true },
         },
-        new Set(
-          tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
-        ),
+        new Set(tabs.map((tab) => tab.epicId)),
       ),
     });
     const highlight = (highlightUnread: HighlightUnread) => {
@@ -553,9 +549,7 @@ describe("useStripSections", () => {
     const { result } = renderHook(() => useStripSections(controller), {
       wrapper: wrapperOf(
         { "epic-marked": unread, "epic-unmarked": unread },
-        new Set(
-          tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
-        ),
+        new Set(tabs.map((tab) => tab.epicId)),
       ),
     });
     const highlight = (highlightUnread: HighlightUnread) => {
@@ -636,9 +630,7 @@ describe("useStripSections", () => {
           },
           "epic-failed": { ...NO_FLAGS, unreadFailure: true },
         },
-        new Set(
-          tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
-        ),
+        new Set(tabs.map((tab) => tab.epicId)),
       ),
     });
     act(() => {

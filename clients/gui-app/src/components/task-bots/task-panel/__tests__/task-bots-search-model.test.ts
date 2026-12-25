@@ -9,7 +9,17 @@ import {
   type TaskBotSummary,
   type TaskChatRow,
 } from "../task-bots-model";
-import { taskSearchIndex, taskSearchResults } from "../task-bots-search-model";
+import {
+  servedTaskSearchResults,
+  heldChatIs,
+  servedTitleMatches,
+  taskSearchIndex,
+  taskSearchResults,
+} from "../task-bots-search-model";
+import type { ConfirmedChatDeletion } from "@/stores/epics/open-epic/store";
+import type { ChatRetractions } from "@/stores/epics/open-epic/types";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import { chatRow } from "@/hooks/chats/__tests__/title-search-host-fixture";
 import type { TeammateTaskBot } from "../teammate-task-chats";
 import type { ThreadsOfOwnBots } from "../use-teammate-task-bots";
 
@@ -364,6 +374,8 @@ describe("taskSearchResults", () => {
     expect(index.subjects.get("pending")).toEqual({
       kind: "other",
       chatId: "pending",
+      hostId: "host-a",
+      ownerUserId: "user-1",
       title: "Old unsettled",
       titleKind: "chat",
       unstatedNested: false,
@@ -695,5 +707,695 @@ describe("taskSearchResults", () => {
     )("  ", titlesOnly(false));
 
     expect(result).toEqual({ inBots: [], other: [] });
+  });
+});
+
+describe("servedTitleMatches and servedTaskSearchResults", () => {
+  const VIEWER = "user-1";
+
+  function row(chatId: string, overrides: Parameters<typeof chatRow>[0]) {
+    return chatRow({
+      chatId,
+      title: chatId,
+      ownerUserId: VIEWER,
+      originHostId: HOST,
+      chatKind: "bot",
+      ...overrides,
+    });
+  }
+
+  interface Reading {
+    readonly readsUnheld: boolean;
+    readonly showArchived: boolean;
+    readonly retracted: ChatRetractions;
+    readonly deleted: ReadonlyArray<ConfirmedChatDeletion>;
+    readonly provisional: Readonly<Record<string, unknown>>;
+  }
+
+  const SHOWING: Reading = {
+    readsUnheld: true,
+    showArchived: true,
+    retracted: {},
+    deleted: [],
+    provisional: {},
+  };
+  const WHOLE: Reading = { ...SHOWING, readsUnheld: false };
+
+  function ownKey(chatId: string, hostId: string): string {
+    return JSON.stringify([VIEWER, chatId, hostId]);
+  }
+
+  function served(
+    rows: ChatRecordSummaryV116[],
+    chats: TaskChatRow[],
+    teammates: TeammateTaskBot[],
+  ) {
+    return servedReading(rows, chats, teammates, SHOWING);
+  }
+
+  function servedReading(
+    rows: ChatRecordSummaryV116[],
+    chats: TaskChatRow[],
+    teammates: TeammateTaskBot[],
+    reading: Reading,
+  ) {
+    const bots = summarizeTaskBots({
+      chats,
+      census: censusOf({
+        chatIds: chats.map((held) => held.id),
+        uncheckedChatIds: [],
+      }),
+      activity: EMPTY_EPIC_AGENT_ACTIVITY,
+      needsYou: new Map(),
+      failures: new Map(),
+    });
+    const index = taskSearchIndex({
+      chats,
+      uncheckedChatIds: [],
+      bots,
+      teammates,
+      threadsOfOwnBots: new Map(),
+      showArchived: reading.showArchived,
+    });
+    const {
+      matches: titles,
+      awaitsTeammates,
+      awaitedOwn,
+    } = servedTitleMatches({
+      query: "",
+      census: censusOf({
+        chatIds: chats.map((chat) => chat.id),
+        uncheckedChatIds: [],
+      }),
+      rows,
+      subjects: index.subjects,
+      chats,
+      teammates,
+      threadsOfOwnBots: new Map(),
+      viewerUserId: VIEWER,
+      sessionHostId: HOST,
+      ...reading,
+    });
+    return { index, titles, awaitsTeammates, awaitedOwn };
+  }
+
+  it("places a held chat as the panel does, and leaves out a held chat of another owner, another computer, or one being moved", () => {
+    const { titles } = served(
+      [
+        row("mine", {}),
+        row("theirs-by-owner", { ownerUserId: "someone-else" }),
+        row("theirs-by-host", { originHostId: "elsewhere" }),
+        row("moving", {}),
+      ],
+      [
+        bot("mine", {}),
+        bot("theirs-by-owner", {}),
+        bot("theirs-by-host", {}),
+        bot("moving", { pendingMove: true }),
+      ],
+      [],
+    );
+
+    expect(titles.map((match) => [match.key, match.subject.kind])).toEqual([
+      [ownKey("mine", HOST), "bot"],
+    ]);
+  });
+
+  it("matches a teammate by owner, id and computer together", () => {
+    const mate = teammateBot();
+    const { owner, host } = {
+      owner: mate.chat.identity.ownerUserId,
+      host: mate.chat.ownerHostId,
+    };
+    const { titles } = served(
+      [
+        row("teammate-bot", {
+          ownerUserId: owner,
+          originHostId: host,
+          origin: "foreign",
+        }),
+        row("teammate-bot", {
+          ownerUserId: owner,
+          originHostId: "elsewhere",
+          origin: "foreign",
+        }),
+        row("teammate-bot", {
+          ownerUserId: "someone-else",
+          originHostId: host,
+          origin: "foreign",
+        }),
+      ],
+      [],
+      [mate],
+    );
+
+    expect(titles.map((match) => match.subject.kind)).toEqual(["teammate-bot"]);
+    expect(titles[0].key).toBe(JSON.stringify([owner, "teammate-bot", host]));
+    expect(titles[0].identity).toBeNull();
+  });
+
+  it("draws the person's own unheld bot or thread under its own owner and computer, and drops workers and other owners' chats", () => {
+    const { titles } = served(
+      [
+        row("own-bot", {}),
+        row("own-thread", { chatKind: "thread", threadOf: "own-bot" }),
+        row("own-worker", { chatKind: "agent", parentChatId: "own-bot" }),
+        row("their-unlisted", {
+          ownerUserId: "someone-else",
+          origin: "foreign",
+        }),
+        row("own-moving", { pendingMove: true }),
+      ],
+      [],
+      [],
+    );
+
+    expect(
+      titles.map((match) => {
+        const { subject } = match;
+        if (subject.kind !== "other") return [match.key, subject.kind];
+        return [
+          match.key,
+          subject.titleKind,
+          subject.ownerUserId,
+          subject.hostId,
+        ];
+      }),
+    ).toEqual([
+      [ownKey("own-bot", HOST), "bot", VIEWER, HOST],
+      [ownKey("own-thread", HOST), "thread", VIEWER, HOST],
+    ]);
+  });
+
+  it("keeps every title in the host's order under Results, listed or not, ahead of message-only hits", () => {
+    const { index, titles } = served(
+      [row("unheld-first", {}), row("held-second", {})],
+      [
+        bot("held-second", {}),
+        bot("held-third", {}),
+        bot("held-archived", { archivedAt: 5 }),
+      ],
+      [],
+    );
+    const hit = (chatId: string) => messages("assistant", chatId)[0];
+
+    const results = servedTaskSearchResults(index, {
+      titles,
+      ownWords: [hit("held-third"), hit("held-second"), hit("held-archived")],
+      messageHostId: HOST,
+      viewerUserId: VIEWER,
+    });
+
+    expect(results.inBots.map((result) => result.key)).toEqual([
+      ownKey("unheld-first", HOST),
+      ownKey("held-second", HOST),
+      "held-third",
+    ]);
+    expect(results.inBots[1].message?.match.chatId).toBe("held-second");
+    expect(results.inBots[0].message).toBeNull();
+    expect(results.other.map((result) => result.key)).toEqual([
+      "held-archived",
+    ]);
+  });
+
+  it("carries a message hit once, to its chat's title row only when the owner is the same", () => {
+    const { index, titles } = served([row("mine", {})], [bot("mine", {})], []);
+    const foreign = {
+      ...messages("assistant", "mine")[0],
+      ownerUserId: "someone-else",
+    };
+
+    const results = servedTaskSearchResults(index, {
+      titles,
+      ownWords: [foreign],
+      messageHostId: HOST,
+      viewerUserId: VIEWER,
+    });
+
+    expect(results.inBots).toHaveLength(1);
+    expect(results.inBots[0].message).toBeNull();
+  });
+
+  it("draws an own row the task does not hold only where the task reads chats by id, and as the held row once the task holds it", () => {
+    const rows = [row("unheld-one", {}), row("held-one", {})];
+    const chats = [bot("held-one", {})];
+
+    const whole = servedReading(rows, chats, [], WHOLE).titles;
+    const read = servedReading(rows, chats, [], SHOWING).titles;
+
+    expect(whole.map((match) => match.key)).toEqual([ownKey("held-one", HOST)]);
+    expect(read.map((match) => match.key)).toEqual([
+      ownKey("unheld-one", HOST),
+      ownKey("held-one", HOST),
+    ]);
+  });
+
+  it("reads a held chat that names no computer as the session's", () => {
+    const chats = [bot("nameless", { hostId: null })];
+
+    const here = served([row("nameless", {})], chats, []).titles;
+    const elsewhere = served(
+      [row("nameless", { originHostId: "host-b" })],
+      chats,
+      [],
+    ).titles;
+
+    expect(here.map((match) => match.key)).toEqual([ownKey("nameless", HOST)]);
+    expect(elsewhere).toEqual([]);
+  });
+
+  it("lists a teammate's row beside a held chat of the same id on another computer, and drops an own row there", () => {
+    const mate = teammateBot();
+    const chats = [bot("teammate-bot", {})];
+
+    const { titles } = served(
+      [
+        row("teammate-bot", {
+          ownerUserId: mate.chat.identity.ownerUserId,
+          originHostId: mate.chat.ownerHostId,
+          origin: "foreign",
+        }),
+        row("teammate-bot", { originHostId: "host-b" }),
+      ],
+      chats,
+      [mate],
+    );
+
+    expect(titles.map((match) => match.subject.kind)).toEqual(["teammate-bot"]);
+  });
+
+  it("shows no archived teammate row, and awaits none", () => {
+    const mate = teammateBot();
+
+    const { titles, awaitsTeammates } = served(
+      [
+        row("teammate-bot", {
+          ownerUserId: mate.chat.identity.ownerUserId,
+          originHostId: mate.chat.ownerHostId,
+          origin: "foreign",
+          archived: true,
+          archivedAt: 4,
+        }),
+      ],
+      [],
+      [mate],
+    );
+
+    expect(titles).toEqual([]);
+    expect(awaitsTeammates).toBe(false);
+  });
+
+  it.each([
+    {
+      name: "an unarchived teammate row the cloud list lacks",
+      archived: false,
+      owner: "someone-else",
+      awaits: true,
+    },
+    {
+      name: "an archived teammate row the cloud list lacks",
+      archived: true,
+      owner: "someone-else",
+      awaits: false,
+    },
+    { name: "an own row", archived: false, owner: VIEWER, awaits: false },
+  ])("awaits teammates for $name: $awaits", ({ archived, owner, awaits }) => {
+    const { awaitsTeammates } = served(
+      [
+        row("absent-one", {
+          ownerUserId: owner,
+          origin: owner === VIEWER ? "own" : "foreign",
+          archived,
+          archivedAt: archived ? 4 : null,
+        }),
+      ],
+      [],
+      [],
+    );
+
+    expect(awaitsTeammates).toBe(awaits);
+  });
+
+  it("gives a title row a message hit only from the host the chat is on, and the hit stands nowhere else", () => {
+    const chats = [
+      thread("away-thread", "bot-here", { hostId: "host-b" }),
+      bot("bot-here", {}),
+      thread("nameless-thread", "bot-here", { hostId: null }),
+    ];
+    const { index, titles } = served(
+      [
+        row("away-thread", { chatKind: "thread", originHostId: "host-b" }),
+        row("nameless-thread", { chatKind: "thread" }),
+      ],
+      chats,
+      [],
+    );
+
+    const results = servedTaskSearchResults(index, {
+      titles,
+      ownWords: [
+        ...messages("assistant", "away-thread"),
+        ...messages("assistant", "nameless-thread"),
+      ],
+      messageHostId: HOST,
+      viewerUserId: VIEWER,
+    });
+
+    expect(
+      results.inBots.map((result) => [result.key, result.message !== null]),
+    ).toEqual([
+      [ownKey("away-thread", "host-b"), false],
+      [ownKey("nameless-thread", HOST), true],
+    ]);
+    expect(results.other).toEqual([]);
+  });
+  it.each([
+    {
+      name: "an own bot the task does not hold",
+      rows: [row("far", {})],
+      own: true,
+    },
+    {
+      name: "an env-owned own row the task does not hold",
+      rows: [row("far", { ownerUserId: "env_team" })],
+      own: true,
+    },
+    {
+      name: "an own worker the task does not hold",
+      rows: [row("far", { chatKind: "agent", parentChatId: "x" })],
+      own: false,
+    },
+    {
+      name: "an own row the task holds",
+      rows: [row("held", {})],
+      own: false,
+    },
+  ])(
+    "awaits an own chat the task has yet to hold for $name: $own",
+    ({ rows, own }) => {
+      const chats = [bot("held", {})];
+
+      const whole = servedReading(rows, chats, [], WHOLE);
+      const read = servedReading(rows, chats, [], SHOWING);
+
+      expect(whole.awaitedOwn).toEqual(
+        own ? [JSON.stringify([rows[0].ownerUserId, "far", HOST])] : [],
+      );
+      expect(read.awaitedOwn).toEqual([]);
+      expect(whole.awaitsTeammates).toBe(false);
+    },
+  );
+
+  it("draws an env-owned own row as the person's own, under the owner the row names", () => {
+    const { titles } = served(
+      [row("far", { ownerUserId: "env_team" })],
+      [],
+      [],
+    );
+
+    expect(titles).toHaveLength(1);
+    expect(titles[0].subject).toMatchObject({
+      kind: "other",
+      ownerUserId: "env_team",
+    });
+  });
+
+  it("reads a held chat that names no owner as the viewer's, and no other's", () => {
+    const chats = [bot("ownerless", { userId: null })];
+
+    const mine = served([row("ownerless", {})], chats, []).titles;
+    const theirs = served(
+      [row("ownerless", { ownerUserId: "someone-else", origin: "foreign" })],
+      chats,
+      [],
+    ).titles;
+
+    expect(mine.map((match) => match.key)).toEqual([ownKey("ownerless", HOST)]);
+    expect(theirs).toEqual([]);
+  });
+
+  it("lists a teammate's row beside a held chat of the same id being moved, and drops an own row of the held chat", () => {
+    const mate = teammateBot();
+    const chats = [bot("teammate-bot", { pendingMove: true })];
+
+    const { titles } = served(
+      [
+        row("teammate-bot", {
+          ownerUserId: mate.chat.identity.ownerUserId,
+          originHostId: mate.chat.ownerHostId,
+          origin: "foreign",
+        }),
+        row("teammate-bot", {}),
+      ],
+      chats,
+      [mate],
+    );
+
+    expect(titles.map((match) => match.subject.kind)).toEqual(["teammate-bot"]);
+  });
+  it("drops an own row whose id was retracted and the task does not hold, without awaiting it, and leaves held rows alone", () => {
+    const rows = [row("gone-held", {}), row("gone-far", {}), row("kept", {})];
+    const chats = [bot("gone-held", {}), bot("kept", {})];
+
+    const { titles, awaitedOwn } = servedReading(rows, chats, [], {
+      ...WHOLE,
+      retracted: {
+        "gone-held": { [HOST]: { [VIEWER]: "deleted" } },
+        "gone-far": { [HOST]: { [VIEWER]: "deleted" } },
+      },
+    });
+
+    expect(titles.map((match) => match.key)).toEqual([
+      ownKey("gone-held", HOST),
+      ownKey("kept", HOST),
+    ]);
+    expect(awaitedOwn).toEqual([]);
+  });
+
+  it("still lists a teammate's published chat that shares its id with a retracted own copy, and awaits an unmatched one as it does any", () => {
+    const mate = teammateBot();
+    const here = {
+      ownerUserId: mate.chat.identity.ownerUserId,
+      originHostId: mate.chat.ownerHostId,
+      origin: "foreign" as const,
+    };
+    const ownCopy = { [HOST]: { [VIEWER]: "deleted" } } as const;
+    const retracted = { "teammate-bot": ownCopy, "unmatched-mate": ownCopy };
+
+    const { titles, awaitsTeammates } = servedReading(
+      [
+        row("teammate-bot", here),
+        row("unmatched-mate", { ownerUserId: "dana-user", origin: "foreign" }),
+      ],
+      [],
+      [mate],
+      { ...SHOWING, retracted },
+    );
+
+    expect(titles.map((match) => match.subject.kind)).toEqual(["teammate-bot"]);
+    expect(awaitsTeammates).toBe(true);
+  });
+
+  it.each([
+    {
+      name: "the same chat",
+      deletion: { ownerUserId: VIEWER, originHostId: HOST, chatId: "gone" },
+      left: false,
+    },
+    {
+      name: "another computer's",
+      deletion: { ownerUserId: VIEWER, originHostId: "host-b", chatId: "gone" },
+      left: true,
+    },
+    {
+      name: "another owner's",
+      deletion: {
+        ownerUserId: "someone-else",
+        originHostId: HOST,
+        chatId: "gone",
+      },
+      left: true,
+    },
+    {
+      name: "another id's",
+      deletion: { ownerUserId: VIEWER, originHostId: HOST, chatId: "other" },
+      left: true,
+    },
+  ])(
+    "leaves out a row only for a confirmed deletion of $name: $left",
+    ({ deletion, left }) => {
+      const { titles, awaitedOwn } = servedReading([row("gone", {})], [], [], {
+        ...WHOLE,
+        deleted: [deletion],
+      });
+
+      expect(awaitedOwn).toEqual(left ? [ownKey("gone", HOST)] : []);
+      expect(titles).toEqual([]);
+    },
+  );
+
+  it.each([
+    { showArchived: false, kept: [] },
+    {
+      showArchived: true,
+      kept: [JSON.stringify(["user-1", "arch", "host-a"])],
+    },
+  ])(
+    "places a held archived chat only while archived chats show: $showArchived",
+    ({ showArchived, kept }) => {
+      const { titles } = servedReading(
+        [row("arch", {})],
+        [bot("arch", { archivedAt: 5 })],
+        [],
+        { ...SHOWING, showArchived },
+      );
+
+      expect(titles.map((match) => match.key)).toEqual(kept);
+    },
+  );
+
+  it("keys a teammate's match by the row's identity, so another computer's row of the id is another result", () => {
+    const mate = teammateBot();
+    const here = {
+      ownerUserId: mate.chat.identity.ownerUserId,
+      originHostId: mate.chat.ownerHostId,
+      origin: "foreign" as const,
+    };
+
+    const { titles } = served([row("teammate-bot", here)], [], [mate]);
+
+    expect(
+      titles.map((match) => [match.key, match.subject.kind, match.identity]),
+    ).toEqual([
+      [
+        JSON.stringify([here.ownerUserId, "teammate-bot", here.originHostId]),
+        "teammate-bot",
+        null,
+      ],
+    ]);
+  });
+
+  it("names the chat a host row of the person's own matched, held or not", () => {
+    const { titles } = served(
+      [row("far", {}), row("near", {})],
+      [bot("near", {})],
+      [],
+    );
+
+    expect(titles.map((match) => match.identity)).toEqual([
+      { chatId: "far", ownerUserId: VIEWER, hostId: HOST },
+      { chatId: "near", ownerUserId: VIEWER, hostId: HOST },
+    ]);
+  });
+
+  it.each([
+    { name: "a held host", held: { hostId: HOST, userId: VIEWER }, is: true },
+    { name: "no held host", held: { hostId: null, userId: VIEWER }, is: true },
+    { name: "no held owner", held: { hostId: HOST, userId: null }, is: true },
+    {
+      name: "another host",
+      held: { hostId: "host-b", userId: VIEWER },
+      is: false,
+    },
+    {
+      name: "another owner",
+      held: { hostId: HOST, userId: "other" },
+      is: false,
+    },
+    {
+      name: "no host, another session",
+      held: { hostId: null, userId: VIEWER },
+      session: "host-b",
+      is: false,
+    },
+  ])("heldChatIs: $name is $is", ({ held, is, session }) => {
+    expect(
+      heldChatIs(
+        held,
+        { chatId: "x", ownerUserId: VIEWER, hostId: HOST },
+        { sessionHostId: session ?? HOST, viewerUserId: VIEWER },
+      ),
+    ).toBe(is);
+  });
+
+  it("merges the viewer's message hit into a held chat that names no owner, and not another owner's", () => {
+    const chats = [bot("ownerless", { userId: null })];
+    const { index, titles } = served([row("ownerless", {})], chats, []);
+    const theirs = {
+      ...messages("assistant", "ownerless")[0],
+      ownerUserId: "someone-else",
+    };
+
+    const mine = servedTaskSearchResults(index, {
+      titles,
+      ownWords: messages("assistant", "ownerless"),
+      messageHostId: HOST,
+      viewerUserId: VIEWER,
+    });
+    const other = servedTaskSearchResults(index, {
+      titles,
+      ownWords: [theirs],
+      messageHostId: HOST,
+      viewerUserId: VIEWER,
+    });
+
+    expect(mine.inBots[0].message).not.toBeNull();
+    expect(other.inBots[0].message).toBeNull();
+    expect(other.other).toEqual([]);
+  });
+  it("finds by its title a nested chat the task holds with no stated kind, and no held worker", () => {
+    const nested = { chatKind: "agent", parentChatId: "bot" } as const;
+    const { index, titles } = served(
+      [row("unstated", nested), row("worker", nested)],
+      [
+        bot("bot", {}),
+        chat("unstated", { parentId: "bot" }),
+        chat("worker", { parentId: "bot", chatKind: "agent" }),
+      ],
+      [],
+    );
+
+    const results = servedTaskSearchResults(index, {
+      titles,
+      ownWords: [],
+      messageHostId: HOST,
+      viewerUserId: VIEWER,
+    });
+
+    expect(results.inBots.map((result) => result.key)).toEqual([
+      ownKey("unstated", HOST),
+    ]);
+    expect(results.other).toEqual([]);
+  });
+  it("waits for the first answer on an own row under the id of a provisional held chat, drawing none from it, as it does for a chat not held", () => {
+    const { titles, awaitedOwn } = servedReading(
+      [row("carried", { originHostId: "host-b" })],
+      [bot("carried", {})],
+      [],
+      { ...SHOWING, provisional: { carried: HOST } },
+    );
+
+    expect(titles).toEqual([]);
+    expect(awaitedOwn).toEqual([ownKey("carried", "host-b")]);
+  });
+
+  it("still shows a teammate's published row under the id of a provisional held chat", () => {
+    const mate = teammateBot();
+
+    const { titles, awaitedOwn } = servedReading(
+      [
+        row("teammate-bot", {
+          ownerUserId: mate.chat.identity.ownerUserId,
+          originHostId: mate.chat.ownerHostId,
+          origin: "foreign",
+        }),
+      ],
+      [bot("teammate-bot", {})],
+      [mate],
+      { ...SHOWING, provisional: { "teammate-bot": HOST } },
+    );
+
+    expect(titles.map((match) => match.subject.kind)).toEqual(["teammate-bot"]);
+    expect(awaitedOwn).toEqual([]);
   });
 });

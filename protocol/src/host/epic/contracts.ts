@@ -167,9 +167,11 @@ import {
 import {
   getChatTitleRequestSchema,
   getChatTitleResponseSchema,
+  LIST_CLOUD_CHATS_ARCHIVED_FILTER_MINOR,
   listCloudChatPayloadsRequestSchema,
   listCloudChatPayloadsResponseSchema,
   listCloudChatsRequestSchema,
+  listCloudChatsRequestV17Schema,
   readCloudChatPartRequestSchema,
   readCloudChatPartResponseSchema,
   readCloudChatPayloadRequestSchema,
@@ -202,7 +204,11 @@ import {
   chatReplicaReadResponseSchema,
 } from "@traycer/protocol/host/epic/chat-replica-read";
 import {
+  CHAT_RECORD_SELECT_LIST_MINOR,
+  CHAT_RECORD_PREFER_UNARCHIVED_LIST_MINOR,
   listChatRecordsRequestV13Schema,
+  listChatRecordsRequestV117Schema,
+  listChatRecordsRequestV118Schema,
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
   listChatRecordsResponseV110Schema,
@@ -212,6 +218,7 @@ import {
   listChatRecordsResponseV114Schema,
   listChatRecordsResponseV115Schema,
   listChatRecordsResponseV116Schema,
+  listChatRecordsResponseV117Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsBatchRequestSchema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -1682,6 +1689,29 @@ export const epicListCloudChatsUpgradeV15ToV16 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+// The request gains the archive filter (`listCloudChatsRequestV17Schema`);
+// rows are unchanged from `@1.6`.
+export const epicListCloudChatsV17 = defineRpcContract({
+  method: "epic.listCloudChats",
+  schemaVersion: {
+    major: 1,
+    minor: LIST_CLOUD_CHATS_ARCHIVED_FILTER_MINOR,
+  } as const,
+  requestSchema: listCloudChatsRequestV17Schema,
+  responseSchema: listCloudChatsResponseV16Schema,
+});
+
+/** A `@1.6` request names no filter, which is every row. */
+export const epicListCloudChatsUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicListCloudChatsV16,
+  typeof epicListCloudChatsV17
+>({
+  from: epicListCloudChatsV16.schemaVersion,
+  to: epicListCloudChatsV17.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
 export const epicResolveCloudChatHeadV12 = defineRpcContract({
   method: "epic.resolveCloudChatHead",
   schemaVersion: { major: 1, minor: 2 } as const,
@@ -2038,6 +2068,48 @@ export const epicListChatRecordsUpgradeV115ToV116 = defineUpgradePath<
           })),
         }
       : response,
+});
+
+// `@1.17` adds `select`, which reads part of the list: the unarchived rows,
+// archived pages, rows by id or a title search (`chat-records.ts`). Rows are
+// unchanged from `@1.16`.
+export const epicListChatRecordsV117 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: CHAT_RECORD_SELECT_LIST_MINOR } as const,
+  requestSchema: listChatRecordsRequestV117Schema,
+  responseSchema: listChatRecordsResponseV117Schema,
+});
+
+/** A `@1.16` request is the whole read, and so is its answer. */
+export const epicListChatRecordsUpgradeV116ToV117 = defineUpgradePath<
+  typeof epicListChatRecordsV116,
+  typeof epicListChatRecordsV117
+>({
+  from: epicListChatRecordsV116.schemaVersion,
+  to: epicListChatRecordsV117.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicListChatRecordsV118 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: {
+    major: 1,
+    minor: CHAT_RECORD_PREFER_UNARCHIVED_LIST_MINOR,
+  } as const,
+  requestSchema: listChatRecordsRequestV118Schema,
+  responseSchema: listChatRecordsResponseV117Schema,
+});
+
+/** Existing requests and replies retain their exact meanings at `@1.18`. */
+export const epicListChatRecordsUpgradeV117ToV118 = defineUpgradePath<
+  typeof epicListChatRecordsV117,
+  typeof epicListChatRecordsV118
+>({
+  from: epicListChatRecordsV117.schemaVersion,
+  to: epicListChatRecordsV118.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // The artifact index questions (`index-questions.ts`), answered by the

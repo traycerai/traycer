@@ -318,6 +318,33 @@ export function isTaskListReadKey(queryKey: readonly unknown[]): boolean {
   );
 }
 
+const CHAT_RECORDS_METHOD = "epic.listChatRecords";
+
+/**
+ * Whether `queryKey` is a task's own `epic.listChatRecords` read, on any host:
+ * the whole list (no `select`) or its unarchived rows. Another `select` (a
+ * title search page, an archive page, rows by id) answers a part of the list,
+ * so nothing that stands for the task's list (its refresh after a mutation,
+ * the recovery from a lost access) reads or replays it.
+ */
+export function isPrimaryChatRecordsRead(
+  queryKey: readonly unknown[],
+): boolean {
+  if (!hostQueryKeys.matchesMethodOnAnyHost(queryKey, CHAT_RECORDS_METHOD)) {
+    return false;
+  }
+  const params = queryKey[queryKey[1] === CHAT_RECORDS_METHOD ? 2 : 3];
+  if (typeof params !== "object" || params === null) return false;
+  if (!("select" in params) || params.select === undefined) return true;
+  const select = params.select;
+  return (
+    typeof select === "object" &&
+    select !== null &&
+    "kind" in select &&
+    select.kind === "unarchived"
+  );
+}
+
 /** Marks a task chip's own lookup apart from the shared title batches. */
 export const TASK_REFERENCE_LOOKUP_TAG = "task-reference";
 

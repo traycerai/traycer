@@ -418,7 +418,7 @@ function StripChatIndicatorScope(props: {
     [props.tabs],
   );
   return (
-    <TaskListChatIndicatorScope epicIds={epicIds}>
+    <TaskListChatIndicatorScope epicIds={epicIds} tabs={props.tabs}>
       <TaskNeedsYouCountsScope epicIds={epicIds}>
         {props.children}
       </TaskNeedsYouCountsScope>

@@ -3391,6 +3391,84 @@ describe("RemoteStreamClient dynamic subscribe params", () => {
     },
   );
 
+  it("reports an outer stream frame that fails validation to its addressed stream only, and opens that stream on its first valid frame", async () => {
+    const relay = new FakeRelayHost();
+    relay.streamManifest = { "drafts.subscribe": { major: 1, minor: 0 } };
+    const lease = new MutableBearerLease("valid-token", "user-1");
+    const session = new RemoteSession({
+      ...buildSessionOptions(relay, lease, null),
+      streamRegistry: hostStreamRpcRegistry,
+    });
+    try {
+      const target = session.subscribeAtVersion(
+        "drafts.subscribe",
+        { major: 1, minor: 0 },
+        {},
+      );
+      const sibling = session.subscribeAtVersion(
+        "drafts.subscribe",
+        { major: 1, minor: 0 },
+        {},
+      );
+      const targetInvalid = vi.fn();
+      const siblingInvalid = vi.fn();
+      const targetFrames = vi.fn();
+      const siblingFrames = vi.fn();
+      const targetStatuses: string[] = [];
+      target.onInvalidServerFrame?.(targetInvalid);
+      sibling.onInvalidServerFrame?.(siblingInvalid);
+      target.onServerFrame(targetFrames);
+      sibling.onServerFrame(siblingFrames);
+      target.onStatusChange((status) => targetStatuses.push(status));
+      await vi.waitFor(
+        () => expect(relay.subscribeStreamIds).toHaveLength(2),
+        WAIT,
+      );
+      const targetId = relay.subscribeStreamIds.at(0);
+      if (targetId === undefined) throw new Error("expected the subscription");
+      const missingBinaryFlag = Object.fromEntries(
+        Object.entries(releasedLegacyDraftFrame).filter(
+          ([key]) => key !== "hasBinaryPayload",
+        ),
+      );
+
+      await relay.sendStreamFrame(
+        targetId,
+        missingBinaryFlag,
+        null,
+        QosClass.INTERACTIVE,
+      );
+      await vi.waitFor(
+        () => expect(targetInvalid).toHaveBeenCalledTimes(1),
+        WAIT,
+      );
+      expect(siblingInvalid).not.toHaveBeenCalled();
+      expect(targetFrames).not.toHaveBeenCalled();
+      expect(siblingFrames).not.toHaveBeenCalled();
+      expect(targetStatuses).not.toContain("open");
+
+      await relay.sendStreamFrame(
+        targetId,
+        releasedLegacyDraftFrame,
+        null,
+        QosClass.INTERACTIVE,
+      );
+      await vi.waitFor(
+        () =>
+          expect(targetFrames).toHaveBeenCalledWith(
+            releasedLegacyDraftFrame,
+            null,
+          ),
+        WAIT,
+      );
+      expect(targetStatuses).toContain("open");
+      expect(targetInvalid).toHaveBeenCalledTimes(1);
+      expect(siblingInvalid).not.toHaveBeenCalled();
+    } finally {
+      session.close();
+    }
+  });
+
   it(
     "publishes manifest-derived stream support and version, then forgets it on disconnect",
     async () => {

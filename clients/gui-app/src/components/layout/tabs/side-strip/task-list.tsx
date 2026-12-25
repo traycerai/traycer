@@ -514,7 +514,10 @@ export function TaskList(props: {
         onKeyDown={moveFocusByArrow}
         className={taskListContainerClass(stacked, drawn.length === 0)}
       >
-        <TaskListChatIndicatorScope epicIds={openEpicIds}>
+        <TaskListChatIndicatorScope
+          epicIds={openEpicIds}
+          tabs={controller.tabs}
+        >
           <TaskListSectionsLayout
             stacked={stacked}
             sections={drawn}

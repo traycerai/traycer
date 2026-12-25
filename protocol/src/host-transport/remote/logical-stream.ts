@@ -124,6 +124,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   private readonly port: LogicalStreamPort;
 
   private serverFrameHandler: ServerFrameHandler | null = null;
+  private invalidServerFrameHandler: (() => void) | null = null;
   private statusHandler: StatusChangeHandler | null = null;
   private readonly backoffListeners = new Set<() => void>();
   private outboundProgressHandler: (() => void) | null = null;
@@ -196,6 +197,10 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
 
   onServerFrame(handler: ServerFrameHandler): void {
     this.serverFrameHandler = handler;
+  }
+
+  onInvalidServerFrame(handler: () => void): void {
+    this.invalidServerFrameHandler = handler;
   }
 
   onStatusChange(handler: StatusChangeHandler): void {
@@ -352,6 +357,10 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     }
     handler(envelope, binaryPayload);
     return true;
+  }
+
+  deliverInvalidServerFrame(): void {
+    if (!this.disposed) this.invalidServerFrameHandler?.();
   }
 
   /**

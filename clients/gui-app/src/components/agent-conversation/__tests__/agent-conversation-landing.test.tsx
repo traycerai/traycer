@@ -12,7 +12,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
 import { conversationSideOf } from "@/components/courier/use-courier-exchange-peers";
 import type { ChatMessageScrollRequest } from "@/components/chat/chat-messages";
@@ -435,6 +438,7 @@ describe("agent conversation landing and tile context", () => {
           listedHarnessId: null,
           runSettingsSummary: null,
           deltaSeq: null,
+          readById: null,
         },
         foreign: {
           chatId: "ambiguous-thread",
@@ -447,6 +451,7 @@ describe("agent conversation landing and tile context", () => {
           listedHarnessId: null,
           runSettingsSummary: null,
           deltaSeq: null,
+          readById: null,
         },
         foreignBot: {
           chatId: "shared-bot",
@@ -459,6 +464,7 @@ describe("agent conversation landing and tile context", () => {
           listedHarnessId: null,
           runSettingsSummary: null,
           deltaSeq: null,
+          readById: null,
         },
       },
     };
@@ -540,6 +546,130 @@ describe("agent conversation landing and tile context", () => {
     expect(graph.messages.at(-1)).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(graph.closeCalls).toEqual(["user"]);
+  });
+
+  describe("when only the task's unarchived chats are listed", () => {
+    const GONE_LINE =
+      "A bot or thread in this conversation is no longer in the task.";
+    const OWNED_CHATS = BASE_CHATS.map((chat) => ({
+      ...chat,
+      userId: "user-a",
+    }));
+    const WITHOUT_CHANGELOG = [OWNED_CHATS[0]];
+
+    function removeChangelog(
+      handle: OpenEpicStoreHandle,
+      facts: Partial<OpenEpicState>,
+    ): void {
+      act(() => {
+        handle.store.setState({
+          chats: {
+            allIds: ["launch"],
+            byId: { launch: OWNED_CHATS[0] },
+          },
+          ...facts,
+        });
+      });
+    }
+
+    function mountUnarchived(chats: ReadonlyArray<ChatProjection>) {
+      graph.events = [conversationEvent(1, "launch", "changelog")];
+      const mounted = mount({
+        ...baseOptions(TILE),
+        chats,
+        snapshotLoaded: true,
+      });
+      act(() => {
+        mounted.handle.store.setState({ chatListCoverage: "unarchived" });
+      });
+      return mounted;
+    }
+
+    it("shows no line even once this app has deleted the chat the tab saw held on that side, and keeps the list", () => {
+      const { handle } = mountUnarchived(OWNED_CHATS);
+      const listBefore = screen.getByTestId("conversation-list");
+
+      removeChangelog(handle, {
+        confirmedChatDeletions: [
+          {
+            ownerUserId: "user-a",
+            originHostId: "host-a",
+            chatId: "changelog",
+          },
+        ],
+      });
+
+      expect(screen.queryByText(GONE_LINE)).toBeNull();
+      expect(screen.getByTestId("conversation-list")).toBe(listBefore);
+    });
+
+    it("shows no line when a tab's side is another host's archived chat and this app deletes the same-id chat it holds", () => {
+      const { handle } = mountUnarchived(OWNED_CHATS);
+
+      act(() => {
+        handle.store.getState().applyConfirmedChatMutation({
+          kind: "remove",
+          ownerUserId: "user-a",
+          originHostId: "host-a",
+          chatId: "changelog",
+        });
+        handle.store.setState({
+          chats: {
+            allIds: ["launch"],
+            byId: { launch: OWNED_CHATS[0] },
+          },
+        });
+      });
+
+      expect(screen.queryByText(GONE_LINE)).toBeNull();
+      expect(graph.messages.at(-1)).toHaveLength(1);
+    });
+
+    it("shows no line for a retraction of another computer's copy of the id", () => {
+      const { handle } = mountUnarchived(OWNED_CHATS);
+
+      removeChangelog(handle, {
+        chatRetractions: {
+          changelog: { "host-other": { "user-a": "deleted" } },
+        },
+      });
+
+      expect(screen.queryByText(GONE_LINE)).toBeNull();
+    });
+
+    it("shows no line when this app deleted another host's chat of that id", () => {
+      const { handle } = mountUnarchived(OWNED_CHATS);
+
+      removeChangelog(handle, {
+        confirmedChatDeletions: [
+          {
+            ownerUserId: "user-a",
+            originHostId: "host-b",
+            chatId: "changelog",
+          },
+        ],
+      });
+
+      expect(screen.queryByText(GONE_LINE)).toBeNull();
+    });
+
+    it("shows no line for a side the tab never saw held, whatever was deleted", () => {
+      const { handle } = mountUnarchived(WITHOUT_CHANGELOG);
+
+      act(() => {
+        handle.store.setState({
+          confirmedChatDeletions: [
+            {
+              ownerUserId: "user-a",
+              originHostId: "host-a",
+              chatId: "changelog",
+            },
+          ],
+        });
+      });
+
+      expect(screen.queryByText(GONE_LINE)).toBeNull();
+    });
   });
 
   it("keeps a missing side in loading state until the snapshot is loaded", () => {

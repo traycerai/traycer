@@ -52,6 +52,7 @@ export function botDeletePlan(
 ): BotDeletePlan {
   const { tree } = state;
   if (
+    state.chatListCoverage !== "whole" ||
     !Object.hasOwn(tree.nodeById, botId) ||
     tree.nodeById[botId].type !== "chat"
   ) {

@@ -266,7 +266,7 @@ describe("a chat's own sharing choice and what a flip moved", () => {
   const ROW = { ...SUMMARY, ownVisibility: "task" as const };
 
   it("keeps ownVisibility and sharingDefault at listCloudChats 1.6 and strips both for a 1.5 peer", () => {
-    expect(hostRpcRegistry["epic.listCloudChats"][1].latestMinor).toBe(6);
+    expect(hostRpcRegistry["epic.listCloudChats"][1].latestMinor).toBe(7);
     const body = { chats: [ROW], sharingDefault: "private" as const };
     expect(listCloudChatsResponseV16Schema.parse(body)).toEqual(body);
     const v15 = listCloudChatsResponseV15Schema.parse(body);

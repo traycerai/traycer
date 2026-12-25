@@ -1,10 +1,22 @@
+import type { ReactNode } from "react";
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   AgentMessagePeer,
   AgentMessagePeerOrigin,
 } from "@traycer/protocol/host/agent/message-peer";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
+import {
+  allAbsent,
+  createLookupHost,
+  LOOKUP_VIEWER,
+  openLookupSession,
+  signInLookupViewer,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
+import { attachChatLookupTransport } from "@/lib/chats/ensure-chats-held";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 interface QueryArgs {
   readonly client: unknown;
@@ -465,5 +477,85 @@ describe("useA2AMessagePeer", () => {
     expect(primary.options.enabled).toBe(false);
     expect(inherited.options.enabled).toBe(false);
     expect(result.current).toBeNull();
+  });
+});
+
+describe("useA2AMessagePeer in a task that lists only unarchived chats", () => {
+  /** The task `openLookupSession` opens, as the open task the peer may be an agent of. */
+  const TASK = "epic-lookups";
+  const ARCHIVED_PEER: AgentMessagePeer = {
+    epicId: TASK,
+    agentId: "agent-archived",
+    hostId: "host-1",
+    title: "Archived peer",
+    surface: "gui",
+    bot: null,
+  };
+
+  beforeEach(() => {
+    mocks.local = null;
+    mocks.transcript = { chatId: "chat-current" };
+    mocks.primary = undefined;
+    mocks.primaryError = null;
+    mocks.inherited = undefined;
+    mocks.live = undefined;
+    mocks.liveRefs = [];
+    mocks.queryArgs = [];
+    signInLookupViewer(LOOKUP_VIEWER);
+  });
+
+  afterEach(() => {
+    resetNegotiatedManifests();
+    useAuthStore.getState().setSignedOut();
+  });
+
+  /** Renders the hook in the task, with its reads by id answered by a host that holds nothing. */
+  function renderInTask(peer: AgentMessagePeer) {
+    mocks.primary = { peer };
+    const session = openLookupSession();
+    const host = createLookupHost(17, LOOKUP_VIEWER);
+    host.answer = allAbsent;
+    const detach = attachChatLookupTransport(session.store, host.transport);
+    const wrapper = ({ children }: { readonly children: ReactNode }) => (
+      <EpicSessionContext value={session}>{children}</EpicSessionContext>
+    );
+    const rendered = renderHook(
+      (props: { readonly agentId: string }) =>
+        useA2AMessagePeer(props.agentId, SENT_ORIGIN),
+      { wrapper, initialProps: { agentId: peer.agentId } },
+    );
+    return {
+      host,
+      /** The hook's next peer: the one a message names after this. */
+      switchTo: (next: AgentMessagePeer) => {
+        mocks.primary = { peer: next };
+        rendered.rerender({ agentId: next.agentId });
+      },
+      end: () => {
+        rendered.unmount();
+        detach();
+        session.dispose();
+        host.queryClient.clear();
+      },
+    };
+  }
+
+  it("reads an agent peer of the open task by id once, when the task does not hold it", async () => {
+    const { host, end } = renderInTask(ARCHIVED_PEER);
+
+    await expect.poll(() => host.requests).toEqual([["agent-archived"]]);
+    end();
+  });
+
+  it("reads nothing for a bot peer, nor for a peer of another task", async () => {
+    const { host, switchTo, end } = renderInTask({
+      ...ARCHIVED_PEER,
+      bot: { botId: "bot-1", title: "Release bot" },
+    });
+    switchTo({ ...ARCHIVED_PEER, epicId: "epic-elsewhere" });
+    switchTo({ ...ARCHIVED_PEER, agentId: "agent-control" });
+
+    await expect.poll(() => host.requests).toEqual([["agent-control"]]);
+    end();
   });
 });

@@ -6,6 +6,8 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useImperativeHandle,
+  type Ref,
   useMemo,
   useRef,
   useState,
@@ -24,6 +26,7 @@ import {
 import { revealSidebarNode } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import {
   createVirtualRowPinStore,
+  type VirtualRowPinStore,
   createOwnedVirtualRowPins,
   usePinnedRowKeys,
   VirtualRowPinContext,
@@ -171,6 +174,32 @@ function remeasureMountedRows(
   return changed;
 }
 
+/** A remount first renders with an unmeasured margin. Both a remount and
+ * a resize can rewrap rows, which must settle before locating the anchor. */
+function anchorLayoutReady(
+  region: HTMLElement | null,
+  instance: Virtualizer<HTMLElement, HTMLDivElement>,
+  margin: number,
+  resizing: boolean,
+): boolean {
+  const scroller = instance.scrollElement;
+  if (
+    region === null ||
+    scroller === null ||
+    scroller.clientWidth === 0 ||
+    scroller.clientHeight === 0
+  )
+    return false;
+  if (
+    !resizing &&
+    ((instance.scrollRect?.height ?? 0) === 0 ||
+      Math.abs(regionMargin(region, scroller) - margin) > 0.5)
+  )
+    return false;
+  instance.getTotalSize();
+  return !remeasureMountedRows(region, instance);
+}
+
 /** Find the visible row when the virtualizer has no logical anchor. */
 function visibleWidthAnchor(
   scroller: HTMLElement,
@@ -243,11 +272,23 @@ function insertionIndex(indexes: readonly number[], target: number): number {
   return left;
 }
 
+export interface PanelListPosition {
+  readonly offset: number;
+  readonly anchor: WidthAnchor | null;
+}
+
 export function TaskPanelVirtualList(props: {
+  readonly initialPosition?: PanelListPosition | null;
+  readonly capturePosition?: Ref<() => PanelListPosition>;
+  readonly loadMore?: (() => void) | null;
   readonly rows: readonly PanelVirtualRow[];
   readonly testId: string;
+  readonly pinStore?: VirtualRowPinStore;
   readonly canFocusRow: (key: string) => boolean;
   readonly revealActive: boolean;
+  readonly onVisibleRows?:
+    | ((keys: readonly string[] | null) => void)
+    | undefined;
   /**
    * Puts the mounted rows, in row order, inside the caller's own elements,
    * such as a labelled region around a group's rows; `null` draws them as
@@ -264,7 +305,7 @@ export function TaskPanelVirtualList(props: {
   readonly regionRef: ((element: HTMLDivElement | null) => void) | null;
 }): ReactNode {
   "use no memo";
-  const { rows, canFocusRow, regionRef } = props;
+  const { rows, canFocusRow, regionRef, onVisibleRows } = props;
   const [region, setRegionState] = useState<HTMLDivElement | null>(null);
   const setRegion = useCallback(
     (element: HTMLDivElement | null) => {
@@ -286,7 +327,10 @@ export function TaskPanelVirtualList(props: {
   } | null>(null);
   const observedMax = useRef<number | null>(null);
   const appliedFontSize = useRef<number | null>(null);
-  const widthAnchor = useRef<WidthAnchor | null>(null);
+  // Resume at the same row after search. Its height and the heights above
+  // it may have changed while the results occupied this scrollport.
+  const initialPosition = props.initialPosition ?? { offset: 0, anchor: null };
+  const widthAnchor = useRef<WidthAnchor | null>(initialPosition.anchor);
   const widthTransaction = useRef(false);
   const widthIntent = useRef(0);
   const [plannedWindow, setPlannedWindow] = useState<WidthWindow | null>(null);
@@ -299,7 +343,7 @@ export function TaskPanelVirtualList(props: {
     setPlannedWindow(null);
   }, []);
   const [pins] = useState(() =>
-    createOwnedVirtualRowPins(createVirtualRowPinStore()),
+    createOwnedVirtualRowPins(props.pinStore ?? createVirtualRowPinStore()),
   );
   useEffect(() => {
     if (region === null) return undefined;
@@ -413,6 +457,7 @@ export function TaskPanelVirtualList(props: {
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
     count: rows.length,
+    initialOffset: initialPosition.offset,
     getScrollElement: () => scroller,
     getItemKey,
     estimateSize,
@@ -423,6 +468,48 @@ export function TaskPanelVirtualList(props: {
     observeElementOffset: observePanelOffset,
     useAnimationFrameWithResizeObserver: true,
   });
+  useImperativeHandle(
+    props.capturePosition,
+    () => () => ({
+      offset: scroller?.scrollTop ?? 0,
+      anchor: scroller && region ? visibleWidthAnchor(scroller, region) : null,
+    }),
+    [scroller, region],
+  );
+
+  // A reused tab scrollport can still have its previous dimensions
+  // before the new virtualizer attaches. Measure after attachment.
+  const { loadMore } = props;
+  useEffect(() => {
+    if (!loadMore || scroller === null) return;
+    let previous = scroller.scrollTop;
+    const fill = (): void => {
+      if (
+        scroller.clientHeight > 0 &&
+        scroller.scrollHeight <= scroller.clientHeight
+      )
+        loadMore();
+    };
+    // Overscan, pins and focus navigation can mount the last row early.
+    const scroll = (): void => {
+      const offset = scroller.scrollTop;
+      const down = offset > previous;
+      previous = offset;
+      if (!down || scroller.clientHeight === 0) return;
+      if (scroller.scrollHeight - scroller.clientHeight - offset <= 48)
+        loadMore();
+    };
+    scroller.addEventListener("scroll", scroll);
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fill);
+    observer?.observe(scroller);
+    for (const child of scroller.children) observer?.observe(child);
+    fill();
+    return () => {
+      observer?.disconnect();
+      scroller.removeEventListener("scroll", scroll);
+    };
+  }, [loadMore, scroller]);
   useLayoutEffect(() => {
     if (
       region === null ||
@@ -644,6 +731,72 @@ export function TaskPanelVirtualList(props: {
     restoredWindow,
   ]);
   const totalSize = virtualizer.getTotalSize();
+  const viewportHeight = virtualizer.scrollRect?.height;
+  // Overscan, pins and keyboard neighbours may mount rows far outside the
+  // viewport. Only the intersection with the scrollport can trigger reads.
+  useLayoutEffect(() => {
+    if (!onVisibleRows) return;
+    if (!region || !scroller || !viewportHeight) {
+      onVisibleRows(null);
+      return;
+    }
+    const search = scroller.querySelector<HTMLElement>(
+      '[data-testid="task-panel-bots-search-bar"]',
+    );
+    const report = (): void => {
+      if (
+        !region.isConnected ||
+        !scroller.clientWidth ||
+        !scroller.clientHeight ||
+        document.hidden
+      ) {
+        onVisibleRows(null);
+        return;
+      }
+      const covered = search
+        ? Math.max(
+            0,
+            search.getBoundingClientRect().bottom -
+              scroller.getBoundingClientRect().top -
+              scroller.clientTop,
+          )
+        : 0;
+      const top = scroller.scrollTop + scroller.clientTop - margin;
+      const start = Math.max(0, top + covered);
+      const end = Math.min(totalSize, top + scroller.clientHeight);
+      const visible =
+        end > start
+          ? viewportWindow(virtualizer, start + margin, end - start)
+          : null;
+      onVisibleRows(
+        visible === null
+          ? []
+          : rows.slice(visible.first, visible.last + 1).map((row) => row.key),
+      );
+    };
+    report();
+    scroller.addEventListener("scroll", report, { passive: true });
+    document.addEventListener("visibilitychange", report);
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(report);
+    observer?.observe(scroller);
+    observer?.observe(region);
+    if (search) observer?.observe(search);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", report);
+      scroller.removeEventListener("scroll", report);
+    };
+  }, [
+    margin,
+    onVisibleRows,
+    region,
+    rows,
+    scroller,
+    totalSize,
+    virtualizer,
+    viewportHeight,
+  ]);
   // A size commit can change the end without a scroller resize or scroll.
   useLayoutEffect(() => {
     if (scroller === null || scroller.clientHeight === 0) return;
@@ -727,18 +880,13 @@ export function TaskPanelVirtualList(props: {
       setRestoredWindow(null);
   }, [normalItems, restoredWindow, scroller, virtualizer]);
   useLayoutEffect(() => {
-    if (widthTransaction.current && region !== null) {
-      virtualizer.getTotalSize();
-      if (remeasureMountedRows(region, virtualizer)) return;
-    }
     const anchor = widthAnchor.current;
-    if (anchor === null) return;
+    if (anchor === null && !widthTransaction.current) return;
     if (
-      scroller === null ||
-      scroller.clientWidth === 0 ||
-      scroller.clientHeight === 0
+      !anchorLayoutReady(region, virtualizer, margin, widthTransaction.current)
     )
       return;
+    if (anchor === null || scroller === null) return;
     if (virtualizer.getTotalSize() !== totalSize) return;
     let target = anchor.atEnd
       ? scroller.scrollHeight - scroller.clientHeight
@@ -780,6 +928,7 @@ export function TaskPanelVirtualList(props: {
   }, [
     indexByKey,
     items,
+    margin,
     region,
     rows.length,
     scroller,

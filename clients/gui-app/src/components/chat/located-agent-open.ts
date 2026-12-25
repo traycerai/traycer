@@ -11,6 +11,11 @@ import {
   openAgreesWithHeldExpectation,
   publicIdsEqual,
 } from "@/lib/chats/chat-open-expectations";
+import {
+  chatRemovalFact,
+  chatRemovalStateOf,
+  NO_CLOUD_EVIDENCE,
+} from "@/lib/chats/chat-removal-fact";
 import type { ArtifactRecord } from "@/stores/epics/open-epic/artifact-record";
 import type {
   OpenEpicState,
@@ -53,9 +58,10 @@ export function sameAgentAddress(
  * Every owner's row counts (`listedOwnersOf`), since tiles and sessions are
  * keyed by the bare chat id. A string, so a store selector can return it.
  *
- * `pending`: no collision is known, but the task's index lane has not said
- * whether an artifact holds the id. It never authorizes an open: a check
- * waits on it or refuses.
+ * `pending`: no collision is known, but the task has not said what holds the
+ * id: its index lane has not answered whether an artifact does, or it lists
+ * only unarchived chats and has no row of it ({@link agentChatUnanswered}).
+ * It never authorizes an open: a check waits on what is missing, or refuses.
  */
 export type ListedAgentMatch =
   | "absent"
@@ -63,6 +69,28 @@ export type ListedAgentMatch =
   | "public-id-changed"
   | "collides"
   | "pending";
+
+/**
+ * Whether the task cannot say if it holds this agent's chat: it lists only
+ * unarchived chats, has no row under the chat id, and holds no removal of it
+ * at this owner and host nor a read by id that found none. A read by id
+ * answers it.
+ */
+export function agentChatUnanswered(
+  state: OpenEpicState,
+  agent: Pick<ReferencedAgent, "identity" | "ownerHostId">,
+): boolean {
+  const { chatId, ownerUserId } = agent.identity;
+  return (
+    state.chatListCoverage === "unarchived" &&
+    listedOwnersOf(state, chatId).length === 0 &&
+    chatRemovalFact(
+      chatRemovalStateOf(state),
+      { chatId, ownerUserId, hostId: agent.ownerHostId },
+      NO_CLOUD_EVIDENCE,
+    ) === null
+  );
+}
 
 /**
  * `fallbackHostId` is the host a projection chat without its own `hostId` is
@@ -90,7 +118,9 @@ export function listedAgentMatch(
   );
   if (!sameAddress) return "collides";
   if (pinned?.state === "pending") return "pending";
-  if (rows.length === 0) return "absent";
+  if (rows.length === 0) {
+    return agentChatUnanswered(state, agent) ? "pending" : "absent";
+  }
   const publicId = agent.publicId;
   return publicId !== null &&
     rows.some(
@@ -200,8 +230,8 @@ const NOT_CHECKED: AgentOpenVerdict = { kind: "not-checked" };
  *
  * - The collision rule: tiles and sessions are keyed by the bare chat id, so a
  *   record of the open task with that id under another owner or host, or of
- *   another kind, refuses (not identified). While the task's index lane has
- *   not said whether an artifact holds the id (`pending`), it is not checked.
+ *   another kind, refuses (not identified). While the task has not said what
+ *   holds the id (`pending`), it is not checked.
  * - An answer without a public id opens on the owner alone only for a chip
  *   the list drew, of a chat the list holds at the whole address. That cannot
  *   tell a same-owner recreation of the chat under the same storage id; it is

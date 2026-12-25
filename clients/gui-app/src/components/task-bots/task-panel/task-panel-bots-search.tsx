@@ -14,6 +14,10 @@ import { ChevronRightIcon, Lock } from "lucide-react";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { chatRow } from "@/components/task-bots/chat-rows";
+import {
+  sameChatIdentity,
+  taskChatIdentity,
+} from "@/components/task-bots/chat-authority";
 import { taskChatMarkKind } from "@/components/task-bots/task-chat-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -30,7 +34,12 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query";
+import type {
+  ChatSearchBaseRequest,
+  ChatSearchPageError,
+} from "@/hooks/chats/use-chat-search-query";
+import type { ChatTitleSearch } from "@/hooks/chats/use-chat-title-search";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-search-hit";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
@@ -53,7 +62,12 @@ import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat
 import { displayTitle } from "@/lib/display-title";
 import type { HostRpcRegistry } from "@/lib/host";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
+import { cloudChatViewerIdSnapshot } from "@/lib/chats/cloud-chat-list-cache";
 import { isMobileApp } from "@/lib/mobile-app";
+import {
+  getEpicSessionHandleHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { cn } from "@/lib/utils";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
@@ -61,15 +75,18 @@ import {
   CHAT_ARCHIVE_VISIBILITY,
   useChatArchiveVisibility,
 } from "@/stores/epics/left-panel-store";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
 import {
+  heldChatIs,
   titleOf,
+  type TaskSearchChatIdentity,
   type TaskSearchResult,
   type TaskSearchSubject,
 } from "./task-bots-search-model";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
-import { openAgentChat, openBotTab } from "./task-panel-open";
+import { openAgentChat, openBotTab, openTaskChatAs } from "./task-panel-open";
 import { PanelGroupHeading } from "./task-panel-parts";
 import { ListNamedByPanelHeaderContext } from "./task-rail-context";
 import { NotUpdatedLine, TeammateLine } from "./task-panel-teammate-rows";
@@ -85,7 +102,11 @@ import {
 } from "./task-panel-virtual-list";
 import { useVirtualRowPin } from "./task-panel-virtual-row-pins";
 import { usePanelSetAside } from "./use-panel-set-aside";
-import { useTaskBotsSearch } from "./use-task-bots-search";
+import {
+  useTaskBotsSearch,
+  type TaskBotsMessageSearch,
+  type TaskBotsSearch,
+} from "./use-task-bots-search";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /**
@@ -164,17 +185,26 @@ export function TaskBotsSearchList(props: {
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const search = useTaskBotsSearch({ ...props, showArchived });
   const { inBots, other } = search.results;
-  const { messages } = search;
+  const { messages, titles } = search;
   const openHit = useOpenTaskChatSearchHit(sessionHostId);
   const mobileTarget = use(MobileTileOpenTargetContext);
   const openCloud = useOpenCloudTaskChat(epicId, mobileTarget);
   const closeDrawer = useTaskPanelDrawerClose();
   const isSetAside = usePanelSetAside();
+  const viewerUserId = useCloudChatViewerId();
   const open = (
     subject: TaskSearchSubject,
     hit: ChatSearchMessageHit | null,
+    identity: TaskSearchChatIdentity | null,
   ) => {
-    openSubject(subject, hit);
+    const drawn = {
+      epicId,
+      sessionHostId,
+      viewerUserId,
+      served: titles.kind !== "unserved",
+    };
+    if (!heldAsDrawn(drawn, subject, identity)) return;
+    openSubject(subject, hit, identity);
     // On a phone the result shows under the drawer, the bot already in front
     // included, so the drawer goes whatever the canvas does.
     if (closeDrawer !== null) closeDrawer();
@@ -182,6 +212,7 @@ export function TaskBotsSearchList(props: {
   const openSubject = (
     subject: TaskSearchSubject,
     hit: ChatSearchMessageHit | null,
+    identity: TaskSearchChatIdentity | null,
   ) => {
     switch (subject.kind) {
       case "bot":
@@ -200,6 +231,20 @@ export function TaskBotsSearchList(props: {
         openCloud(subject.chat, titleOf(subject), "side");
         return;
       case "other":
+        if (hit === null && identity !== null) {
+          // A name the host found: the chat itself, on its own computer, read
+          // by id first while the task does not hold it.
+          openTaskChatAs(
+            epicId,
+            {
+              id: identity.chatId,
+              hostId: identity.hostId,
+              userId: identity.ownerUserId,
+            },
+            mobileTarget,
+          );
+          return;
+        }
         openHit({
           epicId,
           chatId: subject.chatId,
@@ -241,11 +286,30 @@ export function TaskBotsSearchList(props: {
   ].filter((group) => group.results.length > 0);
   const waiting =
     messages.kind === "loading" ||
-    (messages.kind === "ready" && messages.loadingMore);
+    (messages.kind === "ready" && messages.loadingMore) ||
+    titles.kind === "loading" ||
+    search.titlesPending;
   const failing = messages.kind === "loading" && messages.failing;
+  const showsEmpty = emptyVerdictShows(total, waiting, search);
   const rows: PanelVirtualRow[] = [];
   const places = new Map<string, SearchRowPlace>();
   const focusable = new Set<string>();
+  if (titles.kind === "failed") {
+    focusable.add("search-title-error");
+    rows.push({
+      key: "search-title-error",
+      nodeId: null,
+      estimate: 28,
+      content: (
+        <SectionContinuation
+          error={{ message: TITLE_SEARCH_FAILED, retry: once(titles.retry) }}
+          label=""
+          disabled={false}
+          onShowMore={null}
+        />
+      ),
+    });
+  }
   groups.forEach((group, index) => {
     const headingKey = `search-heading:${group.label}`;
     places.set(headingKey, { label: group.label, heading: true });
@@ -286,16 +350,16 @@ export function TaskBotsSearchList(props: {
                 : search.expansionBases[result.message.source]
             }
             client={search.client}
-            onOpen={open}
+            onOpen={(subject, hit) => {
+              open(subject, hit, result.identity);
+            }}
           />
         ),
       });
     });
   });
-  if (
-    messages.kind === "ready" &&
-    (messages.loadMoreError !== null || messages.showMore !== null)
-  ) {
+  const more = searchContinuation(titles, messages);
+  if (more !== null) {
     focusable.add("search-more");
     rows.push({
       key: "search-more",
@@ -304,10 +368,22 @@ export function TaskBotsSearchList(props: {
       content: (
         <div className="flex flex-col">
           <SectionContinuation
-            error={messages.loadMoreError}
+            error={null}
             label="Show more matches"
-            disabled={messages.loadingMore}
-            onShowMore={messages.showMore}
+            disabled={more.loading}
+            onShowMore={more.showMore}
+          />
+          <SectionContinuation
+            error={more.titleError}
+            label=""
+            disabled={false}
+            onShowMore={null}
+          />
+          <SectionContinuation
+            error={more.messageError}
+            label=""
+            disabled={false}
+            onShowMore={null}
           />
         </div>
       ),
@@ -357,29 +433,37 @@ export function TaskBotsSearchList(props: {
       ),
     });
   }
-  if (total === 0 && !waiting) {
+  if (titles.kind === "unsearchable") {
+    rows.push({
+      key: "search-title-too-long",
+      nodeId: null,
+      estimate: 28,
+      content: (
+        <p
+          className="px-2 py-1.5 text-ui-xs text-muted-foreground"
+          data-testid="task-panel-bots-search-too-long"
+        >
+          {TITLE_SEARCH_TOO_LONG}
+        </p>
+      ),
+    });
+  }
+  if (showsEmpty) {
     focusable.add("search-empty");
     rows.push({
       key: "search-empty",
       nodeId: null,
       estimate: 72,
       content: (
-        <div
-          className="flex flex-col gap-1 px-2 py-3 text-ui-xs text-muted-foreground"
-          data-testid="task-panel-bots-search-empty"
-        >
-          <p className="text-foreground">{NO_MATCHES}</p>
-          {/* Nothing listed and nothing left to page to: the messages, as
-              this panel reads them, matched nothing. */}
-          {messages.kind === "ready" &&
-          messages.showMore === null &&
-          messages.loadMoreError === null ? (
-            <p>…and no messages match.</p>
-          ) : null}
-          <span className="self-start">
-            <AllTasksLink query={query} />
-          </span>
-        </div>
+        <SearchEmptyState
+          query={query}
+          unshown={search.titlesUnshown}
+          messagesNone={
+            messages.kind === "ready" &&
+            messages.showMore === null &&
+            messages.loadMoreError === null
+          }
+        />
       ),
     });
   }
@@ -402,7 +486,7 @@ export function TaskBotsSearchList(props: {
   return (
     <>
       <p className="sr-only" role="status" aria-live="polite">
-        {searchStatusLine(total, waiting)}
+        {searchStatusLine(total, showsEmpty, search.titlesUnshown)}
       </p>
       <TaskPanelVirtualList
         rows={rows}
@@ -492,10 +576,282 @@ function opensFromList(
 }
 
 const NO_MATCHES = "No bots or threads match your search.";
+const SOME_UNSHOWN = "Some matches couldn’t be shown.";
+const TITLE_SEARCH_FAILED = "Couldn’t search bot and thread names.";
+const TITLE_SEARCH_TOO_LONG =
+  "Shorten your search to find bot and thread names.";
 
-function searchStatusLine(total: number, waiting: boolean): string {
+function searchStatusLine(
+  total: number,
+  showsEmpty: boolean,
+  unshown: boolean,
+): string {
   if (total > 0) return `${total} ${total === 1 ? "result" : "results"}.`;
-  return waiting ? "" : NO_MATCHES;
+  if (!showsEmpty) return "";
+  return unshown ? SOME_UNSHOWN : NO_MATCHES;
+}
+
+/**
+ * The search's answer when it lists nothing: that nothing matches, or, where
+ * a host's title named a chat of the person's own the task has not come to
+ * hold (`unshown`), that some matches could not be shown.
+ */
+function SearchEmptyState(props: {
+  readonly query: string;
+  readonly unshown: boolean;
+  /** The messages, as this panel reads them, matched nothing. */
+  readonly messagesNone: boolean;
+}): ReactNode {
+  return (
+    <div
+      className="flex flex-col gap-1 px-2 py-3 text-ui-xs text-muted-foreground"
+      data-testid="task-panel-bots-search-empty"
+    >
+      <p className="text-foreground">
+        {props.unshown ? SOME_UNSHOWN : NO_MATCHES}
+      </p>
+      {props.messagesNone && !props.unshown ? (
+        <p>…and no messages match.</p>
+      ) : null}
+      <span className="self-start">
+        <AllTasksLink query={props.query} />
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Whether nothing matches. Where the panel matches titles itself, once the
+ * messages have answered and no page of them is on its way. Where the host
+ * matches them, only once both halves have answered all of their pages
+ * without failing: a pending, failed or unfinished half, or text too long to
+ * search, says nothing about the rest. Nor does it while the chats its titles
+ * name may yet draw (`titlesPending`), which `waiting` counts.
+ */
+function emptyVerdictShows(
+  total: number,
+  waiting: boolean,
+  search: TaskBotsSearch,
+): boolean {
+  const { titles, messages } = search;
+  if (total > 0 || waiting) return false;
+  if (messages.kind === "ready" && messages.loadingMore) return false;
+  if (titles.kind === "unserved") return true;
+  const titlesDone =
+    titles.kind === "idle" ||
+    (titles.kind === "ready" && titles.more.kind === "none");
+  const messagesDone =
+    messages.kind === "absent" ||
+    (messages.kind === "ready" &&
+      messages.showMore === null &&
+      messages.loadMoreError === null);
+  return titlesDone && messagesDone;
+}
+
+/**
+ * Whether a result still names the chat the task holds under its id, as it
+ * was drawn on `sessionHostId`, the session's host then: the task may since
+ * hold another owner's chat, or one on another computer, under that id, or
+ * have moved to another host, whose hostless chats are on it. The result
+ * opens none of those.
+ *
+ * A result a host's title row named (`identity`) is that chat exactly, read
+ * on the live session; until the task holds it, it opens by that identity.
+ * Any other result of a held chat is the chat as it was drawn, and a
+ * teammate's, or one found by message alone, opens by its own.
+ */
+function heldAsDrawn(
+  drawn: DrawnSession,
+  subject: TaskSearchSubject,
+  identity: TaskSearchChatIdentity | null,
+): boolean {
+  if (identity !== null) return heldIsIdentity(drawn, subject, identity);
+  const drawnChat = drawnHeldChat(subject);
+  if (drawnChat !== null) return heldIsDrawnChat(drawn, drawnChat);
+  // A hit in a chat the panel places nowhere opens that chat by its id: not
+  // one a replaced session shows under it, where a host answered the search.
+  return (
+    subject.kind !== "other" ||
+    !drawn.served ||
+    !shownByReplacedSession(drawn.epicId, subject.chatId)
+  );
+}
+
+/** Whether the task's chat under `chatId` is a row a replaced session shows. */
+function shownByReplacedSession(epicId: string, chatId: string): boolean {
+  const handle = getOpenEpicRegistry().peek(epicId);
+  return (
+    handle !== null && isProvisionalRecordRow(handle.store.getState(), chatId)
+  );
+}
+
+/** The session a result was drawn in: the task, its host then, and viewer. */
+interface DrawnSession {
+  readonly epicId: string;
+  readonly sessionHostId: string;
+  readonly viewerUserId: string;
+  /** A host answered the search's titles. */
+  readonly served: boolean;
+}
+
+/**
+ * Whether the task still holds the chat `identity` names, read on the live
+ * session and for the viewer who drew the result: another viewer since opens
+ * nothing, and nor does a row a replaced session showed under the id, which
+ * this session has not answered for.
+ */
+function heldIsIdentity(
+  drawn: DrawnSession,
+  subject: TaskSearchSubject,
+  identity: TaskSearchChatIdentity,
+): boolean {
+  const viewerUserId = cloudChatViewerIdSnapshot();
+  if (viewerUserId !== drawn.viewerUserId) return false;
+  const handle = getOpenEpicRegistry().peek(drawn.epicId);
+  if (handle === null) return false;
+  const state = handle.store.getState();
+  if (isProvisionalRecordRow(state, identity.chatId)) return false;
+  const held = chatRow(state.chats.byId, identity.chatId);
+  // A chat the task does not hold opens by its identity, read by id first.
+  if (held === null) return subject.kind === "other";
+  return heldChatIs(held, identity, {
+    sessionHostId: getEpicSessionHandleHostId(handle),
+    viewerUserId,
+  });
+}
+
+/**
+ * Whether the task still holds `chat` as it was drawn. Where a host answered
+ * the search, a row a replaced session still shows under the id is not it.
+ */
+function heldIsDrawnChat(drawn: DrawnSession, chat: TaskChatRow): boolean {
+  const handle = getOpenEpicRegistry().peek(drawn.epicId);
+  if (handle === null) return false;
+  const state = handle.store.getState();
+  if (drawn.served && isProvisionalRecordRow(state, chat.id)) return false;
+  const held = chatRow(state.chats.byId, chat.id);
+  if (held === null) return false;
+  const live = taskChatIdentity(held, getEpicSessionHandleHostId(handle));
+  const then = taskChatIdentity(chat, drawn.sessionHostId);
+  return live.hostId === then.hostId && live.userId === then.userId;
+}
+
+/** The held chat a result was drawn from, `null` for one drawn otherwise. */
+function drawnHeldChat(subject: TaskSearchSubject): TaskChatRow | null {
+  switch (subject.kind) {
+    case "bot":
+    case "thread":
+    case "agent":
+      return subject.chat;
+    case "teammate-bot":
+    case "teammate-thread":
+    case "other":
+      return null;
+  }
+}
+
+/** `run`, once: a second press before the row redraws does nothing. */
+function once(run: () => void): () => void {
+  let ran = false;
+  return () => {
+    if (ran) return;
+    ran = true;
+    run();
+  };
+}
+
+/** `error` with a Retry that asks its page once per draw. */
+function retryOnce(
+  error: ChatSearchPageError | null,
+): ChatSearchPageError | null {
+  return error === null ? null : { ...error, retry: once(error.retry) };
+}
+
+/** The one row that pages both halves, and each half's own failure. */
+interface SearchContinuation {
+  /**
+   * Asks the next page of each half that has one and has not failed; a
+   * no-op while one is on its way, as the row is disabled then.
+   */
+  readonly showMore: (() => void) | null;
+  readonly loading: boolean;
+  readonly titleError: ChatSearchPageError | null;
+  readonly messageError: ChatSearchPageError | null;
+}
+
+/** Where one half of the search stands on its next page. */
+interface HalfContinuation {
+  readonly advance: (() => void) | null;
+  readonly loading: boolean;
+  readonly error: ChatSearchPageError | null;
+}
+
+const NO_NEXT_PAGE: HalfContinuation = {
+  advance: null,
+  loading: false,
+  error: null,
+};
+
+/**
+ * How the search pages on: one "Show more matches" that moves each healthy
+ * half on by a page, and a Retry for each half whose last page failed, which
+ * asks that page again and moves the other half on by nothing. `null` once
+ * neither half has anything left to page.
+ */
+function searchContinuation(
+  titles: ChatTitleSearch,
+  messages: TaskBotsMessageSearch,
+): SearchContinuation | null {
+  const title = titleContinuation(titles);
+  const message = messageContinuation(messages);
+  const advances: Array<() => void> = [];
+  if (title.advance !== null) advances.push(title.advance);
+  if (message.advance !== null) advances.push(message.advance);
+  const loading = title.loading || message.loading;
+  const failed = title.error !== null || message.error !== null;
+  if (advances.length === 0 && !loading && !failed) return null;
+  return {
+    showMore:
+      advances.length === 0 && !loading
+        ? null
+        : once(() => {
+            for (const advance of advances) advance();
+          }),
+    loading,
+    titleError: retryOnce(title.error),
+    messageError: retryOnce(message.error),
+  };
+}
+
+function titleContinuation(titles: ChatTitleSearch): HalfContinuation {
+  if (titles.kind !== "ready") return NO_NEXT_PAGE;
+  const { more } = titles;
+  switch (more.kind) {
+    case "none":
+      return NO_NEXT_PAGE;
+    case "available":
+      return { advance: more.load, loading: false, error: null };
+    case "loading":
+      return { advance: null, loading: true, error: null };
+    case "failed":
+      return {
+        advance: null,
+        loading: false,
+        error: { message: TITLE_SEARCH_FAILED, retry: more.retry },
+      };
+  }
+}
+
+function messageContinuation(
+  messages: TaskBotsMessageSearch,
+): HalfContinuation {
+  if (messages.kind !== "ready") return NO_NEXT_PAGE;
+  const error = messages.loadMoreError;
+  return {
+    advance: error === null ? messages.showMore : null,
+    loading: messages.loadingMore,
+    error,
+  };
 }
 
 /**
@@ -584,14 +940,35 @@ function OtherResultRow(
     readonly subject: Extract<TaskSearchSubject, { readonly kind: "other" }>;
   },
 ): ReactNode {
-  const { subject } = props;
-  const hostId = useMaybeEpicStore(
-    (state) => chatRow(state.chats.byId, subject.chatId)?.hostId ?? null,
-    null,
-  );
-  const chat = { chatId: subject.chatId, ownerUserId: null, hostId };
+  const { subject, sessionHostId } = props;
+  const { identity } = props.result;
+  const viewerUserId = useCloudChatViewerId();
+  // The chat the task holds under the row's id, while it is the row's: one
+  // of another owner, or on another computer, lends the row neither its mark
+  // nor its powers. A host's title row names its chat exactly.
+  const held = useMaybeEpicStore((state) => {
+    const row = chatRow(state.chats.byId, subject.chatId);
+    if (row === null || isProvisionalRecordRow(state, subject.chatId)) {
+      return null;
+    }
+    const isRow =
+      identity === null
+        ? sameChatIdentity(taskChatIdentity(row, sessionHostId), {
+            id: subject.chatId,
+            hostId: subject.hostId,
+            userId: subject.ownerUserId,
+          })
+        : heldChatIs(row, identity, { sessionHostId, viewerUserId });
+    return isRow ? row : null;
+  }, null);
+  const hostId = held === null ? subject.hostId : held.hostId;
+  const chat = {
+    chatId: subject.chatId,
+    ownerUserId: subject.ownerUserId,
+    hostId,
+  };
   const placed = useMaybeEpicStore(
-    (state) => taskChatMarkKind(state, chat) !== null,
+    (state) => held !== null && taskChatMarkKind(state, chat) !== null,
     false,
   );
   const powers = useChatRowPowers(subject.chatId, hostId);

@@ -4,7 +4,11 @@ import type { SuggestionProps } from "@tiptap/suggestion";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { isDismissedMentionQuery } from "@/lib/composer/mentions/mention-dismissal";
 import { githubMentionSectionForStep } from "@/lib/composer/mentions/providers";
-import { activePickerItemDisabledReason } from "./composer-picker-store";
+import {
+  activePickerItemDisabledReason,
+  commitHighlightedByKey,
+  heldAfterPickerAction,
+} from "./composer-picker-store";
 import type {
   ComposerPickerItem,
   ComposerPickerKind,
@@ -91,7 +95,8 @@ export function composerPickerKeyDown(
     // requiring an otherwise invisible arrow-key "engagement" state.
     // Swallow Enter even while loading or on an inert row so the prompt
     // cannot submit with the picker still open.
-    state.commitActiveItem();
+    if (heldAfterPickerAction(pickerStore, event)) return true;
+    commitHighlightedByKey(pickerStore, event.key);
     return true;
   }
   if (event.key === "Tab") {
@@ -107,9 +112,12 @@ export function composerPickerKeyDown(
     // handling - the behaviour is implemented for the event actually
     // arriving and tested by invoking the handler directly.)
     if (event.shiftKey) return focusMentionStepChrome();
+    // Before the empty check: the row a held Tab ran can leave no row while
+    // its request is out, and the repeat would then move focus.
+    if (heldAfterPickerAction(pickerStore, event)) return true;
     if (state.items.length === 0) return false;
     if (activePickerItemDisabledReason(state) !== null) return true;
-    return state.commitActiveItem();
+    return commitHighlightedByKey(pickerStore, event.key) !== "refused";
   }
   if (event.key === "Escape") {
     // Tiptap itself dispatches the plugin exit for Escape, synchronously

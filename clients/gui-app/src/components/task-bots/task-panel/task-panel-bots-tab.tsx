@@ -37,7 +37,7 @@ import type {
   CloudChatSummaryV14,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
-import { Lock, Plus } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Lock, Plus } from "lucide-react";
 import {
   FailedIcon,
   WorkingDots,
@@ -64,7 +64,10 @@ import {
   OverlayAnchorHoldContext,
   useOverlayAnchorHold,
 } from "@/components/ui/overlay-anchor-hold";
-import { useVirtualRowPin } from "@/components/task-bots/task-panel/task-panel-virtual-row-pins";
+import {
+  usePinnedRowKeys,
+  useVirtualRowPin,
+} from "@/components/task-bots/task-panel/task-panel-virtual-row-pins";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
@@ -118,7 +121,9 @@ import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { sessionDrawsOpening } from "@/components/epic-canvas/renderers/chat-tile-opening";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useFirstMessageHandoff } from "@/stores/epics/use-new-task-handoff";
 import { Button } from "@/components/ui/button";
@@ -140,8 +145,11 @@ import {
   useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { useEpicStore } from "@/hooks/use-epic-store";
-import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import {
+  useMaybeOpenEpicHandle,
+  useOpenEpicHandle,
+} from "@/providers/use-open-epic-handle";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import type {
   ArchivedTaskBot,
@@ -163,7 +171,6 @@ import {
 } from "./thread-display-rows";
 import {
   PanelEmpty,
-  PanelGroupHeading,
   PanelIconButton,
   PanelListHeading,
   PanelNeedsYouDot,
@@ -198,6 +205,29 @@ import {
   taskChatIdentity,
   type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
+import { compareNewestStarted } from "@/components/task-bots/chat-rows";
+import {
+  ARCHIVE_PAGE_SIZE,
+  ThreadPagesContext,
+  useArchivePages,
+  type ArchivePages,
+  type ThreadPage,
+  type ThreadPages,
+} from "./use-archive-pages";
+import type { ArchivedThreadPreviewParent } from "@traycer/protocol/host/epic/archived-thread-preview";
+import type { ArchivedBotPreviewRow } from "@traycer/protocol/host/epic/archived-bot-preview";
+import type { BotPreview } from "./archive-bot-session";
+import {
+  previewParentKey,
+  type PreviewDemand,
+  type ThreadPreview,
+} from "./archive-thread-session";
+import { useArchiveThreadPreviews } from "./use-archive-thread-previews";
+import {
+  type AppendPreviewRows,
+  hasPreviewAction,
+  useAppendPreviewRows,
+} from "./archive-preview-rows";
 import {
   TaskBotsSearchDraftContext,
   TaskBotsSearchingContext,
@@ -280,6 +310,8 @@ interface TaskPanelBotsTabProps {
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }
 
+type BotListCoverage = OpenEpicState["chatListCoverage"] | "pending" | null;
+
 function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const [query, setQuery] = useSearchText(props.epicId);
   useReportSearching(query.trim().length > 0);
@@ -304,9 +336,43 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   }
   const searching = query.trim().length > 0;
   const drafts = useDraftTaskBots(props.epicId, props.tabId, props.bots);
+  const viewerId = useThreadReadStore((state) => state.viewerId);
+  const archiveOn =
+    useChatArchiveVisibility(props.epicId) !==
+    CHAT_ARCHIVE_VISIBILITY.Unarchived;
+  // A status filter lists live chats alone.
+  const showArchived = use(AttentionContext).filter.length === 0 && archiveOn;
+  const coverage = useMaybeEpicStore<BotListCoverage>(
+    (state) =>
+      state.requestedChatListCoverage === state.chatListCoverage
+        ? state.chatListCoverage
+        : "pending",
+    null,
+  );
+  // A point lookup can leave archived rows in a partial list. Only a
+  // confirmed whole list can supply the archive from held records.
+  const archived = useArchivedTaskBots(
+    showArchived && !searching && coverage === "whole",
+  );
+  const archivePages = useArchivePages(
+    JSON.stringify([
+      props.epicId,
+      props.tabId,
+      props.sessionHostId,
+      viewerId,
+      archiveOn,
+    ]),
+    archived.length,
+  );
   return (
     <>
-      <TaskBotsSearchField value={query} onValueChange={setQuery} />
+      <TaskBotsSearchField
+        value={query}
+        onValueChange={(next) => {
+          if (!searching && next.trim().length > 0) archivePages.savePosition();
+          setQuery(next);
+        }}
+      />
       {searching ? null : (
         <TaskBotsHeading
           epicId={props.epicId}
@@ -326,6 +392,11 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
         <TaskBotsList
           {...props}
           drafts={drafts}
+          archivePages={archivePages}
+          viewerId={viewerId}
+          archived={archived}
+          showArchived={showArchived}
+          coverage={coverage}
           revealActive={activePanel === "bots"}
         />
       )}
@@ -380,6 +451,11 @@ function TaskBotsList(
   props: TaskPanelBotsTabProps & {
     readonly drafts: ReadonlyArray<DraftTaskBot>;
     readonly revealActive: boolean;
+    readonly archivePages: ArchivePages;
+    readonly viewerId: string | null;
+    readonly showArchived: boolean;
+    readonly coverage: BotListCoverage;
+    readonly archived: readonly ArchivedTaskBot[];
   },
 ): ReactNode {
   const { epicId, tabId, drafts } = props;
@@ -392,17 +468,14 @@ function TaskBotsList(
   const { chats, filter } = use(AttentionContext);
   const filtered = filter.length > 0;
   useRevealAddedDraft(tabId, drafts, !filtered);
-  const showArchived =
-    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived &&
-    !filtered;
-  const archived = useArchivedTaskBots(showArchived);
+  const { viewerId, showArchived, archived, archivePages } = props;
   const teammateBots = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
-  const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
   const taskShown = useEpicShown();
-  const canEdit = isEditableRole(useEpicPermissionRole());
+  const whole = props.coverage === "whole";
+  const canEdit = isEditableRole(useEpicPermissionRole()) && whole;
   const sessionHostId = useEpicSessionHostId();
   // While one of the list's bots is dragged, the list stays as the drag found
   // it: an order that arrives meanwhile is drawn once the drag ends, and a
@@ -432,25 +505,134 @@ function TaskBotsList(
       return [withShownThreads(bot, threads)];
     });
   }, [chats, filter, filtered, props.bots]);
-  const live = liveBotSection({
-    chats,
-    epicId,
-    tabId,
-    sessionHostId: props.sessionHostId,
-    bots: visibleBots,
-    viewerId,
-    threadFilter,
-    showArchived,
-    levels,
-  });
-  const removed = showArchived
-    ? archivedBotSection({
+  const { botLimit, pages, changePage, pins } = archivePages;
+  const pinnedKeys = usePinnedRowKeys(pins);
+  const remote = useArchiveThreadPreviews(
+    showArchived && props.coverage === "unarchived",
+  );
+  const entries = remote?.entries;
+  const roots = remote?.bots;
+  const appendPreviews = useAppendPreviewRows(entries, pins);
+  const buildLive = useCallback(
+    (held: ReadonlySet<string>) =>
+      liveBotSection({
+        chats,
         epicId,
         tabId,
         sessionHostId: props.sessionHostId,
+        pages,
+        held,
+        bots: visibleBots,
+        previews: entries,
+        appendPreviews,
+        viewerId,
+        threadFilter,
+        showArchived: showArchived && whole,
+        levels,
+      }),
+    [
+      chats,
+      epicId,
+      tabId,
+      props.sessionHostId,
+      pages,
+      visibleBots,
+      entries,
+      appendPreviews,
+      viewerId,
+      threadFilter,
+      showArchived,
+      whole,
+      levels,
+    ],
+  );
+  const buildRemoved = useCallback(
+    (held: ReadonlySet<string>) => {
+      if (!showArchived) return NO_SECTION;
+      if (roots && entries)
+        return previewBotSection(roots, entries, appendPreviews);
+      if (!whole) return NO_SECTION;
+      return archivedBotSection({
+        epicId,
+        tabId,
+        sessionHostId: props.sessionHostId,
+        pages,
+        held,
         archived,
-      })
-    : NO_SECTION;
+        botLimit,
+      });
+    },
+    [
+      epicId,
+      tabId,
+      props.sessionHostId,
+      pages,
+      showArchived,
+      whole,
+      archived,
+      botLimit,
+      roots,
+      entries,
+      appendPreviews,
+    ],
+  );
+  const livePage = useMemo(() => buildLive(NO_HOLDS), [buildLive]);
+  const removedPage = useMemo(() => buildRemoved(NO_HOLDS), [buildRemoved]);
+  // Only look beyond the pages if a membership change displaced a pinned
+  // row. Ordinary focus changes reuse the visible sections.
+  const held = useMemo(() => {
+    if (!showArchived || pinnedKeys.size === 0) return NO_HOLDS;
+    const missing = new Set<string>();
+    for (const key of pinnedKeys) {
+      if (
+        key.startsWith("archived-thread:") &&
+        !livePage.focusChats.has(key) &&
+        !removedPage.focusChats.has(key)
+      )
+        missing.add(key);
+      // A focused continuation can disappear because its group is now
+      // exhausted. Only a parent displaced beyond the root page needs a hold.
+      if (key.startsWith("more-threads:")) {
+        const id = key.slice("more-threads:".length);
+        const parent = `archived:${id}`;
+        if (
+          !livePage.focusChats.has(`bot:${id}`) &&
+          !removedPage.rows.some((row) => row.key === parent)
+        )
+          missing.add(parent);
+      } else if (
+        key.startsWith("archived:") &&
+        !removedPage.rows.some((row) => row.key === key)
+      ) {
+        missing.add(key);
+      }
+    }
+    return missing.size === 0 ? NO_HOLDS : missing;
+  }, [showArchived, pinnedKeys, livePage, removedPage]);
+  const live = useMemo(
+    () => (held.size === 0 ? livePage : buildLive(held)),
+    [buildLive, held, livePage],
+  );
+  const removed = useMemo(
+    () => (held.size === 0 ? removedPage : buildRemoved(held)),
+    [buildRemoved, held, removedPage],
+  );
+  const reportVisible = useCallback(
+    (keys: readonly string[] | null) => {
+      if (!remote) return;
+      if (keys === null) {
+        remote.setDemand(null);
+        return;
+      }
+      const parents = new Set<PreviewDemand>();
+      for (const key of keys) {
+        const parent = live.parents.get(key) ?? removed.parents.get(key);
+        if (parent) parents.add(parent);
+      }
+      remote.setDemand([...parents]);
+    },
+    [live, removed, remote],
+  );
   const restoreHostIds = canEdit
     ? [...new Set([...removed.restoreHostIds, ...live.restoreHostIds])]
     : [];
@@ -581,11 +763,13 @@ function TaskBotsList(
       (item) => matchesAttention(item, filter) && !listed.has(item.id),
     );
   }, [bots.rows, chats, filter, filtered]);
+  const awaitingArchive = showArchived && props.coverage === "pending";
   const rows = useMemo(() => {
     if (!filtered)
       return [
         ...(empty ? [EMPTY_BOTS_ROW] : []),
         ...bots.rows,
+        ...(awaitingArchive ? [LOADING_ARCHIVE_ROW] : []),
         ...removed.rows,
       ];
     const matches = [
@@ -598,7 +782,7 @@ function TaskBotsList(
       })),
     ];
     return matches.length === 0 ? [NO_FILTER_MATCH_ROW] : matches;
-  }, [bots, empty, removed, hidden, filtered]);
+  }, [awaitingArchive, bots, empty, removed, hidden, filtered]);
   const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
   // A bot being moved to another computer, or set aside, is not moved here.
   const blocks = useMemo(() => {
@@ -635,43 +819,58 @@ function TaskBotsList(
     [announceCancelled, edit],
   );
   const canFocusRow = useCallback(
-    (key: string) =>
-      canFocusBotRow(key, {
+    (key: string) => {
+      if (key.startsWith("preview-action:")) {
+        const preview = remote?.entries.get(
+          key.slice("preview-action:".length),
+        );
+        return preview !== undefined && hasPreviewAction(preview);
+      }
+      return canFocusBotRow(key, {
         sections: [live, removed],
         pendingRestores,
         canEdit,
         restoreSupport: restoreSupportByHost,
         reportAvailable,
         isSetAside,
-      }),
+      });
+    },
     [
       canEdit,
       isSetAside,
       live,
       pendingRestores,
+      remote,
       removed,
       reportAvailable,
       restoreSupportByHost,
     ],
   );
   return (
-    <PendingRestoresContext value={pendingRestores}>
-      <BotOrderListContext value={listValue}>
-        <RowPressMenuContext value={pressOpensMenu}>
-          <TaskPanelVirtualList
-            rows={rows}
-            testId="task-panel-bots"
-            revealActive={props.revealActive}
-            canFocusRow={canFocusRow}
-            arrange={null}
-            regionRef={target.setRegion}
-          />
-        </RowPressMenuContext>
-      </BotOrderListContext>
-      {threadDrop.pending ? <ThreadMovePending /> : null}
-      <BotOrderDropZone {...target.dropZone} />
-      <BotOrderAnnouncer said={target.said} />
-    </PendingRestoresContext>
+    <ThreadPagesContext value={changePage}>
+      <PendingRestoresContext value={pendingRestores}>
+        <BotOrderListContext value={listValue}>
+          <RowPressMenuContext value={pressOpensMenu}>
+            <TaskPanelVirtualList
+              rows={rows}
+              testId="task-panel-bots"
+              pinStore={pins}
+              capturePosition={archivePages.capturePosition}
+              initialPosition={archivePages.position}
+              loadMore={roots ? roots.loadMore : archivePages.loadMore}
+              revealActive={props.revealActive}
+              canFocusRow={canFocusRow}
+              onVisibleRows={remote ? reportVisible : undefined}
+              arrange={null}
+              regionRef={target.setRegion}
+            />
+          </RowPressMenuContext>
+        </BotOrderListContext>
+        {threadDrop.pending ? <ThreadMovePending /> : null}
+        <BotOrderDropZone {...target.dropZone} />
+        <BotOrderAnnouncer said={target.said} />
+      </PendingRestoresContext>
+    </ThreadPagesContext>
   );
 }
 
@@ -766,16 +965,18 @@ function useHeldWhile<T>(holding: boolean, value: T): T {
 
 /**
  * What focusing a run of the list's rows reads: the chat each row that stands
- * for one opens, and the host each Restore row restores on.
+ * for one opens, the host each Restore row restores on, and the bot whose
+ * archived threads each row shown asks for.
  */
 interface RowSection {
+  readonly parents: ReadonlyMap<string, PreviewDemand>;
   readonly focusChats: ReadonlyMap<string, TaskChatRow>;
   readonly restoreHosts: ReadonlyMap<string, string>;
   /** The hosts of `restoreHosts`, each once. */
   readonly restoreHostIds: ReadonlyArray<string>;
 }
 
-/** The Archived group's rows. */
+/** The archived bots' rows. */
 interface ArchivedSection extends RowSection {
   readonly rows: ReadonlyArray<PanelVirtualRow>;
 }
@@ -799,12 +1000,14 @@ interface LiveBotSection extends RowSection {
 
 /** One of them, with its part of what the section's {@link RowSection} reads. */
 interface LiveBotBlock extends BotRowBlock {
+  readonly parents: ReadonlyMap<string, PreviewDemand>;
   readonly focusChats: ReadonlyMap<string, TaskChatRow>;
   /** The Restore row of its archived threads, and the host it restores on. */
   readonly restore: { readonly key: string; readonly hostId: string } | null;
 }
 
 const NO_SECTION: ArchivedSection = {
+  parents: new Map(),
   rows: [],
   focusChats: new Map(),
   restoreHosts: new Map(),
@@ -872,15 +1075,17 @@ function withDropLines(
   rows: ReadonlyArray<PanelVirtualRow>,
   listId: string,
 ): ReadonlyArray<PanelVirtualRow> {
-  return rows.map((row) => ({
-    ...row,
-    content: (
-      <>
-        {row.content}
-        <BotOrderDropLine listId={listId} rowKey={row.key} />
-      </>
-    ),
-  }));
+  return rows.map((row) =>
+    sharedSection(rowWithDropLine, row, [listId], () => ({
+      ...row,
+      content: (
+        <>
+          {row.content}
+          <BotOrderDropLine listId={listId} rowKey={row.key} />
+        </>
+      ),
+    })),
+  );
 }
 
 /** Scrolls the list to a New bot tab's row when the tab opens. */
@@ -926,6 +1131,28 @@ const NO_FILTER_MATCH_ROW: PanelVirtualRow = {
   ),
 };
 
+const LOADING_ARCHIVE_ROW: PanelVirtualRow = {
+  key: "empty:archive-loading",
+  nodeId: null,
+  estimate: 28,
+  content: (
+    <p role="status" className="px-2 py-1.5 text-ui-xs text-muted-foreground">
+      Loading archived bots and threads…
+    </p>
+  ),
+};
+
+const NO_HOLDS: ReadonlySet<string> = new Set();
+
+function newSection() {
+  return {
+    parents: new Map<string, PreviewDemand>(),
+    rows: [] as PanelVirtualRow[],
+    focusChats: new Map<string, TaskChatRow>(),
+    restoreHosts: new Map<string, string>(),
+  };
+}
+
 /**
  * Each section built once per list it draws, and shared by every mount of the
  * panel while that list and the rest of its inputs hold: opening the panel
@@ -953,10 +1180,26 @@ const rowsWithDropLines = new WeakMap<
     readonly section: ReadonlyArray<PanelVirtualRow>;
   }
 >();
-const archivedSections = new WeakMap<
-  ReadonlyArray<ArchivedTaskBot>,
-  { readonly inputs: readonly unknown[]; readonly section: ArchivedSection }
+/**
+ * An archive page changes which rows are present. Their content is cached on
+ * the record under each, and the same with its reorder line on that row, so
+ * the rows that stay keep their elements across pages.
+ */
+const rowWithDropLine: RowCache<PanelVirtualRow> = new WeakMap();
+const liveRows = new WeakMap<
+  TaskBotSummary,
+  { readonly inputs: readonly unknown[]; readonly section: LiveRows }
 >();
+const archivedFooter: RowCache<TaskBotSummary> = new WeakMap();
+const archivedRoot: RowCache<ArchivedTaskBot> = new WeakMap();
+const archivedThread: RowCache<TaskChatRow> = new WeakMap();
+const moreThreadsRow: RowCache<TaskChatRow> = new WeakMap();
+const previewRoot: RowCache<ArchivedBotPreviewRow> = new WeakMap();
+
+type RowCache<Key extends object> = WeakMap<
+  Key,
+  { readonly inputs: readonly unknown[]; readonly section: PanelVirtualRow }
+>;
 
 function sharedSection<Key extends object, Section>(
   cache: WeakMap<
@@ -994,12 +1237,63 @@ interface RowPlace {
   readonly sessionHostId: string;
 }
 
+function groupKey(bot: TaskChatRow, sessionHostId: string): string {
+  return JSON.stringify(taskChatIdentity(bot, sessionHostId));
+}
+
+const displayOrder = new WeakMap<
+  readonly TaskChatRow[],
+  readonly TaskChatRow[]
+>();
+
+function orderedThreads(
+  threads: readonly TaskChatRow[],
+): readonly TaskChatRow[] {
+  const cached = displayOrder.get(threads);
+  if (cached !== undefined) return cached;
+  const ordered = [...threads].sort(compareNewestStarted);
+  displayOrder.set(threads, ordered);
+  return ordered;
+}
+
+function MoreThreads(props: {
+  readonly group: string;
+  readonly nextThread: string;
+  readonly botTitle: string;
+}): ReactNode {
+  const changePage = use(ThreadPagesContext);
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  return (
+    <div className="ms-5.5 mb-1">
+      <Button
+        type="button"
+        size={inDrawer ? "touch" : "xs"}
+        variant="ghost"
+        aria-label={`Show more threads for ${props.botTitle}`}
+        onClick={(event) =>
+          changePage?.({
+            group: props.group,
+            change: "more",
+            focusThread: event.detail === 0 ? props.nextThread : null,
+          })
+        }
+      >
+        <ChevronDown aria-hidden />
+        Show more threads
+      </Button>
+    </div>
+  );
+}
+
 function pushArchivedThreads(
   section: {
     readonly rows: PanelVirtualRow[];
     readonly focusChats: Map<string, TaskChatRow>;
   },
-  place: RowPlace,
+  place: RowPlace & {
+    readonly pages: ThreadPages;
+    readonly held: ReadonlySet<string>;
+  },
   group: {
     readonly bot: TaskChatRow;
     readonly threads: readonly TaskChatRow[];
@@ -1007,34 +1301,100 @@ function pushArchivedThreads(
   },
 ): void {
   const { bot, threads, afterLiveBot } = group;
-  threads.forEach((thread, index) => {
+  const id = groupKey(bot, place.sessionHostId);
+  const page = place.pages.get(id);
+  const collapsed = !afterLiveBot && !page?.expanded;
+  // Archiving a live parent collapses it. Keep only the child with an
+  // open dialog or another hold until that interaction ends.
+  if (
+    collapsed &&
+    (place.held.size === 0 ||
+      !threads.some((thread) => place.held.has(`archived-thread:${thread.id}`)))
+  )
+    return;
+  const limit = collapsed ? 0 : (page?.limit ?? ARCHIVE_PAGE_SIZE);
+  const ordered = orderedThreads(threads);
+  const shown = ordered.slice(0, limit);
+  if (place.held.size > 0) {
+    for (let index = limit; index < ordered.length; index++) {
+      const thread = ordered[index];
+      if (place.held.has(`archived-thread:${thread.id}`)) shown.push(thread);
+    }
+  }
+  shown.forEach((thread, index) => {
     const key = `archived-thread:${thread.id}`;
     section.focusChats.set(key, thread);
-    section.rows.push({
-      key,
-      nodeId: null,
-      estimate: 29,
-      content: (
-        <div
-          className={cn(
-            "ms-5.5 me-1.5",
-            index > 0 && "pt-px",
-            index === threads.length - 1 &&
-              (afterLiveBot ? "mb-[calc(var(--spacing)+1px)]" : "mb-1"),
-          )}
-        >
-          <ArchivedThreadRow
-            epicId={place.epicId}
-            tabId={place.tabId}
-            sessionHostId={place.sessionHostId}
-            bot={bot}
-            thread={thread}
-            first={index === 0}
-          />
-        </div>
+    section.rows.push(
+      sharedSection(
+        archivedThread,
+        thread,
+        [
+          bot,
+          place.epicId,
+          place.tabId,
+          place.sessionHostId,
+          index,
+          threads.length,
+          afterLiveBot,
+        ],
+        () => ({
+          key,
+          nodeId: null,
+          estimate: 29,
+          content: (
+            <div
+              tabIndex={-1}
+              className={cn(
+                "ms-5.5 me-1.5",
+                index > 0 && "pt-px",
+                index === threads.length - 1 &&
+                  (afterLiveBot ? "mb-[calc(var(--spacing)+1px)]" : "mb-1"),
+              )}
+            >
+              <ArchivedThreadRow
+                epicId={place.epicId}
+                tabId={place.tabId}
+                sessionHostId={place.sessionHostId}
+                bot={bot}
+                thread={thread}
+                first={index === 0}
+              />
+            </div>
+          ),
+        }),
       ),
-    });
+    );
   });
+  if (collapsed) return;
+  const next =
+    place.held.size === 0
+      ? ordered.at(limit)
+      : ordered.find(
+          (thread, index) =>
+            index >= limit && !place.held.has(`archived-thread:${thread.id}`),
+        );
+  if (next !== undefined) {
+    section.rows.push(
+      sharedSection(moreThreadsRow, bot, [id, next.id], () => ({
+        key: `more-threads:${bot.id}`,
+        nodeId: null,
+        estimate: 29,
+        content: (
+          <MoreThreads
+            group={id}
+            nextThread={next.id}
+            botTitle={displayTitle(bot.title, "bot")}
+          />
+        ),
+      })),
+    );
+  }
+}
+
+function previewParent(chat: TaskChatRow): ArchivedThreadPreviewParent | null {
+  const { id, userId, hostId, pendingMove } = chat;
+  if (!userId || !hostId || pendingMove) return null;
+  return { chatId: id, ownerUserId: userId, originHostId: hostId };
 }
 
 /** `bot` with only `threads`, the same object while both stay the same. */
@@ -1061,6 +1421,10 @@ interface LiveBotInput extends RowPlace {
   readonly threadFilter: TaskThreadFilter;
   readonly showArchived: boolean;
   readonly levels: number;
+  readonly pages: ThreadPages;
+  readonly held: ReadonlySet<string>;
+  readonly previews: ReadonlyMap<string, ThreadPreview> | undefined;
+  readonly appendPreviews: AppendPreviewRows;
 }
 
 /**
@@ -1092,26 +1456,86 @@ function liveBotSection(
       : bot.threads
           .flatMap(({ chat }) => (chats.has(chat.id) ? [chat.id] : []))
           .join("\n");
-  const sectionInputs = [...inputs, all ? null : chats];
+  const sectionInputs = [
+    ...inputs,
+    all ? null : chats,
+    input.pages,
+    input.held,
+    input.previews,
+    input.appendPreviews,
+  ];
   return sharedSection(liveSections, bots, sectionInputs, () => {
+    const parents = new Map<string, PreviewDemand>();
     const focusChats = new Map<string, TaskChatRow>();
     const restoreHosts = new Map<string, string>();
-    const blocks = bots.map((bot) =>
-      sharedSection(liveBlocks, bot, [...inputs, attention(bot)], () =>
-        liveBotBlock(bot, input),
-      ),
-    );
+    const blocks = bots.map((bot) => {
+      const own = [...inputs, attention(bot)];
+      const group = botArchive(bot, input);
+      return sharedSection(
+        liveBlocks,
+        bot,
+        [
+          ...own,
+          group.page,
+          group.held,
+          group.preview,
+          input.previews === undefined,
+          input.appendPreviews,
+        ],
+        () => liveBotBlock(bot, own, group, input),
+      );
+    });
     for (const block of blocks) {
+      for (const [key, parent] of block.parents) parents.set(key, parent);
       for (const [key, chat] of block.focusChats) focusChats.set(key, chat);
       if (block.restore !== null)
         restoreHosts.set(block.restore.key, block.restore.hostId);
     }
-    return withRestoreHostIds({ focusChats, restoreHosts, blocks });
+    return withRestoreHostIds({ parents, focusChats, restoreHosts, blocks });
   });
 }
 
-function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
-  const { viewerId, threadFilter, showArchived, levels } = input;
+/** What a live bot's archived threads are drawn from, beside the bot itself. */
+interface BotArchive {
+  readonly page: ThreadPage | undefined;
+  /** The list's held rows while one of them is this bot's, else none. */
+  readonly held: ReadonlySet<string>;
+  /** The bot as its previews are asked for; `null` where none are. */
+  readonly parent: ArchivedThreadPreviewParent | null;
+  readonly preview: ThreadPreview | undefined;
+}
+
+function botArchive(bot: TaskBotSummary, input: LiveBotInput): BotArchive {
+  const { held, pages, previews } = input;
+  const parent = previews === undefined ? null : previewParent(bot.chat);
+  return {
+    page:
+      pages.size === 0
+        ? undefined
+        : pages.get(groupKey(bot.chat, input.sessionHostId)),
+    held:
+      held.size > 0 &&
+      bot.archivedThreads.some(({ id }) => held.has(`archived-thread:${id}`))
+        ? held
+        : NO_HOLDS,
+    parent,
+    preview:
+      parent === null ? undefined : previews?.get(previewParentKey(parent)),
+  };
+}
+
+/** A bot's own row and its live threads', in its block. */
+interface LiveRows {
+  readonly rows: ReadonlyArray<PanelVirtualRow>;
+  readonly focusChats: ReadonlyMap<string, TaskChatRow>;
+}
+
+function liveBotRows(
+  bot: TaskBotSummary,
+  hasArchived: boolean,
+  input: LiveBotInput,
+): LiveRows {
+  const { viewerId, threadFilter, levels } = input;
   const rows: PanelVirtualRow[] = [];
   const focusChats = new Map<string, TaskChatRow>();
   focusChats.set(`bot:${bot.chat.id}`, bot.chat);
@@ -1127,7 +1551,6 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
     taskChatIdentity(thread.chat, input.sessionHostId),
   );
   const displayRows = threadDisplayRows(threads);
-  const hasArchived = showArchived && bot.archivedThreadIds.length > 0;
   rows.push({
     key: `bot:${bot.chat.id}`,
     nodeId: bot.chat.id,
@@ -1168,28 +1591,68 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
       ),
     });
   });
+  return { rows, focusChats };
+}
+
+/**
+ * A bot's live rows, then its archived threads: the first of them from the
+ * held records with their Restore, or as the serving computer previews them.
+ */
+function liveBotBlock(
+  bot: TaskBotSummary,
+  inputs: readonly unknown[],
+  archive: BotArchive,
+  input: LiveBotInput,
+): LiveBotBlock {
+  const { parent, preview } = archive;
+  const hasArchived =
+    input.previews === undefined
+      ? input.showArchived && bot.archivedThreadIds.length > 0
+      : (preview?.layout.threads ?? 0) > 0;
+  const live = sharedSection(liveRows, bot, [...inputs, hasArchived], () =>
+    liveBotRows(bot, hasArchived, input),
+  );
+  const rows = [...live.rows];
+  const focusChats = new Map(live.focusChats);
+  const parents = new Map<string, PreviewDemand>();
+  const restores = input.previews === undefined && hasArchived;
   const pinKey = `archived-threads:${bot.chat.id}`;
-  if (hasArchived) {
-    rows.push({
-      key: pinKey,
-      nodeId: null,
-      estimate: 28,
-      content: (
-        <div className="pb-1">
-          <ArchivedThreadsRow
-            epicId={input.epicId}
-            sessionHostId={input.sessionHostId}
-            bot={bot}
-            pinKey={pinKey}
-          />
-        </div>
+  if (parent !== null) {
+    if (preview !== undefined)
+      input.appendPreviews(rows, parent, bot.chat.title, preview);
+    // Only the header and the last displayed live thread initiate a preview.
+    // A mounted continuation or preview keeps its group alive.
+    parents.set(rows[0].key, parent);
+    for (const row of rows.slice(live.rows.length - 1))
+      parents.set(row.key, parent);
+  } else if (restores) {
+    pushArchivedThreads(
+      { rows, focusChats },
+      { ...input, held: archive.held },
+      { bot: bot.chat, threads: bot.archivedThreads, afterLiveBot: true },
+    );
+    rows.push(
+      sharedSection(
+        archivedFooter,
+        bot,
+        [input.epicId, input.sessionHostId],
+        () => ({
+          key: pinKey,
+          nodeId: null,
+          estimate: 28,
+          content: (
+            <div className="pb-1">
+              <ArchivedThreadsRow
+                epicId={input.epicId}
+                sessionHostId={input.sessionHostId}
+                bot={bot}
+                pinKey={pinKey}
+              />
+            </div>
+          ),
+        }),
       ),
-    });
-    pushArchivedThreads({ rows, focusChats }, input, {
-      bot: bot.chat,
-      threads: bot.archivedThreads,
-      afterLiveBot: true,
-    });
+    );
   }
   return {
     rank:
@@ -1201,8 +1664,9 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
           },
     name: displayTitle(bot.chat.title, "bot"),
     rows,
+    parents,
     focusChats,
-    restore: hasArchived
+    restore: restores
       ? { key: pinKey, hostId: bot.chat.hostId ?? input.sessionHostId }
       : null,
   };
@@ -1237,69 +1701,133 @@ function drawnAt<T extends ThreadLine>(row: T, levels: number): T {
   };
 }
 
-/** The Archived group: its heading, and each removed bot with its threads. */
-function archivedBotSection(
-  input: RowPlace & { readonly archived: ReadonlyArray<ArchivedTaskBot> },
+function previewBotSection(
+  roots: BotPreview,
+  entries: ReadonlyMap<string, ThreadPreview>,
+  append: AppendPreviewRows,
 ): ArchivedSection {
-  const { archived } = input;
-  return sharedSection(
-    archivedSections,
-    archived,
-    [input.epicId, input.tabId, input.sessionHostId],
-    (): ArchivedSection => {
-      const section = {
-        rows: [] as PanelVirtualRow[],
-        focusChats: new Map<string, TaskChatRow>(),
-        restoreHosts: new Map<string, string>(),
-      };
-      section.rows.push({
-        key: "heading:archived",
+  const section = newSection();
+  for (const root of roots.rows) {
+    const id = previewParentKey(root);
+    const group = `preview-root:${id}`;
+    const expanded = roots.expanded.has(root);
+    const start = section.rows.length;
+    const { toggle } = roots;
+    section.rows.push(
+      sharedSection(previewRoot, root, [expanded, toggle], () => ({
+        key: root.archivedThreadCount ? group : `empty:${group}`,
         nodeId: null,
-        estimate: 28,
+        estimate: 48,
         content: (
-          <PanelGroupHeading
-            label="Archived"
-            count={archived.length}
-            add={null}
-            end={null}
+          <ArchivedBotSummary
+            onToggle={() => toggle(root)}
+            expanded={expanded}
+            chatId={root.chatId}
+            taskId={null}
+            appearance={root.appearance}
+            title={root.title}
+            threads={root.archivedThreadCount}
+            action={null}
           />
         ),
-      });
-      if (archived.length === 0)
-        section.rows.push({
-          key: "empty:archived",
-          nodeId: null,
-          estimate: 28,
-          content: <PanelEmpty text="No archived bots." action={null} />,
-        });
-      for (const bot of archived) {
-        const pinKey = `archived:${bot.chat.id}`;
-        section.restoreHosts.set(
-          pinKey,
-          bot.chat.hostId ?? input.sessionHostId,
-        );
-        section.rows.push({
+      })),
+    );
+    if (!expanded) continue;
+    const entry = entries.get(id);
+    if (entry) append(section.rows, root, root.title, entry);
+    const demand = { root };
+    for (let index = start; index < section.rows.length; index++)
+      section.parents.set(section.rows[index].key, demand);
+  }
+  if (roots.retry)
+    section.rows.push({
+      key: "retry:archived-bots",
+      nodeId: null,
+      estimate: 36,
+      content: <RetryArchivedBots retry={roots.retry} />,
+    });
+  return { ...section, restoreHostIds: [] };
+}
+
+function RetryArchivedBots({
+  retry,
+}: {
+  readonly retry: () => void;
+}): ReactNode {
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size={inDrawer ? "touch" : "xs"}
+      onClick={retry}
+    >
+      Retry archived bots
+    </Button>
+  );
+}
+
+function archivedBotSection(
+  input: RowPlace & {
+    readonly archived: ReadonlyArray<ArchivedTaskBot>;
+    readonly botLimit: number;
+    readonly pages: ThreadPages;
+    readonly held: ReadonlySet<string>;
+  },
+): ArchivedSection {
+  const { archived } = input;
+  const section = newSection();
+  const shown = archived.slice(0, input.botLimit);
+  if (input.held.size > 0) {
+    const hasHeldThread = [...input.held].some((key) =>
+      key.startsWith("archived-thread:"),
+    );
+    for (let index = input.botLimit; index < archived.length; index++) {
+      const bot = archived[index];
+      if (
+        input.held.has(`archived:${bot.chat.id}`) ||
+        (hasHeldThread &&
+          bot.threadIds.some((id) => input.held.has(`archived-thread:${id}`)))
+      )
+        shown.push(bot);
+    }
+  }
+  for (const bot of shown) {
+    const pinKey = `archived:${bot.chat.id}`;
+    const group = groupKey(bot.chat, input.sessionHostId);
+    // With children, the disclosure stays focusable even without Restore.
+    if (bot.threads.length === 0)
+      section.restoreHosts.set(pinKey, bot.chat.hostId ?? input.sessionHostId);
+    const expanded = input.pages.get(group)?.expanded === true;
+    section.rows.push(
+      sharedSection(
+        archivedRoot,
+        bot,
+        [input.epicId, input.tabId, input.sessionHostId, expanded],
+        () => ({
           key: pinKey,
           nodeId: null,
           estimate: 48,
           content: (
             <ArchivedBotRow
+              group={group}
+              expanded={expanded}
               epicId={input.epicId}
               sessionHostId={input.sessionHostId}
               bot={bot}
               pinKey={pinKey}
             />
           ),
-        });
-        pushArchivedThreads(section, input, {
-          bot: bot.chat,
-          threads: bot.threads,
-          afterLiveBot: false,
-        });
-      }
-      return withRestoreHostIds(section);
-    },
-  );
+        }),
+      ),
+    );
+    pushArchivedThreads(section, input, {
+      bot: bot.chat,
+      threads: bot.threads,
+      afterLiveBot: false,
+    });
+  }
+  return withRestoreHostIds(section);
 }
 
 function usePendingRestores(epicId: string): Set<string> {
@@ -1382,7 +1910,8 @@ function canFocusBotRow(
     readonly isSetAside: (chat: TaskChatRow) => boolean;
   },
 ): boolean {
-  if (key === "heading:archived" || key.startsWith("empty:")) return false;
+  if (key.startsWith("empty:") || key.startsWith("preview-thread:"))
+    return false;
   const section = input.sections.find(
     (candidate) =>
       candidate.focusChats.has(key) || candidate.restoreHosts.has(key),
@@ -1390,9 +1919,9 @@ function canFocusBotRow(
   const chat = section?.focusChats.get(key);
   if (chat !== undefined)
     return input.reportAvailable || !input.isSetAside(chat);
-  if (input.pendingRestores.has(key)) return false;
   const host = section?.restoreHosts.get(key);
   if (host === undefined) return true;
+  if (input.pendingRestores.has(key)) return false;
   return input.canEdit && input.restoreSupport.get(host) === true;
 }
 
@@ -1437,6 +1966,17 @@ function restoreTarget(hostId: string, chatId: string) {
   return { chatId, hostId, selectedRows: 1, coveredRows: () => 1 };
 }
 
+function canContinueGroupedRestore(
+  state: Pick<OpenEpicState, "chatListCoverage" | "writeSessionEnded">,
+  viewerGeneration: number,
+): boolean {
+  return (
+    state.chatListCoverage === "whole" &&
+    !state.writeSessionEnded &&
+    currentViewerGeneration() === viewerGeneration
+  );
+}
+
 /**
  * An archived bot, with Restore: the bot first, then its archived threads,
  * then its archived agents, the reverse of Archive bot's order, so nothing
@@ -1444,22 +1984,30 @@ function restoreTarget(hostId: string, chatId: string) {
  * is how the person tells which bot to bring back.
  */
 function ArchivedBotRow(props: {
+  readonly group: string;
+  readonly expanded: boolean;
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly bot: ArchivedTaskBot;
   readonly pinKey: string;
 }): ReactNode {
-  const { epicId, sessionHostId, bot } = props;
+  const { epicId, sessionHostId, bot, group, expanded } = props;
+  const changePage = use(ThreadPagesContext);
   const hostId = bot.chat.hostId ?? sessionHostId;
-  const canRestore = useCanRestoreChats(hostId);
+  const { store } = useOpenEpicHandle();
+  const whole = useEpicStore((state) => state.chatListCoverage === "whole");
+  const canRestore = useCanRestoreChats(hostId) && whole;
   const archiveChats = useEpicArchiveChats();
-  const restore = useMutation<void>({
+  const restore = useMutation<void, Error, number>({
     mutationKey: epicMutationKeys.restoreBot(),
     meta: {
       taskPanelEpicId: epicId,
       taskPanelRestoreKey: `archived:${bot.chat.id}`,
     },
-    mutationFn: async () => {
+    mutationFn: async (viewerGeneration) => {
+      const canContinue = () =>
+        canContinueGroupedRestore(store.getState(), viewerGeneration);
+      if (!canContinue()) return;
       const target = (chat: Pick<TaskChatRow, "id" | "hostId">) =>
         restoreTarget(chat.hostId ?? hostId, chat.id);
       const [restored] = await archiveChats.mutateAsync({
@@ -1467,7 +2015,7 @@ function ArchivedBotRow(props: {
         archived: false,
         chats: [target(bot.chat)],
       });
-      if (restored.status !== "fulfilled") return;
+      if (restored.status !== "fulfilled" || !canContinue()) return;
       if (bot.threadIds.length > 0) {
         await archiveChats.mutateAsync({
           epicId,
@@ -1475,7 +2023,7 @@ function ArchivedBotRow(props: {
           chats: bot.threads.map(target),
         });
       }
-      if (bot.agents.length > 0) {
+      if (bot.agents.length > 0 && canContinue()) {
         await archiveChats.mutateAsync({
           epicId,
           archived: false,
@@ -1487,48 +2035,99 @@ function ArchivedBotRow(props: {
   const pending =
     use(PendingRestoresContext).has(props.pinKey) || restore.isPending;
   useVirtualRowPin(props.pinKey, pending);
-  // Its threads, which Restore brings back; never a count of its workers.
-  const threads = bot.threadIds.length;
+  const action = canRestore ? (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      disabled={pending}
+      onClick={() => {
+        restore.mutate(currentViewerGeneration());
+      }}
+    >
+      Restore
+      {pending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+    </Button>
+  ) : null;
+  return (
+    <ArchivedBotSummary
+      onToggle={() =>
+        changePage?.({ group, change: "toggle", focusThread: null })
+      }
+      expanded={expanded}
+      chatId={bot.chat.id}
+      taskId={epicId}
+      title={bot.chat.title}
+      appearance={bot.chat.appearance ?? null}
+      // What Restore brings back; never a count of its workers.
+      threads={bot.threadIds.length}
+      action={action}
+    />
+  );
+}
+
+function ArchivedBotSummary(props: {
+  readonly onToggle: () => void;
+  readonly expanded: boolean;
+  readonly chatId: string;
+  /** The bot's task, or `null` for the surrounding open task's. */
+  readonly taskId: string | null;
+  readonly appearance: ArchivedBotPreviewRow["appearance"];
+  readonly title: string;
+  readonly threads: number;
+  readonly action: ReactNode;
+}): ReactNode {
+  const { expanded, chatId, appearance, threads } = props;
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const title = displayTitle(props.title, "bot");
   return (
     <div
       data-testid="task-panel-archived-bot-row"
-      data-chat-id={bot.chat.id}
+      data-chat-id={chatId}
       className="flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5"
     >
+      {threads > 0 ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size={inDrawer ? "icon-sm-touch" : "icon-xs"}
+          aria-expanded={expanded}
+          aria-label={
+            expanded ? `Hide threads for ${title}` : `Show threads for ${title}`
+          }
+          onClick={props.onToggle}
+        >
+          {expanded ? (
+            <ChevronDown aria-hidden />
+          ) : (
+            <ChevronRight aria-hidden />
+          )}
+        </Button>
+      ) : null}
       <BotMascot
-        chatId={bot.chat.id}
-        appearance={bot.chat.appearance ?? null}
-        taskId={epicId}
+        chatId={chatId}
+        appearance={appearance}
+        taskId={props.taskId}
         size="sm"
       />
       <div className="flex min-w-0 flex-1 flex-col gap-px">
         <span className="text-ui-sm wrap-anywhere text-muted-foreground">
-          {displayTitle(bot.chat.title, "bot")}
+          {title}
         </span>
-        <span className="truncate text-ui-xs text-muted-foreground">
-          {threads === 1 ? "1 thread" : `${String(threads)} threads`}
+        <span className="flex items-center gap-1 text-ui-xs text-muted-foreground">
+          <Archive aria-label="Archived" className="size-3.5 shrink-0" />
+          <span className="truncate">
+            {threads === 1 ? "1 thread" : `${String(threads)} threads`}
+          </span>
         </span>
       </div>
-      {canRestore ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={pending}
-          onClick={() => {
-            restore.mutate();
-          }}
-        >
-          Restore
-          {pending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-        </Button>
-      ) : null}
+      {props.action}
     </div>
   );
 }
@@ -1542,6 +2141,14 @@ function botControlsInset(shown: boolean, inDrawer: boolean): string {
   if (inDrawer) return "pe-12";
   if (shown) return "pe-7";
   return "group-focus-within/bot:pe-7 group-hover/bot:pe-7 group-has-[[data-row-menu-trigger][aria-expanded=true]]/bot:pe-7";
+}
+
+/**
+ * A set-aside bot's row has no button that opens it, so the row itself can
+ * take the focus the archive hands to the row that replaces a pressed one.
+ */
+function botRowTabIndex(setAside: boolean): number | undefined {
+  return setAside ? -1 : undefined;
 }
 
 function TaskBotFlatRow(props: {
@@ -1795,6 +2402,7 @@ function TaskBotRow(props: {
           onTouchStart={onTouchStart}
           onTouchMove={onTouchMove}
           data-testid="task-panel-bot-row"
+          tabIndex={botRowTabIndex(setAside)}
           data-chat-id={bot.chat.id}
           data-chat-powers={powers}
           data-sidebar-node-id={bot.chat.id}
@@ -2006,15 +2614,19 @@ function ArchivedThreadsRow(props: {
 }): ReactNode {
   const { epicId, bot } = props;
   const hostId = bot.chat.hostId ?? props.sessionHostId;
-  const canRestore = useCanRestoreChats(hostId);
+  const { store } = useOpenEpicHandle();
+  const whole = useEpicStore((state) => state.chatListCoverage === "whole");
+  const canRestore = useCanRestoreChats(hostId) && whole;
   const archiveChats = useEpicArchiveChats();
-  const restore = useMutation<void>({
+  const restore = useMutation<void, Error, number>({
     mutationKey: epicMutationKeys.restoreBotThreads(),
     meta: {
       taskPanelEpicId: epicId,
       taskPanelRestoreKey: `archived-threads:${bot.chat.id}`,
     },
-    mutationFn: async () => {
+    mutationFn: async (viewerGeneration) => {
+      if (!canContinueGroupedRestore(store.getState(), viewerGeneration))
+        return;
       await archiveChats.mutateAsync({
         epicId,
         archived: false,
@@ -2045,7 +2657,7 @@ function ArchivedThreadsRow(props: {
           size="xs"
           disabled={pending}
           onClick={() => {
-            restore.mutate();
+            restore.mutate(currentViewerGeneration());
           }}
         >
           Restore
@@ -2363,7 +2975,7 @@ function ArchivedThreadRow(props: {
           "text-muted-foreground",
         )}
       >
-        <ThreadMark className="size-3.5" />
+        <Archive aria-label="Archived" className="size-3.5 shrink-0" />
         <Lock className="size-3 shrink-0" aria-hidden />
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         <ReportIssueAction
@@ -2389,7 +3001,7 @@ function ArchivedThreadRow(props: {
         data-chat-id={thread.id}
         className={cn(THREAD_ROW_BODY_CLASS, menuRoom, "text-muted-foreground")}
       >
-        <ThreadMark className="size-3.5" />
+        <Archive aria-label="Archived" className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
         <NotificationWatch
           surface="indicator"

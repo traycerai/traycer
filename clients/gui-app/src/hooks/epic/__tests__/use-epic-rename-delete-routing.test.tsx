@@ -615,15 +615,22 @@ describe("useEpicRenameChat routing", () => {
     expect(noted.result.current?.title).toBe("Renamed remotely");
     // The viewing host's own replica was never written to.
     expect(fixture.localRecords).toEqual([]);
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(
-        REMOTE.hostId,
-        "epic.listChatRecords",
-      ),
-    });
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(LOCAL.hostId, "epic.listChatRecords"),
-    });
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          REMOTE.hostId,
+          "epic.listChatRecords",
+        ),
+      }),
+    );
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          LOCAL.hostId,
+          "epic.listChatRecords",
+        ),
+      }),
+    );
   });
 
   it("fails closed for a null host without dispatching anywhere", async () => {

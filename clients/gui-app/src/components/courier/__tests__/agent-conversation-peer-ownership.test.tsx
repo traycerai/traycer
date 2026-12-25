@@ -33,6 +33,7 @@ const localRecord = {
   listedHarnessId: null,
   runSettingsSummary: null,
   deltaSeq: null,
+  readById: null,
 };
 const foreignRecord = {
   ...localRecord,

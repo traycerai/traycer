@@ -24,6 +24,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
+import { useStore } from "zustand";
 import {
   isTransientHostRpcFailure,
   type HostRpcError,
@@ -31,6 +32,7 @@ import {
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   AGENT_NOT_IDENTIFIED_NOTICE,
+  agentChatUnanswered,
   decideAgentOpen,
   listedAgentMatchIn,
   type AgentOpenVerdict,
@@ -61,6 +63,8 @@ import {
   useNegotiatedStreamMethodVersion,
 } from "@/hooks/host/use-host-supports-method";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { useRequestChatRead } from "@/hooks/chats/use-read-chats-by-id";
+import type { ChatLookupVerdict } from "@/lib/chats/ensure-chats-held";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   agentArtifactRecordBudget,
@@ -87,6 +91,7 @@ import {
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 
 const METHOD = "agent.resolveReference";
 
@@ -127,7 +132,15 @@ export type AgentFocusRequest =
       readonly joinConnection?: true;
     }
   /** Answered, and it opens nothing here; the person has been told why. */
-  | { readonly kind: "refused"; readonly holdsLanding?: true };
+  | {
+      readonly kind: "refused";
+      readonly holdsLanding?: true;
+      /**
+       * Refused for want of the answered chat, which the request's one read by
+       * id did not find: a return to the request reads it again.
+       */
+      readonly readsOnReturn?: true;
+    };
 
 interface AgentFocusRequestKey {
   readonly epicId: string;
@@ -161,6 +174,10 @@ function unavailableFocusVerdict(
 }
 const NOT_ASKING: PendingFocusRequest = { kind: "pending", asking: false };
 const REFUSED: AgentFocusRequest = { kind: "refused" };
+const REFUSED_ON_CHAT_READ: AgentFocusRequest = {
+  kind: "refused",
+  readsOnReturn: true,
+};
 const REFUSED_WITH_LANDING_HELD: AgentFocusRequest = {
   kind: "refused",
   holdsLanding: true,
@@ -385,10 +402,9 @@ export interface RouteFocusRequest {
   readonly agentAnswer: AgentFocusOpen | null;
   /** The id the request opens: the bare id, or the answered agent's chat id. */
   readonly requestedArtifactId: string | undefined;
-  /**
-   * Names the request from the moment it is seen until it is answered, so its
-   * wait and its retirement are measured from the click, not from the answer.
-   */
+  /** Names the focus request carried by the URL throughout the visit. */
+  readonly routeRequestId: string | undefined;
+  /** Names the request while it can still affect landing. */
   readonly requestKeyId: string | undefined;
   /**
    * The active tab is the requested one. For a public id that is an ADDRESS:
@@ -404,6 +420,11 @@ export interface RouteFocusRequest {
   readonly asking: boolean;
   /** An unproved occupant blocks this request until the canvas or its proof changes. */
   readonly holdsLanding: boolean;
+  /**
+   * The request is refused and leaves the landing to the task, but a return to
+   * it reads its chat by id again.
+   */
+  readonly readsOnReturn: boolean;
 }
 
 /**
@@ -426,27 +447,28 @@ export function useRouteFocusRequest(input: {
    */
   readonly boundHostId: string | null;
 }): RouteFocusRequest {
+  const publicId =
+    input.focusArtifactId === undefined ? input.focusAgentPublicId : undefined;
   const agentFocus = useAgentFocusRequest({
     epicId: input.epicId,
     tabId: input.tabId,
-    publicId:
-      input.focusArtifactId === undefined
-        ? input.focusAgentPublicId
-        : undefined,
+    publicId,
     focusedAt: input.focusedAt,
   });
-  return describeRouteFocusRequest(input, agentFocus);
+  const routeRequestId =
+    publicId === undefined ? input.focusArtifactId : `agent:${publicId}`;
+  return describeRouteFocusRequest(input, agentFocus, routeRequestId);
 }
 
 function describeRouteFocusRequest(
   input: {
     readonly focusArtifactId: string | undefined;
-    readonly focusAgentPublicId: string | undefined;
     readonly activeArtifactId: string | null;
     readonly activeArtifactRef: EpicCanvasTileRef | null;
     readonly boundHostId: string | null;
   },
   agentFocus: AgentFocusRequest,
+  routeRequestId: string | undefined,
 ): RouteFocusRequest {
   const agentAnswer = agentFocus.kind === "open" ? agentFocus : null;
   const agentTarget = agentAnswer?.target ?? null;
@@ -460,9 +482,8 @@ function describeRouteFocusRequest(
     agentTarget,
     agentAnswer,
     requestedArtifactId,
-    requestKeyId:
-      input.focusArtifactId ??
-      (agentRequestLive ? `agent:${input.focusAgentPublicId}` : undefined),
+    routeRequestId,
+    requestKeyId: agentRequestLive ? routeRequestId : input.focusArtifactId,
     activeSatisfiesRequest:
       requestedArtifactId !== undefined &&
       input.activeArtifactId === requestedArtifactId &&
@@ -473,6 +494,8 @@ function describeRouteFocusRequest(
       ),
     asking: agentFocus.kind === "pending" && agentFocus.asking,
     holdsLanding,
+    readsOnReturn:
+      agentFocus.kind === "refused" && agentFocus.readsOnReturn === true,
   };
 }
 
@@ -501,6 +524,7 @@ type Verdict =
       readonly kind: "refused";
       readonly notice: string;
       readonly holdsLanding?: true;
+      readonly readsOnReturn?: true;
       /** The notice offers "Connect a computer". */
       readonly connectComputer?: true;
     }
@@ -510,6 +534,18 @@ function isRefusal(
   verdict: Verdict,
 ): verdict is Extract<Verdict, { kind: "refused" } | { kind: "fault" }> {
   return verdict.kind === "refused" || verdict.kind === "fault";
+}
+
+/** Whether two verdicts are the same refusal, with the same notice, offer and standing. */
+function sameRefusal(held: Verdict, next: Verdict): boolean {
+  return (
+    held.kind === "refused" &&
+    next.kind === "refused" &&
+    held.notice === next.notice &&
+    held.holdsLanding === next.holdsLanding &&
+    held.readsOnReturn === next.readsOnReturn &&
+    held.connectComputer === next.connectComputer
+  );
 }
 
 type AnsweredPlacement =
@@ -572,7 +608,6 @@ function answeredPlacementFacts(placement: AnsweredPlacement): {
       placement === "held-by-other-owner" || placement.startsWith("unproven:"),
   };
 }
-
 /** Every fact outside the answer a focus request's verdict is decided on. */
 interface FocusVerdictFacts {
   readonly support: boolean | null;
@@ -585,6 +620,13 @@ interface FocusVerdictFacts {
    * a live artifact at the chat id.
    */
   readonly listedLatched: boolean;
+  /** The task's index lane has not said whether an artifact holds the chat id. */
+  readonly recordPending: boolean;
+  /**
+   * What the request's one read by id of the answered chat settled, asked
+   * once `listed` was `pending`; `null` while it is out, or with no read.
+   */
+  readonly chatRead: ChatLookupVerdict | null;
   readonly answeredPlacement: AnsweredPlacement;
   readonly heldExpectation: ChatOpenExpectationEntry | null;
   readonly servingUnserved: boolean;
@@ -652,33 +694,74 @@ function decideFocusVerdict(input: {
   if (!answersFocusRequest(agent, epicId, publicId)) {
     return { kind: "refused", notice: AGENT_TARGET_CHANGED_NOTICE };
   }
-  if (facts.listed === "pending" && !facts.listedLatched) return ASKING;
-  return withLatchedLanding(
+  if (awaitsListedMatch(facts)) return ASKING;
+  return withRefusalStanding(
     decideFocusOpen({
       agent,
       askedText: publicId,
       epicId,
       viewerUserId: input.viewerUserId,
-      listed: facts.listed,
+      listed: listedAfterRead(facts),
       ...answeredPlacementFacts(facts.answeredPlacement),
       heldExpectation: facts.heldExpectation,
       servingUnserved: facts.servingUnserved,
       servingPeerIsPool: facts.servingPeerIsPool,
       servingVersion: facts.servingVersion,
     }),
-    facts.listedLatched,
+    facts,
+  );
+}
+
+/** Whether the lane has yet to answer, or the request's one read by id is out. */
+function awaitsListedMatch(facts: FocusVerdictFacts): boolean {
+  return (
+    facts.listed === "pending" &&
+    !facts.listedLatched &&
+    (facts.recordPending || facts.chatRead === null)
   );
 }
 
 /**
- * Marks a refusal decided on the request's latched match as holding the
- * landing: under the latch it is the one standing the request publishes and
- * says ({@link publishesUnderLatch}).
+ * The match the request opens on once its read by id has settled: a read
+ * that failed or found no chat leaves it `pending`, which is not checked, for
+ * the rest of the request, even once the chat lands. A match the lane's wait
+ * latched stands as it is.
  */
-function withLatchedLanding(verdict: Verdict, latched: boolean): Verdict {
-  return latched && verdict.kind === "refused"
-    ? { ...verdict, holdsLanding: true }
+function listedAfterRead(facts: FocusVerdictFacts): ListedAgentMatch {
+  return chatReadFoundNone(facts) ? "pending" : facts.listed;
+}
+
+/** Whether the request stands on a read by id that failed or found no chat. */
+function chatReadFoundNone(facts: FocusVerdictFacts): boolean {
+  return (
+    !facts.listedLatched &&
+    (facts.chatRead === "failed" || facts.chatRead === "notChat")
+  );
+}
+
+/**
+ * Marks what a refusal leaves standing. One decided on the request's latched
+ * match holds the landing: under the latch it is the one standing the request
+ * publishes and says ({@link publishesUnderLatch}). One decided on a read by
+ * id that found no chat is asked again when the person returns to it.
+ */
+function withRefusalStanding(
+  verdict: Verdict,
+  facts: FocusVerdictFacts,
+): Verdict {
+  if (verdict.kind !== "refused") return verdict;
+  if (facts.listedLatched) return { ...verdict, holdsLanding: true };
+  return chatReadFoundNone(facts)
+    ? { ...verdict, readsOnReturn: true }
     : verdict;
+}
+
+/** The standing a refusal publishes. */
+function refusedStanding(
+  verdict: Extract<Verdict, { kind: "refused" }>,
+): AgentFocusRequest {
+  if (verdict.holdsLanding === true) return REFUSED_WITH_LANDING_HELD;
+  return verdict.readsOnReturn === true ? REFUSED_ON_CHAT_READ : REFUSED;
 }
 
 const NO_ANSWERED_CHAT: ChatServingKey = { hostId: "", epicId: "", chatId: "" };
@@ -911,6 +994,31 @@ function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
     : { kind: "refused", notice };
 }
 
+/** How many times the person has returned to the request `key` names. */
+function useRequestReturns(key: string): number {
+  return useSyncExternalStore(subscribe, () => requestReturns.get(key) ?? 0);
+}
+
+/**
+ * While the task lists only unarchived chats, an answered chat it has no row
+ * of may be archived: it is read by id, once per visit, a return to the
+ * request being a visit of its own. What that read settled, `null` while it
+ * is out or with no read.
+ */
+function useAnsweredChatRead(
+  handle: OpenEpicStoreHandle,
+  key: string,
+  agent: ReferencedAgent | null,
+): ChatLookupVerdict | null {
+  const chatId = useStore(handle.store, (state) =>
+    agent !== null && agentChatUnanswered(state, agent)
+      ? agent.identity.chatId
+      : null,
+  );
+  const visit = `${key}\u0000${String(useRequestReturns(key))}`;
+  return useRequestChatRead(handle.store, visit, chatId, null);
+}
+
 /**
  * A focus request's wait for its task's index lane to say whether an
  * artifact holds the answered chat id. It holds the record until the route
@@ -940,10 +1048,7 @@ function useAnsweredRecordWait(input: {
     subscribe,
     () => latchedMatches.get(key) ?? null,
   );
-  const returns = useSyncExternalStore(
-    subscribe,
-    () => requestReturns.get(key) ?? 0,
-  );
+  const returns = useRequestReturns(key);
   const renewing = useSyncExternalStore(subscribe, () =>
     renewedLatches.has(key),
   );
@@ -1011,6 +1116,9 @@ function answersFocusRequest(
  * the agent's address. This task asks `agent.resolveReference` itself, through
  * its own session's host, and opens what it is told by the same rules as a
  * click here (`decideAgentOpen`); the answer must name an agent of this task.
+ * While the task lists only unarchived chats, an answered chat it has no row
+ * of is read by id once per visit, and the request asks until that read
+ * settles or its wait runs out.
  *
  * Asked once per request (`focusedAt`), never refetched: a request is answered
  * once, and an answer that moved under an open tile would re-key its session.
@@ -1097,6 +1205,17 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     [handle],
   );
   const listed = useSyncExternalStore(subscribeListed, () => listedIn(handle));
+  const recordPendingIn = useCallback(
+    (task: OpenEpicStoreHandle): boolean =>
+      answeredChatId !== null &&
+      task.pinnedArtifactRecordIn(task.store.getState(), answeredChatId)
+        ?.state === "pending",
+    [answeredChatId],
+  );
+  const recordPending = useSyncExternalStore(subscribeListed, () =>
+    recordPendingIn(handle),
+  );
+  const chatRead = useAnsweredChatRead(handle, key, agent);
   const answeredHostId = agent?.ownerHostId ?? null;
   const answeredOwnerUserId = agent?.identity.ownerUserId ?? null;
   // The route opens the answer into this request's tab with a plain intent
@@ -1149,6 +1268,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         lookupPeerIsPool,
         listed,
         listedLatched,
+        recordPending,
+        chatRead,
         answeredPlacement,
         heldExpectation,
         servingUnserved,
@@ -1167,6 +1288,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       lookupPeerIsPool,
       listed,
       listedLatched,
+      recordPending,
+      chatRead,
       answeredPlacement,
       heldExpectation,
       servingUnserved,
@@ -1188,15 +1311,20 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   });
   const lineUnavailable =
     decided === AWAITING_LINE && lineAttemptSettledOn(servingHostId);
-  const verdict = useMemo(
-    () =>
-      lineUnavailable
-        ? decideFocusVerdict({
-            ...decisionInput,
-            facts: { ...decisionInput.facts, servingUnserved: true },
-          })
-        : decided,
-    [decided, decisionInput, lineUnavailable],
+  // A refusal already said is not said again while it stands unchanged,
+  // whatever fact moved under it.
+  const verdict = useStableValue(
+    useMemo(
+      () =>
+        lineUnavailable
+          ? decideFocusVerdict({
+              ...decisionInput,
+              facts: { ...decisionInput.facts, servingUnserved: true },
+            })
+          : decided,
+      [decided, decisionInput, lineUnavailable],
+    ),
+    sameRefusal,
   );
 
   // The verdict decided again with no fact taken from render: whether the
@@ -1229,6 +1357,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         lookupPeerIsPool,
         listed: currentListed,
         listedLatched: latchedMatches.has(key) && !renewedLatches.has(key),
+        recordPending: recordPendingIn(handle),
+        chatRead,
         answeredPlacement: placementIn(useEpicCanvasStore.getState()),
         heldExpectation:
           answeredServingKey === null
@@ -1298,7 +1428,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
             : {}),
         });
       }
-      publish(key, standing.holdsLanding ? REFUSED_WITH_LANDING_HELD : REFUSED);
+      publish(key, refusedStanding(standing));
     } else {
       saidRefusals.delete(key);
       publish(key, standing);

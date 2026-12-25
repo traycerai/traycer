@@ -135,6 +135,7 @@ function recordChats(
         listedHarnessId: null,
         runSettingsSummary: null,
         deltaSeq: null,
+        readById: null,
       },
     ]),
   );

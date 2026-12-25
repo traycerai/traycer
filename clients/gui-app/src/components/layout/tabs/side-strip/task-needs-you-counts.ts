@@ -4,6 +4,7 @@ import {
   botsForPane,
   classifiableChat,
   classifyTaskChat,
+  conversationLinkOf,
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
@@ -239,7 +240,7 @@ function placeOf(
     chats: { byId: chats },
     census,
   } = ancestry;
-  const id = conversationOf(chatId, chats, census);
+  const { id } = conversationLinkOf(chatId, chats, census);
   if (Object.hasOwn(chats, id)) {
     return isListedConversation(chats[id], chats, census)
       ? { kind: "conversation", id }
@@ -267,35 +268,4 @@ function isListedConversation(
 
 function isListedBot(chat: ChatProjection, census: TaskChatCensus): boolean {
   return botsForPane([classifiableChat(chat)], census).length > 0;
-}
-
-/**
- * The bot or thread a chat belongs to, by the panel's own classification:
- * an agent's chat answers to its parent, up to the first chat that is not an
- * agent.
- */
-function conversationOf(
-  chatId: string,
-  chats: ChatsSlice["byId"],
-  census: TaskChatCensus,
-): string {
-  const seen = new Set<string>();
-  let id = chatId;
-  while (!seen.has(id)) {
-    seen.add(id);
-    if (Object.hasOwn(chats, id)) {
-      const chat = chats[id];
-      const parentId = chat.parentId;
-      if (
-        parentId === null ||
-        classifyTaskChat(classifiableChat(chat), census) !== "agent"
-      ) {
-        return id;
-      }
-      id = parentId;
-    } else {
-      return id;
-    }
-  }
-  return id;
 }

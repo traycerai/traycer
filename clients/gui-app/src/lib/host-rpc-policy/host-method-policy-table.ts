@@ -741,6 +741,7 @@ export const HOST_METHOD_POLL_TABLE = {
       resetLaneIds: NO_RESET_LANES,
     }),
   },
+  "host.notifications.taskIndicatorChats": { ...LATEST_SCHEDULING, poll: null },
   "comments.listThreads": { ...LATEST_SCHEDULING, poll: null },
   // Updating a thread's status persists collaboration state.
   "comments.setThreadStatus": {
@@ -1766,6 +1767,8 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: null,
   },
+  "epic.previewArchivedBots": { ...LATEST_SCHEDULING, poll: null },
+  "epic.previewArchivedThreads": { ...LATEST_SCHEDULING, poll: null },
   // The publisher's own convergence sweep is 30s, so a 45s local read is
   // responsive without asking faster than the underlying state can change.
   "epic.chatBackupStatus": {

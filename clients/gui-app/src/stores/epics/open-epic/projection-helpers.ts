@@ -14,6 +14,7 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import type {
   ChatOldHistory,
   ChatRecordOrigin,
+  ChatRecordSummaryV116,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/schemas";
 import type {
@@ -328,10 +329,10 @@ export function spliceIdSlice<T>(
   for (const key of nextKeys) {
     const row = next.byId[key];
     if (Object.hasOwn(prev.byId, key) && eq(prev.byId[key], row)) {
-      byId[key] = prev.byId[key];
+      setOwnEntry(byId, key, prev.byId[key]);
       if (prev.byId[key] !== row) sameAsNext = false;
     } else {
-      byId[key] = row;
+      setOwnEntry(byId, key, row);
       identical = false;
     }
   }
@@ -492,6 +493,28 @@ export function chatProjectionFromRecord(
 }
 
 /**
+ * A row the serving host answered `viewerUserId` with, projected as a held
+ * row is though the task holds none, such as a title search's.
+ */
+export function chatProjectionFromAnswer(
+  row: ChatRecordSummaryV116,
+  viewerUserId: string,
+): ChatProjection {
+  const { firstMessageWithoutTime, firstMessageAt, ownerEpoch, ...stated } =
+    row;
+  return chatProjectionFromRecord(
+    {
+      ...stated,
+      firstMessageAt: firstMessageWithoutTime ? undefined : firstMessageAt,
+      // No projection reads it, and only a list below `@1.13` leaves it out.
+      ownerEpoch: ownerEpoch ?? "unstated",
+    },
+    viewerUserId,
+    viewerUserId,
+  );
+}
+
+/**
  * Whether `chatId` is a chat the serving host is still converting from a
  * terminal agent: nothing may open it or start a session on it. An id with no
  * chat entry is not pending.
@@ -513,6 +536,24 @@ export function isChatPendingMoveOnHost(
   if (!isChatPendingMove(chats, chatId)) return false;
   const recordHostId = chats.byId[chatId].hostId;
   return hostId === null || recordHostId === null || recordHostId === hostId;
+}
+
+/**
+ * Sets `value` as `byId`'s own entry for `id`. A chat id may be any non-empty
+ * string, and a plain assignment of `"__proto__"` sets the object's prototype
+ * instead of an entry, so the chat would never read as held.
+ */
+export function setOwnEntry<T>(
+  byId: Record<string, T>,
+  id: string,
+  value: T,
+): void {
+  Object.defineProperty(byId, id, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 /**
@@ -550,11 +591,11 @@ export function chatRecordsSlice(
         projected.userId === currentUserId &&
         existing.userId?.startsWith("env_")
       ) {
-        byId[projected.id] = projected;
+        setOwnEntry(byId, projected.id, projected);
         continue;
       }
     }
-    byId[projected.id] = projected;
+    setOwnEntry(byId, projected.id, projected);
     allIds.push(projected.id);
   }
   return { byId, allIds: allIds.length === 0 ? EMPTY_ARRAY : allIds };
@@ -587,7 +628,7 @@ function ownedChatRecords(records: ChatsSlice): ChatsSlice {
   for (const id of records.allIds) {
     const row = records.byId[id];
     if (!row.ownedByViewer) continue;
-    byId[id] = row;
+    setOwnEntry(byId, id, row);
     allIds.push(id);
   }
   return allIds.length === 0 ? EMPTY_CHATS_SLICE : { byId, allIds };

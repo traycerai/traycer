@@ -123,7 +123,12 @@ export type MentionMenuAction =
   | {
       readonly kind: "attach-tab-preview";
       readonly entry: BrowserTabMentionEntry;
-    };
+    }
+  /**
+   * Acts in the picker and inserts nothing: the picker stays open on its
+   * step, with its text.
+   */
+  | { readonly kind: "run"; readonly run: () => void };
 
 export interface MentionMenuEntry {
   readonly id: string;
@@ -1773,6 +1778,13 @@ function suggestionAction(
   }
   const mention = mentionAttachmentFromSuggestion(entry);
   return mention === null ? null : { kind: "complete", mention };
+}
+
+/** The @-menu's rows for chats of the open task, in the order given. */
+export function chatSuggestionEntries(
+  entries: ReadonlyArray<EpicChatMentionEntry>,
+): ReadonlyArray<MentionMenuEntry> {
+  return entries.flatMap((entry) => suggestionEntry(entry));
 }
 
 function rankedChatSuggestionEntries(

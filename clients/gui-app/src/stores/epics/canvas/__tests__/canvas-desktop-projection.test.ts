@@ -17,6 +17,7 @@ import {
   parseEpicCanvasState,
 } from "@/stores/epics/canvas/migrate-canvas";
 import {
+  __resetRetiredChatTileInstancesForTests,
   applyEpicCanvasDesktopProjection,
   setEpicCanvasDesktopProjectionBridge,
   useEpicCanvasStore,
@@ -727,5 +728,45 @@ describe("a metadata-only write queued before a clean incoming snapshot is appli
       setEpicCanvasDesktopProjectionBridge(null);
       bridge.dispose();
     }
+  });
+});
+
+describe("an incoming layout that still holds a chat tile retired by an exact own delete", () => {
+  const CHAT = {
+    ...makeOpenableNodeRef({
+      id: "chat-restored",
+      instanceId: "inst-restored-chat",
+      type: "chat",
+      name: "Restored chat",
+      hostId: "host-1",
+    }),
+    ownerUserId: "owner-1",
+  };
+
+  afterEach(() => {
+    __resetRetiredChatTileInstancesForTests();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  function tileIds(): string[] {
+    return Object.keys(
+      useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId ??
+        {},
+    );
+  }
+
+  it("does not publish the tile again from a newer desktop snapshot, before any address open was filed", () => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, "Epic 1");
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, CHAT);
+    const incoming = echoSnapshot();
+    useEpicCanvasStore
+      .getState()
+      .retireChatTileInstances(EPIC_ID, new Set([CHAT.instanceId]));
+    expect(tileIds()).toEqual([]);
+
+    applyEpicCanvasDesktopProjection(incoming);
+
+    expect(tileIds()).toEqual([]);
   });
 });

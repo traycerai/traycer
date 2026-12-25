@@ -65,6 +65,9 @@ import type {
   ArtifactBodyReplaySource,
   RuntimeCommand,
   RuntimeWriteAdoptionRequest,
+  ScopedChatRefreshRequest,
+  ScopedChatSnapshotReceipt,
+  ScopedChatSnapshotRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { bodyReplayClaim } from "@traycer-clients/shared/replica-runtime/worker/body-replay-claim";
 import type { EpicWriteCommandIntent } from "../epic-write-command";
@@ -210,7 +213,16 @@ export interface EpicRuntimeCorePortSource {
   ): void;
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
+  applyScopedChatRecords(
+    request: ScopedChatSnapshotRequest,
+  ): ScopedChatSnapshotReceipt | null;
+  settleScopedChatRefresh(request: ScopedChatRefreshRequest): readonly string[];
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyLookedUpChatRows(
+    records: readonly CompatibleChatRecordSummary[],
+    answeredForViewer: string,
+    issuedAtSeq: number,
+  ): void;
   markChatRecordListAuthoritative(): void;
   markChatRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
@@ -1045,6 +1057,10 @@ export function buildEpicRuntimeCorePorts(
     chatCreations: {
       read: () => source.readPendingChatCreations(),
     },
+    scopedChats: {
+      applySnapshot: (request) => source.applyScopedChatRecords(request),
+      settleRefresh: (request) => source.settleScopedChatRefresh(request),
+    },
     // The core's documented shutdown order, mapped onto the runtime's two
     // teardown members: the core stops serving, then the transport closes,
     // then the durable store. `dispose()` owns the store, so it goes last.
@@ -1070,6 +1086,7 @@ type RecordPlaneCommand = Extract<
       | "apply-chat-record-touches"
       | "apply-chat-record-deltas"
       | "apply-confirmed-chat-mutation"
+      | "apply-looked-up-chat-rows"
       | "mark-chat-records-authoritative"
       | "mark-chat-records-not-authoritative";
   }
@@ -1110,6 +1127,7 @@ function isRecordPlaneCommand(
     case "apply-chat-records":
     case "apply-chat-record-touches":
     case "apply-confirmed-chat-mutation":
+    case "apply-looked-up-chat-rows":
     case "apply-chat-record-deltas":
     case "mark-chat-records-authoritative":
     case "mark-chat-records-not-authoritative":
@@ -1148,6 +1166,13 @@ function applyRecordPlaneCommand(
       return;
     case "apply-confirmed-chat-mutation":
       source.applyConfirmedChatMutation(command.payload.mutation);
+      return;
+    case "apply-looked-up-chat-rows":
+      source.applyLookedUpChatRows(
+        command.payload.records,
+        command.payload.answeredForViewer,
+        command.payload.issuedAtSeq,
+      );
       return;
     case "apply-chat-record-deltas":
       source.applyChatRecordDeltas(command.payload.deltas);

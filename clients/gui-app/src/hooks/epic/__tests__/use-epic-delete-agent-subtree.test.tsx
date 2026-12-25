@@ -51,6 +51,7 @@ const deletionRuntime = vi.hoisted(() => {
 
   const makeState = () => ({
     chatRecordListAuthoritative: true,
+    chatListCoverage: "whole" as "whole" | "unarchived",
     tree: {
       rootIds: ["root"],
       childrenByParent: {
@@ -111,8 +112,11 @@ const deletionRuntime = vi.hoisted(() => {
     releaseFirst() {
       releaseFirst?.();
     },
-    blockedReasonForState(current: typeof state): string | null {
-      if (!current.chatRecordListAuthoritative) {
+    blockedReasonForState(
+      _current: typeof state,
+      nestedAgentsKnown: boolean,
+    ): string | null {
+      if (!nestedAgentsKnown) {
         return "Nested agents are still loading.";
       }
       return calls.length > 0 && blockedReasonAfterFirstDelete !== null
@@ -165,10 +169,14 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
 vi.mock("@/lib/epics/agent-subtree-delete", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/epics/agent-subtree-delete")>();
+  const { selectNestedAgentsKnown } = await import("@/lib/epic-tree-cascade");
   return {
     ...actual,
     agentSubtreeDeleteBlockedReason: (state: typeof deletionRuntime.state) =>
-      deletionRuntime.blockedReasonForState(state),
+      deletionRuntime.blockedReasonForState(
+        state,
+        selectNestedAgentsKnown(state),
+      ),
   };
 });
 
@@ -594,6 +602,34 @@ describe("useEpicDeleteAgentSubtree", () => {
     } finally {
       signIn.dispose();
     }
+  });
+
+  it("stops after the first delete when the task's list turns partial while it is held", async () => {
+    deletionRuntime.setHoldFirstChat(true);
+    const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {
+      wrapper,
+    });
+    let deletion: Promise<SubtreeDeleteResult> | null = null;
+
+    act(() => {
+      deletion = result.current.deleteSubtree("root", CONFIRMED_IDS, null);
+    });
+    await waitFor(() => expect(deletionRuntime.calls).toHaveLength(1));
+    deletionRuntime.state.chatListCoverage = "unarchived";
+
+    await act(async () => {
+      deletionRuntime.releaseFirst();
+      await deletion;
+    });
+    await waitFor(() =>
+      expect(result.current.mutation.error?.message).toBe(
+        "Deleted 1 of 3 agents; stopped at “chat-child”: Nested agents are still loading.",
+      ),
+    );
+
+    expect(deletionRuntime.calls.map(({ id }) => id)).toEqual([
+      "chat-grandchild",
+    ]);
   });
 
   it("refuses an incomplete chat-record snapshot before attempting any row", async () => {

@@ -39,6 +39,7 @@ import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport
 import type {
   StreamCloseReason,
   StreamConnectionStatus,
+  StreamContinuity,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
   hostConnectionRefCountForTest,
@@ -63,6 +64,12 @@ import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
+import {
+  applyScoped,
+  listUnarchived,
+  unarchivedStamp,
+} from "@/lib/chats/__tests__/scoped-snapshot-fixture";
+import { lookupRow } from "@/lib/chats/__tests__/chat-lookup-fixture";
 
 interface OpenedStream {
   readonly emit: (
@@ -72,7 +79,9 @@ interface OpenedStream {
   readonly emitStatus: (
     status: StreamConnectionStatus,
     reason: StreamCloseReason | null,
+    continuity: StreamContinuity,
   ) => void;
+  readonly emitInvalid: () => void;
 }
 
 interface StreamState {
@@ -112,12 +121,15 @@ vi.mock(
           readonly onConnectionStatus: (
             status: StreamConnectionStatus,
             reason: StreamCloseReason | null,
+            continuity: StreamContinuity,
           ) => void;
+          readonly onInvalidFrame: () => void;
         };
       }) {
         streamState.opened.push({
           emit: options.callbacks.onDelta,
           emitStatus: options.callbacks.onConnectionStatus,
+          emitInvalid: options.callbacks.onInvalidFrame,
         });
       }
       close(): void {
@@ -269,11 +281,20 @@ function emit(delta: ChatRecordDelta, listRevision: RecordListRevision): void {
 function emitStatus(
   status: StreamConnectionStatus,
   reason: StreamCloseReason | null,
+  continuity: StreamContinuity,
 ): void {
   const stream = streamState.opened.at(-1);
   if (stream === undefined) throw new Error("no stream opened");
   act(() => {
-    stream.emitStatus(status, reason);
+    stream.emitStatus(status, reason, continuity);
+  });
+}
+
+function emitInvalid(): void {
+  const stream = streamState.opened.at(-1);
+  if (stream === undefined) throw new Error("no stream opened");
+  act(() => {
+    stream.emitInvalid();
   });
 }
 
@@ -809,7 +830,7 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
       render(<MountUnderQueries />);
       expect(streamState.opened).toHaveLength(1);
 
-      emitStatus("closed", fatalClose("UNAUTHORIZED"));
+      emitStatus("closed", fatalClose("UNAUTHORIZED"), null);
       // Not yet - the reopen lane waits out its backoff first.
       expect(streamState.opened).toHaveLength(1);
 
@@ -829,7 +850,7 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
       render(<MountUnderQueries />);
       expect(streamState.opened).toHaveLength(1);
 
-      emitStatus("closed", fatalClose("CLIENT_CLOSED"));
+      emitStatus("closed", fatalClose("CLIENT_CLOSED"), null);
       act(() => {
         vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS * 10);
       });
@@ -846,7 +867,7 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
       expect(streamState.opened).toHaveLength(1);
       expect(hostConnectionRefCountForTest("host-A")).toBe(1);
 
-      emitStatus("closed", fatalClose("UNAUTHORIZED"));
+      emitStatus("closed", fatalClose("UNAUTHORIZED"), null);
       unmount();
       expect(hostConnectionRefCountForTest("host-A")).toBe(0);
 
@@ -875,18 +896,18 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
       // First close never reported "open" at all, so it is not healthy - the
       // lane's backoff is untouched (still its initial 5s) for THIS
       // schedule, then doubles to 10s for the next one.
-      emitStatus("closed", fatalClose("UNAUTHORIZED"));
+      emitStatus("closed", fatalClose("UNAUTHORIZED"), null);
       act(() => {
         vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
       });
       expect(streamState.opened).toHaveLength(2);
 
       // Second client: report "open", let it dwell >= 30s, then close.
-      emitStatus("open", null);
+      emitStatus("open", null, null);
       act(() => {
         vi.advanceTimersByTime(30_000);
       });
-      emitStatus("closed", fatalClose("UNAUTHORIZED"));
+      emitStatus("closed", fatalClose("UNAUTHORIZED"), null);
 
       // Without the healthy-dwell reset this close would inherit the doubled
       // 10s backoff from the first close - advancing only the INITIAL 5s
@@ -909,7 +930,7 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
 
       // First close (also not healthy): schedules at the initial 5s, then
       // doubles to 10s for the next one.
-      emitStatus("closed", fatalClose("UNAUTHORIZED"));
+      emitStatus("closed", fatalClose("UNAUTHORIZED"), null);
       act(() => {
         vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
       });
@@ -917,11 +938,11 @@ describe("<ChatRecordsStreamMount /> reopen lane", () => {
 
       // Second client: opens, but closes almost immediately - well under the
       // 30s healthy dwell - so the backoff must NOT reset.
-      emitStatus("open", null);
+      emitStatus("open", null, null);
       act(() => {
         vi.advanceTimersByTime(1_000);
       });
-      emitStatus("closed", fatalClose("UNAUTHORIZED"));
+      emitStatus("closed", fatalClose("UNAUTHORIZED"), null);
 
       // The doubled 10s backoff is still in force: the initial 5s alone is
       // not enough to reopen.
@@ -1097,7 +1118,7 @@ describe("<ChatRecordsStreamMount /> the chat references of the viewer its strea
     render(<MountUnderQueries />);
     arrive(streamState.opened.at(-1), upsert("chat-1"), stampAt(5));
 
-    emitStatus("closed", fatalClose("UNAUTHORIZED"));
+    emitStatus("closed", fatalClose("UNAUTHORIZED"), null);
     runPosted();
 
     expect(handle.store.getState().chats.allIds).toEqual(["chat-1"]);
@@ -1365,5 +1386,228 @@ describe("<ChatRecordsStreamMount /> the History edge of a team host's chat", ()
     );
 
     expect(observeOwnHistoryRecordChange).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A warm task: a registry handle with no surface mounted, under `unarchived`
+ * coverage, holding the stamp of a real accepted scoped answer.
+ */
+async function warmStamped(
+  epicId: string,
+  hostId: string,
+  revision: number,
+): Promise<OpenEpicStoreHandle> {
+  const handle = openEpic(epicId, hostId);
+  handle.store.setState({
+    chatListCoverage: "unarchived",
+    snapshotLoaded: true,
+  });
+  await applyScoped(
+    handle.store,
+    listUnarchived(
+      handle.store,
+      [lookupRow("a", {})],
+      unarchivedStamp("E", revision),
+    ),
+  );
+  expect(handle.store.getState().scopedChatListStamp).not.toBeNull();
+  return handle;
+}
+
+describe("<ChatRecordsStreamMount /> the scoped list stamp across stream loss", () => {
+  it("clears a warm task's stamp when the subscription starts, and leaves another host's task alone", async () => {
+    const here = await warmStamped("epic-here", "host-A", 1);
+    const there = await warmStamped("epic-there", "host-B", 1);
+
+    render(<MountUnderQueries />);
+
+    expect(here.store.getState().scopedChatListStamp).toBeNull();
+    expect(here.store.getState().chatRecordsStreamInvalidationSeq).toBe(1);
+    expect(there.store.getState().scopedChatListStamp).not.toBeNull();
+    expect(there.store.getState().chatRecordsStreamInvalidationSeq).toBe(0);
+  });
+
+  it.each([
+    {
+      name: "a reconnecting transition that loses the subscription",
+      lose: () => {
+        emitStatus("reconnecting", null, null);
+      },
+    },
+    {
+      name: "a malformed frame",
+      lose: () => {
+        emitInvalid();
+      },
+    },
+    {
+      name: "a terminal close",
+      lose: () => {
+        emitStatus("closed", fatalClose("CLIENT_CLOSED"), null);
+      },
+    },
+  ])(
+    "clears the stamp and advances the fence on $name, for this host's tasks only",
+    async ({ lose }) => {
+      render(<MountUnderQueries />);
+      const here = await warmStamped("epic-here", "host-A", 1);
+      const there = await warmStamped("epic-there", "host-B", 1);
+      const before = here.store.getState().chatRecordsStreamInvalidationSeq;
+
+      lose();
+
+      expect(here.store.getState().scopedChatListStamp).toBeNull();
+      expect(here.store.getState().chatRecordsStreamInvalidationSeq).toBe(
+        before + 1,
+      );
+      expect(there.store.getState().scopedChatListStamp).not.toBeNull();
+      expect(there.store.getState().chatRecordsStreamInvalidationSeq).toBe(0);
+    },
+  );
+
+  it("fences both the loss and the fresh open of a same-object reconnect, and a fresh cut between them holds", async () => {
+    render(<MountUnderQueries />);
+    const task = await warmStamped("epic-here", "host-A", 1);
+    const start = task.store.getState().chatRecordsStreamInvalidationSeq;
+
+    emitStatus("reconnecting", null, null);
+    expect(task.store.getState().chatRecordsStreamInvalidationSeq).toBe(
+      start + 1,
+    );
+    const fresh = listUnarchived(
+      task.store,
+      [lookupRow("a", { revision: 2 })],
+      unarchivedStamp("E", 2),
+    );
+    await applyScoped(task.store, fresh);
+    expect(task.store.getState().scopedChatListStamp).toEqual(fresh.stamp);
+
+    emitStatus("open", null, null);
+    expect(task.store.getState().chatRecordsStreamInvalidationSeq).toBe(
+      start + 2,
+    );
+    expect(task.store.getState().scopedChatListStamp).toBeNull();
+  });
+
+  it("keeps the stamp across a held reconnect and a continued open", async () => {
+    render(<MountUnderQueries />);
+    const task = await warmStamped("epic-here", "host-A", 1);
+    const stamp = task.store.getState().scopedChatListStamp;
+    const before = task.store.getState().chatRecordsStreamInvalidationSeq;
+
+    emitStatus("reconnecting", null, "held");
+    emitStatus("open", null, "continued");
+
+    expect(task.store.getState().scopedChatListStamp).toEqual(stamp);
+    expect(task.store.getState().chatRecordsStreamInvalidationSeq).toBe(before);
+  });
+
+  it("advances the fence for a routed delta that jumps the list revision from E1 to E3, though its stale row does not overwrite the projected one", async () => {
+    render(<MountUnderQueries />);
+    const task = await warmStamped("epic-here", "host-A", 1);
+    const before = task.store.getState().chatRecordsStreamInvalidationSeq;
+
+    emit(
+      {
+        kind: "upsert",
+        epicId: "epic-here",
+        record: record({
+          chatId: "a",
+          revision: 0,
+          originHostId: "host-1",
+          title: "stale title",
+        }),
+      },
+      { epoch: "E", revision: 3 },
+    );
+
+    expect(task.store.getState().chats.byId.a.title).toBe("a");
+    expect(task.store.getState().scopedChatListStamp).toBeNull();
+    expect(task.store.getState().chatRecordsStreamInvalidationSeq).toBe(
+      before + 1,
+    );
+  });
+
+  it("ignores a replaced client's callbacks", async () => {
+    vi.useFakeTimers();
+    try {
+      render(<MountUnderQueries />);
+      const stale = streamState.opened.at(0);
+      if (stale === undefined) throw new Error("no stream opened");
+      emitStatus("closed", fatalClose("UNAUTHORIZED"), null);
+      act(() => {
+        vi.advanceTimersByTime(HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS);
+      });
+      expect(streamState.opened).toHaveLength(2);
+      const task = await warmStamped("epic-here", "host-A", 1);
+      const stamp = task.store.getState().scopedChatListStamp;
+      const before = task.store.getState().chatRecordsStreamInvalidationSeq;
+
+      act(() => {
+        stale.emitInvalid();
+        stale.emitStatus("reconnecting", null, null);
+      });
+
+      expect(task.store.getState().scopedChatListStamp).toEqual(stamp);
+      expect(task.store.getState().chatRecordsStreamInvalidationSeq).toBe(
+        before,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { coverage: "unarchived" as const },
+    { coverage: "whole" as const },
+  ])(
+    "recovers on the same stream after a recoverable team-admission close with $coverage coverage, applying a fresh row before any replacement",
+    async ({ coverage }) => {
+      render(<MountUnderQueries />);
+      const task =
+        coverage === "unarchived"
+          ? await warmStamped("epic-here", "host-A", 1)
+          : openEpic("epic-here", "host-A");
+      task.store.setState({ chatListCoverage: coverage });
+      const wrappers = streamState.opened.length;
+
+      emitStatus("closed", fatalClose("TEAM_MEMBERSHIP_REQUIRED"), null);
+      expect(task.store.getState().scopedChatListStamp).toBeNull();
+      expect(streamState.opened).toHaveLength(wrappers);
+
+      emitStatus("reconnecting", null, null);
+      emitStatus("open", null, null);
+      emit(
+        {
+          kind: "upsert",
+          epicId: "epic-here",
+          record: record({
+            chatId: "fresh",
+            revision: 1,
+            originHostId: "host-1",
+            title: "after admission",
+          }),
+        },
+        STAMP,
+      );
+
+      expect(task.store.getState().chats.byId.fresh.title).toBe(
+        "after admission",
+      );
+      expect(streamState.opened).toHaveLength(wrappers);
+    },
+  );
+
+  it("leaves a whole-coverage task's fence alone", () => {
+    render(<MountUnderQueries />);
+    const whole = openEpic("epic-whole", "host-A");
+    whole.store.setState({ chatListCoverage: "whole" });
+
+    emitStatus("reconnecting", null, null);
+    emitInvalid();
+
+    expect(whole.store.getState().chatRecordsStreamInvalidationSeq).toBe(0);
+    expect(whole.store.getState().scopedChatListStamp).toBeNull();
   });
 });

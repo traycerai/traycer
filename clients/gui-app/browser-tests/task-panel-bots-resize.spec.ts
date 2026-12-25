@@ -5,6 +5,7 @@ import {
   nextFrames,
   wheelsDelivered,
 } from "./support/fixtures.ts";
+import { scrollToLastArchivedBot } from "./support/archived-bots.ts";
 
 declare global {
   interface Window {
@@ -357,11 +358,22 @@ async function open(page: Page): Promise<Locator> {
   await expect(
     page.getByTestId("task-panel-archived-bot-row").first(),
   ).toBeVisible();
-  await nextFrames(page, 2);
+  await loadEveryArchivedBot(page, scrollport);
   return scrollport;
 }
 
-test("search collapses the real scroll range and clearing returns the archived list at its clamped position", async ({
+async function loadEveryArchivedBot(
+  page: Page,
+  scrollport: Locator,
+): Promise<void> {
+  await scrollToLastArchivedBot(page, scrollport);
+  await scrollport.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await nextFrames(page, 2);
+}
+
+test("search collapses the real scroll range and clearing returns to the archived bot the person was reading", async ({
   page,
 }) => {
   const scrollport = await open(page);
@@ -373,6 +385,7 @@ test("search collapses the real scroll range and clearing returns the archived l
   }));
   expect(before.scrollTop).toBeGreaterThan(0);
   await expect(archivedForty).toBeVisible();
+  const topBefore = await relativeTop(scrollport, archivedForty);
 
   const search = page.getByTestId("task-panel-bots-search-input");
   await search.fill("no archived bot matches this");
@@ -387,17 +400,76 @@ test("search collapses the real scroll range and clearing returns the archived l
   expect(duringSearch.scrollTop).toBeLessThan(before.scrollTop);
 
   await search.fill("");
-  const firstArchived = page.getByTestId("task-panel-archived-bot-row").first();
-  await expect(firstArchived).toBeVisible();
+  await expect(archivedForty).toBeVisible();
   await nextFrames(page, 2);
   const afterClear = await scrollport.evaluate((element) => ({
     scrollTop: element.scrollTop,
     scrollHeight: element.scrollHeight,
-    maxScrollTop: element.scrollHeight - element.clientHeight,
   }));
   expect(afterClear.scrollHeight).toBeGreaterThan(duringSearch.scrollHeight);
-  expect(afterClear.scrollTop).toBe(duringSearch.scrollTop);
-  expect(afterClear.scrollTop).toBeLessThan(before.scrollTop);
+  // The same bot is back where it was read, give or take the rows' own
+  // re-measurement as they remount.
+  await expect
+    .poll(async () =>
+      Math.abs((await relativeTop(scrollport, archivedForty)) - topBefore),
+    )
+    .toBeLessThanOrEqual(48);
+  expect(afterClear.scrollTop).toBeGreaterThan(duringSearch.scrollTop);
+});
+
+test("a width change while search hides the list still returns to the archived bot the person was reading, with clean geometry", async ({
+  page,
+}) => {
+  const scrollport = await open(page);
+  await scrollToBot(page, scrollport, 60);
+  await nextFrames(page, 3);
+  const anchor = await archivedRowAtTopEdge(scrollport);
+  const anchorRow = page.locator(
+    `[data-testid="task-panel-archived-bot-row"][data-chat-id="${anchor.chatId}"]`,
+  );
+
+  const search = page.getByTestId("task-panel-bots-search-input");
+  await search.fill("no archived bot matches this");
+  await expect(page.getByTestId("task-panel-bots-search-empty")).toBeVisible();
+  await scrollport.evaluate((element) => {
+    element.style.width = "220px";
+  });
+  await nextFrames(page, 3);
+
+  await search.fill("");
+  await expect(anchorRow).toBeVisible();
+  await nextFrames(page, 3);
+  // A narrower column changes the heights of earlier rows.
+  await expect
+    .poll(async () =>
+      Math.abs((await relativeTop(scrollport, anchorRow)) - anchor.relativeTop),
+    )
+    .toBeLessThanOrEqual(48);
+
+  const geometry = await scrollport.evaluate((element) => {
+    const rows = Array.from(
+      element.querySelectorAll<HTMLElement>(
+        '[data-testid="task-panel-archived-bot-row"]',
+      ),
+    )
+      .map((row) => row.getBoundingClientRect())
+      .sort((a, b) => a.top - b.top);
+    const port = element.getBoundingClientRect();
+    return {
+      count: rows.length,
+      overlaps: rows.some(
+        (box, index) => index > 0 && box.top < rows[index - 1].bottom - 0.5,
+      ),
+      overflowsWidth: rows.some(
+        (box) => box.left < port.left - 0.5 || box.right > port.right + 0.5,
+      ),
+      horizontalScroll: element.scrollWidth > element.clientWidth,
+    };
+  });
+  expect(geometry.count).toBeGreaterThan(1);
+  expect(geometry.overlaps).toBe(false);
+  expect(geometry.overflowsWidth).toBe(false);
+  expect(geometry.horizontalScroll).toBe(false);
 });
 
 test("Bots search stays visible and hit-testable while archived rows scroll", async ({

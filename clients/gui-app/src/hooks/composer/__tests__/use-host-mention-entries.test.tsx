@@ -20,8 +20,7 @@ afterEach(cleanup);
 describe("host mention entries", () => {
   it("shows all matching hosts at the root and filters by id", () => {
     const { result, rerender } = renderHook(
-      ({ query }) =>
-        useHostMentionEntries(root, query, empty, { hosts, answered: true }),
+      ({ query }) => useHostMentionEntries(root, query, empty, { hosts }),
       { initialProps: { query: "off" } },
     );
     expect(result.current.entries.map((entry) => entry.id)).toEqual([
@@ -38,8 +37,7 @@ describe("host mention entries", () => {
 
   it("filters hosts in the submenu and retains the canonical id", () => {
     const { result, rerender } = renderHook(
-      ({ query }) =>
-        useHostMentionEntries(submenu, query, empty, { hosts, answered: true }),
+      ({ query }) => useHostMentionEntries(submenu, query, empty, { hosts }),
       { initialProps: { query: "" } },
     );
     expect(result.current.entries.map((entry) => entry.id)).toEqual([
@@ -66,7 +64,6 @@ describe("host mention entries", () => {
       ({ query }) =>
         useHostMentionEntries(submenu, query, empty, {
           hosts: rankedHosts,
-          answered: true,
         }),
       { initialProps: { query: "Laptop" } },
     );

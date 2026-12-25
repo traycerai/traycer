@@ -78,6 +78,19 @@ import {
   resetNestedFocusNavigationIntentsForTests,
 } from "@/lib/nested-focus-navigation-intent";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  attachChatLookupTransport,
+  CHAT_READ_WAIT_MS,
+} from "@/lib/chats/ensure-chats-held";
+import {
+  createLookupHost,
+  LOOKUP_VIEWER,
+  answerListUnchanged,
+  lookupFailure,
+  lookupRow,
+  signInLookupViewer,
+  type LookupReply,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -193,7 +206,10 @@ vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
   useCanvasHostId: () => "host-1",
 }));
 
-vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-reactive-host-readiness")
+  >()),
   useReactiveHostReadiness: () => ({
     hostId: "host-1",
     isReady: true,
@@ -2477,5 +2493,337 @@ describe("a route that names an agent by its public id, on a task read through t
         }
       },
     );
+  });
+});
+
+describe("an agent opened by its address while its task lists only unarchived chats", () => {
+  /**
+   * The task holds no row of the answered chat, so the request waits for both
+   * the index lane, on `lane`, and its one read by id, which `answerRead`
+   * answers.
+   */
+  function mountAwaitingBoth() {
+    signInLookupViewer(LOOKUP_VIEWER);
+    const lane = laneOf([], "queued");
+    const task = openLaneListing({
+      epicId: EPIC_ID,
+      hostId: HOST_ID,
+      chats: [],
+      readsThroughLane: true,
+      lane,
+      register: true,
+      arm: "lanes",
+    });
+    listings.push(task);
+    task.handle.store.setState({
+      requestedChatListCoverage: "unarchived",
+      chatListCoverage: "unarchived",
+      chatRecordListAuthoritative: true,
+      snapshotLoaded: true,
+    });
+    const host = createLookupHost(17, LOOKUP_VIEWER);
+    // One per read the host is sent; a case answers the latest.
+    const reads: PromiseWithResolvers<LookupReply>[] = [];
+    host.answer = () => {
+      const read = Promise.withResolvers<LookupReply>();
+      reads.push(read);
+      return read.promise;
+    };
+    const detach = attachChatLookupTransport(task.handle.store, host.transport);
+    onTestFinished(() => {
+      detach();
+      host.queryClient.clear();
+    });
+    const agent = agentAnswer();
+    answerWith({
+      ...agent,
+      identity: { ...agent.identity, ownerUserId: LOOKUP_VIEWER },
+    });
+    const holds = trackHolds(task);
+    view = render(routeOn(task, INTENT));
+    const session = task.session();
+    if (session === null) throw new Error("no index session is open");
+    return {
+      task,
+      lane,
+      holds,
+      host,
+      answerLane: async (): Promise<void> => {
+        const answered = untilRecordIs(task.handle, CHAT_ID, "unknown");
+        await waitFor(() => {
+          expect(task.isPinned(session, CHAT_ID)).toBe(true);
+        });
+        act(() => {
+          lane.flush();
+        });
+        await act(() => answered);
+      },
+      answerRead: async (): Promise<void> => {
+        act(() => {
+          reads.at(-1)?.resolve({
+            kind: "rows",
+            chats: [
+              lookupRow(CHAT_ID, {
+                publicId: PUBLIC_ID,
+                originHostId: HOST_ID,
+                title: "Fix the build",
+                archived: true,
+                archivedAt: 5,
+              }),
+            ],
+            absent: [],
+            notChat: [],
+          });
+        });
+        await waitFor(() => {
+          expect(
+            Object.hasOwn(task.handle.store.getState().chats.byId, CHAT_ID),
+          ).toBe(true);
+        });
+      },
+    };
+  }
+
+  it.each([
+    { first: "the lane", second: "the read by id", laneFirst: true },
+    { first: "the read by id", second: "the lane", laneFirst: false },
+  ])(
+    "opens nothing when $first answers and $second is still out, and opens the chat once both have",
+    async ({ laneFirst }) => {
+      const { host, answerLane, answerRead } = mountAwaitingBoth();
+      await waitFor(() => {
+        expect(host.requests).toEqual([[CHAT_ID]]);
+      });
+
+      await (laneFirst ? answerLane() : answerRead());
+
+      expect(await stillAskingAfter(AGENT_ARTIFACT_RECORD_WAIT_MS / 4)).toBe(
+        true,
+      );
+      expect(openTiles()).toEqual([]);
+
+      await (laneFirst ? answerRead() : answerLane());
+
+      await waitFor(() => {
+        expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+      });
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reads again on a return to the request, and opens the chat that arrived after its read and its index wait ran out", async () => {
+    historyState.enabled = true;
+    const history = createMemoryHistory({ initialEntries: [REQUEST_A_HREF] });
+    onTestFinished(observeNestedFocusTraversals(history));
+    const { task, lane, holds, host } = mountAwaitingBoth();
+    await waitFor(() => {
+      expect(host.requests).toEqual([[CHAT_ID]]);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(
+        Math.max(AGENT_ARTIFACT_RECORD_WAIT_MS, CHAT_READ_WAIT_MS),
+      );
+    });
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(openTiles()).toEqual([]);
+
+    act(() => {
+      task.handle.store.setState({
+        chats: {
+          allIds: [CHAT_ID],
+          byId: {
+            [CHAT_ID]: {
+              ...chatProjection(CHAT_ID, "Fix the build"),
+              userId: LOOKUP_VIEWER,
+              hostId: HOST_ID,
+            },
+          },
+        },
+      });
+    });
+    act(() => {
+      history.push(
+        `${REQUEST_A_HREF}&focusPaneId=pane-moved&focusTileInstanceId=inst-moved`,
+      );
+    });
+    act(() => {
+      view?.rerender(
+        routeOn(task, {
+          ...INTENT,
+          focusPaneId: "pane-moved",
+          focusTileInstanceId: "inst-moved",
+        }),
+      );
+    });
+    act(() => {
+      history.back();
+    });
+    act(() => {
+      view?.rerender(routeOn(task, INTENT));
+    });
+    await waitFor(() => {
+      expect(holds).toHaveLength(2);
+    });
+    act(() => {
+      lane.flush();
+    });
+
+    await waitFor(() => {
+      expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+    });
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  /** The task's list comes to hold the answered chat. */
+  function arrive(task: LaneListing): void {
+    act(() => {
+      task.handle.store.setState({
+        chats: {
+          allIds: [CHAT_ID],
+          byId: {
+            [CHAT_ID]: {
+              ...chatProjection(CHAT_ID, "Fix the build"),
+              userId: LOOKUP_VIEWER,
+              hostId: HOST_ID,
+            },
+          },
+        },
+      });
+    });
+  }
+
+  /** The person leaves the request's entry and comes back with Back. */
+  function leaveAndReturn(task: LaneListing, history: RouterHistory): void {
+    act(() => {
+      history.push(
+        `${REQUEST_A_HREF}&focusPaneId=pane-moved&focusTileInstanceId=inst-moved`,
+      );
+    });
+    act(() => {
+      view?.rerender(
+        routeOn(task, {
+          ...INTENT,
+          focusPaneId: "pane-moved",
+          focusTileInstanceId: "inst-moved",
+        }),
+      );
+    });
+    act(() => {
+      history.back();
+    });
+    act(() => {
+      view?.rerender(routeOn(task, INTENT));
+    });
+  }
+
+  /** The lane says no artifact has the id, then the read by id runs out. */
+  async function refusedForTheReadAlone() {
+    historyState.enabled = true;
+    const history = createMemoryHistory({ initialEntries: [REQUEST_A_HREF] });
+    onTestFinished(observeNestedFocusTraversals(history));
+    const mounted = mountAwaitingBoth();
+    await waitFor(() => {
+      expect(mounted.host.requests).toEqual([[CHAT_ID]]);
+    });
+    await mounted.answerLane();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS);
+    });
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(openTiles()).toEqual([]);
+    return { ...mounted, history };
+  }
+
+  /** Waits for the chat's tile, answering whatever the lane is asked meanwhile. */
+  async function opened(lane: FakeEpicIndexLane): Promise<void> {
+    await waitFor(() => {
+      act(() => {
+        lane.flush();
+      });
+      expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);
+    });
+  }
+
+  it("opens the chat that arrived after its read alone ran out, on a return to the request", async () => {
+    const { task, lane, history } = await refusedForTheReadAlone();
+    arrive(task);
+
+    leaveAndReturn(task, history);
+
+    await opened(lane);
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no second read on a return while the first is still out, and opens the chat when it answers", async () => {
+    const { task, lane, host, answerRead, history } =
+      await refusedForTheReadAlone();
+
+    leaveAndReturn(task, history);
+    await act(async () => {
+      lane.flush();
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS / 4);
+    });
+    expect(host.requests).toEqual([[CHAT_ID]]);
+    await answerRead();
+
+    await opened(lane);
+    expect(host.requests).toEqual([[CHAT_ID]]);
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends another read on a return once the first has failed and the list has answered since", async () => {
+    historyState.enabled = true;
+    const history = createMemoryHistory({ initialEntries: [REQUEST_A_HREF] });
+    onTestFinished(observeNestedFocusTraversals(history));
+    const { task, lane, host, answerLane, answerRead } = mountAwaitingBoth();
+    const answerWhenAsked = host.answer;
+    host.answer = () => {
+      throw lookupFailure("RPC_ERROR");
+    };
+    await answerLane();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHAT_READ_WAIT_MS * 3);
+    });
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    const failedSends = host.requests.length;
+    host.answer = answerWhenAsked;
+    act(() => {
+      answerListUnchanged(task.handle.store);
+    });
+
+    leaveAndReturn(task, history);
+    await waitFor(() => {
+      act(() => {
+        lane.flush();
+      });
+      expect(host.requests).toHaveLength(failedSends + 1);
+    });
+    await answerRead();
+
+    await opened(lane);
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the chat the whole list brought, without another read, on a return to the request", async () => {
+    const { task, lane, host, history } = await refusedForTheReadAlone();
+    act(() => {
+      task.handle.store.setState({
+        requestedChatListCoverage: "whole",
+        chatListCoverage: "whole",
+      });
+    });
+    arrive(task);
+
+    leaveAndReturn(task, history);
+
+    await opened(lane);
+    expect(host.requests).toEqual([[CHAT_ID]]);
+    expect(toastError).toHaveBeenCalledTimes(1);
   });
 });

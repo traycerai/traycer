@@ -137,7 +137,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // undo or redo. The event still goes to the editor's normal keymaps.
   "gui-app/src/components/chat/composer/composer-prompt-editor.tsx": 5,
   "gui-app/src/components/chat/composer/menu/github-mention-filter-popover.tsx": 3,
-  "gui-app/src/components/chat/composer/picker/suggestion-render.ts": 3,
+  // A held Enter or Tab that ran a picker row is remembered by the `key` that
+  // ran it, so its repeats run nothing else: the same key compared with
+  // itself, not a registered chord.
+  "gui-app/src/components/chat/composer/picker/composer-picker-store.ts": 2,
+  "gui-app/src/components/chat/composer/picker/suggestion-render.ts": 5,
   "gui-app/src/components/chat/composer/profile-rate-limit-switch-banner.tsx": 3,
   // Left and right arrows step through the images attached together while
   // their viewer is open; named non-printable keys, not registered chords.
@@ -175,7 +179,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Arrow, Home, End, Page, Enter, Escape and Space name the same key on every
   // layout; Ctrl+N/J/P/K move the opener's list on the letters' labels, as
   // cmdk's own list keys do. A convention, not a registered chord.
-  "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 3,
+  // One read is for plain Enter: a held one that asked a search again chooses
+  // nothing more. A named activation key, not a registered chord.
+  "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 4,
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
   // ArrowRight moves from a task menu's row to its pin: a named key.

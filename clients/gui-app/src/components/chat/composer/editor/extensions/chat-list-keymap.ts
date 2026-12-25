@@ -8,7 +8,11 @@ import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 import type { ChatComposerSubmitSource } from "@/lib/chats/resolve-steer-submit";
-import type { ComposerPickerStore } from "../../picker/composer-picker-store";
+import {
+  commitHighlightedByKey,
+  heldAfterPickerAction,
+  type ComposerPickerStore,
+} from "../../picker/composer-picker-store";
 
 export interface ChatListKeymapOptions {
   readonly onSubmit: {
@@ -120,11 +124,24 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
   },
 
   addProseMirrorPlugins() {
+    const { pickerStore } = this.options;
     return [
       new Plugin({
         props: {
           handleTextInput: (view, from, to, text) =>
             handleClosingCodeFence(view, from, to, text),
+          // Seen before any key binding, with or without a modifier, and
+          // before the picker's own keys: an Enter or Tab held since it ran a
+          // picker action does nothing at all, even once Shift joins it or
+          // the picker has closed under it.
+          handleDOMEvents: {
+            keydown: (_view, event) => {
+              if (pickerStore === null) return false;
+              if (!heldAfterPickerAction(pickerStore, event)) return false;
+              event.preventDefault();
+              return true;
+            },
+          },
         },
       }),
     ];
@@ -294,8 +311,6 @@ function handleClosingCodeFence(
 
 function handlePickerEnter(pickerStore: ComposerPickerStore | null): boolean {
   if (pickerStore === null) return false;
-  const state = pickerStore.getState();
-  if (!state.open) return false;
   // An open picker owns Enter outright - whether it can commit (a highlighted,
   // enabled row) or not (empty results, still loading, or the active row
   // legally refusing). `commitActiveItem()` commits when it can and no-ops
@@ -304,8 +319,7 @@ function handlePickerEnter(pickerStore: ComposerPickerStore | null): boolean {
   // Returning `commitActiveItem()` directly would fall through to `onSubmit`
   // in exactly those can't-commit states. This binding wins over the
   // suggestion plugin's own key handling, so the absorb must happen here too.
-  state.commitActiveItem();
-  return true;
+  return commitHighlightedByKey(pickerStore, "Enter") !== "closed";
 }
 
 // Mod-Enter's picker handling differs from Enter's only on a SUCCESSFUL commit:
@@ -314,13 +328,13 @@ function handlePickerEnter(pickerStore: ComposerPickerStore | null): boolean {
 // empty results, still loading, or the active row legally refusing (all of which
 // make `commitActiveItem` return false) - it absorbs the chord exactly like
 // Enter, so the half-typed trigger is never sent with the picker still open.
-// With no open picker nothing is committed and the submit runs. Returns true
-// when the commit was refused and the caller must NOT submit.
+// With no open picker nothing is committed and the submit runs. A row that
+// acts in the picker absorbs the chord too: there is nothing to steer with.
+// Returns true when the caller must NOT submit.
 function commitPickerRefused(pickerStore: ComposerPickerStore | null): boolean {
   if (pickerStore === null) return false;
-  const state = pickerStore.getState();
-  if (!state.open) return false;
-  return !state.commitActiveItem();
+  const result = commitHighlightedByKey(pickerStore, "Enter");
+  return result !== "committed" && result !== "closed";
 }
 
 // Shift-Enter on an empty final line inside a blockquote lifts the caret out

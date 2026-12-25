@@ -41,11 +41,11 @@ const ownThread = chat(THREAD, {
 });
 const workerUnderThread = chat(WORKER, { parentId: THREAD });
 
-/** A task state holding `chats` and the tree they sit in (`notInTree` left out). */
-function stateOf(
+/** A task session holding `chats` and the tree they sit in (`notInTree` left out). */
+function sessionOf(
   chats: ReadonlyArray<ChatProjection>,
   notInTree: ReadonlyArray<string>,
-): OpenEpicState {
+): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId: "guard-task",
     userId: null,
@@ -71,7 +71,15 @@ function stateOf(
         })),
     ),
   });
-  return handle.store.getState();
+  return handle;
+}
+
+/** A task state holding `chats` and the tree they sit in (`notInTree` left out). */
+function stateOf(
+  chats: ReadonlyArray<ChatProjection>,
+  notInTree: ReadonlyArray<string>,
+): OpenEpicState {
+  return sessionOf(chats, notInTree).store.getState();
 }
 
 describe("botDeletePlan", () => {
@@ -94,6 +102,31 @@ describe("botDeletePlan", () => {
       threads: 1,
       workers: 2,
       blocked: null,
+    });
+  });
+
+  it("refuses a bot under a partial list, however much of its tree is already held", () => {
+    const session = sessionOf(
+      [
+        bot(BOT, {}),
+        ownThread,
+        workerUnderThread,
+        chat(DIRECT_WORKER, { parentId: BOT }),
+      ],
+      [],
+    );
+    expect(botDeletePlan(session.store.getState(), BOT).blocked).toBeNull();
+
+    session.store.setState({
+      chatListCoverage: "unarchived",
+      chatRecordListAuthoritative: true,
+    });
+
+    expect(botDeletePlan(session.store.getState(), BOT)).toEqual({
+      ids: [],
+      threads: 0,
+      workers: 0,
+      blocked: "It is still loading.",
     });
   });
 

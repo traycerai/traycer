@@ -66,6 +66,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: (): boolean => mocks.supportsArtifactIndex,
+  useHostMethodSchemaVersion: () => null,
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryListQuery: () => ({

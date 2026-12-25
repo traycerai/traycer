@@ -23,6 +23,7 @@ type ParentReaderClass =
   | "privacy-ancestry"
   | "task-move-plan"
   | "worker-only"
+  | "lookup-ancestry"
   | "routed";
 
 const classMeaning: Record<ParentReaderClass, string> = {
@@ -39,6 +40,8 @@ const classMeaning: Record<ParentReaderClass, string> = {
   "task-move-plan":
     "mirrors the server task-move plan's stored-parent tree selection",
   "worker-only": "reads the parent only to place workers",
+  "lookup-ancestry":
+    "asks by id for a thread's bot and its stored parent alike, and places neither",
   routed: "routes a thread fork under its bot; other chats use session parent",
 };
 const classGuide = Object.entries(classMeaning)
@@ -55,6 +58,7 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "hooks/epic/use-epic-chat-mutations.ts": "pending",
   "hooks/task-move/use-task-move-reads.ts": "task-move-plan",
   "lib/chats/chat-privacy-hierarchy.ts": "privacy-ancestry",
+  "lib/chats/ensure-chats-held.ts": "lookup-ancestry",
   "lib/chats/unified-chat-list.ts": "exists-only",
   "lib/task-move/task-move-overview.ts": "task-move-plan",
   "stores/epics/open-epic/pending-chat-creations.ts": "pending",

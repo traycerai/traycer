@@ -188,6 +188,18 @@ export function settledTaskChatRole(
   return reading.parentUnresolved ? null : reading.role;
 }
 
+/**
+ * The parent a bot's role rests on that the census does not hold, as
+ * {@link settledTaskChatRole} waits on it: a chat of this task that may not
+ * have arrived yet. `null` when the role does not wait on a parent.
+ */
+export function unresolvedTaskChatParent(
+  record: ClassifiableTaskChat,
+  census: TaskChatCensus,
+): string | null {
+  return readTaskChat(record, census).parentUnresolved ? record.parentId : null;
+}
+
 /** Whether a row is a bot by {@link settledTaskChatRole}. */
 export function isSettledBot(
   record: ClassifiableTaskChat,

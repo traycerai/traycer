@@ -248,6 +248,9 @@ export interface IStreamSession {
    */
   onServerFrame(handler: ServerFrameHandler): void;
 
+  /** Reports a discarded envelope addressed to this stream. No frame is delivered. */
+  onInvalidServerFrame?(handler: () => void): void;
+
   /**
    * Installs the single connection-status handler. Fired on every
    * transition of the reconnect state machine so UI can surface an

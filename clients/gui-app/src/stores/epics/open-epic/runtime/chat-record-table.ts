@@ -2,7 +2,13 @@ import {
   sessionKeyOf,
   sessionKeyPartsOf,
 } from "@traycer-clients/shared/replica-runtime";
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ConfirmedChatMutation,
+  ScopedChatRefreshOutcome,
+  ScopedChatRefreshTarget,
+  ScopedChatSnapshotReceipt,
+  ScopedChatSnapshotRequest,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * The host's store-backed chat records: this plane's answers to
  * `record-table.ts`, plus the pending-creation registry that is chats-only.
@@ -53,6 +59,7 @@ import {
   createRecordTable,
   ownerScopedRowKey,
   type RecordTable,
+  type RecordSnapshotScope,
 } from "./record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
 import {
@@ -116,6 +123,20 @@ export interface ChatRecordTable {
     records: readonly CompatibleChatRecordSummary[],
     issuedAtSeq: number | null,
   ): ChatRecordPublication | null;
+  /** A list of unarchived rows alone; `null` when the answer is declined. */
+  applyScopedRecords(request: ScopedChatSnapshotRequest): {
+    readonly publication: ChatRecordPublication | null;
+    readonly receipt: ScopedChatSnapshotReceipt;
+  } | null;
+  /** What a read by id answered for rows a scoped list omitted. */
+  settleScopedRefresh(
+    outcomes: readonly ScopedChatRefreshOutcome[],
+    answeredForViewer: string,
+    issuedAtSeq: number,
+  ): {
+    readonly publication: ChatRecordPublication | null;
+    readonly accepted: readonly string[];
+  };
   /**
    * The recency patches an `unchanged` list answer carried, for the rows a
    * QUIET write touched since the client's `touchRevision`.
@@ -132,6 +153,18 @@ export interface ChatRecordTable {
   applyTogether(writes: () => void): ChatRecordPublication | null;
   applyConfirmedMutation(
     mutation: ConfirmedChatMutation,
+  ): ChatRecordPublication | null;
+  /**
+   * Rows a read by id answered, each its id's current visible winner, archived
+   * ones included. Applied as point reads: they do not answer the list. A row
+   * this table saw deleted, one it wrote after `issuedAtSeq`, and an older
+   * copy or revision of a held one are left out. Nothing when the viewer is no
+   * longer `answeredForViewer`.
+   */
+  applyLookedUpRows(
+    records: readonly CompatibleChatRecordSummary[],
+    answeredForViewer: string,
+    issuedAtSeq: number,
   ): ChatRecordPublication | null;
   beginPendingCreation(
     pending: PendingChatCreation,
@@ -267,6 +300,34 @@ function latestCopies(
     }
   }
   return latest.size === rows.length ? rows : [...latest.values()];
+}
+
+/** The latest transfer watermark of each owner's chat, by {@link ownerScopedRowKey}. */
+type LatestCopyRanks = Map<string, number>;
+
+function countCopy(latest: LatestCopyRanks, copy: HeldChatRecordRow): void {
+  const chat = ownerScopedRowKey(copy.ownerUserId, copy.chatId);
+  const rank = watermarkRank(copy.ownerEpoch);
+  latest.set(chat, Math.max(rank, latest.get(chat) ?? rank));
+}
+
+/** Whether `latest` has a later copy of the chat than `copy`, on whichever host. */
+function hasLaterCopy(
+  latest: LatestCopyRanks,
+  copy: HeldChatRecordRow,
+): boolean {
+  const rank = latest.get(ownerScopedRowKey(copy.ownerUserId, copy.chatId));
+  return rank !== undefined && rank > watermarkRank(copy.ownerEpoch);
+}
+
+/** Whether `held` is newer than `record`, a row of the same copy. */
+function holdsNewer(
+  held: HeldChatRecordRow,
+  record: Pick<HeldChatRecordRow, "ownerEpoch" | "revision">,
+): boolean {
+  const heldRank = watermarkRank(held.ownerEpoch);
+  const rank = watermarkRank(record.ownerEpoch);
+  return heldRank === rank ? held.revision > record.revision : heldRank > rank;
 }
 
 /**
@@ -844,6 +905,16 @@ export function createChatRecordTable(
   const pendingExternalConfirmation = new Set<string>();
   let pendingSnapshotIncompleteSeq = 0;
   let snapshotViewer: "same" | "changed" | null = null;
+  /** The held rows the last scoped lists omitted and a read by id is owed for, by chat id. */
+  const refreshTargets = new Map<string, ScopedChatRefreshTarget>();
+  let nextRefreshToken = 0;
+  let scopedAuthoritySeq = 0;
+  let scopedDispatchFloor = 0;
+  let lastScopedAnswerSequence = 0;
+  let scopedReplay: {
+    readonly receipt: ScopedChatSnapshotReceipt;
+    readonly ingestSeq: number;
+  } | null = null;
   const snapshotStatesRegistryHome = (
     candidate: HeldChatRecordRow,
     held: HeldChatRecordRow,
@@ -1135,7 +1206,10 @@ export function createChatRecordTable(
       // Same handover as the poll's, on the same full identity: whichever path
       // delivers the real row first retires the stand-in, so the row never
       // blinks out between the two.
-      onUpsertAdmitted: expirePendingCreationForRecord,
+      onUpsertAdmitted: (row) => {
+        refreshTargets.delete(row.chatId);
+        expirePendingCreationForRecord(row);
+      },
     },
   );
 
@@ -1152,6 +1226,8 @@ export function createChatRecordTable(
   function observeViewer(): void {
     const viewer = getCurrentUserId();
     if (viewer === publishedForViewer) return;
+    scopedReplay = null;
+    refreshTargets.clear();
     pendingExternalConfirmation.clear();
     table.mapRetainedRows((row) =>
       row.revision === NO_CHAT_CONTENT_REVISION
@@ -1199,6 +1275,7 @@ export function createChatRecordTable(
     records: readonly StatedChatRecord[],
     issuedAtSeq: number | null,
     firstViewerSnapshot: boolean,
+    partial: boolean,
   ): void {
     if (firstViewerSnapshot || pendingExternalConfirmation.size > 0) {
       const identities = new Map<string, HeldChatRecordRow>();
@@ -1219,6 +1296,8 @@ export function createChatRecordTable(
         if (!firstViewerSnapshot && !pendingExternalConfirmation.has(key))
           return row;
         const candidate = identities.get(key);
+        // A partial list says nothing about a row it leaves out.
+        if (partial && candidate === undefined) return row;
         if (row.external === null || row.external === undefined) {
           pendingExternalConfirmation.delete(key);
           return fillFencedExternal(
@@ -1379,6 +1458,333 @@ export function createChatRecordTable(
     return true;
   }
 
+  /**
+   * Applies a list answer: the whole list, or a scoped one. The list states the
+   * home. The table applies it within the revision and viewer rules for that
+   * copy.
+   */
+  function applyRecords(
+    records: readonly CompatibleChatRecordSummary[],
+    issuedAtSeq: number | null,
+    scope: RecordSnapshotScope<HeldChatRecordRow> | null,
+  ): ChatRecordPublication | null {
+    observeViewer();
+    const nextViewer = getCurrentUserId();
+    snapshotViewer = answeredForViewer === nextViewer ? "same" : "changed";
+    const firstViewerSnapshot =
+      viewerSnapshotRequired || snapshotViewer === "changed";
+    answeredForViewer = nextViewer;
+    publishedForViewer = nextViewer;
+    viewerSnapshotRequired = nextViewer === null;
+    // The answer the provisional rows stood in for.
+    provisional.retire();
+    const stated = records.filter(statesWatermark);
+    if (scope?.kind === "replace") {
+      pendingExternalConfirmation.clear();
+    } else {
+      reconcileExternalSnapshot(
+        stated,
+        issuedAtSeq,
+        firstViewerSnapshot,
+        scope?.kind === "partial",
+      );
+    }
+    const snapshotRows = new Map<string, HeldChatRecordRow>();
+    const snapshotObservations = new Map<string, HeldChatRecordRow>();
+    for (const record of stated) {
+      const key = chatRefKey(record);
+      const observationKey = sessionKeyOf([
+        record.ownerUserId,
+        record.chatId,
+        record.originHostId,
+        String(record.revision),
+      ]);
+      if (confirmedDeletions.has(key)) continue;
+      const candidate = preserveBatchCreatorOwnership(
+        preserveEqualRevisionCreatorOwnership(
+          holdChatRecord(record),
+          table.retainedRow(key),
+          snapshotViewer === "same",
+        ),
+        snapshotObservations.get(observationKey) ?? null,
+      );
+      snapshotObservations.set(observationKey, candidate);
+      snapshotRows.set(key, candidate);
+    }
+    const rows = [...snapshotRows.values()];
+    const result = published(
+      scope === null
+        ? table.applySnapshot(rows, issuedAtSeq)
+        : table.applyScopedSnapshot(rows, issuedAtSeq, scope),
+    );
+    for (const key of pendingExternalConfirmation) {
+      if (table.retainedRow(key) === null)
+        pendingExternalConfirmation.delete(key);
+    }
+    // A held stamp could otherwise turn every later poll into `unchanged`,
+    // leaving an unconfirmed fact masked without another full answer.
+    if (pendingExternalConfirmation.size > 0) pendingSnapshotIncompleteSeq += 1;
+    snapshotViewer = null;
+    return result;
+  }
+
+  function applyScopedRecords(request: ScopedChatSnapshotRequest): {
+    readonly publication: ChatRecordPublication | null;
+    readonly receipt: ScopedChatSnapshotReceipt;
+  } | null {
+    if (getCurrentUserId() !== request.answeredForViewer) return null;
+    observeViewer();
+    // Publication can succeed before the renderer loses its claim. Reuse the
+    // receipt on retry while its evidence still stands. Reapplying the rows
+    // with their original fence would treat the first publication as newer.
+    if (request.answerSequence === lastScopedAnswerSequence) {
+      return scopedReplay?.ingestSeq === table.ingestSeq()
+        ? { publication: null, receipt: scopedReplay.receipt }
+        : null;
+    }
+    if (
+      request.answerSequence < lastScopedAnswerSequence ||
+      request.issuedAtSeq < scopedAuthoritySeq ||
+      request.issuedAtSeq < scopedDispatchFloor ||
+      (request.replaceAuthority && request.issuedAtSeq < table.ingestSeq())
+    ) {
+      return null;
+    }
+    const applied = ingestScopedRecords(
+      request.records,
+      request.issuedAtSeq,
+      request.replaceAuthority,
+    );
+    lastScopedAnswerSequence = request.answerSequence;
+    scopedDispatchFloor = request.issuedAtSeq;
+    scopedReplay = { receipt: applied.receipt, ingestSeq: table.ingestSeq() };
+    return applied;
+  }
+
+  /**
+   * The rows of an answer that says nothing of the copies it leaves out, less
+   * each one older than a copy held of the same owner's chat: that chat moved
+   * on from it, so holding it would show it again once the later copy is
+   * removed.
+   */
+  function rowsNotSuperseded(
+    records: readonly CompatibleChatRecordSummary[],
+  ): readonly StatedChatRecord[] {
+    const held: LatestCopyRanks = new Map();
+    table.forEachRetainedRow((row) => countCopy(held, row));
+    return records
+      .filter(statesWatermark)
+      .filter((record) => !hasLaterCopy(held, record));
+  }
+
+  /**
+   * The latest copy of each owner's chat among the rows of `records` this
+   * table will hold from a list asked for at `issuedAtSeq`. A copy it has seen
+   * removed, or holds something newer of, says nothing about the chat's other
+   * copies.
+   */
+  function latestObservableCopies(
+    records: readonly StatedChatRecord[],
+    issuedAtSeq: number,
+  ): LatestCopyRanks {
+    const latest: LatestCopyRanks = new Map();
+    for (const record of records) {
+      const rowKey = chatRefKey(record);
+      const held = table.retainedRow(rowKey);
+      if (
+        confirmedDeletions.has(rowKey) ||
+        !table.snapshotMayObserve(rowKey, issuedAtSeq) ||
+        table.isAbsorbed(record) ||
+        (held !== null && holdsNewer(held, record))
+      ) {
+        continue;
+      }
+      countCopy(latest, record);
+    }
+    return latest;
+  }
+
+  /** Drops each held copy of a chat that `answered` states a later copy of. */
+  function dropCopiesOlderThan(answered: LatestCopyRanks): void {
+    const older: string[] = [];
+    table.forEachRetainedRow((row) => {
+      if (hasLaterCopy(answered, row)) older.push(chatRefKey(row));
+    });
+    // A list's receipt may count one of them as taken.
+    if (older.length > 0) scopedReplay = null;
+    for (const key of older) {
+      pendingExternalConfirmation.delete(key);
+      table.removeRow(key);
+    }
+  }
+
+  function ingestScopedRecords(
+    records: readonly CompatibleChatRecordSummary[],
+    issuedAtSeq: number,
+    replaceAuthority: boolean,
+  ): {
+    readonly publication: ChatRecordPublication | null;
+    readonly receipt: ScopedChatSnapshotReceipt;
+  } {
+    const indexes = new Map(
+      records.map((row, index) => [chatRefKey(row), index]),
+    );
+    const observed: number[] = [];
+    const onObserved = (
+      candidate: HeldChatRecordRow,
+      winner: HeldChatRecordRow,
+    ): void => {
+      const index = indexes.get(chatRefKey(candidate));
+      if (index === undefined) return;
+      if (
+        records[index].revision === candidate.revision &&
+        winner.ownerEpoch === candidate.ownerEpoch &&
+        winner.revision <= candidate.revision
+      ) {
+        refreshTargets.delete(candidate.chatId);
+        observed.push(index);
+      }
+    };
+    if (replaceAuthority) {
+      refreshTargets.clear();
+      const publication = applyRecords(records, issuedAtSeq, {
+        kind: "replace",
+        onObserved,
+      });
+      scopedAuthoritySeq = table.ingestSeq();
+      return { publication, receipt: { observed, omitted: [] } };
+    }
+    const namedIds = new Set(records.map((row) => row.chatId));
+    const current = rowsNotSuperseded(records);
+    const namedCopies = latestObservableCopies(current, issuedAtSeq);
+    const omissions = new Map<string, ScopedChatRefreshTarget | null>();
+    const publication = applyRecords(current, issuedAtSeq, {
+      kind: "partial",
+      onObserved,
+      onOmitted: (row, rowSeq) => {
+        // The list names a later copy of this chat, on the host it moved to.
+        if (hasLaterCopy(namedCopies, row)) return false;
+        if (namedIds.has(row.chatId)) return true;
+        if (omissions.has(row.chatId) || row.archived) {
+          omissions.set(row.chatId, null);
+          refreshTargets.delete(row.chatId);
+          return true;
+        }
+        const current = refreshTargets.get(row.chatId);
+        if (current?.rowSeq === rowSeq) {
+          omissions.set(row.chatId, current);
+          return true;
+        }
+        const target = {
+          chatId: row.chatId,
+          ownerUserId: row.ownerUserId,
+          originHostId: row.originHostId,
+          revision: row.revision,
+          rowSeq,
+          token: ++nextRefreshToken,
+        };
+        refreshTargets.set(row.chatId, target);
+        omissions.set(row.chatId, target);
+        return true;
+      },
+    });
+    const omitted = [...omissions.values()].filter((target) => target !== null);
+    return { publication, receipt: { observed, omitted } };
+  }
+
+  function currentRefreshRow(
+    target: ScopedChatRefreshTarget,
+  ): HeldChatRecordRow | null {
+    if (refreshTargets.get(target.chatId)?.token !== target.token) return null;
+    const key = chatRefKey(target);
+    const held = table.retainedRow(key);
+    return held !== null &&
+      !held.archived &&
+      held.revision === target.revision &&
+      table.snapshotMayObserve(key, target.rowSeq)
+      ? held
+      : null;
+  }
+
+  /** Whether `row` is what a read by id may put in place of `held`. */
+  function refreshesRow(
+    row: StatedChatRecord,
+    held: HeldChatRecordRow,
+  ): boolean {
+    if (
+      row.chatId !== held.chatId ||
+      row.ownerUserId !== held.ownerUserId ||
+      confirmedDeletions.has(chatRefKey(row))
+    ) {
+      return false;
+    }
+    const rank = watermarkRank(row.ownerEpoch);
+    const heldRank = watermarkRank(held.ownerEpoch);
+    if (rank !== heldRank) return rank > heldRank;
+    return (
+      row.originHostId === held.originHostId && row.revision >= held.revision
+    );
+  }
+
+  function settleScopedRefresh(
+    outcomes: readonly ScopedChatRefreshOutcome[],
+    refreshedForViewer: string,
+    issuedAtSeq: number,
+  ): {
+    readonly publication: ChatRecordPublication | null;
+    readonly accepted: readonly string[];
+  } {
+    observeViewer();
+    if (
+      getCurrentUserId() !== refreshedForViewer ||
+      issuedAtSeq < scopedAuthoritySeq
+    ) {
+      return { publication: null, accepted: [] };
+    }
+    const rowCounts = new Map(outcomes.map(({ target }) => [target.chatId, 0]));
+    table.forEachRetainedRow((row) => {
+      const count = rowCounts.get(row.chatId);
+      if (count !== undefined) rowCounts.set(row.chatId, count + 1);
+    });
+    const rows: HeldChatRecordRow[] = [];
+    const withdrawals: string[] = [];
+    const accepted: string[] = [];
+    for (const outcome of outcomes) {
+      const { target } = outcome;
+      const held = currentRefreshRow(target);
+      if (
+        held === null ||
+        issuedAtSeq < target.rowSeq ||
+        rowCounts.get(target.chatId) !== 1
+      ) {
+        continue;
+      }
+      const key = chatRefKey(target);
+      if (outcome.kind === "row") {
+        const { row } = outcome;
+        if (!statesWatermark(row) || !refreshesRow(row, held)) continue;
+        const moved = row.originHostId !== held.originHostId;
+        rows.push(
+          preserveEqualRevisionCreatorPointRead(
+            holdChatRecord(row),
+            moved ? null : held,
+            answeredForViewer === getCurrentUserId(),
+          ),
+        );
+        if (moved) withdrawals.push(key);
+      } else {
+        withdrawals.push(key);
+      }
+      refreshTargets.delete(target.chatId);
+      accepted.push(target.chatId);
+    }
+    if (accepted.length === 0) return { publication: null, accepted };
+    for (const key of withdrawals) pendingExternalConfirmation.delete(key);
+    scopedReplay = null;
+    const publication = table.applyScopedRefresh(rows, withdrawals);
+    return { publication: published(publication), accepted };
+  }
+
   return {
     retainedRowSize: () => table.retainedRowSize(),
     current: () => table.current(),
@@ -1387,57 +1793,13 @@ export function createChatRecordTable(
       table.snapshotIncompleteSeq() + pendingSnapshotIncompleteSeq,
     deltaIncompleteSeq: () => table.deltaIncompleteSeq(),
 
-    // The list states the home. The table applies it within the revision
-    // and viewer rules for that copy.
     applyRecords: (records, issuedAtSeq) => {
-      observeViewer();
-      const nextViewer = getCurrentUserId();
-      snapshotViewer = answeredForViewer === nextViewer ? "same" : "changed";
-      const firstViewerSnapshot =
-        viewerSnapshotRequired || snapshotViewer === "changed";
-      answeredForViewer = nextViewer;
-      publishedForViewer = nextViewer;
-      viewerSnapshotRequired = nextViewer === null;
-      // The answer the provisional rows stood in for.
-      provisional.retire();
-      const stated = records.filter(statesWatermark);
-      reconcileExternalSnapshot(stated, issuedAtSeq, firstViewerSnapshot);
-      const snapshotRows = new Map<string, HeldChatRecordRow>();
-      const snapshotObservations = new Map<string, HeldChatRecordRow>();
-      for (const record of stated) {
-        const key = chatRefKey(record);
-        const observationKey = sessionKeyOf([
-          record.ownerUserId,
-          record.chatId,
-          record.originHostId,
-          String(record.revision),
-        ]);
-        if (confirmedDeletions.has(key)) continue;
-        const candidate = preserveBatchCreatorOwnership(
-          preserveEqualRevisionCreatorOwnership(
-            holdChatRecord(record),
-            table.retainedRow(key),
-            snapshotViewer === "same",
-          ),
-          snapshotObservations.get(observationKey) ?? null,
-        );
-        snapshotObservations.set(observationKey, candidate);
-        snapshotRows.set(key, candidate);
-      }
-      const result = published(
-        table.applySnapshot([...snapshotRows.values()], issuedAtSeq),
-      );
-      for (const key of pendingExternalConfirmation) {
-        if (table.retainedRow(key) === null)
-          pendingExternalConfirmation.delete(key);
-      }
-      // A held stamp could otherwise turn every later poll into `unchanged`,
-      // leaving an unconfirmed fact masked without another full answer.
-      if (pendingExternalConfirmation.size > 0)
-        pendingSnapshotIncompleteSeq += 1;
-      snapshotViewer = null;
-      return result;
+      scopedReplay = null;
+      refreshTargets.clear();
+      return applyRecords(records, issuedAtSeq, null);
     },
+    applyScopedRecords,
+    settleScopedRefresh,
 
     applyTouches: (patches) => {
       observeViewer();
@@ -1447,6 +1809,11 @@ export function createChatRecordTable(
 
     applyConfirmedMutation: (mutation) => {
       observeViewer();
+      if (lastScopedAnswerSequence > 0) table.advanceIngestFence();
+      scopedReplay = null;
+      refreshTargets.delete(
+        mutation.kind === "remove" ? mutation.chatId : mutation.record.chatId,
+      );
       if (mutation.kind === "upsert") {
         const record = mutation.record;
         // An answer from a host that states no watermark is recorded nothing.
@@ -1546,10 +1913,52 @@ export function createChatRecordTable(
       return published(table.republish());
     },
 
+    applyLookedUpRows: (records, lookedUpForViewer, issuedAtSeq) => {
+      observeViewer();
+      if (
+        getCurrentUserId() !== lookedUpForViewer ||
+        issuedAtSeq < scopedAuthoritySeq
+      ) {
+        return null;
+      }
+      // Rows that land stamp the viewer they were answered for, as every
+      // other ingest does, so a team host's `own` row is shown before the
+      // first list answer.
+      if (records.length > 0) stampIfUnanswered();
+      const answered: LatestCopyRanks = new Map();
+      return published(
+        table.applyTogether(() => {
+          for (const record of rowsNotSuperseded(records)) {
+            const key = chatRefKey(record);
+            if (confirmedDeletions.has(key) || table.isAbsorbed(record)) {
+              continue;
+            }
+            countCopy(answered, record);
+            // A row written after the read left is newer than its answer, even
+            // at an equal revision.
+            if (!table.snapshotMayObserve(key, issuedAtSeq)) continue;
+            const held = table.retainedRow(key);
+            if (held !== null && !refreshesRow(record, held)) continue;
+            table.applyPointRead(
+              preserveEqualRevisionCreatorPointRead(
+                holdChatRecord(record),
+                held,
+                answeredForViewer === getCurrentUserId(),
+              ),
+            );
+          }
+          dropCopiesOlderThan(answered);
+        }),
+      );
+    },
+
     applyTogether: (writes) => published(table.applyTogether(writes)),
 
     applyDelta: (delta) => {
       observeViewer();
+      // The stream does not give this table an epoch. Even a replay can be
+      // newer than an in-flight replacement and must make it ask afresh.
+      if (lastScopedAnswerSequence > 0) table.advanceIngestFence();
       if (delta.kind === "remove") {
         const key = chatRefKey(delta);
         return published(
@@ -1564,6 +1973,8 @@ export function createChatRecordTable(
             // provisional row is weaker still. By `(chatId, host)`, as a
             // confirmed deletion drops them.
             () => {
+              scopedReplay = null;
+              refreshTargets.delete(delta.chatId);
               pendingExternalConfirmation.delete(key);
               const droppedProvisional = dropProvisionalOnHost(
                 delta.chatId,

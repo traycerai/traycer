@@ -4,6 +4,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import {
   useHostBinding,
   useHostClient,
+  useOptionalHostClient,
   type HostRpcRegistry,
 } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -32,6 +33,22 @@ export function useHostClientForHostId(
   hostId: string | null,
 ): HostClient<HostRpcRegistry> | null {
   const followingClient = useHostClient();
+  const binding = useHostBinding();
+  const namedClient = useMemo(
+    () => (hostId === null ? null : resolveNamedHostClient(binding, hostId)),
+    [binding, hostId],
+  );
+  return hostId === null ? followingClient : namedClient;
+}
+
+/**
+ * {@link useHostClientForHostId} for a surface that can render with no host
+ * runtime above it: the same client under a provider, and `null` without one.
+ */
+export function useOptionalHostClientForHostId(
+  hostId: string | null,
+): HostClient<HostRpcRegistry> | null {
+  const followingClient = useOptionalHostClient();
   const binding = useHostBinding();
   const namedClient = useMemo(
     () => (hostId === null ? null : resolveNamedHostClient(binding, hostId)),

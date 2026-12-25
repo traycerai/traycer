@@ -204,6 +204,7 @@ function drawerPingsFor(
  */
 function DrawerTaskIndicatorsScope(props: {
   readonly epicIds: readonly string[];
+  readonly tabs: ReadonlyArray<HeaderTab>;
   readonly children: ReactNode;
 }): ReactNode {
   const indicators = useNotificationIndicators({
@@ -214,7 +215,7 @@ function DrawerTaskIndicatorsScope(props: {
   });
   return (
     <NotificationIndicatorsProvider indicators={indicators}>
-      <TaskListChatIndicatorScope epicIds={props.epicIds}>
+      <TaskListChatIndicatorScope epicIds={props.epicIds} tabs={props.tabs}>
         <TaskNeedsYouCountsScope epicIds={props.epicIds}>
           {props.children}
         </TaskNeedsYouCountsScope>
@@ -913,12 +914,12 @@ function TaskHistoryScopes(props: {
     [headerItemIds, layoutItems, tabs],
   );
   return (
-    <DrawerTaskIndicatorsScope epicIds={props.epicIds}>
-      <LiveAgentsListedContext value>
+    <LiveAgentsListedContext value>
+      <DrawerTaskIndicatorsScope epicIds={props.epicIds} tabs={tabs}>
         <StripNeedsYouScope controller={source}>
           {props.children}
         </StripNeedsYouScope>
-      </LiveAgentsListedContext>
-    </DrawerTaskIndicatorsScope>
+      </DrawerTaskIndicatorsScope>
+    </LiveAgentsListedContext>
   );
 }

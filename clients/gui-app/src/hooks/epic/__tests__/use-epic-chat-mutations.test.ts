@@ -1383,15 +1383,22 @@ describe("useEpicRenameChat", () => {
       meta: undefined,
     });
 
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(
-        "remote-host",
-        "epic.listChatRecords",
-      ),
-    });
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope("host-test", "epic.listChatRecords"),
-    });
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          "remote-host",
+          "epic.listChatRecords",
+        ),
+      }),
+    );
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          "host-test",
+          "epic.listChatRecords",
+        ),
+      }),
+    );
   });
 });
 
@@ -1841,9 +1848,14 @@ describe("useEpicArchiveChat", () => {
       meta: undefined,
     });
 
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope("host-test", "epic.listChatRecords"),
-    });
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          "host-test",
+          "epic.listChatRecords",
+        ),
+      }),
+    );
     expect(toast.error).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
   });
@@ -1883,15 +1895,22 @@ describe("useEpicArchiveChat", () => {
       meta: undefined,
     });
 
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope(
-        "remote-host",
-        "epic.listChatRecords",
-      ),
-    });
-    expect(invalidateQueries).toHaveBeenCalledWith({
-      queryKey: hostQueryKeys.methodScope("host-test", "epic.listChatRecords"),
-    });
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          "remote-host",
+          "epic.listChatRecords",
+        ),
+      }),
+    );
+    expect(invalidateQueries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: hostQueryKeys.methodScope(
+          "host-test",
+          "epic.listChatRecords",
+        ),
+      }),
+    );
   });
 
   it("says the owning host is unreachable, not a generic transport toast, when archive never reached it", () => {

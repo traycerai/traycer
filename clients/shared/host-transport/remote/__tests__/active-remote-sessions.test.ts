@@ -95,6 +95,8 @@ const ELIGIBLE_POLICY: RemoteSessionAcquirePolicy = {
 interface FakeStreamSessionState {
   readonly closed: boolean;
   readonly emitStatusChange: StatusChangeHandler;
+  /** The remote session reporting an outer stream frame that failed validation. */
+  readonly emitInvalidServerFrame: () => void;
 }
 
 interface FakeSession extends IRemoteSession<
@@ -145,9 +147,13 @@ function fakeSession(): FakeSession {
   const createStreamSession = (): IStreamSession => {
     let closed = false;
     let statusHandler: StatusChangeHandler = () => undefined;
+    let invalidFrameHandler: () => void = () => undefined;
     const state = {
       get closed() {
         return closed;
+      },
+      emitInvalidServerFrame: () => {
+        invalidFrameHandler();
       },
       emitStatusChange: (
         status: StreamConnectionStatus,
@@ -160,6 +166,9 @@ function fakeSession(): FakeSession {
     return {
       sendClientFrame: () => undefined,
       onServerFrame: () => undefined,
+      onInvalidServerFrame: (handler) => {
+        invalidFrameHandler = handler;
+      },
       onStatusChange: (handler) => {
         statusHandler = handler;
       },
@@ -1066,6 +1075,50 @@ describe("hasReadyRemoteSession", () => {
 
     expect(session.streamSessions[1]?.closed).toBe(true);
     expect(session.closeCalls).toBe(1);
+  });
+
+  it("forwards an underlying invalid stream frame only while that session is the current one", () => {
+    const identity: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      openAuth: "local-host",
+    };
+    const session = fakeSession();
+    const legacy = new FakeStreamClient(true);
+    let onLegacyRequired = (): void => undefined;
+    const create = (onFallback: () => void) => {
+      onLegacyRequired = onFallback;
+      return session;
+    };
+    const client = acquireLocalStreamClient(
+      identity,
+      ELIGIBLE_POLICY,
+      legacy,
+      false,
+      create,
+    );
+    const stream = client.subscribe("agent.activity.subscribe", {});
+    let invalidFrames = 0;
+    stream.onInvalidServerFrame?.(() => {
+      invalidFrames += 1;
+    });
+    const underlying = session.streamSessions[0];
+    if (underlying === undefined)
+      throw new Error(
+        "local subscription did not create its underlying stream",
+      );
+
+    try {
+      underlying.emitInvalidServerFrame();
+      expect(invalidFrames).toBe(1);
+
+      onLegacyRequired();
+      underlying.emitInvalidServerFrame();
+      expect(invalidFrames).toBe(1);
+    } finally {
+      client.close("test-finished");
+    }
+    underlying.emitInvalidServerFrame();
+    expect(invalidFrames).toBe(1);
   });
 
   it("fans one bad local switch out to every client sharing its recovery identity", () => {

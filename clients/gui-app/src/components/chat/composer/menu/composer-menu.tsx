@@ -588,7 +588,25 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
       Loading…
     </div>
   );
-  if (loading && renderedItems.length === 0) return loadingRow;
+  const statusRow =
+    appendedStatus === null ? null : (
+      <MentionStepChromeStatusRow
+        label={appendedStatus.label}
+        busy={appendedStatus.busy}
+      />
+    );
+  // A failure statement is settled whatever else is still loading, so it
+  // stays; a busy status would only repeat `Loading…`.
+  const settledStatusRow =
+    appendedStatus === null || appendedStatus.busy ? null : statusRow;
+  if (loading && renderedItems.length === 0) {
+    return (
+      <>
+        {settledStatusRow}
+        {loadingRow}
+      </>
+    );
+  }
   // A failed catalog load with nothing to show is an error state, not an
   // empty result - "No matching commands" would misreport a provider failure
   // as a legitimately empty catalog.
@@ -613,13 +631,6 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
       </div>
     );
   }
-  const statusRow =
-    appendedStatus === null ? null : (
-      <MentionStepChromeStatusRow
-        label={appendedStatus.label}
-        busy={appendedStatus.busy}
-      />
-    );
   if (renderedItems.length === 0) {
     // Same rule as the Back-row-only branch below: a settled "nothing matched"
     // must not be shown beside a search that has not answered yet.
@@ -674,6 +685,7 @@ function ComposerMenuBody(props: ComposerMenuBodyProps): ReactNode {
     return (
       <>
         {rows}
+        {settledStatusRow}
         {loadingRow}
       </>
     );

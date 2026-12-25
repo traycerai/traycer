@@ -253,9 +253,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     }
   });
 
-  it("installs epic.listChatRecords through parent-kind minor 16", () => {
+  it("installs epic.listChatRecords through coverage-preference minor 18", () => {
     const majorLine = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(majorLine.latestMinor).toBe(16);
+    expect(majorLine.latestMinor).toBe(18);
     expect(Object.keys(majorLine.versions)).toEqual([
       "7",
       "8",
@@ -267,6 +267,8 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       "14",
       "15",
       "16",
+      "17",
+      "18",
     ]);
     expect(majorLine.versions[7]?.contract.schemaVersion).toEqual({
       major: 1,
@@ -310,6 +312,16 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     expect(majorLine.versions[16]?.contract.schemaVersion).toEqual({
       major: 1,
       minor: 16,
+    });
+    // @1.17 adds the request's `select`.
+    expect(majorLine.versions[17]?.contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 17,
+    });
+    // @1.18 adds the coverage preference to `select`.
+    expect(majorLine.versions[18].contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 18,
     });
   });
 });

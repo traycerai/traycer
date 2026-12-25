@@ -296,6 +296,8 @@ vi.mock(
 );
 
 vi.mock("@/hooks/host/use-host-query", () => ({
+  useHostQueryEntryHash: () => "host-query-entry",
+  useHostQueryWithResponseMap: () => ({ data: undefined }),
   useHostQuery: (args: {
     readonly method?: string;
     readonly client?: unknown;

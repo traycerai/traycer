@@ -27,6 +27,7 @@ import { UnaskedFirstPageReadError } from "@/lib/cloud-epic-tasks-query/unasked-
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
 import { UnsupportedHistoryFilterError } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
+import { installTaskIndicatorChatsGapRule } from "@/lib/notifications/notification-indicator-cache";
 import { installConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { worktreeQuerySuccessOrderFor } from "@/lib/worktree/worktree-query-success-order";
@@ -319,6 +320,7 @@ export function createAppQueryClient(): QueryClient {
   markModelCatalogInvalidationsTracked(client);
   worktreeQuerySuccessOrderFor(client);
   installConditionPollEpisodeCoordinator(client);
+  installTaskIndicatorChatsGapRule(client);
   return client;
 }
 

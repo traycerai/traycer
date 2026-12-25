@@ -14,7 +14,15 @@ import {
   useEpicCanvasStore,
   type ClosedTilePayload,
 } from "@/stores/epics/canvas/store";
-import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
+import {
+  chatRemovalOutranksPresence,
+  isTileRefRecordLive,
+  type TileRefLivenessCheck,
+} from "@/stores/epics/canvas/canvas-selectors";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
@@ -41,6 +49,13 @@ import {
   recordChatMovedOwner,
 } from "@/lib/chats/chat-live-move-state";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { confirmedOwnerOfTile } from "@/lib/chats/chat-open-expectations";
+import { releasedChatListCoverage } from "@/stores/epics/open-epic/released-chat-list-coverage";
+import {
+  chatRemovalFact,
+  chatRemovalStateOf,
+  chatRemovalSubjectOfTile,
+} from "@/lib/chats/chat-removal-fact";
 
 /**
  * The single function every back/forward surface calls. Takes the **current**
@@ -196,15 +211,13 @@ function stepPlainHistory(history: RouterHistory, direction: -1 | 1): void {
 /**
  * Whether a preserved closed-tile payload still names a record worth
  * restoring. Lifted out of {@link reopenClosedTilePreview}, whose guard
- * sequence was over this repo's complexity ceiling; the checks and their order
- * are unchanged.
+ * sequence was over this repo's complexity ceiling.
  */
 export function preservedTileRecordIsLive(
   preserved: ClosedTilePayload,
   epicId: string,
   pendingCreateArtifactIds: ReadonlySet<string>,
 ): boolean {
-  if (preserved.pendingCreate) return true;
   const epicHandle = getOpenEpicRegistry().peek(epicId);
   const indexSession =
     getEpicSessionController().readArtifactIndexSession(epicId);
@@ -238,22 +251,38 @@ export function preservedTileRecordIsLive(
     getAppHostClientSnapshot()?.getActiveHostId() ??
     null;
   const recordState = epicHandle?.store.getState();
-  const recordListAuthorizesChatAbsence =
-    recordState?.chatRecordListAuthoritative ?? false;
+  const cloud = cloudChatEvidence(activeHostId, epicId);
+  const liveness: TileRefLivenessCheck = {
+    hasLiveRecord,
+    chatRemoval: (ref) =>
+      recordState === undefined
+        ? null
+        : chatRemovalFact(
+            chatRemovalStateOf(recordState),
+            chatRemovalSubjectOfTile(ref, confirmedOwnerOfTile(ref, epicId)),
+            {
+              answered: cloud.answered,
+              known: cloud.isKnown(ref.id),
+              authorized: cloud.authorized,
+            },
+          ),
+  };
+  // A create still in flight restores, unless this app has since deleted it.
+  if (preserved.pendingCreate) {
+    return !chatRemovalOutranksPresence(preserved.node, liveness);
+  }
   return isTileRefRecordLive(
     preserved.node,
     pendingCreateArtifactIds,
-    {
-      hasLiveRecord,
-      isCloudKnown: cloudKnownPredicate(activeHostId, epicId),
-      recordListAuthorizesChatAbsence,
-    },
+    liveness,
     activeHostId,
   );
 }
 
 /**
- * The same-host cloud-known exemption, on the one path that has no hooks.
+ * The same-host cloud-known exemption, whether the cloud list has answered,
+ * and whether the viewer's session is verified for the cloud, on the one path
+ * that has no hooks.
  *
  * The route-sync reap and the tab-group-view substitution both get this from a
  * mounted `useCloudChatList`. This path cannot: it runs inside a synchronous
@@ -262,27 +291,35 @@ export function preservedTileRecordIsLive(
  * same answer, since the epic tab whose href we are landing on is by definition
  * open, and its route synchronization mounts that very query for this epic.
  *
- * `null` from the cache reader is "no answer that may be acted on", and it maps
- * to a predicate that says LIVE for every id. Absence of evidence is not
- * evidence here, and the asymmetry of the two mistakes is what decides it:
- * refusing the restore calls `discardClosedTilePayload`, which drops the
- * preserved payload permanently, while restoring a tile whose record really is
- * gone is loop-safe - route sync closes it and canonicalizes the URL, exactly as
- * documented for the remote-deletion case above. It is also the rule
- * `hasLiveRecord` already follows two lines up, where neither "no live session"
- * nor "snapshot not loaded yet" is allowed to prove a record gone.
+ * `null` from the cache reader is "no answer that may be acted on": the list
+ * has not answered, so under `whole` coverage `chatRemovalFact` proves no
+ * record-less chat gone. Absence of evidence is not evidence here, and the
+ * asymmetry of the two mistakes is what decides it: refusing the restore calls
+ * `discardClosedTilePayload`, which drops the preserved payload permanently,
+ * while restoring a tile whose record really is gone is loop-safe - route sync
+ * closes it and canonicalizes the URL, exactly as documented for the
+ * remote-deletion case above. It is also the rule `hasLiveRecord` already
+ * follows two lines up, where neither "no live session" nor "snapshot not
+ * loaded yet" is allowed to prove a record gone.
  */
-function cloudKnownPredicate(
+function cloudChatEvidence(
   activeHostId: string | null,
   epicId: string,
-): (id: string) => boolean {
+): {
+  readonly answered: boolean;
+  readonly isKnown: (id: string) => boolean;
+  readonly authorized: boolean;
+} {
   const cloudKnownIds = readCloudKnownChatIds(queryClient, {
     hostId: activeHostId,
     viewerUserId: cloudChatViewerIdSnapshot(),
     taskId: epicId,
   });
-  if (cloudKnownIds === null) return () => true;
-  return (id: string) => cloudKnownIds.has(id);
+  return {
+    answered: cloudKnownIds !== null,
+    isKnown: (id) => cloudKnownIds?.has(id) === true,
+    authorized: authorizesCloudCapability(useAuthStore.getState().status),
+  };
 }
 
 /**
@@ -305,8 +342,9 @@ function cloudKnownPredicate(
  *
  * 1. `state.selfDeletedArtifactIds` (global, content-id-keyed) - a
  *    successful LOCAL delete tombstones its id here regardless of whether
- *    the tile's epic session is currently live, so it's checked first and
- *    unconditionally.
+ *    the tile's epic session is currently live, so it's checked first. A chat
+ *    payload under `unarchived` coverage skips it: the mark names a bare id,
+ *    and step 2 judges that chat by its owner and host.
  * 2. `isTileRefRecordLive` - the SAME predicate `useEpicRouteSynchronization`'s
  *    cleanup effect uses to close a tile whose backing record was deleted
  *    while it was OPEN. A record can just as well be deleted while the tile
@@ -411,7 +449,13 @@ function reopenClosedTilePreview(href: string): void {
   ) {
     return;
   }
-  if (state.selfDeletedArtifactIds.has(preserved.node.id)) {
+  if (
+    selfDeleteMarkDiscards(
+      state.selfDeletedArtifactIds,
+      preserved.node,
+      epicTab.epicId,
+    )
+  ) {
     state.discardClosedTilePayload(epicTab.tabId, nestedTarget.tileInstanceId);
     return;
   }
@@ -445,6 +489,28 @@ function reopenClosedTilePreview(href: string): void {
     preserved.node,
     resolveRestoredTileNode(epicTab.epicId, epicTab.tabId, preserved),
   );
+}
+
+/**
+ * Whether this app's own delete mark discards a closed payload. The mark names
+ * a bare id, so under `unarchived` coverage it never decides for a chat:
+ * deleting one host's chat must not drop another host's chat that shares its
+ * id. With no live session, the coverage its released session last had
+ * answers; with none known, the mark decides as it always has.
+ */
+function selfDeleteMarkDiscards(
+  selfDeletedArtifactIds: ReadonlySet<string>,
+  node: ClosedTilePayload["node"],
+  epicId: string,
+): boolean {
+  if (!selfDeletedArtifactIds.has(node.id)) return false;
+  if (node.type !== "chat") return true;
+  const live = getOpenEpicRegistry().peek(epicId);
+  const coverage =
+    live === null
+      ? releasedChatListCoverage(epicId, cloudChatViewerIdSnapshot())
+      : live.store.getState().chatListCoverage;
+  return coverage !== "unarchived";
 }
 
 type HistoryNavigationDirection = "back" | "forward";

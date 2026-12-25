@@ -465,15 +465,23 @@ describe("agentSubtreeDeleteIds", () => {
 });
 
 describe("selectNestedAgentsKnown", () => {
-  it("is true only when the chat record list is authoritative", () => {
+  it("requires an authoritative whole list", () => {
     expect(
       selectNestedAgentsKnown({
         chatRecordListAuthoritative: true,
+        chatListCoverage: "whole",
       }),
     ).toBe(true);
     expect(
       selectNestedAgentsKnown({
         chatRecordListAuthoritative: false,
+        chatListCoverage: "whole",
+      }),
+    ).toBe(false);
+    expect(
+      selectNestedAgentsKnown({
+        chatRecordListAuthoritative: true,
+        chatListCoverage: "unarchived",
       }),
     ).toBe(false);
   });

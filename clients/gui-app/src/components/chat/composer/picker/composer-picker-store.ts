@@ -363,6 +363,69 @@ function hookOwned(
   };
 }
 
+/** How a key press's commit of the highlighted row went. */
+export type PickerKeyCommit =
+  /** A row was committed: one that inserts, or one that moves between steps. */
+  | "committed"
+  /** A row that acts in the picker ran, and inserted nothing. */
+  | "acted"
+  /** Nothing was committed: no row, an inert one, or rows of another query. */
+  | "refused"
+  /** No picker is open. */
+  | "closed";
+
+/**
+ * For each picker, the keys (`KeyboardEvent.key`) that ran a row that acts in
+ * the picker and have not been pressed afresh since.
+ */
+const heldAfterAction = new WeakMap<ComposerPickerStore, Set<string>>();
+
+/**
+ * Whether a key press is the repeat of the key held since it ran a row that
+ * acts in the picker, whatever the modifiers and whether or not the picker is
+ * still open. Such a repeat must do nothing at all. A fresh press of that key
+ * ends the hold; another key leaves it.
+ */
+export function heldAfterPickerAction(
+  pickerStore: ComposerPickerStore,
+  event: Pick<KeyboardEvent, "key" | "repeat">,
+): boolean {
+  const held = heldAfterAction.get(pickerStore);
+  if (held === undefined || !held.has(event.key)) return false;
+  if (event.repeat) return true;
+  held.delete(event.key);
+  return false;
+}
+
+/**
+ * Commits the highlighted row for a press of `key`. A row that acts in the
+ * picker starts a hold: the key's repeats must then do nothing at all (see
+ * {@link heldAfterPickerAction}), since the row is still highlighted, or the
+ * rows it brought stand where it was, or the picker has closed, and a held key
+ * would run it again, insert one of them, or send the message.
+ */
+export function commitHighlightedByKey(
+  pickerStore: ComposerPickerStore,
+  key: string,
+): PickerKeyCommit {
+  const state = pickerStore.getState();
+  if (!state.open) return "closed";
+  const item =
+    state.activeIndex >= 0 && state.activeIndex < state.items.length
+      ? state.items[state.activeIndex]
+      : null;
+  const acts =
+    item !== null &&
+    item.kind === "mention" &&
+    item.entry.action.kind === "run";
+  if (!state.commitActiveItem()) return "refused";
+  if (!acts) return "committed";
+  const held = heldAfterAction.get(pickerStore);
+  if (held === undefined) heldAfterAction.set(pickerStore, new Set([key]));
+  else held.add(key);
+  return "acted";
+}
+
 /** A workspace refresh may hold the previous query's rows, but never a
  * withdrawn teammate. Keep the original query stamp on the remaining rows. */
 export function pruneHeldTeamMentions(
@@ -382,7 +445,6 @@ export function pruneHeldTeamMentions(
     store.setState({ items, activeIndex: carriedActiveIndex(previous, items) });
   }
 }
-
 /**
  * A commit that puts something in the prompt. Category rows and Back only
  * move between steps, and recording those would nudge a category row the
