@@ -35,7 +35,10 @@ import {
   type ReturnView,
 } from "./connector-return-broker";
 import { ConnectorReturnPicker } from "./connector-return-controls";
-import { useKnownConfigurationName } from "./mcp-servers-model";
+import {
+  useKnownConfigurationName,
+  useTeamConnectorsUrl,
+} from "./mcp-servers-model";
 import { useReturnCode } from "./use-return-code";
 import { useRowPanel } from "./use-row-panel";
 
@@ -411,10 +414,12 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
   const { view, title, catalogueId } = props;
   const environment = useKnownConfigurationName();
   const bots = useAttemptBots(props);
+  const connectorsUrl = useTeamConnectorsUrl();
   const failure = attemptFailure(view, {
     catalogueId,
     name: title,
     environment,
+    connectorsUrl,
   });
   return (
     <>
