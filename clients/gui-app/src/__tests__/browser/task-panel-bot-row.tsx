@@ -1605,9 +1605,7 @@ if (WITH_SETTINGS_DIALOG) {
         ...state.chats.byId,
         [IDLE_BOT_ID]: {
           ...state.chats.byId[IDLE_BOT_ID],
-          title: PARAMS.has("settings-title")
-            ? IDLE_TITLE
-            : state.chats.byId[IDLE_BOT_ID].title,
+          title: IDLE_TITLE,
           description: SETTINGS_BOT_DESCRIPTION,
         },
         [SETTINGS_THREAD_ID]: chatProjection(SETTINGS_THREAD_ID, {
