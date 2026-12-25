@@ -57,10 +57,24 @@ function hasNonAscii(bytes: Uint8Array): boolean {
   return bytes.some((byte) => byte > 0x7f);
 }
 
+function loopCondition(node: ts.Node): ts.Expression | undefined {
+  if (ts.isForStatement(node)) return node.condition;
+  if (ts.isWhileStatement(node) || ts.isDoStatement(node)) {
+    return node.expression;
+  }
+  return undefined;
+}
+
+/** Reads literals as numbers, because esbuild prints 10,000 as `1e4`. */
+function namesThousandOrMore(node: ts.Node): boolean {
+  if (ts.isNumericLiteral(node)) return Number(node.text) >= 1000;
+  return ts.forEachChild(node, namesThousandOrMore) === true;
+}
+
 /**
- * The loops of a thousand rounds or more that run in the bundle's start code
- * itself, outside every function. V8 answers one by compiling the whole start
- * function to machine code, which it then keeps.
+ * The loops whose condition names a thousand or more and that run in the
+ * bundle's start code itself, outside every function. V8 answers one by
+ * compiling the whole start function to machine code, which it then keeps.
  */
 function longStartLoops(source: string): string[] {
   const file = ts.createSourceFile(
@@ -73,12 +87,9 @@ function longStartLoops(source: string): string[] {
   const found: string[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isFunctionLike(node)) return;
-    if (ts.isForStatement(node) && node.condition !== undefined) {
-      const condition = source.slice(node.condition.pos, node.condition.end);
-      const bounds = condition.match(/\d+/g) ?? [];
-      if (bounds.some((bound) => Number(bound) >= 1000)) {
-        found.push(source.slice(node.pos, node.pos + 80));
-      }
+    const condition = loopCondition(node);
+    if (condition !== undefined && namesThousandOrMore(condition)) {
+      found.push(source.slice(node.pos, node.pos + 80));
     }
     ts.forEachChild(node, visit);
   };
@@ -105,6 +116,33 @@ describe("desktop bundle build", () => {
     },
     120_000,
   );
+
+  it("finds every kind of long loop in start code as esbuild prints it, and none in a function", async () => {
+    const outfile = join(tempDir, "loops.cjs");
+
+    await buildDesktopBundle({
+      entry: fixture(
+        "loops",
+        `let i = 0;
+for (; i < 10000; i++);
+while (i < 32768) i++;
+do i++; while (i < 65536);
+for (let k = 0; k < 256; k++) i++;
+export const later = () => { for (; i < 10000; i++); };
+`,
+      ),
+      outfile,
+      plugins: [],
+    });
+
+    const source = readFileSync(outfile, "latin1");
+    expect(source).toContain("i<1e4");
+    expect(longStartLoops(source).map((loop) => loop.trim())).toEqual([
+      expect.stringMatching(/^for\(;i<1e4;/),
+      expect.stringMatching(/^while\(i<32768\)/),
+      expect.stringMatching(/^do /),
+    ]);
+  });
 
   it("escapes a string and drops a comment holding non-ASCII, and Node loads the same value", async () => {
     const outfile = join(tempDir, "string.cjs");
