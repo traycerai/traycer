@@ -346,6 +346,9 @@ export const connectorInstallSummarySchema = lazySchema(() =>
     botAddress: z.string().min(1).nullable(),
     status: connectorInstallStatusSchema,
     statusReason: z.string().nullable(),
+    /** The service ended the sign-in while `status` stays connected: what is
+     * already set up works on, and a change needs a Reconnect. */
+    access: z.literal("ended").optional(),
   }),
 );
 export type ConnectorInstallSummary = z.infer<
