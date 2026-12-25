@@ -216,6 +216,13 @@ const workspaceRpcTestState = vi.hoisted(() => ({
   }>,
   /** How the host answers a settings write; `null` takes it at once. */
   answerSettingsWrite: null as (() => Promise<{ updated: boolean }>) | null,
+  /** How the host answers `drafts.findFiles`; `null` answers none missing. */
+  answerFindFiles: null as
+    | (() => Promise<{
+        readonly missing: string[];
+        readonly unread: string[];
+      }>)
+    | null,
   settingsWrites: [] as Array<{
     readonly hostId: string;
     readonly chatId: string;
@@ -542,7 +549,10 @@ function requestWithOptionsFromHost(
   params: HostRequestParams | undefined,
 ): Promise<unknown> {
   if (method === "drafts.findFiles")
-    return Promise.resolve({ missing: [], unread: [] });
+    return (
+      workspaceRpcTestState.answerFindFiles?.() ??
+      Promise.resolve({ missing: [], unread: [] })
+    );
   if (method !== "drafts.putBlob")
     return Promise.reject(new Error(`${method} is not answered here`));
   void requestFromHost(hostId, method, params);
@@ -15466,6 +15476,78 @@ describe("<ChatTile />", () => {
       ],
     });
   });
+
+  it.each([
+    {
+      arrival: "a blocking approval",
+      reason: "Resolve the pending approval before sending.",
+    },
+    {
+      arrival: "the agent stopping",
+      reason: "The agent is stopping — send again once it settles.",
+    },
+  ] as const)(
+    "sends nothing and toasts the reason when $arrival arrives while checking a step's file",
+    async ({ arrival, reason }) => {
+      const asked = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<{
+        readonly missing: string[];
+        readonly unread: string[];
+      }>();
+      workspaceRpcTestState.answerFindFiles = () => {
+        asked.resolve();
+        return answer.promise;
+      };
+      onTestFinished(() => {
+        workspaceRpcTestState.answerFindFiles = null;
+        answer.resolve({ missing: [], unread: [] });
+      });
+
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [hostUserMessage(), setupProposalAssistantMessage()],
+          activeTurn: runningActiveTurn(),
+        });
+      });
+
+      const toastsBefore = toastTexts().length;
+      fireEvent.click(getButtonContainingText("Ask with a file"));
+      await asked.promise;
+
+      act(() => {
+        if (arrival === "a blocking approval") {
+          chatHarness.callbacks().onApprovalRequested({
+            kind: "approvalRequested",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ARTIFACT.id,
+            approval: approvalState("approval-1", "tool"),
+          });
+        } else {
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacks(),
+            access: "owner",
+            queueItems: [],
+            settings: SESSION_SETTINGS,
+            messages: [hostUserMessage(), setupProposalAssistantMessage()],
+            activeTurn: stoppingActiveTurn(),
+          });
+        }
+      });
+
+      answer.resolve({ missing: [], unread: [] });
+      await expect(setupAsk.answer).resolves.toBe(false);
+      expect(chatHarness.sent).toEqual([]);
+      expect(toastTexts().slice(toastsBefore)).toEqual([reason]);
+    },
+  );
 
   it("clamps a next-step send off the harness row when it does not list auto", async () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);

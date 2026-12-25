@@ -2814,4 +2814,78 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     expect(draftText()).toMatch(/with a file.*queued last/s);
     expect(draftText()).not.toContain("plain queued");
   });
+
+  it("supplies and sends the first follow-up's file under its own action id once its own message is out", async () => {
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const supply = vi.fn(computer.supply);
+    registerWaitingChatHandoff(textDoc("first message"));
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(SCOPE, CHAT_ID, "msg-1", [
+        {
+          text: "follow-up with file",
+          content: textWithFile("follow-up with file", file),
+          messageId: "follow-up-1",
+          clientActionId: "follow-up-action-1",
+        },
+      ]);
+    const handle = actableHandle();
+
+    mountSending(handle, supply);
+    await dispatchedResendContent(handle);
+    await waitFor(() => expect(computer.put).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      handle.store.setState({
+        acceptedActions: {
+          "cai-1": {
+            clientActionId: "cai-1",
+            action: "send",
+            queueItemId: null,
+            checkpointId: null,
+            revertArtifacts: null,
+            interviewBlockId: null,
+            interviewDeliveryRetry: null,
+            messageId: "msg-1",
+            acceptedAt: 1,
+            restore: null,
+            sender: null,
+            settings: null,
+            accountContext: null,
+            deliveryPolicy: null,
+            restoreWorktreeIntent: null,
+            displayWorktreeIntent: null,
+            connectionEpoch: 0,
+            confirmedByHost: false,
+          },
+        },
+      });
+    });
+
+    await waitFor(() =>
+      expect(handle.store.getState().pendingUserMessages).toHaveLength(2),
+    );
+    expect(supply).toHaveBeenCalledTimes(1);
+    expect(
+      handle.store
+        .getState()
+        .pendingUserMessages.map((message) => [
+          message.messageId,
+          message.clientActionId,
+        ]),
+    ).toEqual([
+      ["msg-1", "cai-1"],
+      ["follow-up-1", "follow-up-action-1"],
+    ]);
+    const followUp = handle.store.getState().pendingUserMessages.at(1);
+    if (followUp === undefined) throw new Error("expected the sent follow-up");
+    expect(messageFiles(followUp.content).map(({ hash }) => hash)).toEqual([
+      file.hash,
+    ]);
+  });
 });

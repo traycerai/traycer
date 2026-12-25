@@ -1,13 +1,24 @@
 import "./chat-tile-evicted-send-stubs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { isValidElement } from "react";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { toast } from "sonner";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
 import type { SentChatMessage } from "@/components/share-on-x/sent-messages";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
+  findFilesTestState,
   HOST_ID,
   SAVED_CREATOR_USER_ID,
   TEAM_ENVIRONMENT_OWNER_ID,
@@ -47,6 +58,7 @@ import {
   streams,
   teardownEvictedSendFixture,
   textInContent,
+  textOnlyDraftOf,
 } from "./chat-tile-evicted-send-support";
 import type { Mounted } from "./chat-tile-evicted-send-support";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
@@ -546,6 +558,148 @@ describe("a message sent to a chat the pool serves because its host dropped the 
       expect(streams).toHaveLength(1);
 
       await newerHydrationCompletes();
+    });
+  });
+
+  describe("when a parked message's file cannot be supplied", () => {
+    const FILE_HASH = "b".repeat(64);
+
+    function draftWithFile(text: string): JsonContent {
+      const base = textOnlyDraftOf(text);
+      return {
+        ...base,
+        content: [
+          ...(base.content ?? []),
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "fileAttachment",
+                attrs: {
+                  id: "file-1",
+                  hash: FILE_HASH,
+                  fileName: "report.pdf",
+                  mediaType: "application/pdf",
+                  size: 4,
+                  uploadState: null,
+                },
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    function retainedNoticeTexts(): string[] {
+      return retainedToasts().map((entry) => {
+        const title: unknown = "title" in entry ? entry.title : null;
+        if (
+          isValidElement<{ children: unknown }>(title) &&
+          typeof title.props.children === "string"
+        ) {
+          return title.props.children;
+        }
+        throw new Error("expected retained draft notice content");
+      });
+    }
+
+    function nonRetainedToastTitles(): unknown[] {
+      const retained = new Set(retainedToasts());
+      return toast
+        .getToasts()
+        .filter((entry) => !retained.has(entry))
+        .map((entry) => ("title" in entry ? entry.title : null));
+    }
+
+    async function parkFirstWithFileAndSecond(): Promise<JsonContent> {
+      const firstDraft = draftWithFile(FIRST_TEXT);
+      await mountOnThePool(POOL_VIEWER_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+      act(() => {
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(CHAT_ADDRESS, firstDraft, null);
+      });
+      clickSend();
+      await waitFor(() => {
+        expect(hydrates).toHaveLength(1);
+      });
+      act(() => {
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(CHAT_ADDRESS, textOnlyDraftOf(SECOND_TEXT), null);
+      });
+      clickSend();
+      await waitFor(() => {
+        expect(pendingRows()).toHaveLength(2);
+      });
+      return firstDraft;
+    }
+
+    async function finishOnReturnedHost(): Promise<void> {
+      findFilesTestState.answer = () =>
+        Promise.reject(new Error("find files failed"));
+      onTestFinished(() => {
+        findFilesTestState.answer = null;
+      });
+      await answerHydrate(0);
+      await waitFor(() => {
+        expect(streams).toHaveLength(2);
+      });
+      openStream(
+        streams[1],
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        undefined,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
+      await waitFor(() => {
+        expect(toast.getToasts().length).toBeGreaterThan(0);
+        expect(pendingRows().length).toBeLessThan(2);
+      });
+      await settleLegendList();
+    }
+
+    it("returns both parked messages with one file toast when the first cannot supply its file", async () => {
+      const firstDraft = await parkFirstWithFileAndSecond();
+
+      await finishOnReturnedHost();
+
+      expect(streams.flatMap(sendFramesOf)).toEqual([]);
+      expect(pendingRows()).toHaveLength(0);
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(firstDraft);
+      expect(nonRetainedToastTitles()).toEqual([
+        "Couldn't send the attached files.",
+      ]);
+      const notices = retainedNoticeTexts();
+      expect(notices).toHaveLength(1);
+      expect(notices.at(0)).toContain(SECOND_TEXT);
+    });
+
+    it("puts the file reason on the first message's notice when a newer draft holds the box", async () => {
+      await parkFirstWithFileAndSecond();
+      const newer = textOnlyDraftOf("a newer draft");
+      act(() => {
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(CHAT_ADDRESS, newer, null);
+      });
+
+      await finishOnReturnedHost();
+
+      expect(streams.flatMap(sendFramesOf)).toEqual([]);
+      expect(pendingRows()).toHaveLength(0);
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(newer);
+      expect(nonRetainedToastTitles()).toEqual([]);
+      const notices = retainedNoticeTexts();
+      expect(notices).toHaveLength(2);
+      expect(notices.at(0)).toContain(FIRST_TEXT);
+      expect(notices.at(0)).toContain("Couldn't send the attached files.");
+      expect(notices.at(1)).toContain(SECOND_TEXT);
     });
   });
 });

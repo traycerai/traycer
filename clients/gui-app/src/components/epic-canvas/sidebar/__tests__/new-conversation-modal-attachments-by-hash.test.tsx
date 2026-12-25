@@ -418,6 +418,7 @@ type FakePlacementClient = {
   readonly requestWithOptions: (
     method: string,
     params: { readonly sha256: string },
+    options: { readonly signal: AbortSignal | undefined },
   ) => Promise<unknown>;
 };
 
@@ -2070,17 +2071,23 @@ describe("new-conversation modal: the first message's files", () => {
   function fileTarget(hostId: string, file: DeviceFile) {
     let stored = false;
     const asked = vi.fn();
-    const requestWithOptions = vi.fn((method: string): Promise<unknown> => {
-      if (method === "drafts.findFiles") {
-        asked();
-        return Promise.resolve({
-          missing: stored ? [] : [file.hash],
-          unread: [],
-        });
-      }
-      stored = true;
-      return Promise.resolve({ ok: true });
-    });
+    const requestWithOptions = vi.fn(
+      (
+        method: string,
+        _params: { readonly sha256: string },
+        _options: { readonly signal: AbortSignal | undefined },
+      ): Promise<unknown> => {
+        if (method === "drafts.findFiles") {
+          asked();
+          return Promise.resolve({
+            missing: stored ? [] : [file.hash],
+            unread: [],
+          });
+        }
+        stored = true;
+        return Promise.resolve({ ok: true });
+      },
+    );
     const target: PlacementTarget = {
       ...makePlacementTarget(hostId, "Files Host"),
       client: {
@@ -2173,6 +2180,102 @@ describe("new-conversation modal: the first message's files", () => {
 
     expect(second.asked).toHaveBeenCalled();
     expect(testState.createRequests[0]?.hostId).toBe(HOST_ID_B);
+  });
+
+  it("shows the placement notice and uploads no file when placement refuses", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    PLACEMENT_TARGET = { ...computer.target, namedHostDead: true };
+    renderModal(docOfDeviceFiles([file]));
+    const settled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await settled;
+
+    expect(screen.getByText(/Files Host is offline\./)).toBeTruthy();
+    expect(computer.requestWithOptions).not.toHaveBeenCalled();
+    expect(testState.createRequests).toEqual([]);
+  });
+
+  it("refuses over the create image limit with a file without asking or uploading to the computer", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "epic.createChat": { major: 1, minor: 2 },
+    });
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    PLACEMENT_TARGET = computer.target;
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        ...(byHashManyImagesDoc(33).content ?? []),
+        ...(docOfDeviceFiles([file]).content ?? []),
+      ],
+    };
+    renderModal(content);
+    const settled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await settled;
+
+    expect(toast.error).toHaveBeenCalledWith(
+      "Too many images to attach.",
+      expect.anything(),
+    );
+    expect(computer.requestWithOptions).not.toHaveBeenCalled();
+    expect(testState.createRequests).toEqual([]);
+  });
+
+  it("aborts the file upload signal without creating a chat or toasting when the modal closes", async () => {
+    const file = await deviceFile("a.csv");
+    await deviceHolds(file);
+    const computer = fileTarget(HOST_ID, file);
+    const putStarted = Promise.withResolvers<void>();
+    let putSignal: AbortSignal | undefined;
+    computer.requestWithOptions.mockImplementation(
+      (method, _params, options) => {
+        if (method === "drafts.findFiles") {
+          computer.asked();
+          return Promise.resolve({ missing: [file.hash], unread: [] });
+        }
+        putSignal = options.signal;
+        putStarted.resolve();
+        return new Promise((_resolve, reject) => {
+          options.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      },
+    );
+    PLACEMENT_TARGET = computer.target;
+    const view = renderModal(docOfDeviceFiles([file]));
+
+    act(() => {
+      testState.bodySubmit?.();
+    });
+    await putStarted.promise;
+
+    const settled = new Promise<void>((resolve) => {
+      testState.preparationSettled = resolve;
+    });
+    view.unmount();
+    await settled;
+
+    expect(putSignal?.aborted).toBe(true);
+    expect(testState.createRequests).toEqual([]);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
   });
 });
 

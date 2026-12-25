@@ -24,7 +24,9 @@ import {
   deviceFile,
   docOfDeviceFiles,
   fileComputer,
+  type DeviceFile,
 } from "@/lib/composer/__tests__/file-computer-fixtures";
+import { heldComposerContents } from "@/lib/composer/composer-content-image-roots";
 import { messageFiles } from "@/lib/composer/message-files";
 import {
   installHostDirectoryRows,
@@ -94,6 +96,7 @@ vi.mock("@/lib/reportable-error-toast", () => ({
 const clientMocks = vi.hoisted(() => ({
   putBlobCalls: [] as string[],
   ackedHashes: new Set<string>(),
+  putBlobGate: null as (() => Promise<void>) | null,
 }));
 
 /**
@@ -118,11 +121,11 @@ function tabHostClientStub(): HostClient<HostRpcRegistry> {
       }
       const sha256 = (params as { readonly sha256: string }).sha256;
       clientMocks.putBlobCalls.push(sha256);
-      return Promise.resolve(
-        clientMocks.ackedHashes.has(sha256)
-          ? { ok: true as const }
-          : { ok: false as const, reason: "digest-mismatch" as const },
-      );
+      const reply = clientMocks.ackedHashes.has(sha256)
+        ? { ok: true as const }
+        : { ok: false as const, reason: "digest-mismatch" as const };
+      const gate = clientMocks.putBlobGate;
+      return gate === null ? Promise.resolve(reply) : gate().then(() => reply);
     }) as HostRequester<HostRpcRegistry>["requestWithOptions"],
   };
   return client as HostClient<HostRpcRegistry>;
@@ -271,7 +274,7 @@ function chatActionsStub(): ChatActions {
 }
 
 function inputFor(
-  activeInlineEdit: InlineEditState,
+  activeInlineEdit: InlineEditState | null,
   bridgeSupported: boolean,
 ): ChatMessageActionsInput {
   return {
@@ -365,10 +368,12 @@ beforeEach(() => {
   toasts.error.mockClear();
   clientMocks.putBlobCalls.length = 0;
   clientMocks.ackedHashes.clear();
+  clientMocks.putBlobGate = null;
 });
 
 afterEach(() => {
   vi.clearAllMocks();
+  clientMocks.putBlobGate = null;
   useAuthStore.setState({ profile: null, contextMetadata: null });
   resetDraftBlobTransportForTests();
 });
@@ -544,4 +549,150 @@ describe("useChatMessageActions: the files of an edit", () => {
       expect.objectContaining({ type: "markInlineEditPending" }),
     );
   });
+
+  function imageAndFileDoc(
+    imageHash: string,
+    text: string,
+    files: ReadonlyArray<DeviceFile>,
+  ): JsonContent {
+    return {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "img-0",
+                fileName: "shot-0.png",
+                mimeType: "image/png",
+                size: 9,
+                byHashEligible: true,
+                hash: imageHash,
+              },
+            },
+            { type: "text", text },
+          ],
+        },
+        ...(docOfDeviceFiles(files).content ?? []),
+      ],
+    };
+  }
+
+  it("supplies the files of the edited text as it stands once the image upload settles", async () => {
+    installHostDirectoryRows([sandboxHostEntry(HOST_ID, null)]);
+    const imageHash = await putAndEnd(startImageWrite(), pngBytes(6));
+    clientMocks.ackedHashes.add(imageHash);
+    const file = await deviceFile("added.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const putStarted = Promise.withResolvers<void>();
+    const releasePut = Promise.withResolvers<void>();
+    clientMocks.putBlobGate = () => {
+      putStarted.resolve();
+      return releasePut.promise;
+    };
+    const { result } = renderHook(() =>
+      useChatMessageActions({
+        ...inputFor(
+          inlineEdit({
+            initialContent: textDoc(),
+            currentContent: imageDoc([imageHash]),
+          }),
+          true,
+        ),
+        supplyFiles: computer.supply,
+      }),
+    );
+
+    try {
+      act(() => {
+        result.current.revertOnEdit.onDontRevert();
+      });
+      await putStarted.promise;
+
+      const actions = result.current.messageActionsFor(
+        originalMessage(textDoc()),
+      );
+      if (actions === null || actions.type !== "user" || !actions.editing) {
+        throw new Error("expected an open inline edit");
+      }
+      const { onSnapshot } = actions.editing;
+      act(() => {
+        onSnapshot(imageAndFileDoc(imageHash, "updated text", [file]), {
+          from: 0,
+          to: 0,
+        });
+      });
+    } finally {
+      releasePut.resolve();
+    }
+    await waitFor(() => expect(editUserMessage).toHaveBeenCalledTimes(1));
+
+    expect(computer.put).toHaveBeenCalledTimes(1);
+    const sent = dispatchedContent();
+    expect(JSON.stringify(sent)).toContain("updated text");
+    expect(messageFiles(sent).map(({ hash }) => hash)).toEqual([file.hash]);
+  });
+
+  it.each(["closed", "replaced"] as const)(
+    "supplies and sends nothing when the edit session was %s while its image uploaded",
+    async (outcome) => {
+      installHostDirectoryRows([sandboxHostEntry(HOST_ID, null)]);
+      const imageHash = await putAndEnd(startImageWrite(), pngBytes(7));
+      clientMocks.ackedHashes.add(imageHash);
+      const file = await deviceFile("a.csv");
+      const computer = fileComputer({
+        hostId: HOST_ID,
+        files: [file],
+        held: [file],
+      });
+      const supply = vi.fn(computer.supply);
+      const putStarted = Promise.withResolvers<void>();
+      const releasePut = Promise.withResolvers<void>();
+      clientMocks.putBlobGate = () => {
+        putStarted.resolve();
+        return releasePut.promise;
+      };
+      let edit: InlineEditState | null = inlineEdit({
+        initialContent: textDoc(),
+        currentContent: imageAndFileDoc(imageHash, "before", [file]),
+      });
+      const { result, rerender } = renderHook(() =>
+        useChatMessageActions({
+          ...inputFor(edit, true),
+          supplyFiles: supply,
+        }),
+      );
+
+      act(() => {
+        result.current.revertOnEdit.onDontRevert();
+      });
+      await putStarted.promise;
+
+      act(() => {
+        edit =
+          outcome === "closed"
+            ? null
+            : {
+                ...inlineEdit({
+                  initialContent: textDoc(),
+                  currentContent: docOfDeviceFiles([file]),
+                }),
+                sessionId: "edit-session-replaced",
+              };
+        rerender();
+      });
+      releasePut.resolve();
+      await waitFor(() => expect(heldComposerContents()).toEqual([]));
+
+      expect(supply).not.toHaveBeenCalled();
+      expect(computer.put).not.toHaveBeenCalled();
+      expect(editUserMessage).not.toHaveBeenCalled();
+    },
+  );
 });

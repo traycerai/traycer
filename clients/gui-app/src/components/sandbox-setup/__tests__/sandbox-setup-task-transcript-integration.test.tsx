@@ -3016,6 +3016,34 @@ describe("a saved setup's line in the chat", () => {
       },
     );
 
+    it("sends nothing more on a second press before the answer, and can ask again after false", async () => {
+      let confirm: (sent: boolean) => void = () => undefined;
+      onSend.mockReturnValueOnce(
+        new Promise((resolve) => {
+          confirm = resolve;
+        }),
+      );
+      const ask = await askToFix(Promise.resolve({ ok: true }));
+      await act(() => vi.waitFor(() => expect(onSend).toHaveBeenCalled()));
+      await advance(10);
+      expect(ask.hasAttribute("disabled")).toBe(true);
+
+      fireEvent.click(ask);
+      await advance(10);
+      expect(hostRequest).toHaveBeenCalledTimes(1);
+      expect(onSend).toHaveBeenCalledTimes(1);
+
+      confirm(false);
+      await advance(10);
+      expect(ask.hasAttribute("disabled")).toBe(false);
+
+      hostRequest.mockReturnValueOnce(Promise.resolve({ ok: true }));
+      fireEvent.click(ask);
+      await act(() =>
+        vi.waitFor(() => expect(onSend).toHaveBeenCalledTimes(2)),
+      );
+    });
+
     it("says it could not ask when the chat stops taking messages meanwhile", async () => {
       let store: (reply: { ok: boolean }) => void = () => undefined;
       await askToFix(

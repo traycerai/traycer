@@ -21,6 +21,7 @@ import {
   attachFileAttachment,
   type FileAttachmentUploadClient,
 } from "@/lib/composer/file-attachment-upload";
+import { forgetConfirmedDraftBlobs } from "@/lib/drafts/draft-blob-transport";
 import { supplySavedDraftFiles } from "@/lib/drafts/saved-draft-files";
 import {
   installHostDirectoryRows,
@@ -49,10 +50,18 @@ function signIn(userId: string): void {
 }
 
 function savedDraft(content: JsonContent): DraftWrite {
+  return savedDraftAt(content, "landing", { epicId: null, chatId: null });
+}
+
+function savedDraftAt(
+  content: JsonContent,
+  kind: "landing" | "chat-composer",
+  place: { readonly epicId: string | null; readonly chatId: string | null },
+): DraftWrite {
   return {
     draftId: "draft-saved-files",
-    kind: "landing",
-    target: { epicId: null, chatId: null, blockId: null },
+    kind,
+    target: { ...place, blockId: null },
     revision: 1,
     lastTouchedAt: 1,
     workspace: null,
@@ -272,6 +281,66 @@ describe("a draft saved on a person's computer", () => {
     await save(host, file.content);
 
     expect(host.asked().slice(1)).toContain("drafts.findFiles");
+  });
+
+  it("asks only for the person's own files when the draft is in a task's chat", async () => {
+    const file = await heldFile();
+    const host = computer(null);
+    host.has.add(file.hash);
+
+    await supplySavedDraftFiles(
+      savedDraftAt(file.content, "chat-composer", {
+        epicId: "epic-1",
+        chatId: "chat-1",
+      }),
+      host,
+    );
+
+    expect(host.request).toHaveBeenCalledWith(
+      "drafts.findFiles",
+      expect.objectContaining({ epicId: null, chatId: null }),
+      expect.anything(),
+    );
+  });
+
+  it("asks the computer again after its session began anew", async () => {
+    const file = await heldFile();
+    const host = computer(null);
+    host.has.add(file.hash);
+
+    await save(host, file.content);
+    await save(host, file.content);
+    expect(host.asked()).toEqual(["drafts.findFiles"]);
+
+    forgetConfirmedDraftBlobs(host.hostId);
+    await save(host, file.content);
+
+    expect(host.asked()).toEqual(["drafts.findFiles", "drafts.findFiles"]);
+  });
+
+  it("does not count an answer that arrives after its session began anew", async () => {
+    const file = await heldFile();
+    const host = computer(null);
+    host.has.add(file.hash);
+    const answer = Promise.withResolvers<{
+      missing: string[];
+      unread: string[];
+    }>();
+    const asked = Promise.withResolvers<void>();
+    host.request.mockImplementationOnce(() => {
+      asked.resolve();
+      return answer.promise;
+    });
+
+    const first = save(host, file.content);
+    await asked.promise;
+    forgetConfirmedDraftBlobs(host.hostId);
+    answer.resolve({ missing: [], unread: [] });
+    await first;
+
+    await save(host, file.content);
+
+    expect(host.asked()).toEqual(["drafts.findFiles", "drafts.findFiles"]);
   });
 });
 

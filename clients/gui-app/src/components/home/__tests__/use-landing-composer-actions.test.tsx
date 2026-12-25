@@ -390,6 +390,114 @@ describe("useLandingComposerActions: the first message's files", () => {
     );
     queryClient.clear();
   });
+
+  function createHook() {
+    const queryClient = newLandingQueryClient();
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    const submitFileDraft = (draftId: string, file: DeviceFile): void => {
+      useLandingDraftStore.getState().createDraftWithId(draftId, null);
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (runtime === null) throw new Error("expected draft runtime");
+      const editor = editorWithFile(file);
+      act(() => {
+        result.current.beginTask({
+          runtime,
+          content: editor.getJSON(),
+          hostId: TEST_HOST_ID,
+          toolbar: defaultToolbar(),
+          slashCatalog: null,
+        });
+      });
+      act(() => {
+        result.current.submit({
+          draftId,
+          editor,
+          slashCatalog: null,
+          owner: null,
+          settled: null,
+          toolbar: defaultToolbar(),
+        });
+      });
+    };
+    return { result, submitFileDraft, queryClient };
+  }
+
+  it.each(["accepted", "refused"] as const)(
+    "reports isPending while supplying files and clears it once the %s attempt settles",
+    async (outcome) => {
+      if (outcome === "refused") {
+        installHostDirectoryRows([
+          sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+        ]);
+      }
+      const file = await deviceFile(`pending-${outcome}.csv`);
+      const answer = deferred<{ missing: string[]; unread: string[] }>();
+      landingMocks.request.mockImplementation((method) =>
+        method === "drafts.findFiles"
+          ? answer.promise
+          : Promise.resolve({ roomInfo: null }),
+      );
+      const { result, submitFileDraft, queryClient } = createHook();
+
+      submitFileDraft(`draft-pending-${outcome}`, file);
+      await waitFor(() => expect(methodsSent()).toEqual(["drafts.findFiles"]));
+      expect(result.current.isPending).toBe(true);
+
+      answer.resolve({
+        missing: outcome === "refused" ? [file.hash] : [],
+        unread: [],
+      });
+      await waitFor(() => expect(result.current.isPending).toBe(false));
+      if (outcome === "refused") {
+        expect(methodsSent()).toEqual(["drafts.findFiles"]);
+      } else {
+        expect(methodsSent()).toContain("epic.create");
+      }
+      queryClient.clear();
+    },
+  );
+
+  it("keeps isPending true when an older attempt settles after a newer one started", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(TEST_HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const firstFile = await deviceFile("first.csv");
+    const secondFile = await deviceFile("second.csv");
+    const firstAnswer = deferred<{ missing: string[]; unread: string[] }>();
+    const secondAnswer = deferred<{ missing: string[]; unread: string[] }>();
+    let findCalls = 0;
+    landingMocks.request.mockImplementation((method) => {
+      if (method === "drafts.findFiles") {
+        findCalls += 1;
+        return findCalls === 1 ? firstAnswer.promise : secondAnswer.promise;
+      }
+      return Promise.resolve({ roomInfo: null });
+    });
+    const { result, submitFileDraft, queryClient } = createHook();
+
+    submitFileDraft("draft-older", firstFile);
+    await waitFor(() => expect(findCalls).toBe(1));
+    expect(result.current.isPending).toBe(true);
+
+    submitFileDraft("draft-newer", secondFile);
+    await waitFor(() => expect(findCalls).toBe(2));
+    expect(result.current.isPending).toBe(true);
+
+    firstAnswer.resolve({ missing: [firstFile.hash], unread: [] });
+    const olderRuntime = draftRuntimeRegistry.getOrHydrate("draft-older");
+    if (olderRuntime === null) throw new Error("expected older draft runtime");
+    await waitFor(() =>
+      expect(olderRuntime.store.getState().isSubmitting).toBe(false),
+    );
+    expect(result.current.isPending).toBe(true);
+
+    secondAnswer.resolve({ missing: [secondFile.hash], unread: [] });
+    await waitFor(() => expect(result.current.isPending).toBe(false));
+    queryClient.clear();
+  });
 });
 
 describe("useLandingComposerActions", () => {
