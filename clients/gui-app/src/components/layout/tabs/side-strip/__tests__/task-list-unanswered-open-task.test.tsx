@@ -116,6 +116,7 @@ function sectionKeysOfOpenTask(
     introDrafts: [],
     newTaskTeamId: null,
     activeItemId: null,
+    assistantTaskId: null,
     environments,
     viewerId: USER_ID,
   });

@@ -181,7 +181,7 @@ export function laneStatusSnapshot(input: {
 /** The records lane's snapshot, every row replaced. */
 export function laneStateSnapshot(input: {
   readonly authorityEpoch: string;
-  readonly basis: "cold" | "authorityEpochChanged";
+  readonly basis: "cold" | "authorityEpochChanged" | "resumeTooOld";
   readonly position: number;
   readonly title: string;
   readonly artifactRecords: readonly EpicArtifactRecord[];

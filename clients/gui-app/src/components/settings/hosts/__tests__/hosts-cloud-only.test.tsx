@@ -136,7 +136,7 @@ describe("Cloud-only shell and a team viewer", () => {
     expect(screen.getByTestId("configuration-can-edit").textContent).toBe("no");
   });
 
-  it("lets a team viewer remove offline sandboxes but keeps the fleet update view-only", async () => {
+  it("lets a team viewer remove offline sandboxes, and refuses a batch update confirmation that was withdrawn", async () => {
     const listed = sandboxSummaryFixture({
       id: "sbx-failed",
       hostId: "host-failed",

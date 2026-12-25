@@ -985,6 +985,8 @@ export function useScreencastSession(
             : {},
         );
       } else {
+        // A subscribe held before its first frame ends in a plain open.
+        videoPlane.setSignalingHeld(false);
         hostSilence.stop();
         patchStreamState({ captureMode: "jpeg", hostSilent: false });
         handleStreamStatus(status, reason, patchStreamState);
@@ -2084,7 +2086,7 @@ function applyScreencastArmFrame(input: {
 }): void {
   const { frame, controller } = input;
   if (frame.kind === "failed" || frame.kind === "complete") {
-    controller.clearLocalArm(false);
+    controller.noteViewerEnded();
     return;
   }
   if (frame.kind === "armed") {

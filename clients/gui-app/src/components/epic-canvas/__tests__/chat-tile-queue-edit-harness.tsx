@@ -29,6 +29,7 @@ import type {
   ChatRunSettings,
   ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
@@ -64,6 +65,8 @@ import {
 } from "./test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { resetFocusedComposerControlsForTests } from "@/lib/commands/composer-controls-registry";
+import { PaneVisibleHost } from "./chat-tile-evicted-send-pane-visibility";
+import { resetEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 import {
   selectorCapture,
   submitCapture,
@@ -71,6 +74,7 @@ import {
   createChatMutationTestState,
   tileSlashLookups,
 } from "./chat-tile-queue-edit-captures";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 /** Classic chats always expose the queue. Bot chats expose it in Detailed view. */
 const classicChat = vi.hoisted(() => ({ forced: false }));
@@ -187,6 +191,8 @@ const SEED: EpicHarnessSeed = {
 
 function createChatHarness(): {
   readonly sent: ChatSubscribeClientFrame[];
+  /** The rows the chat asked its host for, which answers none by itself. */
+  readonly rangeRequests: ChatLoadRangeRequest[];
   install(
     access: "owner" | "viewer",
     queueItems: ReadonlyArray<ChatQueuedItem>,
@@ -195,9 +201,11 @@ function createChatHarness(): {
   teardown(): void;
 } {
   const sent: ChatSubscribeClientFrame[] = [];
+  const rangeRequests: ChatLoadRangeRequest[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   return {
     sent,
+    rangeRequests,
     install: (access, queueItems) => {
       __setChatStreamClientFactoryForTests(
         (_epicId, _chatId, nextCallbacks) => {
@@ -215,7 +223,9 @@ function createChatHarness(): {
             accessPublicationProtocolSupported: () =>
               hostState.accessPublicationSupported,
             draftBlobBridgeSupported: () => true,
-            requestTranscriptRange: () => undefined,
+            requestTranscriptRange: (request) => {
+              rangeRequests.push(request);
+            },
             requestResnapshot: () => undefined,
             heldRecordsLine: () => null,
             close: () => undefined,
@@ -232,6 +242,7 @@ function createChatHarness(): {
       __setChatStreamClientFactoryForTests(null);
       __getChatSessionRegistryForTests().disposeAll();
       sent.length = 0;
+      rangeRequests.length = 0;
       callbacks = null;
       submitCapture.onSubmitMessage = null;
       submitCapture.onSideChat = null;
@@ -512,6 +523,7 @@ export function emitPendingQuestion(question: string): void {
 }
 
 export function resetQueueEditTileTest(): void {
+  resetEvictedTilePaneVisible();
   // The person made the fixture chat in this window, so it is open before its
   // host states a kind; a suite about a chat's reasons forgets that.
   noteChatCreatedHere(CHAT_ARTIFACT.id);
@@ -567,7 +579,7 @@ export function cleanUpQueueEditTileTest(): void {
   epicHarness.teardown();
   __getOpenEpicRegistryForTests().disposeAll();
   resetFocusedComposerControlsForTests();
-  closeChangeHost();
+  closeChangeHost("tab-queue-edit-steer");
 }
 
 export function renderChatTile(): { rerender: () => void } {
@@ -617,16 +629,18 @@ function renderChatTileIn(
   const tile = () => (
     <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
       <OpeningBotContext value={opening}>
-        <ChatTile
-          node={
-            ownerUserId === undefined
-              ? CHAT_ARTIFACT
-              : { ...CHAT_ARTIFACT, ownerUserId }
-          }
-          viewTabId="tab-queue-edit-steer"
-          tileId="pane-queue-edit-steer"
-          isActive
-        />
+        <PaneVisibleHost>
+          <ChatTile
+            node={
+              ownerUserId === undefined
+                ? CHAT_ARTIFACT
+                : { ...CHAT_ARTIFACT, ownerUserId }
+            }
+            viewTabId="tab-queue-edit-steer"
+            tileId="pane-queue-edit-steer"
+            isActive
+          />
+        </PaneVisibleHost>
       </OpeningBotContext>
     </TabHostProvider>
   );
@@ -870,6 +884,7 @@ export function saveEdit(
   act(() => {
     outcome = onSubmitMessage({
       content: SAVED_CONTENT,
+      files: NO_FILES,
       contentText: "saved queue item",
       attachments: [],
       settings: QUEUED_SETTINGS,

@@ -19,6 +19,7 @@ import type {
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { NO_FILES, sendableContent } from "@/lib/composer/message-files";
 import {
   personReactionContent,
   type PersonReactionWrite,
@@ -44,10 +45,11 @@ export function usePersonReactionsValue(input: {
   /** The right to write that a typed send needs. */
   readonly canSend: boolean;
   /**
-   * Why the chat's agent can't start, as of the call, or `null` once it can. A
-   * reaction is still offered then: the press says why it was not sent.
+   * Why the chat's sandbox or its agent can't run yet, as of the call, or
+   * `null` once it can. A reaction is still offered then: the press says why
+   * it was not sent.
    */
-  readonly agentInstallRefusal: () => string | null;
+  readonly sendWaitsRefusal: () => string | null;
   readonly chatActions: Pick<ChatActions, "sendMessage" | "queueCancel">;
   readonly queue: ChatSessionState["queue"];
 }): CourierReactionsValue {
@@ -58,7 +60,7 @@ export function usePersonReactionsValue(input: {
     hostId,
     settings,
     canSend,
-    agentInstallRefusal,
+    sendWaitsRefusal,
     chatActions,
     queue,
   } = input;
@@ -86,14 +88,19 @@ export function usePersonReactionsValue(input: {
       const press = latest.current;
       if (!canSend || viewerUserId === null || press.settings === null) return;
       if (!hostServesPersonReactions(hostId)) return;
-      const installing = agentInstallRefusal();
-      if (installing !== null) {
-        toast(installing);
+      const waits = sendWaitsRefusal();
+      if (waits !== null) {
+        toast(waits);
         return;
       }
+      const content = sendableContent(
+        personReactionContent(reaction),
+        NO_FILES,
+      );
+      if (content === null) return;
       const { activeTurn } = store.getState();
       press.chatActions.sendMessage({
-        content: personReactionContent(reaction),
+        content,
         sender: { type: "user", userId: viewerUserId },
         settings: press.settings,
         attachments: [],
@@ -101,7 +108,7 @@ export function usePersonReactionsValue(input: {
         restore: null,
       });
     },
-    [agentInstallRefusal, canSend, hostId, store, viewerUserId],
+    [sendWaitsRefusal, canSend, hostId, store, viewerUserId],
   );
   // A reaction is never held: one of the viewer's the host parks in a paused
   // queue (a Stop parks the person's queued prompts) is dropped, and its mark

@@ -15,10 +15,9 @@ import { compareLabels } from "@/components/organization/label-order";
 export function historyRowLabel(
   labels: ReadonlyArray<LabelDefinition>,
   filteredNames: ReadonlyArray<string>,
-  userId: string | null,
 ): { readonly label: LabelDefinition; readonly others: number } | null {
   if (labels.length === 0) return null;
-  const ordered = [...labels].sort(compareLabels(userId));
+  const ordered = [...labels].sort(compareLabels);
   const filtered = new Set(filteredNames.map(labelNameKey));
   const matched = ordered.find((label) =>
     filtered.has(labelNameKey(label.name)),

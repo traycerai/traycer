@@ -1,6 +1,6 @@
 import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
-import { useEffect, useId, useRef, useState } from "react";
-import { normalizeConnectorReturnCode } from "@traycer-clients/shared/environment/configuration-connector-returns";
+import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -8,80 +8,14 @@ import {
   canCancelReturn,
   returnActions,
   returnView,
-  type ConnectorPreview,
   type ReturnView,
 } from "./connector-return-broker";
-
-interface CodeLookup {
-  readonly code: string;
-  epoch: number | null;
-  result: ConnectorPreview | null;
-}
+import { useReturnCode } from "./use-return-code";
 
 function CodeEntry({ view, back }: { view: ReturnView; back: () => void }) {
   const inputId = useId();
   const input = useRef<HTMLInputElement>(null);
-  const last = useRef<CodeLookup | null>(null);
-  const expiry = useRef<number | undefined>(undefined);
-  const [preview, setPreview] = useState<ConnectorPreview | null>(null);
-  const actions = returnActions(view);
-  useEffect(
-    () => () => {
-      window.clearTimeout(expiry.current);
-      last.current = null;
-    },
-    [],
-  );
-
-  function expireAt(deadline: number) {
-    window.clearTimeout(expiry.current);
-    expiry.current = window.setTimeout(
-      () => {
-        last.current = null;
-        setPreview(null);
-      },
-      Math.max(0, deadline - Date.now()),
-    );
-  }
-
-  function lookup(raw: string) {
-    const code = normalizeConnectorReturnCode(raw);
-    setPreview(null);
-    // Incomplete edits hide the result without spending another guess if
-    // the same code is restored, even while its lookup is still in flight.
-    if (code === null) return;
-    const prior = last.current;
-    if (
-      prior?.code === code &&
-      prior.epoch !== null &&
-      actions.previewDeadline(prior.epoch) !== null
-    ) {
-      setPreview(prior.result);
-      return;
-    }
-    const entry: CodeLookup = { code, epoch: null, result: null };
-    last.current = entry;
-    window.clearTimeout(expiry.current);
-    entry.epoch = actions.preview(
-      code,
-      () => input.current !== null && last.current === entry,
-      (result) => {
-        if (last.current !== entry || entry.epoch === null || !input.current)
-          return;
-        const deadline = actions.previewDeadline(entry.epoch);
-        if (deadline === null) return;
-        if (result.kind === "error") last.current = null;
-        else entry.result = result;
-        expireAt(deadline);
-        if (normalizeConnectorReturnCode(input.current.value) === code)
-          setPreview(result);
-      },
-    );
-    const deadline =
-      entry.epoch === null ? null : actions.previewDeadline(entry.epoch);
-    if (deadline === null) last.current = null;
-    else expireAt(deadline);
-  }
+  const { preview, lookup, submit } = useReturnCode(view, input);
   return (
     <div className="flex w-full min-w-0 flex-col gap-2">
       {preview?.kind === "verified" ? (
@@ -114,20 +48,7 @@ function CodeEntry({ view, back }: { view: ReturnView; back: () => void }) {
           type="button"
           size="sm"
           disabled={view.busy || preview?.kind !== "verified"}
-          onClick={() => {
-            const code = normalizeConnectorReturnCode(
-              input.current?.value ?? "",
-            );
-            if (
-              preview?.kind === "verified" &&
-              code !== null &&
-              last.current?.code === code &&
-              last.current.epoch !== null &&
-              last.current.result === preview &&
-              actions.previewDeadline(last.current.epoch) !== null
-            )
-              actions.submit({ kind: "code", code });
-          }}
+          onClick={submit}
         >
           Connect{view.busy ? <MutedAgentSpinner /> : null}
         </Button>
@@ -192,17 +113,61 @@ function WaitingButtons({
   );
 }
 
-function PickerFooter({
-  busy,
-  onCancel,
-}: {
-  readonly busy: boolean;
-  readonly onCancel: () => void;
-}) {
+/** The choice a connection stops for: a Jira site, or a GitHub account. */
+export function ConnectorReturnPicker({ view }: { view: ReturnView }) {
+  const { state } = view;
+  const actions = returnActions(view);
+  if (state.kind !== "sites" && state.kind !== "choose-github") return null;
   return (
     <>
-      {busy ? <MutedAgentSpinner /> : null}
-      <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+      {state.kind === "choose-github" ? (
+        <>
+          <h4 className="w-full font-medium">{GITHUB_ACCOUNT_COPY.choose}</h4>
+          {state.candidates.map(({ installationId, accountLogin }) => (
+            <Button
+              key={installationId}
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={view.busy}
+              onClick={() => actions.submit({ kind: "github", installationId })}
+            >
+              {accountLogin}
+            </Button>
+          ))}
+          {state.allowAnother ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={view.busy}
+              onClick={() => actions.submit({ kind: "github-another" })}
+            >
+              {GITHUB_ACCOUNT_COPY.another}
+            </Button>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <span className="w-full font-medium">Choose a Jira site</span>
+          {state.sites.map((site) => (
+            <Button
+              key={site.cloudId}
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={view.busy}
+              onClick={() =>
+                actions.submit({ kind: "jira", cloudId: site.cloudId })
+              }
+            >
+              {site.name}
+            </Button>
+          ))}
+        </>
+      )}
+      {view.busy ? <MutedAgentSpinner /> : null}
+      <Button type="button" size="sm" variant="ghost" onClick={actions.cancel}>
         Cancel
       </Button>
     </>
@@ -256,59 +221,24 @@ function PhaseControls({ view }: { view: ReturnView }) {
     );
   }
   if (state.kind === "failed") return null;
-  if (state.kind === "choose-github") {
+  if (state.kind === "sites" || state.kind === "choose-github")
+    return <ConnectorReturnPicker view={view} />;
+  if (state.kind === "cancel-retry")
     return (
       <>
-        <h4 className="w-full font-medium">{GITHUB_ACCOUNT_COPY.choose}</h4>
-        {state.candidates.map(({ installationId, accountLogin }) => (
-          <Button
-            key={installationId}
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={view.busy}
-            onClick={() => actions.submit({ kind: "github", installationId })}
-          >
-            {accountLogin}
-          </Button>
-        ))}
-        {state.allowAnother ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={view.busy}
-            onClick={() => actions.submit({ kind: "github-another" })}
-          >
-            {GITHUB_ACCOUNT_COPY.another}
-          </Button>
-        ) : null}
-        <PickerFooter busy={view.busy} onCancel={actions.cancel} />
+        <span role="alert" className="text-destructive">
+          {COPY.cancelFailed}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={actions.cancel}
+        >
+          {COPY.cancelAgain}
+        </Button>
       </>
     );
-  }
-  if (state.kind === "sites") {
-    return (
-      <>
-        <span className="w-full font-medium">Choose a Jira site</span>
-        {state.sites.map((site) => (
-          <Button
-            key={site.cloudId}
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={view.busy}
-            onClick={() =>
-              actions.submit({ kind: "jira", cloudId: site.cloudId })
-            }
-          >
-            {site.name}
-          </Button>
-        ))}
-        <PickerFooter busy={view.busy} onCancel={actions.cancel} />
-      </>
-    );
-  }
   const entering = state.kind === "waiting" && typing && !view.exhausted;
   return (
     <>

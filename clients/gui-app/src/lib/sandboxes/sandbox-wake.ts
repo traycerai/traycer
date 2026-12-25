@@ -45,10 +45,16 @@ import {
   sandboxMutationKeys,
   sandboxQueryKeys,
 } from "@/lib/query-keys";
+import {
+  DIRECTORY_REFRESH_PACE_MS,
+  refreshDirectoryPaced,
+} from "@/lib/host/paced-directory-refresh";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
   recordSandboxRowAnswer,
   sandboxListQueryOptions,
+  sandboxListReadBoundary,
+  sandboxListReadSequence,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { requestSandboxWake } from "@/lib/sandboxes/sandbox-wake-request";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -69,8 +75,9 @@ export const WAKE_TIMEOUT_MS = 120_000;
 /**
  * authn's copy of a sandbox's state follows the server's own row by about a
  * second, and after a wake nothing else reads the host lists again for up to
- * a minute. They are read again after each of these pauses until the
- * directory has the sandbox awake and reachable.
+ * a minute. They are read again after each of these pauses, and then at the
+ * directory's shared pace, until the directory has the sandbox awake and
+ * reachable: its computer can connect well after the sandbox is awake.
  */
 const HOST_LIST_CATCH_UP_PAUSES_MS = [500, 1_000, 2_000, 4_000];
 
@@ -550,15 +557,19 @@ export function toastWakeFailed(): void {
   });
 }
 
+function invalidateRegisteredHosts(client: QueryClient): void {
+  void client.invalidateQueries({
+    queryKey: authQueryKeys.registeredHostsAll(),
+  });
+}
+
 /** Both lists a tile and a host picker read a sandbox host's state from. */
 async function refreshHostLists(
   client: QueryClient,
   directory: HostDirectoryService,
 ): Promise<void> {
   const read = directory.refresh();
-  void client.invalidateQueries({
-    queryKey: authQueryKeys.registeredHostsAll(),
-  });
+  invalidateRegisteredHosts(client);
   await read;
 }
 
@@ -595,6 +606,7 @@ function catchUpHostLists(input: {
   const key = wakeKey(userId, hostId);
   const owner = {};
   hostListCatchUps.set(key, owner);
+  const until = Date.now() + WAKE_TIMEOUT_MS;
   let seenAwake = false;
   const ended = (): boolean => {
     if (hostListCatchUps.get(key) !== owner || !current()) return true;
@@ -614,7 +626,20 @@ function catchUpHostLists(input: {
         await sleep(pauseMs);
         if (ended() || hostListsCaughtUp(directory, hostId)) return;
       }
-      await refreshHostLists(client, directory);
+      let seenListedUp = false;
+      while (Date.now() < until && !ended()) {
+        if (hostListsCaughtUp(directory, hostId)) break;
+        // Nothing here reads its row, so only the directory says it rests. A
+        // listing from before the wake says so too, while its reads fail.
+        const listed = listedHostState(directory, hostId);
+        if (seenListedUp && isSandboxAsleep(listed)) break;
+        seenListedUp ||= listed !== null && !isSandboxAsleep(listed);
+        refreshDirectoryPaced(directory, Date.now());
+        await sleep(DIRECTORY_REFRESH_PACE_MS);
+      }
+      // Once, not with each read: it also cancels a sandbox list read under
+      // way, which a start of another sandbox waits for.
+      invalidateRegisteredHosts(client);
     },
     onSettled: () => {
       if (hostListCatchUps.get(key) === owner) hostListCatchUps.delete(key);
@@ -730,7 +755,8 @@ function pickerWakeCheck(
   const offeredTerms = hostChoiceWakeTermsKey(pick);
   const sandboxId = pick.sandbox?.summary?.id;
   return (row) => {
-    if (row.id !== sandboxId) return false;
+    // A pick made before the sandbox list answered names no sandbox to compare.
+    if (sandboxId !== undefined && row.id !== sandboxId) return false;
     // These outcomes send no verb. Preserve the frozen refusal and an already-awake success.
     if (row.frozen || !isSandboxAsleep(row.state)) return true;
     const registry = client.getQueryData<HostListResponse | null>(
@@ -947,17 +973,35 @@ export async function wakeSandboxOnPickAndReach(
 ): Promise<boolean> {
   const { hostId } = host;
   const binding = getHostBindingSnapshot();
-  if (binding === null) return false;
+  if (binding === null) {
+    toastWakeFailed();
+    return false;
+  }
   const listKey = sandboxQueryKeys.list(
     binding.auth,
     binding.auth.chosenSignIn().userId,
   );
-  const listedNow = (): ListedSandbox =>
-    readListedSandbox(binding.directory, hostId, listKey);
-  const beforeWake = listedNow();
-  const outcome = isSleepingSandboxPick(host)
-    ? await wakeSandboxOnPickWithOutcome(host, null)
-    : await startSandboxWake(queryClient, binding, hostId, null);
+  const stateBefore = listedHostState(binding.directory, hostId);
+  const listBoundary = sandboxListReadBoundary();
+  // Either list may say the sandbox failed or is gone, so it gets no route. A
+  // list that said so before the wake may not have caught up with it.
+  const ended = (): boolean => {
+    const state = listedHostState(binding.directory, hostId);
+    return (
+      (hasEnded(state) && state !== stateBefore) ||
+      hasEnded(rowStateReadSince(listKey, hostId, listBoundary))
+    );
+  };
+  // A host that fell asleep again is not woken at a price nobody was shown.
+  const outcome = await startSandboxWakeWithNotice({
+    client: queryClient,
+    binding,
+    hostId,
+    gesture: null,
+    pickedHost: host,
+    report: (show) => show(),
+    onOriginSignIn: null,
+  });
   if (outcome?.kind !== "awake" || signal.aborted) return false;
   return new Promise((resolve) => {
     const finish = (reached: boolean): void => {
@@ -973,7 +1017,7 @@ export async function wakeSandboxOnPickAndReach(
       toastWakeFailed();
     };
     const check = (): void => {
-      if (endedSince(beforeWake, listedNow())) fail();
+      if (ended()) fail();
       else if (hostListsCaughtUp(binding.directory, hostId)) finish(true);
     };
     const limit = setTimeout(
@@ -993,42 +1037,28 @@ export async function wakeSandboxOnPickAndReach(
   });
 }
 
-/** What the host list and the sandbox list say of one sandbox. */
-interface ListedSandbox {
-  readonly hostState: HostSandboxState | null;
-  readonly row: SandboxSummary | null;
-}
-
-function readListedSandbox(
+function listedHostState(
   directory: HostDirectoryService,
   hostId: string,
-  listKey: QueryKey,
-): ListedSandbox {
+): HostSandboxState | null {
   const entry = directory.findById(hostId);
-  return {
-    hostState:
-      entry !== null && isRemoteHostDirectoryEntry(entry)
-        ? (entry.sandbox?.state ?? null)
-        : null,
-    row:
-      queryClient
-        .getQueryData<SandboxListResponse | null>(listKey)
-        ?.sandboxes.find((row) => row.hostId === hostId) ?? null,
-  };
+  return entry !== null && isRemoteHostDirectoryEntry(entry)
+    ? (entry.sandbox?.state ?? null)
+    : null;
 }
 
-/**
- * Whether either list says the sandbox failed or is gone, so it gets no route.
- * A list that said so before the wake may not have caught up with it.
- */
-function endedSince(before: ListedSandbox, now: ListedSandbox): boolean {
-  return (
-    (hasEnded(now.hostState) && now.hostState !== before.hostState) ||
-    (hasEnded(now.row?.state) && now.row !== before.row)
-  );
+/** The sandbox list's state for this host, from a read sent after `boundary`. */
+function rowStateReadSince(
+  listKey: QueryKey,
+  hostId: string,
+  boundary: number,
+): HostSandboxState | null {
+  const list = queryClient.getQueryData<SandboxListResponse | null>(listKey);
+  if (!list || (sandboxListReadSequence(list) ?? 0) <= boundary) return null;
+  return list.sandboxes.find((row) => row.hostId === hostId)?.state ?? null;
 }
 
-function hasEnded(state: HostSandboxState | null | undefined): boolean {
+function hasEnded(state: HostSandboxState | null): boolean {
   return state === "failed" || state === "destroying" || state === "destroyed";
 }
 

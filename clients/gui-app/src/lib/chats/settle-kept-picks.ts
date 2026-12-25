@@ -13,6 +13,7 @@ import { chatRunSettingsSeedKey } from "@/lib/composer/chat-run-settings";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import {
+  messageParked,
   readKeptPicks,
   sameAgent,
   useKeptPicksStore,
@@ -26,6 +27,12 @@ import {
   type PendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 
+/**
+ * Where a kept Auto stands: `settled` once nothing in the chat is left on Full
+ * access against it, `lacks` where the chat's own agent knows no Auto.
+ */
+export type KeptAutoState = "settled" | "waits" | "lacks";
+
 interface KeptPicksSettlement {
   readonly session: StoreApi<ChatSessionState>;
   readonly chat: KeptPicksChat;
@@ -35,8 +42,9 @@ interface KeptPicksSettlement {
   readonly writeSettings: (
     settings: ChatRunSettings,
   ) => Promise<ChatRunSettings | null>;
-  /** Whether nothing in the chat is left on Full access against a kept Auto. */
-  readonly onSettled: (settled: boolean) => void;
+  /** Whether the list calls the chat's sandbox awake. */
+  readonly sandboxAwake: () => boolean;
+  readonly onState: (state: KeptAutoState) => void;
 }
 
 /** Any other close can pass, and Auto is still to be in force after it. */
@@ -86,7 +94,10 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
     kept: KeptPicks,
   ): ChatRunSettings | null => {
     const own =
-      startedMessageSettings(state, kept) ?? state.chat?.settings ?? null;
+      startedMessageSettings(state, kept) ??
+      (state.chat === kept.writtenOver ? kept.hostTook : null) ??
+      state.chat?.settings ??
+      null;
     return written?.over === own ? written.settings : own;
   };
 
@@ -158,7 +169,9 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
         written = { over: own, settings };
         const { currentComposerSettings: current, setCurrentComposerSettings } =
           session.getState();
+        // Full access picked in the live box meanwhile is the newer pick.
         if (
+          readKeptPicks(chat)?.permissionMode === "auto" &&
           current !== null &&
           sameAgent(current, own) &&
           current.permissionMode === own.permissionMode
@@ -239,16 +252,47 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
     return false;
   };
 
-  const settle = (): boolean => {
+  const putAutoInForce = (
+    state: ChatSessionState,
+    own: ChatRunSettings | null,
+    unseen: boolean,
+    messageWaits: boolean,
+  ): KeptAutoState => {
+    const knowsAuto = input.knowsAuto();
+    if (
+      knowsAuto === null ||
+      state.autoPermissionModeProtocolSupported !== true
+    )
+      return "waits";
+    const everywhere = [
+      settingsOnAuto(state, own, unseen, knowsAuto),
+      queueOnAuto(state, knowsAuto),
+      turnOnAuto(state, knowsAuto),
+    ].every(Boolean);
+    if (!everywhere || messageWaits || unseen || turnOnItsWay(state))
+      return "waits";
+    // A kept agent brings Auto along, once the box picks that again.
+    return own?.permissionMode === "full_access" &&
+      readKeptPicks(chat)?.agent === null
+      ? "lacks"
+      : "settled";
+  };
+
+  const settle = (): KeptAutoState => {
     const state = session.getState();
     const found = readKeptPicks(chat);
-    if (found === null) return true;
+    if (found === null) return "settled";
     if (accessEnded(state)) {
       useKeptPicksStore.getState().drop(chat);
-      return true;
+      return "settled";
     }
-    if (state.connectionStatus !== "open" || !hasOwnSnapshot(state))
-      return false;
+    const overWrite = state.chat === found.writtenOver;
+    if (
+      state.connectionStatus !== "open" ||
+      !hasOwnSnapshot(state) ||
+      (overWrite && found.hostTook === null)
+    )
+      return "waits";
     const kept = noteShownMessage(state, found);
     const messageWaits = messageOnItsWay(
       usePendingSandboxSendStore.getState().sends,
@@ -257,26 +301,18 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
     );
     const own = chatSettings(state, kept);
     const unseen = settingsUnseen(state, kept);
-    if (!messageWaits) endWhatTheChatHas(own, chat, kept);
-    if (kept.permissionMode !== "auto") return !messageWaits;
-    const knowsAuto = input.knowsAuto();
-    if (
-      knowsAuto === null ||
-      state.autoPermissionModeProtocolSupported !== true
-    )
-      return false;
-    const settled =
-      [
-        settingsOnAuto(state, own, unseen, knowsAuto),
-        queueOnAuto(state, knowsAuto),
-        turnOnAuto(state, knowsAuto),
-      ].every(Boolean) &&
+    // The cloud's copy of a chat that goes to sleep can be from before the
+    // write, and a parked message still brings the settings of its press.
+    const ends =
       !messageWaits &&
-      !unseen &&
-      !turnOnItsWay(state);
-    if (settled && !autoGoesWithAgent(own, chat))
+      !messageParked(chat) &&
+      (!overWrite || input.sandboxAwake());
+    if (ends) endWhatTheChatHas(own, chat, kept);
+    if (kept.permissionMode !== "auto") return "settled";
+    const auto = putAutoInForce(state, own, unseen, messageWaits);
+    if (auto === "settled" && ends && own?.permissionMode !== "full_access")
       useKeptPicksStore.getState().end(chat, "permissionMode");
-    return settled;
+    return auto;
   };
 
   const step = (): void => {
@@ -284,7 +320,7 @@ export function settleKeptPicks(input: KeptPicksSettlement): {
     // The actions below publish the session's state before they return.
     stepping = true;
     try {
-      input.onSettled(settle());
+      input.onState(settle());
     } finally {
       stepping = false;
     }
@@ -330,18 +366,6 @@ function endWhatTheChatHas(
       ))
   )
     end(chat, "permissionMode");
-}
-
-/**
- * A chat on a provider without Auto stays on Full access: Auto goes with the
- * kept agent, once the box picks that again.
- */
-function autoGoesWithAgent(
-  own: ChatRunSettings | null,
-  chat: KeptPicksChat,
-): boolean {
-  const agent = readKeptPicks(chat)?.agent ?? null;
-  return own?.permissionMode === "full_access" && agent !== null;
 }
 
 /** `null` for a provider the host has not listed. */

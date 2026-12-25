@@ -17,6 +17,7 @@ import {
   __setHostAgentActivityHealthForTests,
   __setHostAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const TTL_MS = 10 * 60 * 1_000;
 // High enough that existing TTL-focused tests (≤2 sessions) never hit the cap.
@@ -132,6 +133,61 @@ describe("ChatSessionRegistry", () => {
     vi.advanceTimersByTime(TTL_MS * 10);
     expect(owned.closeCount()).toBe(0);
     expect(registry.peek("epic-1", "chat-1", HOST)).not.toBeNull();
+  });
+
+  it("starts the idle window only once every lease is released", () => {
+    const registry = new ChatSessionRegistry({
+      idleTtlMs: TTL_MS,
+      maxWarmSessions: WARM_CAP,
+    });
+    const owned = createHandle("epic-1", "chat-1");
+    const target = {
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: HOST,
+      scopeKey: SCOPE,
+    };
+    registry.acquire(target, () => owned.handle);
+    registry.acquire(target, () => createHandle("epic-1", "chat-1").handle);
+
+    registry.release("epic-1", "chat-1", HOST);
+    vi.advanceTimersByTime(TTL_MS);
+    expect(owned.closeCount()).toBe(0);
+
+    registry.release("epic-1", "chat-1", HOST);
+    vi.advanceTimersByTime(TTL_MS);
+    expect(owned.closeCount()).toBe(1);
+  });
+
+  it("keeps a lease-free chat holding a prompt not yet recorded past the idle TTL", () => {
+    const registry = new ChatSessionRegistry({
+      idleTtlMs: TTL_MS,
+      maxWarmSessions: WARM_CAP,
+    });
+    const owned = createHandle("epic-1", "chat-1");
+    const acquired = registry.acquire(
+      { epicId: "epic-1", chatId: "chat-1", hostId: HOST, scopeKey: SCOPE },
+      () => owned.handle,
+    );
+    acquired.store.setState({
+      failedSendRestoration: {
+        clientActionId: "action-1",
+        messageId: null,
+        content: { type: "doc", content: [] },
+        browserAnnotations: [],
+        reason: "The host did not take the message.",
+        stated: true,
+        displacedReason: "The host did not take the message.",
+        worktreeIntent: null,
+        reasonIsRemovedProfile: false,
+      },
+    });
+
+    registry.release("epic-1", "chat-1", HOST);
+    vi.advanceTimersByTime(TTL_MS);
+
+    expect(owned.closeCount()).toBe(0);
+    expect(registry.peek("epic-1", "chat-1", HOST)).toBe(acquired);
   });
 
   // Two tiles, ONE (epic, chat), TWO hosts - which
@@ -659,7 +715,7 @@ describe("ChatSessionRegistry", () => {
         ],
       };
       const action = handle.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: "owner-1" },
         settings: DOCKED_SETTINGS,
         attachments: [],

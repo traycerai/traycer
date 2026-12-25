@@ -58,10 +58,9 @@ export function teamEnvironmentOwnership(input: {
  * {@link teamEnvironmentOwnership} for a chat's owner user and owner host.
  *
  * The list is the same team list `EnvironmentArmScopeMount` publishes its
- * arms from. The directory row is read through the shared connection registry,
- * as `useOwnerSandboxOpensLive` reads it, because a tile under test or a row
- * outside a host runtime has no `<HostRuntimeProvider>`; the client is
- * optional for the same reason.
+ * arms from. The directory row is read through the shared connection registry
+ * because a tile under test or a row outside a host runtime has no
+ * `<HostRuntimeProvider>`; the client is optional for the same reason.
  */
 export function useTeamEnvironmentOwnership(
   ownerUserId: string | null,

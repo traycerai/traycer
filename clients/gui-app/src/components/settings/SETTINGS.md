@@ -1016,16 +1016,23 @@ Account; the rest is the app itself.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
   account on mobile. Read through the window's own host, never
   through the picker. The list is headed **Signed-in sessions**, with "Browser,
-  desktop, CLI, extension, and host access for this account." A row's heading
-  is **This session** or **Session**. The client kind is an outline badge
-  (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**, **Host**, or
-  **Unknown client**), and a revoked row adds **Signed out**. The next line
+  desktop, CLI, extension, host, and sandbox access for this account." A row's
+  heading is **This session** or **Session**. The client kind is an outline
+  badge (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**,
+  **Host**, **Sandbox**, or **Unknown client**), and a revoked row adds
+  **Signed out**. The next line
   joins the display label, platform, **App** version and location with slashes,
   or reads **Session details unavailable** when none of those are present. The
   timeline is **Created** {relative} · **Last seen** {relative}, **Signed out**
   {relative}, or **Signing out**. The icon is decorative. **Sign out** is on
-  the row; **Sign out everywhere** is on the list. Above the list, **GitHub for
-  bots and sandboxes** shows the person's own linked GitHub login with
+  the row; **Sign out everywhere** is on the list. A **Sandbox** row is one of
+  the person's own sandboxes while it is awake: signing it out stops it, so its
+  row goes, and a sandbox in use stays awake and says so. Signing out
+  everywhere stops each of them first, one in use too, ending its running
+  work, which the verification dialog says, and signs out even when a stop
+  fails: a toast then names the sandboxes that may still be running, the
+  person's own that are only being created or waking among them. Above the
+  list, **GitHub for bots and sandboxes** shows the person's own linked GitHub login with
   **Unlink**, the same on every environment and only while they are linked.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
@@ -1120,18 +1127,18 @@ row has no known price, and **—** over **Billed by the hour while awake** when
 none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
 resuming or starting, not out of credits and not waiting for a machine. The
 strip, the **Awake** segment and the order all use it, and **Asleep** is every
-other row. The counts cover the whole list whatever the filter hides, so a
-hidden row still reads its host and publishes what it found
+other row. The counts cover the whole list whatever the filter hides, so every
+row publishes what its host last said
 (`stores/sandboxes/sandbox-row-facts-store.ts`). Kind and Started by are behind
 the Filter button.
 
 The list is paged in tens (`panels/sandboxes-list-page.ts`), with the pager
 drawn once there is a second page. Every row of the configuration stays mounted
 whatever the page and the filter: one that is not shown draws nothing, and keeps
-its host read, its unfinished action, its failure and its open dialog. A row the
-person is acting on (folded out, its menu or a dialog open, or an action not
-settled) keeps its place, and stays even when that action ends its match with
-the filter; the others sort and filter around it
+what its host last said, its unfinished action, its failure and its open dialog.
+A row the person is acting on (folded out, its menu or a dialog open, or an
+action not settled) keeps its place, and stays even when that action ends its
+match with the filter; the others sort and filter around it
 (`lib/sandboxes/sandbox-row-placement.ts`). It takes its sorted place once it is
 folded in and the action settles, and the person's own change of filter lets go
 of it at once. A new segment, filter or search opens page 1 with no row open,
@@ -1141,6 +1148,22 @@ filter, so a row that joins later does not move the person on. Changing page
 with the pager brings the top of the list into view. A link to a row clears the
 segment, the filter and the search, then goes to the row's page and folds it
 out. An Automations row that has not started yet is first on page 1.
+
+A row reads its host live only while it is in use: drawn with the list's tab
+selected, folded out, its menu or a dialog open, or an action not settled
+(`hooks/sandboxes/use-sandbox-row-host-read.ts`). Every other awake row takes
+turns (`lib/sandboxes/host-read-turns.ts`). Four hosts at a time are asked once
+for `host.status`, never for `environment.status`, which only a drawn row shows.
+Hosts with no answer yet go first, each as soon as a place is free, so the count
+under **Awake with nothing running** is soon complete. A host is asked again
+five minutes after its last turn, or later in a long list: its place then stays
+taken until its connection has closed, so these rows hold about four connections
+open. One that has not answered in 20 seconds gives its place up and is not
+counted as having nothing running. Between turns a row counts by its last
+answer, until its sandbox changes state; then it is asked again. The turns stop
+while the list is not on screen: the window hidden, another app tab in front, or
+**Setup** or **Defaults** selected. A resting sandbox is never read. The Destroy
+confirmation reads each sandbox it names itself.
 
 Whoever's role can edit the configuration, whatever computer the window is on,
 has a tick box on every row whose menu offers **Destroy**, awake ones included;
@@ -1298,29 +1321,54 @@ build, configuration read families use the pool requester's readiness,
 capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
 host-owned status, local values and retrospective evidence retain their target host.
-The MCP servers page (`environment-mcp-servers.tsx`) lists every server once
-from `environment.configuration.mcpServers.list`, under **Connected** or
-**Available**, with **Add custom** above the list. A connected catalogue
-service shows its mark, name, account, bots and **Disconnect**. One switched
-off stays under Connected and adds **Turn on** (`mcpServers.setEnabled`); a
-viewer sees Disabled. A signed-in Teams row adds **Add to a team**, which opens
-Microsoft Teams, beside Connect until the row is connected. After that press
-the page rereads the services on each return to the app until Teams is
-connected. It does the same while a GitHub account is suspended, but a Connect
+The Connectors page (`environment-mcp-servers.tsx`, id `mcp-servers`) is one
+list in two parts (`environment-connector-list.tsx`), with search and **Add
+custom** beside its title. **Your connectors** holds a row for everything
+connected, being connected, or added by hand. **Add a connector** holds a tile
+for every other service, filtered by category; a search looks through both parts
+and every category. The words and the order of the services are the dashboard's
+too, so they live in `protocol/src/environment/connector-list.ts`.
+A row is a mark, a name, one line on how it stands, and what can be done now; the
+rest is in its ⋯ menu, which is absent where it would hold nothing. Rows that
+need the person come first (`connector-list-model.ts`). Pressing a tile connects:
+the service becomes a row, and focus goes with it (`use-connector-focus.ts`) and
+back when it is cancelled, dismissed or disconnected.
+A row being connected (`connector-attempt.tsx`) says so under the name, beside
+**Having trouble?** (Open again, Copy link, Enter return code) and Cancel. Open
+again and Copy link give a new link for the same attempt. The row follows the
+browser by itself when the app gets the focus. A cancel that didn't go through
+says so and can only be cancelled again.
+**Tools** opens the switches in the row (`connector-tools-panel.tsx`), staged
+until **Save changes**. There is no shared Mixed switch. Reading never changes a
+toggle. Each provider keeps its existing cache and discovery polling.
+GitHub's row (`github-list-row.tsx`) has a line for each account, with that
+account's Tools and Disconnect in its own ⋯; GitHub's own ⋯ links the person's
+account or connects another one. A signed-in Teams row adds **Add to a team**,
+which opens Microsoft Teams, beside Reconnect until the row is connected. After
+that press the page rereads the services on each return to the app until Teams
+is connected. It does the same while a GitHub account is suspended, but a Connect
 view doesn't.
-Disconnect ends the sign-in; for a pasted credential, or a server that needs
-none, it asks first and then removes the server, or disconnects the whole
-service where its events are connected. A connector added by hand shows
-its transport and an Enabled switch, and Remove is a trash button that
-confirms. There is no Edit button and no Tools button. Opening a card stages
-one switch per tool until **Save changes**. Providers are named in the
-**Server details** line. There is no shared Mixed switch. Tool names on this
-page truncate, with the full name on hover; a provider tab's tool names still
-wrap. Reading never changes a toggle. Each provider keeps its existing cache
-and discovery polling.
-Add (`mcp-server-dialog.tsx`) writes `mcpServers.put@1.1`; a remote server's
-Secret is picked from the configuration's secrets or typed, and a command
-server is refused one. Remove asks first, naming where the server goes from,
+Disconnect asks first and ends the sign-in; for a pasted credential, or a server
+that needs none, it removes the server, or disconnects the whole service where
+its events are connected. Someone who can't change connectors sees tiles that
+can't be pressed, and Tools read-only. Tool names on this page truncate, with the
+full name on hover; a provider tab's tool names still wrap.
+Add and edit are one form (`mcp-server-dialog.tsx`). What it reads from a paste,
+what it shows and every word of it come from the protocol's
+`custom-connector-form.ts` and its neighbours, which the dashboard's form shares;
+`use-custom-connector-form.ts` joins them to the requests, the browser sign-in
+and the cursor. It asks authn how a new address signs in (`mcp-servers/check`)
+with the address alone, and tries a key only when the person presses Add or
+Save. A typed key, a header's value and the address are handed over once, at the
+send (`useSubmittedSecretInput`), and are in no mutation's variables. An edit
+reads only the names of what is saved (`mcp-servers/:id/sign-in`). A connector
+that signs in through the browser is saved first, without an item, and the form
+waits on the sign-in it started, with the buttons of its row
+(`connector-attempt.tsx`); a second Connect changes that same connector. An edit
+to Browser login only saves: its row then offers Connect. `ConnectorKeyDialog` is
+the same form with only the key, for a service that takes nothing else. What a
+form holds lives above its dialog, whose inside the app unmounts while the page
+is out of sight. Remove asks first, naming where the server goes from,
 and says whether its secret stays on Secrets (picked) or is deleted with it
 (added with the server, `credential.owned`).
 
@@ -1455,9 +1503,8 @@ variable". The one exception is the auto-mode policy file's own
 through the window's own host, and every `environment.secrets.*` call names its
 environment (`hooks/environment/use-addressed-environment.ts`): a team's id on
 its pages, Personal's own id on the Personal pick (from `environment.list`,
-`ownerKind: "user"`, the resolver Details shares), and the host's own only on a
-Local pick, so a host that has not moved its settings still reads Personal's. A
-read waits for Personal's id. Each row reads "STRIPE_KEY · Set · sent to api.stripe.com · added
+`ownerKind: "user"`, the resolver Details shares). A Local pick has none, so the
+page is the move's offer there (`environment/local-move-page.tsx`). A read waits for Personal's id. Each row reads "STRIPE_KEY · Set · sent to api.stripe.com · added
 by you 24 Oct" ("replaced by you" after a replacement, from the current version)
 with **Replace**, **Remove** and **Details**; Details holds **Verify**
 (`environment.secrets.verify` by id), the rotation, **Versions** (Undo, Restore
@@ -1471,8 +1518,8 @@ a secret, and the page
 has no subtitle, which would say it twice. A failed read shows only "Couldn't
 read Personal's secrets." with Retry, never the empty state. A team's empty
 state reads "Values and logins Acme's agents use, on its sandboxes without being
-seen." A removed secret keeps a row until it is destroyed (`list@1.1`'s
-`removed`): "Removing · no longer usable · waiting for dev-box to delete its
+seen." On the released form a removed secret keeps a row until it is destroyed
+(`list@1.1`'s `removed`): "Removing · no longer usable · waiting for dev-box to delete its
 copy · Retry", or "waiting for 2 hosts to delete their copies". A failed cleanup
 reads "dev-box couldn't delete its copy". Retry on the row, Secrets Details and
 the single-secret drawer uses Remove again on the current version. While host
@@ -1504,9 +1551,7 @@ a query or mutation, so it reaches no cache, and closing the dialog drops it. A
 refusal shows the host's words (`Connect to manage secrets.` when nothing was
 sent, with no session on this computer) or the `secretChangeRefusalLine` for a create refusal's code;
 `destination_unresolvable` reads "Couldn't reach <address>. Check the server
-address, then save again." On a team's host the page is the team line, no list;
-on a host whose version predates the page, "Update this host to use your secrets
-here." **Replace** (`environment.secrets.replaceValue`, compare-and-set on the
+address, then save again." **Replace** (`environment.secrets.replaceValue`, compare-and-set on the
 version the list showed; a stale answer asks to look again) carries the same
 custody sentence, and the row then reads the rotation
 (`environment.secrets.rotation`, polled every 3 s only while it moves): "New
@@ -1524,27 +1569,73 @@ leaves them without a credential; any that need one stop working until you pick
 another secret on MCP servers."), whose "MCP servers" opens that page
 (`secretUsedByLine`).
 
+**Secrets on computers.** While the capabilities answer says
+`environmentSecretsReachComputers` (`useSecretsReachComputers`), a secret that is
+one value also goes to the environment's computers, and the page's list says of
+each secret whether it does and which computers received it
+(`secrets/secret-computers.ts`). With the field
+missing or false, or no answer known, as after a failed read, nothing on the
+page speaks of computers and every sentence above stands. Turned on: the
+sentence under a value being saved or replaced ends "Programs on your computers
+can read it.", or a team's "Anyone who can run work on one of its computers can
+read it.", in both forms, unless the secret stays on sandboxes; for one not
+saved yet it goes on ", unless its name changes how programs run or where they
+send requests.", as the server keeps such a name from computers. A secret that
+stays says why, "Sandboxes only: this name changes how programs run or where
+they send requests.", on its row, or in the opened row of the environment form;
+Remove adds "Computers stop getting it. A program already running may still have
+it, so also replace it at the service it belongs to." and "2 computers have
+received this value: studio and build-box.", which the leak steps name too; the
+empty and team texts name computers; and the page ends with a line on Cursor
+agents.
+
+**Removing a member lists computers.** While the server gives secrets to
+computers (`useEnvironmentSecretsReachComputersOnceRead`), the removal's preview
+(`members/remove-preview.tsx`) gets one more row, "Computers Priya gave", with
+"None." when there are none, and under "Not known who gave these" every team
+computer whose giver isn't known (`members/removal-computers.tsx`). Each has
+"Claim this computer", which asks first, in the dialog of the Computers list
+below the members (`team/team-computer-claim-dialog.tsx`); a claim reads the
+preview again and removes nobody. "Can't be recalled" then also names the
+secrets those computers got. The preview keeps loading, with Remove off, until
+that answer is in or has failed. With the switch off, an older service, or someone
+who never joined, the preview has its three rows as before. The preview asks
+for the computers in its query (`include=computers`), as an older service
+refuses a body key it doesn't know.
+
 **What Secrets asks for.** One list answers every reader of
 `environment.secrets.list` (`clients/shared/environment/configuration-secrets.ts`).
 It leaves out who holds each secret and each removal's per-host progress
-(`omit=holders,removal_targets`), and adds failed cleanups and value dates
-(`include=cleanup_failure,version_dates`); the access read asks
-`include=access&omit=holders,removed`. An older server ignores a name it doesn't
-know and answers in full, and the page draws the same from both. Where the
-environment takes keys by name and value, no live row reads its versions and no
-closed removed row polls; only a fixed key asks for more, the connector servers,
-in one read the page shares. Replace compares against the list's
-`currentVersionId`, a fixed key is dated by `currentVersionCreatedAt`, else
-`updatedAt`, and Remove reads the key's versions as its panel opens, to pin the
-value it confirms. The released form, which also draws when the capabilities
-read fails, still reads every row's versions. Removed keys are drawn from the
-list and counted in hosts by `removal.targetCounts`, else by `targets`. Opening
-one reads its versions, polled while it stays open, for the names of the
-sandboxes still holding a copy; until that read answers, the row keeps the
-list's count. A write's re-read starts at the server's answer, and the form or
+(`omit=holders,removal_targets`), and adds each key's type and limits, failed
+cleanups, what computers get of each secret and value dates
+(`include=access,cleanup_failure,computers,version_dates`). An older server ignores a name it doesn't know and answers in full, and the page
+draws the same from both. A second read of the limits alone
+(`include=access&omit=holders,removed`) starts when Domain limits opens, or when
+a delivery failed and its Retry needs the newest ones; the answer with the
+higher `accessRevision` counts.
+
+The page opens once. It shows one loading state until the list and the
+environment's capabilities have both answered, then every row in its final
+form. A read that fails, or has not answered within 15 s, shows the failure with
+Retry instead. The released form draws only for an environment whose server
+answered that it doesn't take keys by name and value, and for a computer that
+keeps its own secrets; a failed capabilities read never brings it up. The form
+is chosen once a visit, so a later answer never replaces the page under a
+draft.
+
+Where the environment takes keys by name and value, no live row reads its
+versions, and only a fixed key asks for more, the connector servers, in one read
+the page shares. Replace compares against the list's `currentVersionId`, a fixed
+key is dated by `currentVersionCreatedAt`, else `updatedAt`, and Remove reads
+the key's versions as its panel opens, to pin the value it confirms. A removed
+key leaves the page, and its name is free again; the server finishes its cleanup
+unseen. The released form still reads every row's versions.
+
+A write's re-read starts at the server's answer, and the form or
 panel moves on at that answer too, refused or not: the hand-over to the
-computers is started beside it and never waited for. Only Retry cleanup waits
-for it, since the computers' own copies are what it clears. A Remove or an Add whose
+computers is started beside it and never waited for. Only a Retry cleanup that
+went through waits for it, since the computers' own copies are what it clears. A
+Remove or an Add whose
 answer was lost asks the list once (`useSecretsListNow`) and goes by the newest
 list the page then has: reads are ordered by when they were asked, so an earlier
 one never replaces a later one, whichever answers last. A key gone from it, or
@@ -1558,30 +1649,46 @@ confirm STRIPE_KEY was saved. Try again." Any other change left unanswered reads
 
 **Removing several secrets.** Where the environment takes keys by name and value
 and its capabilities answer `bulkRemove` (asked with
-`include=enabled,bulk_remove`), a person who may change keys selects rows and
+`include=enabled,bulk_remove,computers`), a person who may change keys selects rows and
 removes them together (`secrets/use-secrets-selection.ts`,
-`secrets/use-secrets-remove.ts`). Anywhere else the page draws no box. A row's
-box is disabled while its mode is unknown, one of its writes is in flight, it is
-being removed, or GitHub manages the key. Select all sits beside Add secret. The
-bar ("3 selected", Clear, Remove 3 secrets) comes after the list and sticks to
-the foot of the scroller, so no row moves for it. The selection is the page's
-own: it drops keys the list no longer names, survives a failed read, and ends
-with the page or with the right to change keys. One confirmation names the keys
-under the cost of each type, and the connectors that use any; what it names and
-the versions it sends are fixed as it opens. It sends `POST …/secrets/remove`,
-at most `bulkRemove.max` keys to a request, the next only once the list has been
-read after one that may have landed. A confirmed run finishes: leaving the page
-neither stops it nor drops a request not sent yet, and the environment takes no
-second run meanwhile. The run and what it left are the window's, by environment
-and for one sign-in (`secrets-remove-runs-store.ts`), so the page opened again
-shows what staying would have, with no toast. A removed key leaves with the read
-after its request. One that stays is selected again with why under its row, or
-over its open panel: "Not removed: its value changed.", or what its own Remove
-would say. An accepted write of that key drops the line. A lost answer reads the
-list too: a key it still names reads "Couldn't confirm STRIPE_KEY was removed.
-Try again.", and one gone from it leaves the selection. Only a row the list drew
-can be selected, so a key is never taken for removed by a list that never named
-it. Focus goes from the bar to Select all, else to the first row left.
+`secrets/use-secrets-remove.ts`). Anywhere else the page draws no box and keeps
+no place for one.
+
+At rest a row's box (`controls/selection-checkbox.tsx`) shows under the
+pointer, on keyboard focus, or while it is ticked, in a place kept for it, so no
+row moves. Select, beside Add secret, starts selecting; so does ticking a box,
+and on touch Select is the only way in. While selecting, every box shows,
+fainter on a row that can't be removed; a press anywhere on a row's line ticks
+or unticks it instead of opening it, "⋯" still opens its menu, and the header
+holds Select all and Cancel in place of Select and Add secret. A row can't be
+removed while its mode is unknown, one of its writes is in flight, it is being
+removed, or GitHub manages the key.
+
+Selecting ends with Cancel, the bar's Clear, a confirmed Remove that took every
+selected key, an emptied list, the page, or the right to change keys. A selected
+key the Remove did not take, as while one of its writes is in flight, stays
+selected. Unticking the last key stays in it, and Escape does nothing. The bar
+("3 selected", Clear, Remove 3 secrets) comes after the list and sticks to the
+foot of the scroller, so no row moves for it. The selection drops keys the list
+no longer names and survives a failed read.
+
+One confirmation names the keys under the cost of each type, and the connectors
+that use any; what it names and the versions it sends are fixed as it opens. It
+sends `POST …/secrets/remove`, at most `bulkRemove.max` keys to a request, the
+next only once the list has been read after one that may have landed. A
+confirmed run finishes: leaving the page neither stops it nor drops a request
+not sent yet, and the environment takes no second run meanwhile. The run and
+what it left are the window's, by environment and for one sign-in
+(`secrets-remove-runs-store.ts`), so the page opened again shows what staying
+would have, with no toast. A removed key leaves with the read after its request.
+One that stays is selected again, which starts selecting again, with why under
+its row, or over its open panel: "Not removed: its value changed.", or what its
+own Remove would say. An accepted write of that key drops the line. A lost
+answer reads the list too: a key it still names reads "Couldn't confirm
+STRIPE_KEY was removed. Try again.", and one gone from it leaves the selection.
+Only a row the list drew can be selected, so a key is never taken for removed by
+a list that never named it. Focus goes from the bar to the header's Select or
+Select all, else to the first row left.
 
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped
@@ -1737,7 +1844,9 @@ hosts** action opens Settings for the displayed host. Settings remembers
 recent choices separately for each configuration. Each shortlist can use
 the last three explicitly accepted host IDs for that scope in this signed-in
 window. A default, a recovery fallback and a cancelled choice contribute
-nothing to history. The tour keeps its history for the current visit and
+nothing to history. The current and recent hosts decide which rows a
+shortlist holds, never their order: hosts in the task, this computer, other
+computers by name, then sandboxes by name. The tour keeps its history for the current visit and
 shows the selected host's name alone when it is the sole known choice.
 
 Where Settings is available, **Manage hosts…** in the account menu opens
@@ -2767,9 +2876,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     Then **`Side tab view`** (`arrangement.sideTabView`: Tabs only, the default, or Tabs, bots and threads), drawn as two pictures of the list from the real rows and the sample agents.
     `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this." - and `Side tab view` while they sit at the top - "Set Placement to Left or Right to use this."; each stored value is kept.
     `Side tab view` is the one Tabs row the installed mobile app draws, and it is live in the phone layout whatever Placement is: that layout always lists its tasks at a side.
-    Tabs, bots and threads lists a task's live bots and threads under its row wherever a list has room: the desktop's expanded task list (every open task) and its split pairs, and the phone layout's strip. A worker is never listed, its bot or thread shows its state.
+    Tabs, bots and threads lists a task's live bots and threads under its row wherever a list has room: the desktop's expanded task list (every open task) and its split pairs, and the phone layout's task history (the task on screen lists them all, another open task those waiting on the person). A worker is never listed, its bot or thread shows its state.
     The collapsed rail groups its tiles in sections and nests nothing.
-    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
+    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
     Composer opens with **`Toolbar style`** (`model.toolbarStyle`, Flat or Bordered, drawn as the real buttons): it styles every toolbar button, so it is an area row rather than a detail of the Model region it is stored on (C3).
     Usage and resources opens with **`Status bar on small screens`** where the phone layout is drawn (see Responsive Behavior).
@@ -5055,7 +5164,13 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       even if the independent `autoJudge.set` line cannot save an effort and
       hides the footer. Below the `get` effort line it makes no effort claim.
       The rail commits only a provider that can run here. One that cannot
-      shows its sign-in or install steps and saves nothing.
+      shows its sign-in or install steps and saves nothing. A provider the
+      host never judges on (`canJudge: false` on its `agent.gui.listHarnesses`
+      row) is not listed at all: no rail entry, no models in a search
+      (`listsHarness` on the picker's `embedding`, `harnessCanJudge`). A judge
+      already stored on it keeps its face and gets the amber
+      `unsupported-harness` line, and as a last pick it reads "Can't judge
+      here" and opens the picker.
       - **Its effort footer is the judge's Effort control** (`withReasoning`
         on while the host's negotiated `autoJudge.set` is `1.3` or later,
         `autoJudgeSetStoresReasoningEffort`, AND the seed is the pick on
@@ -5170,10 +5285,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       none. `last` can run when `judgeWarningCause` over it, with
       `blocked: null`, finds nothing. Two findings that check cannot make
       before a save, and the save's echo corrects both in one round trip with
-      its amber line: the host's own `unsupported-harness` verdict, which the
-      host computes only for the stored selection; and a model the machine
-      no longer offers, known only once that provider's models load, which
-      the card does not wait on before it can be clicked.
+      its amber line: the `unsupported-harness` verdict of a host too old to
+      send `canJudge`, computed only for the stored selection; and a model the
+      machine no longer offers, known only once that provider's models load,
+      which the card does not wait on before it can be clicked.
       - A host that cannot store a selection (`autoJudge.set` unsupported,
         said in one line) shows its row's face at full opacity, inert, with
         the picker disabled.
@@ -5668,8 +5783,8 @@ min`): "The judge didn't finish in time, so it's asking you instead."
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a
-  Local row, as for MCP servers, Skills and Sandboxes, the page stays in the
-  rail and shows the move's offer instead (`environment/local-move-page.tsx`):
+  Local row, as for Sandboxes and Secrets, the page shows the move's offer
+  instead (`environment/local-move-page.tsx`):
   one line on what the page gives, one on what moving adds, and Move to
   Personal, which opens the move sheet. Later storage rows go here too.
   - **The storage policy** (`panels/storage-policy-section.tsx`,
@@ -6452,7 +6567,13 @@ set-state-in-effect` forbids the effect form, and an effect would also
   The read-only list shows live secret names and their declared variables,
   excluding provider keys and removals. Applied variables come from that
   host's report in the same environment. Neither list shows values or grants
-  access. Costs holds the awake rate and the storage rate and, for a
+  access. While the server gives secrets to computers
+  (`useEnvironmentSecretsReachComputers`), a computer whose report has
+  `computerSecrets` no longer says "Viewing these names doesn’t grant this host
+  access.", and each secret it doesn't have says why: "Not on this computer: too
+  long.", or the Secrets page's "Sandboxes only: …". An older host keeps the
+  line, and so does a computer that holds no secrets and names none it lacks.
+  Costs holds the awake rate and the storage rate and, for a
   personal sandbox, today's charge
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.
@@ -7733,7 +7854,7 @@ level`, `Host log level` and the host's log tails described the selected host.
     computation, e.g. reasoning tokens/cache-savings multiple render only
     when the known sum is actually positive); and a Model/Day toggle on the
     harness/model breakdown table (`buildUsageDayBreakdownRows` folds the
-    same buckets by day instead). A window-wide note ("Excludes N turns with
+    same buckets by day instead). A window-wide note ("Leaves out N turns with
     no usage reported") appears under the stat tiles whenever
     `usageCompletenessBreakdown.absent > 0` - those turns still contribute
     silent zeros to every token sum, which would otherwise misread as "no

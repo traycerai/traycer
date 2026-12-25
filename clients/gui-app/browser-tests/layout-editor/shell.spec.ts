@@ -1064,6 +1064,7 @@ interface StripTopRead {
   /** The rail's divider and Home's tile, drawn while Home is; `null` otherwise. */
   readonly divider: Box | null;
   readonly home: Box | null;
+  readonly tracy: Box | null;
   /** The expanded list's controls: each one in the row (or the band) that holds it. */
   readonly controls: ReadonlyArray<{
     readonly name: string;
@@ -1145,6 +1146,7 @@ const STRIP_TOP_PROBE = `(() => {
     history: box(q('[data-testid="history-button"]')),
     divider: box(q('[data-testid="side-strip-rail-divider"]')),
     home: box(q('[data-testid="tab-home"]')),
+    tracy: box(q('[data-testid="tab-tracy"]')),
     controls,
     holders,
     // The list's own items - a tile, a split pair, a group's column - as the
@@ -1309,6 +1311,7 @@ function rhythmProblems(read: StripTopRead): string[] {
   }
   const rhythm = [
     read.home === null ? read.history : read.home,
+    read.tracy,
     ...read.items,
   ].filter((rect): rect is Box => rect !== null);
   const itemGaps = rhythm

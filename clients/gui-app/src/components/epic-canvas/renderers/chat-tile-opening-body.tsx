@@ -29,6 +29,7 @@ import {
   useIsCourierChat,
 } from "@/components/courier/use-courier-chat";
 import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
+import { SandboxReadyLineRoom } from "@/components/composer/sandbox-setup-line";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ChatDockWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
@@ -38,6 +39,7 @@ import {
   useChatTileOpening,
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -54,6 +56,7 @@ import {
   type OpeningRows,
 } from "@/stores/chats/rendered-messages";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 const NO_LABELS = new Map<string, never>();
 const selectNoTurn = (): void => undefined;
@@ -73,9 +76,18 @@ export function OpeningChatTranscript(props: {
 }): ReactNode {
   const owner = use(RestoredComposerContext);
   const opening = useChatTileOpening(props.chat, true);
+  const { chatId } = props.chat;
+  const waitedForSandbox = usePendingSandboxSendStore((state) =>
+    Object.values(state.sends).some(
+      (send) =>
+        send.delivery?.chatId === chatId ||
+        send.dispatch?.input.chatId === chatId,
+    ),
+  );
   return (
     <OpeningTranscript
       {...props}
+      top={waitedForSandbox ? <SandboxReadyLineRoom /> : null}
       opening={opening?.rows ?? null}
       dock={owner?.dock ?? null}
       dockRows={owner?.dockRows ?? null}
@@ -98,12 +110,14 @@ export function OpeningTranscript(props: {
   /** What to draw of the chat, or `null` to draw nothing. */
   readonly opening: OpeningRows | null;
   readonly liveDrawn: boolean;
+  /** What stands above the messages, at the top of the tile. */
+  readonly top: ReactNode;
   /** The box's dock, whose height the list keeps clear under its last row. */
   readonly dock: HTMLDivElement | null;
   /** Where in the dock the working line stands on the box. */
   readonly dockRows: HTMLDivElement | null;
 }): ReactNode {
-  const { chat, opening, liveDrawn, dock, dockRows } = props;
+  const { chat, opening, liveDrawn, top, dock, dockRows } = props;
   const courierSkin = useCourierChatSkin(chat.chatId);
   // The follow-ups the chat's queue lists are drawn in the dock, not here.
   const queued = useMemo(
@@ -172,6 +186,7 @@ export function OpeningTranscript(props: {
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex h-full min-h-0 flex-col">
+        {top}
         <div
           data-chat-pane=""
           className="relative flex min-h-0 flex-1 flex-col [anchor-name:--restored-chat-pane] [container-type:size]"
@@ -269,6 +284,7 @@ export function OpeningWorkspaceControls(props: {
   const { chat, viewTabId } = props;
   const binding = useOpeningBinding(chat, true);
   const inFlightWorktreeIntent = useOpeningWorktreeIntent(chat, true);
+  const assistantTask = useIsAssistantTask(chat.epicId);
   return (
     <ChatDockWorkspaceControls
       hostWorkspaceSelector={
@@ -293,6 +309,7 @@ export function OpeningWorkspaceControls(props: {
               onBindingCommitted: null,
               onMoveToHost: null,
               readOnly: false,
+              folderless: assistantTask,
             }}
           />
         </div>

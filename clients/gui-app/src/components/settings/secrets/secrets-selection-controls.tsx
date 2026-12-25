@@ -1,17 +1,85 @@
 import { useState, type ReactNode } from "react";
-import { Trash2, X } from "lucide-react";
+import { ListChecks, Trash2, X } from "lucide-react";
+import {
+  secretComputersOf,
+  useSecretComputersView,
+} from "@/components/settings/secrets/secret-computers";
 import type { SecretsRemoval } from "@/components/settings/secrets/use-secrets-remove";
 import type { SecretsSelection } from "@/components/settings/secrets/use-secrets-selection";
+import { ignoreHeldEnter } from "@/components/settings/secrets/use-secret-value-draft";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
 import {
+  secretsRemoveComputersLines,
   secretsRemoveConnectorsLine,
   secretsRemoveImpactLine,
   secretsRemoveLabel,
   secretsRemoveTitle,
 } from "@/lib/sandboxes/secrets-page-copy";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
+
+/**
+ * The header's part of the selection: Select, and while the list is being
+ * selected from, Select all and Cancel in its place. A press replaces the
+ * button under it, and the focus goes to its replacement, so each one ignores
+ * an Enter still held from that press.
+ */
+export function SecretsSelectionHeader(props: {
+  readonly selecting: boolean;
+  readonly selectableCount: number;
+  readonly selectedCount: number;
+  readonly onStart: () => void;
+  readonly onToggleAll: () => void;
+  readonly onEnd: () => void;
+}): ReactNode {
+  const { selectableCount, selectedCount } = props;
+  const allSelected = selectableCount > 0 && selectedCount === selectableCount;
+  return (
+    <div data-selection-controls="" className="flex items-center gap-1">
+      {props.selecting ? (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={selectableCount === 0}
+            onClick={props.onToggleAll}
+            onKeyDown={ignoreHeldEnter}
+            data-testid="secrets-select-all"
+          >
+            {allSelected ? "Deselect all" : "Select all"}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={props.onEnd}
+            onKeyDown={ignoreHeldEnter}
+            data-testid="secrets-select-cancel"
+          >
+            <X aria-hidden />
+            Cancel
+          </Button>
+        </>
+      ) : (
+        <Button
+          type="button"
+          variant="muted"
+          size="sm"
+          aria-label="Select secrets"
+          disabled={selectableCount === 0}
+          onClick={props.onStart}
+          onKeyDown={ignoreHeldEnter}
+          data-testid="secrets-select"
+        >
+          <ListChecks className="size-4" aria-hidden />
+          Select
+        </Button>
+      )}
+    </div>
+  );
+}
 
 /**
  * Over the selected secrets. It comes after the list and sticks to the bottom
@@ -101,6 +169,10 @@ function SecretsRemoveDialog(props: {
     true,
   );
   const usedBy = secretsRemoveConnectorsLine(servers, secrets.length);
+  const view = useSecretComputersView();
+  const computersLines = secretsRemoveComputersLines(
+    secrets.map(({ secretId }) => secretComputersOf(view, secretId)),
+  );
   const costs = MODES.map((mode) => {
     const lost = secrets.filter((secret) => secret.mode === mode);
     return {
@@ -129,7 +201,9 @@ function SecretsRemoveDialog(props: {
       }}
       onConfirm={props.onConfirm}
     >
-      {secrets.length === 1 && usedBy === null ? null : (
+      {secrets.length === 1 &&
+      usedBy === null &&
+      computersLines.length === 0 ? null : (
         <div className="flex flex-col gap-2 px-5 pb-5">
           {costs.map(({ mode, lost, line }, index) => (
             <div key={mode} className="flex flex-col gap-2">
@@ -139,6 +213,15 @@ function SecretsRemoveDialog(props: {
               {/* The title names one secret alone. */}
               {secrets.length === 1 ? null : <RemovedNames secrets={lost} />}
             </div>
+          ))}
+          {computersLines.map((line) => (
+            <p
+              key={line}
+              className="text-ui-xs wrap-anywhere text-muted-foreground"
+              data-testid="secrets-remove-computers"
+            >
+              {line}
+            </p>
           ))}
           {usedBy === null ? null : (
             <p
@@ -178,7 +261,7 @@ export function SecretsSelectionActions(props: {
         <SecretsSelectionBar
           count={selection.selectedCount}
           waiting={selection.removing.size > 0}
-          onClear={selection.clear}
+          onClear={selection.end}
           onRemove={(button) => {
             setOpener(button);
             selection.ask();

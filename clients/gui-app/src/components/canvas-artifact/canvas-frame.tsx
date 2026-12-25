@@ -4,13 +4,17 @@ import type { CommentedNote, PlacedNote } from "./canvas-model";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { CanvasNodeContext } from "./canvas-node-context";
 import {
+  use,
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
+  useId,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
 import { UnreachablePageStandIn } from "@/components/html-artifact/artifact-pages-frame";
 import {
   SandboxFrame,
@@ -38,12 +42,16 @@ export interface CanvasFrameEvents {
   /** A wheel gesture the playing board could not scroll by, handed over as a
    * canvas pan. */
   readonly onPan?: (gesture: CanvasPanGesture) => void;
+  /** A search in the full view board stepped to a hit at this height on screen. */
+  readonly onHitShown?: (clientY: number) => void;
   readonly commentsEnabled?: boolean;
   readonly onCanvasView?: (view: CanvasCommentView | null) => void;
   /** Asked before comment mode ends. It settles an unsent comment the way
    * Escape does and drops what was picked while commenting; false keeps the
    * mode on, holding the comment the person chose to keep. */
   readonly onLeaveCommentMode?: () => boolean;
+  /** Whether a board element picked in this view is still to be let go. */
+  readonly holdsElement?: () => boolean;
   /** A comment-mode click outside the boards: its screen spot for the
    * composer, the canvas-space point on the page the pin is stored at, and
    * the drawn item under it, or null on blank canvas. */
@@ -328,6 +336,39 @@ export function CanvasBoardFrame({
     },
     [events, path, onError, remountEpoch],
   );
+  const finder = use(TilePageFindContext)?.adapter;
+  const frameId = useId();
+  // A tall board's frame does not scroll, the canvas scrolls around it.
+  const onHitShown = useEffectEvent((shownAt: number) => {
+    const frame = frameRef.current;
+    if (frame === null) return;
+    const bounds = frame.getBoundingClientRect();
+    events?.onHitShown?.(
+      bounds.top + (shownAt * bounds.height) / frame.clientHeight,
+    );
+  });
+  // Hands the page of a board in full view to the tile's find bar, again at
+  // each change of its status. A ref and not state: a board that loads on the
+  // overview is not drawn again for a search it has no part in.
+  const updateSearchedPage = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (finder === undefined || !fullscreen) return;
+    let letGo: (() => void) | null = null;
+    const update = (): void => {
+      letGo?.();
+      const bridge = bridgeRef.current;
+      letGo =
+        bridge?.status === "ready"
+          ? finder.showPage(bridge, frameId, onHitShown)
+          : null;
+    };
+    update();
+    updateSearchedPage.current = update;
+    return () => {
+      updateSearchedPage.current = null;
+      letGo?.();
+    };
+  }, [finder, frameId, fullscreen]);
   const onStatus = useCallback(
     (status: SandboxStatus) => {
       if (status === "ready") {
@@ -336,6 +377,7 @@ export function CanvasBoardFrame({
         navigate();
       }
       if (status === "crashed") setCrashed(true);
+      updateSearchedPage.current?.();
       events?.onStatus(path, status);
     },
     [events, path, mode, covered, navigate],

@@ -2,9 +2,7 @@ import { useCallback } from "react";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
-import { courierPeerName } from "@/components/courier/courier-bot-exchanges";
-import { chatRow } from "@/components/task-bots/chat-rows";
+import { courierPeerNameIn } from "@/components/courier/courier-peer-name";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
 
@@ -36,15 +34,7 @@ export function useOpenAgentConversation(): (input: {
   );
 }
 
-/** A chat's name in its task, as a line names it (`courierPeerName`). */
 function chatName(epicId: string, chatId: string): string {
   const handle = getOpenEpicRegistry().peek(epicId);
-  if (handle === null) return courierPeerName(chatId, "", "bot");
-  const state = handle.store.getState();
-  const kind = chatTitleKindIn(state, chatId) === "thread" ? "thread" : "bot";
-  return courierPeerName(
-    chatId,
-    chatRow(state.chats.byId, chatId)?.title ?? "",
-    kind,
-  );
+  return courierPeerNameIn(handle?.store.getState() ?? null, chatId);
 }

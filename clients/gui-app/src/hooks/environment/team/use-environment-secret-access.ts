@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   queryOptions,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -15,12 +16,14 @@ import {
 } from "@traycer-clients/shared/environment/configuration-secrets-broker";
 import {
   replaceSecretValue,
+  secretAccessOf,
   type AuthnSecretsReplaceValueResponse,
+  type ListedSecret,
+  type ListedSecretAccess,
   type SecretsList,
 } from "@traycer-clients/shared/environment/configuration-secrets";
 import type {
   SandboxSecretAccessConflict,
-  SandboxSecretAccessMode,
   SandboxSecretDelivery,
 } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import {
@@ -48,6 +51,7 @@ import {
   isManagedGithubSecret,
 } from "@/components/settings/secrets/listed-secrets";
 import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
+import type { AddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
@@ -58,6 +62,7 @@ import { SECRET_KEY_REMOVED_LINE } from "@/lib/sandboxes/secret-change-refusal-c
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import type { SentSecretCreate } from "@/lib/environment/secret-creates-in-doubt";
+import { knownRevision, noteStored } from "@/lib/environment/revision-reads";
 import { askSecretsList } from "@/lib/environment/secrets-list-asks";
 import {
   environmentCloudHostError,
@@ -76,12 +81,8 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-/** A row's access as the list's `include=access` read gives it. */
-export interface SecretAccessFields {
-  readonly accessMode: SandboxSecretAccessMode;
-  readonly destinationPatterns: readonly string[];
-  readonly accessRevision: number;
-}
+/** A key's access, as the list or the access read gives it. */
+export type SecretAccessFields = ListedSecretAccess;
 
 interface SecretValueCreateInput {
   readonly name: string;
@@ -157,10 +158,6 @@ async function refusedWhenInvalid<T>(
   }
 }
 
-/**
- * Only a row with all three access fields is covered. An older server that
- * ignores `include=access` answers bare rows, whose mode stays unknown.
- */
 async function readAccessFields(
   cloud: EnvironmentCloud,
   environmentId: string,
@@ -168,23 +165,13 @@ async function readAccessFields(
   const list = await listSecrets(cloud, environmentId);
   const covered = new Map<string, SecretAccessFields>();
   for (const row of list.secrets) {
-    if (
-      row.accessMode === undefined ||
-      row.destinationPatterns === undefined ||
-      row.accessRevision === undefined
-    ) {
-      continue;
-    }
-    covered.set(row.id, {
-      accessMode: row.accessMode,
-      destinationPatterns: row.destinationPatterns,
-      accessRevision: row.accessRevision,
-    });
+    const access = secretAccessOf(row);
+    if (access !== null) covered.set(row.id, access);
   }
   return covered;
 }
 
-interface SecretsCloudRead<T> {
+export interface SecretsCloudRead<T> {
   readonly query: UseQueryResult<T, HostRpcError>;
   /** The environment the read names, `null` until one is named. */
   readonly environmentId: string | null;
@@ -206,7 +193,8 @@ function secretsCloudQueryKey(
 }
 
 function useSecretsCloudQuery<T>(input: {
-  readonly client: HostClient<HostRpcRegistry>;
+  /** The environment asked about; `resolved` is false while it is not known. */
+  readonly environment: AddressedEnvironment;
   readonly keyOf: (
     environmentId: string,
     viewerId: string,
@@ -220,9 +208,7 @@ function useSecretsCloudQuery<T>(input: {
   readonly enabled: boolean;
 }): SecretsCloudRead<T> {
   const queryClient = useQueryClient();
-  const { environmentId, resolved } = useSecretsEnvironment(
-    usePoolTierHostClient(input.client),
-  );
+  const { environmentId, resolved } = input.environment;
   const auth = useHostBinding()?.auth ?? null;
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
@@ -260,25 +246,29 @@ function useSecretsCloudQuery<T>(input: {
   return { query, environmentId, naming: !resolved, canAsk };
 }
 
+/**
+ * The Secrets page's two forms. `released` is the one a server without keys by
+ * name and value has.
+ */
+export type SecretsForm = "released" | "environment";
+
 export interface EnvironmentSecretsWriter {
   /**
-   * The environment takes keys by name and value, by a read this session can
-   * still ask: a session that cannot ask takes no cached answer. A viewer
-   * learns it only from a server that says so whoever asks.
+   * The form the server has, by its last answer, kept through a failed
+   * refresh; `null` until it has answered. A computer that keeps its own
+   * secrets has no server to ask, and only the released form.
    */
-  readonly environmentKeys: boolean;
+  readonly form: SecretsForm | null;
+  /** The read that says which form failed, and no answer came before it. */
+  readonly formFailed: boolean;
+  /** Asks again which form the server has. Its identity changes with who asks. */
+  readonly refreshForm: () => void;
   /**
    * This viewer may change keys: the live role allows it and the server's
    * last answer did not refuse this viewer. A stale role that still reads as
    * an editor gets nothing the server refused.
    */
   readonly enabled: boolean;
-  /**
-   * No answer has arrived for this viewer and environment, and this session
-   * can ask for one: the environment is still being named, or the first read
-   * is in flight.
-   */
-  readonly waiting: boolean;
   /**
    * How many secrets one request may remove, by the last capabilities answer,
    * kept through a failed refresh; `null` where a server removes them one at
@@ -287,7 +277,7 @@ export interface EnvironmentSecretsWriter {
   readonly bulkRemoveMax: number | null;
 }
 
-interface SecretsCapabilities {
+export interface SecretsCapabilities {
   /** This read's answer; `null` from a server with no capabilities read. */
   readonly answer: SecretsCapabilitiesAnswer | null;
   /**
@@ -319,15 +309,24 @@ async function readCapabilities(
   return { answer, refused: previous?.refused === true };
 }
 
-function useSecretsCapabilitiesRead(
-  client: HostClient<HostRpcRegistry>,
+/** What this person may save in the environment, by its own answer. */
+export function useSecretsCapabilitiesOf(
+  environment: AddressedEnvironment,
 ): SecretsCloudRead<SecretsCapabilities> {
   return useSecretsCloudQuery({
-    client,
+    environment,
     keyOf: settingsDetailsQueryKeys.secretCapabilities,
     read: readCapabilities,
     enabled: true,
   });
+}
+
+function useSecretsCapabilitiesRead(
+  client: HostClient<HostRpcRegistry>,
+): SecretsCloudRead<SecretsCapabilities> {
+  return useSecretsCapabilitiesOf(
+    useSecretsEnvironment(usePoolTierHostClient(client)),
+  );
 }
 
 function bulkRemoveMaxOf(
@@ -336,30 +335,83 @@ function bulkRemoveMaxOf(
   return capabilities?.answer?.bulkRemove?.max ?? null;
 }
 
+function formOf(capabilities: SecretsCapabilities): SecretsForm {
+  const { answer } = capabilities;
+  return answer?.environmentSecretsWrite === true ||
+    answer?.environmentSecretsEnabled === true
+    ? "environment"
+    : "released";
+}
+
 /**
- * Only a capabilities read that succeeded turns the form on: a failed read,
- * or a failed refresh of a cached answer, keeps the released form, as does a
- * server with no capabilities read. The write gate is the server's last
- * explicit word on this viewer, whichever form was chosen.
+ * Only an answer names the form: a failed read says nothing about the server.
+ * The write gate is the server's last explicit word on this viewer, whichever
+ * form was chosen.
  */
 export function useEnvironmentSecretsWriter(
   client: HostClient<HostRpcRegistry>,
   canEdit: boolean,
 ): EnvironmentSecretsWriter {
-  const { query, canAsk, naming } = useSecretsCapabilitiesRead(client);
-  const answer =
-    canAsk && query.status === "success" ? query.data.answer : null;
+  const { query, environmentId, canAsk, naming } =
+    useSecretsCapabilitiesRead(client);
+  const { data, isError, refetch } = query;
+  const askable = canAsk && environmentId !== null;
+  const refreshForm = useCallback((): void => {
+    if (askable) void refetch();
+  }, [askable, refetch]);
+  const ownSecrets = environmentId === null && !naming;
+  const answered = data === undefined ? null : formOf(data);
   return {
-    environmentKeys:
-      answer?.environmentSecretsWrite === true ||
-      answer?.environmentSecretsEnabled === true,
-    enabled: canEdit && !(canAsk && query.data?.refused === true),
-    waiting:
-      canAsk &&
-      query.status === "pending" &&
-      (query.fetchStatus !== "idle" || naming),
-    bulkRemoveMax: canAsk ? bulkRemoveMaxOf(query.data) : null,
+    form: ownSecrets ? "released" : answered,
+    formFailed: data === undefined && isError,
+    refreshForm,
+    enabled: canEdit && data?.refused !== true,
+    bulkRemoveMax: canAsk ? bulkRemoveMaxOf(data) : null,
   };
+}
+
+/**
+ * Whether the server gives this environment's secrets to its computers: only
+ * once the capabilities answer says so. An answer that says nothing, as an
+ * older server's, a read still out and a failed one all say no. The last answer
+ * is kept through a failed refresh.
+ */
+export function useSecretsReachComputers(
+  client: HostClient<HostRpcRegistry>,
+): boolean {
+  return givesSecretsToComputers(useSecretsCapabilitiesRead(client));
+}
+
+/**
+ * {@link useSecretsReachComputers} for one environment, whichever the page is
+ * on. `null` asks nothing, and says no.
+ */
+export function useEnvironmentSecretsReachComputers(
+  environmentId: string | null,
+): boolean {
+  return givesSecretsToComputers(
+    useSecretsCapabilitiesOf({ environmentId, resolved: true }),
+  );
+}
+
+/**
+ * {@link useEnvironmentSecretsReachComputers} for a screen that must not settle
+ * before the answer: `null` while the first read is still out.
+ */
+export function useEnvironmentSecretsReachComputersOnceRead(
+  environmentId: string,
+): boolean | null {
+  const read = useSecretsCapabilitiesOf({ environmentId, resolved: true });
+  return read.query.isLoading ? null : givesSecretsToComputers(read);
+}
+
+export function givesSecretsToComputers({
+  query,
+  canAsk,
+}: SecretsCloudRead<SecretsCapabilities>): boolean {
+  return (
+    canAsk && query.data?.answer?.environmentSecretsReachComputers === true
+  );
 }
 
 /**
@@ -428,84 +480,98 @@ export function useSecretsMayWriteNow(): (
   );
 }
 
-interface EnvironmentSecretsForm {
-  /**
-   * Each key's access from the last read that succeeded, kept through a later
-   * failure because a key's mode never changes; `null` until a read succeeds.
-   * A key with no entry has no known mode.
-   */
-  readonly accessById: ReadonlyMap<string, SecretAccessFields> | null;
+interface EnvironmentSecretsAccess {
+  /** Null for a key whose access no read has named. */
+  readonly accessOf: (secret: ListedSecret) => SecretAccessFields | null;
   readonly accessFailed: boolean;
   /**
-   * A read is in flight or the latest one failed: limits and revisions may be
-   * stale, so Domain limits cannot be saved or retried until a read succeeds.
+   * The newest limits and revisions are still being read, or that read
+   * failed: Domain limits cannot be saved or retried until it succeeds.
    */
   readonly accessStale: boolean;
-  /** Asks nothing while the read is off. Its identity never changes. */
+  /** Reads the newest limits and revisions. */
   readonly refreshAccess: () => void;
 }
 
 /**
- * `listStamp` names the released list's ids and update stamps. When it moves
- * (a create through either form, a limits edit, a replace or a removal, here
- * or by another editor) the access read is asked again. A read remembers the
- * stamp it started under: one the list overtook while it ran (TanStack joins
- * a first read that has no data yet) is followed by one more read. The read
- * runs while `enabled`: the page chose this form.
+ * The access of the listed keys. The list carries it, so drawing a row needs
+ * no other read. Domain limits and a Retry are saved against the newest
+ * revision, which the list may be behind on: `refreshAccess` reads it, and
+ * from then on a write reads it again. Where the two differ, the higher
+ * revision is the later one.
  */
-export function useEnvironmentSecretsForm(
+export function useEnvironmentSecretsAccess(
   client: HostClient<HostRpcRegistry>,
-  enabled: boolean,
-  listStamp: string,
-): EnvironmentSecretsForm {
-  const queryClient = useQueryClient();
-  const latestStamp = useRef(listStamp);
-  const readStamp = useRef<string | null>(null);
-  const accessList = useSecretsCloudQuery({
-    client,
+): EnvironmentSecretsAccess {
+  const environment = useSecretsEnvironment(usePoolTierHostClient(client));
+  const { environmentId } = environment;
+  const [wantedIn, setWantedIn] = useState<string | null>(null);
+  const wanted = wantedIn !== null && wantedIn === environmentId;
+  const { query } = useSecretsCloudQuery({
+    environment,
     keyOf: settingsDetailsQueryKeys.secretAccessList,
-    read: (cloud, environmentId) => {
-      readStamp.current = latestStamp.current;
-      return readAccessFields(cloud, environmentId);
-    },
-    enabled,
+    read: readAccessFields,
+    enabled: wanted,
   });
-  const { environmentId, query: access } = accessList;
-  // A manual refetch overrides a disabled query, so the stamp effect checks
-  // `isEnabled` first.
-  const { refetch, isFetching, isEnabled } = access;
-  // Through the cache, which skips a read that is off, so that turning the
-  // read on does not move the page's Retry.
+  const { data, isError, isFetching, refetch } = query;
   const refreshAccess = useCallback((): void => {
-    if (environmentId === null) return;
-    void queryClient.refetchQueries({
-      queryKey: settingsDetailsQueryKeys.secretAccessListsOf(environmentId),
-      type: "active",
-    });
-  }, [queryClient, environmentId]);
-  useEffect(() => {
-    latestStamp.current = listStamp;
-    if (!isEnabled || isFetching || readStamp.current === listStamp) return;
-    // Recorded before asking, so an attempt that fails before its read
-    // starts cannot ask again for the same stamp.
-    readStamp.current = listStamp;
-    void refetch();
-  }, [isEnabled, isFetching, listStamp, refetch]);
+    setWantedIn(environmentId);
+    // Also for an answer still fresh from an earlier visit. A read under way is
+    // joined: a write starts a new one at its answer, so it is never older.
+    void refetch({ cancelRefetch: false });
+  }, [environmentId, refetch]);
   return {
-    accessById: access.data ?? null,
-    accessFailed: enabled && access.isError,
-    accessStale: access.isFetching || access.isError,
+    accessOf: (secret) => {
+      const listed = secret.access ?? null;
+      const read = data?.get(secret.secretId) ?? null;
+      if (listed === null || read === null) return listed ?? read;
+      return read.accessRevision > listed.accessRevision ? read : listed;
+    },
+    accessFailed: wanted && isError,
+    accessStale: wanted && (isFetching || isError),
     refreshAccess,
   };
 }
 
 /**
  * What an answer leaves to catch up on: a write, which the computers and the
- * list follow; a lost answer the list was already asked about, which the
- * computers and the access read follow; a conflict, which only the access
- * read follows; or nothing, when the answer proves nothing was written.
+ * list follow (`stored` when the answer proves this request made it); a lost
+ * answer the list was already asked about, which the computers and the access
+ * read follow; a conflict, which only the access read follows; or nothing, when
+ * the answer proves nothing was written.
  */
-type SecretWriteEffect = "wrote" | "listed" | "conflict" | "nothing";
+type SecretWriteEffect = "stored" | "wrote" | "listed" | "conflict" | "nothing";
+
+/** Starts the fresh reads and computer hand-over a secret write's answer calls for. */
+function finishSecretCloudWrite(args: {
+  readonly queryClient: QueryClient;
+  readonly handOver: (environmentId: string) => void;
+  readonly envId: string;
+  readonly effect: SecretWriteEffect;
+  readonly knownWhenSent: bigint | null;
+}): void {
+  const { queryClient, handOver, envId, effect, knownWhenSent } = args;
+  // The fresh reads start with the answer, so limits and Retry wait
+  // for the access read rather than send what the write replaced.
+  if (effect !== "nothing") {
+    void queryClient
+      .invalidateQueries({
+        queryKey: settingsDetailsQueryKeys.secretAccessListsOf(envId),
+      })
+      .catch(ignoreError);
+  }
+  if (effect === "stored") {
+    noteStored(queryClient, envId, knownWhenSent);
+  }
+  if (effect === "stored" || effect === "wrote") {
+    void invalidateEnvironmentReads(queryClient, SECRET_READS).catch(
+      ignoreError,
+    );
+  }
+  if (effect !== "nothing" && effect !== "conflict") {
+    handOver(envId);
+  }
+}
 
 /**
  * A Secrets press: its own sign-in and an `invalid` refusal as an outcome. The
@@ -566,6 +632,7 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
           const envId = requireEnvironmentId(input.environmentId);
           if (!mayWriteNow(envId)) throw new Error(input.failedText);
           const before = listNow.lastRead(envId);
+          const knownWhenSent = knownRevision(queryClient, envId);
           let effect: SecretWriteEffect = "wrote";
           try {
             const outcome = await refusedWhenInvalid(() =>
@@ -592,23 +659,13 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
               error,
             );
           } finally {
-            // The fresh reads start with the answer, so limits and Retry wait
-            // for the access read rather than send what the write replaced.
-            if (effect !== "nothing") {
-              void queryClient
-                .invalidateQueries({
-                  queryKey: settingsDetailsQueryKeys.secretAccessListsOf(envId),
-                })
-                .catch(ignoreError);
-            }
-            if (effect === "wrote") {
-              void invalidateEnvironmentReads(queryClient, SECRET_READS).catch(
-                ignoreError,
-              );
-            }
-            if (effect === "wrote" || effect === "listed") {
-              void handOver(envId).catch(ignoreError);
-            }
+            finishSecretCloudWrite({
+              queryClient,
+              handOver,
+              envId,
+              effect,
+              knownWhenSent,
+            });
           }
         },
       ),
@@ -629,7 +686,7 @@ export function useEnvironmentSecretValueCreateMutation(
     environmentId,
     mutationKey: settingsDetailsMutationKeys.secretValueCreate(),
     failedText: "Couldn't save this secret.",
-    effect: (outcome) => (outcome.kind === "created" ? "wrote" : "nothing"),
+    effect: (outcome) => (outcome.kind === "created" ? "stored" : "nothing"),
     settle: (envId, input, before, now) => {
       const saved = listNow.savedBy(envId, sentCreateOf(input), before, now);
       return saved === null
@@ -742,7 +799,7 @@ export function useEnvironmentSecretReplaceMutation(
     failedText: "Couldn't replace the value.",
     effect: (outcome) =>
       "outcome" in outcome && outcome.outcome === "accepted"
-        ? "wrote"
+        ? "stored"
         : "nothing",
     settle: null,
     write: async (cloud, envId, target: SecretReplaceTarget) => {

@@ -1,15 +1,19 @@
 /**
- * Text typed before the chat's host answers: discarded when access is refused,
- * not carried into a new window or out of an owned agent chat whose message
- * box closes, and kept mounted while its confirmed pane is hidden. Setup:
- * `chat-tile-startup-handoff-test-support.tsx`.
+ * Text typed before the chat's host answers, when no answer lets it be sent:
+ * stored as the chat's draft when access is refused, the chat moves to a new
+ * window, its message box closes or the window goes, and dropped when the
+ * account changed. What is typed after the box went is kept for the chat's own
+ * box. A confirmed editor stays mounted while its pane is hidden.
+ * Setup: `chat-tile-startup-handoff-test-support.tsx`.
  */
 import {
   address,
   answers,
   CHAT,
   ChatLowerDock,
+  clearSeenKeys,
   composerLocks,
+  composerText,
   draftStore,
   EPIC,
   harnessRow,
@@ -20,6 +24,8 @@ import {
   restoredPlacementAtPresentation,
   restoredPlacementUi,
   savedDraft,
+  savedText,
+  seen,
   setCommittedSettings,
   surfaceProps,
   Surfaces,
@@ -37,8 +43,14 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  type RenderResult,
+} from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
 
@@ -59,93 +71,275 @@ vi.mock("@/lib/windows/desktop-epic-ownership", async (importOriginal) => ({
 
 installChatTileStartupHandoffHooks();
 
+/** The restored chat's tile in its task tab, drawn as the app's shell draws it. */
+async function restoredRecord(): Promise<{
+  readonly recordId: string;
+  readonly RestoredRecord: () => ReactNode;
+}> {
+  const { StableTileSurfaceHost } =
+    await import("@/components/epic-canvas/surface-host/stable-tile-surface-host");
+  const { publishTileSurfaceEnvironment } =
+    await import("@/components/epic-canvas/surface-host/tile-surface-environment-registry");
+  const { buildSyntheticTileSurfaceEnvironment } =
+    await import("@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture");
+  const { SelectedRestoredChatDraftContext } =
+    await import("@/lib/composer/restored-chat-draft");
+  const { WindowsBridgeContext } =
+    await import("@/providers/windows-bridge-context");
+  const { pane } =
+    await import("@/stores/epics/canvas/__tests__/canvas-test-fixtures");
+  const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
+  const { useTabsStore } = await import("@/stores/tabs/store");
+
+  const { viewTabId, tileInstanceId } = TILE;
+  const hostId = RESTORED_BINDING.hostId;
+  useEpicCanvasStore.setState({
+    tabsById: {
+      [viewTabId]: { tabId: viewTabId, epicId: EPIC, name: "Task" },
+    },
+    canvasByTabId: {
+      [viewTabId]: {
+        root: pane("pane-1", [tileInstanceId]),
+        activePaneId: "pane-1",
+        tilesByInstanceId: {
+          [tileInstanceId]: {
+            id: CHAT,
+            instanceId: tileInstanceId,
+            type: "chat",
+            name: "Chat",
+            hostId,
+          },
+        },
+        sizesByGroupId: {},
+      },
+    },
+    openTabOrder: [viewTabId],
+    activeTabId: viewTabId,
+  });
+  const ref = { kind: "epic" as const, id: viewTabId };
+  useTabsStore.getState().ensurePresent(ref);
+  useTabsStore.getState().focusRef(ref);
+  const slot = buildSyntheticTileSurfaceEnvironment(tileInstanceId, {
+    identity: {
+      instanceId: tileInstanceId,
+      tileKind: "chat",
+      contentId: CHAT,
+      epicId: EPIC,
+      hostId,
+    },
+    placement: { epicId: EPIC, viewTabId, paneId: "pane-1", hostId },
+  });
+  publishTileSurfaceEnvironment({
+    ...slot,
+    services: { ...slot.services, openEpicHandle: null },
+  });
+  onTestFinished(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+  });
+  return {
+    recordId: `stable-tile-surface-record-${tileInstanceId}`,
+    RestoredRecord: () => (
+      <WindowsBridgeContext
+        value={{
+          bridge: null,
+          hasHydrated: true,
+          restoredChat: { tile: TILE, localHostId: hostId },
+        }}
+      >
+        <SelectedRestoredChatDraftContext value={RESTORED_BINDING}>
+          <StableTileSurfaceHost renderRecordBody={() => null} />
+        </SelectedRestoredChatDraftContext>
+      </WindowsBridgeContext>
+    ),
+  };
+}
+
 describe("text typed before the chat's host answers", () => {
-  it("discards window-local input when access is refused", async () => {
+  it("becomes the chat's draft when access is refused", async () => {
     const user = userEvent.setup();
     const view = render(restoredPlacementUi("pending", false, null));
     const editor = await screen.findByRole("textbox");
 
     await user.click(editor);
     await user.keyboard("unsent after refusal");
-    expect(editor.textContent).toContain("unsent after refusal");
+    expect(savedDraft()).toBeUndefined();
 
     view.rerender(restoredPlacementUi("refused", false, null));
 
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(savedDraft()).toBeUndefined();
-    expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
+    expect(savedText()).toContain("unsent after refusal");
+    expect(answers.authoredEdits).toEqual([address]);
     expect(answers.submitDraft).not.toHaveBeenCalled();
   });
 
-  it("moves a pending chat immediately, releases the source record and opens on the saved draft", async () => {
-    const { useEpicOpenInNewWindowFlow } =
-      await import("@/components/layout/hooks/use-epic-open-in-new-window");
-    const { StableTileSurfaceHost } =
-      await import("@/components/epic-canvas/surface-host/stable-tile-surface-host");
-    const { publishTileSurfaceEnvironment } =
-      await import("@/components/epic-canvas/surface-host/tile-surface-environment-registry");
-    const { buildSyntheticTileSurfaceEnvironment } =
-      await import("@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture");
-    const { SelectedRestoredChatDraftContext } =
-      await import("@/lib/composer/restored-chat-draft");
-    const { WindowsBridgeContext } =
-      await import("@/providers/windows-bridge-context");
-    const { pane } =
-      await import("@/stores/epics/canvas/__tests__/canvas-test-fixtures");
-    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
-    const { useTabsStore } = await import("@/stores/tabs/store");
+  it("becomes the chat's draft when the window goes", async () => {
+    const user = userEvent.setup();
+    render(restoredPlacementUi("pending", false, null));
+    await user.click(await screen.findByRole("textbox"));
+    await user.keyboard("typed before quitting");
+    expect(savedDraft()).toBeUndefined();
 
-    const { viewTabId, tileInstanceId } = TILE;
-    const hostId = RESTORED_BINDING.hostId;
-    useEpicCanvasStore.setState({
-      tabsById: {
-        [viewTabId]: { tabId: viewTabId, epicId: EPIC, name: "Task" },
-      },
-      canvasByTabId: {
-        [viewTabId]: {
-          root: pane("pane-1", [tileInstanceId]),
-          activePaneId: "pane-1",
-          tilesByInstanceId: {
-            [tileInstanceId]: {
-              id: CHAT,
-              instanceId: tileInstanceId,
-              type: "chat",
-              name: "Chat",
-              hostId,
-            },
-          },
-          sizesByGroupId: {},
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(savedText()).toContain("typed before quitting");
+    expect(answers.authoredEdits).toEqual([address]);
+  });
+
+  it("becomes the chat's draft before the app is told it may quit", async () => {
+    const asks: Array<(request: { requestId: string }) => void> = [];
+    const answered = Promise.withResolvers<string>();
+    Reflect.set(window, "runnerHost", {
+      appLifecycle: {
+        setUnsyncedEditsSnapshot: () => Promise.resolve(),
+        onQuitRequested: () => ({ dispose: () => undefined }),
+        respondToQuitRequest: () => Promise.resolve(),
+        onGetFreshUnsyncedSnapshot: (ask: (typeof asks)[number]) => {
+          asks.push(ask);
+          return { dispose: () => undefined };
+        },
+        respondFreshUnsyncedSnapshot: () => {
+          answered.resolve(savedText());
+          return Promise.resolve();
         },
       },
-      openTabOrder: [viewTabId],
-      activeTabId: viewTabId,
     });
-    const ref = { kind: "epic" as const, id: viewTabId };
-    useTabsStore.getState().ensurePresent(ref);
-    useTabsStore.getState().focusRef(ref);
-    const slot = buildSyntheticTileSurfaceEnvironment(tileInstanceId, {
-      identity: {
-        instanceId: tileInstanceId,
-        tileKind: "chat",
-        contentId: CHAT,
-        epicId: EPIC,
-        hostId,
-      },
-      placement: { epicId: EPIC, viewTabId, paneId: "pane-1", hostId },
+    onTestFinished(() => {
+      Reflect.deleteProperty(window, "runnerHost");
     });
-    publishTileSurfaceEnvironment({
-      ...slot,
-      services: { ...slot.services, openEpicHandle: null },
+    const { QuitInterceptBridge } =
+      await import("@/components/layout/bridges/quit-intercept-bridge");
+    const user = userEvent.setup();
+    render(
+      <>
+        {restoredPlacementUi("pending", false, null)}
+        <QuitInterceptBridge />
+      </>,
+    );
+    await user.click(await screen.findByRole("textbox"));
+    await user.keyboard("typed before quitting");
+    expect(savedDraft()).toBeUndefined();
+
+    act(() => {
+      for (const ask of asks) ask({ requestId: "quit-1" });
     });
 
+    expect(await answered.promise).toContain("typed before quitting");
+    expect(answers.authoredEdits).toEqual([address]);
+  });
+
+  it("is dropped when the account changed before the chat answered", async () => {
+    const mayKeep = vi.spyOn(RESTORED_BINDING, "mayKeep");
+    onTestFinished(() => mayKeep.mockRestore());
+    const user = userEvent.setup();
+    const view = render(restoredPlacementUi("pending", false, null));
+    await user.click(await screen.findByRole("textbox"));
+    await user.keyboard("another account's words");
+    mayKeep.mockReturnValue(false);
+
+    view.unmount();
+
+    expect(savedDraft()).toBeUndefined();
+    expect(answers.authoredEdits).toEqual([]);
+  });
+
+  it("goes on in the chat's own box after the chat's published copy took this box's place", async () => {
+    const { reportChatRemoteDeletionState } =
+      await import("@/components/epic-canvas/surface-host/remote-deleted-chat-registry");
+    const { recordId, RestoredRecord } = await restoredRecord();
+    onTestFinished(() => {
+      reportChatRemoteDeletionState(TILE.tileInstanceId, false);
+    });
+    const user = userEvent.setup();
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={0}>
+          <RestoredRecord />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await user.click(await screen.findByRole("textbox"));
+    await user.keyboard("abcdefghijklmnopq");
+    expect(savedDraft()).toBeUndefined();
+
+    act(() => {
+      reportChatRemoteDeletionState(TILE.tileInstanceId, true);
+    });
+    expect(screen.queryByTestId(recordId)).toBeNull();
+    expect(savedText()).toContain("abcdefghijklmnopq");
+    await user.keyboard("rstuvwxyz");
+
+    view.rerender(tileUi(TILE, true, undefined));
+    await waitFor(() =>
+      expect(composerText()).toBe("abcdefghijklmnopqrstuvwxyz"),
+    );
+    expect(savedText()).toContain("abcdefghijklmnopqrstuvwxyz");
+    expect(answers.submitDraft).not.toHaveBeenCalled();
+  });
+
+  it.each<{
+    readonly when: string;
+    readonly boxGoes: (
+      view: RenderResult,
+      user: UserEvent,
+    ) => void | Promise<void>;
+  }>([
+    {
+      when: "the chat refused messages",
+      boxGoes: (view) => {
+        view.rerender(restoredPlacementUi("refused", false, null));
+      },
+    },
+    {
+      when: "the chat had already taken the box over",
+      boxGoes: (view) => {
+        view.rerender(restoredPlacementUi("writable", true, null));
+        view.unmount();
+      },
+    },
+    {
+      when: "the person had left the box",
+      boxGoes: async (view, user) => {
+        await user.click(document.body);
+        view.unmount();
+      },
+    },
+    {
+      when: "the window shows something else",
+      boxGoes: (view) => {
+        const mayEdit = vi.spyOn(RESTORED_BINDING, "mayEdit");
+        onTestFinished(() => mayEdit.mockRestore());
+        mayEdit.mockReturnValue(false);
+        view.unmount();
+      },
+    },
+  ])(
+    "leaves what is typed after the box went to the app when $when",
+    async ({ boxGoes }) => {
+      const user = userEvent.setup();
+      const view = render(restoredPlacementUi("pending", false, null));
+      await user.click(await screen.findByRole("textbox"));
+      await user.keyboard("typed");
+
+      await boxGoes(view, user);
+      expect(screen.queryByRole("textbox")).toBeNull();
+      clearSeenKeys();
+      await user.keyboard("x");
+
+      expect(seen.map((event) => event.key)).toEqual(["x"]);
+    },
+  );
+
+  it("moves a pending chat immediately, releases the source record and opens on what was typed", async () => {
+    const { useEpicOpenInNewWindowFlow } =
+      await import("@/components/layout/hooks/use-epic-open-in-new-window");
+    const { recordId, RestoredRecord } = await restoredRecord();
     const requestMove = vi
       .fn<DesktopWindowsBridge["requestOpenEpicInNewWindow"]>()
       .mockResolvedValue({ result: "moved", windowId: "destination" });
     desktopMove.bridge = { requestOpenEpicInNewWindow: requestMove };
     onTestFinished(() => {
       desktopMove.bridge = null;
-      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-      useTabsStore.setState(useTabsStore.getInitialState(), true);
     });
 
     const savedContent = {
@@ -167,24 +361,14 @@ describe("text typed before the chat's host answers", () => {
               onClick={() =>
                 requestOpenInNewWindow({
                   epicId: EPIC,
-                  tabId: viewTabId,
+                  tabId: TILE.viewTabId,
                   title: "Task",
                 })
               }
             >
               Open in New Window
             </button>
-            <WindowsBridgeContext
-              value={{
-                bridge: null,
-                hasHydrated: true,
-                restoredChat: { tile: TILE, localHostId: hostId },
-              }}
-            >
-              <SelectedRestoredChatDraftContext value={RESTORED_BINDING}>
-                <StableTileSurfaceHost renderRecordBody={() => null} />
-              </SelectedRestoredChatDraftContext>
-            </WindowsBridgeContext>
+            <RestoredRecord />
           </TooltipProvider>
         </QueryClientProvider>
       );
@@ -200,23 +384,21 @@ describe("text typed before the chat's host answers", () => {
     });
     const source = render(<RouterProvider router={router} />);
     const original = await screen.findByRole("textbox");
-    const recordId = `stable-tile-surface-record-${tileInstanceId}`;
     expect(screen.getByTestId(recordId).contains(original)).toBe(true);
     expect(original.textContent).toBe("saved draft");
     await user.click(original);
     await user.keyboard("old window only");
-    expect(original.textContent).toContain("old window only");
+    const typed = original.textContent;
+    expect(typed).toContain("old window only");
+    expect(typed).toContain("saved draft");
 
     await user.click(
       screen.getByRole("button", { name: "Open in New Window" }),
     );
     await waitFor(() => expect(screen.queryByTestId(recordId)).toBeNull());
-    expect(requestMove.mock.calls).toEqual([[EPIC, "Task", viewTabId]]);
+    expect(requestMove.mock.calls).toEqual([[EPIC, "Task", TILE.viewTabId]]);
     expect(original.isConnected).toBe(false);
     await composerLocks.idle();
-    expect(draftStore.readStoredComposerDraftContent(address)).toEqual(
-      savedContent,
-    );
 
     // Model a fresh renderer reading the saved record at startup. The source
     // stays mounted so the removal above cannot be caused by this new editor.
@@ -231,11 +413,8 @@ describe("text typed before the chat's host answers", () => {
       store.persist.setOptions({ storage });
     }
     await store.persist.rehydrate();
-    expect(savedDraft()?.content).toEqual(savedContent);
     const destination = render(restoredPlacementUi("pending", false, null));
-    expect((await destination.findByRole("textbox")).textContent).toBe(
-      "saved draft",
-    );
+    expect((await destination.findByRole("textbox")).textContent).toBe(typed);
     expect(source.queryByTestId(recordId)).toBeNull();
   });
 
@@ -378,7 +557,7 @@ describe("text typed before the chat's host answers", () => {
     expect(answers.submit?.sendDisabled).toBe(false);
   });
 
-  it("discards pre-verdict input in an owned agent chat when its message box closes", async () => {
+  it("becomes the draft of an owned agent chat when its message box closes", async () => {
     const { createLegacyChatSessionHarness, emitLegacySnapshot } =
       await import("@/stores/chats/__tests__/chat-session-test-support");
     const { RestoredChatLiveVerdict } =
@@ -409,6 +588,8 @@ describe("text typed before the chat's host answers", () => {
                 tile={TILE}
                 hostId={RESTORED_BINDING.hostId}
                 handle={handle}
+                draftHostId={handle.servingHostId}
+                droppedChatBox={null}
                 isCopy={false}
                 readOnlyReason={null}
                 messageInput={false}
@@ -449,9 +630,8 @@ describe("text typed before the chat's host answers", () => {
           "Workers take their work from their bot. Message the bot instead.",
         ),
       ).toBeTruthy();
-      expect(savedDraft()).toBeUndefined();
-      expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
-      expect(answers.authoredEdits).toEqual([]);
+      expect(savedText()).toContain("unsent agent draft");
+      expect(answers.authoredEdits).toEqual([address]);
     } finally {
       chat.handle.dispose();
     }

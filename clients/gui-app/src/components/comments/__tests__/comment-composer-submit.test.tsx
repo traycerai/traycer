@@ -57,6 +57,7 @@ interface RenderComposerArgs {
   readonly isPending: boolean;
   readonly initialContent: JsonContent | null;
   readonly handleRef: Ref<CommentComposerHandle> | undefined;
+  readonly focusOnMount: boolean;
 }
 
 function composerElement(args: RenderComposerArgs) {
@@ -67,7 +68,7 @@ function composerElement(args: RenderComposerArgs) {
         hostClient={null}
         initialContent={args.initialContent}
         placeholder="Write a comment"
-        focusOnMount={false}
+        focusOnMount={args.focusOnMount}
         submitLabel="Comment"
         isPending={args.isPending}
         onSubmit={args.onSubmit}
@@ -117,6 +118,7 @@ describe("<CommentComposer /> single-flight submit", () => {
       isPending: false,
       initialContent: null,
       handleRef: undefined,
+      focusOnMount: false,
     });
     typeIntoEditor(composerEditorAt(0), "first comment");
 
@@ -153,6 +155,7 @@ describe("<CommentComposer /> single-flight submit", () => {
       isPending: false,
       initialContent: null,
       handleRef: undefined,
+      focusOnMount: false,
     });
     const editor = composerEditorAt(0);
     typeIntoEditor(editor, "do not lose me");
@@ -187,6 +190,35 @@ describe("<CommentComposer /> single-flight submit", () => {
   });
 });
 
+describe("<CommentComposer /> hint", () => {
+  it("shows only while the whole box is empty, also after deleting back to empty", async () => {
+    await renderComposer({
+      onSubmit: () => Promise.resolve(),
+      isPending: false,
+      initialContent: null,
+      handleRef: undefined,
+      focusOnMount: false,
+    });
+    const editor = composerEditorAt(0);
+    // The words the box paints as its hint, wherever it paints them.
+    const hinted = () =>
+      editor.view.dom.querySelectorAll('[data-placeholder="Write a comment"]')
+        .length;
+    expect(hinted()).toBe(1);
+
+    typeIntoEditor(editor, "first line");
+    act(() => {
+      editor.commands.splitBlock();
+    });
+    expect(hinted()).toBe(0);
+
+    act(() => {
+      editor.chain().selectAll().deleteSelection().run();
+    });
+    expect(hinted()).toBe(1);
+  });
+});
+
 describe("<CommentComposer /> pending state", () => {
   it("disables the button and ignores Ctrl+Enter while isPending, and re-enables after", async () => {
     const onSubmit = vi.fn<SubmitHandler>(() => Promise.resolve());
@@ -195,6 +227,7 @@ describe("<CommentComposer /> pending state", () => {
       isPending: true,
       initialContent: null,
       handleRef: undefined,
+      focusOnMount: false,
     });
     typeIntoEditor(composerEditorAt(0), "queued behind a save");
 
@@ -225,6 +258,7 @@ describe("<CommentComposer /> reply flow", () => {
       isPending: false,
       initialContent: null,
       handleRef,
+      focusOnMount: false,
     });
     const editor = composerEditorAt(0);
 
@@ -262,6 +296,7 @@ describe("<CommentComposer /> edit composer", () => {
       isPending: false,
       initialContent: saved,
       handleRef: undefined,
+      focusOnMount: false,
     });
 
     // Opens non-empty, so Save is available before the user types anything.
@@ -277,5 +312,78 @@ describe("<CommentComposer /> edit composer", () => {
 
     pending.resolve();
     await settle();
+  });
+});
+
+describe("<CommentComposer /> opening with the keyboard", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  /**
+   * A composer that takes the keyboard as it opens, with the editor's timers
+   * and frames held. The library takes it in a timer and then a frame, so a
+   * request the handle makes can be run on its own, ahead of that one.
+   */
+  function mountOpening() {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
+      frames.push(frame),
+    );
+    const handleRef = createRef<CommentComposerHandle>();
+    render(
+      composerElement({
+        onSubmit: () => Promise.resolve(),
+        isPending: false,
+        initialContent: null,
+        handleRef,
+        focusOnMount: true,
+      }),
+    );
+    const paint = (): void => {
+      act(() => {
+        for (const frame of frames.splice(0)) frame(0);
+      });
+    };
+    return {
+      field: composerEditorAt(0).view.dom,
+      askToFocus(): void {
+        act(() => {
+          handleRef.current?.focus();
+        });
+        paint();
+      },
+      finishOpening(): void {
+        act(() => {
+          vi.runOnlyPendingTimers();
+        });
+        paint();
+      },
+    };
+  }
+
+  it("makes no request of its own for a handle that asks before it has opened", () => {
+    const composer = mountOpening();
+
+    composer.askToFocus();
+    expect(document.activeElement).not.toBe(composer.field);
+
+    composer.finishOpening();
+    expect(document.activeElement).toBe(composer.field);
+  });
+
+  it("takes the keyboard back for a handle that asks once it has opened", () => {
+    const composer = mountOpening();
+    composer.finishOpening();
+    act(() => {
+      composer.field.blur();
+    });
+    expect(document.activeElement).not.toBe(composer.field);
+
+    composer.askToFocus();
+
+    expect(document.activeElement).toBe(composer.field);
   });
 });

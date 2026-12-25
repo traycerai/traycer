@@ -8,6 +8,7 @@ import {
 } from "@/lib/chats/settle-kept-picks";
 import {
   agentOf,
+  messageParked,
   readKeptPicks,
   sameAgent,
   useKeptPicks,
@@ -18,6 +19,7 @@ import {
   type KeptPicks,
   type KeptPicksChat,
 } from "@/stores/composer/kept-picks-store";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 interface ChatTileKeptPicks {
@@ -47,7 +49,10 @@ export function useChatTileKeptPicks(input: {
 }): ChatTileKeptPicks {
   const { own, keeps, autoLate, harnesses } = input;
   const { chat, kept } = useKeptPicks(input.chat);
-  const waitsForMessage = usePendingSandboxSendStore(
+  const waitsForParked = useKeptPicksStore(
+    () => kept !== null && messageParked(chat),
+  );
+  const waitsForSent = usePendingSandboxSendStore(
     ({ sends }) => kept !== null && messageOnItsWay(sends, chat, kept),
   );
   const picks = useMemo(() => {
@@ -90,7 +95,7 @@ export function useChatTileKeptPicks(input: {
     inBox: picks.inBox,
     forSend: picks.forSend,
     withoutPress: picks.withoutPress,
-    repick: keeps || waitsForMessage ? null : picks.agent,
+    repick: keeps || waitsForParked || waitsForSent ? null : picks.agent,
     agentModelUnresolved: picks.agentModelUnresolved,
   };
 }
@@ -118,6 +123,7 @@ function settleKeptAgent(input: {
     keep(
       input.chat,
       { agent: agentOf(input.settings), permissionMode: null },
+      null,
       null,
     );
   else end(input.chat, "agent");
@@ -150,7 +156,12 @@ export function useKeptPicksSettingsChange(input: {
         remember(settingsForHistory);
         // A model that was not known at the pick is now.
         if (kept !== null && kept.agent !== null)
-          keep(chat, { agent: agentOf(settings), permissionMode: null }, null);
+          keep(
+            chat,
+            { agent: agentOf(settings), permissionMode: null },
+            null,
+            null,
+          );
         return;
       }
       if (kept === null) {
@@ -165,7 +176,7 @@ export function useKeptPicksSettingsChange(input: {
         // is put in force with the kept one instead, in case only that knows it.
         if (mode === "auto") {
           remember(settingsForHistory);
-          keep(chat, { agent: null, permissionMode: mode }, own);
+          keep(chat, { agent: null, permissionMode: mode }, own, null);
           return;
         }
         end(chat, "permissionMode");
@@ -200,12 +211,14 @@ export function useKeepExplicitPick(input: {
   readonly chat: KeptPicksChat;
   readonly keeps: boolean;
   readonly own: ChatRunSettings;
+  /** The live chat's record, `null` over the cloud's copy. */
+  readonly record: ChatSessionState["chat"];
 }): (
   pick: Partial<ChatRunSettings>,
   settings: ChatRunSettings,
   waitsForModels: boolean,
 ) => void {
-  const { chat, keeps, own } = input;
+  const { chat, keeps, own, record } = input;
   return useCallback(
     (pick, settings, waitsForModels) => {
       // A live pick that waits for its provider's models is not written yet: it
@@ -219,8 +232,9 @@ export function useKeepExplicitPick(input: {
           permissionMode: permissionMode ?? null,
         },
         own,
+        keeps ? record : null,
       );
     },
-    [chat, keeps, own],
+    [chat, keeps, own, record],
   );
 }

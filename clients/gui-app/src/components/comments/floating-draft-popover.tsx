@@ -6,6 +6,7 @@ import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import type { EditorView } from "@tiptap/pm/view";
 import {
+  use,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -25,7 +26,6 @@ import type { Transaction } from "@tiptap/pm/state";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { type MarkdownArtifactKind } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { cn } from "@/lib/utils";
 import {
   draftRangeTextMatches,
   remapDraftAnchor,
@@ -44,6 +44,8 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
+import { useNewCommentBoxPlace } from "./new-comment-box-place";
 import {
   CommentComposer,
   type CommentComposerHandle,
@@ -153,6 +155,12 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   const paneFocused = usePaneFocused();
   const insets = useSafeAreaCollisionPadding();
 
+  const docked = use(TileDockContext) !== null;
+  // Under a phone's page the bar for selected words would come back as the box
+  // goes, over words that no longer look selected.
+  const endSelection = useCallback(() => {
+    if (docked) editor.commands.setTextSelection(editor.state.selection.to);
+  }, [docked, editor]);
   const dismiss = useCallback(
     (force: boolean) => {
       const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
@@ -163,10 +171,34 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         if (!confirmed) return;
       }
       setDraft(epicId, null);
+      endSelection();
     },
-    [epicId, setDraft],
+    [endSelection, epicId, setDraft],
   );
   const draftActive = ownedDraft !== null;
+  const askToDiscard = (): void => {
+    // A comment being saved is no longer the reader's to discard. One that
+    // cannot be sent, as while the connection is lost, still is.
+    if (ownedDraft?.composer?.pending !== true) dismiss(false);
+  };
+  const box = useNewCommentBoxPlace({
+    draft: ownedDraft,
+    floating: {
+      container: paneContainer ?? document.body,
+      className:
+        "absolute top-0 left-0 z-50 m-0 w-[min(90vw,22rem)] rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
+    },
+    bringIntoView: () => {
+      attachment?.read((view) =>
+        view.dom
+          .querySelector(".thread-anchor-draft")
+          ?.scrollIntoView({ block: "nearest" }),
+      );
+    },
+    onBack: askToDiscard,
+    onCreated,
+  });
+  const { onPosted } = box;
   const handleDocumentKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (!canUseServer || !canSubmit()) return;
     if (
@@ -184,6 +216,10 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     if (floating === null || ownedDraft === null || attachment === null) return;
     const contextElement = attachment.read((view) => view.dom);
     if (contextElement === null) return;
+    if (docked) {
+      floating.open = true;
+      return;
+    }
     const virtualReference = {
       contextElement,
       getBoundingClientRect: () =>
@@ -238,7 +274,38 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     // null → the pane container), createPortal remounts the floating node, so
     // the positioning effect must re-run to bind `autoUpdate` to the live node
     // instead of the detached first-mount node.
-  }, [attachment, ownedDraft, paneContainer, insets]);
+  }, [attachment, ownedDraft, docked, paneContainer, insets]);
+
+  // A phone's box is open under the text rather than over it, so a tap on the
+  // text would put the caret there and send the next keys into the document.
+  // It asks about the draft instead, as a tap on a page's element does.
+  const handleDocumentPress = useEffectEvent((event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    askToDiscard();
+  });
+  // A kept draft takes the rest of the tap too, or its click would still open
+  // the link or the thread under it.
+  const handleDocumentClick = useEffectEvent((event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  useEffect(() => {
+    if (!draftActive || !docked || attachment === null) return;
+    // The margin around the text takes the caret too.
+    const body = attachment.read(
+      (view) =>
+        view.dom.closest<HTMLElement>("[data-artifact-body-scroll]") ??
+        view.dom,
+    );
+    if (body === null) return;
+    body.addEventListener("mousedown", handleDocumentPress, true);
+    body.addEventListener("click", handleDocumentClick, true);
+    return () => {
+      body.removeEventListener("mousedown", handleDocumentPress, true);
+      body.removeEventListener("click", handleDocumentClick, true);
+    };
+  }, [attachment, draftActive, docked]);
 
   // Esc cancels (with dirty-confirm) at the document level so the editor
   // doesn't have to forward keystrokes. The Tiptap editor's own Escape
@@ -317,6 +384,13 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     };
   }, [anchorKey, draftActive, editor, epicId, setDraft, tileId, artifactId]);
 
+  const showPosted = useCallback(
+    (threadId: string) => {
+      endSelection();
+      onPosted(threadId);
+    },
+    [endSelection, onPosted],
+  );
   const handleSubmit = useCallback(
     async (content: JsonContent) => {
       const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
@@ -399,7 +473,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           data.threadId,
         );
       }
-      onCreated(data.threadId);
+      showPosted(data.threadId);
     },
     [
       ownedDraft,
@@ -411,7 +485,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       artifactId,
       editor,
       setDraft,
-      onCreated,
+      showPosted,
     ],
   );
 
@@ -419,18 +493,13 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   if (typeof document === "undefined") return null;
 
   return (
-    <EditorOverlayPortal
-      editor={editor}
-      container={paneContainer ?? document.body}
-    >
+    <EditorOverlayPortal editor={editor} container={box.container}>
       <dialog
         ref={floatingRef}
         inert={!canUseServer}
         aria-label="New comment"
         data-slot="floating-draft-popover"
-        className={cn(
-          "absolute top-0 left-0 z-50 m-0 w-[min(90vw,22rem)] rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
-        )}
+        className={box.className}
         // A press on a part of the box that is no control, such as its edge,
         // focuses the box itself, where typing goes nowhere.
         onFocus={(event) => {

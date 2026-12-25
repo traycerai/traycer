@@ -40,6 +40,7 @@ it("drops the queued modal write when another window Clears before the host is a
         install: () => undefined,
         rememberSynced: () => undefined,
       }),
+      flushEdit: () => undefined,
       applyDelete: () => undefined,
       applyCloudScope: () => undefined,
       rememberSynced: () => undefined,

@@ -73,6 +73,7 @@ import {
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { cn } from "@/lib/utils";
 import { useGuestFramePressRelay } from "@/hooks/ui/use-guest-frame-press-relay";
+import { holdTileSurfaceLiveFrame } from "@/components/epic-canvas/surface-host/tile-surface-holds";
 import { ReturnToVideoTileContext } from "@/components/epic-canvas/renderers/return-to-video-tile-context";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useThemeRevision } from "@/providers/use-theme-revision";
@@ -299,6 +300,8 @@ function artifactUnavailable(
 
 export interface SandboxFrameProps {
   readonly onHtmlZoom?: (scale: number) => void;
+  /** The title of the served plain-html page on show, empty without one. */
+  readonly onHtmlTitle?: (title: string) => void;
   /** Where the reader is on a served plain-html page, after each scroll. */
   readonly onHtmlScroll?: (scroll: SandboxHtmlScroll) => void;
   readonly onCanvasZoom?: (gesture: CanvasZoomGesture) => void;
@@ -789,9 +792,18 @@ function SandboxFrameInstance(props: {
   );
 
   const setRef = useCallback(
-    (node: HTMLIFrameElement | null): void => {
-      frameRef.current = node;
-      if (gateRef.current) assignRef(forwardedRef, node);
+    (frame: HTMLIFrameElement | null): (() => void) | undefined => {
+      if (frame === null) return undefined;
+      const assign = (node: HTMLIFrameElement | null): void => {
+        frameRef.current = node;
+        if (gateRef.current) assignRef(forwardedRef, node);
+      };
+      assign(frame);
+      const release = holdTileSurfaceLiveFrame(frame);
+      return () => {
+        assign(null);
+        release();
+      };
     },
     [forwardedRef],
   );
@@ -952,6 +964,9 @@ function SandboxFrameInstance(props: {
   });
   const onHtmlZoom = useEffectEvent((scale: number) =>
     outward()?.onHtmlZoom?.(scale),
+  );
+  const onHtmlTitle = useEffectEvent((title: string) =>
+    outward()?.onHtmlTitle?.(title),
   );
   const onHtmlScroll = useEffectEvent((scroll: SandboxHtmlScroll) =>
     outward()?.onHtmlScroll?.(scroll),
@@ -1123,6 +1138,7 @@ function SandboxFrameInstance(props: {
       post: (message) => postToFrame(iframe, message),
       events: {
         onHtmlZoom,
+        onHtmlTitle,
         onHtmlScroll,
         onCanvasZoom,
         onCanvasPan,

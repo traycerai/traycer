@@ -33,6 +33,11 @@ import {
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { runTimersUntilQuiet } from "@/components/chat/composer/__tests__/editor-timer-support";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const answers = vi.hoisted(() => ({
   harnesses: [] as ReadonlyArray<GuiHarnessOption>,
@@ -101,6 +106,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxHostListed: () => false,
   useSandboxRow: () => undefined,
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -323,6 +329,7 @@ beforeEach(() => {
   answers.harnesses = [harnessRow("traycer", {})];
   answers.providers = [providerRow("traycer", null)];
   answers.tabHostId = "host-local";
+  installHostDirectoryRows([sandboxHostEntry("host-local", null)]);
   answers.localHostId = null;
   fileDrops.resolveDroppedFilePaths.mockReset();
   fileDrops.resolveDroppedFilePaths.mockResolvedValue([REPORT_PATH]);
@@ -336,6 +343,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  resetHostDirectoryRows();
   try {
     await runTimersUntilQuiet();
   } finally {
@@ -367,6 +375,7 @@ function composerElement(restingSandbox: RestingChatSandbox | null) {
       steerProtocolSupported
       autoPermissionModeProtocolSupported={null}
       ultracodeProtocolSupported={false}
+      supplyFiles={() => null}
       getDraftBlobBridgeSupported={() => false}
       getActiveTurnForSteer={() => null}
       editingQueueItemId={null}

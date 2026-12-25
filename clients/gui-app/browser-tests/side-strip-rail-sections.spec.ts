@@ -9,8 +9,7 @@ import {
 
 // The Activity view's collapsed rail in real Chrome: the claims only real
 // layout, paint and input answer. Which tile is in which run, and what the
-// cards say, is in `side-tab-strip.test.tsx`; the expanded list's own moves are
-// in `side-strip-section-motion.spec.ts`.
+// cards say, is in `side-tab-strip.test.tsx`.
 
 test.use({ viewport: { width: 900, height: 900 } });
 
@@ -18,7 +17,6 @@ const RAIL = `${fixture("side-tab-strip")}?edge=left&scene=sections&rail=1`;
 const RAIL_OF_TWENTY = `${RAIL}&tasks=20`;
 const marksRail = (edge: "left" | "right", theme: "light" | "dark"): string =>
   `${fixture("side-tab-strip")}?edge=${edge}&tasks=marks&rail=1&theme=${theme}`;
-const PHONE_LIST = `${fixture("side-tab-strip")}?edge=left&scene=sections&form=expanded`;
 
 interface SideTabStripProbe {
   readonly setCompletionUnread: (epicId: string, unread: boolean) => void;
@@ -211,7 +209,6 @@ async function seedSessionAndFailure(page: Page): Promise<void> {
 async function keepsFocusedRowAfterSessionArrives(
   page: Page,
   url: string,
-  phone: boolean,
 ): Promise<void> {
   await page.setViewportSize({ width: 1100, height: 900 });
   await page.goto(url);
@@ -224,23 +221,6 @@ async function keepsFocusedRowAfterSessionArrives(
   await expect(staging).toBeFocused();
 
   await seedSessionAndFailure(page);
-  if (phone) {
-    const stagingRow = page.getByTestId("tab-epic-fixture-staging");
-    // The drawn agent says it waits, so the task's row does not count it.
-    await expect(
-      page
-        .getByTestId("strip-agent-fixture-staging-chat")
-        .getByTestId("bot-needs-you-label"),
-    ).toBeVisible();
-    await expect(stagingRow.getByTestId("side-tab-needs-you-ping")).toHaveCount(
-      0,
-    );
-    await expect(stagingRow.getByTestId("side-tab-failed-ping")).toBeVisible();
-    await expect(
-      page.getByTestId("strip-agent-fixture-staging-chat"),
-    ).toBeVisible();
-  }
-
   const focusState = await page.evaluate(
     (node) => ({
       sameNode: document.activeElement === node,
@@ -254,17 +234,7 @@ async function keepsFocusedRowAfterSessionArrives(
 test("keeps the focused task node on the collapsed desktop rail as its session and statuses arrive", async ({
   page,
 }) => {
-  await keepsFocusedRowAfterSessionArrives(page, RAIL, false);
-});
-
-test("keeps the focused task node on the phone list as its session, request and failure arrive", async ({
-  page,
-}) => {
-  await keepsFocusedRowAfterSessionArrives(
-    page,
-    `${PHONE_LIST}&view=bots`,
-    true,
-  );
+  await keepsFocusedRowAfterSessionArrives(page, RAIL);
 });
 
 test("opens each run of tiles with a 24px hairline in the rail's 8px rhythm, and beads Needs you's with a 4px amber dot", async ({

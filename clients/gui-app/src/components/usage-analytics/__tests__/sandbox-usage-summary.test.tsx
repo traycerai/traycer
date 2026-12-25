@@ -36,6 +36,7 @@ function summary(
     coverage: "complete",
     totals: null,
     nextCursor: null,
+    sortedBy: null,
     sandboxes: [],
     ...overrides,
   };
@@ -46,7 +47,7 @@ function taskPage(
   report: Pick<HostSandboxUsageSummaryResponse, "coverage" | "sandboxes">,
 ): HostSandboxUsageSummaryResponse {
   return taskSandboxUsageAnswer(
-    { page: { limit: 10, cursor: null }, sandboxId: null },
+    { page: { limit: 10, cursor: null, sortBy: "charge" }, sandboxId: null },
     summary(report),
   );
 }

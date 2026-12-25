@@ -10,11 +10,12 @@ import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { providersMutationKeys } from "@/lib/query-keys";
 import {
   onPressedSignIn,
-  pressedSignInEnded,
   useAuthSavePress,
-  useHandOverFromClient,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
+import { useKeepSave } from "@/hooks/environment/use-kept-saves";
+import { keptProviderSaves } from "@/lib/environment/kept-saves";
+import { profileColorChange } from "@/hooks/providers/kept-provider-changes";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useCachedProviderProfilesReader } from "./use-cached-providers-list";
@@ -28,7 +29,7 @@ import {
 export function useAccountProfileRecolorForClient(
   client: HostClient<HostRpcRegistry> | null,
   providerId: RecolorProviderProfileRequest["providerId"],
-  profile: ProviderProfile,
+  profile: ProviderProfile | null,
   environmentId: string | undefined,
 ) {
   const local = useRecolorProviderProfileForClient(client);
@@ -44,7 +45,7 @@ export function useAccountProfileRecolorForClient(
   );
   const usesRecord = profileUsesRecord(profile);
   const reader = useCachedProviderProfilesReader(pinnedClient, providerId);
-  const handOver = useHandOverFromClient();
+  const keep = useKeepSave(keptProviderSaves);
   const press = useAuthSavePress(auth);
   const record = usePressCapturedMutation<
     void,
@@ -65,6 +66,7 @@ export function useAccountProfileRecolorForClient(
           const context = pinnedClient?.getRequestContext() ?? null;
           if (
             pinnedClient === null ||
+            hostId === null ||
             context === null ||
             context.abortSignal.aborted
           ) {
@@ -79,17 +81,25 @@ export function useAccountProfileRecolorForClient(
             { profileId: variables.profileId, color: variables.accentColor },
             context.abortSignal,
           );
-          // The list re-read below comes from the computer's own copy, which has
-          // this write only once the computer has read the cloud's list again.
-          if (result.kind === "ok" && !pressedSignInEnded(pressed))
-            await handOver(pinnedClient, environmentId);
-          await reader.rereadList();
+          if (result.kind !== "ok") void reader.rereadList();
           if (result.kind === "forbidden")
             throw new Error("You don't have permission to do that.");
           if (result.kind === "conflict")
             throw new Error("This connection changed. Refresh and try again.");
           if (result.kind === "failed")
-            throw new Error("Couldn't recolor profile.");
+            throw new Error(
+              result.mayHaveLanded
+                ? "Couldn't confirm this change was saved."
+                : "Couldn't recolor profile.",
+            );
+          keep(
+            { client: pinnedClient, hostId, environmentId, pressed },
+            profileColorChange(
+              variables.providerId,
+              variables.profileId,
+              variables.accentColor,
+            ),
+          );
         },
       ),
   });

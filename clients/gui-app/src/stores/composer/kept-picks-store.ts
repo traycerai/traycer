@@ -35,6 +35,13 @@ export interface KeptPicks extends KeptPick {
     readonly agent: ReadonlyArray<KeptAgent>;
     readonly permissionMode: ReadonlyArray<PermissionMode>;
   };
+  /**
+   * The chat's record as of the last pick that was also written to its host.
+   * It cannot tell whether that write arrived; the next one can.
+   */
+  readonly writtenOver: ChatSessionState["chat"];
+  /** What the host answered that write with, `null` until it has. */
+  readonly hostTook: ChatRunSettings | null;
 }
 
 /** The held message the chat's host took while picks were kept. */
@@ -60,14 +67,24 @@ export interface KeptPicksChat {
 
 interface KeptPicksState {
   readonly byChat: Readonly<Record<string, KeptPicks>>;
+  /** One entry per tile whose message waits for a computer to have its chat. */
+  readonly parked: ReadonlyArray<KeptPicksChat>;
   /**
    * `chatOwn` is what the chat has at the person's pick, `null` where a kept
-   * one is only filled in.
+   * one is only filled in. `writtenOver` is `null` for a pick that is only
+   * kept.
    */
   readonly keep: (
     chat: KeptPicksChat,
     pick: KeptPick,
     chatOwn: ChatRunSettings | null,
+    writtenOver: ChatSessionState["chat"],
+  ) => void;
+  /** The host took `settings` in a write made over `writtenOver`. */
+  readonly writeTaken: (
+    chat: KeptPicksChat,
+    writtenOver: ChatSessionState["chat"],
+    settings: ChatRunSettings,
   ) => void;
   readonly end: (chat: KeptPicksChat, field: keyof KeptPick) => void;
   /** For a chat the person can no longer open or act in. */
@@ -78,6 +95,8 @@ interface KeptPicksState {
     message: Omit<KeptPicksSentMessage, "shownIn">,
   ) => void;
   readonly messageShown: (chat: KeptPicksChat, where: "queue" | "chat") => void;
+  /** Answers with what takes the entry away again. */
+  readonly park: (chat: KeptPicksChat) => () => void;
 }
 
 export const useKeptPicksStore = create<KeptPicksState>()((set) => {
@@ -101,7 +120,8 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
     });
   return {
     byChat: {},
-    keep: (chat, pick, chatOwn) =>
+    parked: [],
+    keep: (chat, pick, chatOwn, writtenOver) =>
       set((state) => {
         const key = keptPicksKey(chat);
         const kept = Object.hasOwn(state.byChat, key)
@@ -112,6 +132,8 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
               permissionMode: null,
               sentMessage: null,
               replaced: { agent: [], permissionMode: [] },
+              writtenOver: null,
+              hostTook: null,
             };
         return {
           byChat: {
@@ -120,6 +142,8 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
               ...kept,
               agent: pick.agent ?? kept.agent,
               permissionMode: pick.permissionMode ?? kept.permissionMode,
+              writtenOver: writtenOver ?? kept.writtenOver,
+              hostTook: writtenOver === null ? kept.hostTook : null,
               replaced: {
                 agent:
                   chatOwn !== null && pick.agent !== null
@@ -134,6 +158,12 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
           },
         };
       }),
+    writeTaken: (chat, writtenOver, settings) =>
+      change(chat, (kept) =>
+        kept.writtenOver === writtenOver
+          ? { ...kept, hostTook: settings }
+          : kept,
+      ),
     end: (chat, field) => change(chat, (kept) => ({ ...kept, [field]: null })),
     drop: (chat) =>
       change(chat, (kept) => ({
@@ -155,6 +185,13 @@ export const useKeptPicksStore = create<KeptPicksState>()((set) => {
             ? null
             : { ...kept.sentMessage, shownIn: where },
       })),
+    park: (chat) => {
+      set((state) => ({ parked: [...state.parked, chat] }));
+      return () =>
+        set((state) => ({
+          parked: state.parked.filter((entry) => entry !== chat),
+        }));
+    },
   };
 });
 
@@ -168,6 +205,29 @@ export function readKeptPicks(chat: KeptPicksChat): KeptPicks | null {
   const { byChat } = useKeptPicksStore.getState();
   const key = keptPicksKey(chat);
   return Object.hasOwn(byChat, key) ? byChat[key] : null;
+}
+
+/** A message pressed in the chat's tile has not gone to its host yet. */
+export function messageParked(chat: KeptPicksChat): boolean {
+  const key = keptPicksKey(chat);
+  return useKeptPicksStore
+    .getState()
+    .parked.some((entry) => keptPicksKey(entry) === key);
+}
+
+/** For a chat that now lives on `chat.hostId`: drops what was picked elsewhere. */
+export function dropKeptPicksOnOtherHosts(
+  chat: Omit<KeptPicksChat, "userId">,
+): void {
+  const { byChat, drop } = useKeptPicksStore.getState();
+  for (const { chat: kept } of Object.values(byChat)) {
+    if (
+      kept.epicId === chat.epicId &&
+      kept.chatId === chat.chatId &&
+      kept.hostId !== chat.hostId
+    )
+      drop(kept);
+  }
 }
 
 /** The signed-in person's picks for a chat, or `null`, and the chat as theirs. */

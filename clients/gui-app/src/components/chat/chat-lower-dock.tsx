@@ -518,6 +518,20 @@ const OPENING_QUEUE_DOCK = {
   onQueueSteerNow: noQueueAction,
 } satisfies Partial<ChatLowerDockProps>;
 
+/**
+ * What a chat that waits for its computer says on its box, in the dock's own
+ * column.
+ */
+export function ChatDockStatus(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <DockShell onDock={noDockElement} topSpacing="normal">
+      {props.children}
+    </DockShell>
+  );
+}
+
 /** What the dock's Message queue draws from. */
 type DockQueueProps = Pick<
   ChatLowerDockProps,

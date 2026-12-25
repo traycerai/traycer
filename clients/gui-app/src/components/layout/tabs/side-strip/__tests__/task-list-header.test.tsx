@@ -116,6 +116,13 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 vi.mock("@/components/epic-canvas/sidebar/use-chat-row-open-ref", () => ({
   useChatRowOpenRef: () => () => ({ type: "chat" }),
 }));
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 // The new-draft navigation: the test makes the draft it would have made.
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   ...(await importOriginal<object>()),

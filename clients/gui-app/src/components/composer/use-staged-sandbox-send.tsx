@@ -6,6 +6,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { stageTakingTerminal } from "@/lib/sandboxes/staged-terminal-target";
 import { letGoOfPickedSandbox } from "@/lib/composer/composer-host-snapshot";
+import { letGoOfStagedNewBotHost } from "@/lib/composer/new-bot-pick";
 import type { WritePress } from "@/hooks/use-write-press";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { StagedStopFailure } from "@/components/composer/staged-sandbox-stop-failure";
@@ -68,6 +69,7 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
 import { stagedResubmitTiming } from "@/lib/sandboxes/sandbox-delivery-timing";
+import { noteStartPageStopped } from "@/stores/sandboxes/opening-send-store";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import {
   runStagedSandbox,
@@ -449,6 +451,8 @@ export function useStagedSandboxSend(input: {
   ) => StagedRetryAuthority | null;
   /** What the line calls taking the stage off, for this surface's host. */
   readonly chooseAnotherHostLabel: string;
+  /** Choose a model on a refusal; `undefined` opens the active composer's picker. */
+  readonly onChooseModel: (() => void) | undefined;
 }): StagedSandboxSend {
   const {
     surfaceKey,
@@ -459,6 +463,7 @@ export function useStagedSandboxSend(input: {
     retryHandoff,
     captureRetryAuthority,
     chooseAnotherHostLabel,
+    onChooseModel,
   } = input;
   const stage = useStagedSandbox(surfaceKey ?? "");
   const verb = useSandboxVerb(stage?.createdSandboxId ?? "");
@@ -588,21 +593,14 @@ export function useStagedSandboxSend(input: {
     )
       runner(surfaceKey, false, { taskId, resume: true });
   }, [facts?.setupHeld, ownerId, runner, stage, surfaceKey, taskId]);
-  // A sandbox that rested on its own ends the wait with the draft kept, as
-  // Cancel and keep the draft does: the next send wakes it.
-  const rested =
-    stage !== null &&
-    stagedSandboxRested(stage, facts?.sandboxResting ?? false);
-  useEffect(() => {
-    if (surfaceKey !== null && rested)
-      useStagedSandboxStore.getState().cancel(surfaceKey);
-  }, [rested, surfaceKey]);
+  useCancelRestedStage(surfaceKey, stage, facts?.sandboxResting ?? false);
 
   const stop = useCallback((): void => {
     if (surfaceKey === null || stage === null) return;
     const clearCurrentStage = (): void => {
       const current = readStagedSandbox(surfaceKey);
       if (current?.clientRequestId !== stage.clientRequestId) return;
+      noteStartPageStopped(current.ownerId, stage.target.name);
       retireTerminalRequest(surfaceKey, current);
       useStagedSandboxStore.getState().clear(surfaceKey);
     };
@@ -632,11 +630,13 @@ export function useStagedSandboxSend(input: {
             ),
             onChooseAnotherHost: () => {
               letGoOfPickedSandbox(surfaceKey, null);
+              letGoOfStagedNewBotHost(surfaceKey);
               void useStagedSandboxStore
                 .getState()
                 .pick(surfaceKey, null, null);
             },
             chooseAnotherHostLabel,
+            onChooseModel,
             onRetryCreation: () => runFromLine(true),
             onRetry: () => runFromLine(stagedCreateNeedsFreshKey(stage)),
             onSendAgain,
@@ -662,6 +662,30 @@ export function useStagedSandboxSend(input: {
     line,
     preparation: facts?.canPrepare ? { run, costLine: facts.costLine } : null,
   };
+}
+
+/**
+ * A sandbox that rested on its own ends the wait with the draft kept, as
+ * Cancel and keep the draft does: the next send wakes it. The list can also
+ * show a Stop's rest before the Stop is answered, also to another Start page of
+ * this window that shows the same stage, so the Stop is read from the window's
+ * own record of it.
+ */
+function useCancelRestedStage(
+  surfaceKey: string | null,
+  stage: StagedSandbox | null,
+  resting: boolean,
+): void {
+  const operation = useSandboxOperation(stage?.createdSandboxId ?? "");
+  const stopping = operation?.kind === "pending" && operation.verb === "stop";
+  const rested = stage !== null && stagedSandboxRested(stage, resting);
+  const ownerId = stage?.ownerId ?? null;
+  const stopped = stopping ? (stage?.target.name ?? null) : null;
+  useEffect(() => {
+    if (surfaceKey === null || !rested) return;
+    if (stopped !== null) noteStartPageStopped(ownerId, stopped);
+    useStagedSandboxStore.getState().cancel(surfaceKey);
+  }, [ownerId, rested, stopped, surfaceKey]);
 }
 
 /**

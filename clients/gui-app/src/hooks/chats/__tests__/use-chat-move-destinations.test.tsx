@@ -136,11 +136,14 @@ function wrapper(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function renderDestinations(
-  ownerUserId: string,
+  ownerUserId: string | null,
 ): RenderHookResult<ChatMoveDestinations, undefined> {
   return renderHook(
     () =>
-      useChatMoveDestinations({ sourceHostId: SOURCE_HOST_ID, ownerUserId }),
+      useChatMoveDestinations({
+        sourceHostId: SOURCE_HOST_ID,
+        owner: { ownerUserId, isLoading: false },
+      }),
     { wrapper },
   );
 }
@@ -267,6 +270,13 @@ describe("where a person's chat can move", () => {
 
     expect(ids(result.current.hosts)).toEqual([TARGET_HOST_ID]);
   });
+
+  it("takes a chat with no named owner on a personal computer as the person's own", () => {
+    const { result } = renderDestinations(null);
+
+    expect(ids(result.current.offered)).toEqual([TARGET_HOST_ID]);
+    expect(result.current.teamOwned).toBe(false);
+  });
 });
 
 describe("where a team's chat can move", () => {
@@ -291,6 +301,120 @@ describe("where a team's chat can move", () => {
     );
     expect(result.current.teamOwned).toBe(true);
     expect(harness.askedHostIds.size).toBe(0);
+  });
+
+  it("takes a chat with no named owner on a team's computer as that team's chat", () => {
+    harness.directory = [
+      teamComputer(SOURCE_HOST_ID, TEAM_ID),
+      teamComputer(TARGET_HOST_ID, TEAM_ID),
+      teamComputer("host-other-team", "team-2"),
+      computer("host-personal", "Mine"),
+    ];
+    harness.bindings = new Map([
+      ["host-personal", personalBinding("host-personal")],
+    ]);
+
+    const { result } = renderDestinations(null);
+
+    expect(ids(result.current.offered)).toEqual([TARGET_HOST_ID]);
+    expect(result.current.teamOwned).toBe(true);
+  });
+
+  it("offers nothing for a chat with no named owner on a team's computer when that team's environment is not listed", () => {
+    harness.directory = [
+      teamComputer(SOURCE_HOST_ID, TEAM_ID),
+      teamComputer(TARGET_HOST_ID, TEAM_ID),
+      teamComputer("host-other-team", "team-2"),
+      computer("host-personal", "Mine"),
+    ];
+    harness.bindings = new Map([
+      ["host-personal", personalBinding("host-personal")],
+    ]);
+    harness.environments = ENVIRONMENTS.filter(
+      (env) => env.ownerKind !== "organization",
+    );
+
+    const { result } = renderDestinations(null);
+
+    expect(result.current.offered).toEqual([]);
+  });
+});
+
+describe("a computer of the person's own that the list leaves out", () => {
+  it.each([
+    {
+      computer: "that runs its own settings",
+      ownerUserId: VIEWER_ID,
+      arrange: () => {
+        harness.bindings = new Map();
+        harness.ownSettingsHostIds = [TARGET_HOST_ID];
+      },
+    },
+    {
+      computer: "the account puts in another environment",
+      ownerUserId: VIEWER_ID,
+      arrange: () => {
+        harness.bindings = new Map([
+          [
+            TARGET_HOST_ID,
+            {
+              ...personalBinding(TARGET_HOST_ID),
+              environment: ENVIRONMENTS[1],
+            },
+          ],
+        ]);
+      },
+    },
+    {
+      computer: "that a team's chat cannot move to",
+      ownerUserId: TEAM_ENVIRONMENT_ID,
+      arrange: () => undefined,
+    },
+  ])("is reported for one $computer", ({ ownerUserId, arrange }) => {
+    arrange();
+
+    const { result } = renderDestinations(ownerUserId);
+
+    expect(result.current.hosts).toEqual([]);
+    expect(result.current.ownComputerLeftOut).toBe(true);
+  });
+
+  it.each([
+    {
+      state: "whose environment has not been answered",
+      arrange: () => {
+        harness.bindings = new Map();
+      },
+    },
+    {
+      state: "whose environment could not be read",
+      arrange: () => {
+        harness.bindings = new Map();
+        harness.failedHostIds = [TARGET_HOST_ID];
+      },
+    },
+    {
+      state: "that is a team's",
+      arrange: () => {
+        harness.directory = [
+          computer(SOURCE_HOST_ID, "Old Mac"),
+          teamComputer(TARGET_HOST_ID, TEAM_ID),
+        ];
+      },
+    },
+    {
+      state: "in the chat's environment but too old to receive it",
+      arrange: () => {
+        recordNegotiatedHostMethods(TARGET_HOST_ID, ["host.status"]);
+      },
+    },
+  ])("is not reported for a computer $state", ({ arrange }) => {
+    arrange();
+
+    const { result } = renderDestinations(VIEWER_ID);
+
+    expect(result.current.hosts).toEqual([]);
+    expect(result.current.ownComputerLeftOut).toBe(false);
   });
 });
 

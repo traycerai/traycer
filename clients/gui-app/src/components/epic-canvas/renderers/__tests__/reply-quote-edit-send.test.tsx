@@ -46,6 +46,7 @@ import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { fakeChatActions } from "./use-chat-message-actions-fixtures";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const uploadMocks = vi.hoisted(() => ({
   resolve:
@@ -270,7 +271,7 @@ function queueInput(
     persistChatRunSettings: () => undefined,
     onEditedRowLeftQueue: () => undefined,
     personWriteRefusal: () => null,
-    agentInstallRefusal: () => null,
+    sendWaitsRefusal: () => null,
     ...overrides,
   };
 }
@@ -324,8 +325,8 @@ function actionInput(
     dispatchUi: () => undefined,
     activeInlineEdit: null,
     canModifyMessages: true,
-    agentInstalling: false,
-    agentInstallRefusal: () => null,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -359,6 +360,7 @@ function actionInput(
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
     ...overrides,
   };

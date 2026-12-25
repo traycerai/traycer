@@ -2,6 +2,7 @@ import { use, useEffect, useRef, useMemo } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { queryClient as appQueryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { useHostOwner } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { withHostMutationErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
@@ -31,7 +32,8 @@ import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import type { LandingComposerActions } from "./use-landing-composer-actions";
 
 /** A marked draft stays private to this device. Only stage eligible images,
- * on the same validated computer that will receive the first message. */
+ * on the same validated computer that will receive the first message, and only
+ * where a person owns it: a team's computer gets nothing before Send. */
 export function useStageDraftImages(input: {
   readonly draftId: string | null;
   readonly intro: LandingDraftIntro | undefined;
@@ -43,6 +45,7 @@ export function useStageDraftImages(input: {
 }): void {
   const { draftId, intro, target, content, active, staged, admit } = input;
   const takePress = useWritePress();
+  const personal = useHostOwner(target.resolvedHostId)?.kind === "user";
   const queryClient = use(QueryClientContext) ?? appQueryClient;
   const owner = useAuthStore((state) =>
     authorizesCloudCapability(state.status)
@@ -51,13 +54,13 @@ export function useStageDraftImages(input: {
   );
   // Text edits never restart a transfer. Each digest is a SHA-256 hex string.
   const hashes = useMemo(() => {
-    if (staged || intro === undefined) return "";
+    if (staged || !personal || intro === undefined) return "";
     const plan = planAttachmentsByHash(content);
     return plan.hasInlineHashedNode ||
       exceedsCreateAttachmentHashCap(plan.eligible)
       ? ""
       : plan.eligible.filter((hash) => /^[a-f0-9]{64}$/u.test(hash)).join(",");
-  }, [content, staged, intro]);
+  }, [content, staged, personal, intro]);
   // One transfer lifetime per image. Pasting another screenshot must not
   // cancel the ones already on the wire.
   const transfers = useRef(new Map<string, AbortController>());

@@ -1,8 +1,4 @@
 import { useEffect, type ReactNode } from "react";
-import {
-  MobileStripFormContext,
-  type MobileStripForm,
-} from "@/components/layout/tabs/mobile-strip-form-context";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -212,15 +208,6 @@ const LONG_TITLES =
 /** `?drawer=1`: the list as the phone's drawer draws it, each row's mark in its card opener. */
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
-/**
- * `?form=expanded`: the strip as the phone shell draws it, expanded, which
- * keeps the open tabs' rows rather than the task list.
- */
-const PHONE_FORM: MobileStripForm | null =
-  new URLSearchParams(window.location.search).get("form") === "expanded"
-    ? "expanded"
-    : null;
-
 /**
  * `?shell=touch`: the app column as the installed app's shell composes it, with
  * the phone header. `?shell=duo` is that on a screen that reports the open
@@ -512,9 +499,7 @@ export function StripFixture(): ReactNode {
         <RootDndProvider>
           {EDGE === "left" ? margin : content}
           <TaskListInDrawerContext value={DRAWER}>
-            <MobileStripFormContext value={PHONE_FORM}>
-              <SideTabStrip edge={EDGE} ownsTitleBar={false} />
-            </MobileStripFormContext>
+            <SideTabStrip edge={EDGE} ownsTitleBar={false} />
           </TaskListInDrawerContext>
           {EDGE === "left" ? content : margin}
         </RootDndProvider>

@@ -14,7 +14,10 @@ import {
   type MessageSessionChatView,
   type MessageSessionHarness,
 } from "@/components/sandboxes/__tests__/message-session-harness";
-import { settleKeptPicks } from "@/lib/chats/settle-kept-picks";
+import {
+  settleKeptPicks,
+  type KeptAutoState,
+} from "@/lib/chats/settle-kept-picks";
 import {
   MESSAGE_CONTENT,
   pendingSend,
@@ -26,6 +29,7 @@ import {
   type KeptPick,
 } from "@/stores/composer/kept-picks-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const CHAT = {
   userId: "user-1",
@@ -170,10 +174,12 @@ interface Settling {
   readonly host: MessageSessionHarness;
   readonly writes: HostWrite[];
   /** The latest of what the settlement reported. */
-  readonly settled: () => boolean | undefined;
+  readonly state: () => KeptAutoState | undefined;
   readonly start: () => void;
   /** What the host's provider list says about Auto, from now on. */
   readonly listProviders: (next: KnowsAuto) => void;
+  /** Whether the list calls the sandbox awake, from now on; it starts so. */
+  readonly listSandbox: (awake: boolean) => void;
 }
 
 type KnowsAuto = (harnessId: ProviderId) => boolean | null;
@@ -185,13 +191,14 @@ const LISTED: KnowsAuto = (harnessId) =>
 function settling(own: ChatRunSettings): Settling {
   const host = createMessageSessionHarness({ ...CHAT, settings: own });
   const writes: HostWrite[] = [];
-  const reports: boolean[] = [];
+  const reports: KeptAutoState[] = [];
   let knows = LISTED;
+  let awake = true;
   let step: () => void = () => undefined;
   return {
     host,
     writes,
-    settled: () => reports.at(-1),
+    state: () => reports.at(-1),
     start: () => {
       const settlement = settleKeptPicks({
         session: host.handle.store,
@@ -205,7 +212,8 @@ function settling(own: ChatRunSettings): Settling {
           writes.push({ settings, answered, answer });
           return answered;
         },
-        onSettled: (settled) => reports.push(settled),
+        sandboxAwake: () => awake,
+        onState: (state) => reports.push(state),
       });
       onTestFinished(() => {
         settlement.dispose();
@@ -216,6 +224,10 @@ function settling(own: ChatRunSettings): Settling {
     },
     listProviders: (next) => {
       knows = next;
+      step();
+    },
+    listSandbox: (next) => {
+      awake = next;
       step();
     },
   };
@@ -242,7 +254,22 @@ function framesOf<K extends ChatSubscribeClientFrame["kind"]>(
 
 /** The person's pick over a chat that has `own`. */
 function keep(pick: KeptPick, own: ChatRunSettings): void {
-  useKeptPicksStore.getState().keep(CHAT, pick, own);
+  useKeptPicksStore.getState().keep(CHAT, pick, own, null);
+}
+
+/**
+ * The person's pick in the live box, which shows `box`, with a write over the
+ * chat's record. Answers with what tells the store the host took a write.
+ */
+function pickInLiveBox(
+  chat: Settling,
+  pick: KeptPick,
+  box: ChatRunSettings,
+): (taken: ChatRunSettings) => void {
+  const record = chat.host.handle.store.getState().chat;
+  useKeptPicksStore.getState().keep(CHAT, pick, box, record);
+  return (taken) =>
+    useKeptPicksStore.getState().writeTaken(CHAT, record, taken);
 }
 
 /** A message of the person's held for this chat, so what is kept stays. */
@@ -259,7 +286,7 @@ function holdMessage(): void {
 }
 
 afterEach(() => {
-  useKeptPicksStore.setState({ byChat: {} });
+  useKeptPicksStore.setState({ byChat: {}, parked: [] });
   usePendingSandboxSendStore.setState({ sends: {} });
 });
 
@@ -274,12 +301,12 @@ describe("a kept Auto and the chat's own settings", () => {
     expect(chat.writes.map((write) => write.settings)).toEqual([
       { ...changed, permissionMode: "auto" },
     ]);
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
     expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
 
     await answerWrite(chat.writes[0], chat.writes[0].settings);
 
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("settled");
     expect(readKeptPicks(CHAT)).toBeNull();
     expect(chat.writes).toHaveLength(1);
   });
@@ -296,7 +323,7 @@ describe("a kept Auto and the chat's own settings", () => {
       pendingApprovals: [APPROVAL],
     });
     expect(chat.writes).toHaveLength(1);
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
 
     chat.host.reconnect();
     chat.host.showChat(view(FULL_ACCESS));
@@ -307,7 +334,7 @@ describe("a kept Auto and the chat's own settings", () => {
     const chat = settling(FULL_ACCESS);
     chat.host.showChat(view(FULL_ACCESS));
     const send = chat.host.handle.store.getState().sendMessage({
-      content: MESSAGE_CONTENT,
+      content: sendable(MESSAGE_CONTENT),
       sender: PERSON,
       settings: { ...FULL_ACCESS, model: "sonnet" },
       attachments: [],
@@ -355,11 +382,11 @@ describe("a kept Auto and the chat's own settings", () => {
       ON_AUTO,
       ON_AUTO,
     ]);
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
 
     await answerWrite(chat.writes[1], ON_AUTO);
     chat.host.showChat(view({ ...ON_AUTO }));
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("settled");
     expect(chat.writes).toHaveLength(2);
   });
 
@@ -395,16 +422,52 @@ describe("a kept Auto and the chat's own settings", () => {
     );
   });
 
+  it("leaves the box on Full access that was picked in it during the write", async () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    keep(AUTO, FULL_ACCESS);
+    chat.start();
+    useKeptPicksStore.getState().end(CHAT, "permissionMode");
+
+    await answerWrite(chat.writes[0], ON_AUTO);
+
+    expect(chat.host.handle.store.getState().currentComposerSettings).toEqual(
+      FULL_ACCESS,
+    );
+  });
+
   it("is not done while a held message waits, though the chat is on Auto", () => {
     const chat = settling(ON_AUTO);
     chat.host.showChat(view(ON_AUTO));
     holdMessage();
     keep(AUTO, ON_AUTO);
     chat.start();
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
 
     usePendingSandboxSendStore.setState({ sends: {} });
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("settled");
+  });
+
+  it("sends nothing over the record a written pick was made on, and settles from the next one", async () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    useKeptPicksStore
+      .getState()
+      .keep(CHAT, AUTO, FULL_ACCESS, chat.host.handle.store.getState().chat);
+    chat.start();
+
+    expect(chat.writes).toEqual([]);
+    expect(chat.state()).toBe("waits");
+
+    const sonnet = { ...FULL_ACCESS, model: "sonnet" };
+    chat.host.showChat(view(sonnet));
+    expect(chat.writes.map((write) => write.settings)).toEqual([
+      { ...sonnet, permissionMode: "auto" },
+    ]);
+    await answerWrite(chat.writes[0], chat.writes[0].settings);
+
+    expect(chat.state()).toBe("settled");
+    expect(readKeptPicks(CHAT)).toBeNull();
   });
 
   it("sends nothing to a host too old for Auto, and keeps the pick", () => {
@@ -417,7 +480,7 @@ describe("a kept Auto and the chat's own settings", () => {
 
     expect(chat.writes).toEqual([]);
     expect(chat.host.sent).toEqual([]);
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
     expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
   });
 
@@ -451,7 +514,7 @@ describe("a kept Auto and the chat's own settings", () => {
 
       expect(chat.writes).toEqual([]);
       expect(chat.host.sent).toEqual([]);
-      expect(chat.settled()).toBe(false);
+      expect(chat.state()).toBe("waits");
 
       chat.listProviders(LISTED);
       expect(chat.writes.length + chat.host.sent.length).toBe(1);
@@ -472,14 +535,14 @@ describe("a kept Auto and the turn that runs", () => {
     });
     const told = framesOf(chat.host, "activePermissionModeUpdate");
     expect(told.map((frame) => frame.permissionMode)).toEqual(["auto"]);
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
 
     chat.host.answerAction(
       told[0].clientActionId,
       "activePermissionModeUpdate",
       "accepted",
     );
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("settled");
     expect(framesOf(chat.host, "activePermissionModeUpdate")).toHaveLength(1);
   });
 
@@ -515,7 +578,7 @@ describe("a kept Auto and the turn that runs", () => {
     chat.start();
 
     expect(chat.host.sent).toEqual([]);
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
     expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
 
     chat.host.showChat(running(ON_AUTO, turn("turn-1", "claude")));
@@ -562,16 +625,16 @@ describe("a kept Auto and the waiting messages", () => {
       "queueSettingsUpdate",
       "accepted",
     );
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
 
     chat.host.showChat(
       shown({ ...mine, settings: asked[0].settings, updatedAt: 2 }),
     );
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("settled");
     expect(framesOf(chat.host, "queueSettingsUpdate")).toHaveLength(1);
   });
 
-  it("sends nothing for a Cursor chat with another model kept, and keeps Auto until that model is gone", () => {
+  it("sends nothing for a Cursor chat with another model kept, and keeps Auto once that model is gone", () => {
     const chat = settling(ON_CURSOR);
     chat.host.showChat({
       ...running(ON_CURSOR, turn("turn-1", "cursor")),
@@ -582,19 +645,20 @@ describe("a kept Auto and the waiting messages", () => {
 
     expect(chat.writes).toEqual([]);
     expect(chat.host.sent).toEqual([]);
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("settled");
     expect(readKeptPicks(CHAT)?.agent).toEqual(agentOf(ON_AUTO));
     expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
 
     useKeptPicksStore.getState().end(CHAT, "agent");
-    expect(readKeptPicks(CHAT)).toBeNull();
+    expect(chat.state()).toBe("lacks");
+    expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
   });
 
   it("sends no update for the person's message that only this window has queued", () => {
     const chat = settling(ON_AUTO);
     chat.host.showChat(running(ON_AUTO, turn("turn-1", "cursor")));
     const send = chat.host.handle.store.getState().sendMessage({
-      content: MESSAGE_CONTENT,
+      content: sendable(MESSAGE_CONTENT),
       sender: PERSON,
       settings: FULL_ACCESS,
       attachments: [],
@@ -630,34 +694,34 @@ describe("a kept Auto and the waiting messages", () => {
       );
     };
     accept();
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
 
     chat.host.changeTurn({
       runStatus: "running",
       activeTurn: null,
       turnInProgress: true,
     });
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
     chat.host.changeQueue({ status: "idle", items: [] });
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
     const started = row(mine.messageId, "user-1");
     chat.host.acceptMessage(started);
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
     chat.host.changeTurn(running(ON_AUTO, turn("turn-2", "claude")));
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
     accept();
     expect(framesOf(chat.host, "activePermissionModeUpdate")).toHaveLength(2);
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
 
     chat.host.showChat({
       ...running(ON_AUTO, turn("turn-2", "claude")),
       messages: [started],
       updatedAt: started.timestamp,
     });
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("settled");
   });
 
-  it("sends nothing for a chat on a provider that has no Auto, and counts it done", () => {
+  it("keeps Auto for a chat on a provider that has none, and writes it once the chat's agent knows it", async () => {
     const chat = settling(ON_CURSOR);
     chat.host.showChat(view(ON_CURSOR));
     keep(AUTO, ON_CURSOR);
@@ -665,7 +729,112 @@ describe("a kept Auto and the waiting messages", () => {
 
     expect(chat.writes).toEqual([]);
     expect(chat.host.sent).toEqual([]);
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("lacks");
+    expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+
+    chat.host.showChat(view(FULL_ACCESS));
+    expect(chat.writes.map((write) => write.settings)).toEqual([ON_AUTO]);
+    await answerWrite(chat.writes[0], ON_AUTO);
+
+    expect(chat.state()).toBe("settled");
+    expect(readKeptPicks(CHAT)).toBeNull();
+  });
+});
+
+describe("a pick written from the live box", () => {
+  const SONNET_ON_AUTO: ChatRunSettings = {
+    ...FULL_ACCESS,
+    model: "sonnet",
+    permissionMode: "auto",
+  };
+  const SONNET_AND_AUTO: KeptPick = {
+    agent: agentOf(SONNET_ON_AUTO),
+    permissionMode: "auto",
+  };
+
+  it("stays kept over the same record while the sandbox is not awake, and ends once it is again", () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    chat.listSandbox(false);
+    chat.start();
+    const taken = pickInLiveBox(chat, SONNET_AND_AUTO, FULL_ACCESS);
+
+    taken(SONNET_ON_AUTO);
+
+    expect(chat.state()).toBe("settled");
+    expect(readKeptPicks(CHAT)?.agent).toEqual(agentOf(SONNET_ON_AUTO));
+    expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+
+    chat.listSandbox(true);
+
+    expect(readKeptPicks(CHAT)).toBeNull();
+    expect(chat.writes).toEqual([]);
+  });
+
+  it("is not ended by the host's answer to an earlier write", () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    chat.start();
+    const haiku = { ...agentOf(FULL_ACCESS), model: "haiku" };
+    const taken = pickInLiveBox(chat, SONNET_AND_AUTO, FULL_ACCESS);
+    pickInLiveBox(chat, { agent: haiku, permissionMode: null }, SONNET_ON_AUTO);
+
+    taken(SONNET_ON_AUTO);
+
+    expect(readKeptPicks(CHAT)?.agent).toEqual(haiku);
+  });
+
+  it("does not take the answer to a write made over an older record for a newer one's", () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    chat.start();
+    const takenFirst = pickInLiveBox(chat, SONNET_AND_AUTO, FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    pickInLiveBox(chat, AUTO, SONNET_ON_AUTO);
+
+    takenFirst(SONNET_ON_AUTO);
+
+    expect(chat.state()).toBe("waits");
+  });
+
+  it("waits for its own write's answer after an earlier one was taken", () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    chat.listSandbox(false);
+    chat.start();
+    pickInLiveBox(chat, SONNET_AND_AUTO, FULL_ACCESS)(SONNET_ON_AUTO);
+    expect(chat.state()).toBe("settled");
+
+    pickInLiveBox(
+      chat,
+      {
+        agent: { ...agentOf(FULL_ACCESS), model: "haiku" },
+        permissionMode: null,
+      },
+      SONNET_ON_AUTO,
+    );
+
+    expect(chat.state()).toBe("waits");
+  });
+});
+
+describe("a kept Auto while a message waits in the chat's tile", () => {
+  it("puts Auto on the chat's settings and keeps it until the message no longer waits", async () => {
+    const chat = settling(FULL_ACCESS);
+    chat.host.showChat(view(FULL_ACCESS));
+    const unpark = useKeptPicksStore.getState().park(CHAT);
+    keep(AUTO, FULL_ACCESS);
+    chat.start();
+
+    expect(chat.writes.map((write) => write.settings)).toEqual([ON_AUTO]);
+    await answerWrite(chat.writes[0], ON_AUTO);
+
+    expect(chat.state()).toBe("settled");
+    expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+
+    unpark();
+
+    expect(readKeptPicks(CHAT)).toBeNull();
   });
 });
 
@@ -743,9 +912,9 @@ describe("the person's held message, once the host has it", () => {
       { ...SONNET, permissionMode: "auto" },
     ]);
     chat.host.changeTurn(running(SONNET, turn("turn-1", "claude")));
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
     await answerWrite(chat.writes[0], chat.writes[0].settings);
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
     const told = framesOf(chat.host, "activePermissionModeUpdate");
     chat.host.answerAction(
       told[0].clientActionId,
@@ -753,7 +922,7 @@ describe("the person's held message, once the host has it", () => {
       "accepted",
     );
 
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("settled");
     expect(readKeptPicks(CHAT)).toBeNull();
   });
 
@@ -824,11 +993,11 @@ describe("the person's held message, once the host has it", () => {
     keep(AUTO, ON_AUTO);
     takeMessage(chat, FULL_ACCESS);
     chat.start();
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
 
     chat.host.showChat(view(ON_AUTO));
 
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("settled");
     expect(readKeptPicks(CHAT)).toBeNull();
   });
 
@@ -841,7 +1010,7 @@ describe("the person's held message, once the host has it", () => {
 
     chat.host.startDelivery("message-other");
 
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
     expect(readKeptPicks(CHAT)?.sentMessage?.shownIn).toBeNull();
   });
 
@@ -869,7 +1038,7 @@ describe("the person's held message, once the host has it", () => {
     keep(AUTO, ON_AUTO);
     chat.start();
 
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
     expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
   });
 });
@@ -886,7 +1055,7 @@ describe("somebody else's message that starts", () => {
     chat.host.acceptMessage(theirs);
     chat.host.changeTurn(running(FULL_ACCESS, turn("turn-1", "claude")));
     expect(chat.writes).toHaveLength(1);
-    expect(chat.settled()).toBe(false);
+    expect(chat.state()).toBe("waits");
 
     chat.host.showChat({
       ...running(SONNET, turn("turn-1", "claude")),
@@ -928,7 +1097,7 @@ describe("somebody else's message that starts", () => {
     keep(AUTO, ON_AUTO);
     chat.start();
 
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("settled");
   });
 });
 
@@ -993,7 +1162,7 @@ describe("a chat the person has lost", () => {
     chat.host.refuse(code);
 
     expect(readKeptPicks(CHAT)).toBeNull();
-    expect(chat.settled()).toBe(true);
+    expect(chat.state()).toBe("settled");
   });
 
   it("keeps everything through a refusal that can pass", () => {

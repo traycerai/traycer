@@ -41,6 +41,8 @@ import { SwitcherBrowsersList } from "@/components/epic-canvas/mobile/switcher-b
 import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
 import { SwitcherCommentsList } from "@/components/epic-canvas/mobile/switcher-comments-list";
 import { SwitcherLastTileRow } from "@/components/epic-canvas/mobile/switcher-last-tile-row";
+import { isLeftPanelAvailable } from "@/components/epic-canvas/sidebar/left-panel-registry";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import type { TaskActionSurface } from "@/components/epic-canvas/panels/task-action-control";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
@@ -55,6 +57,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
 import {
+  useEpicShown,
   useEpicSnapshotLoaded,
   useEpicWriteCommands,
 } from "@/lib/epic-selectors";
@@ -69,6 +72,7 @@ import type {
 } from "@/lib/layout/layout-arrangement";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
+import { HIDDEN_WHILE_TYPING_CLASS } from "@/components/epic-canvas/mobile/hidden-while-typing";
 import { cn } from "@/lib/utils";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -123,11 +127,6 @@ export function TaskPanel(props: {
   );
 }
 
-/** The drawer lists every rail panel, Bots included. */
-function listEveryPanel(): boolean {
-  return true;
-}
-
 function keepOpen(): void {}
 
 /**
@@ -150,9 +149,13 @@ function TaskPanelBody(props: {
   const setActivePanelId = useLeftPanelStore((state) => state.setActivePanelId);
   const rail = useLayoutRail();
   const visibilityOverrides = usePanelVisibilityOverrides();
+  const assistantTask = useIsAssistantTask(epicId);
   const categories = useMemo(
-    () => switcherCategories(rail, visibilityOverrides, listEveryPanel),
-    [rail, visibilityOverrides],
+    () =>
+      switcherCategories(rail, visibilityOverrides, (panelId) =>
+        isLeftPanelAvailable(panelId, assistantTask),
+      ),
+    [assistantTask, rail, visibilityOverrides],
   );
   // A task whose panel no one has chosen opens on the default panel, as the
   // rail does; one whose chosen panel this build does not list opens on the
@@ -201,12 +204,20 @@ function TaskPanelBody(props: {
             onValueChange={select}
             className="min-h-0 flex-1 gap-0"
           >
-            <SwitcherLastTileRow
-              epicId={epicId}
-              tabId={tabId}
-              onClose={close}
-            />
-            <div ref={tabRow} className="shrink-0 border-b border-border/60">
+            <div className={HIDDEN_WHILE_TYPING_CLASS}>
+              <SwitcherLastTileRow
+                epicId={epicId}
+                tabId={tabId}
+                onClose={close}
+              />
+            </div>
+            <div
+              ref={tabRow}
+              className={cn(
+                "shrink-0 border-b border-border/60",
+                HIDDEN_WHILE_TYPING_CLASS,
+              )}
+            >
               <SwitcherCategoryTabs
                 categories={categories}
                 activeCategory={panelId}
@@ -389,6 +400,7 @@ function TaskPanelHeader(props: {
     <div
       className={cn(
         "flex shrink-0 items-center gap-1 ps-3.5",
+        HIDDEN_WHILE_TYPING_CLASS,
         // The phone's drawer heads at its header's height.
         drawerClose === null ? "min-h-11 pe-2" : "min-h-12 py-1 pe-1.5",
       )}
@@ -456,6 +468,7 @@ export function TaskPanelMoreMenu(props: {
   // loads the durability legs are unset: "Storage status unknown" for the
   // second a task takes to open would be a warning about nothing.
   const snapshotLoaded = useEpicSnapshotLoaded();
+  const shown = useEpicShown();
   const durability = useEpicDurabilityPlane();
   return (
     <EpicConnectionStatusReader
@@ -467,7 +480,7 @@ export function TaskPanelMoreMenu(props: {
           epicId={props.epicId}
           tabId={props.tabId}
           titleRow={props.titleRow}
-          snapshotLoaded={snapshotLoaded}
+          shown={shown}
           status={status}
         />
       )}
@@ -476,7 +489,7 @@ export function TaskPanelMoreMenu(props: {
 }
 
 function TaskMuteIndicator({ epicId }: { readonly epicId: string }) {
-  return useEpicSnapshotLoaded() ? (
+  return useEpicShown() ? (
     <NotificationWatch
       surface="indicator"
       epicId={epicId}
@@ -579,10 +592,10 @@ function TaskPanelMoreMenuBody(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly titleRow: boolean;
-  readonly snapshotLoaded: boolean;
+  readonly shown: boolean;
   readonly status: EpicConnectionStatus;
 }): ReactNode {
-  const { epicId, tabId, titleRow, snapshotLoaded, status } = props;
+  const { epicId, tabId, titleRow, shown, status } = props;
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useMoreMenuPlacement(titleRow);
@@ -610,7 +623,7 @@ function TaskPanelMoreMenuBody(props: {
   );
   return (
     <>
-      {titleRow && snapshotLoaded ? (
+      {titleRow && shown ? (
         <TaskTitleButtons
           epicId={epicId}
           tabId={tabId}
@@ -672,14 +685,14 @@ function TaskPanelMoreMenuBody(props: {
               chosenDialog.current = "write-commands";
             }}
           />
-          {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
+          {shown ? <EpicDurabilityRemediesMenuItem /> : null}
           {/* The chat in front's item heads its own group, and draws its
               separator only when it shows. */}
           {frontItems}
           {/* The music's group, while the Usage group, which carries the
               separator, is not drawn yet. */}
-          {snapshotLoaded ? null : <DropdownMenuSeparator />}
-          {snapshotLoaded ? (
+          {shown ? null : <DropdownMenuSeparator />}
+          {shown ? (
             <>
               <DropdownMenuSeparator />
               <NotificationWatch
@@ -690,6 +703,7 @@ function TaskPanelMoreMenuBody(props: {
               />
               {pinnableRow("dashboard")}
               <EpicUsageMenuItem
+                epicId={epicId}
                 onSelect={() => {
                   chosenDialog.current = "usage";
                 }}
@@ -704,7 +718,7 @@ function TaskPanelMoreMenuBody(props: {
       <span className="sr-only" role="status" aria-live="polite">
         {status.announcement}
       </span>
-      {snapshotLoaded ? (
+      {shown ? (
         <>
           {dialog === "dashboard" ? (
             <TaskDashboardMenuDialog
@@ -716,6 +730,7 @@ function TaskPanelMoreMenuBody(props: {
           ) : null}
           <EpicUsageMenuDialog
             epicId={epicId}
+            viewTabId={tabId}
             open={dialog === "usage"}
             onOpenChange={closeDialog}
           />

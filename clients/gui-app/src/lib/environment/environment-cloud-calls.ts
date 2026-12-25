@@ -26,6 +26,9 @@ import {
   readConfigurationRevision,
   setConfigurationMcpServerEnabled,
   unlinkConfigurationPlan,
+  type ConfigurationItemWriteProof,
+  type McpServerSwitchAnswer,
+  type PolicyPutAnswer,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   inviteConfigurationMember,
@@ -93,8 +96,9 @@ export type EnvironmentCloudMethod =
 
 /**
  * Authn's value writes answer no host-side pending-upload arm. A put's
- * refusal also says which row it named, which a rename needs. The secrets
- * list carries what only the app asks authn for.
+ * refusal also says which row it named, which a rename needs, and its answer
+ * how far it moved the environment, as a server's switch and the policy's do.
+ * The secrets list carries what only the app asks authn for.
  */
 export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
   Method extends "environment.secrets.list"
@@ -107,7 +111,13 @@ export type EnvironmentCloudResponse<Method extends EnvironmentCloudMethod> =
           ? AuthnSecretsReplaceValueResponse
           : unknown) &
         (Method extends "environment.configuration.items.put"
-          ? ConfigurationItemPutRefusal
+          ? ConfigurationItemPutRefusal & ConfigurationItemWriteProof
+          : unknown) &
+        (Method extends "environment.configuration.mcpServers.setEnabled"
+          ? McpServerSwitchAnswer
+          : unknown) &
+        (Method extends "environment.configuration.policy.put"
+          ? PolicyPutAnswer
           : unknown);
 
 type EnvironmentCloudCall<Method extends EnvironmentCloudMethod> = (
@@ -277,7 +287,7 @@ export type EnvironmentCloudSend = <Method extends EnvironmentCloudMethod>(
 /**
  * {@link EnvironmentCloudSend} for a write whose page reads authn again:
  * `onAnswer` starts with authn's answer, beside the hand-over, and the write
- * settles once both have.
+ * settles once it has, and an awaited hand-over with it.
  */
 export type EnvironmentCloudFollowedSend = <
   Method extends EnvironmentCloudMethod,
@@ -288,13 +298,20 @@ export type EnvironmentCloudFollowedSend = <
 ) => Promise<EnvironmentCloudResponse<Method>>;
 
 /**
- * A write authn answered in `environmentId`, handed to the computers a person
- * launches on next, so a terminal or agent started there once the write
- * settles has it. An answer that refuses the write is handed over too: it
- * costs one read, and a refusal over someone else's change is worth one. It
- * never fails: a host that cannot take it settles as today.
+ * Tells the computers a person launches on next to read a write authn answered
+ * in `environmentId`. It returns nothing, so no save waits for a computer. An
+ * answer that refuses the write is told too: it costs one read, and a refusal
+ * over someone else's change is worth one.
  */
-export type EnvironmentHandOver = (environmentId: string) => Promise<void>;
+export type EnvironmentHandOver = (environmentId: string) => void;
+
+/**
+ * {@link EnvironmentHandOver} for a save whose next step needs the computer to
+ * have read it: settles once each has read, or could not. It never fails.
+ */
+export type AwaitedEnvironmentHandOver = (
+  environmentId: string,
+) => Promise<void>;
 
 const CALLS: {
   readonly [Method in EnvironmentCloudMethod]: EnvironmentCloudCall<Method>;
@@ -315,7 +332,7 @@ function environmentIdOf(request: object): string | null {
 /** What a call waits for between authn's answer and its own. */
 interface EnvironmentCloudFollowUp<Method extends EnvironmentCloudMethod> {
   /** Every write is handed over; a read never is. */
-  readonly handOver: EnvironmentHandOver;
+  readonly handOver: EnvironmentHandOver | AwaitedEnvironmentHandOver;
   /** Starts with the answer, beside the hand-over. */
   readonly onAnswer: (
     answer: EnvironmentCloudResponse<Method>,

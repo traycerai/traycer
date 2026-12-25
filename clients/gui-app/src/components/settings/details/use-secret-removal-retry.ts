@@ -7,6 +7,7 @@ import type { DetailsItemRetry } from "@/components/settings/details/details-dra
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
   invalidateEnvironmentReads,
+  useHandOverAwaitingBoth,
 } from "@/hooks/environment/use-environment-cloud";
 import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
 import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
@@ -80,12 +81,13 @@ function hasKnownCleanupFailure(
 export function useSecretRemovalRetry(): DetailsItemRetry {
   const queryClient = useQueryClient();
   const mayWriteNow = useSecretsMayWriteNow();
+  const handOver = useHandOverAwaitingBoth();
   // One mutation keeps the reads and destroy in sequence, with a shared
   // pending/refusal state.
   const retry = useSecretsOperationMutation<string | null, DetailsSubject>({
     mutationKey: settingsDetailsMutationKeys.secretRemovalRetry(),
     failedText: RETRY_FAILED,
-    mutationFn: async (subject, send) => {
+    mutationFn: async (subject, send, _sendFollowed, sendAlone) => {
       const versions = await send("environment.secrets.versions", {
         environmentId: subject.environmentId,
         secretId: subject.key,
@@ -101,7 +103,7 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
       if (current === undefined) {
         throw new Error("There is no current version to remove.");
       }
-      const answer = await send("environment.secrets.destroy", {
+      const answer = await sendAlone("environment.secrets.destroy", {
         environmentId: subject.environmentId,
         secretId: subject.key,
         versionId: current.versionId,
@@ -115,12 +117,15 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
           ),
         );
       });
+      const handedOver = handOver(subject.environmentId);
       if (answer.outcome === "refused") {
         throw new Error(
           secretChangeRefusalLine("destroy", answer.code) ?? RETRY_FAILED,
         );
       }
       if (before.size === 0) return null;
+      // What the hosts did is read below, so they first read the removal.
+      await handedOver;
       // The destroy succeeded. A failed confirmation read must still
       // invalidate the list, without reporting that the destroy failed.
       const after = await send("environment.secrets.versions", {

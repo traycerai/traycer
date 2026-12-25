@@ -859,7 +859,9 @@ function createXtermEntry(
   // then got a ghost cursor at whatever cell the frame had last painted, at a
   // new column every blink. The patch skips those paints while the bracket is
   // open; `xterm-canvas-cursor-synchronized-output-patch.test.ts` certifies
-  // the installed file still carries it.
+  // the installed file still carries it. The patch also stops the blink of a
+  // cursor left untouched for five minutes, as `lib/dom/caret-rest.ts` does for
+  // every other box.
   //
   // The addon is NOT created here: its four full-size backing surfaces are the
   // GPU cost a kept-alive engine used to pay while off screen. The renderer

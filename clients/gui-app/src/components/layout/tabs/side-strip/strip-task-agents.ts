@@ -33,7 +33,7 @@ import {
   type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
 import { useLiveChatReasons } from "@/stores/task-bots/needs-you-prompts";
-import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
+import { usePhoneTaskList } from "@/components/layout/tabs/side-strip/strip-agents-mode";
 import { useStripTaskNeedsYou } from "./strip-needs-you-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import type { TaskBotState } from "@/components/task-bots/task-panel/task-bots-model";
@@ -364,7 +364,7 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
   const needsYou = useStripTaskNeedsYou(epicId);
   // On the phone a chat's live session answers for it, as for its task's
   // pill: its own reason stands in for a waiting bit the feed has not cleared.
-  const liveReasons = useLiveChatReasons(epicId, useMobileStripForm() !== null);
+  const liveReasons = useLiveChatReasons(epicId, usePhoneTaskList());
   const statuses = useMemo(
     () =>
       epicId === null || liveAgentIdList === null

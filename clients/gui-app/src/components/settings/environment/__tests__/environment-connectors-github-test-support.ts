@@ -1,7 +1,14 @@
 import { createElement } from "react";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { expect, vi } from "vitest";
 import type {
   EnvironmentTransportAnswer,
@@ -39,17 +46,10 @@ import {
   mountConnectorReturns,
   type ConnectorReturnWireOptions,
 } from "./connector-return-runtime-test-support";
+import { choose, isTile, menuOf } from "./connector-list-test-support";
 
 // environment-mcp-servers-test-support mocks the spinner with this marker.
 export const SPINNER = '[data-testid="muted-agent-spinner"]';
-
-/** A server's card inside the GitHub row: its name button's line, and what sits under it. */
-export function serverCard(scope: HTMLElement, name: string): HTMLElement {
-  const card = within(scope).getByText(name, { exact: true }).closest("button")
-    ?.parentElement?.parentElement;
-  if (!card) throw new Error(`No card around ${name}.`);
-  return card;
-}
 
 /** The buttons of `scope` that show the pending spinner. */
 export function spinningButtons(scope: HTMLElement): HTMLElement[] {
@@ -80,13 +80,19 @@ export const DISCONNECTED_ACCOUNT = githubAccount(1, {
 });
 
 export const MOVED_SELECTION_VERSION = "6".repeat(64);
-// The approved lines of the wording page (#6861 lands them before T13C).
+/** A connection that failed because something changed under it. */
+export const CHANGED_WHILE_CONNECTING_LINE =
+  "The connector changed while you were connecting";
+export const OTHER_USER_LINE = "Different GitHub user";
 export const WAITING_LINE = "Waiting for GitHub"; // S11
-export const FAILED_LINE = "Couldn't connect"; // S16
+/** The line of a Connect view; the list's rows say more. */
+export const FAILED_LINE = "Couldn't connect";
+/** A list row's line for a refusal it has no words for. */
+export const UNKNOWN_FAILURE_LINE = "Something went wrong in Traycer";
 export const CHANGED_LINE = "The GitHub connection changed. Try again."; // revision_conflict, on connect too
-export const UPDATE_LINE = "Update Traycer to connect GitHub.";
-export const DENIED_LINE = "GitHub denied access."; // S14
-export const EXPIRED_LINE = "This request expired. Connect again."; // S15
+export const UPDATE_LINE = "Update Traycer to connect GitHub";
+export const DENIED_LINE = "You cancelled in GitHub";
+export const EXPIRED_LINE = "GitHub request expired";
 export const CONNECT_ANOTHER = "Connect another account"; // S8
 export const ATTEMPT_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
@@ -191,18 +197,38 @@ export async function deniedUnobservedRead(
   );
 }
 
-/** The GitHub row's own Connect buttons, not an account row's Connect. */
-export function topConnects(github: HTMLElement): HTMLElement[] {
-  return within(github)
-    .queryAllByRole("button", { name: /^Connect( another account)?$/u })
-    .filter((button) => button.closest("li") === github);
+/** Whether GitHub's own "⋯" is there and takes no press for now. */
+export function githubHeld(github: HTMLElement): boolean {
+  return (
+    within(github)
+      .queryByRole("button", { name: "More for GitHub" })
+      ?.getAttribute("aria-disabled") === "true"
+  );
 }
 
-export function topConnect(github: HTMLElement): HTMLElement {
-  const buttons = topConnects(github);
-  if (buttons.length !== 1)
-    throw new Error("Expected one Connect on the GitHub row.");
-  return buttons[0];
+/**
+ * What GitHub's own "⋯" holds, empty where GitHub has none. A held "⋯" opens
+ * nothing, so reading one would pass for an empty one.
+ */
+export function githubMenu(): string[] {
+  const github = screen.queryByText("GitHub", { exact: true })?.closest("li");
+  if (!github) return [];
+  if (githubHeld(github)) throw new Error("GitHub's menu is held.");
+  return menuOf(github);
+}
+
+/** Starts another account beside the ones held, or the first from the tile. */
+export function pressConnect(github: HTMLElement): void {
+  choose(github, isTile(github) ? "Connect" : CONNECT_ANOTHER);
+}
+
+/** The other ways on that "Having trouble?" offers a waiting attempt. */
+export function troubleItems(github: HTMLElement): HTMLElement[] {
+  fireEvent.keyDown(
+    within(github).getByRole("button", { name: "Having trouble?" }),
+    { key: "Enter" },
+  );
+  return screen.getAllByRole("menuitem");
 }
 
 export function posts(harness: TeamPageHarness, path: string) {

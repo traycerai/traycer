@@ -106,6 +106,7 @@ function CourierQuestionBody(props: CourierQuestionProps) {
   };
   return (
     <RequestShell
+      find={null}
       label="Question from the agent"
       kind="Question"
       askedAt={null}

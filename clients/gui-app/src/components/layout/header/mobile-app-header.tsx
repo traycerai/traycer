@@ -5,7 +5,6 @@ import { useShallow } from "zustand/react/shallow";
 import { Button } from "@/components/ui/button";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
-import { HistoryButton } from "@/components/layout/header/history-button";
 import { MobileSidebarButton } from "@/components/layout/header/mobile-sidebar-button";
 import { MobileHeaderControls } from "@/components/layout/header/mobile-header-controls";
 import { RateLimitIconButton } from "@/components/layout/header/rate-limit-icon";
@@ -30,8 +29,8 @@ import { useTaskCreatePending } from "@/stores/home/pending-task";
 
 /**
  * The phone app header. Replaces the desktop tab strip + control cluster with a
- * leading trio (the button that brings the sidebar or the menu, the bell and
- * History), the current surface title, and a right slot the focused surface
+ * leading pair (the button that brings the sidebar or the menu, and the
+ * bell), the current surface title, and a right slot the focused surface
  * fills with its own actions. Rendered only below md (see `AppHeader`), so
  * desktop is untouched. The sidebar's and the menu's own top rows draw the same
  * trio in the same places, so while the sidebar is open beside the content the
@@ -111,7 +110,8 @@ export function MobileAppHeader(): ReactNode {
           {stripForm === "hidden" ? (
             <>
               <MobileSidebarButton />
-              {/* The hidden sidebar's own bell draws here. */}
+              {/* The hidden sidebar's own bell draws here, unless the open
+                  Duo's rail holds it. */}
               <div ref={setNotificationSlot} className="contents" />
             </>
           ) : (
@@ -129,7 +129,6 @@ export function MobileAppHeader(): ReactNode {
               <MobileNotificationsButton />
             </>
           )}
-          <HistoryButton />
         </div>
       )}
       <MobileHeaderTitleSlot

@@ -131,7 +131,10 @@ import {
   ArtifactRowChevron,
   ArtifactRowView,
 } from "./artifact-row-view";
-import { useArtifactTreeSurface } from "./artifact-tree-surface";
+import {
+  useArtifactRowHeight,
+  useArtifactTreeSurface,
+} from "./artifact-tree-surface";
 import { mergeForcedExpanded } from "./epic-sidebar-filter";
 import { useMaybeSidebarBulkSelection } from "./epic-sidebar-selection";
 import {
@@ -191,14 +194,7 @@ const noopToggleSelection = (_id: string): void => undefined;
 const noopRowAction = (): void => undefined;
 const NO_PENDING_CHILDREN: ReadonlyMap<string, string> = new Map();
 
-/**
- * A row's seed height before it is measured, in rem: `h-7`, and the
- * `0.125rem` gap above a row that is not its group's first. Every mounted row
- * is measured, so this only places rows not drawn yet; scaled by the root
- * font size, it is their drawn height at every UI font size, and a jump into
- * them lands where they are painted.
- */
-const ARTIFACT_ROW_HEIGHT_REM = 1.75;
+/** The gap above a row that is not its group's first, in rem. */
 const ARTIFACT_ROW_GAP_REM = 0.125;
 
 interface PanelRootsAnswer {
@@ -814,18 +810,20 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   // The root font size is the UI font size setting: `ThemeProvider` writes it
   // to `<html>`.
   const remPx = useSettingsStore((state) => state.uiFontSize);
+  const rowHeight = useArtifactRowHeight();
   const virtualRows = useMemo(
     () =>
       rows.map((row): PanelVirtualRow => ({
         key: row.key,
         nodeId: row.kind === "artifact" ? row.nodeId : null,
+        // Every mounted row is measured, so this only places rows not drawn
+        // yet. It is their drawn height at every UI font size, and a jump into
+        // them lands where they are painted.
         estimate:
-          (ARTIFACT_ROW_HEIGHT_REM +
-            (row.gapAbove ? ARTIFACT_ROW_GAP_REM : 0)) *
-          remPx,
+          (rowHeight.rem + (row.gapAbove ? ARTIFACT_ROW_GAP_REM : 0)) * remPx,
         content: renderArtifactTreeRow(row, rowContext),
       })),
-    [remPx, rowContext, rows],
+    [remPx, rowContext, rowHeight, rows],
   );
   const showEmptyState = rootIds.length === 0 && pendingRoots.length === 0;
 
@@ -902,6 +900,7 @@ export const ArtifactFolderRow = memo(function ArtifactFolderRow(
     data: dropData,
   });
   const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
+  const rowHeight = useArtifactRowHeight();
   const toggle = useCallback(() => {
     onToggleExpanded(folderKey, expanded);
   }, [expanded, folderKey, onToggleExpanded]);
@@ -933,6 +932,7 @@ export const ArtifactFolderRow = memo(function ArtifactFolderRow(
           type="button"
           data-testid={`epic-sidebar-folder-${props.path}`}
           className={artifactRowClassName({
+            heightClass: rowHeight.className,
             isDragging: false,
             padRightClass: "pr-2",
             selectionMode: false,
@@ -972,6 +972,7 @@ export function PendingCreateRow(props: {
   readonly name: string;
 }) {
   const { depth, name } = props;
+  const rowHeight = useArtifactRowHeight();
   return (
     <div
       role="treeitem"
@@ -982,7 +983,10 @@ export function PendingCreateRow(props: {
     >
       <TreeRowGuides depth={depth} />
       <div
-        className="flex h-7 items-center gap-1.5 rounded-md px-2 text-ui-sm text-muted-foreground"
+        className={cn(
+          "flex items-center gap-1.5 rounded-md px-2 text-ui-sm text-muted-foreground",
+          rowHeight.className,
+        )}
         style={{ paddingLeft: `${depth * INDENT_PX + BASE_PAD_LEFT}px` }}
       >
         <TreeChevronSpacer />
@@ -1686,11 +1690,13 @@ function ArtifactRenameRow(props: ArtifactRenameRowProps) {
     nodeName,
     nodeId,
   } = props;
+  const rowHeight = useArtifactRowHeight();
   return (
     <div
       data-sidebar-node-id={nodeId}
       className={cn(
-        "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md px-2",
+        "flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2",
+        rowHeight.className,
         SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
       )}
       style={{
@@ -1821,7 +1827,9 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
   );
 
   const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
+  const rowHeight = useArtifactRowHeight();
   const rowClassName = artifactRowClassName({
+    heightClass: rowHeight.className,
     isDragging,
     padRightClass: nodePadRightClass(
       selectionMode ? false : canEdit,
@@ -1955,7 +1963,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       ref={triggerRef}
       type="button"
       variant="ghost"
-      size={rowControlSize(revealed)}
+      size="icon-xs"
       // Its own hit area, not the phone shell's 44px one, which would reach
       // into the rows above and below.
       data-own-hit-area={revealed ? "" : undefined}
@@ -1964,7 +1972,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       aria-disabled={ariaDisabled ? true : undefined}
       data-testid={`epic-sidebar-add-${nodeId}`}
       className={cn(
-        "absolute top-1/2 -translate-y-1/2",
+        "absolute",
         rowSecondControlClass(revealed),
         ARIA_DISABLED_TRIGGER_CLASS,
         rowAddControlRevealClass(addChildIsPending, revealed),

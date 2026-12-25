@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { swipeHorizontally } from "./support/touch.ts";
-import { fixture } from "./support/fixtures.ts";
+import { centreOf, fixture } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
@@ -54,6 +54,50 @@ test("panel default and history alternative respect the canvas", async ({
     .poll(() => page.evaluate(() => window.__mobileHistoryPath?.()))
     .toBe("/second");
   await expect(drawer).toHaveAttribute("data-overlay-surface", "closed");
+});
+
+test("a second tap beside the menu while it slides shut leaves the page answering taps", async ({
+  page,
+}) => {
+  await page.goto(fixture("mobile-swipe-navigation"));
+  // The slowest slide the setting offers, so the second tap lands inside it on
+  // a loaded runner too.
+  await page.evaluate(
+    'import("/src/stores/settings/theme-library-store.ts").then((m) => { m.useThemeLibraryStore.setState({ panelAnimationDuration: 500 }); })',
+  );
+  const drawer = page.getByTestId("mobile-nav-drawer");
+  await expect(drawer).toBeAttached();
+  await swipeHorizontally(page, 8, 100, 300);
+  await expect(drawer).toHaveAttribute("data-overlay-surface", "open");
+  // Where the panel's right edge was as each press landed.
+  const presses = await drawer.evaluateHandle((panel) => {
+    const rightEdges: number[] = [];
+    window.addEventListener(
+      "pointerdown",
+      () => rightEdges.push(panel.getBoundingClientRect().right),
+      { capture: true },
+    );
+    return rightEdges;
+  });
+  const openRightEdge = await drawer.evaluate(
+    (panel) => panel.getBoundingClientRect().right,
+  );
+
+  await page.touchscreen.tap(370, 500);
+  await page.waitForFunction((openEdge) => {
+    const panel = document.querySelector('[data-testid="mobile-nav-drawer"]');
+    return panel !== null && panel.getBoundingClientRect().right < openEdge;
+  }, openRightEdge);
+  await page.touchscreen.tap(370, 500);
+
+  const [, secondPress] = await presses.jsonValue();
+  expect(secondPress).toBeGreaterThan(0);
+  expect(secondPress).toBeLessThan(openRightEdge);
+  await expect(drawer).toHaveAttribute("data-overlay-surface", "closed");
+  const historySwipes = page.getByLabel("Swipe for back and forward");
+  const point = await centreOf(historySwipes);
+  await page.touchscreen.tap(point.x, point.y);
+  await expect(historySwipes).toBeChecked();
 });
 
 test("the right-edge swipe opens the task drawer with the second split pane engaged", async ({
