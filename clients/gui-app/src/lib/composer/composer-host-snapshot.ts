@@ -75,3 +75,10 @@ export function readComposerHostIdSnapshot(): string | null {
     ? pinned
     : servingComputerHostIdOf(authority);
 }
+
+/** Picks `hostId` in this window's composer, as its own host picker does. */
+export function pickComposerHost(hostId: string): void {
+  useSurfaceHostSelectionStore
+    .getState()
+    .setSelection(windowSurfaceKey(), hostId);
+}

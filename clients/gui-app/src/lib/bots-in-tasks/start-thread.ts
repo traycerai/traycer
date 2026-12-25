@@ -8,7 +8,6 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { fleetMembershipMatchesAccount } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   HostMethodVersionUnsatisfiedError,
   type HostRpcError,
@@ -40,15 +39,10 @@ import type {
   ChatProjection,
   ChatsSlice,
 } from "@/stores/epics/open-epic/types";
+import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import {
-  servingComputerHostIdOf,
-  useSelectionAuthorityStore,
-} from "@/stores/host/selection-authority-store";
-import {
-  isSurfacePinDeposed,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
-  type SurfacePinFleetView,
 } from "@/stores/host/surface-host-selection-store";
 import {
   NEW_THREAD_TITLE,
@@ -58,10 +52,8 @@ import {
   openThread,
   taskChatTileRef,
 } from "./open-task-pane";
-import {
-  hostNeedsUpdateToStart,
-  olderComputerCreateRefusal,
-} from "./older-computer";
+import { firstHostForNewBot } from "./new-bot-host";
+import { olderComputerCreateRefusal } from "./older-computer";
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
@@ -142,6 +134,8 @@ function openDraft(
     readonly anchorTitle: string | null;
     readonly anchorText: string | null;
     readonly startMessage: ThreadStartMessage | null;
+    /** The computers a new bot may open on, best first and never none; null for any. */
+    readonly hostIds: readonly string[] | null;
   },
   start: JsonContent | null,
 ): void {
@@ -159,7 +153,7 @@ function openDraft(
     toast.error("Open this task and sign in to start a conversation.");
     return;
   }
-  const hostId = draftHostOf(handle, thread);
+  const hostId = draftHostOf(handle, thread, target.hostIds);
   if (hostId === null) return;
   const stillOpen = (): boolean => {
     const canvas = useEpicCanvasStore.getState();
@@ -251,14 +245,16 @@ const openingDrafts = new Set<string>();
  * The computer a new draft starts on: for a top-level bot, this task's
  * placement memory, else its sole existing bot host, else the task's session
  * host / effective computer, passing over one that needs an update while
- * another of them does not; for a thread, its bot's computer.
+ * another of them does not, and never one outside `hostIds`; for a thread,
+ * its bot's computer.
  * `null`, having said why, when the bot cannot take a thread.
  */
 function draftHostOf(
   handle: OpenEpicStoreHandle,
   thread: CreateChatThread | null,
+  hostIds: readonly string[] | null,
 ): string | null {
-  if (thread === null) return newBotDefaultHostOf(handle);
+  if (thread === null) return newBotDefaultHostOf(handle, hostIds);
   const chats = handle.store.getState().chats.byId;
   const bot = Object.hasOwn(chats, thread.botChatId)
     ? chats[thread.botChatId]
@@ -293,19 +289,10 @@ function isTopLevelBotRow(chat: ChatProjection): boolean {
   return (chat.threadOf ?? "").length === 0 && chat.parentId === null;
 }
 
-function newBotDefaultHostOf(handle: OpenEpicStoreHandle): string {
-  const selectionAuthority = useSelectionAuthorityStore.getState();
-  const membership = selectionAuthority.fleetMembership;
-  const fleet: SurfacePinFleetView = {
-    authorityAttached:
-      selectionAuthority.attached &&
-      fleetMembershipMatchesAccount(
-        membership,
-        useAuthStore.getState().profile?.userId ?? null,
-      ),
-    leases: selectionAuthority.leases,
-    membership,
-  };
+function newBotDefaultHostOf(
+  handle: OpenEpicStoreHandle,
+  hostIds: readonly string[] | null,
+): string {
   const state = handle.store.getState();
   const pinnedHostId =
     useSurfaceHostSelectionStore.getState().selections[
@@ -322,23 +309,22 @@ function newBotDefaultHostOf(handle: OpenEpicStoreHandle): string {
   }
   const soleLiveHostId = soleHostIdOf(viewerLiveHostIds);
   const soleAnyHostId = soleHostIdOf(viewerAnyHostIds);
-  const effectiveHostId = servingComputerHostIdOf(selectionAuthority);
+  const effectiveHostId = readEffectiveHostIdSnapshot();
   const candidates = [
     pinnedHostId,
     soleLiveHostId,
     soleAnyHostId,
     handle.hostId,
     effectiveHostId,
-  ].filter(
-    (candidate): candidate is string =>
-      candidate !== null &&
-      candidate !== POOL_HOST_ID &&
-      !isSurfacePinDeposed(candidate, fleet),
-  );
-  const chosen =
-    candidates.find((candidate) => !hostNeedsUpdateToStart(candidate)) ??
-    candidates.at(0);
-  if (chosen !== undefined) return chosen;
+  ];
+  if (hostIds !== null) {
+    const allowed = candidates.filter(
+      (candidate) => candidate !== null && hostIds.includes(candidate),
+    );
+    return firstHostForNewBot([...allowed, ...hostIds]) ?? hostIds[0];
+  }
+  const chosen = firstHostForNewBot(candidates);
+  if (chosen !== null) return chosen;
   if (handle.hostId !== POOL_HOST_ID) return handle.hostId;
   return effectiveHostId ?? handle.hostId;
 }
@@ -407,18 +393,27 @@ const NEW_BOT = {
   anchorTitle: null,
   anchorText: null,
   startMessage: null,
+  hostIds: null,
 } as const;
 
 export function createTaskBot(taskId: string): void {
   openDraft(taskId, NEW_BOT, null);
 }
 
-/** {@link createTaskBot}, with `text` in its box for the person to finish and send. */
-export function createTaskBotWithDraft(taskId: string, text: string): void {
-  openDraft(taskId, NEW_BOT, {
-    type: "paragraph",
-    content: [{ type: "text", text }],
-  });
+/**
+ * {@link createTaskBot} on one of `hostIds`, best first, with `text` in its box
+ * for the person to finish and send.
+ */
+export function createTaskBotWithDraft(
+  taskId: string,
+  text: string,
+  hostIds: readonly string[],
+): void {
+  openDraft(
+    taskId,
+    { ...NEW_BOT, hostIds },
+    { type: "paragraph", content: [{ type: "text", text }] },
+  );
 }
 
 export function startFreshThread(taskId: string, botChatId: string): void {
@@ -549,6 +544,7 @@ export function createBotThreadWithDraft(
       anchorTitle: anchorTitle(anchor),
       anchorText: anchor?.text ?? null,
       startMessage: shownStartMessage(start.startMessage),
+      hostIds: null,
     },
     start.draft,
   );

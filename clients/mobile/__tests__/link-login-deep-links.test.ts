@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LinkLoginDeepLinkDelivery } from "@traycer-clients/shared/platform/runner-host";
 import { MobileConnectorReturns } from "../src/connector-returns";
+import { MobileWebhookLinks } from "../src/webhook-links";
 import {
   CONNECTOR_RETURN_CONFIG,
   CONNECTOR_RETURN_SCHEME,
@@ -120,6 +121,41 @@ describe("MobileLinkLoginDeepLinks", () => {
     deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
 
     expect(received).toEqual([NORMALIZED]);
+  });
+
+  it("leaves the Webhook address to its taker and passes every other on to sign-in", async () => {
+    const app = fakeApp(undefined);
+    const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+    const webhookLinks = new MobileWebhookLinks("traycer");
+    const opened = vi.fn();
+    webhookLinks.onOpened(opened);
+    deepLinks.start(webhookLinks);
+    await app.launchRead;
+    const received: string[] = [];
+    deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
+
+    app.open("traycer://settings/connectors/webhook");
+    expect(opened).toHaveBeenCalledTimes(1);
+
+    app.open(PAYLOAD);
+    expect(received).toEqual([NORMALIZED]);
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the taker that the launch address is not live and a later one is", async () => {
+    const launched = "traycer://settings/connectors/webhook?press=launched";
+    const opened = "traycer://settings/connectors/webhook?press=opened";
+    const app = fakeApp(launched);
+    const offer = vi.fn((_url: string, _live: boolean) => true);
+    new MobileLinkLoginDeepLinks(app.plugin).start({ offer });
+    await app.launchRead;
+
+    app.open(opened);
+
+    expect(offer.mock.calls).toEqual([
+      [launched, false],
+      [opened, true],
+    ]);
   });
 
   it("delivers a warm open straight to the subscriber", async () => {

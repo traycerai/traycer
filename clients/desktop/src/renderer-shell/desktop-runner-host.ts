@@ -105,6 +105,7 @@ import type {
   IRendererCrashTelemetryHost,
   IRunnerHost,
   IWebhookLinkSource,
+  OpenedWebhookLink,
   ISecureStorage,
   IServiceHost,
   ITokenStore,
@@ -474,7 +475,7 @@ export interface DesktopPreloadBridge {
     handler: (delivery: ConnectorReturnDelivery) => void,
   ): Disposable;
   setConnectorReturnOwners?(attemptIds: readonly string[]): void;
-  onWebhookLink?(handler: () => void): Disposable;
+  onWebhookLink?(handler: (link: OpenedWebhookLink) => void): Disposable;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
   };

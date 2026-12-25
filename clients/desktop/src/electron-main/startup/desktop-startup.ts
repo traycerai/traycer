@@ -42,6 +42,8 @@ import {
 } from "../app/jumplist-commands";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
 import { WebhookLinkInbox } from "../ipc/webhook-link-ipc";
+import { webhookLinkPressStorage } from "../app/webhook-link-presses";
+import { WebhookLinkPresses } from "@traycer-clients/shared/platform/webhook-link";
 import { registerDeepLinkHandling } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
 import {
@@ -689,7 +691,7 @@ export function runPreReady(state: BootState): void {
   registerDeepLinkHandling(
     () => deliverAuthReturnSignal(state),
     (delivery) => state.connectorReturns.receive(delivery),
-    () => state.webhookLinks.receive(),
+    (link, live) => state.webhookLinks.receive(link, live),
   );
 }
 
@@ -2024,6 +2026,7 @@ function wireAppLifecycle(
     services.bridge,
     services.windowRegistry,
     reopenForLink,
+    new WebhookLinkPresses(webhookLinkPressStorage()),
   );
 
   app.on("window-all-closed", () => {
