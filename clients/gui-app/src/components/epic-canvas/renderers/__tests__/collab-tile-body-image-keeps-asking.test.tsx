@@ -513,7 +513,11 @@ function tileElement(handle: OpenedStoreForTest): ReactElement {
 
 /** What the person sees where the image node is. */
 function imageState():
-  "waiting" | "unavailable" | "undecodable" | "shown" | "no image node" {
+  | "waiting"
+  | "unavailable"
+  | "undecodable"
+  | "shown"
+  | "no image node" {
   if (screen.queryByText("Waiting for image sync") !== null) return "waiting";
   if (screen.queryByText("Image is unavailable") !== null) return "unavailable";
   if (screen.queryByText("Couldn't display this image.") !== null) {

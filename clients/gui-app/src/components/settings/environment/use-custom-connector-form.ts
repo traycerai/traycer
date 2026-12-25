@@ -1,0 +1,549 @@
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  BOX_SETTLE_MS,
+  addressChecked,
+  addressToCheck,
+  firstProblem,
+  openNextServer,
+  pasteIntoBox,
+  saveRefused,
+  savedSecretsFor,
+  settleBox,
+  signInNotFinished,
+  submitCustomConnector,
+  trialAnswered,
+  typeInBox,
+  type CustomConnectorField,
+  type CustomConnectorForm,
+} from "@traycer/protocol/environment/custom-connector-form";
+import {
+  createCredential,
+  customConnectorDefinition,
+  customConnectorOutcome,
+  lastTrial,
+  patchAddedCredential,
+  patchCredential,
+  trialBody,
+  type CustomConnectorOutcome,
+  type CustomConnectorTrial,
+} from "@traycer/protocol/environment/custom-connector-form-body";
+import {
+  busyLabel,
+  submitOpensBrowser,
+} from "@traycer/protocol/environment/custom-connector-form-words";
+import {
+  connectorFailureLine,
+  type ConnectorFailure,
+} from "@traycer/protocol/environment/connector-list";
+import type {
+  CustomConnectorCheckAnswer,
+  CustomConnectorCheckBody,
+} from "@traycer/protocol/environment/custom-connector-requests";
+import type { McpServerEnableOutcome } from "@traycer-clients/shared/environment/configuration-custom-connectors";
+import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
+import {
+  useCustomConnectorCheck,
+  useCustomConnectorSave,
+  type CustomConnectorSaveAnswer,
+  type CustomConnectorSubmission,
+} from "@/hooks/environment/team/use-custom-connector";
+import {
+  useConfigurationMcpServersQuery,
+  useConnectorSecrets,
+  type GuardedConnectorFence,
+} from "@/hooks/environment/team/use-mcp-servers";
+import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
+import { useWriteSlot } from "@/hooks/use-write-slot";
+import {
+  useCanEditConfigurationNow,
+  useConfigurationIsPersonal,
+  useConfigurationSource,
+  useLiveFlag,
+} from "./configuration-source";
+import type { ReturnView } from "./connector-return-broker";
+import { useKnownConfigurationName } from "./mcp-servers-model";
+import { useConnectorReturn } from "./use-connector-return";
+
+/** What the form asks the page to connect. */
+export type ConnectorFormTarget =
+  | {
+      readonly kind: "custom";
+      readonly serverId: string;
+      readonly updatedAt: string;
+      readonly name: string;
+    }
+  | { readonly kind: "service"; readonly catalogueId: string };
+
+export interface CustomConnectorFormSetup {
+  readonly open: () => CustomConnectorForm;
+  /** False while what it edits is read. The form is opened again once it is. */
+  readonly ready: boolean;
+  /** The connector the form changes, null for a new one. */
+  readonly saved: ConfigurationConnectorServer | null;
+  /** "pending": the read on screen predates this connector, so Save waits for a fresh render. */
+  readonly fence: GuardedConnectorFence | "pending" | null;
+  readonly onClose: () => void;
+  readonly onConnect: (target: ConnectorFormTarget) => void;
+  /** Saved under this name, with how switching it on ended. */
+  readonly onSaved: (switchedOn: McpServerEnableOutcome, name: string) => void;
+}
+
+export type ConnectorFormScreen =
+  | { readonly kind: "form" }
+  | { readonly kind: "browser"; readonly serverId: string }
+  | { readonly kind: "done"; readonly outcome: CustomConnectorOutcome };
+
+/** The connector this form added, whose browser sign-in did not finish. */
+interface AddedConnector {
+  readonly serverId: string;
+  readonly form: CustomConnectorForm;
+}
+
+const FORM: ConnectorFormScreen = { kind: "form" };
+const NOT_TRIED: CustomConnectorTrial = { accepted: null, tools: null };
+
+/** A control of the form that takes the cursor. */
+export type FormControl =
+  | CustomConnectorField
+  | "submit"
+  | "keyReplace"
+  | "addHeader";
+
+export interface CustomConnectorFormWork {
+  readonly form: CustomConnectorForm;
+  readonly screen: ConnectorFormScreen;
+  /** Where the cursor was last sent. Each request is a new object. */
+  readonly cursor: { readonly at: FormControl } | null;
+  /** The button's words while it tries or saves, null while it can be pressed. */
+  readonly busy: string | null;
+  /** Saving waits for a fresh render of the page behind. */
+  readonly held: boolean;
+  /** A team's environment, not the person's own. */
+  readonly team: boolean;
+  readonly secrets: {
+    readonly choices: readonly { readonly id: string; readonly name: string }[];
+    readonly state: "read" | "reading" | "failed";
+    readonly retry: () => void;
+  };
+  readonly signIn: {
+    /** The attempt the form waits for, null until it began. */
+    readonly attempt: ReturnView | null;
+    /** Back to the form, where no attempt is left to cancel. */
+    readonly stop: () => void;
+  };
+  /** A change by the person, and where the cursor goes with it. */
+  readonly change: (
+    update: (current: CustomConnectorForm) => CustomConnectorForm,
+    at: FormControl | null,
+  ) => void;
+  readonly typeBox: (text: string) => void;
+  /** Whether the paste was taken; otherwise the browser pastes it as usual. */
+  readonly pasteBox: (text: string, replacesAll: boolean) => boolean;
+  /** `anyway`: a key that was not accepted is saved without another try. */
+  readonly submit: (anyway: boolean) => void;
+  readonly close: () => void;
+  readonly addNext: () => void;
+}
+
+/** The name on the form's screens: a service that takes only a key goes by its own. */
+export function connectorTitle(form: CustomConnectorForm): string {
+  return form.mode.kind === "key-only" ? form.mode.service : form.name;
+}
+
+function browserSignsIn(form: CustomConnectorForm): boolean {
+  return form.target?.kind === "web" && form.signIn === "browser";
+}
+
+/** Whether a save has to put the connector on computers, where it isn't yet. */
+function switchesOn(
+  form: CustomConnectorForm,
+  saved: ConfigurationConnectorServer | null,
+  added: AddedConnector | null,
+): boolean {
+  const browser = browserSignsIn(form);
+  if (added !== null) return !browser;
+  if (saved === null || saved.item !== null) return false;
+  if (form.mode.kind === "key-only") return true;
+  // Nobody switched it off: it still waited for its browser sign-in.
+  return (
+    !browser &&
+    saved.authType === "OAUTH" &&
+    !saved.oauthConnected &&
+    !saved.ownCredential
+  );
+}
+
+/** What a press sends: the connector, and what changes in how it signs in. */
+function submissionOf(
+  form: CustomConnectorForm,
+  saved: ConfigurationConnectorServer | null,
+  added: AddedConnector | null,
+  listed: readonly ConfigurationConnectorServer[] | undefined,
+): CustomConnectorSubmission {
+  const definition = customConnectorDefinition(form);
+  const switchOn = switchesOn(form, saved, added);
+  const awaitsSignIn =
+    browserSignsIn(form) &&
+    !(
+      form.mode.kind === "edit" && form.mode.saved.signIn?.signIn === "browser"
+    );
+  if (added !== null)
+    return {
+      seen: listed?.find(({ serverId }) => serverId === added.serverId) ?? null,
+      definition,
+      credential: patchAddedCredential(form, added.form),
+      awaitsSignIn,
+      switchOn,
+    };
+  return {
+    seen: saved,
+    definition,
+    credential: saved === null ? createCredential(form) : patchCredential(form),
+    awaitsSignIn,
+    switchOn,
+  };
+}
+
+/** The name of the saved secret the form's key points at, null without one. */
+function pickedSecretName(
+  { key }: CustomConnectorForm,
+  secrets:
+    | readonly { readonly secretId: string; readonly name: string }[]
+    | undefined,
+): string | null {
+  if (key.kind !== "picked") return null;
+  return (
+    secrets?.find(({ secretId }) => secretId === key.secretId)?.name ?? null
+  );
+}
+
+function refusalCode(
+  form: CustomConnectorForm,
+  answer: CustomConnectorSaveAnswer | null,
+): string | null {
+  if (answer === null) return null;
+  if (answer.outcome === "forbidden") return "forbidden";
+  // A key-only form shows no name to correct.
+  return form.mode.kind === "key-only" && answer.reason === "name_taken"
+    ? null
+    : answer.reason;
+}
+
+function secretsState(read: {
+  readonly isSuccess: boolean;
+  readonly isError: boolean;
+  readonly isFetching: boolean;
+}): CustomConnectorFormWork["secrets"]["state"] {
+  if (read.isSuccess) return "read";
+  return read.isError && !read.isFetching ? "failed" : "reading";
+}
+
+/** The browser sign-in of the connector the form waits for, null while it waits for none. */
+function useBrowserSignIn(
+  environmentId: string,
+  waitingFor: string | null,
+  onEnded: (connected: boolean, failure: ConnectorFailure | null) => void,
+): ReturnView | null {
+  const listed = useConfigurationMcpServersQuery(false);
+  const view = useConnectorReturn(
+    waitingFor === null ? null : environmentId,
+    null,
+    waitingFor,
+  );
+  const connected =
+    waitingFor !== null &&
+    listed.data?.some(
+      (server) => server.serverId === waitingFor && server.oauthConnected,
+    ) === true;
+  const ended =
+    waitingFor !== null &&
+    (view === null
+      ? connected || !listed.isFetching
+      : view.state.kind === "failed");
+  const settle = useEffectEvent((): void =>
+    onEnded(connected, view?.failure ?? null),
+  );
+  useEffect(() => {
+    if (ended) settle();
+  }, [ended]);
+  return view;
+}
+
+/**
+ * The custom connector form at work: what `custom-connector-form.ts` decides,
+ * joined to the requests, the browser sign-in and the cursor.
+ */
+export function useCustomConnectorForm(
+  setup: CustomConnectorFormSetup,
+): CustomConnectorFormWork {
+  const { saved, fence, onClose, onConnect } = setup;
+  const source = useConfigurationSource();
+  const personal = useConfigurationIsPersonal();
+  const environmentId = source.kind === "pool" ? source.environmentId : "";
+  const environment = useKnownConfigurationName();
+  const alive = useLiveFlag(true);
+  const slot = useWriteSlot<"save">();
+  const [form, setForm] = useState(setup.open);
+  const [screen, setScreen] = useState<ConnectorFormScreen>(FORM);
+  const [added, setAdded] = useState<AddedConnector | null>(null);
+  const [addedNames, setAddedNames] = useState<readonly string[]>([]);
+  const [testing, setTesting] = useState(false);
+  const [cursor, setCursor] = useState<{ readonly at: FormControl } | null>(
+    null,
+  );
+  const [opened, setOpened] = useState(setup.ready);
+  if (setup.ready && !opened) {
+    setOpened(true);
+    setForm(setup.open());
+    setCursor({ at: "box" });
+  }
+  // An answer changes the form as it is then, not as it was when asked.
+  const latest = useRef(form);
+  useLayoutEffect(() => {
+    latest.current = form;
+  }, [form]);
+  const settling = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(settling.current), []);
+
+  const listed = useConfigurationMcpServersQuery(false);
+  const secrets = useConnectorSecrets(
+    form.signIn === "key" && form.target?.kind === "web",
+    null,
+  );
+  const addressInput = useSubmittedSecretInput<CustomConnectorCheckBody>(
+    "The address was cleared before it was sent",
+  );
+  const trialInput = useSubmittedSecretInput<CustomConnectorCheckBody>(
+    "The key was cleared before it was sent",
+  );
+  const submission = useSubmittedSecretInput<CustomConnectorSubmission>(
+    "The connector was cleared before it was sent",
+  );
+  const checkAddress = useCustomConnectorCheck(addressInput.read);
+  const tryConnection = useCustomConnectorCheck(trialInput.read);
+  const save = useCustomConnectorSave(
+    submission.read,
+    useCanEditConfigurationNow(),
+  );
+
+  const commit = useCallback((next: CustomConnectorForm): void => {
+    latest.current = next;
+    setForm(next);
+  }, []);
+  const change = (
+    update: (current: CustomConnectorForm) => CustomConnectorForm,
+    at: FormControl | null,
+  ): void => {
+    commit(update(latest.current));
+    if (at !== null) setCursor({ at });
+  };
+  /** The form with what stopped it, the cursor in its first problem. */
+  const stop = (stopped: CustomConnectorForm): void => {
+    commit(stopped);
+    const at = firstProblem(stopped);
+    if (at !== null) setCursor({ at });
+  };
+
+  const typeBox = (text: string): void => {
+    commit(typeInBox(latest.current, text));
+    window.clearTimeout(settling.current);
+    settling.current = window.setTimeout(
+      () => commit(settleBox(latest.current)),
+      BOX_SETTLE_MS,
+    );
+  };
+  const pasteBox = (text: string, replacesAll: boolean): boolean => {
+    const before = latest.current;
+    const next = pasteIntoBox(before, text, replacesAll);
+    if (next === null) return false;
+    window.clearTimeout(settling.current);
+    commit(next);
+    // Only a key was in it, so the box stays and its field has it.
+    if (next.key !== before.key && next.box === before.box && next.box !== "")
+      setCursor({ at: "key" });
+    return true;
+  };
+
+  const ownId = added?.serverId ?? saved?.serverId ?? null;
+  const taken =
+    form.mode.kind === "key-only"
+      ? []
+      : [
+          ...(listed.data ?? [])
+            .filter((server) => server.serverId !== ownId)
+            .map((server) => server.name),
+          ...addedNames,
+        ];
+
+  /** Tries and saves. Answers what the form does then, once it is free again. */
+  const attempt = async (
+    next: CustomConnectorForm,
+    press: {
+      readonly fence: GuardedConnectorFence | null;
+      /** How the last try ended, for a press that saves without another one. */
+      readonly untried: CustomConnectorTrial | null;
+    },
+  ): Promise<() => void> => {
+    let trial = press.untried;
+    const body = trial === null ? trialBody(next) : null;
+    if (body !== null) {
+      setTesting(true);
+      trialInput.set(body);
+      trial = await tryConnection
+        .mutateAsync({ environmentId })
+        .then(({ accepted, tools }) => ({ accepted, tools }))
+        .catch(() => NOT_TRIED);
+      setTesting(false);
+      const tried = trialAnswered(next, trial.accepted);
+      if (tried.step === "stopped") return () => stop(tried.form);
+    }
+    submission.set(submissionOf(next, saved, added, listed.data));
+    const answer = await save
+      .mutateAsync({ environmentId, serverId: ownId, fence: press.fence })
+      .catch(() => null);
+    if (answer?.outcome !== "saved" || answer.server === null) {
+      const secret = pickedSecretName(next, secrets.data);
+      return () => stop(saveRefused(next, refusalCode(next, answer), secret));
+    }
+    const { id, updatedAt } = answer.server;
+    if (submitOpensBrowser(next))
+      return () => {
+        setAdded({ serverId: id, form: next });
+        if (updatedAt === undefined) {
+          stop(signInNotFinished(next));
+          return;
+        }
+        setScreen({ kind: "browser", serverId: id });
+        onConnect({
+          kind: "custom",
+          serverId: id,
+          updatedAt: new Date(updatedAt).toISOString(),
+          name: next.name,
+        });
+      };
+    const { switchedOn } = answer;
+    const stillOff = switchedOn === "refused" || switchedOn === "unknown";
+    const outcome = customConnectorOutcome(next, trial);
+    return () => {
+      setup.onSaved(switchedOn, next.name);
+      // The page says that what was saved is still off.
+      if (stillOff) onClose();
+      else setScreen({ kind: "done", outcome });
+    };
+  };
+
+  const submit = (anyway: boolean): void => {
+    if (fence === "pending") return;
+    const release = slot.take("save");
+    if (release === null) return;
+    window.clearTimeout(settling.current);
+    const untried = anyway ? lastTrial(latest.current) : null;
+    const { form: next, step } = submitCustomConnector(latest.current, taken);
+    if (step === "save") {
+      commit(next);
+      setCursor({ at: "submit" });
+      void attempt(next, { fence, untried }).then((end) => {
+        release();
+        if (alive()) end();
+      });
+      return;
+    }
+    release();
+    stop(next);
+    if (step === "use-service" && next.target?.kind === "service") {
+      onConnect({ kind: "service", catalogueId: next.target.catalogueId });
+      onClose();
+    }
+  };
+
+  const askAboutAddress = useEffectEvent((url: string) => {
+    addressInput.set({ url });
+    return checkAddress.mutateAsync({ environmentId }).catch(() => null);
+  });
+  const onAddressAnswer = useEffectEvent(
+    (url: string, answer: CustomConnectorCheckAnswer | null): void => {
+      const before = latest.current;
+      const next = addressChecked(before, url, answer);
+      if (!alive() || next === before) return;
+      commit(next);
+      if (before.pressed) submit(false);
+    },
+  );
+  const address = addressToCheck(form);
+  useEffect(() => {
+    if (address === null) return;
+    void askAboutAddress(address).then((answer) =>
+      onAddressAnswer(address, answer),
+    );
+  }, [address]);
+
+  const onSignInEnded = (
+    connected: boolean,
+    failure: ConnectorFailure | null,
+  ): void => {
+    if (connected) {
+      setScreen({ kind: "done", outcome: { kind: "connected", tools: null } });
+      return;
+    }
+    const stopped = signInNotFinished(latest.current);
+    commit(
+      failure === null
+        ? stopped
+        : {
+            ...stopped,
+            formError: connectorFailureLine(failure, {
+              catalogueId: null,
+              name: stopped.name,
+              environment,
+            }).line,
+          },
+    );
+    setScreen(FORM);
+    setCursor({ at: "submit" });
+  };
+  const attemptView = useBrowserSignIn(
+    environmentId,
+    screen.kind === "browser" ? screen.serverId : null,
+    onSignInEnded,
+  );
+
+  return {
+    form,
+    screen,
+    cursor,
+    busy: slot.holder === null ? null : busyLabel(form, testing),
+    held: fence === "pending",
+    team: !personal,
+    secrets: {
+      choices: savedSecretsFor(form, secrets.data ?? []),
+      state: secretsState(secrets),
+      retry: () => void secrets.refetch(),
+    },
+    signIn: {
+      attempt: attemptView,
+      stop: () => onSignInEnded(false, null),
+    },
+    change,
+    typeBox,
+    pasteBox,
+    submit,
+    close: onClose,
+    addNext: () => {
+      const { name } = latest.current;
+      const next = openNextServer(latest.current);
+      if (next === null) return;
+      setAddedNames((names) => [...names, name]);
+      setAdded(null);
+      commit(next);
+      setScreen(FORM);
+      setCursor({ at: "box" });
+    },
+  };
+}
