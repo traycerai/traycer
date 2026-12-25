@@ -11,6 +11,7 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { HOST_METHOD_POLL_TABLE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -128,6 +129,9 @@ export function useHeldChatDeletions(epicId: string): void {
         epicId.length > 0 &&
         viewerUserId.length > 0,
       poll: true,
+      // An answer also counts for a task that is opened or moved again before
+      // the next poll was due.
+      staleTime: HOST_METHOD_POLL_TABLE[METHOD].poll.intervalMs,
       refetchOnWindowFocus: false,
       // The next poll asks again.
       retry: false,

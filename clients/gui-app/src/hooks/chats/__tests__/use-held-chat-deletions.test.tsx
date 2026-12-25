@@ -101,6 +101,8 @@ interface Moved {
   readonly chatIds: () => string[];
   /** The peers the deleted chats were asked of, in order. */
   readonly askedPeers: () => string[];
+  /** Closes the task's window and opens it again on the same session. */
+  readonly reopen: () => void;
 }
 
 interface Scene {
@@ -197,23 +199,25 @@ async function moveTask(
   const successor = openLoadedEpicSessionOf(EPIC_ID, scene.peerId, VIEWER);
   replaceMountedEpicSession(outgoing, successor);
   const sessionClient = spine.createRequesterForHostId(scene.peerId);
-  renderHook(
-    () => {
-      useEpicSyncChatRecords(EPIC_ID);
-      useHeldChatDeletions(EPIC_ID);
-    },
-    {
-      wrapper: (props: { readonly children: ReactNode }) => (
-        <QueryClientProvider client={queryClient}>
-          <EpicSessionHostClientContext.Provider value={sessionClient}>
-            <FollowMountedEpicSession epicId={EPIC_ID}>
-              {props.children}
-            </FollowMountedEpicSession>
-          </EpicSessionHostClientContext.Provider>
-        </QueryClientProvider>
-      ),
-    },
-  );
+  const open = () =>
+    renderHook(
+      () => {
+        useEpicSyncChatRecords(EPIC_ID);
+        useHeldChatDeletions(EPIC_ID);
+      },
+      {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            <EpicSessionHostClientContext.Provider value={sessionClient}>
+              <FollowMountedEpicSession epicId={EPIC_ID}>
+                {props.children}
+              </FollowMountedEpicSession>
+            </EpicSessionHostClientContext.Provider>
+          </QueryClientProvider>
+        ),
+      },
+    );
+  const mounted = open();
   await waitFor(() =>
     expect(successor.store.getState().chatRecordListAuthoritative).toBe(true),
   );
@@ -224,6 +228,10 @@ async function moveTask(
       messenger.calls
         .filter((call) => call.method === METHOD)
         .map((call) => call.authority.endpoint.hostId),
+    reopen: () => {
+      mounted.unmount();
+      open();
+    },
   };
 }
 
@@ -358,6 +366,25 @@ describe("in a build with a cloud address", () => {
 
     expect(task.askedPeers()).toEqual([]);
     expect(task.chatIds()).toEqual(["deleted", "live"]);
+  });
+
+  it("does not ask again for a task opened again within the two minutes", async () => {
+    const task = await moveTask(TWO_CHATS, {
+      peerId: personalRemoteEntry.hostId,
+      servedBy: [personalRemoteEntry.hostId],
+      lists: [[]],
+      deleted: () => ({ deletedChats: [] }),
+    });
+    await pass(LIST_POLL_MS);
+    expect(task.askedPeers()).toHaveLength(1);
+
+    await pass(DELETED_POLL_MS / 2);
+    task.reopen();
+    await pass(2 * LIST_POLL_MS);
+    expect(task.askedPeers()).toHaveLength(1);
+
+    await pass(DELETED_POLL_MS);
+    expect(task.askedPeers()).toHaveLength(2);
   });
 
   it("keeps the chats when the question fails, and asks again two minutes later", async () => {
