@@ -42,6 +42,7 @@ export function CourierDocumentOpenButton(props: {
       size="inline"
       {...press}
       aria-label={`Open ${display.title}`}
+      data-find-include="true"
       data-own-hit-area={props.ownHitArea ? "" : undefined}
       className={cn(props.className, isDraggable ? grabCursor : null)}
     >

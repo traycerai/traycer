@@ -154,6 +154,7 @@ async function sendToTeamSandbox(
       sandboxTeamId: "team-9",
       text: SUBMITTED_PROMPT,
       hand: () => ({
+        sendId: "send-1",
         desktop,
         isCurrent: current,
         confirm: () => undefined,

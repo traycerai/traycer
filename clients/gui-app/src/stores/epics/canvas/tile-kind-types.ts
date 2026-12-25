@@ -13,6 +13,7 @@ import type {
   PrDiffTileRef,
   PublishedChatTileRef,
   ChatDraftTileRef,
+  ChatOpeningTileRef,
   SimulatorTileRef,
   SnapshotDiffTileRef,
   WorkspaceFileRef,
@@ -48,6 +49,7 @@ export interface TileKindToRefMap {
   readonly "deleted-artifacts": DeletedArtifactsTileRef;
   readonly "published-chat": PublishedChatTileRef;
   readonly "agent-conversation": AgentConversationTileRef;
+  readonly "chat-opening": ChatOpeningTileRef;
   readonly "pr-detail": PrDetailTileRef;
   readonly "pr-diff": PrDiffTileRef;
   readonly simulator: SimulatorTileRef;
