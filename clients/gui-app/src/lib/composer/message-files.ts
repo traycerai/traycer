@@ -293,6 +293,7 @@ async function uploadFoundFile(
     put,
     press,
     signal,
+    givesWay: false,
   });
   if (outcome !== "stored")
     throw new FileNotSuppliedError(outcome === "host-outdated");

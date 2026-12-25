@@ -101,7 +101,7 @@ function holdsFileFor(hostId: string, hash: string): boolean {
   );
 }
 
-/** Traycer cloud is not asked: it takes a file by digest, once per connection. */
+/** Traycer cloud is not asked: a file it already has can be sent there again. */
 function lackingAt(
   target: MessageFilesTarget,
   files: readonly MessageFile[],
@@ -197,5 +197,6 @@ async function sendFile(
     put: putSavedFile,
     press: savePress(),
     signal,
+    givesWay: target.hostId === POOL_HOST_ID,
   });
 }

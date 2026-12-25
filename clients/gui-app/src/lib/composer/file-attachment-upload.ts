@@ -208,21 +208,70 @@ export function cancelFileAttachmentUpload(id: string): void {
   entry.controller.abort();
 }
 
+interface QueuedUpload {
+  readonly start: () => Promise<unknown>;
+  /** Stops an upload that gives way to every other; `null` for the others. */
+  readonly stop: AbortController | null;
+}
+
 /**
  * ONE file on the wire at a time, across every composer in this renderer. A
  * 64 MiB file is about 85 MiB of base64; two at once on a phone is the
  * memory spike this exists to prevent.
  */
-let uploadQueue: Promise<unknown> = Promise.resolve();
+let runningUpload: QueuedUpload | null = null;
+const waitingUploads: QueuedUpload[] = [];
+
+function startNextUpload(): void {
+  if (runningUpload !== null) return;
+  runningUpload = waitingUploads.shift() ?? null;
+  void runningUpload?.start().finally(() => {
+    runningUpload = null;
+    startNextUpload();
+  });
+}
+
+function queueUpload<T>(
+  job: () => Promise<T>,
+  stop: AbortController | null,
+): Promise<T> {
+  const { promise, resolve } = Promise.withResolvers<T>();
+  const start = (): Promise<unknown> => {
+    const run = Promise.resolve().then(job);
+    resolve(run);
+    return run.catch((error: unknown) => {
+      appLogger.warn("[file-attachments] upload job failed", {
+        error: describeLogError(error),
+      });
+    });
+  };
+  const behind =
+    stop === null ? waitingUploads.findIndex((next) => next.stop !== null) : -1;
+  waitingUploads.splice(behind === -1 ? waitingUploads.length : behind, 0, {
+    start,
+    stop,
+  });
+  if (stop === null) runningUpload?.stop?.abort();
+  startNextUpload();
+  return promise;
+}
 
 function runSerially<T>(job: () => Promise<T>): Promise<T> {
-  const run = uploadQueue.then(job);
-  uploadQueue = run.catch((error: unknown) => {
-    appLogger.warn("[file-attachments] upload job failed", {
-      error: describeLogError(error),
-    });
-  });
-  return run;
+  return queueUpload(job, null);
+}
+
+/**
+ * Runs `job` while no other upload wants the queue. One that comes meanwhile
+ * ends `job` through its signal, and `job` starts over after it.
+ */
+async function runGivingWay(
+  job: (stopped: AbortSignal) => Promise<PutOutcome>,
+): Promise<PutOutcome> {
+  for (;;) {
+    const stop = new AbortController();
+    const outcome = await queueUpload(() => job(stop.signal), stop);
+    if (outcome !== "cancelled" || !stop.signal.aborted) return outcome;
+  }
 }
 
 type PutOutcome = "stored" | "host-outdated" | "failed" | "cancelled";
@@ -522,6 +571,8 @@ export async function uploadMessageFile(input: {
   readonly put: PutFileBlob;
   readonly press: WritePress;
   readonly signal: AbortSignal;
+  /** Lets every other upload go first, for a file that nobody waits for. */
+  readonly givesWay: boolean;
 }): Promise<PutOutcome> {
   const { file, target, read, put, press, signal } = input;
   const running = unsettledUploads.get(uploadKey(target.hostId, file.hash));
@@ -530,9 +581,17 @@ export async function uploadMessageFile(input: {
     (await untilAborted(running, signal)) === "stored"
   )
     return "stored";
-  const run = runSerially(() =>
-    putFile({ put, target, read, identity: file, signal, press }),
-  );
+  const upload = (current: AbortSignal): Promise<PutOutcome> =>
+    putFile({ put, target, read, identity: file, signal: current, press });
+  const run = input.givesWay
+    ? runGivingWay((stopped) =>
+        upload(
+          guardHostDispatch(anyAbortSignal([signal, stopped]), () =>
+            hostDispatchIsCurrent(signal),
+          ),
+        ),
+      )
+    : runSerially(() => upload(signal));
   trackUpload(target.hostId, file.hash, run);
   return run;
 }

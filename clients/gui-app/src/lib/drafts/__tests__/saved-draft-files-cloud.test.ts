@@ -11,7 +11,12 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { FileAttachmentUploadClient } from "@/lib/composer/file-attachment-upload";
+import { PressLegs } from "@/hooks/use-write-press";
+import {
+  fileSeenTo,
+  uploadMessageFile,
+  type FileAttachmentUploadClient,
+} from "@/lib/composer/file-attachment-upload";
 import {
   sha256Hex,
   startDraftFileWrite,
@@ -145,5 +150,100 @@ describe("after a draft was saved in Traycer cloud", () => {
     await supplySavedDraftFiles(draftNaming(hash), target);
 
     expect(requests).toEqual([]);
+  });
+
+  describe("beside the upload of a message's file", () => {
+    /** Every upload in the order it went out, each open until it is answered. */
+    function wire() {
+      const sent: string[] = [];
+      const answers: (() => void)[] = [];
+      const goOut = async (to: string): Promise<{ readonly ok: true }> => {
+        const answer = Promise.withResolvers<{ readonly ok: true }>();
+        sent.push(to);
+        answers.push(() => answer.resolve({ ok: true }));
+        return answer.promise;
+      };
+      return {
+        sent,
+        answer: (index: number) => answers[index](),
+        cloud: {
+          hostId: POOL_HOST_ID,
+          client: putOnlyRequester((() =>
+            goOut(
+              "cloud",
+            )) as FileAttachmentUploadClient["requestWithOptions"]),
+        },
+        /** A message's file; the answer starts its upload. */
+        messageFile: async (name: string) => {
+          const bytes = new TextEncoder().encode(crypto.randomUUID());
+          const hash = await sha256Hex(bytes);
+          const { client } = cloud(() => ({ ok: true })).target;
+          return () =>
+            uploadMessageFile({
+              file: { hash, fileName: `${name}.txt`, mediaType: "text/plain" },
+              target: { hostId: "team-computer", client },
+              read: () => Promise.resolve(bytes),
+              put: () => goOut(name),
+              press: {
+                signIn: null,
+                notice: { shows: () => false, hold: () => undefined },
+                legs: new PressLegs(),
+              },
+              signal: new AbortController().signal,
+              givesWay: false,
+            });
+        },
+      };
+    }
+
+    beforeEach(() => {
+      recordNegotiatedHostManifest(POOL_HOST_ID, { ...PUT_BLOB, ...READ_FILE });
+    });
+
+    it("stops for the message's file and is sent again after it", async () => {
+      const { sent, answer, cloud: target, messageFile } = wire();
+      const upload = await messageFile("message");
+      const saved = supplySavedDraftFiles(
+        draftNaming(await keepFile(64)),
+        target,
+      );
+      await vi.waitFor(() => expect(sent).toEqual(["cloud"]));
+
+      const message = upload();
+
+      await vi.waitFor(() => expect(sent).toEqual(["cloud", "message"]));
+      answer(1);
+      expect(await message).toBe("stored");
+      await vi.waitFor(() =>
+        expect(sent).toEqual(["cloud", "message", "cloud"]),
+      );
+      answer(2);
+      await saved;
+      expect(sent).toHaveLength(3);
+    });
+
+    it("lets each message's file that comes while it waits go first", async () => {
+      const { sent, answer, cloud: target, messageFile } = wire();
+      const hash = await keepFile(64);
+      const uploads = [
+        await messageFile("first"),
+        await messageFile("second"),
+        await messageFile("third"),
+      ];
+      const messages = [uploads[0]()];
+      const saved = supplySavedDraftFiles(draftNaming(hash), target);
+      await vi.waitFor(() =>
+        expect(fileSeenTo("user-1", POOL_HOST_ID, hash)).toBe(true),
+      );
+      messages.push(uploads[1](), uploads[2]());
+
+      for (const index of [0, 1, 2, 3]) {
+        await vi.waitFor(() => expect(sent).toHaveLength(index + 1));
+        answer(index);
+      }
+      await Promise.all([...messages, saved]);
+
+      expect(sent).toEqual(["first", "second", "third", "cloud"]);
+    });
   });
 });
