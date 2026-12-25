@@ -4621,6 +4621,133 @@ describe("BrowserViewViewport phone density", () => {
     },
   );
 
+  describe("a page that hangs", () => {
+    const PHONE_TOUCH = { ...PHONE_INPUT, touch: true };
+    const COMPUTER_FIT: BrowserViewElectronViewport = {
+      ...viewportInput(),
+      intent: { mode: "fit" },
+      geometry: { width: 900, height: 700, dpr: 2 },
+      revision: 2,
+    };
+    const TOUCH_SWITCH = "Emulation.setTouchEmulationEnabled";
+    const PAGE_SCALE = "Emulation.setPageScaleFactor";
+
+    async function tabHeldByPhone() {
+      vi.useFakeTimers();
+      const harness = createPhoneDensityViewportHarness({
+        initialDisplayScale: 2,
+        pageKind: "responsive",
+      });
+      await harness.viewport.apply(harness.entry, PHONE_TOUCH);
+      const { commands } = harness.webContents.debugger;
+      commands.splice(0);
+      return {
+        ...harness,
+        debug: harness.webContents.debugger,
+        touchSwitches: () =>
+          commands
+            .filter(({ method }) => method === TOUCH_SWITCH)
+            .map(({ params }) => params["enabled"]),
+        apply: (input: BrowserViewElectronViewport) => {
+          const ended = vi.fn();
+          const applied = harness.viewport.apply(harness.entry, input);
+          applied.then(
+            () => ended("landed"),
+            () => ended("refused"),
+          );
+          return { applied, ended };
+        },
+      };
+    }
+
+    it("hands the tab back within the limit, and turns touch off once it runs again", async () => {
+      const tab = await tabHeldByPhone();
+      tab.debug.deferResponse(PAGE_SCALE, undefined);
+
+      const { applied, ended } = tab.apply(COMPUTER_FIT);
+      await vi.advanceTimersByTimeAsync(4_100);
+
+      expect(ended).toHaveBeenCalledWith("landed");
+      expect(await applied).toEqual(COMPUTER_FIT.geometry);
+      expect(tab.touchSwitches()).toEqual([]);
+
+      tab.debug.resolveResponse(PAGE_SCALE, undefined, {});
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(tab.touchSwitches()).toEqual([false]);
+      expect(tab.debug.isAttached()).toBe(false);
+    });
+
+    it("lands the size of a phone that comes back while the page still hangs", async () => {
+      const tab = await tabHeldByPhone();
+      tab.debug.deferResponse(PAGE_SCALE, undefined);
+      const handBack = tab.apply(COMPUTER_FIT);
+      await vi.advanceTimersByTimeAsync(100);
+      const { mainFrame } = tab.entry.webContents;
+      if (!mainFrame) throw new Error("expected a main frame");
+      const reads = vi
+        .spyOn(mainFrame, "executeJavaScript")
+        .mockImplementation(() => new Promise(() => {}));
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(handBack.ended).toHaveBeenCalledWith("landed");
+
+      const { applied, ended } = tab.apply({ ...PHONE_TOUCH, revision: 3 });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(ended).not.toHaveBeenCalled();
+
+      reads.mockRestore();
+      tab.debug.resolveResponse(PAGE_SCALE, undefined, {});
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(await applied).toEqual(PHONE_INPUT.geometry);
+      expect(tab.touchSwitches()).toEqual([false, true]);
+      expect(tab.viewport.isTouchConfirmed(tab.entry)).toBe(true);
+    });
+
+    it("turns touch on after the late end for a phone that comes back within the limit", async () => {
+      const tab = await tabHeldByPhone();
+      tab.debug.deferResponse(PAGE_SCALE, undefined);
+      const handBack = tab.apply(COMPUTER_FIT);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const { applied } = tab.apply({ ...PHONE_TOUCH, revision: 3 });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(tab.touchSwitches()).toEqual([]);
+
+      tab.debug.resolveResponse(PAGE_SCALE, undefined, {});
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(handBack.ended).toHaveBeenCalledWith("refused");
+      expect(await applied).toEqual(PHONE_INPUT.geometry);
+      expect(tab.touchSwitches()[0]).toBe(false);
+      expect(tab.touchSwitches().at(-1)).toBe(true);
+      expect(tab.viewport.isTouchConfirmed(tab.entry)).toBe(true);
+    });
+
+    it("lands a phone's size by itself once the page takes its touch", async () => {
+      vi.useFakeTimers();
+      const harness = createPhoneDensityViewportHarness({
+        initialDisplayScale: 2,
+        pageKind: "responsive",
+      });
+      const { debugger: debug } = harness.webContents;
+      debug.deferResponse(TOUCH_SWITCH, undefined);
+      const applied = harness.viewport.apply(harness.entry, PHONE_TOUCH);
+      const refused = vi.fn();
+      applied.catch(refused);
+      await vi.advanceTimersByTimeAsync(14_000);
+
+      expect(refused).not.toHaveBeenCalled();
+
+      debug.resolveResponse(TOUCH_SWITCH, undefined, {});
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(await applied).toEqual(PHONE_INPUT.geometry);
+      expect(harness.viewport.isTouchConfirmed(harness.entry)).toBe(true);
+    });
+  });
+
   describe("looking for pages embedded in closed shadow roots", () => {
     const QUESTION = "question-1";
     /** Another desktop app's window has the tab: no touch, no phone density. */
