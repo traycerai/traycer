@@ -196,8 +196,13 @@ export class ConnectorListWorld {
 
   /** Sentry ended the connection. Its bots still use it. */
   loseSentry(account: string, bots: number): void {
-    this.connect("sentry", account, bots);
-    this.change("sentry", {
+    this.loseAccess("sentry", account, bots);
+  }
+
+  /** The service `id` ended the connection. Its bots still use it. */
+  loseAccess(id: string, account: string, bots: number): void {
+    this.connect(id, account, bots);
+    this.change(id, {
       events: "disconnected",
       reason: CONNECTOR_ACCESS_ENDED,
     });

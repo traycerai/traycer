@@ -9,6 +9,7 @@ import {
 import { ArrowUpRight, CircleAlert, X } from "lucide-react";
 import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
+import { BotConnectionEnded } from "@/components/chat/bot-connection-ended";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
@@ -45,7 +46,7 @@ import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 interface ServiceStop {
   /** This occurrence of the cause: one that comes back later is drawn again. */
   readonly key: string;
-  readonly ask: string;
+  readonly at: number;
   readonly payload: HostNotificationBotServicePayload;
 }
 
@@ -86,7 +87,9 @@ function BotChatServiceLines(props: {
     const payload = item.row.botService ?? null;
     if (payload === null || needsYouItemChatId(item) !== chatId) return [];
     const key = `${item.row.feedId}@${String(item.createdAt)}`;
-    return dismissedStops.has(key) ? [] : [{ key, ask: item.ask, payload }];
+    return dismissedStops.has(key)
+      ? []
+      : [{ key, at: item.createdAt, payload }];
   });
   const serviceNeeds = useChatServiceNeeds(epicId, chatId);
   const bot = useServiceRowBot();
@@ -107,16 +110,25 @@ function BotChatServiceLines(props: {
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      {stops.map(({ key, ask, payload }) => (
-        <ServiceLine
-          key={key}
-          label="Dismiss"
-          disabled={false}
-          onDismiss={() => dismissStop(key)}
-        >
-          <ServiceStopLine ask={ask} payload={payload} hostId={hostId} />
-        </ServiceLine>
-      ))}
+      {stops.map(({ key, at, payload }) =>
+        payload.cause === "access_ended" ? (
+          <BotConnectionEnded
+            key={key}
+            id={key}
+            service={payload.service}
+            at={at}
+          />
+        ) : (
+          <ServiceLine
+            key={key}
+            label="Dismiss"
+            disabled={false}
+            onDismiss={() => dismissStop(key)}
+          >
+            <ServiceStopLine payload={payload} hostId={hostId} />
+          </ServiceLine>
+        ),
+      )}
       {bot === null || serviceNeeds.kept.length === 0 ? null : (
         <KeptServiceLines
           epicId={epicId}
@@ -310,11 +322,9 @@ function ServiceLine(props: {
 }
 
 function ServiceStopLine({
-  ask,
   payload,
   hostId,
 }: {
-  readonly ask: string;
   readonly payload: HostNotificationBotServicePayload;
   readonly hostId: string;
 }): ReactNode {
@@ -323,8 +333,8 @@ function ServiceStopLine({
       return <OutOfCredits />;
     case "sign_in":
       return <SignInRanOut payload={payload} hostId={hostId} />;
+    // Its card says it.
     case "access_ended":
-      return <span className="min-w-0 truncate">{ask}</span>;
     case "post_failed":
       return null;
     default: {

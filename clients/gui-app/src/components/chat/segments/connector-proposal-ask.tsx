@@ -21,7 +21,9 @@ import { canChangeNames } from "@/hooks/environment/team/can-change-names";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useSampledNow } from "@/lib/relative-time";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { endedTime, type EndedConnection } from "./connector-ended";
 import {
   actsElsewhere,
   askToConnect,
@@ -86,12 +88,21 @@ export function ConnectorProposalTeammate(props: {
   readonly environmentId: string;
   readonly environmentLabel: string;
   readonly forNotes: boolean;
+  readonly ended: EndedConnection | null;
 }): ReactNode {
-  const { environmentId } = props;
+  const { environmentId, ended } = props;
+  const now = useSampledNow();
+  const endedSince =
+    ended?.reason === "access_ended" ? endedTime(ended.at, now) : null;
   const members = useEnvironmentMembersList(environmentId, true);
   const { connectorsUrl } = useConnectorPlace(environmentId);
   const bot = useCardBotName();
-  const { message, note } = askToConnect({ ...props, bot, connectorsUrl });
+  const { message, note } = askToConnect({
+    ...props,
+    bot,
+    endedSince,
+    connectorsUrl,
+  });
   const people = peopleToAsk(canChangeNames(members));
   return (
     <ProposalAsk
@@ -101,7 +112,8 @@ export function ConnectorProposalTeammate(props: {
           {members.isPending ? null : (
             <span className="flex min-w-0 items-start gap-1.5 text-ui-xs wrap-anywhere text-warning-foreground">
               <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
-              {people ?? "An admin"} can connect it
+              {people ?? "An admin"} can{" "}
+              {endedSince === null ? "connect" : "reconnect"} it
             </span>
           )}
         </span>

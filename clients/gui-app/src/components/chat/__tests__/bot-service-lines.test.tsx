@@ -14,6 +14,7 @@ import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import { BotServiceLines } from "@/components/chat/bot-service-lines";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
+import { endedTime } from "@/components/chat/segments/connector-ended";
 import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import {
   chatProjection,
@@ -123,16 +124,6 @@ describe("BotServiceLines", () => {
       </RunnerHostContext.Provider>,
     ).container;
   }
-
-  it("says a service ended its access, and asks for no sign-in", () => {
-    file(BOT, { cause: "access_ended", account: null }, 10);
-    mountLines();
-
-    expect(screen.getByText("Slack access ended")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByText("Slack access ended")).toBeNull();
-  });
 
   it("says the bot is out of credits and opens billing from it", () => {
     file(BOT, CREDITS, 10);
@@ -381,6 +372,32 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     await waitFor(() => {
       expect(sent()).toEqual(["slack-app.connect", "slack-app.disconnect"]);
     });
+  });
+
+  it("draws a card for a service that ended its access, with nothing to dismiss", async () => {
+    const at = Date.now();
+    seedRows([
+      botServiceEntry({
+        epicId: EPIC_ID,
+        chatId: BOT,
+        updatedAt: at,
+        stop: { cause: "access_ended", account: null, service: "pagerduty" },
+      }),
+    ]);
+    mountBotLines(new SlackChatServer(NONE), {});
+
+    expect(
+      screen.getByText(
+        "I can’t see new incidents until someone reconnects PagerDuty.",
+      ),
+    ).toBeDefined();
+    const card = await screen.findByRole("group", {
+      name: "PagerDuty access ended",
+    });
+    expect(card.textContent).toContain(
+      `No incidents since ${endedTime(at, at)}`,
+    );
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
   });
 
   it("clears a removed bot's line in Slack on ✕", async () => {

@@ -12,6 +12,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
+import type { EndedConnection } from "@/components/chat/segments/connector-ended";
 import type { ProposalEnvironmentResolver } from "@/components/chat/segments/connector-proposal-policy";
 import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
@@ -50,7 +51,10 @@ type ProposalScene =
   | "linear-chat-1"
   | "linear-chat-waiting"
   | "github-chat-1"
-  | "github-chat-waiting";
+  | "github-chat-waiting"
+  | "ended-chat"
+  | "ended-member"
+  | "ended-back";
 
 interface ProposalCardProbe {
   readonly ready: boolean;
@@ -79,6 +83,7 @@ const RESOLVER: ProposalEnvironmentResolver = {
 
 interface SceneState {
   readonly catalogueId: string;
+  readonly ended: EndedConnection | undefined;
   readonly role: "editor" | "viewer";
   readonly revision: number;
 }
@@ -86,7 +91,19 @@ interface SceneState {
 function catalogueOf(scene: ProposalScene): string {
   if (scene.startsWith("linear-")) return "linear";
   if (scene.startsWith("github-")) return "github";
+  if (scene.startsWith("ended-")) return "pagerduty";
   return "sentry";
+}
+
+/** PagerDuty ended its access at 09:14 today. */
+function endedOf(scene: ProposalScene): EndedConnection | undefined {
+  return scene.startsWith("ended-")
+    ? {
+        reason: "access_ended",
+        at: new Date().setHours(9, 14, 0, 0),
+        byName: null,
+      }
+    : undefined;
 }
 
 function buildWorld(scene: ProposalScene): {
@@ -116,6 +133,18 @@ function buildWorld(scene: ProposalScene): {
       break;
     case "chat-viewer":
       role = "viewer";
+      break;
+    case "ended-chat":
+      world.loseAccess("pagerduty", "acme", 1);
+      break;
+    case "ended-member":
+      world.loseAccess("pagerduty", "acme", 1);
+      world.connectedBy = "Dana Reed";
+      role = "viewer";
+      break;
+    case "ended-back":
+      world.connect("pagerduty", "acme", 1);
+      world.connectedBy = "Sam Rivera";
       break;
     case "chat-2":
       world.connect("sentry", "Acme", 1);
@@ -279,6 +308,7 @@ export function ConnectorProposalFixture(): ReactNode {
   const [ready, setReady] = useState(false);
   const [state, setState] = useState<SceneState>({
     catalogueId: catalogueOf(initialScene),
+    ended: endedOf(initialScene),
     role: active.role,
     revision: 0,
   });
@@ -302,6 +332,7 @@ export function ConnectorProposalFixture(): ReactNode {
         opened.length = 0;
         setState((current) => ({
           catalogueId: catalogueOf(scene),
+          ended: endedOf(scene),
           role: active.role,
           revision: current.revision + 1,
         }));
@@ -340,6 +371,7 @@ export function ConnectorProposalFixture(): ReactNode {
                       key={`${state.catalogueId}-${String(state.revision)}`}
                       blockId={`proposal-${String(state.revision)}`}
                       catalogueId={state.catalogueId}
+                      ended={state.ended}
                       dismissed={false}
                       environmentResolver={RESOLVER}
                       connect={undefined}
