@@ -413,6 +413,37 @@ describe("the assistant's canvas", () => {
     expect(screen.queryByTestId(`body-${WORKER_CHAT.id}`)).toBeNull();
   });
 
+  it("draws the bot's chat, not a terminal of the same id a saved layout holds before it", () => {
+    const terminal: EpicCanvasTileRef = {
+      type: "terminal",
+      id: BOT_CHAT.id,
+      instanceId: "terminal-tile",
+      name: "Terminal",
+      hostId: TEST_HOST_ID,
+      titleSource: "default",
+      cwd: "/repo",
+    };
+    renderCanvas(ASSISTANT_ID, {
+      root: {
+        ...pane("p-bots", [terminal.instanceId, BOT_CHAT.instanceId]),
+        role: "bots",
+      },
+      activePaneId: "p-bots",
+      tilesByInstanceId: {
+        [terminal.instanceId]: terminal,
+        [BOT_CHAT.instanceId]: BOT_CHAT,
+      },
+      sizesByGroupId: {},
+    });
+
+    expect(
+      screen
+        .getByTestId(`body-${BOT_CHAT.id}`)
+        .closest("[data-tab-instance-id]")
+        ?.getAttribute("data-tab-instance-id"),
+    ).toBe(BOT_CHAT.instanceId);
+  });
+
   it("shows what the chat opens in a modal, over a chat that stays mounted", async () => {
     renderCanvas(ASSISTANT_ID, ONE_CHAT);
     const field = chatField();

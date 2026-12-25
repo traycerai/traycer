@@ -64,7 +64,10 @@ export function assistantChatTile(
 
 /** Whether a tile shows `chatId`. One still opening has its chat's id already. */
 function showsChat(tile: EpicCanvasTileRef, chatId: string): boolean {
-  return tileChatId(tile) === chatId || tile.id === chatId;
+  return (
+    tileChatId(tile) === chatId ||
+    (tile.type === "chat-opening" && tile.id === chatId)
+  );
 }
 
 /**
