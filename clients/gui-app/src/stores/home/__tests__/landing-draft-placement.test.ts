@@ -19,6 +19,7 @@ import {
   applyLandingHostDocument,
   collectLandingDirtyWrites,
   landingDocumentWorkspace,
+  landingDraftRememberSynced,
   emptyLandingDraftWorkspaceSnapshot,
   projectLandingDraftForDesktop,
   useLandingDraftStore,
@@ -235,6 +236,19 @@ describe("what the desktop is handed for a draft the order moved", () => {
 
 const HOST_DRAFT = "from-host";
 
+const SETTINGS = {
+  ...chatRunSettingsSchemaPreUltracode.parse({
+    harnessId: "claude",
+    model: "claude-opus-4-7",
+    permissionMode: "supervised",
+    reasoningEffort: "high",
+    serviceTier: null,
+    agentMode: "regular",
+    profileId: null,
+  }),
+  ultracode: false,
+};
+
 function textOf(text: string) {
   return {
     type: "doc",
@@ -357,18 +371,7 @@ describe("a draft the order moves by itself is nobody's edit", () => {
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       workspaceSeedPending: true,
       ruleHostId: SANDBOX,
-      settings: {
-        ...chatRunSettingsSchemaPreUltracode.parse({
-          harnessId: "claude",
-          model: "claude-opus-4-7",
-          permissionMode: "supervised",
-          reasoningEffort: "high",
-          serviceTier: null,
-          agentMode: "regular",
-          profileId: null,
-        }),
-        ultracode: false,
-      },
+      settings: SETTINGS,
     });
     const before = draftOf("with-settings").generation;
 
@@ -399,5 +402,55 @@ describe("a draft the order moves by itself is nobody's edit", () => {
       byRule: true,
     });
     expect(draftOf("typed").keptWorkspace).toEqual(foldersOf(REPO));
+  });
+
+  it("keeps a computer's remembered folders for a draft that began on a sandbox without treating host echoes or seeding as edits", () => {
+    useWorkspaceFoldersStore.setState({ byHost: { [MAC]: foldersOf(REPO) } });
+    install(HOST_DRAFT, {
+      content: textOf("text"),
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      workspaceSeedPending: true,
+      settings: SETTINGS,
+    });
+    const store = useLandingDraftStore.getState();
+
+    store.settleDraftPlacement(HOST_DRAFT, { hostId: SANDBOX, byRule: true });
+    landingDraftRememberSynced(HOST_DRAFT, 1, 1, MAC);
+    land(1, "text", null);
+    expectClean(HOST_DRAFT);
+
+    store.settleDraftPlacement(HOST_DRAFT, { hostId: MAC, byRule: false });
+    expect(draftOf(HOST_DRAFT).workspace).toEqual(foldersOf(REPO));
+    expectClean(HOST_DRAFT);
+
+    store.setDraftSelection(HOST_DRAFT, { from: 2, to: 2 });
+    land(1, "text", null);
+
+    expect(draftOf(HOST_DRAFT).workspace).toEqual(foldersOf(REPO));
+    expect(draftOf(HOST_DRAFT).selection).toEqual({ from: 2, to: 2 });
+    expectClean(HOST_DRAFT);
+
+    land(2, "newer text", null);
+
+    expect(JSON.stringify(draftOf(HOST_DRAFT).content)).toContain("newer text");
+    expect(draftOf(HOST_DRAFT).workspace).toEqual(foldersOf(REPO));
+    expectClean(HOST_DRAFT);
+
+    expect(store.seedUnseededDraft(HOST_DRAFT, MAC)).toBe(false);
+    expectClean(HOST_DRAFT);
+  });
+
+  it("keeps a removed remembered folder out when seedUnseededDraft runs", () => {
+    useWorkspaceFoldersStore.setState({ byHost: { [MAC]: foldersOf(REPO) } });
+    install(HOST_DRAFT, {
+      workspace: foldersOf(REPO),
+      workspaceSeedPending: true,
+    });
+    const store = useLandingDraftStore.getState();
+
+    store.removeDraftFolder(HOST_DRAFT, REPO.path);
+    store.seedUnseededDraft(HOST_DRAFT, MAC);
+
+    expect(draftOf(HOST_DRAFT).workspace.folders).toEqual([]);
   });
 });

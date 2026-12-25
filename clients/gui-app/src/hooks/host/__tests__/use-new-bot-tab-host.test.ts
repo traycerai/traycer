@@ -215,6 +215,42 @@ describe("draftHostHold", () => {
       { held: false, hint: null },
     );
   });
+
+  it("holds a draft on this machine while its owner is still being read and the rule names another host, then releases once owners are read", () => {
+    const unknownLocal: HostScopeOption = {
+      ...machine,
+      kind: null,
+      item: null,
+    };
+    const answerFor = (ownersRead: boolean): NewBotTabHost => ({
+      answer: newBotHost(
+        newBotFacts({
+          hosts: [unknownLocal, computerA],
+          leases: leasesOf("ready", "pc-this", HOST_A),
+          lastUsedHostId: HOST_A,
+          ownersRead,
+        }),
+      ),
+      taskPin: null,
+      hostsKnown: true,
+      hosts: [unknownLocal, computerA],
+    });
+
+    expect(
+      draftHostHold(
+        answerFor(false),
+        { hostId: "pc-this", chosenBy: "hold" },
+        false,
+      ),
+    ).toEqual({ held: true, hint: null });
+    expect(
+      draftHostHold(
+        answerFor(true),
+        { hostId: "pc-this", chosenBy: "hold" },
+        false,
+      ),
+    ).toEqual({ held: false, hint: null });
+  });
 });
 
 describe("useFollowNewBotHost", () => {
