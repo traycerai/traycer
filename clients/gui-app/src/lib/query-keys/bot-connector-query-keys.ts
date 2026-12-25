@@ -125,6 +125,25 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  telegram: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "telegram",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  /** What a claim link offers, before a bot is chosen for it. */
+  telegramTicket: (
+    scope: BotConnectorReadScope,
+    ticket: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "telegram-ticket",
+    ...scopeParts(scope),
+    ticket,
+  ],
   slackApp: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -134,7 +153,8 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
-  audience: (
+  /** Every service's audience, which an older server answers as one. */
+  audiences: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
   ): readonly unknown[] => [
@@ -142,6 +162,25 @@ export const botConnectorQueryKeys = {
     "audience",
     ...scopeParts(scope),
     ...botParts(bot),
+  ],
+  audience: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ): readonly unknown[] => [
+    ...botConnectorQueryKeys.audiences(scope, bot),
+    provider,
+  ],
+  people: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "people",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
   ],
   descriptors: (
     scope: BotConnectorReadScope,
@@ -231,11 +270,45 @@ export const botConnectorMutationKeys = {
   updateChannel: channelWrites,
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
-  claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
+  claimTelegram: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.claimTelegram",
+      hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
+    ] as const,
+  writeTelegram: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.writeTelegram",
+      hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
+    ] as const,
+  attachTelegram: (scope: BotConnectorReadScope, ticket: string) =>
+    [
+      "bot-connector-settings.attachTelegram",
+      hashAppQueryKey(botConnectorQueryKeys.telegramTicket(scope, ticket)),
+    ] as const,
   writeSlackApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
       "bot-connector-settings.slackApp",
       hashAppQueryKey(botConnectorQueryKeys.slackApp(scope, bot)),
+    ] as const,
+  saveAudience: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ) =>
+    [
+      "bot-connector-settings.saveAudience",
+      hashAppQueryKey(botConnectorQueryKeys.audience(scope, bot, provider)),
+    ] as const,
+  removePerson: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    person: string,
+  ) =>
+    [
+      "bot-connector-settings.removePerson",
+      hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
+      person,
     ] as const,
   webhookWrites,
   createWebhook: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>

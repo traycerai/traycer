@@ -1240,14 +1240,6 @@ function connectorAnswer(
           page: { options: SLACK_CHANNEL_OPTIONS, nextCursor: null },
         },
       };
-    case "audience.get":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          audience: { audience: "bot_access", updatedAt: CONNECTOR_STAMP },
-        },
-      };
     // A server without the picture routes.
     case "picture.get":
       return { kind: "not_found" };
@@ -1257,6 +1249,14 @@ function connectorAnswer(
       return {
         kind: "ok",
         answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
+      };
+    case "telegram.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          telegram: { canEdit: true, state: { kind: "none" }, notices: [] },
+        },
       };
     case "descriptors.list":
       return connectorDescriptorAnswer(request);

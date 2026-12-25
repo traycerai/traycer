@@ -200,6 +200,7 @@ import type {
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
@@ -275,6 +276,7 @@ import type {
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
 import type { MobileAuthSheet } from "./auth-sheet";
+import type { MobileConnectorAppLinks } from "./connector-app-links";
 import type { MobileConnectorReturns } from "./connector-returns";
 import { MobileConnectorReturnStore } from "./connector-return-store";
 import type { MobileVoiceAudio } from "./voice-audio";
@@ -441,6 +443,7 @@ export interface MobileRunnerHostOptions {
    */
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
   readonly connectorReturns: MobileConnectorReturns | null;
+  readonly connectorAppLinks: MobileConnectorAppLinks | null;
   /**
    * Native save route for everything the GUI exports (artifact markdown, the
    * usage image, a Mermaid PNG, a chat image), or `null` where the plugins it
@@ -507,6 +510,9 @@ export interface MobileRunnerHostOptions {
 }
 
 const STEP_UP_EXPIRY_SKEW_MS = 5_000;
+
+/** The one scheme this app declares that it asks the OS about. */
+const TELEGRAM_SCHEME = "tg";
 
 interface RetainedStepUpCredential {
   readonly accessToken: string;
@@ -577,6 +583,7 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly deviceDescriber: IDeviceDescriber | null;
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
   private readonly connectorReturns: MobileConnectorReturns | null;
+  private readonly connectorAppLinks: MobileConnectorAppLinks | null;
   readonly connectorReturnStore: ConnectorReturnStore;
   readonly deviceFlow: MobileDeviceFlowHost;
   private readonly authSheet: MobileAuthSheet | null;
@@ -664,6 +671,7 @@ export class MobileRunnerHost implements IRunnerHost {
     this.deviceDescriber = options.deviceDescriber;
     this.linkLoginDeepLinks = options.linkLoginDeepLinks;
     this.connectorReturns = options.connectorReturns;
+    this.connectorAppLinks = options.connectorAppLinks;
     this.fileSave = options.fileSave;
     this.canCopyImages = options.canCopyImages;
     this.systemBack = options.systemBack;
@@ -1842,8 +1850,11 @@ export class MobileRunnerHost implements IRunnerHost {
   async getRegisteredUrlSchemes(
     schemes: readonly string[],
   ): Promise<readonly string[]> {
-    void schemes;
-    return [];
+    if (!schemes.includes(TELEGRAM_SCHEME)) return [];
+    const { value } = await AppLauncher.canOpenUrl({
+      url: `${TELEGRAM_SCHEME}://resolve`,
+    });
+    return value ? [TELEGRAM_SCHEME] : [];
   }
 
   async requestMicrophoneAccess(): Promise<MicrophoneAccessStatus> {
@@ -1868,6 +1879,10 @@ export class MobileRunnerHost implements IRunnerHost {
     handler: (delivery: ConnectorReturnDelivery) => void,
   ): Disposable {
     return this.connectorReturns?.onConnectorReturn(handler) ?? disposable();
+  }
+
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable {
+    return this.connectorAppLinks?.onConnectorAppLink(handler) ?? disposable();
   }
 
   onAuthCallback(handler: () => void): Disposable {

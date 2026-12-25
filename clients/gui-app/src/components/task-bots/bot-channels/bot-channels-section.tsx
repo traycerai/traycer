@@ -1,6 +1,5 @@
 import { Fragment, useId, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Copy, Plus, X } from "lucide-react";
-import { connectorBotWhoCanMessageSchema } from "@traycer/protocol/environment/connector-bot-audience";
 import type {
   BotChannel,
   BotChannelProvider,
@@ -8,7 +7,6 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
-  AUDIENCE_LABELS,
   BOT_CHANNELS_COPY,
   SLACK_REFUSAL_COPY,
 } from "@/components/task-bots/bot-channels/bot-channels-copy";
@@ -37,13 +35,6 @@ import {
   InputGroupText,
 } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import { useRenamedBotMentionsQuery } from "@/hooks/bot-connectors/use-renamed-bot-mentions-query";
@@ -70,7 +61,7 @@ import {
   SlackAppChannel,
   type BotChannelConnectOptions,
 } from "./slack-app-channel";
-import { TelegramChannel } from "./telegram-channel";
+import { useTelegramChannel } from "./telegram-channel";
 import { BotAddToTeam } from "@/components/settings/environment/add-to-team-button";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
@@ -249,50 +240,6 @@ function TriggerCheckbox(props: {
       />
       <Label htmlFor={id}>{props.label}</Label>
     </span>
-  );
-}
-
-function AudienceField(props: {
-  readonly form: BotChannelsForm;
-  readonly locked: boolean;
-}): ReactNode {
-  const { form } = props;
-  const labelId = useId();
-  const value = form.audienceValue;
-  const failed =
-    form.audienceRead === "outage" ? (
-      <LoadFailed
-        fetching={form.audienceFetching}
-        onRetry={form.retryAudience}
-      />
-    ) : null;
-  if (value === null) return failed;
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span id={labelId} className="text-ui-sm font-medium text-foreground">
-        {BOT_CHANNELS_COPY.audience}
-      </span>
-      <Select
-        value={value}
-        disabled={props.locked}
-        onValueChange={(next) => {
-          const parsed = connectorBotWhoCanMessageSchema.safeParse(next);
-          if (parsed.success) form.setAudience(parsed.data);
-        }}
-      >
-        <SelectTrigger aria-labelledby={labelId} size="sm">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {form.audienceChoices.map((audience) => (
-            <SelectItem key={audience} value={audience}>
-              {AUDIENCE_LABELS[audience]}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {failed}
-    </div>
   );
 }
 
@@ -635,6 +582,19 @@ function ChannelList(
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => form.setPanel(next));
   }
+  const telegram = useTelegramChannel({
+    bot: form.bot,
+    botName: props.profile ?? "",
+    offered: channels.some((entry) => entry.provider === "telegram"),
+    canEdit: form.canEdit,
+    locked: props.disabled,
+    removalsOnly: sandboxRemoved,
+    leave: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
     return {
@@ -650,7 +610,6 @@ function ChannelList(
     onPress: () => void,
   ): ServiceRow | null {
     if (sandboxRemoved) return null;
-    const expanded = panel === provider;
     const connect = (
       <Button
         type="button"
@@ -658,8 +617,6 @@ function ChannelList(
         variant="outline"
         className={CONNECT_CLASS}
         aria-label={`Connect ${connectorProviderLabel(provider)}`}
-        aria-expanded={provider === "telegram" ? expanded : undefined}
-        ref={expanded ? setAnchor : undefined}
         disabled={disabled}
         onClick={onPress}
       >
@@ -694,24 +651,15 @@ function ChannelList(
     // Until the two reads agree, the mentions' row is the only one.
     if (mentions.services.some((service) => service.provider === provider))
       return null;
+    if (provider === "telegram") {
+      if (telegram.row !== null)
+        return { provider, connected: true, row: telegram.row };
+      return telegram.add === null
+        ? null
+        : connectRow(provider, locked, telegram.add);
+    }
     if (sandboxRemoved && entry.state === "connected" && !entry.enabled)
       return null;
-    if (entry.state === "connected" && provider === "telegram")
-      return {
-        provider,
-        connected: true,
-        row: (
-          <ChannelRow provider={provider} menu={chatMenu(provider)}>
-            <ChannelRowDetails>
-              <TypedText {...handleTextOf(entry.handle)} />
-            </ChannelRowDetails>
-          </ChannelRow>
-        ),
-      };
-    if (provider === "telegram") {
-      const { disabled, onPress } = chatMenu(provider);
-      return connectRow(provider, locked || disabled, onPress);
-    }
     if (entry.state === "connected" && provider === "slack")
       return {
         provider,
@@ -843,7 +791,6 @@ function ChannelList(
           title={<ChannelTitle provider={mentions.active.provider} />}
         />
       ) : null}
-      {chatsRead ? <AudienceField form={form} locked={locked} /> : null}
       {active === undefined ? null : (
         <ChannelSheet
           key={active.provider}
@@ -1244,18 +1191,6 @@ function channelDetails({
   readonly onRules: ((id: string) => void) | null;
   readonly back: () => void;
 }): ReactNode {
-  if (entry.provider === "telegram")
-    return (
-      <TelegramChannel
-        form={form}
-        entry={entry}
-        locked={locked}
-        // The switch is also how a running Telegram bot is turned off.
-        switchLocked={
-          entry.state === "connected" && entry.enabled ? removeLocked : locked
-        }
-      />
-    );
   if (entry.state !== "connected" || entry.provider !== "slack") return null;
   if (row === undefined)
     return (

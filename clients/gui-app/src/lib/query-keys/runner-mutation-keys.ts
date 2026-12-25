@@ -172,6 +172,9 @@ export const runnerQueryKeys = {
    */
   hostPageViewSupport: (scope: number) =>
     ["runner.hostPageView.support", scope] as const,
+  /** Whether Telegram's app is on this device, scoped the same way. */
+  telegramInstalled: (scope: number | null) =>
+    ["runner.telegramInstalled", scope] as const,
   applicationMenu: (scope: number | null) =>
     ["runner.menu.snapshot", scope] as const,
   serviceLogTail: (service: object, maxLines: number) =>

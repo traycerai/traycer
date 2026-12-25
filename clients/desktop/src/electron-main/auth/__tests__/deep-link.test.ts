@@ -83,6 +83,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     mod.registerDeepLinkHandling(
       () => undefined,
       () => undefined,
+      () => undefined,
     );
     expect(electron.app.setAsDefaultProtocolClient).toHaveBeenCalled();
   });
@@ -91,20 +92,23 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    const appLink = vi.fn();
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
 
     fireOpenUrl("traycer://auth/callback");
 
     expect(authReturn).toHaveBeenCalledTimes(1);
     expect(authReturn).toHaveBeenCalledWith();
     expect(connectorReturn).not.toHaveBeenCalled();
+    expect(appLink).not.toHaveBeenCalled();
   });
 
   it("tolerates a stray legacy fake code by keeping the auth signal payload-free", async () => {
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    const appLink = vi.fn();
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
 
     fireOpenUrl(
       "traycer://auth/callback?code=recorded-fake-code&error=ignored",
@@ -118,7 +122,11 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
   it("tolerates a trailing slash in the callback path", async () => {
     const mod = await import("../deep-link");
     const handler = vi.fn();
-    mod.registerDeepLinkHandling(handler, () => undefined);
+    mod.registerDeepLinkHandling(
+      handler,
+      () => undefined,
+      () => undefined,
+    );
 
     fireOpenUrl("traycer://auth/callback/");
 
@@ -129,7 +137,8 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    const appLink = vi.fn();
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
 
     fireOpenUrl("traycer://session/fake");
     fireOpenUrl(
@@ -138,18 +147,40 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
 
     expect(authReturn).not.toHaveBeenCalled();
     expect(connectorReturn).not.toHaveBeenCalled();
+    expect(appLink).not.toHaveBeenCalled();
+  });
+
+  it("hands the places the website opens to the third handler only", async () => {
+    const mod = await import("../deep-link");
+    const authReturn = vi.fn();
+    const connectorReturn = vi.fn();
+    const appLink = vi.fn();
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
+    const ticket = "ticket_0123456789-abcdef";
+
+    fireOpenUrl("traycer://settings/connectors/telegram");
+    fireOpenUrl(`traycer://connect/telegram/${ticket}`);
+
+    expect(appLink.mock.calls).toEqual([
+      [{ kind: "telegram-settings" }],
+      [{ kind: "telegram-ticket", ticket }],
+    ]);
+    expect(authReturn).not.toHaveBeenCalled();
+    expect(connectorReturn).not.toHaveBeenCalled();
   });
 
   it("delivers a strict connector return only to its separate callback", async () => {
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    const appLink = vi.fn();
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
 
     fireOpenUrl(fakeConnectorLink("traycer"));
     fireOpenUrl("traycer://connector/return#malformed-fake-return");
 
     expect(authReturn).not.toHaveBeenCalled();
+    expect(appLink).not.toHaveBeenCalled();
     expect(connectorReturn).toHaveBeenCalledTimes(1);
     expect(connectorReturn).toHaveBeenCalledWith({
       attemptId: "550e8400-e29b-41d4-a716-446655440000",
@@ -161,7 +192,8 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    const appLink = vi.fn();
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
     const secondInstance = appListeners.get("second-instance");
 
     secondInstance?.({}, [
@@ -197,6 +229,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     mod.registerDeepLinkHandling(
       () => undefined,
       () => undefined,
+      () => undefined,
     );
 
     fireOpenUrl("traycer://auth/callback?code=recorded-fake-code");
@@ -229,9 +262,10 @@ describe("registerDeepLinkHandling under a dev-desktop slot", () => {
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
+    const appLink = vi.fn();
     const scheme = mod.connectorReturnScheme();
     if (scheme === null) throw new Error("registered dev slot scheme missing");
-    mod.registerDeepLinkHandling(authReturn, connectorReturn);
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
 
     expect(scheme.slice("traycer-dev-".length)).toHaveLength(64);
     expect(scheme.endsWith("-")).toBe(true);

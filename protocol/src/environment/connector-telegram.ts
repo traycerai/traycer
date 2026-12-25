@@ -231,6 +231,11 @@ export const telegramAttachAnswerReaderSchema = lazySchema(() =>
 );
 export type TelegramAttachAnswer = z.infer<typeof telegramAttachAnswerSchema>;
 
+/** authn's POST `/api/connector-installs/telegram/person-link/start`. */
+export const telegramPersonLinkAnswerReaderSchema = lazySchema(() =>
+  z.object({ url: telegramUrl }),
+);
+
 /** A bot the person can edit that has no Telegram bot. */
 const telegramChoiceSchema = lazySchema(() =>
   z.strictObject({

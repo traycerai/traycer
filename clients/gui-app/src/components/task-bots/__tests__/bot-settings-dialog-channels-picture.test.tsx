@@ -14,22 +14,18 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
-  LATER,
   STAMP,
   storedPicture,
   createServer,
   isChecked,
   opsOf,
   type Server,
-  UNCONNECTED_GITHUB,
-  chatMention,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import {
@@ -54,13 +50,6 @@ const OWN_APP: SlackAppState = {
 describe("the picture a Save of a changed look sends", () => {
   const MASCOT_FAILED = "Couldn't save Mascot. Save again to retry.";
   const NEVER = new Promise<void>(() => undefined);
-  const TELEGRAM: BotChannel = {
-    provider: "telegram",
-    state: "connected",
-    installKey: "TG1",
-    enabled: true,
-    handle: "triage_bot",
-  };
 
   /** What the server had been sent when the host was asked to save the look. */
   let sentAtAppearance: ReadonlyArray<string> = [];
@@ -331,23 +320,16 @@ describe("the picture a Save of a changed look sends", () => {
     ["hangs as it is uploaded", () => ({ pictureStageGate: NEVER })],
     ["hangs as it is named", () => ({ pictureUpdateGate: NEVER })],
   ])(
-    "saves the look, turns the other channel off and closes, saying nothing, when the picture %s",
+    "saves the look and closes, saying nothing, when the picture %s",
     async (_name, failing) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const server = newServer({
         ...failing(),
-        channels: [ENABLED_SLACK, TELEGRAM],
+        channels: [ENABLED_SLACK],
       });
       const user = newUser();
       const dialog = await openReady(server, true);
 
-      await user.click(
-        within(dialog).getByRole("button", { name: "Telegram" }),
-      );
-      await user.click(
-        await screen.findByRole("switch", { name: "Direct messages" }),
-      );
-      await user.click(screen.getByRole("button", { name: "Close Telegram" }));
       await pickOtherMascot(user, dialog);
       await user.click(saveButton());
       await waitFor(() => {
@@ -359,9 +341,6 @@ describe("the picture a Save of a changed look sends", () => {
 
       await closed();
       expect(host.appearanceWrites).toBe(1);
-      expect(opsOf(server, "channels.update")).toMatchObject([
-        { write: { provider: "telegram", enabled: false } },
-      ]);
       expect(server.state.picture.pictureId).toBeNull();
     },
   );
@@ -379,93 +358,6 @@ describe("the picture a Save of a changed look sends", () => {
     expect(host.appearanceWrites).toBe(0);
     expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
     expect(opsOf(server, "picture.update")).toHaveLength(1);
-  });
-
-  it.each([
-    ["narrows", "environment", "People with access to this bot", "bot_access"],
-    ["widens", "bot_access", "Everyone in the environment", "environment"],
-  ] as const)(
-    "names the new look's picture against the version its own audience write moved, when the same Save %s who can message",
-    async (_name, stored, option, sent) => {
-      const server = newServer({
-        audience: { audience: stored, updatedAt: STAMP },
-      });
-      const user = userEvent.setup();
-      const dialog = await openReady(server, true);
-
-      await user.click(
-        within(dialog).getByRole("combobox", { name: "Who can message" }),
-      );
-      await user.click(await screen.findByRole("option", { name: option }));
-      await pickOtherMascot(user, dialog);
-      await user.click(saveButton());
-
-      await closed();
-      expect(opsOf(server, "audience.update")).toEqual([
-        {
-          op: "audience.update",
-          write: { ...KEY, audience: sent, updatedAt: STAMP },
-        },
-      ]);
-      expect(opsOf(server, "picture.stage")).toEqual([
-        await pickedUpload(LATER),
-      ]);
-      expect(server.state.picture.pictureId).toBe("picture-1");
-      expect(host.appearanceWrites).toBe(1);
-    },
-  );
-
-  it("sends the picture beside a refused who can message, which the next Save sends at the version the picture moved before it turns a channel on", async () => {
-    const server = newServer({
-      channels: [ENABLED_SLACK],
-      descriptors: [UNCONNECTED_GITHUB],
-      chatMentions: [{ ...chatMention("discord"), state: "removed" }],
-      audience: {
-        audience: "bot_access",
-        whoCanMessage: "bot_access",
-        updatedAt: STAMP,
-      },
-      audienceUpdateFailure: { kind: "stale" },
-    });
-    const user = userEvent.setup();
-    const dialog = await openReady(server, true);
-    await user.click(
-      await within(dialog).findByRole("switch", { name: "Discord" }),
-    );
-    await user.click(
-      within(dialog).getByRole("combobox", { name: "Who can message" }),
-    );
-    await user.click(
-      await screen.findByRole("option", {
-        name: "Everyone in the environment",
-      }),
-    );
-    await pickOtherMascot(user, dialog);
-    server.state.audience = {
-      audience: "environment",
-      whoCanMessage: "anyone",
-      updatedAt: LATER,
-    };
-    server.state.picture = { ...server.state.picture, updatedAt: LATER };
-
-    await user.click(saveButton());
-
-    await screen.findByText(/Couldn't save/);
-    expect(server.state.picture.pictureId).toBe("picture-1");
-    expect(opsOf(server, "mentions.update")).toEqual([]);
-
-    server.state.audienceUpdateFailure = null;
-    const moved = server.state.picture.updatedAt;
-    await user.click(saveButton());
-
-    await closed();
-    expect(
-      opsOf(server, "audience.update").map(({ write }) => write.updatedAt),
-    ).toEqual([STAMP, moved]);
-    expect(server.state.audience.whoCanMessage).toBe("environment");
-    expect(opsOf(server, "mentions.update")).toMatchObject([
-      { write: { provider: "discord", scopeKeys: ["all"] } },
-    ]);
   });
 
   /** Slack was shown on, its picture is another look's, and the Save is held. */

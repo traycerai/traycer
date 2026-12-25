@@ -11,8 +11,10 @@ import type {
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type {
   ConnectorBotAudienceResponse,
-  ConnectorBotWhoCanMessage,
+  ConnectorBotAudienceWrite,
+  ConnectorServiceAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
+import type { ConnectorBotPeopleResponse } from "@traycer/protocol/environment/connector-bot-people";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   connectorChatMentionProviderSchema,
@@ -26,6 +28,11 @@ import {
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import type {
+  TelegramChannelResponse,
+  TelegramState,
+  TelegramTicketResponse,
+} from "@traycer/protocol/environment/connector-telegram";
 import type {
   BotChannelProvider,
   BotChannelWrite,
@@ -187,7 +194,14 @@ interface ServerState {
     string,
     Array<{ key: string; label: string }>
   > | null;
+  /** The one audience an older server holds for the whole bot. */
   audience: ConnectorBotAudienceResponse;
+  /** Each service's own audience; null is an older server, without one. */
+  serviceAudience: ConnectorServiceAudienceResponse | null;
+  /** Whom the bot's team answered about; null is a server without the list. */
+  people: ConnectorBotPeopleResponse["people"] | null;
+  peopleFailure: BotConnectorSettingsFailure | null;
+  personRemoveFailure: BotConnectorSettingsFailure | null;
   channelsFailure: BotConnectorSettingsFailure | null;
   channelUpdateFailure: BotConnectorSettingsFailure | null;
   bindingsFailure: BotConnectorSettingsFailure | null;
@@ -219,20 +233,29 @@ interface ServerState {
     string,
     BotConnectorSettingsFailure | undefined
   > | null;
-  /** URL returned by the Telegram claim operation. */
-  claimUrl: string;
-  /** Holds a Telegram claim answer until the test releases it. */
-  claimGate: Promise<void> | null;
+  /** What the claim dialog reads for a ticket; fails as the Telegram read does. */
+  telegramTicket: TelegramTicketResponse;
+  /** What the Telegram read answers; a claim and the writes move it. */
+  telegram: TelegramChannelResponse;
+  telegramReadFailure: BotConnectorSettingsFailure | null;
+  telegramClaimFailure: BotConnectorSettingsFailure | null;
+  /** Fails every Telegram write but the claim, and stores nothing. */
+  telegramWriteFailure: BotConnectorSettingsFailure | null;
+  /** How long a claimed code and its setup last. */
+  telegramCodeLifeMs: number;
+  telegramSetupLifeMs: number;
+  /** Holds each Telegram claim answer until it settles. */
+  telegramClaimGate: Promise<void> | null;
+  /** Holds each other Telegram write until it settles. */
+  telegramWriteGate: Promise<void> | null;
   /** Holds each channels.update until it settles. */
   channelUpdateGate: Promise<void> | null;
   /** Holds each bindings.update until its answer is released. */
   bindingUpdateGate: Promise<void> | null;
-  /** Holds the next audience reads, one gate each, in turn. */
-  audienceGates: Array<Promise<void>>;
+  /** Holds each audience save until it settles. */
+  audienceUpdateGate: Promise<void> | null;
   /** When set, the bindings read lists only the rows of this install. */
   listedInstall: string | null;
-  /** Widens the audience after this provider activation lands. */
-  widenAudienceAfterProvider: BotChannelWrite["provider"] | null;
   /** Runs just before a binding update is answered with its failure. */
   onBindingUpdateFailure: (() => void) | null;
   /** Holds each removal until it settles. */
@@ -392,6 +415,142 @@ export interface Server {
   readonly moveClientIdentity: (identity: string | null) => void;
 }
 
+export const TELEGRAM_SETUP_ID = "22222222-2222-4222-8222-222222222222";
+export const TELEGRAM_INSTALL_KEY = "33333333-3333-4333-8333-333333333333";
+export const TELEGRAM_OPEN_LINK = "https://t.me/triage_bot";
+/** The link attaching a ticket's bot answers with. */
+export const TELEGRAM_ATTACH_LINK = "https://t.me/traycer_bot?start=attach";
+
+/** The link the `count`th claim of a server answers with. */
+export function telegramCodeUrl(count: number): string {
+  return `https://t.me/newbot/traycer_bot/code${String(count)}`;
+}
+
+/** A bot that is in Telegram, with nothing to fix. */
+export function telegramConnected(
+  overrides: Partial<Extract<TelegramState, { kind: "connected" }>>,
+): TelegramState {
+  return {
+    kind: "connected",
+    installKey: TELEGRAM_INSTALL_KEY,
+    username: "triage_bot",
+    enabled: true,
+    openLink: TELEGRAM_OPEN_LINK,
+    groups: [],
+    ...overrides,
+  };
+}
+
+/** What a person who can edit reads for a bot in `state`. */
+export function telegramRead(state: TelegramState): TelegramChannelResponse {
+  return { canEdit: true, state, notices: [] };
+}
+
+/** Telegram as the channel list has it, where a test names only the list. */
+function telegramStateOf(
+  channels: readonly BotChannel[] | undefined,
+): TelegramState {
+  const listed = channels?.find((channel) => channel.provider === "telegram");
+  if (listed?.state !== "connected") return { kind: "none" };
+  return telegramConnected({
+    installKey: listed.installKey,
+    enabled: listed.enabled,
+    username: "triage_bot",
+  });
+}
+
+type TelegramRequest = Extract<
+  BotConnectorSettingsRequest,
+  { op: `telegram.${string}` }
+>;
+
+function isTelegramRequest(
+  request: BotConnectorSettingsRequest,
+): request is TelegramRequest {
+  return request.op.startsWith("telegram.");
+}
+
+/** The claim and the writes, each moving the state the read answers. */
+function telegramAnswers(
+  state: ServerState,
+): (request: TelegramRequest) => BotConnectorSettingsResult {
+  let claims = 0;
+  const move = (next: TelegramState): TelegramState => {
+    state.telegram = { ...state.telegram, state: next, notices: [] };
+    return next;
+  };
+  return (request) => {
+    const { op } = request;
+    if (op === "telegram.get") {
+      return (
+        state.telegramReadFailure ?? {
+          kind: "ok",
+          answer: { op, telegram: state.telegram },
+        }
+      );
+    }
+    if (op === "telegram.ticket") {
+      return (
+        state.telegramReadFailure ?? {
+          kind: "ok",
+          answer: { op, choice: state.telegramTicket },
+        }
+      );
+    }
+    if (op === "telegram.claim") {
+      if (state.telegramClaimFailure !== null) {
+        return state.telegramClaimFailure;
+      }
+      claims += 1;
+      const current = state.telegram.state;
+      const setupId =
+        current.kind === "waiting" ? current.setupId : TELEGRAM_SETUP_ID;
+      const setupEndsAt = Date.now() + state.telegramSetupLifeMs;
+      move({
+        kind: "waiting",
+        setupId,
+        endsAt: setupEndsAt,
+        startedByMe: true,
+        startedByName: "Sam",
+      });
+      return {
+        kind: "ok",
+        answer: {
+          op,
+          code: {
+            url: telegramCodeUrl(claims),
+            setupId,
+            codeEndsAt: Date.now() + state.telegramCodeLifeMs,
+            setupEndsAt,
+          },
+        },
+      };
+    }
+    if (state.telegramWriteFailure !== null) return state.telegramWriteFailure;
+    switch (op) {
+      case "telegram.cancel":
+      case "telegram.dismiss":
+      case "telegram.remove":
+        return {
+          kind: "ok",
+          answer: { op, state: move({ kind: "none" }) },
+        };
+      case "telegram.attach":
+        return { kind: "ok", answer: { op, url: TELEGRAM_ATTACH_LINK } };
+      case "telegram.finish":
+        return {
+          kind: "ok",
+          answer: { op, state: move(telegramConnected({})) },
+        };
+      case "telegram.enable-groups":
+        return {
+          kind: "ok",
+          answer: { op, state: move(state.telegram.state), notices: [] },
+        };
+    }
+  };
+}
+
 /** Slack holds (or retires) the handle the write names, unless told to fail. */
 function answerChannelUpdate(
   state: ServerState,
@@ -410,6 +569,13 @@ function answerChannelUpdate(
       refusal: null,
     };
   } else if (write.provider === "telegram") {
+    const telegram = state.telegram.state;
+    if (telegram.kind === "connected") {
+      state.telegram = {
+        ...state.telegram,
+        state: { ...telegram, enabled: write.enabled },
+      };
+    }
     channel = {
       provider: "telegram",
       state: "connected",
@@ -428,16 +594,6 @@ function answerChannelUpdate(
   state.channels = state.channels.map((current) =>
     current.provider === channel.provider ? channel : current,
   );
-  if (state.widenAudienceAfterProvider === write.provider) {
-    state.audience = {
-      audience: "environment",
-      ...(state.audience.whoCanMessage === undefined
-        ? {}
-        : { whoCanMessage: "anyone" }),
-      updatedAt: LATER,
-    };
-    state.widenAudienceAfterProvider = null;
-  }
   return { kind: "ok", answer: { op: "channels.update", channel } };
 }
 
@@ -588,29 +744,9 @@ function answerBindingRemove(
   return { kind: "ok", answer: { op: "bindings.remove" } };
 }
 
-function answerAudienceUpdate(
-  state: ServerState,
-  choice: ConnectorBotWhoCanMessage,
-): BotConnectorSettingsResult {
-  if (state.audienceUpdateFailure !== null) return state.audienceUpdateFailure;
-  const knowsAnyone = state.audience.whoCanMessage !== undefined;
-  // A server that knows two choices refuses the third.
-  if (choice === "anyone" && !knowsAnyone) return { kind: "unavailable" };
-  state.audience = {
-    audience: choice === "anyone" ? "environment" : choice,
-    ...(knowsAnyone ? { whoCanMessage: choice } : {}),
-    updatedAt: LATER,
-  };
-  state.picture = { ...state.picture, updatedAt: LATER };
-  return {
-    kind: "ok",
-    answer: { op: "audience.update", audience: state.audience },
-  };
-}
-
 type ReadRequest = Extract<
   BotConnectorSettingsRequest,
-  { op: "channels.list" | "bindings.list" | "options.list" | "audience.get" }
+  { op: "channels.list" | "bindings.list" | "options.list" }
 >;
 
 /** The reads of the bot's settings, as the server holds them, unless told to fail. */
@@ -646,13 +782,89 @@ function answerRead(
         if (failure !== undefined) return failure;
       }
       return answerOptions(state, request);
+  }
+}
+
+type WhoCanMessageRequest = Extract<
+  BotConnectorSettingsRequest,
+  {
+    op:
+      | "audience.get"
+      | "audience.update"
+      | "service-audience.get"
+      | "service-audience.update"
+      | "people.list"
+      | "people.remove";
+  }
+>;
+
+function isWhoCanMessageRequest(
+  request: BotConnectorSettingsRequest,
+): request is WhoCanMessageRequest {
+  return request.op.includes("audience.") || request.op.startsWith("people.");
+}
+
+function answerAudienceUpdate(
+  state: ServerState,
+  { audience: choice, updatedAt }: ConnectorBotAudienceWrite,
+): BotConnectorSettingsResult {
+  if (updatedAt !== state.audience.updatedAt) return { kind: "stale" };
+  const knowsAnyone = state.audience.whoCanMessage !== undefined;
+  // A server that knows two choices refuses the third.
+  if (choice === "anyone" && !knowsAnyone) return { kind: "unavailable" };
+  state.audience = {
+    audience: choice === "anyone" ? "environment" : choice,
+    ...(knowsAnyone ? { whoCanMessage: choice } : {}),
+    updatedAt: LATER,
+  };
+  state.picture = { ...state.picture, updatedAt: LATER };
+  return {
+    kind: "ok",
+    answer: { op: "audience.update", audience: state.audience },
+  };
+}
+
+/** Who may message the bot, and whom its team answered about. */
+function answerWhoCanMessage(
+  state: ServerState,
+  request: WhoCanMessageRequest,
+): BotConnectorSettingsResult {
+  const { op } = request;
+  switch (op) {
     case "audience.get":
       return (
         state.audienceFailure ?? {
           kind: "ok",
-          answer: { op: "audience.get", audience: state.audience },
+          answer: { op, audience: state.audience },
         }
       );
+    case "audience.update":
+      return (
+        state.audienceUpdateFailure ??
+        answerAudienceUpdate(state, request.write)
+      );
+    case "service-audience.get":
+      if (state.audienceFailure !== null) return state.audienceFailure;
+      if (state.serviceAudience === null) return { kind: "unsupported" };
+      return { kind: "ok", answer: { op, audience: state.serviceAudience } };
+    case "service-audience.update":
+      if (state.audienceUpdateFailure !== null)
+        return state.audienceUpdateFailure;
+      state.serviceAudience = {
+        audience: request.write.audience,
+        updatedAt: LATER,
+      };
+      return { kind: "ok", answer: { op, audience: state.serviceAudience } };
+    case "people.list":
+      if (state.peopleFailure !== null) return state.peopleFailure;
+      if (state.people === null) return { kind: "not_found" };
+      return { kind: "ok", answer: { op, people: state.people } };
+    case "people.remove":
+      if (state.personRemoveFailure !== null) return state.personRemoveFailure;
+      state.people = (state.people ?? []).filter(
+        ({ person }) => person !== request.query.person,
+      );
+      return { kind: "ok", answer: { op } };
   }
 }
 
@@ -714,17 +926,9 @@ function answerCommon(
     case "channels.list":
     case "bindings.list":
     case "options.list":
-    case "audience.get":
       return answerRead(state, request);
-    case "audience.update":
-      return answerAudienceUpdate(state, request.write.audience);
     case "channels.update":
       return answerChannelUpdate(state, request.write);
-    case "channels.claim":
-      return {
-        kind: "ok",
-        answer: { op: request.op, url: state.claimUrl },
-      };
     default:
       return undefined;
   }
@@ -1049,8 +1253,10 @@ function answerSlackApp(
 function answerSettings(
   state: ServerState,
   answerPicture: PictureAnswer,
+  answerTelegram: (request: TelegramRequest) => BotConnectorSettingsResult,
   request: BotConnectorSettingsRequest,
 ): BotConnectorSettingsResult {
+  if (isTelegramRequest(request)) return answerTelegram(request);
   const common = answerCommon(state, request);
   if (common !== undefined) return common;
   const binding = answerBindings(state, request);
@@ -1066,6 +1272,8 @@ function answerSettings(
   if (request.op === "usage.list") return { kind: "not_found" };
   if (request.op === "descriptors.list") return answerDescriptors(state);
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
+  if (isWhoCanMessageRequest(request))
+    return answerWhoCanMessage(state, request);
   if (isWebhookRequest(request)) return answerWebhook(state, request.op);
   return { kind: "unavailable" };
 }
@@ -1083,6 +1291,10 @@ export function createServer(init: Partial<ServerState>): Server {
     optionsByInstall: null,
     optionsByScopeKind: null,
     audience: { audience: "bot_access", updatedAt: STAMP },
+    serviceAudience: { audience: "anyone", updatedAt: null },
+    people: [],
+    peopleFailure: null,
+    personRemoveFailure: null,
     channelsFailure: null,
     channelUpdateFailure: null,
     bindingsFailure: null,
@@ -1098,13 +1310,19 @@ export function createServer(init: Partial<ServerState>): Server {
     optionsByCursor: null,
     optionsSelectedScopeKeyByCursor: null,
     optionsFailureByCursor: null,
-    claimUrl: "https://t.me/claim?start=abc",
-    claimGate: null,
+    telegramTicket: { username: "my_triage_bot", choices: [], chosen: null },
+    telegram: telegramRead(telegramStateOf(init.channels)),
+    telegramReadFailure: null,
+    telegramClaimFailure: null,
+    telegramWriteFailure: null,
+    telegramCodeLifeMs: 10 * 60 * 1_000,
+    telegramSetupLifeMs: 60 * 60 * 1_000,
+    telegramClaimGate: null,
+    telegramWriteGate: null,
     channelUpdateGate: null,
     bindingUpdateGate: null,
-    audienceGates: [],
+    audienceUpdateGate: null,
     listedInstall: null,
-    widenAudienceAfterProvider: null,
     onBindingUpdateFailure: null,
     removeGate: null,
     nameReadGate: null,
@@ -1159,10 +1377,11 @@ export function createServer(init: Partial<ServerState>): Server {
   };
   const requests: BotConnectorSettingsRequest[] = [];
   const answerPicture = pictureAnswers(state);
+  const answerTelegram = telegramAnswers(state);
   const answer = (
     request: BotConnectorSettingsRequest,
   ): BotConnectorSettingsResult =>
-    answerSettings(state, answerPicture, request);
+    answerSettings(state, answerPicture, answerTelegram, request);
   const respond = async (
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
@@ -1173,15 +1392,8 @@ export function createServer(init: Partial<ServerState>): Server {
       if (state.bindingsGate !== null) await state.bindingsGate;
       return asked;
     }
-    if (request.op === "audience.get") {
-      // As asked, like the bindings: a held read answers what it was asked.
-      const asked = answer(request);
-      const gate = state.audienceGates.shift();
-      if (gate !== undefined) await gate;
-      return asked;
-    }
     if (request.op === "picture.get") {
-      // As asked, like the audience: a held read answers what it was asked.
+      // As asked, like the bindings: a held read answers what it was asked.
       const asked = answer(request);
       const gate = state.pictureGates.shift();
       if (gate !== undefined) await gate;
@@ -1220,10 +1432,21 @@ export function createServer(init: Partial<ServerState>): Server {
   };
 }
 
+function telegramGateFor(
+  state: ServerState,
+  op: TelegramRequest["op"],
+): Promise<void> | null {
+  if (op === "telegram.get" || op === "telegram.ticket") return null;
+  return op === "telegram.claim"
+    ? state.telegramClaimGate
+    : state.telegramWriteGate;
+}
+
 function gateFor(
   state: ServerState,
   request: BotConnectorSettingsRequest,
 ): Promise<void> | null {
+  if (isTelegramRequest(request)) return telegramGateFor(state, request.op);
   switch (request.op) {
     case "webhook.create":
     case "webhook.remove":
@@ -1232,15 +1455,14 @@ function gateFor(
       return state.descriptorsGate;
     case "options.list":
       return state.optionsGate;
-    case "channels.claim":
-      return state.claimGate;
     case "channels.update":
       return state.channelUpdateGate;
+    case "service-audience.update":
+      return state.audienceUpdateGate;
     case "picture.update":
       return state.pictureUpdateGate;
-    case "bindings.update":
-      return state.bindingUpdateGate;
     case "bindings.remove":
+    case "people.remove":
       return state.removeGate;
     case "slack-app.get":
       return state.slackAppGetGate;
@@ -1280,7 +1502,6 @@ export interface HarnessOptions {
   readonly pictureRoutes: boolean;
   readonly bot: ConnectorBotKey;
   readonly botName: string;
-  readonly teamBot: boolean;
   readonly canEdit: boolean;
   readonly saving: boolean;
   readonly onConnect?: (
@@ -1346,7 +1567,6 @@ export const EDITABLE: HarnessOptions = {
   pictureRoutes: false,
   bot: BOT,
   botName: "Triage Bot",
-  teamBot: false,
   canEdit: true,
   saving: false,
 };
