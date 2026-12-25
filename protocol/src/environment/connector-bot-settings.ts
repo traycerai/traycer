@@ -2,6 +2,7 @@ import { z } from "zod";
 import { connectorServiceActionSnapshotSchema } from "./connector-installs";
 import { triggerInstallSnapshotSchema } from "./connector-trigger-descriptors";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 import {
   connectorBindingSchema,
   connectorProviderIdSchema,
@@ -445,6 +446,16 @@ export const botTelegramClaimAnswerReaderSchema = lazySchema(() =>
   }),
 );
 
+const unnamedBotChoiceSchema = lazySchema(() =>
+  z.strictObject({
+    bot: connectorBotKeySchema,
+    name: z.string().min(1).max(1_000),
+    /** The chosen mascot. Absent when the bot has none this build can read. */
+    appearance: chatAppearanceSchema.optional().catch(undefined),
+  }),
+);
+export type ConnectorUnnamedBotChoice = z.infer<typeof unnamedBotChoiceSchema>;
+
 const unnamedBotSchema = lazySchema(() =>
   z.strictObject({
     kind: z.literal("bot"),
@@ -453,6 +464,8 @@ const unnamedBotSchema = lazySchema(() =>
     /** False for the oldest bot: nobody chose, or the chosen one can't be called. */
     stored: z.boolean(),
     canChange: z.boolean(),
+    /** The bots that can be chosen, this one included, the oldest first. */
+    choices: z.array(unnamedBotChoiceSchema).max(2_000),
   }),
 );
 const unnamedNobodySchema = lazySchema(() =>
@@ -481,7 +494,17 @@ export const connectorUnnamedBotResponseSchema = lazySchema(() =>
 );
 export const connectorUnnamedBotResponseReaderSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    unnamedBotSchema.strip().extend({ bot: connectorBotKeySchema.strip() }),
+    unnamedBotSchema.strip().extend({
+      bot: connectorBotKeySchema.strip(),
+      /** Absent from a server that doesn't list them yet. */
+      choices: z
+        .array(
+          unnamedBotChoiceSchema
+            .strip()
+            .extend({ bot: connectorBotKeySchema.strip() }),
+        )
+        .optional(),
+    }),
     unnamedNobodySchema.strip(),
     unnamedNoneSchema.strip(),
   ]),

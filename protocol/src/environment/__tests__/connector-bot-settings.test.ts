@@ -17,6 +17,7 @@ import {
   botTelegramClaimAnswerSchema,
   connectorBindingAllowRequestSchema,
   connectorBindingDetailsReaderSchema,
+  connectorUnnamedBotResponseReaderSchema,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 
@@ -597,4 +598,51 @@ describe("connector binding wire", () => {
       nextCursor: null,
     });
   });
+});
+
+describe("the bot that takes a Linear message without a name", () => {
+  const BOT = {
+    taskId: "task-1",
+    botOwnerKey: "env-1",
+    botChatId: "chat-1",
+  };
+  const ANSWER = {
+    kind: "bot",
+    bot: BOT,
+    name: "Reviewer",
+    stored: true,
+    canChange: true,
+  } as const;
+
+  it("reads an answer from a server that doesn't list the choices", () => {
+    expect(connectorUnnamedBotResponseReaderSchema.parse(ANSWER)).toEqual(
+      ANSWER,
+    );
+  });
+
+  it("drops fields it doesn't know, also inside a choice", () => {
+    const choice = { bot: BOT, name: "Reviewer" };
+
+    expect(
+      connectorUnnamedBotResponseReaderSchema.parse({
+        ...ANSWER,
+        later: 1,
+        bot: { ...BOT, later: 1 },
+        choices: [{ ...choice, later: 1, bot: { ...BOT, later: 1 } }],
+      }),
+    ).toEqual({ ...ANSWER, choices: [choice] });
+  });
+
+  it.each(["nobody", "none"] as const)(
+    "drops a field it doesn't know from an answer of %s",
+    (kind) => {
+      expect(
+        connectorUnnamedBotResponseReaderSchema.parse({
+          kind,
+          canChange: false,
+          later: 1,
+        }),
+      ).toEqual({ kind, canChange: false });
+    },
+  );
 });
