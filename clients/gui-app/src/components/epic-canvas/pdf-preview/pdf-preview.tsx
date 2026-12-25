@@ -183,7 +183,7 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
   const [outline, setOutline] = useState<readonly PdfOutlineEntry[]>([]);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [searchable, setSearchable] = useState<SearchablePage | null>(null);
-  const { searchOpen, toggleSearch } = useDocumentFind(searchable);
+  const { searchOpen, toggleSearch } = useDocumentFind(searchable, true);
 
   // Which automatic scale mode is in force: `"page-width"` until the user
   // zooms manually, then `null`. A resize observer re-applies the mode so

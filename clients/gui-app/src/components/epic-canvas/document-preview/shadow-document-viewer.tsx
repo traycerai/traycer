@@ -152,7 +152,8 @@ function ShadowDocumentInstance(props: ShadowDocumentViewerProps): ReactNode {
   // check the find-in-page bar hides itself on.
   const searchSupported = isFindEngineSupported();
   const { searchOpen, toggleSearch } = useDocumentFind(
-    searchSupported ? searchable : null,
+    searchable,
+    searchSupported,
   );
 
   // Which automatic scale mode is in force: `"page-width"` until the user

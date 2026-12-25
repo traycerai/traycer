@@ -13,9 +13,12 @@ import { useTileFindStore } from "@/stores/tile-find";
 /**
  * Puts a viewer's own finder behind the tile's find bar, and gives the viewer's
  * search button that bar to open and close. `searchable` is `null` until the
- * document can be searched.
+ * document can be searched: words typed before that wait for it.
  */
-export function useDocumentFind(searchable: SearchablePage | null): {
+export function useDocumentFind(
+  searchable: SearchablePage | null,
+  searchSupported: boolean,
+): {
   readonly searchOpen: boolean;
   readonly toggleSearch: () => void;
 } {
@@ -24,12 +27,10 @@ export function useDocumentFind(searchable: SearchablePage | null): {
   // One per document, so an open search starts over in the next one.
   const adapter = useMemo(
     () =>
-      searchable === null ||
-      tileInstanceId === undefined ||
-      tileKind === undefined
-        ? null
-        : createPageFindAdapter({ tileInstanceId, tileKind }),
-    [searchable, tileInstanceId, tileKind],
+      searchSupported && tileInstanceId !== undefined && tileKind !== undefined
+        ? createPageFindAdapter({ tileInstanceId, tileKind })
+        : null,
+    [searchSupported, tileInstanceId, tileKind],
   );
   useRegisterTileFindAdapter(adapter);
   useEffect(() => {
