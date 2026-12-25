@@ -909,7 +909,7 @@ export interface ChatMessage {
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,
-    "sender" | "replyable" | "late" | "occurredAt"
+    "sender" | "replyable" | "late" | "occurredAt" | "event"
   >;
   /**
    * The announcement this assistant row is, on a bot channel (Tracy Bots):
