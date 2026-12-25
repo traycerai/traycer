@@ -90,10 +90,12 @@ export default defineConfig((): UserConfig => {
   const rendererApp = normalizePath(
     resolve(__dirname, "src", "renderer-shell", "renderer-app.tsx"),
   );
-  // The pages a window can start on: a task, or the Start Page.
+  // The pages a window can start on: a task, or the Start Page, whose code
+  // comes in two halves.
   const firstPages = [
     "src/components/epic-tabs/epic-surface.tsx",
     "src/components/home/landing-draft-surface.tsx",
+    "src/providers/draft-surface-provider.tsx",
   ].map((page) => normalizePath(resolve(guiAppRoot, page)));
   // Each root takes its static dependencies, except those already taken
   // by a higher-priority root. Keeping those trees together avoids splitting

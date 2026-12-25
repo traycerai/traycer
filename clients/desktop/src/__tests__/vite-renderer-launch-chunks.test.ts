@@ -27,6 +27,12 @@ const START_PAGE = normalizePath(
     "../gui-app/src/components/home/landing-draft-surface.tsx",
   ),
 );
+const START_PAGE_PROVIDER = normalizePath(
+  path.resolve(
+    DESKTOP_ROOT,
+    "../gui-app/src/providers/draft-surface-provider.tsx",
+  ),
+);
 const FIXTURE_ROOT = normalizePath(
   path.join(RENDERER_ROOT, "__launch_fixture__"),
 );
@@ -82,6 +88,7 @@ Reflect.set(globalThis, "launchLazy", {
   b: () => import(${JSON.stringify(lazyB)}),
   page: () => import(${JSON.stringify(TASK_PAGE)}),
   start: () => import(${JSON.stringify(START_PAGE)}),
+  provider: () => import(${JSON.stringify(START_PAGE_PROVIDER)}),
 });
 void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
       ],
@@ -114,6 +121,10 @@ void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
       [
         START_PAGE,
         `import ${JSON.stringify(TASK_PAGE)}; Reflect.set(globalThis, "startPage", "start");`,
+      ],
+      [
+        START_PAGE_PROVIDER,
+        'Reflect.set(globalThis, "startPageProvider", "provider");',
       ],
     ]);
     const loaded = await loadConfigFromFile(
@@ -207,8 +218,8 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
       true,
     );
     expect(
-      [lazyA, lazyB, TASK_PAGE, START_PAGE, pagePart].some((id) =>
-        inClosure(appClosure, id),
+      [lazyA, lazyB, TASK_PAGE, START_PAGE, START_PAGE_PROVIDER, pagePart].some(
+        (id) => inClosure(appClosure, id),
       ),
     ).toBe(false);
     const startup = new Set([appChunk, chunkFor(sharedA), chunkFor(sharedB)]);
@@ -224,9 +235,10 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
     ].map((match) => match[1]);
     // The app first, then the pages a window can start on: each file once, and
     // nothing that only another lazy feature needs.
-    expect([TASK_PAGE, START_PAGE].every((id) => existsSync(id))).toBe(true);
+    const pages = [TASK_PAGE, START_PAGE, START_PAGE_PROVIDER];
+    expect(pages.filter((id) => !existsSync(id))).toEqual([]);
     expect(hints[0]).toBe(appChunk.fileName);
-    const linked = [RENDERER_APP, TASK_PAGE, START_PAGE, pagePart].map(
+    const linked = [RENDERER_APP, ...pages, pagePart].map(
       (id) => chunkFor(id).fileName,
     );
     expect(new Set(linked).size).toBe(linked.length);
