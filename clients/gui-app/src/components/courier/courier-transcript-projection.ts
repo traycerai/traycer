@@ -6,6 +6,7 @@ import { focusedSandboxCard } from "@traycer/protocol/persistence/chat-transcrip
 import {
   isSendToPerson,
   personMessageOf,
+  type PersonMessage,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
@@ -43,6 +44,12 @@ import {
   markCourierDocuments,
   withDocumentChanges,
 } from "@/components/courier/courier-documents";
+import {
+  courierConnectorLineOf,
+  drawnConnectorLine,
+  markCourierConnectorLine,
+  type DrawnConnectorLine,
+} from "@/components/courier/courier-connector-lines";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
 import {
   courierPlaceOf,
@@ -126,6 +133,13 @@ export interface CourierTranscriptInput {
  *   segment (a copy, timed by that change, marked with every change:
  *   `courierSkillChangesOf`); across turns, and what draws nothing, as the
  *   documents line;
+ * - a call the host stamped with a line about one of the bot's services (a
+ *   change it made without asking, what it listens to, who gets its events),
+ *   as that line (a copy of its segment marked with it:
+ *   `courierConnectorLineOf`), one each; a change that asked first draws its
+ *   line in the question's card, and the last two stand under the message that
+ *   tells of them ({@link triggerLinesUnderMessages}), or that was saved with
+ *   one ({@link lineOnMessage});
  * - the settled routing card (its error and the notice it absorbs), the error
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
@@ -871,11 +885,13 @@ function projectRow(
         );
   }
   if (row.role === "system") return isUnsettledSetupLine(row) ? row : null;
-  const segments = joinedExchangeLines(
-    skillLines(
-      documentLines(
-        row.segments.flatMap((segment) =>
-          projectSegment(segment, row, decision),
+  const segments = triggerLinesUnderMessages(
+    joinedExchangeLines(
+      skillLines(
+        documentLines(
+          row.segments.flatMap((segment) =>
+            projectSegment(segment, row, decision),
+          ),
         ),
       ),
     ),
@@ -916,7 +932,7 @@ function isUnsettledSetupLine(row: ChatMessage): boolean {
  * open the bot is waiting, not typing, so its turn is drawn as not running.
  * An approval the judge still holds is the bot's own wait.
  */
-function waitsOnPerson(
+export function waitsOnPerson(
   segment: MessageSegment,
   judging: ReadonlySet<string>,
 ): boolean {
@@ -1054,6 +1070,42 @@ function projectSegment(
 }
 
 /**
+ * A line about what the bot listens to stands under the message that tells of
+ * it, the next one the turn sends the person: the bot sets a trigger first and
+ * writes after it. With no such message it stays where its call is. A line
+ * saved on a message is under it already.
+ */
+function triggerLinesUnderMessages(
+  segments: ReadonlyArray<MessageSegment>,
+): ReadonlyArray<MessageSegment> {
+  const lastMessage = segments.findLastIndex(({ kind }) => kind === "text");
+  if (!segments.slice(0, Math.max(lastMessage, 0)).some(waitsForMessage)) {
+    return segments;
+  }
+  const placed: MessageSegment[] = [];
+  let waiting: MessageSegment[] = [];
+  segments.forEach((segment, index) => {
+    if (index < lastMessage && waitsForMessage(segment)) {
+      waiting.push(segment);
+      return;
+    }
+    placed.push(segment);
+    if (segment.kind === "text") {
+      placed.push(...waiting);
+      waiting = [];
+    }
+  });
+  return placed;
+}
+
+/** A line about a trigger that is not saved on a message. */
+function waitsForMessage(segment: MessageSegment): boolean {
+  if (linesOnMessages.has(segment)) return false;
+  const kind = courierConnectorLineOf(segment)?.kind;
+  return kind === "watching" || kind === "receiver";
+}
+
+/**
  * The host's shell-gate warning that a command ran unchecked
  * (`shellGateUncheckedNotice`, block id `shell-gate-unchecked:<callId>`). A
  * safety warning, so it stays in the bot layout like a request card.
@@ -1128,36 +1180,45 @@ function projectToolSegment(
       : [];
   }
   const message = personMessageOf(segment);
-  if (message !== null) {
-    if (!message.reached) return [];
-    const sent = answering(
-      quoting(
-        timed(
-          {
-            id: segment.id,
-            kind: "text",
-            markdown: message.text,
-            isStreaming: false,
-            ...(message.externalReply === undefined
-              ? {}
-              : { externalReply: message.externalReply }),
-            ...(message.nextSteps === undefined
-              ? {}
-              : { nextSteps: message.nextSteps }),
-          },
-          segment.startedAt,
-        ),
-        message.quote,
-      ),
-      segment,
-    );
-    personSends.add(sent);
-    return [sent];
-  }
-  if (segment.skillChange !== undefined) {
-    return [skillLine(segment, segment.skillChange)];
-  }
+  if (message !== null) return projectPersonSend(segment, message);
+  const line = stampedLine(segment);
+  if (line !== null) return [line];
   return outsideCall(segment) ?? projectToolCard(segment, false);
+}
+
+/**
+ * A message to the person that reached them, as its bubble, with the line the
+ * call carries itself under it.
+ */
+function projectPersonSend(
+  segment: ToolSegment,
+  message: PersonMessage,
+): ReadonlyArray<MessageSegment> {
+  if (!message.reached) return [];
+  const sent = answering(
+    quoting(
+      timed(
+        {
+          id: segment.id,
+          kind: "text",
+          markdown: message.text,
+          isStreaming: false,
+          ...(message.externalReply === undefined
+            ? {}
+            : { externalReply: message.externalReply }),
+          ...(message.nextSteps === undefined
+            ? {}
+            : { nextSteps: message.nextSteps }),
+        },
+        segment.startedAt,
+      ),
+      message.quote,
+    ),
+    segment,
+  );
+  personSends.add(sent);
+  const line = drawnConnectorLine(segment.connectorLine);
+  return line === null ? [sent] : [sent, lineOnMessage(segment, line)];
 }
 
 /** What a call that posted into a service, or gave a place there away, draws; `null` for any other. */
@@ -1216,6 +1277,15 @@ function projectToolCard(
   return [nested ? segment : timed(segment, segment.startedAt)];
 }
 
+/** The line a call draws for what the host stamped it changed, or `null`. */
+function stampedLine(segment: ToolSegment): ToolSegment | null {
+  if (segment.skillChange !== undefined) {
+    return skillLine(segment, segment.skillChange);
+  }
+  const line = drawnConnectorLine(segment.connectorLine);
+  return line === null ? null : connectorLine(segment, line);
+}
+
 /**
  * A copy of a skill card's segment, marked to draw as a line, at its call's
  * start. The line does not say which worker made a change, so neither does it.
@@ -1230,6 +1300,42 @@ function skillLine(
     ]),
     segment.startedAt,
   );
+}
+
+/** A copy of a call's segment, marked to draw as its line, at its start. */
+function connectorLine(
+  segment: ToolSegment,
+  line: DrawnConnectorLine,
+): ToolSegment {
+  return timed(
+    markCourierConnectorLine({ ...segment }, line),
+    segment.startedAt,
+  );
+}
+
+/** The lines a message to the person carries itself. */
+const linesOnMessages = new WeakSet<MessageSegment>();
+
+/**
+ * The line saved on a message to the person, as a segment of its own under
+ * that message. What the message shows or answers is the message's alone.
+ */
+function lineOnMessage(
+  segment: ToolSegment,
+  line: DrawnConnectorLine,
+): ToolSegment {
+  const onMessage = connectorLine(
+    {
+      ...segment,
+      id: `${segment.id}:line`,
+      agentMessageSend: null,
+      externalReply: undefined,
+      answersEvent: undefined,
+    },
+    line,
+  );
+  linesOnMessages.add(onMessage);
+  return onMessage;
 }
 
 /**
@@ -1405,6 +1511,7 @@ const KEPT_BESIDE_SEGMENT: ReadonlyArray<(segment: MessageSegment) => unknown> =
     courierExchangeOf,
     courierDocumentsOf,
     courierSkillChangesOf,
+    courierConnectorLineOf,
     courierPlaceOf,
   ];
 
@@ -1441,8 +1548,9 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 
 /**
  * A subagent's artifact calls, proposals, dashboard previews, sandbox cards,
- * skill cards, clean sends to the person and posts into a service, at any
- * depth, in block order, each message as the text the person reads.
+ * skill cards, lines about a service, clean sends to the person and posts into
+ * a service, at any depth, in block order, each message as the text the person
+ * reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.
  */
@@ -1460,9 +1568,8 @@ function nestedKeptCalls(
       for (const send of sends) liftedSendCards.set(send, cardId);
       return sends;
     }
-    if (child.skillChange !== undefined) {
-      return [skillLine(child, child.skillChange)];
-    }
+    const line = stampedLine(child);
+    if (line !== null) return [line];
     if (child.request === undefined) {
       const outside = outsideCall(child);
       if (outside !== null) {

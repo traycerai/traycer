@@ -36,6 +36,7 @@ import {
 } from "@/components/chat/segments/proposal-card-text";
 import {
   answeredCallSubject,
+  changeCardFindTexts,
   approvalReasonFindUnitId,
   decidedApprovalCall,
   denialNote,
@@ -48,7 +49,11 @@ import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annot
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
+  drawnExternalEvent,
+  externalBatchLine,
+  externalEventLines,
   externalHeadDetail,
   externalNoteSentence,
   externalSenderName,
@@ -102,6 +107,13 @@ import {
   THREAD_OPENING_FIND_ID,
 } from "@/components/courier/courier-find-units";
 import { isCourierLine } from "@/components/courier/courier-lines";
+import {
+  connectorLineText,
+  courierConnectorLineOf,
+  drawnConnectorLine,
+  isTriggerConnectorLineOnly,
+  type DrawnConnectorLine,
+} from "@/components/courier/courier-connector-lines";
 import { drawnPlaceLine } from "@/components/courier/courier-places";
 import type { CourierNames } from "@/components/courier/use-courier-names";
 import type { ThreadOpening } from "@/components/courier/use-thread-opening";
@@ -350,6 +362,11 @@ export function chatFindNextStepsUnitId(segmentId: string): string {
 
 export function chatFindSegmentUnitId(segmentId: string): string {
   return `segment:${segmentId}`;
+}
+
+/** The line a call draws about one of the bot's services. */
+export function chatFindConnectorLineUnitId(segmentId: string): string {
+  return `segment:${segmentId}:connector-line`;
 }
 
 /** The command a background command's card folds away. */
@@ -604,6 +621,12 @@ function courierLineUnits(
       ...foldingCardUnits(card, reading, []),
     ];
   }
+  const connectorLine = courierConnectorLineOf(item);
+  if (connectorLine !== null) {
+    return compactUnits([
+      connectorLineSearchUnit(item.id, connectorLine, reading, []),
+    ]);
+  }
   const skillChanges = courierSkillChangesOf(item);
   return skillChanges === null
     ? []
@@ -682,11 +705,14 @@ function requestCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.kind === "approval" && segment.request !== undefined) {
-    const { requestId, settlement } = segment.request;
+    const { change, requestId, settlement } = segment.request;
     const subject = { kind: "tool", segment } as const;
     return {
       cardId: requestId,
-      texts: permissionCardFindTexts(requestId, subject, settlement),
+      texts:
+        change === undefined
+          ? permissionCardFindTexts(requestId, subject, settlement)
+          : changeCardFindTexts(requestId, change),
     };
   }
   if (segment.kind === "file_change" && segment.request !== undefined) {
@@ -885,6 +911,47 @@ function personMessageSearchUnits(
   // is on screen only at the message it answers.
   const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
   const { externalMessage, slackMessage } = message;
+  const event = drawnExternalEvent(message);
+  if (event !== null) {
+    // Its card alone (`ExternalEventCard`), one line above the other.
+    const { title, facts } = externalEventLines(event);
+    return compactUnits([
+      chatFindUnit({
+        unitId: chatFindMessageContentUnitId(message.id),
+        text: [title, facts].join("\n"),
+        owningChain: [],
+      }),
+    ]);
+  }
+  const batchLine = externalBatchLine(message);
+  if (batchLine !== null) {
+    return [
+      ...compactUnits([
+        chatFindUnit({
+          unitId: chatFindMessageSenderUnitId(message.id),
+          text: batchLine,
+          owningChain: [],
+        }),
+      ]),
+      ...foldingCardUnits(
+        {
+          cardId: message.id,
+          texts: [
+            {
+              unitId: chatFindMessageContentUnitId(message.id),
+              text: personMessageText(
+                message,
+                externalBatchContent(message.structuredContent),
+                rendering,
+              ),
+            },
+          ],
+        },
+        rendering,
+        [],
+      ),
+    ];
+  }
   return compactUnits([
     chatFindUnit({
       unitId: chatFindMessageSenderUnitId(message.id),
@@ -1177,6 +1244,12 @@ function segmentSearchUnits(
               ],
       }),
       nextStepsSearchUnit(segment, parentChain),
+      connectorLineSearchUnit(
+        segment.id,
+        drawnConnectorLine(segment.connectorLine),
+        reading,
+        parentChain,
+      ),
     ]);
   }
   const card = requestCard(segment, reading) ?? textCard(segment, reading);
@@ -1224,7 +1297,29 @@ function toolSearchUnits(
       owningChain: parentChain,
     }),
     genericToolImageGallerySearchUnit(segment, parentChain),
+    connectorLineSearchUnit(
+      segment.id,
+      drawnConnectorLine(segment.connectorLine),
+      reading,
+      parentChain,
+    ),
   ]);
+}
+
+/** What a call says about one of the bot's services (`CourierConnectorLine`). */
+function connectorLineSearchUnit(
+  segmentId: string,
+  line: DrawnConnectorLine | null,
+  reading: ChatFindUnitReading,
+  owningChain: ReadonlyArray<ChatCollapsibleKey>,
+): ChatFindUnit | null {
+  return line === null
+    ? null
+    : chatFindUnit({
+        unitId: chatFindConnectorLineUnitId(segmentId),
+        text: connectorLineText(line, reading.courierNames.botName),
+        owningChain,
+      });
 }
 
 /** A decided approval's line, and the reason under it, which a match opens. */
@@ -1422,6 +1517,8 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
   if (dashboardPreviewRequestId(segment) !== null) return [];
   // A place given to an agent names what others wrote or are called.
   if (drawnPlaceLine(segment.connectorLine) !== null) return [];
+  // A trigger's quiet line draws no tool card of its own; `connectorLineSearchUnit` counts the line.
+  if (isTriggerConnectorLineOnly(segment)) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];

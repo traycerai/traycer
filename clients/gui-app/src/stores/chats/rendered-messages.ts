@@ -25,7 +25,10 @@ import type {
   ExternalReplyStamp,
   ToolCallPersonReaction,
 } from "@traycer/protocol/persistence/epic/content-blocks";
-import type { AnswersEvent } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  AnswersEvent,
+  ConnectorLine,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   ChatActiveTurn,
   ChatApprovalState,
@@ -431,6 +434,10 @@ function blockContentVersion(block: OpenContentBlock): number {
         block.externalReply,
       );
     case "approval":
+      return connectorLineVersion(
+        requestStampVersion(block),
+        block.connectorLine,
+      );
     case "file_change":
       return requestStampVersion(block);
     default:
@@ -453,6 +460,16 @@ function answersEventVersion(
   return stamp === undefined
     ? previous
     : hashStringField(previous, stamp.messageId);
+}
+
+/** A connector's line lands on a block that has already ended. */
+function connectorLineVersion(
+  previous: number,
+  line: ConnectorLine | undefined,
+): number {
+  return line === undefined
+    ? previous
+    : hashStringField(previous, JSON.stringify(line));
 }
 
 /** A request stamp lands, and settles, without a status change. */
@@ -6244,10 +6261,11 @@ const BLOCK_HANDLERS: {
   tool_call: (block) =>
     (block.skillChange === undefined &&
       isSkillChangeToolName(block.toolName)) ||
-    // The host stamps a separate card. Never render the agent's arguments
-    // as a second proposal alongside it.
+    // The host stamps a separate card, or the quiet line of a trigger it set.
+    // Never render the agent's arguments as a second proposal alongside it.
     (block.triggerProposal === undefined &&
       block.deferredTriggerProposal === undefined &&
+      block.connectorLine === undefined &&
       traycerToolName(block.toolName) === "traycer_propose_trigger")
       ? null
       : toolCallSegment(block),
@@ -6320,6 +6338,9 @@ const BLOCK_HANDLERS: {
     inputDetail: block.inputDetail,
     decision: block.decision,
     ...approvalRequestField(block),
+    ...(block.connectorLine === undefined
+      ? {}
+      : { connectorLine: block.connectorLine }),
   }),
   steer: () => null,
   todo: (block) => ({

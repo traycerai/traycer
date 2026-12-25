@@ -83,6 +83,27 @@ const CHAT_LINK = {
   chatId: CHAT_LINK_IDS[2],
 };
 
+const ENVIRONMENT_ID = "env_01M58F897MYSJ077J7VCBWSRW2";
+
+function connectorLinkUrl(scheme: string): string {
+  return `${scheme}://connector/open?environment=${ENVIRONMENT_ID}&service=sentry`;
+}
+
+const CONNECTOR_LINK = {
+  kind: "connectorLink",
+  environmentId: ENVIRONMENT_ID,
+  catalogueId: "sentry",
+};
+
+const APP_LINKS = [
+  { name: "a chat link", url: chatLinkUrl("traycer"), link: CHAT_LINK },
+  {
+    name: "a connector link",
+    url: connectorLinkUrl("traycer"),
+    link: CONNECTOR_LINK,
+  },
+];
+
 describe("registerDeepLinkHandling (separate auth and connector return handlers)", () => {
   beforeEach(() => {
     appListeners.clear();
@@ -166,11 +187,13 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
+    const appLink = vi.fn();
+    mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
 
     fireOpenUrl(fakeConnectorLink("traycer"));
     fireOpenUrl("traycer://connector/return#malformed-fake-return");
 
+    expect(appLink).not.toHaveBeenCalled();
     expect(authReturn).not.toHaveBeenCalled();
     expect(connectorReturn).toHaveBeenCalledTimes(1);
     expect(connectorReturn).toHaveBeenCalledWith({
@@ -199,54 +222,53 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     expect(connectorReturn).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    [
-      "open-url",
-      (url: string) => {
-        fireOpenUrl(url);
-      },
-    ],
-    [
-      "a second instance's argv",
-      (url: string) => {
-        appListeners.get("second-instance")?.({}, ["traycer-desktop", url]);
-      },
-    ],
-  ])(
-    "delivers a chat link from %s to its own handler only",
-    async (_label, deliver) => {
+  describe.each(APP_LINKS)("$name", ({ url, link }) => {
+    it.each([
+      [
+        "open-url",
+        (uri: string) => {
+          fireOpenUrl(uri);
+        },
+      ],
+      [
+        "a second instance's argv",
+        (uri: string) => {
+          appListeners.get("second-instance")?.({}, ["traycer-desktop", uri]);
+        },
+      ],
+    ])("reaches only its own handler from %s", async (_label, deliver) => {
       const mod = await import("../deep-link");
       const authReturn = vi.fn();
       const connectorReturn = vi.fn();
-      const chatLink = vi.fn();
-      mod.registerDeepLinkHandling(authReturn, connectorReturn, chatLink);
+      const appLink = vi.fn();
+      mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
 
-      deliver(chatLinkUrl("traycer"));
+      deliver(url);
 
-      expect(chatLink.mock.calls).toEqual([[CHAT_LINK]]);
+      expect(appLink.mock.calls).toEqual([[link]]);
       expect(authReturn).not.toHaveBeenCalled();
       expect(connectorReturn).not.toHaveBeenCalled();
-    },
-  );
+    });
 
-  it("delivers a chat link in the start's own argv", async () => {
-    const mod = await import("../deep-link");
-    const authReturn = vi.fn();
-    const connectorReturn = vi.fn();
-    const chatLink = vi.fn();
-    const argv = process.argv;
-    process.argv = [...argv, chatLinkUrl("traycer")];
-    try {
-      mod.registerDeepLinkHandling(authReturn, connectorReturn, chatLink);
-      // The start's argv is read once the app is ready.
-      await Promise.resolve();
-    } finally {
-      process.argv = argv;
-    }
+    it("is delivered from the start's own argv", async () => {
+      const mod = await import("../deep-link");
+      const authReturn = vi.fn();
+      const connectorReturn = vi.fn();
+      const appLink = vi.fn();
+      const argv = process.argv;
+      process.argv = [...argv, url];
+      try {
+        mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
+        // The start's argv is read once the app is ready.
+        await Promise.resolve();
+      } finally {
+        process.argv = argv;
+      }
 
-    expect(chatLink.mock.calls).toEqual([[CHAT_LINK]]);
-    expect(authReturn).not.toHaveBeenCalled();
-    expect(connectorReturn).not.toHaveBeenCalled();
+      expect(appLink.mock.calls).toEqual([[link]]);
+      expect(authReturn).not.toHaveBeenCalled();
+      expect(connectorReturn).not.toHaveBeenCalled();
+    });
   });
 
   it("hands a malformed chat link to no handler, and a sign-in return never to the chat link one", async () => {

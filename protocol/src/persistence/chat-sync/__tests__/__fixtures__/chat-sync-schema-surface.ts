@@ -5558,6 +5558,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "maxLength": 1000
+                                                            },
+                                                            "byUserId": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             }
                                                           },
                                                           "required": [
@@ -5631,6 +5636,9 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "null"
                                                             }
                                                           ]
+                                                        },
+                                                        "acceptsAlways": {
+                                                          "type": "boolean"
                                                         }
                                                       },
                                                       "required": [
@@ -7025,6 +7033,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "maxLength": 1000
+                                                            },
+                                                            "byUserId": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             }
                                                           },
                                                           "required": [
@@ -7098,6 +7111,9 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "null"
                                                             }
                                                           ]
+                                                        },
+                                                        "acceptsAlways": {
+                                                          "type": "boolean"
                                                         }
                                                       },
                                                       "required": [
@@ -8025,6 +8041,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "string",
                                                               "minLength": 1,
                                                               "maxLength": 1000
+                                                            },
+                                                            "byUserId": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 255
                                                             }
                                                           },
                                                           "required": [
@@ -8098,6 +8119,9 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                               "type": "null"
                                                             }
                                                           ]
+                                                        },
+                                                        "acceptsAlways": {
+                                                          "type": "boolean"
                                                         }
                                                       },
                                                       "required": [

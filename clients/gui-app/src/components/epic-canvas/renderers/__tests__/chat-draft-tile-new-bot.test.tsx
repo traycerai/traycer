@@ -9,6 +9,7 @@ import {
   locks,
   mountDraftTileRig,
   startDraftTileCase,
+  useDictationSeam,
   USER,
   type MountedTileRig,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
@@ -16,6 +17,7 @@ import type { ComponentProps } from "react";
 import { File as NodeFile } from "node:buffer";
 import { defaultScheduler, notifyManager } from "@tanstack/react-query";
 import { act, fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
   afterEach,
   beforeEach,
@@ -63,6 +65,7 @@ import {
   docOfDeviceFiles,
 } from "@/lib/composer/__tests__/file-computer-fixtures";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
+import { sendDraftOnceReady } from "@/hooks/composer/use-send-once-ready";
 import { commitSelection } from "@/stores/composer/commit-selection";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import {
@@ -640,6 +643,123 @@ describe("ChatDraftTile New bot draft", () => {
     expect(creates()).toHaveLength(1);
   });
 
+  it("keeps a message the person changes while Send is held, and Send then sends the changed one", async () => {
+    bodySeam.realBody = true;
+    let claudePack: ProviderManagedInstallState = {
+      status: "downloading",
+      percent: 40,
+    };
+    const { draft, messenger, queryClient } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "providers.list": () => ({
+          providers: [providerRow("claude-code", claudePack)],
+          native: null,
+        }),
+        "epic.createChat": (request) => ({
+          chatId: request.chatId,
+          resolution: "created",
+        }),
+      },
+    });
+    const creates = () =>
+      messenger.calls.filter((call) => call.method === "epic.createChat");
+    await untilClockless(
+      () =>
+        runSettings().model === "model-a" &&
+        (composerBody().workspaceDisabledHint?.startsWith("Preparing") ??
+          false),
+    );
+    act(() => sendDraftOnceReady(draft.id, "full_access"));
+
+    await userEvent.type(screen.getByTestId("composer-editor"), " now");
+    claudePack = { status: "installed" };
+    await act(() => queryClient.invalidateQueries());
+    await untilClockless(
+      () => composerBody().canSubmit || creates().length > 0,
+    );
+    expect(creates()).toHaveLength(0);
+
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(
+      () => creates().length > 0 && (locks?.heldNames().length ?? 0) === 0,
+    );
+    expect(JSON.stringify(creates()[0].params)).toContain(" now");
+  });
+
+  it("cancels a held Send when voice dictation starts while the draft waits to become ready", async () => {
+    let claudePack: ProviderManagedInstallState = {
+      status: "downloading",
+      percent: 40,
+    };
+    const { draft, messenger, queryClient } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "providers.list": () => ({
+          providers: [providerRow("claude-code", claudePack)],
+          native: null,
+        }),
+        "epic.createChat": (request) => ({
+          chatId: request.chatId,
+          resolution: "created",
+        }),
+      },
+    });
+    const creates = () =>
+      messenger.calls.filter((call) => call.method === "epic.createChat");
+    await untilClockless(
+      () =>
+        runSettings().model === "model-a" &&
+        (composerBody().workspaceDisabledHint?.startsWith("Preparing") ??
+          false),
+    );
+    act(() => sendDraftOnceReady(draft.id, "full_access"));
+
+    act(() =>
+      useDictationSeam.setState({
+        dictationControl: {
+          state: "recording",
+          onToggle: () => undefined,
+          onStop: () => undefined,
+          onCancel: () => undefined,
+          getStream: () => null,
+        },
+        dictationSessionOpen: true,
+      }),
+    );
+    act(() =>
+      useDictationSeam.setState({
+        dictationControl: null,
+        dictationSessionOpen: false,
+      }),
+    );
+    claudePack = { status: "installed" };
+    await act(() => queryClient.invalidateQueries());
+    await untilClockless(
+      () => composerBody().canSubmit || creates().length > 0,
+    );
+
+    expect(creates()).toHaveLength(0);
+  });
+
   it("sends a message that already went out again from Retry while its agent downloads", async () => {
     let claudePack: ProviderManagedInstallState = { status: "installed" };
     const requests: CreateChatRequestV18[] = [];
@@ -694,6 +814,66 @@ describe("ChatDraftTile New bot draft", () => {
     );
     expect(requests[1].chatId).toBe(requests[0].chatId);
     expect(requests[1].initialMessage).toEqual(requests[0].initialMessage);
+  });
+
+  it("keeps a task pin set for a later bot when Retry creates the earlier bot on its first host", async () => {
+    const pinKey = newBotSurfaceKey(EPIC);
+    const requests: CreateChatRequestV18[] = [];
+    const rig = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [remoteHost(HOST_B)],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        await changeChatDraft(created, (current) => ({
+          ...current,
+          hostChosenBy: "rule",
+        }));
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "epic.createChat": (request) => {
+          requests.push(request);
+          if (requests.length === 1) {
+            return Promise.reject(new Error("the connection was lost"));
+          }
+          return { chatId: request.chatId, resolution: "created" };
+        },
+      },
+    });
+    await untilClockless(
+      () => runSettings().model === "model-a" && composerBody().canSubmit,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(
+      () =>
+        screen.queryByRole("button", { name: "Retry" }) !== null &&
+        (locks?.heldNames().length ?? 0) === 0,
+    );
+
+    act(() => {
+      useSurfaceHostSelectionStore.getState().setSelection(pinKey, HOST_B);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await untilClockless(
+      () =>
+        tiles(rig).some((tile) => tile?.type === "chat") &&
+        (locks?.heldNames().length ?? 0) === 0,
+    );
+
+    expect(requests).toHaveLength(2);
+    expect(
+      rig.messenger.calls
+        .filter((call) => call.method === "epic.createChat")
+        .map((call) => call.authority.endpoint.hostId),
+    ).toEqual([HOST, HOST]);
+    expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+      HOST_B,
+    );
   });
 
   it("turns Retry off while a file is being added to a message that came back", async () => {

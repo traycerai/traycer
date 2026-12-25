@@ -1,75 +1,130 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef, type Ref, type RefObject } from "react";
 import { MessageSquare, Plus } from "lucide-react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type {
   ConnectorBindingDetails,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import {
-  BotTriggerService,
-  TriggerSaveButton,
-} from "@/components/task-bots/bot-triggers/bot-trigger-service";
+import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { ListeningTriggers } from "@/components/task-bots/bot-triggers/listening-triggers";
+import { StandingList } from "@/components/task-bots/bot-triggers/standing-list";
+import { TriggerList } from "@/components/task-bots/bot-triggers/trigger-list";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { bindingDirty } from "@/hooks/bot-triggers/bot-trigger-model";
+import { eventBindings } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   useListeningTriggers,
   type ListeningTriggersRead,
 } from "@/hooks/bot-triggers/use-listening-triggers";
 import {
-  hasNewDraftEdit,
   serviceDraftKey,
   type BotTriggersController,
+  type OpenTriggerForm,
   type PickedTriggerService,
 } from "@/hooks/bot-triggers/use-bot-triggers";
+import { useListedTriggers } from "@/hooks/bot-triggers/use-listed-triggers";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
+import { cn } from "@/lib/utils";
 
-export function BotTriggersSection(props: {
+interface SectionProps {
   readonly onAsk?: (() => void) | null;
   readonly controller: BotTriggersController;
+  /** The bot's computer. */
+  readonly hostId: string;
   readonly bot: ConnectorBotKey | null;
   readonly sandboxRemoved?: boolean;
+  /** Whether the section is on the screen. */
+  readonly shown: boolean;
   /** Whether a trigger's GitLab project is off the Connectors list. */
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
-}) {
-  const { controller } = props;
-  const { adding, setAdding } = controller;
-  const sandboxRemoved = props.sandboxRemoved === true;
-  const bot = props.bot;
-  const justPicked = useRef<string | null>(null);
-  const viewer = useBotConnectorViewer();
-  const listening = useListeningTriggers(bot, "slack");
-  const changed = controller.bindings.some((binding) =>
-    controller.drafts.some(
-      (draft) => draft.bindingId === binding.id && bindingDirty(draft, binding),
-    ),
-  );
-  const onlyAdding =
-    !changed && Object.values(controller.newDrafts).some(hasNewDraftEdit);
-  const listKey = controller.bindings
-    .map((binding) => `${binding.id}:${binding.updatedAt}`)
-    .join("|");
+  /** Connects a service again whose access ended. */
+  readonly onReconnect: (provider: ConnectorProviderId) => void;
+}
+
+export function BotTriggersSection(props: SectionProps) {
+  const { bot, controller } = props;
   return (
     <section
       aria-label="Triggers"
       aria-busy={controller.phase === "loading" || controller.saving}
-      className="flex flex-col gap-3"
       data-testid="bot-triggers"
     >
-      <TriggerHeading
+      {bot === null ? null : <BotTriggers {...props} bot={bot} />}
+    </section>
+  );
+}
+
+function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
+  const { bot, controller } = props;
+  const { adding, form, services, setAdding } = controller;
+  const sandboxRemoved = props.sandboxRemoved === true;
+  const section = useRef<HTMLDivElement>(null);
+  const formRoot = useRef<HTMLDivElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  useFormFocus({
+    section,
+    formRoot,
+    addButton,
+    formKey: form === null ? null : openFormKey(form),
+  });
+  const viewer = useBotConnectorViewer();
+  const phone = useBotEditorSheet();
+  const { triggers, change } = useListedTriggers(
+    bot,
+    eventBindings(services, controller.bindings),
+    controller.bindingsSettled,
+  );
+  const listening = useListeningTriggers(bot, "slack");
+  const empty = triggers.length === 0 && listening.none;
+  const listKey = controller.bindings
+    .map((binding) => `${binding.id}:${binding.updatedAt}`)
+    .join("|");
+  const choosing = adding === "choose" && controller.canEdit && !sandboxRemoved;
+  useChoosingFocus({ choosing, backButton, addButton });
+  const listHidden = form !== null || choosing;
+  const addButtons =
+    choosing || sandboxRemoved ? null : (
+      <AddButtons
+        buttonRef={addButton}
         onAsk={props.onAsk}
         controller={controller}
-        empty={controller.bindings.length === 0 && listening.none}
-        canAdd={!sandboxRemoved}
-        choosing={adding === "choose"}
-        onToggle={() => setAdding(adding === "choose" ? null : "choose")}
+        first={empty}
+        wide={phone}
       />
+    );
+  return (
+    <div ref={section} className="flex flex-col gap-3">
+      {/* An open form stands in for the list; the list keeps its state. */}
+      <div
+        hidden={form !== null}
+        className="flex flex-wrap items-center justify-between gap-2"
+      >
+        <h2 className="text-ui-sm font-medium text-foreground">
+          {headingOf(
+            choosing,
+            props.onAsk !== undefined && controller.phase === "ready" && empty,
+          )}
+        </h2>
+        {choosing ? (
+          <Button
+            ref={backButton}
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => setAdding(null)}
+          >
+            Back
+          </Button>
+        ) : null}
+        {phone ? null : addButtons}
+      </div>
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
       <LoadFailed controller={controller} listening={listening} />
       {controller.phase === "loading" ? (
@@ -81,61 +136,123 @@ export function BotTriggersSection(props: {
         />
       ) : null}
       <UnavailableEdits controller={controller} />
-      {adding === "choose" && controller.canEdit && !sandboxRemoved ? (
+      {choosing ? (
         <TriggerServiceList
-          services={controller.services}
+          services={services}
           disabled={controller.saving}
-          onPick={(picked) => {
-            justPicked.current = cardKey(picked);
-            setAdding(picked);
-          }}
+          onPick={setAdding}
           onConnect={props.onConnectors}
         />
       ) : null}
-      {bot !== null
-        ? controller.services.map((service) => (
-            <BotTriggerService
-              // The bot's single webhook gains an install on Create. Keep its
-              // one-time view mounted only within the same bot and session.
-              key={
-                service.provider === "webhook"
-                  ? hashAppQueryKey(botConnectorQueryKeys.webhook(viewer, bot))
-                  : cardKey(service)
-              }
-              service={service}
-              bot={bot}
-              controller={controller}
-              sandboxRemoved={sandboxRemoved}
-              projectOff={props.projectOff}
-              listKey={listKey}
-              // The pressed service leaves with the list, so focus moves on.
-              newTriggerRef={(node) => {
-                if (node === null || justPicked.current !== cardKey(service))
-                  return;
-                justPicked.current = null;
-                node.focus();
-              }}
-              onConnectors={props.onConnectors}
-            />
-          ))
-        : null}
-      {bot === null ? null : (
-        <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
-      )}
-      {controller.saveFailed ? (
-        <p className="text-ui-xs text-destructive">
-          Couldn't save Triggers. {onlyAdding ? "Add" : "Save"} again to retry.
-        </p>
-      ) : null}
-      {changed ? (
-        <TriggerSaveButton
+      <div hidden={listHidden} className="flex flex-col gap-3 empty:hidden">
+        <TriggerList
+          bot={bot}
+          hostId={props.hostId}
           controller={controller}
-          label="Save"
-          onSaved={null}
+          triggers={triggers}
+          shown={props.shown}
+          sandboxRemoved={sandboxRemoved}
+          projectOff={props.projectOff}
+          stacked={phone}
+          onChange={(binding, pressed) => void change(binding, pressed)}
+          onReconnect={props.onReconnect}
+          onFocusLost={() => addButton.current?.focus()}
         />
-      ) : null}
-    </section>
+        <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
+        {phone ? addButtons : null}
+      </div>
+      {services.map((service) => (
+        <BotTriggerService
+          // The bot's single webhook gains an install on Create. Keep its
+          // one-time view mounted only within the same bot and session.
+          key={
+            service.provider === "webhook"
+              ? hashAppQueryKey(botConnectorQueryKeys.webhook(viewer, bot))
+              : cardKey(service)
+          }
+          service={service}
+          hostId={props.hostId}
+          bot={bot}
+          controller={controller}
+          sandboxRemoved={sandboxRemoved}
+          choosing={choosing}
+          listKey={listKey}
+          formRef={formRoot}
+          onChange={(binding, pressed) => void change(binding, pressed)}
+          onConnectors={props.onConnectors}
+        />
+      ))}
+      <div hidden={listHidden} className="contents">
+        <StandingList bot={bot} disabled={!controller.canEdit} />
+      </div>
+    </div>
   );
+}
+
+function headingOf(choosing: boolean, empty: boolean): string {
+  if (choosing) return "Add by hand";
+  return empty ? "No triggers" : "Event triggers";
+}
+
+function openFormKey(form: OpenTriggerForm): string {
+  return form.kind === "edit" ? form.binding.id : form.serviceKey;
+}
+
+/**
+ * What was pressed to open a form is gone or hidden once it is open, and the
+ * form is gone once it closes, so focus moves with them: into the form, then
+ * to its trigger's Edit, or to Add by hand where there is none. A person who
+ * is somewhere else in the window by then stays there.
+ */
+function useFormFocus(input: {
+  readonly section: RefObject<HTMLElement | null>;
+  readonly formRoot: RefObject<HTMLElement | null>;
+  readonly addButton: RefObject<HTMLElement | null>;
+  readonly formKey: string | null;
+}): void {
+  const { section, formRoot, addButton, formKey } = input;
+  const seen = useRef(formKey);
+  useLayoutEffect(() => {
+    const closed = seen.current;
+    if (closed === formKey) return;
+    seen.current = formKey;
+    const { activeElement } = document;
+    const lost = focusLost();
+    if (formKey !== null) {
+      const here = section.current?.contains(activeElement) === true;
+      if (lost || here) formRoot.current?.focus();
+      return;
+    }
+    if (!lost) return;
+    // The row is drawn anew, so its button is another one than was pressed.
+    const edit = [
+      ...(section.current?.querySelectorAll<HTMLButtonElement>(
+        "button[data-trigger-edit]",
+      ) ?? []),
+    ].find((button) => button.dataset.triggerEdit === closed);
+    (edit?.disabled === false ? edit : addButton.current)?.focus();
+  }, [formKey, section, formRoot, addButton]);
+}
+
+/** Add by hand and Back take each other's place, and the focus with it. */
+function useChoosingFocus(input: {
+  readonly choosing: boolean;
+  readonly backButton: RefObject<HTMLElement | null>;
+  readonly addButton: RefObject<HTMLElement | null>;
+}): void {
+  const { choosing, backButton, addButton } = input;
+  const seen = useRef(choosing);
+  useLayoutEffect(() => {
+    if (seen.current === choosing) return;
+    seen.current = choosing;
+    if (focusLost()) (choosing ? backButton : addButton).current?.focus();
+  }, [choosing, backButton, addButton]);
+}
+
+/** Whether what had the focus is gone from the page. */
+function focusLost(): boolean {
+  const { activeElement } = document;
+  return activeElement === null || activeElement === document.body;
 }
 
 function cardKey({ provider, installKey }: PickedTriggerService): string {
@@ -200,54 +317,46 @@ function LoadFailed(props: {
   );
 }
 
-function TriggerHeading({
-  onAsk,
-  controller,
-  empty,
-  canAdd,
-  choosing,
-  onToggle,
-}: {
+function AddButtons(props: {
+  readonly buttonRef: Ref<HTMLButtonElement>;
   readonly onAsk: (() => void) | null | undefined;
   readonly controller: BotTriggersController;
-  readonly empty: boolean;
-  readonly canAdd: boolean;
-  readonly choosing: boolean;
-  readonly onToggle: () => void;
+  /** Whether the bot has no trigger yet. */
+  readonly first: boolean;
+  /** Each as wide as the other, across the whole width. */
+  readonly wide: boolean;
 }) {
+  const { buttonRef, onAsk, controller, first, wide } = props;
+  if (
+    !controller.canEdit ||
+    controller.services.every(({ provider }) => provider === "webhook")
+  )
+    return null;
+  const grow = wide ? "min-h-11 flex-1" : undefined;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-ui-sm font-medium text-foreground">
-        {onAsk !== undefined && controller.phase === "ready" && empty
-          ? "No triggers"
-          : "Event triggers"}
-      </h2>
-      {canAdd &&
-      controller.canEdit &&
-      controller.services.some((service) => service.provider !== "webhook") ? (
-        <div className="flex flex-wrap gap-2">
-          {onAsk !== undefined ? (
-            <Button
-              type="button"
-              size="sm"
-              variant={empty ? "default" : "outline"}
-              disabled={onAsk === null || controller.saving}
-              onClick={onAsk ?? undefined}
-            >
-              <MessageSquare aria-hidden /> Ask in chat
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            aria-expanded={choosing}
-            onClick={onToggle}
-          >
-            <Plus aria-hidden /> Add by hand
-          </Button>
-        </div>
-      ) : null}
+    <div className={cn("flex flex-wrap gap-2", wide && "w-full")}>
+      {onAsk === undefined ? null : (
+        <Button
+          type="button"
+          size="sm"
+          variant={first ? "default" : "outline"}
+          className={grow}
+          disabled={onAsk === null || controller.saving}
+          onClick={onAsk ?? undefined}
+        >
+          <MessageSquare aria-hidden /> Ask in chat
+        </Button>
+      )}
+      <Button
+        ref={buttonRef}
+        type="button"
+        size="sm"
+        variant="outline"
+        className={grow}
+        onClick={() => controller.setAdding("choose")}
+      >
+        <Plus aria-hidden /> Add by hand
+      </Button>
     </div>
   );
 }

@@ -11,7 +11,11 @@ import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
-import type { ExternalMessagePlace } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  ExternalMessageEvent,
+  ExternalMessagePlace,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   useChatMessageActions,
@@ -479,6 +483,36 @@ function reactedOutside(displayName: string, at: number): OpenMessage {
   };
 }
 
+/** What a trigger brought: one event, or several told in one message. */
+function broughtByTrigger(
+  messageId: string,
+  at: number,
+  batch: ExternalMessageEvent["batch"],
+): OpenMessage {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId: VIEWER_ID },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender: { displayName: null, provider: "sentry", standing: "app" },
+      replyable: false,
+      late: false,
+      event: {
+        title: batch === null ? "TypeError in checkout" : "2 issues",
+        url: "https://acme.sentry.io/issues/42/",
+        reference: "CHECKOUT-42",
+        facts: ["checkout"],
+        triggers: [],
+        batch,
+      },
+    },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
 /** The rows the app makes of `messages` for the viewer. */
 function rowsOf(
   messages: ReadonlyArray<OpenMessage>,
@@ -636,6 +670,59 @@ describe("messages from outside, in a bot's thread", () => {
     expect(document.querySelector("[data-courier-author]")).toBeNull();
   });
 
+  it.each([
+    { name: "an event", batch: null },
+    {
+      name: "several events",
+      batch: { count: 2, firstAt: 60_000, lastAt: 120_000 },
+    },
+  ])("gives nobody a face for $name a trigger brought", async ({ batch }) => {
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...rowsOf([broughtByTrigger("brought", 120, batch)]),
+      ]),
+    );
+    await settle();
+
+    expect(rowOfMessage("brought").textContent).toContain(
+      batch === null ? "TypeError in checkout" : "2 issues",
+    );
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+  });
+
+  it("gives nobody a face and starts on the left for an event without event details", async () => {
+    const withoutDetails: OpenMessage = {
+      role: "user",
+      messageId: "older-event",
+      sender: { type: "user", userId: VIEWER_ID },
+      message: {
+        kind: "external",
+        content: CONTENT,
+        sender: { displayName: null, provider: "sentry", standing: "app" },
+        replyable: false,
+        late: false,
+      },
+      timestamp: 120,
+      sessionAnchor: null,
+    };
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+        ...rowsOf([withoutDetails]),
+      ]),
+    );
+    await settle();
+
+    expect(rowOfMessage("older-event").textContent).toContain("Sentry · Event");
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+    const column = displayColumnOf("older-event");
+    expect(column.classList.contains("items-start")).toBe(true);
+    expect(column.classList.contains("items-end")).toBe(false);
+  });
+
   it.each(["env_team", VIEWER_ID])(
     "names the writer in a reply's quote where the chat's owner is %s",
     (ownerUserId) => {
@@ -648,38 +735,44 @@ describe("messages from outside, in a bot's thread", () => {
   );
 });
 
+/** The bot asks, and request `r1`'s answer is delivered apart from its card. */
+function answeredRows(
+  settled: ChatRequestSettlement,
+): ReadonlyArray<ChatMessage> {
+  const approval = {
+    id: "approval",
+    kind: "approval" as const,
+    toolName: "bash",
+    description: null,
+    inputSummary: "ls",
+    inputDetail: null,
+    decision: { approved: true, reason: null },
+    request: stampOf("r1", null, settled),
+  };
+  return [
+    userRow(0, "Is the deploy green?", 100),
+    {
+      ...bubbleRow(1, "May I run it?", 110, false),
+      segments: [approval],
+    },
+    // Another bubble between, so the answer is drawn apart from its card.
+    bubbleRow(2, "Working on it.", 115, false),
+    {
+      ...userRow(3, "", 120),
+      id: requestAnswerMessageId("r1"),
+      agentSenderInfo: {
+        agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+        senderTitle: null,
+        expectReply: false,
+        responseId: null,
+      },
+    },
+  ];
+}
+
 describe("an answer to the bot's request, in a chat the viewer does not own", () => {
   it("sits on the left as another person's when the owner gave it, and as the viewer's once the owner is their team", async () => {
-    const approval = {
-      id: "approval",
-      kind: "approval" as const,
-      toolName: "bash",
-      description: null,
-      inputSummary: "ls",
-      inputDetail: null,
-      decision: { approved: true, reason: null },
-      request: stampOf("r1", null, settlement({ by: "owner" })),
-    };
-    const rows: ReadonlyArray<ChatMessage> = [
-      userRow(0, "Is the deploy green?", 100),
-      {
-        ...bubbleRow(1, "May I run it?", 110, false),
-        segments: [approval],
-      },
-      // Another bubble between, so the answer is drawn apart from its card.
-      bubbleRow(2, "Working on it.", 115, false),
-      {
-        ...userRow(3, "", 120),
-        id: requestAnswerMessageId("r1"),
-        agentSenderInfo: {
-          agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
-          senderTitle: null,
-          expectReply: false,
-          responseId: null,
-        },
-      },
-    ];
-    mount(scene(null, rows));
+    mount(scene(null, answeredRows(settlement({ by: "owner" }))));
     await settle();
 
     const answer = rowOfMessage(requestAnswerMessageId("r1"));
@@ -700,4 +793,30 @@ describe("an answer to the bot's request, in a chat the viewer does not own", ()
     expect(own.querySelector('[data-courier-author="person"]')).toBeNull();
     expect(within(own).queryByText("Teammate")).toBeNull();
   });
+
+  it.each([
+    { whose: "a colleague's", byUserId: "user-dana", name: "Dana Okafor" },
+    { whose: "the viewer's own", byUserId: VIEWER_ID, name: undefined },
+  ])(
+    "sits on its giver's side on a team's computer: $whose",
+    async ({ byUserId, name }) => {
+      mount({
+        ...scene(null, answeredRows(settlement({ by: "owner", byUserId }))),
+        members: (id) =>
+          id === "user-dana"
+            ? { displayName: "Dana Okafor", avatarUrl: null }
+            : null,
+      });
+      ownChatBy("env_team");
+      await settle();
+
+      const answer = rowOfMessage(requestAnswerMessageId("r1"));
+      expect(
+        answer.querySelector("[data-courier-author-name]")?.textContent,
+      ).toBe(name);
+      expect(displayColumnOf(requestAnswerMessageId("r1")).classList).toContain(
+        name === undefined ? "items-end" : "items-start",
+      );
+    },
+  );
 });

@@ -1,7 +1,6 @@
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
-import { HostDirectoryService } from "@/lib/host";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
@@ -22,11 +21,11 @@ import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
-import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import {
   offlineSandboxHost,
   sandboxHostEntry,
 } from "./sandbox-host-directory-fixture";
+import { listingDirectory, type Listing } from "./sandbox-listing-fixture";
 import {
   harness,
   listOf,
@@ -64,9 +63,7 @@ afterEach(() => {
   setup.useSetupAfter.setState(new Map(), true);
 });
 
-interface Listing {
-  readonly directory: HostDirectoryService;
-  readonly elapsed: () => number;
+interface OfflineListing extends Listing {
   /** When the starts read the listing: not the first read, nor the poll. */
   readonly startReads: () => number[];
 }
@@ -78,29 +75,13 @@ interface Listing {
  */
 async function offlineListing(
   onRelay: (elapsed: number) => boolean,
-): Promise<Listing> {
-  const startedAt = Date.now();
-  const elapsed = (): number => Date.now() - startedAt;
-  const reads: number[] = [];
-  const directory = new HostDirectoryService({
-    runnerHost: createFakeRunnerHost({}),
-    remoteFetcher: () => {
-      reads.push(elapsed());
-      return Promise.resolve({
-        kind: "hosts",
-        entries: [
-          onRelay(elapsed())
-            ? sandboxHostEntry(NEW_HOST_ID, null)
-            : offlineSandboxHost(NEW_HOST_ID),
-        ],
-      });
-    },
-    onRegistryPollTick: null,
-    authContextId: null,
-    credentialGeneration: null,
-    localHostIdSeeder: () => Promise.resolve(null),
-  });
-  onTestFinished(() => directory.dispose());
+): Promise<OfflineListing> {
+  const listing = listingDirectory((elapsed) =>
+    onRelay(elapsed)
+      ? sandboxHostEntry(NEW_HOST_ID, null)
+      : offlineSandboxHost(NEW_HOST_ID),
+  );
+  const { directory, reads } = listing;
   directory.onChange(() => {
     observeSandboxSetup(directory.snapshot(), new Set());
   });
@@ -108,8 +89,7 @@ async function offlineListing(
   observeSandboxSetup(directory.snapshot(), new Set());
   const first = reads.length;
   return {
-    directory,
-    elapsed,
+    ...listing,
     startReads: () =>
       reads.slice(first).filter((at) => at % DIRECTORY_POLL_MS !== 0),
   };
@@ -117,7 +97,7 @@ async function offlineListing(
 
 /** A send's start on `surfaceKey`, over `listing` and a scripted control plane. */
 function start(
-  listing: Listing,
+  listing: OfflineListing,
   input: {
     readonly surfaceKey: string;
     readonly target: StagedSandboxTarget;

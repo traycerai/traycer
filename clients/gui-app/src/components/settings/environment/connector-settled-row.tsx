@@ -5,7 +5,9 @@ import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/
 import {
   CONNECTOR_LIST_COPY as COPY,
   connectorAddress,
+  connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { SlackServiceResponse } from "@traycer/protocol/environment/slack-service";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -15,13 +17,20 @@ import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-us
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
+import {
+  connectorApprovalEnded,
+  type ConnectorApprovalWait,
+} from "./connector-approval";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
+  botsStopping,
   canToggleConnector,
   connectorBots,
   disconnectRemovesServer,
+  listedBots,
   serverActionOffered,
   slackStanding,
+  takesBots,
   type ConnectorListing,
   type RenderedConnectorRows,
   type SlackStanding,
@@ -68,11 +77,16 @@ export interface ConnectorListPage extends ConnectorRowPage {
   readonly disconnectingKey: string | null;
   /** Connects or reconnects it, or disconnects one that is connected. */
   readonly onPress: (listing: ConnectorListing, opener: HTMLElement) => void;
-  /** Connects a connected service again, for another person's sign-in. */
-  readonly onReconnect: (service: EnvironmentConnectorSummary) => void;
   readonly onDisconnect: (
     service: EnvironmentConnectorSummary,
     opener: HTMLElement,
+  ) => void;
+  /** Signs in again to one that still works. It keeps working meanwhile. */
+  readonly onReconnect: (service: EnvironmentConnectorSummary) => void;
+  /** Withdraws the request to a service's own admin. */
+  readonly onCancelApproval: (
+    catalogueId: string,
+    wait: ConnectorApprovalWait,
   ) => void;
   readonly onEdit: (
     server: ConfigurationConnectorServer,
@@ -86,19 +100,33 @@ interface SettledRowProps {
   readonly page: ConnectorListPage;
 }
 
+interface StandingLine {
+  readonly tone: ConnectorTone;
+  readonly line: string;
+}
+
+/** A Slack that waits for its admins, or that somebody has to connect again. */
+function slackLine(
+  { service }: ConnectorListing,
+  { request }: SlackStanding,
+): StandingLine | null {
+  if (request !== null) return { tone: "asked", line: "Waiting for approval" };
+  const account = connectorShownAccount(service);
+  return account === null ? null : { tone: "plain", line: account };
+}
+
+/** Where a server of the person's own is; one Traycer manages shows none. */
+function ownAddress({ server, managed }: ConnectorListing): string | null {
+  return server === undefined || managed ? null : connectorAddress(server);
+}
+
 function standingLine(
   listing: ConnectorListing,
   slack: SlackStanding,
-): { readonly tone: ConnectorTone; readonly line: string } | null {
-  const { server, managed } = listing;
-  if (slack.request !== null)
-    return { tone: "asked", line: "Waiting for approval" };
-  if (slack.connectAgain) {
-    const account = connectorShownAccount(listing.service);
-    return account === null ? null : { tone: "plain", line: account };
-  }
-  const address =
-    server === undefined || managed ? null : connectorAddress(server);
+): StandingLine | null {
+  if (slack.request !== null || slack.connectAgain)
+    return slackLine(listing, slack);
+  const address = ownAddress(listing);
   switch (listing.standing) {
     case "connected":
       return {
@@ -107,6 +135,8 @@ function standingLine(
       };
     case "unfinished":
       return { tone: "waiting", line: COPY.unfinished };
+    case "lost":
+      return { tone: "failed", line: COPY.notConnected };
     case "signed-out":
       return { tone: "waiting", line: COPY.notLoggedIn(address ?? "") };
     case "off":
@@ -114,6 +144,8 @@ function standingLine(
     case "plain":
     case "unsure":
       return address === null ? null : { tone: "plain", line: address };
+    // It has a row of its own.
+    case "approval":
     case "absent":
       return null;
   }
@@ -236,6 +268,7 @@ function SettledServer(
   /** The question a press opened, and the "⋯" it came from. */
   const [removal, setRemoval] = useState<{
     readonly disconnects: boolean;
+    readonly bots: readonly ConnectorUsageBot[] | null;
     readonly opener: HTMLElement;
   } | null>(null);
   const can = serverAbilities(listing, serverActionOffered(listing), page);
@@ -250,11 +283,17 @@ function SettledServer(
       edit: (menu) => page.onEdit(server, menu),
       toggle: () => setServerEnabled(!enabled),
       disconnect: (menu) => {
-        if (can.removes) setRemoval({ disconnects: true, opener: menu });
+        if (can.removes)
+          setRemoval({
+            disconnects: true,
+            bots: botsStopping(ending, page.usage),
+            opener: menu,
+          });
         else if (ending !== undefined) page.onDisconnect(ending, menu);
         else page.onPress(listing, menu);
       },
-      remove: (menu) => setRemoval({ disconnects: false, opener: menu }),
+      remove: (menu) =>
+        setRemoval({ disconnects: false, bots: null, opener: menu }),
     },
   );
   return (
@@ -284,6 +323,7 @@ function SettledServer(
           server={server}
           displayName={listing.name}
           disconnects={removal.disconnects}
+          bots={removal.bots}
           pending={removing}
           returnFocusTo={removal.opener}
           onOpenChange={() => setRemoval(null)}
@@ -332,12 +372,14 @@ function SettledRow(
 ): ReactNode {
   const { listing, page, toolsServer } = props;
   const { service, catalogueId, name } = listing;
-  const bots = connectorBots(service, page.usage);
-  const [open, setOpen] = useRowPanel(bots);
+  const usedBy = connectorBots(service, page.usage);
+  const [open, setOpen] = useRowPanel(usedBy);
+  const listed = open === "bots" ? listedBots(usedBy) : null;
   const { difference, addToTeam } = rowExtras(listing, page);
   // A connector that is off still offers Tools; its panel says none are listed.
   const hasTools = toolsServer !== null;
   const editable = page.canEdit && listing.standing !== "unsure";
+  const givesBots = page.canEdit && takesBots(service);
   return (
     <>
       <ConnectorRowHead
@@ -362,7 +404,9 @@ function SettledRow(
               />
             )}
             <ConnectorBotsButton
-              bots={bots}
+              usedBy={usedBy}
+              catalogueId={catalogueId}
+              canEdit={givesBots}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -406,9 +450,13 @@ function SettledRow(
           canEdit={page.canEdit}
           held={page.held}
         />
-        {open === "bots" && Array.isArray(bots) ? (
-          <ConnectorBotList bots={bots} catalogueId={catalogueId} />
-        ) : null}
+        {listed === null ? null : (
+          <ConnectorBotList
+            usedBy={listed}
+            catalogueId={catalogueId}
+            canEdit={givesBots}
+          />
+        )}
         {open === "tools" && hasTools ? (
           <ConnectorToolsPanel
             // Another server starts afresh; a re-read of this one keeps the draft.
@@ -428,19 +476,21 @@ function SettledRow(
 
 function Standing(props: SettledRowProps): ReactNode {
   const { listing, page } = props;
+  const { name, catalogueId } = listing;
   const slack = slackStanding(listing, page.slack);
   const standing = standingLine(listing, slack);
   return (
     <>
       {standing === null ? null : (
-        <ConnectorStatus
-          name={listing.name}
-          tone={standing.tone}
-          line={standing.line}
-        >
+        <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
           {null}
         </ConnectorStatus>
       )}
+      {standing !== null && connectorApprovalEnded(listing.service) ? (
+        <ConnectorLine tone="waiting">
+          {COPY.approvalEnded(connectorShortName(catalogueId, name))}
+        </ConnectorLine>
+      ) : null}
       {slack.leftBehind.length === 0 ? null : (
         <ConnectorLine tone="plain">
           {`Still in Slack: ${slack.leftBehind.join(", ")}. Remove them in Slack.`}
@@ -507,17 +557,18 @@ function TurnOnButton(props: {
   );
 }
 
-/** Whether a press can finish the connection, or sign in to it. */
+/** Whether a press can finish the connection, repair it, or sign in to it. */
 function offersConnect(listing: ConnectorListing): boolean {
   const { standing } = listing;
   return (
     standing === "unfinished" ||
+    standing === "lost" ||
     standing === "absent" ||
     (standing === "signed-out" && serverActionOffered(listing))
   );
 }
 
-/** Finishes a connection, or signs in to somebody's own connector. */
+/** Finishes or repairs a connection, or signs in to somebody's own connector. */
 function ConnectButton(
   props: SettledRowProps & { readonly variant: "default" | "outline" },
 ): ReactNode {
@@ -552,15 +603,23 @@ function ConnectButton(
         </Button>
       </>
     );
-  if (!offersConnect(listing)) return null;
+  const live =
+    service !== undefined &&
+    standing !== "unsure" &&
+    connectorApprovalEnded(service);
+  if (!live && !offersConnect(listing)) return null;
+  const reconnects = standing === "unfinished" || standing === "lost" || live;
   return (
     <Button
       type="button"
       variant={props.variant}
       disabled={disabled}
-      onClick={(event) => page.onPress(listing, event.currentTarget)}
+      onClick={(event) => {
+        if (live) page.onReconnect(service);
+        else page.onPress(listing, event.currentTarget);
+      }}
     >
-      {standing === "unfinished" ? COPY.reconnect : COPY.connect}
+      {reconnects ? COPY.reconnect : COPY.connect}
     </Button>
   );
 }

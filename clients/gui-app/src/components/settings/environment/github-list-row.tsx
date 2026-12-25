@@ -32,6 +32,7 @@ import {
   connectorConfigured,
   connectorSwitchedOff,
   hasGithubTools,
+  listedBots,
 } from "./connector-list-model";
 import {
   ConnectorMenu,
@@ -146,11 +147,17 @@ function GithubHead(props: GithubHeadProps): ReactNode {
           view={attempt}
           title="GitHub"
           catalogueId="github"
+          bots={null}
         />
       );
   } else if (attempt !== null && attempt.state.kind !== "github-switch")
     return (
-      <ConnectorAttempt view={attempt} title="GitHub" catalogueId="github" />
+      <ConnectorAttempt
+        view={attempt}
+        title="GitHub"
+        catalogueId="github"
+        bots={null}
+      />
     );
   if (listOpen && accounts.length === 0 && !props.connecting)
     return (
@@ -181,8 +188,9 @@ function GithubHead(props: GithubHeadProps): ReactNode {
 function GithubSettledHead(props: GithubHeadProps): ReactNode {
   const { page, connection } = props;
   const { disconnecting } = connection;
-  const bots = connectorBots(connection.row, page.usage);
-  const [open, setOpen] = useRowPanel(bots);
+  const usedBy = connectorBots(connection.row, page.usage);
+  const [open, setOpen] = useRowPanel(usedBy);
+  const listed = open === "bots" ? listedBots(usedBy) : null;
   const github = connection.row?.github;
   const accounts = github?.accounts ?? [];
   // An account on its way out no longer counts.
@@ -220,7 +228,9 @@ function GithubSettledHead(props: GithubHeadProps): ReactNode {
         actions={
           <>
             <ConnectorBotsButton
-              bots={bots}
+              usedBy={usedBy}
+              catalogueId="github"
+              canEdit={page.canEdit}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -230,11 +240,15 @@ function GithubSettledHead(props: GithubHeadProps): ReactNode {
           </>
         }
       />
-      {open === "bots" && Array.isArray(bots) ? (
+      {listed === null ? null : (
         <ConnectorRowPanel>
-          <ConnectorBotList bots={bots} catalogueId="github" />
+          <ConnectorBotList
+            usedBy={listed}
+            catalogueId="github"
+            canEdit={page.canEdit}
+          />
         </ConnectorRowPanel>
-      ) : null}
+      )}
     </>
   );
 }
@@ -484,6 +498,7 @@ function HandAddedLine(props: {
           server={server}
           displayName={server.name}
           disconnects
+          bots={null}
           pending={removing}
           returnFocusTo={opener}
           onOpenChange={() => setOpener(null)}

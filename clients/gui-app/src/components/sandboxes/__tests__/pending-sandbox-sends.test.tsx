@@ -2542,6 +2542,15 @@ describe("a send whose sandbox cannot take it", () => {
       });
       expect(createChatCalls()).toEqual([]);
 
+      // The New bot box is already open, and empty.
+      useNewConversationModalOpenStore.getState().open({
+        epicId: "epic-1",
+        tabId: "tab-1",
+        placement: null,
+        parentId: null,
+        hostId: null,
+        box: "already-open",
+      });
       fireEvent.click(
         within(screen.getByTestId("sandbox-refusal-line")).getByRole("button", {
           name: "Use Task host",
@@ -2559,6 +2568,10 @@ describe("a send whose sandbox cannot take it", () => {
       expect(useNewConversationModalOpenStore.getState().request).toMatchObject(
         { epicId: "epic-1", tabId: "tab-1", placement: PANE },
       );
+      // An open box reads its draft only as it mounts: a new `box` mounts it.
+      const box = useNewConversationModalOpenStore.getState().request?.box;
+      expect(box).toEqual(expect.any(String));
+      expect(box).not.toBe("already-open");
     } finally {
       restoreLocks();
     }
@@ -5774,13 +5787,14 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(kept.id).toBe(SEND_ID);
       expect(kept.dispatch ?? null).toBeNull();
       expect(sendFrames()).toEqual([]);
-      expect(mocks.wire).toEqual(["drafts.findFiles"]);
+      const asked = ["drafts.findFiles", `drafts.readFile:${file.hash}`];
+      expect(mocks.wire).toEqual(asked);
 
       mocks.lackedFiles = [];
       fireEvent.click(retry);
 
       await waitFor(() => expect(sendFrames()).toHaveLength(1));
-      expect(mocks.wire).toEqual(["drafts.findFiles", "drafts.findFiles"]);
+      expect(mocks.wire).toEqual([...asked, "drafts.findFiles"]);
     });
 
     it("keeps its own rejection when an ordinary send already holds the restoration slot: one Not sent, no retry, the first send's restoration untouched, no duplicate recovery copy", async () => {

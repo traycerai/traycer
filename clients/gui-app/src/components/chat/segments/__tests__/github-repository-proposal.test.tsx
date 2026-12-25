@@ -169,7 +169,7 @@ describe("GitHub repository proposal card", () => {
     );
     expect(harness.openedLinks).toEqual([{ url: MANAGE_URL, kind: "account" }]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
     expect(dismiss).toHaveBeenCalledWith({
       epicId: EPIC_ID,
       chatId: CHAT_ID,
@@ -205,7 +205,7 @@ describe("GitHub repository proposal card", () => {
         await screen.findByText(markedLine("Connect GitHub to Personal")),
       ).toBeTruthy();
       expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
       expect(
         screen.queryByRole("button", { name: "Change repositories" }),
       ).toBeNull();
@@ -269,7 +269,7 @@ describe("GitHub repository proposal card", () => {
     },
   );
 
-  it("shows the title and Dismiss without asking reach when the connector list cannot be read", async () => {
+  it("shows the title and Not now without asking reach when the connector list cannot be read", async () => {
     harness.servicesRoute = () => jsonResponse(503, { code: "server_error" });
     const reachCalls = installReachTransport(proposalDirectory, () =>
       jsonResponse(200, { reached: true }),
@@ -288,7 +288,7 @@ describe("GitHub repository proposal card", () => {
       expect(harness.servicesCalls).toContain(ENVIRONMENT_ID),
     );
     await waitFor(() => expect(live.queryClient.isFetching()).toBe(0));
-    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Change repositories" }),
     ).toBeNull();

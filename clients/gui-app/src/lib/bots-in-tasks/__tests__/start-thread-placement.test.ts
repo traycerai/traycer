@@ -5,6 +5,7 @@
  */
 import "./start-thread-stubs";
 import { describe, expect, it } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { untilClockless } from "@/__tests__/until-clockless";
 import {
   POOL_HOST_ID,
@@ -225,6 +226,59 @@ describe("the computer New bot opens on", () => {
     app.putRows([() => chatRow(BOT_ID, {}, OTHER_HOST_ID)]);
 
     expect(await newBotHosts(app)).toMatchObject({ tab: app.taskHostId });
+  });
+});
+
+const MESSAGE: JsonContent = {
+  type: "doc",
+  content: [
+    { type: "paragraph", content: [{ type: "text", text: "Watch Sentry" }] },
+  ],
+};
+
+/** Saves a new bot with `MESSAGE` and reads its returned tab and stored draft. */
+async function draftedBot(app: App) {
+  const { draftTaskBot } = await import("@/lib/bots-in-tasks/start-thread");
+  const tab = await draftTaskBot(TASK_ID, MESSAGE);
+  return { tab, stored: await app.storedDraft(tab.id) };
+}
+
+describe("a new bot saved with its message written", () => {
+  it("is on the computer picked for the task, over its last used", async () => {
+    const app = await boot();
+    await listBothComputers(app);
+    app.putRows([() => chatRow(BOT_ID, {}, app.taskHostId)]);
+    await pickForTask(OTHER_HOST_ID);
+
+    const { tab, stored } = await draftedBot(app);
+
+    expect(tab.hostId).toBe(OTHER_HOST_ID);
+    expect(stored).toMatchObject({
+      hostId: OTHER_HOST_ID,
+      hostChosenBy: "rule",
+      content: MESSAGE,
+    });
+  });
+
+  it("is on 'no computer' when nothing can take the bot, and the rule still owns it", async () => {
+    const app = await boot();
+    await app.listHosts([], null, []);
+
+    const { tab, stored } = await draftedBot(app);
+
+    expect(tab.hostId).toBe(POOL_HOST_ID);
+    expect(stored).toMatchObject({
+      hostId: POOL_HOST_ID,
+      hostChosenBy: "rule",
+    });
+  });
+
+  it("opens no tab by itself", async () => {
+    const app = await boot();
+
+    await draftedBot(app);
+
+    expect(app.draftTabs()).toEqual([]);
   });
 });
 

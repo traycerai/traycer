@@ -3061,7 +3061,7 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
   );
   const epicTitle = nonEmptyCloudPresentationTitle(row.presentation.epicTitle);
   const title =
-    taskMoveRowTitle(row.entry.kind, epicTitle, fallback.title) ??
+    ownRowTitle(row.entry.kind, epicTitle, fallback.title) ??
     epicTitle ??
     nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
     fallback.title;
@@ -3099,15 +3099,18 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
 });
 
 /**
- * A move request asks about its task by name: "Take over “Checkout
- * latency”?". A move's end keeps the task's name as its title, as every row
- * about a task does, and says how it ended in the body. `null` for others.
+ * The title of a row that isn't called after its task. A bot's answer has the
+ * title the bot gave it, and a move request asks about its task by name: "Take
+ * over “Checkout latency”?". A move's end keeps the task's name as its title,
+ * as every row about a task does, and says how it ended in the body. `null`
+ * for others.
  */
-function taskMoveRowTitle(
+function ownRowTitle(
   kind: HostNotificationFeedEntry["kind"],
   epicTitle: string | null,
   title: string,
 ): string | null {
+  if (kind === "bot.told") return title;
   if (kind !== "task.move.requested") return null;
   return epicTitle === null ? title : `Take over “${epicTitle}”?`;
 }
@@ -3319,7 +3322,6 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "sandbox_notice",
   "bot_thread_verdict",
   "bot_conversation",
-  "connector_approved",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 /** Never shown: readers drop these rows. */
@@ -3388,6 +3390,7 @@ function navigationPayloadFromKnown(
         epicId: known.epicId,
         chatId: known.chatId,
         messageId: known.messageId,
+        told: known.blockId === undefined ? {} : { blockId: known.blockId },
       };
     case "epic":
       // Old terminal-agent-stopped rows use the persisted `epic` payload
@@ -3495,6 +3498,7 @@ const CLOUD_NOTICE_PAYLOAD_KINDS = [
   "setup_image_failed",
   "setup_proposal_sent",
   "connector_request_ended",
+  "connector_approved",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 type CloudNoticePayload = Extract<
@@ -3529,7 +3533,8 @@ function isCloudNoticePayload(
  * A setup sent to the reader opens its review.
  *
  * An ended request to an organization's owner opens the Connectors page of
- * the configuration it was made in.
+ * the configuration it was made in. An approved connection opens Connectors
+ * on that service.
  */
 function navigationPayloadForCloudNotice(
   known: CloudNoticePayload,
@@ -3569,6 +3574,12 @@ function navigationPayloadForCloudNotice(
             ? PERSONAL_CONFIGURATION_ID
             : known.environmentId,
         service: known.service,
+      };
+    case "connector_approved":
+      return {
+        kind: "connectors",
+        environmentId: known.environmentId,
+        catalogueId: known.catalogueId,
       };
   }
 }

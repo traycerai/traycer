@@ -399,10 +399,14 @@ function desktopTouchGestureSource(): string {
       range.disconnect();
       return drawn || null;
     };
+    // Where text without a letter begins. With dir="auto" it runs from left to right.
+    const fromRight = style.direction === "rtl" && style.unicodeBidi !== "plaintext";
     // Whether a sign runs from right to left, or null when that isn't sure. Most
     // signs run as the letters beside them show: first one that the sign
     // touches, then one further along its row.
     const runsLeft = (at, letter) => {
+      // Dots have no direction of their own, whatever letters they stand for.
+      if (style.webkitTextSecurity !== "none") return fromRight;
       if (!isMixed) return false;
       // A mark drawn over its sign, and the second half of a pair, run as the sign they belong to.
       let of = at;
@@ -443,8 +447,6 @@ function desktopTouchGestureSource(): string {
       }
       let left;
       if (rowsBelow > 0) {
-        // No letter shows the side of an empty row. With dir="auto" it runs from left to right.
-        const fromRight = style.direction === "rtl" && style.unicodeBidi !== "plaintext";
         const share = { left: 0, center: 0.5, right: 1, end: fromRight ? 0 : 1 }[style.textAlign] ?? (fromRight ? 1 : 0);
         const inset = parseFloat(style.paddingLeft) || 0, room = control.clientWidth - inset - (parseFloat(style.paddingRight) || 0);
         left = bounds.left + (control.clientLeft + inset + room * share - control.scrollLeft) * scale;
@@ -484,11 +486,11 @@ function desktopTouchGestureSource(): string {
     if (!controlSelection || controlSelection.control !== control || controlSelection.key !== key || controlSelection.value !== control.value) {
       const { value } = control;
       const isMixed = style.direction === "rtl" || RIGHT_TO_LEFT.test(value);
-      // A one-line field can hold its text at either side or in the middle, and spaced out. Of mixed text, a box or
-      // a text that sets its direction in part, and one that shows dots, keep the places above.
-      const drawn = !!control.createValueRange && control.type !== "password" && (isMixed
-        ? !/override/.test(style.unicodeBidi) && !/[\x1C-\x1E\x85\u2029\u202A-\u202E\u2066-\u2069]/.test(value) && style.webkitTextSecurity === "none"
-        : control.localName === "input");
+      // A one-line field can hold its text at either side or in the middle, and spaced out, and dots are not as wide
+      // as their letters. Of mixed text, a box or a text that sets its direction in part keeps the places above.
+      const drawn = !!control.createValueRange && control.type !== "password" && (style.webkitTextSecurity !== "none" || (isMixed
+        ? !/override/.test(style.unicodeBidi) && !/[\x1C-\x1E\x85\u2029\u202A-\u202E\u2066-\u2069]/.test(value)
+        : control.localName === "input"));
       controlSelection = {
         control, key, value, isMixed,
         first: controlCaret(control, start, true), last: controlCaret(control, end, false),

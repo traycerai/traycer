@@ -312,15 +312,14 @@ import {
   joinCourierLinesAcrossRows,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
-import {
-  foldOutsideExchanges,
-  unfoldedOutsideRows,
-} from "@/components/courier/courier-outside-folds";
+import { waitingOutsideEvents } from "@/components/courier/courier-outside-folds";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
+import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
 import {
-  outsideFoldOpenId,
-  useOpenOutsideEvents,
-} from "@/components/courier/outside-fold-open";
+  linesHeightFrom,
+  newFoldLines,
+} from "@/components/courier/new-fold-lines";
+import { useFoldedOutsideRows } from "@/components/courier/use-folded-outside-rows";
 import {
   createCourierOmittedRowMemory,
   extendVisibleOrdinalRangeForHydratedOmittedRows,
@@ -3670,22 +3669,48 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       transcriptWindow,
     ],
   );
-  const openOutsideEvents = useOpenOutsideEvents(activityGroupOpenStore);
+  const waitingEvents = useMemo(
+    () =>
+      waitingOutsideEvents({
+        messages,
+        turnEvents: outsideEvents,
+        judgingApprovalIds,
+      }),
+    [judgingApprovalIds, messages, outsideEvents],
+  );
+  const chatTimelineRef = useRef<LegendListRef | null>(null);
+  const endInset = composerOverlayHeight;
+  const committedEndInsetRef = useRef(endInset);
+  useLayoutEffect(() => {
+    committedEndInsetRef.current = endInset;
+  }, [endInset]);
+  const isRowOnScreen = useCallback((rowKey: string): boolean => {
+    const scrollNode = chatTimelineRef.current?.getScrollableNode();
+    if (scrollNode === undefined) return false;
+    const row = queryMountedChatRowRoot(scrollNode, rowKey);
+    if (row === null) return false;
+    const view = scrollNode.getBoundingClientRect();
+    const box = row.getBoundingClientRect();
+    // Under the message box nothing is in view.
+    const viewBottom = view.bottom - committedEndInsetRef.current;
+    return box.bottom > view.top && box.top < viewBottom;
+  }, []);
+  const readerFollowsEndRef = useRef<() => boolean>(() => true);
+  const readerFollowsEnd = useCallback(() => readerFollowsEndRef.current(), []);
   const {
     rows: chatRows,
     closedOver: closedOutsideRows,
     hiddenRowIds: foldedOutsideRowIds,
-  } = useMemo(
-    () =>
-      projectBotRows
-        ? foldOutsideExchanges({
-            rows: unfoldedChatRows,
-            turnEvents: outsideEvents,
-            openEvents: new Set(openOutsideEvents),
-          })
-        : unfoldedOutsideRows(unfoldedChatRows),
-    [openOutsideEvents, outsideEvents, projectBotRows, unfoldedChatRows],
-  );
+  } = useFoldedOutsideRows({
+    folds: projectBotRows,
+    rows: unfoldedChatRows,
+    turnEvents: outsideEvents,
+    waitingEvents,
+    openStore: activityGroupOpenStore,
+    visible,
+    isOnScreen: isRowOnScreen,
+    followsEnd: readerFollowsEnd,
+  });
   const dependentOmittedRowIds = useMemo(
     () =>
       foldedOutsideRowIds.size === 0
@@ -3861,7 +3886,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () => transcriptRowSliceRows(chatRows, resolvedRowSlice),
     [chatRows, resolvedRowSlice],
   );
-  const chatTimelineRef = useRef<LegendListRef | null>(null);
   const listIndex = useMemo(() => {
     const next = indexTranscriptRows(
       listRows,
@@ -4366,6 +4390,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     : "free-scrolling";
   const timelineScrollModeRef =
     useRef<ChatTimelineScrollMode>(initialScrollMode);
+  useLayoutEffect(() => {
+    readerFollowsEndRef.current = () =>
+      timelineScrollModeRef.current === "following-end";
+  }, []);
   const logMount = useEffectEvent((): void => {
     appLogger.info("[transcript] mounted", {
       epicId,
@@ -4901,6 +4929,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // visibility handoff through `readIntactConcealedGeometry`.
   const lastVisibleScrollTopRef = useRef<number | null>(null);
   const wasSurfaceVisibleRef = useRef(visible);
+  const lastVisibleRowsRef = useRef(chatRows);
   // The scroll node's raw geometry at the moment it was concealed, or `null`
   // when the hide had already collapsed it (a `display:none` top-level tab;
   // `readIntactConcealedGeometry` says how that is read). A retained in-pane
@@ -5214,11 +5243,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // (ChatEmptyState instead), so this - not just `messages` identity - is
   // the signal that tracks whether a real scroll node can exist right now.
   const hasContent = chatRows.length > 0;
-  const endInset = composerOverlayHeight;
-  const committedEndInsetRef = useRef(endInset);
-  useLayoutEffect(() => {
-    committedEndInsetRef.current = endInset;
-  }, [endInset]);
 
   const reconcileInvalidTimelineLanding = useCallback((): void => {
     setTimelineMode("free-scrolling", true);
@@ -7539,8 +7563,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (
       keptInPlace: boolean,
       concealed: ConcealedScrollGeometry | null,
+      newLine: boolean,
     ): boolean => {
-      if (restorePersistencePendingRef.current) return false;
+      // A line that came in over an issue meanwhile moved what stands under it.
+      if (newLine || restorePersistencePendingRef.current) return false;
       if (keptInPlace) return true;
 
       const node = chatTimelineRef.current?.getScrollableNode();
@@ -7817,7 +7843,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ) {
       return;
     }
-    if (showsUndisturbedList(keptInPlace, concealed)) return;
+    const lines = newFoldLines(lastVisibleRowsRef.current, chatRowsRef.current);
+    if (showsUndisturbedList(keptInPlace, concealed, lines.lined.size > 0)) {
+      return;
+    }
     const replay = restoreChatTabState(
       identity,
       chatRowsRef.current.map((row) => row.key),
@@ -7846,17 +7875,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       pendingMeasuredFreeRestoreRef.current = null;
       reconcileInvalidTimelineLanding();
     };
-    const issued = restorePersistedTimelineLocation(
+    const courierBodyInset = savedCourierBodyInsetFor(
+      lastVisibleCourierBodyInsetRef.current,
       replay.anchorMessageId,
       replay.offset,
+      wasCollapsedHide || lines.lined.size > 0,
+    );
+    const newLines = linesHeightFrom({
+      anchorKey: replay.anchorMessageId,
+      // A restore by the row's body allows for the line over that row itself.
+      withAnchorLine: courierBodyInset === null,
+      lines,
+      rows: chatRowsRef.current,
+      list: chatTimelineRef.current,
+    });
+    const issued = restorePersistedTimelineLocation(
+      replay.anchorMessageId,
+      replay.offset - newLines,
       {
         reading: null,
-        courierBodyInset: savedCourierBodyInsetFor(
-          lastVisibleCourierBodyInsetRef.current,
-          replay.anchorMessageId,
-          replay.offset,
-          wasCollapsedHide,
-        ),
+        courierBodyInset,
         isAborted: () => false,
         onValidated: () => undefined,
         onExhausted: acceptFailedReplayLanding,
@@ -7881,6 +7919,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     suspendScrollRequestLandingForCollapse,
     visible,
   ]);
+  // After the effect above, which compares with the rows the tab was left on.
+  useLayoutEffect(() => {
+    if (visible) lastVisibleRowsRef.current = chatRows;
+  }, [chatRows, visible]);
 
   useLayoutEffect(() => {
     const recovery = navigationRestoreRecoveryRef.current;

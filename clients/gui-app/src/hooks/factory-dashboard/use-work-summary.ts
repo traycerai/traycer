@@ -102,19 +102,25 @@ export function useWorkSummary(scope: DashboardTabScope): WorkSummary {
   const deliveries = answeredDeliveries(current.data);
   const withPrior = compared ? answeredDeliveries(both.data) : null;
   const freshness = factoryFreshness(current.data?.results ?? []);
-  const readMetrics = () =>
-    Promise.all([current.refetch(), compared ? both.refetch() : null]);
-  useLaggingReread(open && freshness.lagging, () => void readMetrics());
+  // Behind too, the tab's own counts already have all of it read again.
+  useLaggingReread(
+    epicId,
+    open && freshness.lagging && !scope.metrics.freshness.lagging,
+  );
   return {
     deliveries,
     freshness,
     failed:
-      current.error !== null ||
+      (current.error !== null && current.data === undefined) ||
       (items.error !== null && items.data === undefined) ||
       (current.data !== undefined && deliveries === null),
     retry: () =>
       retryDashboardRead(hostId, () =>
-        Promise.all([readMetrics(), itemsSupported ? items.refetch() : null]),
+        Promise.all([
+          current.refetch(),
+          compared ? both.refetch() : null,
+          itemsSupported ? items.refetch() : null,
+        ]),
       ),
     before: deliveredBefore(withPrior, deliveries),
     revised: counts.revised,

@@ -1,4 +1,5 @@
 import type { UnifiedConnectorConnectInput } from "@/components/chat/segments/connector-proposal-connect";
+import { connectorApprovalEnded } from "./connector-approval";
 import {
   beginConnector,
   type ConnectorPress,
@@ -81,7 +82,13 @@ function connectTarget(
   input: UnifiedConnectorConnectInput,
 ): ConnectorPress["target"] | null {
   const { row } = input;
-  if (!("github" in row)) return { kind: "service", row };
+  if (!("github" in row))
+    return {
+      kind: "service",
+      row,
+      // It is still connected, so only a Reconnect starts anything.
+      reconnect: connectorApprovalEnded(row),
+    };
   const trip = githubConnectTrip(row);
   return trip === null
     ? null

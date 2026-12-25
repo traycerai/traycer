@@ -293,6 +293,7 @@ function ListedAccount(props: {
       )}
       {account.state === "owner_only" ? (
         <CopyMessageButton
+          look="row"
           message={githubConnectMessage(name)}
           describedBy={nameId}
         />

@@ -228,7 +228,7 @@ function CustomLabelFilterGroup(props: {
   readonly onToggleLabel: (name: string) => void;
 }): ReactNode {
   return (
-    <LabelFilterGroup heading="Your & shared labels">
+    <LabelFilterGroup heading="Custom labels">
       {props.labels.map(([key, name]) => {
         const checked = props.selectedLabelKeys.has(key);
         return (

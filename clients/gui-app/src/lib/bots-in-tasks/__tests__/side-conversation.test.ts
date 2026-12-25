@@ -1,5 +1,5 @@
 import "./start-thread-stubs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
   BOT_ID,
@@ -12,6 +12,18 @@ import {
 } from "./start-thread-harness";
 
 installStartThreadLifecycle();
+
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  readAssistantTaskId: () => (assistant.task ? TASK_ID : null),
+}));
+
+afterEach(() => {
+  assistant.task = false;
+});
 
 describe("sideConversationOf", () => {
   it("a settled bot of the viewer's starts a thread of itself", async () => {
@@ -42,15 +54,27 @@ describe("sideConversationOf", () => {
     });
   });
 
-  it("an agent is forked", async () => {
+  it("a worker is forked in an ordinary task and refused in the assistant task, by /btw and by Fork", async () => {
     const app = await boot();
+    const { forkDestinationOf } =
+      await import("@/lib/bots-in-tasks/start-thread");
     app.putRows([
       (hostId) => chatRow("agent-1", { chatKind: "agent" }, hostId),
     ]);
+    const destinations = () => [
+      app.sideConversationOf("agent-1", app.taskHostId),
+      forkDestinationOf(TASK_ID, "agent-1", app.taskHostId),
+    ];
 
-    expect(app.sideConversationOf("agent-1", app.taskHostId)).toEqual({
-      kind: "fork",
-    });
+    expect(destinations()).toEqual([{ kind: "fork" }, { kind: "fork" }]);
+    assistant.task = true;
+
+    const refused = {
+      kind: "refused",
+      message:
+        "This bot or its computer is unavailable. Reopen the bot and try again.",
+    };
+    expect(destinations()).toEqual([refused, refused]);
   });
 
   it("a chat not in the task is forked", async () => {

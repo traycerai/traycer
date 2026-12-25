@@ -161,12 +161,17 @@ function AttemptRow(
       notice={code.view === null ? returnNotice(view) : null}
       form={
         code.view === null ? null : (
-          <ReturnCodeEntry view={code.view} name="GitHub" onBack={code.close} />
+          <ReturnCodeEntry
+            look="row"
+            view={code.view}
+            name="GitHub"
+            onBack={code.close}
+          />
         )
       }
       button={
         code.view === null ? (
-          <AttemptWaysOn view={view} onEnterCode={code.open} />
+          <AttemptWaysOn view={view} look="row" onEnterCode={code.open} />
         ) : null
       }
     >
@@ -205,7 +210,11 @@ function FailedAttemptRow(
       button={
         <>
           {message === null ? null : (
-            <CopyMessageButton message={message} describedBy={undefined} />
+            <CopyMessageButton
+              look="row"
+              message={message}
+              describedBy={undefined}
+            />
           )}
           {retry ? <TryAgain onPress={returnActions(view).again} /> : null}
         </>
@@ -253,7 +262,11 @@ function DirectConnectRow(
       button={
         <>
           {message === null ? null : (
-            <CopyMessageButton message={message} describedBy={undefined} />
+            <CopyMessageButton
+              look="row"
+              message={message}
+              describedBy={undefined}
+            />
           )}
           {action === null ? null : (
             <AccountButton

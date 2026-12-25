@@ -546,6 +546,7 @@ describe("a Connect that needs Slack's own page", () => {
       copyLimit: false,
       line: null,
       workspace: null,
+      approvedPlace: null,
       asksForEvents: true,
       askers: [],
     };

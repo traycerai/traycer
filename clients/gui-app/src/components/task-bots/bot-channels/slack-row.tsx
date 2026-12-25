@@ -40,7 +40,12 @@ export function SlackServiceRow(
   const buttons = <SlackRowButtons {...props} onEnterCode={code.open} />;
   const entry =
     code.view === null ? null : (
-      <ReturnCodeEntry view={code.view} name="Slack" onBack={code.close} />
+      <ReturnCodeEntry
+        view={code.view}
+        look="row"
+        name="Slack"
+        onBack={code.close}
+      />
     );
   return (
     <ServiceRow
@@ -71,7 +76,11 @@ export function SlackRowButtons(
   const disabled = props.locked || slack.busy;
   if (state.attempt !== null)
     return (
-      <AttemptWaysOn view={state.attempt} onEnterCode={props.onEnterCode} />
+      <AttemptWaysOn
+        view={state.attempt}
+        look="row"
+        onEnterCode={props.onEnterCode}
+      />
     );
   return state.buttons.map(({ press, label, next, external }) =>
     press === "copy_request" ? (
