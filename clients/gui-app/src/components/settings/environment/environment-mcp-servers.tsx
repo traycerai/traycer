@@ -153,6 +153,7 @@ import {
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
+import { useFirstBotPicker } from "./use-first-bot-picker";
 import { DISCONNECT_FAILED } from "./use-server-writes";
 
 interface ConnectorVisit {
@@ -945,6 +946,12 @@ function EnvironmentMcpServers({
     environmentId,
     combinedUnavailable,
   });
+  const firstBotPicker = useFirstBotPicker({
+    environmentId: usageEnvId,
+    canEdit,
+    listings,
+    usage,
+  });
   const { disconnect, setDisconnect } = useServiceDisconnect(
     canEdit &&
       query.isSuccess &&
@@ -1479,6 +1486,7 @@ function EnvironmentMcpServers({
     ...rowPage,
     environmentId,
     rows: combined,
+    firstBotPicker,
     disconnectingKey,
     onPress: pressConnector,
     onDisconnect: (

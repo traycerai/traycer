@@ -8,6 +8,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSystemTabModalApiPublished } from "@/stores/tabs/system-tab-modal-bridge";
 
@@ -51,6 +52,7 @@ export function ConnectorLinkBridge(): null {
             ? PERSONAL_PICK
             : { kind: "team", environmentId },
         );
+    useConnectorLinkStore.getState().arrive(link);
     navigateToSettingsSection("mcp-servers");
   }, [link, environmentId, personalId, resolved, canOpen]);
 
