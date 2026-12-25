@@ -1799,6 +1799,7 @@ function installLandingSuccessor(
       .drafts.some((draft) => draft.id === document.draftId);
   if (!ofItsOwn && rekeyLandingTabInPlace(document)) {
     takeDeletedPlace(predecessorId, document.draftId);
+    deletedDraftTabs.delete(predecessorId);
     return true;
   }
   const wasActive = ofItsOwn ? undefined : deletedDraftTabs.get(predecessorId);

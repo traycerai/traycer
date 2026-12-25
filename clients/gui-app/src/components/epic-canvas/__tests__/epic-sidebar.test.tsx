@@ -1127,6 +1127,54 @@ describe("<EpicLeftPanelRail />", () => {
       }
     });
 
+    it("draws no icon when its pane is shown or left, and hands the dividers over during a session", () => {
+      seedRailWithDivider();
+      const rails = [TAB_ID, "tab-other"].map((tabId) => (
+        <EpicLeftPanelRail
+          key={tabId}
+          epicId={EPIC_ID}
+          tabId={tabId}
+          orientation="vertical"
+        />
+      ));
+      const showing = (shown: number): ReactNode =>
+        rails.map((rail, index) => (
+          <PaneVisibilityContext key={rail.key} value={index === shown}>
+            {rail}
+          </PaneVisibilityContext>
+        ));
+      /** Per rail: how many of its dividers can be dragged. */
+      const draggable = (): number[] =>
+        screen
+          .getAllByTestId("epic-sidebar-rail")
+          .map(
+            (rail) => rail.querySelectorAll("[data-layout-draggable]").length,
+          );
+      const { rerender } = render(showing(0));
+      const drawn = testState.draggableInputs.length;
+      expect(drawn).toBeGreaterThan(0);
+
+      rerender(showing(1));
+
+      expect(testState.draggableInputs).toHaveLength(drawn);
+
+      act(() => {
+        useLayoutEditorStore.getState().beginSession({
+          entry: "pointer",
+          source: "direct_ui",
+          startedAt: 0,
+          origin: { kind: "tab" },
+        });
+      });
+      const members = draggable()[1];
+      expect(members).toBeGreaterThan(0);
+      expect(draggable()).toEqual([0, members]);
+
+      rerender(showing(0));
+
+      expect(draggable()).toEqual([members, 0]);
+    });
+
     it("marks nothing draggable in a hidden pane's rail during a session", () => {
       seedRailWithDivider();
       useLayoutEditorStore.getState().beginSession({

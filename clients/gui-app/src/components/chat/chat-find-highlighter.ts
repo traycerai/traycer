@@ -6,35 +6,16 @@ import {
   FIND_VISIBLE_ATTR,
   type FindBlockHit,
 } from "@/lib/find-engine/find-blocks";
+import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
 import {
   getHighlights,
   RangeHighlighter,
 } from "@/lib/find-engine/range-highlighter";
 
-// `svg` stays skipped here on purpose: icons carry no findable text, and a
-// diagram's labels are reached through its block's visible region below, so
-// that a hit in the diagram's source is painted once, never twice.
-const SKIPPED_HIGHLIGHT_ANCESTOR_SELECTOR = [
-  "[data-find-skip]",
-  "input",
-  "textarea",
-  "select",
-  "script",
-  "style",
-  "noscript",
-  "svg",
-  "title",
-  "[hidden]",
-  "[data-slot='collapsible-content'][data-state='closed']",
-  ".sr-only",
-  "[aria-hidden='true']",
-].join(",");
-const INCLUDED_BUTTON_HIGHLIGHT_SELECTOR = "button[data-find-include='true']";
-
 // Inside a block's visible region the drawing itself is the text worth
-// painting, so the button and svg rules above do not apply; what a drawing
-// embeds but never shows (its own styles, accessible names) still does not.
+// painting, buttons and svg included; what a drawing embeds but never shows
+// (its own styles, accessible names) still is not.
 const SKIPPED_VISIBLE_ANCESTOR_SELECTOR = [
   "script",
   "style",
@@ -147,7 +128,7 @@ export class ChatFindHighlighter {
       this.clear();
       return false;
     }
-    const aligned = collectTextRanges(input.root, input.query, input.matchCase);
+    const aligned = drawnTextMatches(input.root, input.query, input.matchCase);
     if (aligned.at(input.activeMatchIndex) === undefined) {
       this.clear();
       return false;
@@ -269,23 +250,6 @@ function mirrorBlockOf(range: Range): HTMLElement | null {
   return mirror?.closest<HTMLElement>(`[${FIND_BLOCK_ATTR}]`) ?? null;
 }
 
-function collectTextRanges(
-  root: HTMLElement,
-  query: string,
-  matchCase: boolean,
-): ReadonlyArray<Range> {
-  return collectRanges(root, query, matchCase, (parent) => {
-    if (parent.closest(SKIPPED_HIGHLIGHT_ANCESTOR_SELECTOR) !== null) {
-      return false;
-    }
-    const button = parent.closest("button");
-    return (
-      button === null ||
-      button.closest(INCLUDED_BUTTON_HIGHLIGHT_SELECTOR) !== null
-    );
-  });
-}
-
 /** The words a block draws for its hits, in document order. */
 function collectVisibleRanges(
   block: HTMLElement,
@@ -294,27 +258,13 @@ function collectVisibleRanges(
 ): ReadonlyArray<Range> {
   const region = block.querySelector<HTMLElement>(`[${FIND_VISIBLE_ATTR}]`);
   if (region === null) return [];
-  return collectRanges(
-    region,
-    query,
-    matchCase,
-    (parent) => parent.closest(SKIPPED_VISIBLE_ANCESTOR_SELECTOR) === null,
-  );
-}
-
-function collectRanges(
-  root: HTMLElement,
-  query: string,
-  matchCase: boolean,
-  accepts: (parent: Element) => boolean,
-): ReadonlyArray<Range> {
   const ranges: Range[] = [];
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode: (node) => {
-      const parent = node.parentElement;
-      if (parent === null || !accepts(parent)) return NodeFilter.FILTER_REJECT;
-      return NodeFilter.FILTER_ACCEPT;
-    },
+  const walker = document.createTreeWalker(region, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) =>
+      node.parentElement === null ||
+      node.parentElement.closest(SKIPPED_VISIBLE_ANCESTOR_SELECTOR) !== null
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT,
   });
 
   let node = walker.nextNode() as Text | null;

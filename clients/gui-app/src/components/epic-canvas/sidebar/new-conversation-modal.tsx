@@ -1,3 +1,4 @@
+import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import {
   blobClientOnPress,
@@ -987,9 +988,9 @@ function releaseNamedHostFor(
 export function NewConversationModalHost(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly active: boolean;
 }) {
-  const { epicId, tabId, active } = props;
+  const { epicId, tabId } = props;
+  const active = useEpicSurfaceActive();
   const request = useNewConversationModalOpenStore((state) => state.request);
   const ownedRequest =
     request !== null && request.epicId === epicId && request.tabId === tabId

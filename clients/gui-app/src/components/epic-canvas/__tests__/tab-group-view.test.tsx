@@ -164,6 +164,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import type { TabStripProps } from "@/components/epic-canvas/canvas/tab-strip";
 import type { TabRef } from "@/stores/tabs/types";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -305,6 +306,8 @@ interface TestState {
   stableTileSurfaceHostEnabled: boolean;
   permissionRole: "owner" | "viewer";
   touchedTabOwners: Set<string> | null;
+  /** Every draw of a pane's tab strip, for whatever reason it was drawn. */
+  stripDraws: number;
   readonly chatRenameRequests: Array<{
     readonly epicId: string;
     readonly chatId: string;
@@ -392,6 +395,7 @@ const testState = vi.hoisted((): TestState => ({
   stableTileSurfaceHostEnabled: false,
   permissionRole: "owner",
   touchedTabOwners: null,
+  stripDraws: 0,
   chatRenameRequests: [],
   captureChatRename: false,
   unreachableHostIds: new Set(),
@@ -460,6 +464,23 @@ vi.mock("@dnd-kit/core", () => ({
   }),
   useDroppable: () => ({ setNodeRef: () => undefined }),
 }));
+
+vi.mock("@/components/epic-canvas/canvas/tab-strip", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/epic-canvas/canvas/tab-strip")
+    >();
+  // Called and not handed on as an element: its hooks are then this
+  // component's own, and what draws the strip from inside counts too.
+  const drawStrip = actual.TabStrip;
+  return {
+    ...actual,
+    TabStrip: (props: TabStripProps) => {
+      testState.stripDraws += 1;
+      return drawStrip(props);
+    },
+  };
+});
 
 vi.mock("@/components/epic-canvas/canvas/pane-opener", () => ({
   PaneOpener: () => null,
@@ -2406,6 +2427,44 @@ describe("<TabGroupView />", () => {
     expect(testState.unmounts.get("spec-1")).toBe(1);
     expect(testState.unmounts.get("spec-2")).toBeUndefined();
     expect(testState.unmounts.get("terminal-1")).toBeUndefined();
+  });
+
+  it("hides and shows a pane without drawing its tab strip or losing a kept body", () => {
+    const tabs = [TERMINAL, CHAT, specTab(1), specTab(2)];
+    seedCanvas(tabs, "inst-spec-2");
+    const group = (
+      <TabGroupView
+        epicId="epic-1"
+        tabId={VIEW_TAB_ID}
+        pane={{
+          ...pane(tabs, "inst-spec-2"),
+          activationHistory: ["inst-spec-2", CHAT.instanceId],
+        }}
+      />
+    );
+    const shown = (paneVisible: boolean): ReactNode => (
+      <QueryClientProvider client={routingMenuQueryClient}>
+        <TooltipProvider>
+          <PaneVisibilityContext.Provider value={paneVisible}>
+            {group}
+          </PaneVisibilityContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(shown(true));
+    const kept = [TERMINAL.id, CHAT.id, "spec-2"];
+    for (const id of kept) expect(testState.mounts.get(id)).toBe(1);
+    const stripDraws = testState.stripDraws;
+    expect(stripDraws).toBeGreaterThan(0);
+
+    rerender(shown(false));
+    rerender(shown(true));
+
+    expect(testState.stripDraws).toBe(stripDraws);
+    for (const id of kept) {
+      expect(testState.mounts.get(id)).toBe(1);
+      expect(testState.unmounts.get(id)).toBeUndefined();
+    }
   });
 
   // A body that unmounts under a floating video leaves the detached video

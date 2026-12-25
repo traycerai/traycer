@@ -2,8 +2,11 @@ import { useRef, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
-import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
+import {
+  savedSecretAudience,
+  useSecretComputersView,
+} from "@/components/settings/secrets/secret-computers";
+import { SecretCustodyLine } from "@/components/settings/secrets/secret-computers-lines";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,10 +23,7 @@ import { useEnvironmentSecretsReplaceValueMutation } from "@/hooks/environment/t
 import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import { replaceOutcome } from "@/lib/sandboxes/secret-replace-outcome";
-import {
-  SECRET_SCOPE_LINE,
-  secretCustodySentence,
-} from "@/lib/sandboxes/secrets-page-copy";
+import { SECRET_SCOPE_LINE } from "@/lib/sandboxes/secrets-page-copy";
 import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
 
 /**
@@ -42,10 +42,10 @@ export function ReplaceSecretValueDialog(props: {
   readonly onReplaced: () => void;
 }): ReactNode {
   const { secret } = props;
-  const source = useConfigurationSource();
-  const personal =
-    source.kind === "host" || source.configuration === "personal";
-  const name = useConfigurationName();
+  const audience = savedSecretAudience(
+    useSecretComputersView(),
+    secret.secretId,
+  );
   const [value, setValue] = useState("");
   // The value a Replace sends, read at dispatch.
   const sentValue = useRef("");
@@ -144,12 +144,10 @@ export function ReplaceSecretValueDialog(props: {
           <DialogDescription>{SECRET_SCOPE_LINE}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-1.5 px-5">
-          <p
-            className="max-w-[72ch] text-ui-xs text-muted-foreground"
-            data-testid="secret-replace-custody"
-          >
-            {secretCustodySentence(personal, name)}
-          </p>
+          <SecretCustodyLine
+            audience={audience}
+            testId="secret-replace-custody"
+          />
           <Label htmlFor="replace-secret-value">New value</Label>
           <Input
             id="replace-secret-value"
