@@ -140,7 +140,7 @@ describe("figures for usage and ratios", () => {
   ])(
     "says what a cost figure is and that it is missing %i turns",
     (missing, extra) => {
-      expect(notesOf(ungrouped("usage.cost", "stat"), null, missing)).toEqual([
+      expect(notesOf(ungrouped("usage.cost", "bars"), null, missing)).toEqual([
         "If billed at full API rate.",
         ...extra,
       ]);
@@ -188,10 +188,12 @@ describe("figures for usage and ratios", () => {
     },
   );
 
-  it("keeps the cost notes on a ratio that has a figure", () => {
-    expect(notesOf(costPerDelivery("stat"), 4, 2)).toEqual([
+  it("leaves what a cost is to a stat's own figure", () => {
+    const missing = "Leaves out 2 turns with no recorded cost.";
+    expect(notesOf(costPerDelivery("stat"), 4, 2)).toEqual([missing]);
+    expect(notesOf(costPerDelivery("bars"), 4, 2)).toEqual([
       "If billed at full API rate.",
-      "Leaves out 2 turns with no recorded cost.",
+      missing,
     ]);
   });
 });

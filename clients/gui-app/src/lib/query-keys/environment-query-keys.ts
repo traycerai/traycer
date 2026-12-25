@@ -1,6 +1,8 @@
 export const environmentQueryKeys = {
   gitlabProjectChoices: (environmentId: string, viewerId: string) =>
     ["environment", "gitlab-project-choices", environmentId, viewerId] as const,
+  removalPreviews: (environmentId: string) =>
+    ["environment", "members", "removal-preview", environmentId] as const,
   removalPreview: (environmentId: string, userId: string, viewerId: string) =>
     [
       "environment",

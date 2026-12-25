@@ -8,6 +8,7 @@
 export {
   buildChatFindRows,
   buildSubagentChatFindRows,
+  threadOpeningFindRow,
   subagentChatFindRowId,
   chatFindSubagentChatTaskUnitId,
   chatFindSubagentChatResultUnitId,

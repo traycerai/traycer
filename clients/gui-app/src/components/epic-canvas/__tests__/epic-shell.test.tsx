@@ -187,6 +187,15 @@ vi.mock("@/providers/resources-stream-mount", () => ({
   ),
 }));
 
+// A marker for what cancels a dashboard request taken out of its draft: the
+// suite asks only when the shell holds it.
+vi.mock(
+  "@/components/factory-dashboard/changes/dashboard-drafted-requests",
+  () => ({
+    DashboardDraftedRequests: () => <div data-testid="drafted-requests" />,
+  }),
+);
+
 const EPIC_ID = "epic-shell";
 const TAB_ID = "epic-shell-tab";
 
@@ -391,6 +400,26 @@ describe("<EpicShell />", () => {
       }
     },
   );
+
+  it("watches the drafts' dashboard requests of an open task that is not in front", async () => {
+    installControlledFactory();
+    const queryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+            <EpicSurfaceActiveContext value={false}>
+              <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+            </EpicSurfaceActiveContext>
+          </TestEpicSessionTab>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await waitForSessionReady();
+
+    expect(screen.getByTestId("drafted-requests")).toBeDefined();
+    queryClient.clear();
+  });
 
   it("renders the stable shell frame while the session is not ready", () => {
     render(
