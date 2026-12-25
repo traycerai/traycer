@@ -221,13 +221,17 @@ function ReceivedRow(props: {
   );
 }
 
-/** "Missed · 1 still open". One event alone says what it is in place of the count. */
+/**
+ * "Missed · 1 was still open": how it stood when the bot was told, which is all
+ * the server keeps. One event alone says what it is in place of the count.
+ */
 function missedWords({
   count,
   open,
 }: NonNullable<ConnectorReceivedEvent["missed"]>): string {
   if (count === 1) return "Missed";
-  return `Missed · ${open === 0 ? "all resolved" : `${String(open)} still open`}`;
+  if (open === 0) return "Missed · all resolved";
+  return `Missed · ${String(open)} ${open === 1 ? "was" : "were"} still open`;
 }
 
 function capitalized(word: string): string {
