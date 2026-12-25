@@ -45,6 +45,10 @@ import {
   sandboxMutationKeys,
   sandboxQueryKeys,
 } from "@/lib/query-keys";
+import {
+  DIRECTORY_REFRESH_PACE_MS,
+  refreshDirectoryPaced,
+} from "@/lib/host/paced-directory-refresh";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
   recordSandboxRowAnswer,
@@ -71,8 +75,9 @@ export const WAKE_TIMEOUT_MS = 120_000;
 /**
  * authn's copy of a sandbox's state follows the server's own row by about a
  * second, and after a wake nothing else reads the host lists again for up to
- * a minute. They are read again after each of these pauses until the
- * directory has the sandbox awake and reachable.
+ * a minute. They are read again after each of these pauses, and then at the
+ * directory's shared pace, until the directory has the sandbox awake and
+ * reachable: its computer can connect well after the sandbox is awake.
  */
 const HOST_LIST_CATCH_UP_PAUSES_MS = [500, 1_000, 2_000, 4_000];
 
@@ -552,15 +557,19 @@ export function toastWakeFailed(): void {
   });
 }
 
+function invalidateRegisteredHosts(client: QueryClient): void {
+  void client.invalidateQueries({
+    queryKey: authQueryKeys.registeredHostsAll(),
+  });
+}
+
 /** Both lists a tile and a host picker read a sandbox host's state from. */
 async function refreshHostLists(
   client: QueryClient,
   directory: HostDirectoryService,
 ): Promise<void> {
   const read = directory.refresh();
-  void client.invalidateQueries({
-    queryKey: authQueryKeys.registeredHostsAll(),
-  });
+  invalidateRegisteredHosts(client);
   await read;
 }
 
@@ -597,6 +606,7 @@ function catchUpHostLists(input: {
   const key = wakeKey(userId, hostId);
   const owner = {};
   hostListCatchUps.set(key, owner);
+  const until = Date.now() + WAKE_TIMEOUT_MS;
   let seenAwake = false;
   const ended = (): boolean => {
     if (hostListCatchUps.get(key) !== owner || !current()) return true;
@@ -616,7 +626,20 @@ function catchUpHostLists(input: {
         await sleep(pauseMs);
         if (ended() || hostListsCaughtUp(directory, hostId)) return;
       }
-      await refreshHostLists(client, directory);
+      let seenListedUp = false;
+      while (Date.now() < until && !ended()) {
+        if (hostListsCaughtUp(directory, hostId)) break;
+        // Nothing here reads its row, so only the directory says it rests. A
+        // listing from before the wake says so too, while its reads fail.
+        const listed = listedHostState(directory, hostId);
+        if (seenListedUp && isSandboxAsleep(listed)) break;
+        seenListedUp ||= listed !== null && !isSandboxAsleep(listed);
+        refreshDirectoryPaced(directory, Date.now());
+        await sleep(DIRECTORY_REFRESH_PACE_MS);
+      }
+      // Once, not with each read: it also cancels a sandbox list read under
+      // way, which a start of another sandbox waits for.
+      invalidateRegisteredHosts(client);
     },
     onSettled: () => {
       if (hostListCatchUps.get(key) === owner) hostListCatchUps.delete(key);

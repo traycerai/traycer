@@ -395,8 +395,9 @@ describe("resolvePersistedOverrides migrates a stored `auto` off the plain rail 
 
 describe("a layout saved before the Sandboxes member", () => {
   it.each<{ readonly preset: LayoutPresetId; readonly size: "full" | "chip" }>([
-    { preset: "default", size: "full" },
+    { preset: "default", size: "chip" },
     { preset: "compact", size: "chip" },
+    { preset: "detailed", size: "full" },
   ])("shows Sandboxes at $size size under $preset", ({ preset, size }) => {
     const overrides = resolvePersistedRecordOverrides(
       { todo: { shown: "hidden" } },

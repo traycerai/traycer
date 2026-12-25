@@ -19,6 +19,7 @@ import {
 } from "@/lib/factory-dashboard/dashboard-sandbox-figures";
 import type { DashboardWidgetOf } from "@/lib/factory-dashboard/dashboard-tabs";
 import { factoryWidgetTitle } from "@/lib/factory-dashboard/factory-dashboard-model";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 type SandboxesWidget = DashboardWidgetOf<"sandboxes">;
@@ -119,6 +120,7 @@ function SandboxesLine(props: {
       </div>
       <div id={listId} hidden={!expanded}>
         <DashboardSandboxList view={view} paging={sandboxes.paging} />
+        <RetrySandboxes onRetry={sandboxes.onRetry} />
         {orderNote(sandboxes).map((note) => (
           <p key={note} className="text-ui-xs text-muted-foreground">
             {note}
@@ -159,7 +161,21 @@ function SandboxesTable(props: {
       ) : (
         <DashboardSandboxList view={view} paging={sandboxes.paging} />
       )}
+      <RetrySandboxes onRetry={sandboxes.onRetry} />
     </FactoryWidgetCard>
+  );
+}
+
+function RetrySandboxes(props: {
+  readonly onRetry: DashboardSandboxes["onRetry"];
+}): ReactNode {
+  if (props.onRetry === null) return null;
+  return (
+    <div className="pt-1.5">
+      <Button type="button" variant="outline" size="sm" onClick={props.onRetry}>
+        Try again
+      </Button>
+    </div>
   );
 }
 

@@ -443,26 +443,26 @@ it.each(["closed", "open", "occupied", "redirected"] as const)(
         ).toEqual([capture]);
         return;
       }
-      const recoveryId = pendingSandboxRecoveryDraftId(sandboxSendId);
-      expect(returnPendingSandboxSend(sandboxSendId)).toEqual({
-        kind: "landing-draft",
-        draftId: recoveryId,
+      // A closed box has no computer bound to it. The message goes back in all
+      // the same, with the computer that keeps it, so that Drafts can list it.
+      expect(returnPendingSandboxSend(sandboxSendId)).toMatchObject({
+        kind: "task",
+        epicId: address.epicId,
       });
       await vi.waitFor(async () => {
         await ledger.disk.flush();
         await main.flush();
-        expect(window.firstSnapshot().landingDrafts).toMatchObject([
-          { id: recoveryId, closed: true, content: MESSAGE_CONTENT },
-        ]);
-        expect(ledger.view().deliveries).toMatchObject([
-          { draftId: draft.draftId, deleteTarget: target },
-        ]);
         expect(sends.read(mailboxKey)).toBe("null");
-        expect(
-          modal.useNewConversationModalStore.getState().draftPatchesByEpicId[
-            address.epicId
-          ]?.content,
-        ).toBeUndefined();
+      });
+      expect(window.firstSnapshot().landingDrafts).toEqual([]);
+      expect(ledger.view().deliveries).toEqual([]);
+      expect(
+        modal.useNewConversationModalStore.getState().draftPatchesByEpicId[
+          address.epicId
+        ],
+      ).toMatchObject({
+        content: MESSAGE_CONTENT,
+        ownerHostId: target.hostId,
       });
     } finally {
       await sends.close();

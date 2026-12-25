@@ -5,6 +5,7 @@ import {
 import type { AnchoredDraftOwner } from "@/stores/comments/anchored-draft-store";
 import { FrameCommentsToolbar } from "@/components/comments/frame-comments";
 import {
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -64,6 +65,7 @@ import {
 import { ToolbarActionButton } from "@/editor-core/toolbar/toolbar-action-button";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
+import { CanvasCommentedSpotContext } from "./canvas-commented-spot-context";
 import {
   adoptedFrameText,
   boardPinsShown,
@@ -421,6 +423,7 @@ export function CanvasCommentPointPins(props: {
     scope.epicId,
     scope.artifactId,
   );
+  const commented = use(CanvasCommentedSpotContext)?.anchor;
   const titleWidthVersion = useTitleWidthVersion();
   const pins = useMemo(() => {
     // A Text's pin goes by the width of its words, which is not in `notes`.
@@ -435,6 +438,24 @@ export function CanvasCommentPointPins(props: {
       className="pointer-events-none absolute inset-0 z-30 overflow-hidden supports-[overflow:clip]:overflow-visible"
       data-slot="canvas-point-pins"
     >
+      {/* A comment being written on a blank spot, where its box is not beside
+          the spot to show it. Every other target has an outline. */}
+      {commented?.kind === "canvas-point" &&
+      commented.noteId === undefined &&
+      commented.page === page ? (
+        <span
+          aria-hidden="true"
+          data-canvas-commented-spot=""
+          className={cn(
+            CANVAS_UNSTRETCH_CLASS,
+            "absolute size-6 origin-top-right -translate-x-full scale-(--canvas-unstretch) rounded-full border border-primary bg-primary ring-2 ring-ring ring-offset-2",
+          )}
+          style={{
+            left: commented.x * viewport.zoom + viewport.x,
+            top: commented.y * viewport.zoom + viewport.y,
+          }}
+        />
+      ) : null}
       {pins.map(({ threadId, number, box, after, stacked }) => {
         const status = pendingStatuses.get(threadId);
         return (
@@ -454,6 +475,9 @@ export function CanvasCommentPointPins(props: {
               // unstretched about that spot, so the drop keeps its size too.
               "mt-(--canvas-pin-drop) origin-(--canvas-pin-spot)",
               "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 scale-(--canvas-unstretch) items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+              // Easier to hit with a finger than it looks, and no taller than
+              // the gap to a pin stacked under it.
+              "pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-1",
               !after && "-translate-x-full",
               // Above its neighbours, so its ring is not cut off by a pin
               // stacked on the same spot.

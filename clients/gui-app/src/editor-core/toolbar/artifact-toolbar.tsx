@@ -54,6 +54,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
 import { isMac } from "@/lib/keybindings/platform";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 
@@ -117,6 +118,12 @@ export interface ArtifactToolbarProps {
    * follow-up surface, never both.
    */
   readonly suppressBubbleMenu: boolean;
+  /**
+   * The row under a phone's tile that holds the bar, clear of the Cut and Copy
+   * bar the phone itself puts beside a selection. `null` floats the bar over
+   * the selection.
+   */
+  readonly dock: HTMLElement | null;
 }
 
 interface ToolbarState {
@@ -198,6 +205,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     commentAction,
     sendToAction,
     suppressBubbleMenu,
+    dock,
   } = props;
 
   const state = useEditorOverlayState(editor, selectToolbarState);
@@ -280,6 +288,7 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
     scrollTarget,
     showFormatting,
   );
+  useKeepSelectionInView(editor, scrollTarget, dock === null ? null : toolbar);
 
   // Focus the editor after a button click so the selection does not collapse
   // through the button's momentary focus steal (which would dismiss the menu).
@@ -299,7 +308,10 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
       pluginKey={artifactToolbarPluginKey}
       options={bubbleMenuOptions}
       shouldShow={shouldShow}
-      className="z-40"
+      appendTo={dock ?? undefined}
+      // Docked, the bar is a row of its container, over the place and the
+      // visibility the plugin writes on it for a bar beside the selection.
+      className={dock === null ? "z-40" : "static! visible! w-full!"}
     >
       {/* Keep the plugin registered; all of its actual controls are scoped. */}
       <EditorOverlayPortal editor={editor}>
@@ -308,7 +320,15 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
           role="toolbar"
           aria-label="Editor formatting"
           data-compact={compact ? "true" : "false"}
-          className={className ?? "tc-editor-bubble-menu"}
+          // The phone app closes the keyboard on a tap outside the text, which
+          // would end the selection, and the bar with it, before the tap's
+          // click. A tap in here is part of working on the text.
+          data-text-entry-popup=""
+          className={cn(
+            dock === null
+              ? (className ?? "tc-editor-bubble-menu")
+              : "flex w-full items-center gap-0.5 px-2 pt-1 [&_button]:h-10 [&_button]:min-w-10",
+          )}
           style={maxWidth === null ? undefined : { maxWidth }}
         >
           {showFormatting ? (
@@ -360,6 +380,55 @@ export function ArtifactToolbar(props: ArtifactToolbarProps) {
       </EditorOverlayPortal>
     </BubbleMenu>
   );
+}
+
+/** How long after the page last gave up height its keyboard is at rest. */
+const KEYBOARD_SETTLE_MS = 800;
+
+/** Room kept around the selection for the phone's own handles. */
+const SELECTION_HANDLE_PX = 40;
+
+/**
+ * A phone's keyboard rises as words are held, and the docked bar with it, over
+ * words low on the page. While the bar is up, keeps the end of the selection
+ * the reader moves in view as the page gives up that height.
+ */
+function useKeepSelectionInView(
+  editor: Editor,
+  scroller: HTMLElement | null,
+  dockedBar: HTMLElement | null,
+): void {
+  useEffect(() => {
+    if (scroller === null || dockedBar === null) return;
+    let settledAt = 0;
+    const bringIntoView = (): void => {
+      if (!dockedBar.isConnected) return;
+      const head = readEditorOverlayAnchor(editor, (view) =>
+        view.coordsAtPos(view.state.selection.head),
+      );
+      if (head === null) return;
+      const room = scroller.getBoundingClientRect();
+      const hiddenBelow = head.bottom + SELECTION_HANDLE_PX - room.bottom;
+      const hiddenAbove = room.top + SELECTION_HANDLE_PX - head.top;
+      if (hiddenBelow > 0) scroller.scrollBy(0, hiddenBelow);
+      else if (hiddenAbove > 0) scroller.scrollBy(0, -hiddenAbove);
+    };
+    const observer = new ResizeObserver(() => {
+      settledAt = performance.now() + KEYBOARD_SETTLE_MS;
+      bringIntoView();
+    });
+    // An iPhone scrolls to the words itself as its keyboard rises, by where
+    // they were before this did, and so scrolls them out at the top.
+    const onScroll = (): void => {
+      if (performance.now() < settledAt) bringIntoView();
+    };
+    observer.observe(scroller);
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      observer.disconnect();
+      scroller.removeEventListener("scroll", onScroll);
+    };
+  }, [editor, scroller, dockedBar]);
 }
 
 /**
