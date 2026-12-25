@@ -481,6 +481,79 @@ describe("a request to add the bot to Slack", () => {
     ).toEqual([]);
   });
 
+  it.each<{
+    readonly asked: string;
+    readonly whoCanConnect: string | null;
+    readonly removed: boolean;
+    readonly line: string;
+  }>([
+    {
+      asked: "who can let them add it",
+      whoCanConnect: "Dana Reed",
+      removed: false,
+      line: "Dana Reed can let you add it to Slack.",
+    },
+    {
+      asked: "to ask a team admin about a bot removed in Slack",
+      whoCanConnect: null,
+      removed: true,
+      line: "Ask a team admin to let you add it to Slack.",
+    },
+  ])(
+    "tells a bot's owner without the right $asked at once, and ✕ only dismisses the request",
+    async ({ whoCanConnect, removed, line }) => {
+      const server = new SlackChatServer(NONE);
+      server.service = {
+        ...server.service,
+        canEdit: false,
+        whoCanConnect,
+        removed,
+        requestText: "Please connect Slack.",
+      };
+      mount(server, proposal("slack", ASKED, false), CONVERSATION);
+
+      await screen.findByText(line);
+      expect(button("Copy request").disabled).toBe(false);
+      expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
+      fireEvent.click(button("Cancel"));
+
+      await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+      expect(writes(server)).toEqual([]);
+      expect(
+        server.serviceRequests.filter(
+          ({ op }) => op === "chat-services.update",
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("closes a waiting bot's card on ✕ for an owner without the right, ending nothing", async () => {
+    const server = new SlackChatServer({
+      state: "waiting",
+      installKey: INSTALL_KEY,
+    });
+    server.service = {
+      ...server.service,
+      canEdit: false,
+      requestText: "Please approve.",
+      waiting: { for: "workspace", turnedDown: false },
+    };
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await screen.findByText("Waiting for approval");
+    expect(button("Copy request").disabled).toBe(false);
+    expect(
+      screen.queryByRole("button", { name: "Finish in Slack" }),
+    ).toBeNull();
+
+    fireEvent.click(button("Dismiss"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+    expect(writes(server)).toEqual([]);
+    expect(
+      server.serviceRequests.filter(({ op }) => op === "chat-services.update"),
+    ).toEqual([]);
+  });
+
   it("ends the wait in Slack and dismisses the request on ✕", async () => {
     const server = new SlackChatServer({
       state: "waiting",

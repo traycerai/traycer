@@ -1418,6 +1418,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         gitlabProjects: null,
         chatMentions: null,
         gitlabConnected: null,
+        canEdit: true,
       },
     });
     expect(sent[0]?.request.method).toBe("GET");
@@ -1426,6 +1427,16 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       BOT_QUERY,
     );
     expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("passes on that the asker may not change the connectors", async () => {
+    const { transport } = transportAnswering(
+      json(200, { mentions: [], canEdit: false }),
+    );
+
+    expect(
+      await call(transport, { op: "mentions.list", bot: BOT }),
+    ).toMatchObject({ kind: "ok", answer: { canEdit: false } });
   });
 
   it("carries the GitLab projects and known chat choices beside the choices", async () => {
@@ -1465,6 +1476,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         gitlabProjects,
         chatMentions: [chat],
         gitlabConnected: [connected],
+        canEdit: true,
       },
     });
   });

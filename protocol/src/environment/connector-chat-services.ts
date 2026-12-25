@@ -69,6 +69,11 @@ export const chatServiceSchema = lazySchema(() =>
      * have to be asked for (`needs_request`), or that is done (`requested`).
      */
     permissions: z.enum(["refused", "needs_request", "requested"]).nullable(),
+    /**
+     * True when the service's admin turned the new permissions down;
+     * `permissions` stays `needs_request`. Absent otherwise.
+     */
+    permissionsTurnedDown: z.boolean().optional(),
     /** The service holds back this workspace's messages since then. */
     pausedSince: z.string().datetime({ offset: true }).nullable(),
     /** Someone removed the bot in the service. */

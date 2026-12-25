@@ -188,6 +188,10 @@ export function useSlackRow(args: {
     setNoPage(null);
     chat.reset();
     const { app: currentApp, service: latestService } = latest.current;
+    if (latestService?.canEdit === false) {
+      slackApp.dismiss();
+      return true;
+    }
     if (
       currentApp !== undefined &&
       "installKey" in currentApp &&

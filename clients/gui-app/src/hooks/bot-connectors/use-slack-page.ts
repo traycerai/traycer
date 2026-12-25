@@ -4,6 +4,7 @@ import {
   connectorKey,
   returnActions,
   returnView,
+  subscribeReturns,
   type ReturnEnd,
   type ReturnView,
 } from "@/components/settings/environment/connector-return-broker";
@@ -100,16 +101,24 @@ export function useSlackPage(hostId: string, botChatId: string): SlackPage {
       (shown.current ?? environment) === environment &&
       pressed.cloud.onOriginSignIn() &&
       pressed.auth.currentAuthEra().identity === pressed.viewerId;
+    let stop = (): void => undefined;
     let told = false;
     const tell = (end: SlackPageEnd, cancelledHere: boolean): void => {
       if (told) return;
       told = true;
+      stop();
       if (end !== "attempt_failed")
         changeTripBots(environment, (bots) =>
           bots.filter((bot) => bot !== botChatId),
         );
       onEnd(end, cancelledHere);
     };
+    if (joins)
+      stop = subscribeReturns(() => {
+        if (!lifetime()) stop();
+        else if (returnView(key)?.state.kind === "failed")
+          tell("attempt_failed", false);
+      });
     void connectFromSettings({
       environmentId: environment,
       cloud: pressed.cloud,

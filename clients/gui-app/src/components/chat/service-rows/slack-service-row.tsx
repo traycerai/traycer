@@ -137,13 +137,16 @@ function connectedByOthers(service: ChatService): SlackRowState | null {
   return service.whoCanConnect === null ? null : needsConnection(service);
 }
 
-/** A card needs no press to say that somebody else has to connect Slack. */
+/** A card needs no press to say whom to ask before the bot can be added. */
 function stateInChat(
   { service, state }: SlackRow,
   look: ServiceRowProps["look"],
 ): SlackRowState | null {
   if (state !== null || look === "line") return state;
-  return service === null ? null : connectedByOthers(service);
+  if (service === null) return null;
+  return service.canEdit === false
+    ? needsConnection(service)
+    : connectedByOthers(service);
 }
 
 /** Nothing is under way: the row only waits for its first answer. */

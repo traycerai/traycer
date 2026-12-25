@@ -415,6 +415,14 @@ function service(): ChatService {
       requestText: "Please connect Slack.",
     };
   }
+  if (ASK_STATE === "let") {
+    return {
+      ...base,
+      canEdit: false,
+      whoCanConnect: "Dana Reed",
+      requestText: "Please let me change the connectors of Acme Team.",
+    };
+  }
   if (VIEW === "lines") return { ...base, removed: true };
   if (VIEW === "lines-permissions") {
     return { ...base, permissions: "needs_request" };

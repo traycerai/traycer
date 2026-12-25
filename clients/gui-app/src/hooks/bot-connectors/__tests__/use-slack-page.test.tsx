@@ -12,9 +12,15 @@ import {
 
 const slack = vi.hoisted<{
   readonly presses: ConnectorPress[];
+  readonly listeners: Set<() => void>;
   view: ReturnView | null;
   environmentId: string;
-}>(() => ({ presses: [], view: null, environmentId: "" }));
+}>(() => ({
+  presses: [],
+  listeners: new Set(),
+  view: null,
+  environmentId: "",
+}));
 
 // A press stays on its way: each test says how its trip goes.
 vi.mock("@/components/settings/environment/unified-connector-connect", () => ({
@@ -51,6 +57,12 @@ vi.mock(
       typeof import("@/components/settings/environment/connector-return-broker")
     >()),
     returnView: () => slack.view,
+    subscribeReturns: (listener: () => void) => {
+      slack.listeners.add(listener);
+      return () => {
+        slack.listeners.delete(listener);
+      };
+    },
   }),
 );
 
@@ -79,6 +91,7 @@ let environments = 0;
 
 beforeEach(() => {
   slack.presses.length = 0;
+  slack.listeners.clear();
   slack.view = null;
   // The trips' bots outlive a test, so each test has its own environment.
   environments += 1;
@@ -156,5 +169,24 @@ describe("useSlackPage", () => {
     page.rerender();
 
     expect(press.lifetime()).toBe(false);
+  });
+
+  it("tells a bot that joined an open trip when that trip fails", () => {
+    const first = bot("chat-1");
+    const second = bot("chat-2");
+    const onEnd = vi.fn();
+    open(first, () => undefined);
+    slack.view = OPEN_TRIP;
+    open(second, onEnd);
+    expect(slack.listeners.size).toBe(1);
+
+    slack.view = FAILED_TRIP;
+    act(() => {
+      for (const listener of [...slack.listeners]) listener();
+    });
+
+    expect(onEnd).toHaveBeenCalledExactlyOnceWith("attempt_failed", false);
+    expect(second.result.current.own).toBe(true);
+    expect(slack.listeners.size).toBe(0);
   });
 });
