@@ -59,6 +59,9 @@ export const CONNECTOR_LIST_COPY = {
   notLoggedIn: (address: string) => `Not logged in · ${address}`,
   off: (address: string | null) => withPlace("Off", address),
   unfinished: "Setup not finished",
+  /** Its sign-in ended there. Only a Reconnect brings it back. */
+  accessEnded: (name: string, place: string | null) =>
+    withPlace(`${name} ended the access`, place),
   opening: (name: string) => `Opening ${name}`,
   waiting: (name: string) => `Waiting for ${name}`,
   checking: (name: string) => `Checking ${name}`,
