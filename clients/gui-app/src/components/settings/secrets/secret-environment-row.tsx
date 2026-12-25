@@ -1,12 +1,12 @@
 import { isManagedGithubSecret } from "@/components/settings/secrets/listed-secrets";
 import {
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import type { UseMutationResult } from "@tanstack/react-query";
 import {
   Check,
   MoreHorizontal,
@@ -17,7 +17,10 @@ import {
 } from "lucide-react";
 import type { ListedSecret } from "@traycer-clients/shared/environment/configuration-secrets";
 import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  HostRpcError,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { SandboxSecretDelivery } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import { useSavedSecretComputers } from "@/components/settings/secrets/secret-computers";
@@ -62,11 +65,14 @@ import {
   type SecretAccessFields,
 } from "@/hooks/environment/team/use-environment-secret-access";
 import { useSecretMcpServerNames } from "@/hooks/environment/team/use-mcp-servers";
-import { useEnvironmentCloudOperation } from "@/hooks/environment/use-environment-cloud";
-import { useSecretsEnvironment } from "@/hooks/environment/use-environment-secrets-calls";
+import {
+  useSecretsEnvironment,
+  useSecretsOperationMutation,
+} from "@/hooks/environment/use-environment-secrets-calls";
 import { usePoolTierHostClient } from "@/hooks/host/use-pool-tier";
 import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
+import { settingsDetailsMutationKeys } from "@/lib/query-keys/settings-details-query-keys";
 import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-copy";
 import {
   SECRET_ACCESS_CONFLICT_MESSAGE,
@@ -82,7 +88,21 @@ import {
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 
-type RowPanel = null | "access" | "replace" | "delete";
+type RowPanelKind = "access" | "replace" | "delete";
+
+type RowPanel =
+  | null
+  | { readonly kind: "access" }
+  | { readonly kind: "replace" }
+  | { readonly kind: "delete"; readonly openId: number };
+
+function panelKindOf(panel: RowPanel): RowPanelKind | null {
+  return panel === null ? null : panel.kind;
+}
+
+function removeOpenIdOf(panel: RowPanel): number | null {
+  return panel !== null && panel.kind === "delete" ? panel.openId : null;
+}
 
 /** A row's box among the secrets selected to remove together. */
 export interface SecretRowSelection {
@@ -142,10 +162,8 @@ type SecretVersionsAnswer = ResponseOfMethod<
   "environment.secrets.versions"
 >;
 
-function currentVersionId(
-  answer: SecretVersionsAnswer | undefined,
-): string | null {
-  return answer?.versions.find((version) => version.current)?.versionId ?? null;
+function currentVersionId(answer: SecretVersionsAnswer): string | null {
+  return answer.versions.find((version) => version.current)?.versionId ?? null;
 }
 
 interface ReplaceTarget {
@@ -176,10 +194,43 @@ function refusedRowReplace(
   };
 }
 
+const REMOVE_VERSION_CHECK_FAILED = "Couldn't check the current version.";
+
+interface RemoveVersionCheckRequest {
+  readonly openId: number;
+  readonly secretId: string;
+  readonly environmentId: string | null;
+}
+
 type RemoveVersionRead =
   | { readonly kind: "checking" }
   | { readonly kind: "ready"; readonly versionId: string | null }
   | { readonly kind: "error"; readonly message: string };
+
+function removeVersionRead(
+  openId: number | null,
+  mutation: UseMutationResult<
+    string | null,
+    HostRpcError,
+    RemoveVersionCheckRequest
+  >,
+): RemoveVersionRead | null {
+  if (openId === null) return null;
+  if (mutation.variables?.openId !== openId) return { kind: "checking" };
+  if (mutation.status === "success") {
+    return { kind: "ready", versionId: mutation.data };
+  }
+  if (mutation.status === "error") {
+    return {
+      kind: "error",
+      message:
+        mutation.error.message.length > 0
+          ? mutation.error.message
+          : REMOVE_VERSION_CHECK_FAILED,
+    };
+  }
+  return { kind: "checking" };
+}
 
 function removeBlockedReason(read: RemoveVersionRead | null): string | null {
   if (read === null || read.kind === "checking") {
@@ -670,16 +721,7 @@ function KeyRow(props: {
   const [expanded, setExpanded] = useState(false);
   // Each accepted replace remounts the rotation status under the opened row.
   const [replacements, setReplacements] = useState(0);
-  const [removeVersion, setRemoveVersion] = useState<RemoveVersionRead | null>(
-    null,
-  );
   const removeOpenId = useRef(0);
-  useEffect(
-    () => () => {
-      removeOpenId.current += 1;
-    },
-    [],
-  );
   // The version Replace compares against, its last answer's line, and
   // whether that version is the one a stale answer named.
   const [replacing, setReplacing] = useState<ReplaceTarget>(NOT_REPLACING);
@@ -687,17 +729,35 @@ function KeyRow(props: {
   // A conflict remounts the editor, so it drafts from the server's limits.
   const [accessDrafts, setAccessDrafts] = useState(0);
   const write = useWriteSlot<"limits" | "replace" | "remove">();
-  const beginCloud = useEnvironmentCloudOperation();
+  const removeVersions = useSecretsOperationMutation<
+    string | null,
+    RemoveVersionCheckRequest
+  >({
+    mutationKey: settingsDetailsMutationKeys.secretVersionsRead(),
+    failedText: REMOVE_VERSION_CHECK_FAILED,
+    mutationFn: async (request, send) =>
+      currentVersionId(
+        await send("environment.secrets.versions", {
+          secretId: request.secretId,
+          environmentId: request.environmentId,
+        }),
+      ),
+  });
   const remove = useSecretRemove();
   const environment = useSecretsEnvironment(usePoolTierHostClient(row.client));
   const { environmentId } = environment;
   const accessSave = useEnvironmentSecretAccessSaveMutation(environmentId);
   const replace = useInlineSecretReplace(environmentId);
+  const panelKind = panelKindOf(panel);
+  const removeVersion = removeVersionRead(
+    removeOpenIdOf(panel),
+    removeVersions,
+  );
   // A fixed key's opened line names its connectors; Remove names them for both.
   const servers = useSecretMcpServerNames(
     environment,
     [secret.secretId],
-    [access.accessMode === "fixed", panel === "delete"].some(Boolean),
+    [access.accessMode === "fixed", panelKind === "delete"].some(Boolean),
   );
   const model = secretKeyRowModel({
     secret,
@@ -722,15 +782,14 @@ function KeyRow(props: {
   // shows the same field as its own error, so it opens clean and its error
   // closes with it.
   const closePanel = (): void => {
-    if (panel === "access") setAccessError(null);
+    if (panelKind === "access") setAccessError(null);
     setPanel(null);
-    removeOpenId.current += 1;
-    setRemoveVersion(null);
     setReplacing(NOT_REPLACING);
     remove.reset();
+    removeVersions.reset();
   };
 
-  const openPanel = (next: RowPanel): void => {
+  const openPanel = (next: Exclude<RowPanel, null>): void => {
     closePanel();
     setPanel(next);
     setExpanded(false);
@@ -739,41 +798,23 @@ function KeyRow(props: {
   /** Domain limits drafts from the access read's next answer, never an older one. */
   const openAccess = (): void => {
     row.onRefreshAccess();
-    openPanel("access");
+    openPanel({ kind: "access" });
     setAccessError(null);
   };
 
   /**
    * Remove confirms the value a fresh per-open versions read names current.
-   * Sent directly rather than through a disabled query so a revision-driven
-   * cancel/invalidate sweep cannot cancel and idle the open panel's check.
+   * Sent through a Query mutation rather than a disabled query so a
+   * revision-driven cancel/invalidate sweep cannot cancel and idle the check.
    */
   const openRemove = (): void => {
-    openPanel("delete");
     const openId = ++removeOpenId.current;
-    setRemoveVersion({ kind: "checking" });
-    void beginCloud()("environment.secrets.versions", {
+    openPanel({ kind: "delete", openId });
+    removeVersions.mutate({
+      openId,
       secretId: secret.secretId,
       environmentId,
-    }).then(
-      (answer) => {
-        if (removeOpenId.current !== openId) return;
-        setRemoveVersion({
-          kind: "ready",
-          versionId: currentVersionId(answer),
-        });
-      },
-      (error: unknown) => {
-        if (removeOpenId.current !== openId) return;
-        setRemoveVersion({
-          kind: "error",
-          message:
-            error instanceof Error && error.message.length > 0
-              ? error.message
-              : "Couldn't check the current version.",
-        });
-      },
-    );
+    });
   };
 
   /**
@@ -859,7 +900,7 @@ function KeyRow(props: {
 
   const onAction: Readonly<Record<SecretKeyRowAction, () => void>> = {
     replace: () => {
-      openPanel("replace");
+      openPanel({ kind: "replace" });
       setReplacing({
         versionId: secret.currentVersionId,
         problem: null,
@@ -942,7 +983,7 @@ function KeyRow(props: {
           secret={secret}
         />
       ) : null}
-      {panel === "access" ? (
+      {panelKind === "access" ? (
         <SecretsListRowUnder testId="secret-row-access-panel" panel>
           <NotRemovedLine selection={row.selection} overPanel />
           <SecretInlineAccessEditor
@@ -961,7 +1002,7 @@ function KeyRow(props: {
           />
         </SecretsListRowUnder>
       ) : null}
-      {panel === "replace" ? (
+      {panelKind === "replace" ? (
         <SecretsListRowUnder testId="secret-row-replace-panel" panel>
           <RetryRefusal error={accessError} />
           <NotRemovedLine selection={row.selection} overPanel />
@@ -999,7 +1040,7 @@ function KeyRow(props: {
           />
         </SecretsListRowUnder>
       ) : null}
-      {panel === "delete" ? (
+      {panelKind === "delete" ? (
         <SecretsListRowUnder testId="secret-row-delete-panel" panel>
           <RetryRefusal error={accessError} />
           <NotRemovedLine selection={row.selection} overPanel />
