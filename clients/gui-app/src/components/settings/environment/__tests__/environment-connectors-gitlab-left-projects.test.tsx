@@ -16,6 +16,7 @@ import {
   mountGitlab,
   openPage,
   projectsAnswer,
+  startOutage,
 } from "./environment-connectors-gitlab-projects-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
 
@@ -123,6 +124,27 @@ describe("the GitLab projects that are not connected", () => {
 
     await waitFor(() => expect(names(window)).toEqual(["acme/a", "acme/b"]));
     expect(asked(harness)).toEqual(["page=1", "page=2"]);
+  });
+
+  it("keeps the window and the first page's names when an outage hits the next page", async () => {
+    measureLists(1_000);
+    const { harness, window } = await openLeft({
+      "page=1": page(["acme/a"], true),
+      "page=2": page(["acme/b"], false),
+    });
+    await waitFor(() => expect(names(window)).toEqual(["acme/a"]));
+    const outage = await startOutage(harness, `GET ${LEFT_PATH}`);
+    const list = within(window).getByRole("list");
+
+    list.scrollTop = 800;
+    fireEvent.scroll(list);
+    await outage.over();
+
+    expect(screen.getByRole("dialog", { name: TITLE })).toBe(window);
+    expect(names(window)).toEqual(["acme/a"]);
+    expect(
+      within(window).getByText("Couldn’t load your projects."),
+    ).toBeTruthy();
   });
 
   it("searches them on the server once typing rests", async () => {
