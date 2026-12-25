@@ -85,7 +85,10 @@ import {
   subagentOpenInitializedScopes,
   useSubagentOpenStore,
 } from "@/stores/chats/subagent-open-store";
-import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import {
+  tileWithUnsentWords,
+  useAnchoredDraftStore,
+} from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
@@ -5204,6 +5207,26 @@ useEpicCanvasStore.subscribe((state) => {
     });
   }
 });
+
+/**
+ * A preview gives its place to the next one opened, and a comment half written
+ * in it would go too. So a tab that was written in stays, like one that was
+ * double-clicked.
+ */
+function keepTileWithUnsentWords(epicId: string): void {
+  const written = tileWithUnsentWords(epicId);
+  if (written === null) return;
+  const { canvasByTabId, promotePreviewInTab } = useEpicCanvasStore.getState();
+  for (const [tabId, canvas] of Object.entries(canvasByTabId)) {
+    const pane = collectPanes(canvas?.root ?? null).find(
+      (candidate) => candidate.previewTabId === written,
+    );
+    if (pane !== undefined) promotePreviewInTab(tabId, pane.id);
+  }
+}
+useAnchoredDraftStore.subscribe(({ byEpicId }) =>
+  Object.keys(byEpicId).forEach(keepTileWithUnsentWords),
+);
 
 export {
   pendingTitleVisible,

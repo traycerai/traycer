@@ -956,6 +956,11 @@ function RailCommentsSidebar(): ReactNode {
   );
 }
 
+// `?twoPanes` shows the canvas twice, side by side, as a split task does.
+const PANE_TILES = new URLSearchParams(window.location.search).has("twoPanes")
+  ? ["play-tile", "play-tile-second"]
+  : ["play-tile"];
+
 export function CanvasPlayFixture(): ReactNode {
   // The surface shows the store's artifact, so a rewritten file reaches it.
   const shown = useStore(
@@ -965,23 +970,25 @@ export function CanvasPlayFixture(): ReactNode {
   return (
     <div style={{ width: "100vw", height: "100vh", display: "flex" }}>
       <RailCommentsSidebar />
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <CanvasSelectionProvider
-          draftOwner="play-tile"
-          epicId={EPIC_ID}
-          artifactId={ARTIFACT_ID}
-          artifactTitle={artifact.title}
-          artifactType="canvas"
-          hostId={HOST_ID}
-          viewTabId={VIEW_TAB_ID}
-        >
-          <CanvasArtifactSurface
+      {PANE_TILES.map((tile) => (
+        <div key={tile} data-fixture-pane style={{ flex: 1, minWidth: 0 }}>
+          <CanvasSelectionProvider
+            draftOwner={tile}
             epicId={EPIC_ID}
             artifactId={ARTIFACT_ID}
-            artifact={shown}
-          />
-        </CanvasSelectionProvider>
-      </div>
+            artifactTitle={artifact.title}
+            artifactType="canvas"
+            hostId={HOST_ID}
+            viewTabId={VIEW_TAB_ID}
+          >
+            <CanvasArtifactSurface
+              epicId={EPIC_ID}
+              artifactId={ARTIFACT_ID}
+              artifact={shown}
+            />
+          </CanvasSelectionProvider>
+        </div>
+      ))}
     </div>
   );
 }

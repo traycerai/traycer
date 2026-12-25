@@ -196,6 +196,7 @@ function popoverTree(
           artifactId={ARTIFACT_ID}
           tileId={TILE_ID}
           hostClient={hostClient}
+          isOnPage={() => false}
           onCreated={() => undefined}
           onClosed={onClosed}
           sendToChat={sendToChat}

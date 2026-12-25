@@ -30,6 +30,19 @@ export function getActiveTileOwner(): ActiveTileOwner | null {
   return useTileFindStore.getState().activeOwner;
 }
 
+/**
+ * Whether an Escape is for the views in that tile. The views in every pane of a
+ * split task hear the key.
+ */
+export function takesEscape(tileInstanceId: string | null): boolean {
+  const active = getActiveTileOwner();
+  return (
+    tileInstanceId === null ||
+    active === null ||
+    active.tileInstanceId === tileInstanceId
+  );
+}
+
 /** Whether that tile is `tileInstanceId`, followed as another takes over. */
 export function useIsActiveTileOwner(tileInstanceId: string | null): boolean {
   return useTileFindStore(

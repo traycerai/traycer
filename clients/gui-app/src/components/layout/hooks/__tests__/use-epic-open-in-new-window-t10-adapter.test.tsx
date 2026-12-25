@@ -84,6 +84,7 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -428,7 +429,50 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     clearDesktopTabsPersistence();
     __getOpenEpicRegistryForTests().disposeAll();
     resetTabStructuralLockForTesting();
+    useAnchoredDraftStore.getState().clearDrafts();
     vi.restoreAllMocks();
+  });
+
+  it("asks before moving a half-written comment's task to a new window, and moves nothing on Cancel", async () => {
+    seedPairedSplit();
+    useEpicCanvasStore.getState().openTileInTab(MOVING.id, SPEC_A);
+    useAnchoredDraftStore.getState().setDraft("epic-moving", {
+      draftId: "draft-1",
+      tileId: SPEC_A.instanceId,
+      artifactId: SPEC_A.id,
+      artifactType: "file",
+      anchor: { kind: "artifact" },
+      quotedText: "",
+      rect: { x: 10, y: 10, width: 100, height: 20 },
+      selection: null,
+      retargeted: false,
+      content: { type: "doc", content: [{ type: "text", text: "half" }] },
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const windows = createControllableWindowsBridge();
+    setDesktopEpicOwnershipBridge(windows.bridge);
+    renderFlow(MOVING_ROUTE);
+    await flush();
+    const request = () =>
+      act(() => {
+        flowRef?.requestOpenInNewWindow({
+          epicId: "epic-moving",
+          tabId: MOVING.id,
+          title: "Moving",
+        });
+      });
+
+    request();
+    await flush();
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(windows.openInNewWindowCalls).toEqual([]);
+
+    confirm.mockReturnValue(true);
+    request();
+    await flush();
+
+    expect(windows.openInNewWindowCalls).toHaveLength(1);
   });
 
   it("never separates a tab that is only pending or queued behind the unsynced-edit gate", async () => {

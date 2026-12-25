@@ -10,6 +10,7 @@ import {
   existingEpicTabIntent,
   navigateToTabIntent,
 } from "@/lib/tab-navigation";
+import { mayCloseTaskTab } from "@/lib/canvas/may-close-tiles";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { getDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import {
@@ -237,6 +238,8 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
   const requestOpenInNewWindow = useCallback(
     (request: EpicNewWindowRequest) => {
       if (getDesktopEpicOwnershipBridge() === null) return;
+      // The new window does not get what this one has not sent.
+      if (!mayCloseTaskTab(request.tabId)) return;
       if (epicHasUnsyncedEdits(request.epicId)) {
         setPendingMove(request);
         return;

@@ -2,6 +2,7 @@ import { finishCanvasTyping } from "@/components/canvas-artifact/finish-canvas-t
 import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
 import { assistantTabsOf } from "@/stores/tabs/assistant-tabs";
 import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import { mayCloseTaskTab } from "@/lib/canvas/may-close-tiles";
 import { batchHeaderTabRecovery } from "@/lib/tab-recovery/history";
 import { useCallback, useMemo } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -51,7 +52,7 @@ export function useCloseTabFlow(): CloseTabFlow {
         return;
       }
       finishCanvasTyping(document);
-      if (isTabCloseLocked(tab)) return;
+      if (isTabCloseLocked(tab) || !mayCloseHeaderTab(tab)) return;
       const captured = picker.capture(tab);
       closeTab(tab);
       if (tab.kind === "epic") {
@@ -201,6 +202,7 @@ function useCloseTabsInBulk(): (
     (candidates, pending, layout, afterClose) => {
       finishCanvasTyping(document);
       const closing = candidates.filter((tab) => !isTabCloseLocked(tab));
+      if (!closing.every(mayCloseHeaderTab)) return;
       batchHeaderTabRecovery(() => {
         for (const other of closing) {
           closeTab(other);
@@ -217,6 +219,10 @@ function useCloseTabsInBulk(): (
     },
     [closeTab],
   );
+}
+
+function mayCloseHeaderTab(tab: HeaderTab): boolean {
+  return tab.kind !== "epic" || mayCloseTaskTab(tab.id);
 }
 
 function isOnlyBlankStartPage(tab: HeaderTab): boolean {

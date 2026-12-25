@@ -14,6 +14,7 @@ import {
   useAnchoredDraftStore,
   takeDraftTurn,
   yieldOpenDraft,
+  type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
 import {
   followInsertedIds,
@@ -32,7 +33,7 @@ import {
 import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
-import { getActiveTileOwner } from "@/stores/active-tile-owner";
+import { takesEscape } from "@/stores/active-tile-owner";
 import type { CanvasSelection } from "./canvas-selection-store";
 import {
   use,
@@ -89,16 +90,30 @@ import {
 const focusedSelectionOwners = new Map<symbol, string | null>();
 
 /**
- * Whether an Escape is for the views in that tile. The views in every pane of a
- * split task hear the key.
+ * What a comment goes on, or a press lets go of it: the boards and the canvas
+ * around them, or an html page. The controls beside and over it are not.
  */
-function takesEscape(tileInstanceId: string | null): boolean {
-  const active = getActiveTileOwner();
-  return (
-    tileInstanceId === null ||
-    active === null ||
-    active.tileInstanceId === tileInstanceId
-  );
+const PAGE = "iframe, .react-flow, [data-canvas-drawing-layer]";
+
+/**
+ * The element a comment is on, on the page as this view now shows it. `null`
+ * for a drawn item, which draws its own outline, and where another element can
+ * stand in its place since: only an element's own id outlasts a change made by
+ * someone else.
+ */
+function commentedElement(
+  { artifactId, selection }: AnchoredCommentDraft,
+  view: {
+    readonly artifactId: string;
+    readonly registry: CanvasFrameRegistry;
+  },
+): CanvasSelection | null {
+  if (selection === null || selection.element.tid !== null) return selection;
+  const shown =
+    artifactId === view.artifactId
+      ? view.registry.get(selection.boardPath).sha256
+      : null;
+  return followInsertedIds(selection, shown);
 }
 
 /**
@@ -147,6 +162,7 @@ export function CanvasSelectionProvider(
     [props.draftOwner, props.commentCardId],
   );
   const parent = useContext(CanvasFrameEventsContext);
+  const root = useRef<HTMLDivElement | null>(null);
   /** The tile this view is in. A split task shows several at once. */
   const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
   const [registry] = useState(() => new CanvasFrameRegistry());
@@ -332,8 +348,7 @@ export function CanvasSelectionProvider(
         useCanvasSelectionStore
           .getState()
           .completePick(selectionOwner, generation, selection);
-        const openBefore =
-          useAnchoredDraftStore.getState().byEpicId[epicId]?.draftId;
+        const openBefore = useAnchoredDraftStore.getState().byEpicId[epicId];
         if (
           selection !== null &&
           registry.view?.tool === "comment" &&
@@ -344,23 +359,25 @@ export function CanvasSelectionProvider(
             // open already, as for the same element, does not take it back.
             // The page can answer late, once the keyboard is wanted elsewhere.
             const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
-            if (!ownsAnchoredDraft(draft, owner)) return;
-            if (isLastAct()) focusOpenDraft(epicId);
-            // The reader kept the comment they had open. A phone's box is not
-            // beside what it is about, so there the outline goes back to it.
+            if (draft === undefined) return;
+            if (ownsAnchoredDraft(draft, owner) && isLastAct())
+              focusOpenDraft(epicId);
+            // The reader kept the comment they had open, so the outline goes
+            // back to what that one is on.
             if (
-              docked &&
-              isLastPick() &&
-              draft.draftId === openBefore &&
-              draft.selection !== null &&
-              (draft.selection.boardPath !== selection.boardPath ||
-                !sameCanvasElement(draft.selection.element, selection.element))
+              !isLastPick() ||
+              draft.draftId !== openBefore?.draftId ||
+              draft.selection !== openBefore.selection
             )
-              useCanvasSelectionStore.getState().select(draft.selection);
+              return;
+            const commented = commentedElement(draft, { artifactId, registry });
+            const selected = useCanvasSelectionStore.getState();
+            if (commented === null) selected.clear();
+            else selected.select(commented);
           });
       });
     },
-    [artifactId, registry, selectionOwner, openComment, epicId, owner, docked],
+    [artifactId, registry, selectionOwner, openComment, epicId, owner],
   );
   const retire = useCallback(
     (path: string): void => {
@@ -531,6 +548,10 @@ export function CanvasSelectionProvider(
           artifactId={artifactId}
           {...owner}
           hostClient={hostClient}
+          isOnPage={(target) =>
+            root.current?.contains(target) === true &&
+            target.closest(PAGE) !== null
+          }
           onCreated={() => undefined}
           onClosed={() => {
             // On a phone the box is not beside the element, so an outline
@@ -855,7 +876,6 @@ export function CanvasSelectionProvider(
         void registry.get(previousPath).bridge?.setTextSelectionTarget(null);
     };
   }, [artifactId, registry]);
-  const root = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const escape = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented || !paneFocused)
