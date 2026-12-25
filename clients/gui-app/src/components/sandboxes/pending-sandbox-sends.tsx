@@ -104,6 +104,7 @@ import {
   deliverOpeningSend,
   followOpeningSends,
 } from "@/lib/sandboxes/opening-send-delivery";
+import { followTypedCopies } from "@/lib/sandboxes/opening-typed-copy";
 import { followStartPageOpenings } from "@/lib/sandboxes/start-page-opening";
 import { afterOpeningComposed } from "@/lib/sandboxes/opening-tile-place";
 import {
@@ -638,6 +639,7 @@ export function PendingSandboxSendsDriver(): ReactNode {
   );
   useEffect(followOpeningSends, []);
   useEffect(followStartPageOpenings, []);
+  useEffect(followTypedCopies, []);
   const openingTaskIds = useOpeningSendStore(
     useShallow((state) => [
       ...new Set(Object.values(state.byChatId).map(({ epicId }) => epicId)),
