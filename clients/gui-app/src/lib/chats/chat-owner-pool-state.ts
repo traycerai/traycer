@@ -5,8 +5,10 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import {
   isMachineHostDirectoryEntry,
+  isPersonalSandboxHostDirectoryEntry,
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   hasReadyRemoteSession,
@@ -15,6 +17,7 @@ import {
 import { useHostBinding } from "@/lib/host";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useListedSandboxStatesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
 
 export type ChatOwnerPoolState =
   | "legacy"
@@ -23,13 +26,22 @@ export type ChatOwnerPoolState =
   | "ready"
   | "holding";
 
-function ownerPoolState(args: {
+interface OwnerHostFacts {
   readonly entry: HostDirectoryEntry | null;
   readonly lease: HostLeaseSnapshot | null;
   readonly discovered: boolean;
   readonly poolOpen: boolean;
-}): ChatOwnerPoolState {
-  const { entry, lease, discovered, poolOpen } = args;
+}
+
+function ownerPoolState(facts: OwnerHostFacts): ChatOwnerPoolState {
+  const { entry, lease, discovered, poolOpen } = facts;
+  if (entry !== null && isPersonalSandboxHostDirectoryEntry(entry)) {
+    const listed = useListedSandboxStatesStore.getState().byHostId;
+    return personalSandboxPoolState(facts, {
+      state: listed?.[entry.hostId] ?? entry.sandbox.state,
+      hasSession: hasReadyRemoteSession(entry.hostId),
+    });
+  }
   if (entry !== null && !isMachineHostDirectoryEntry(entry)) {
     return "legacy";
   }
@@ -40,6 +52,22 @@ function ownerPoolState(args: {
   if (lease?.status === "ready") return "ready";
   if (poolOpen && lease?.status === "connecting") return "connecting";
   return "holding";
+}
+
+/**
+ * A sandbox with a session serves its chats in every state. Without one only an
+ * awake one may still come: a dead lease can be left over from its sleep.
+ */
+function personalSandboxPoolState(
+  { lease, poolOpen }: OwnerHostFacts,
+  sandbox: {
+    readonly state: HostSandboxState | null;
+    readonly hasSession: boolean;
+  },
+): ChatOwnerPoolState {
+  if (sandbox.hasSession) return "ready";
+  if (sandbox.state !== "awake" || lease?.status === "dead") return "offline";
+  return poolOpen ? "connecting" : "holding";
 }
 
 function eligibleOwnerHost(hostId: string | null): string | null {
@@ -54,7 +82,10 @@ function discoverySucceeded(directory: HostDirectoryService | null): boolean {
   );
 }
 
-/** The authority's lease can move a published machine chat without a witness update. */
+/**
+ * The owner's lease, and a personal sandbox's state, can move a published chat
+ * without a witness update.
+ */
 export function useChatOwnerPoolState(
   hostId: string | null,
 ): ChatOwnerPoolState {
@@ -66,9 +97,12 @@ export function useChatOwnerPoolState(
       const stopListeningToAuthority =
         useSelectionAuthorityStore.subscribe(listener);
       const stopListeningToSessions = subscribeRemoteSessionReadiness(listener);
+      const stopListeningToSandboxes =
+        useListedSandboxStatesStore.subscribe(listener);
       const directorySubscription = directory?.onChange(listener);
       return () => {
         directorySubscription?.dispose();
+        stopListeningToSandboxes();
         stopListeningToSessions();
         stopListeningToAuthority();
       };

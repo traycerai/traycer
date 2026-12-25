@@ -23,9 +23,11 @@ import {
   showErrorNoticeToast,
 } from "@/lib/toast/chat-error-notice-toast";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { displacedRestorationNotice } from "@/stores/chats/chat-queue-reconciler";
 import type { PendingUserMessage } from "@/stores/chats/chat-session-store";
 import { giveBackToComposer } from "@/stores/composer/composer-draft-store";
+import { useKeptPicksStore } from "@/stores/composer/kept-picks-store";
 
 /** A message held until the chat's host holds the chat again. */
 export interface ParkedEvictedSend {
@@ -236,6 +238,13 @@ export function useEvictedChatSend(input: {
   }, [replaceParked]);
 
   const hasParked = parked.length > 0;
+  const userId = useAuthStore((state) => state.profile?.userId ?? null);
+  useEffect(() => {
+    if (!hasParked) return;
+    return useKeptPicksStore
+      .getState()
+      .park({ userId, epicId, chatId, hostId });
+  }, [hasParked, userId, epicId, chatId, hostId]);
   useEffect(() => {
     if (!hasParked || auth === null) return;
     const unsubscribe = auth

@@ -37,6 +37,10 @@ export function useWorkItemsListQuery(input: {
       labels: labels === null ? null : [...labels],
       limit,
       cursor: null,
+      basis: "updated" as const,
+      state: null,
+      producerAgentId: null,
+      search: null,
     }),
     [epicId, windowDays, kinds, labels, limit],
   );

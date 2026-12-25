@@ -1,3 +1,4 @@
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
@@ -234,13 +235,12 @@ describe("a file edit that became a permission request", () => {
         ...makeMessage(1, "assistant"),
         segments: [...segments],
       };
-      return buildChatFindRows([message], "tile", new Set(), {
-        hideReasoning: false,
-        queuePauseReasonProtocolSupported: null,
-        splitLongTurns: true,
-        drawnReplyQuote: null,
-        isBotConversationRow: () => false,
-      })
+      return buildChatFindRows(
+        [message],
+        "tile",
+        new Set(),
+        PLAIN_FIND_RENDERING,
+      )
         .flatMap((row) => row.units.map((unit) => unit.text))
         .join("\n");
     };

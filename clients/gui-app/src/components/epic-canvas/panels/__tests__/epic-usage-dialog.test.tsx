@@ -21,6 +21,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   DEFAULT_FACTORY_DASHBOARD_WIDGETS,
+  factoryDashboardV2FromV1,
   type FactoryDashboardConfig,
   type FactoryMetricResult,
   type FactoryWidget,
@@ -723,7 +724,15 @@ describe("<EpicUsageDialog />", () => {
         kind: "task",
         version: input.version,
         inherited: [...DEFAULT_FACTORY_DASHBOARD_WIDGETS],
-        overrides: { widgets: {} },
+        overrides: {
+          widgets: Object.fromEntries(
+            input.widgets
+              .filter((widget) =>
+                input.overriddenWidgetIds.includes(widget.widgetId),
+              )
+              .map((widget) => [widget.widgetId, widget]),
+          ),
+        },
         effective: [...input.widgets],
         overriddenWidgetIds: [...input.overriddenWidgetIds],
       };
@@ -825,18 +834,16 @@ describe("<EpicUsageDialog />", () => {
       const items = vi.fn((_request: unknown) => ({
         items: [],
         nextCursor: null,
+        counts: null,
       }));
-      const reset = vi.fn(
-        (
-          _request: ResetRequest,
-        ): { outcome: "applied"; dashboard: FactoryDashboardConfig } => ({
-          outcome: "applied",
-          dashboard: DEFAULT_CONFIG,
-        }),
-      );
+      const reset = vi.fn((_request: ResetRequest) => ({
+        outcome: "applied" as const,
+        refusal: null,
+        dashboard: factoryDashboardV2FromV1(DEFAULT_CONFIG),
+      }));
       factory.handlers = {
         "host.factory.metrics": metrics,
-        "host.factory.dashboard.get": config,
+        "host.factory.dashboard.get": () => factoryDashboardV2FromV1(config()),
         "host.factory.dashboard.reset": reset,
         "host.work.items.list": items,
       };
@@ -936,6 +943,7 @@ describe("<EpicUsageDialog />", () => {
             historyEntry(3, "iterate", "revising", "epic-2"),
           ],
           historyTotal: 340,
+          reports: null,
         });
       }
 
@@ -954,6 +962,7 @@ describe("<EpicUsageDialog />", () => {
           occurredAt: aug(version),
           iterationCounted: false,
           ref: null,
+          actorAgentId: null,
         };
       }
 
@@ -974,6 +983,7 @@ describe("<EpicUsageDialog />", () => {
         const list = vi.fn(() => ({
           items: [...input.recent],
           nextCursor: null,
+          counts: null,
         }));
         factory.handlers = {
           ...factory.handlers,
@@ -1468,7 +1478,11 @@ describe("<EpicUsageDialog />", () => {
         "host.factory.dashboard.reset": (request) => {
           reset(request);
           current = DEFAULT_CONFIG;
-          return { outcome: "applied", dashboard: DEFAULT_CONFIG };
+          return {
+            outcome: "applied",
+            refusal: null,
+            dashboard: factoryDashboardV2FromV1(DEFAULT_CONFIG),
+          };
         },
       };
       renderSurface("dashboard", usageSummaryResponse, undefined);
@@ -1481,7 +1495,8 @@ describe("<EpicUsageDialog />", () => {
       const request = firstArgAt(reset.mock.calls, 0);
       expect(request).toMatchObject({
         epicId: "epic-1",
-        expectedVersion: 7,
+        versions: { layout: null, tabs: { work: 7 } },
+        tabId: "work",
         widgetIds: null,
       });
       expect(request.operationId.length).toBeGreaterThan(0);
