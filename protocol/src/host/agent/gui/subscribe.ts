@@ -9,8 +9,8 @@ import {
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
-  CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -138,7 +138,6 @@ import {
   restoreResultEntrySchema,
   restoreStartedManifestSchema,
 } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
-import { connectorChangeStampSchema } from "@traycer/protocol/persistence/epic/connector-proposal";
 import {
   agentFailureSchema,
   chatRequestFieldValueSchema,
@@ -147,6 +146,10 @@ import {
   diffSourceSchema,
   fileEditReasonSchema,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  chatRequestChangeSchema,
+  chatRequestListeningSchema,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   chatQueueSteerModeSchema,
   runtimeApprovalDecisionSchema,
@@ -200,8 +203,8 @@ import {
   openRuntimeEventSchemaPreNextSteps,
   openRuntimeEventSchemaPreSkillChange,
   openRuntimeEventSchemaPreTriggerProposal,
-  openRuntimeEventSchemaPreConnectorLine,
   openRuntimeEventSchemaPreDeferredTriggerProposal,
+  openRuntimeEventSchemaPreOutsideConversations,
   openRuntimeEventSchemaPreSandboxSetupProposal,
   openRuntimeEventSchemaPreSandbox,
   openRuntimeEventSchemaPreNotApplied,
@@ -264,8 +267,8 @@ import {
   openChatRangeResponseSchemaPreNextSteps,
   openChatRangeResponseSchemaPreSkillChange,
   openChatRangeResponseSchemaPreTriggerProposal,
-  openChatRangeResponseSchemaPreConnectorLine,
   openChatRangeResponseSchemaPreDeferredTriggerProposal,
+  openChatRangeResponseSchemaPreOutsideConversations,
   openChatRangeResponseSchemaPreCodexGoal,
   openChatRangeResponseSchemaPreRemoteShell,
   openChatRangeResponseSchemaPreQuotedPerson,
@@ -292,8 +295,8 @@ import {
   openChatTranscriptWindowSchemaPreNextSteps,
   openChatTranscriptWindowSchemaPreSkillChange,
   openChatTranscriptWindowSchemaPreTriggerProposal,
-  openChatTranscriptWindowSchemaPreConnectorLine,
   openChatTranscriptWindowSchemaPreDeferredTriggerProposal,
+  openChatTranscriptWindowSchemaPreOutsideConversations,
   openChatTranscriptWindowSchemaPreCodexGoal,
   openChatTranscriptWindowSchemaPreRemoteShell,
   openChatTranscriptWindowSchemaPreQuotedPerson,
@@ -2247,8 +2250,7 @@ const chatRequestFields = {
  * - permission: the approval card the prompt raised, as `approvalRequested`
  *   or `fileEditApprovalRequested` carry it, and the scopes it may be allowed
  *   for. `linkedRequestId` is the earlier request a retry that did not match
- *   its approval follows. `change` is what it changes in a connected service
- *   (`chat.subscribe@1.71`), for a card that asks about that alone.
+ *   its approval follows.
  * - secret: the environment variable the agent asked the person to save.
  */
 export const chatRequestSchema = lazySchema(() =>
@@ -2274,7 +2276,10 @@ export const chatRequestSchema = lazySchema(() =>
         ]),
         allowScopes: z.array(z.enum(["once", "chat", "always"])),
         linkedRequestId: z.string().nullable(),
-        change: connectorChangeStampSchema,
+        /** A change in a service. The card draws its words, not the approval's. */
+        change: chatRequestChangeSchema.optional().catch(undefined),
+        /** More to hear in a place. The card draws it, not the approval. */
+        listening: chatRequestListeningSchema.optional().catch(undefined),
       }),
     }),
     z.object({
@@ -10448,7 +10453,7 @@ const openChatSubscribeWindowedServerFrameSchemaV168 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
-        tail: openChatTranscriptWindowSchemaPreConnectorLine,
+        tail: openChatTranscriptWindowSchemaPreOutsideConversations,
         ...pendingRequestsFields,
         ...accessPublicationFieldsRequiredV163,
         ...historyFieldsV164,
@@ -10460,8 +10465,8 @@ const openChatSubscribeWindowedServerFrameSchemaV168 = lazySchema(() =>
         chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
           activeTurnFieldsV165,
         ),
-      range: openChatRangeResponseSchemaPreConnectorLine,
-      runtimeEvent: openRuntimeEventSchemaPreConnectorLine,
+      range: openChatRangeResponseSchemaPreOutsideConversations,
+      runtimeEvent: openRuntimeEventSchemaPreOutsideConversations,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV168,
@@ -10485,7 +10490,7 @@ const openChatSubscribeWindowedServerFrameSchemaV169 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
-        tail: openChatTranscriptWindowSchemaPreConnectorLine,
+        tail: openChatTranscriptWindowSchemaPreOutsideConversations,
         ...pendingRequestsFields,
         ...accessPublicationFieldsRequiredV163,
         ...historyFieldsV164,
@@ -10498,8 +10503,8 @@ const openChatSubscribeWindowedServerFrameSchemaV169 = lazySchema(() =>
         chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
           activeTurnFieldsV165,
         ),
-      range: openChatRangeResponseSchemaPreConnectorLine,
-      runtimeEvent: openRuntimeEventSchemaPreConnectorLine,
+      range: openChatRangeResponseSchemaPreOutsideConversations,
+      runtimeEvent: openRuntimeEventSchemaPreOutsideConversations,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV168,
@@ -10523,7 +10528,7 @@ const openChatSubscribeWindowedServerFrameSchemaV170 = lazySchema(() =>
     ...composeOpenChatWindowedServerFrameSchema({
       snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
         ...accountWaitFieldsV146,
-        tail: openChatTranscriptWindowSchemaPreConnectorLine,
+        tail: openChatTranscriptWindowSchemaPreOutsideConversations,
         ...pendingRequestsFields,
         ...accessPublicationFieldsRequiredV163,
         ...historyFieldsV164,
@@ -10537,8 +10542,8 @@ const openChatSubscribeWindowedServerFrameSchemaV170 = lazySchema(() =>
         chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
           activeTurnFieldsV165,
         ),
-      range: openChatRangeResponseSchemaPreConnectorLine,
-      runtimeEvent: openRuntimeEventSchemaPreConnectorLine,
+      range: openChatRangeResponseSchemaPreOutsideConversations,
+      runtimeEvent: openRuntimeEventSchemaPreOutsideConversations,
       managedCommandsChanged:
         chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
       common: chatSubscribeCommonServerFrameSchemasOpenHarnessV170,
@@ -10556,7 +10561,7 @@ const openChatSubscribeWindowedServerFrameSchemaV170 = lazySchema(() =>
   ]),
 );
 
-/** The open server frame `chat.subscribe@1.71` ships: 1.70's frames with `connectorLine` and `answersEvent` on rows and completions, and `connector_line.stamped`. */
+/** The open server frame `chat.subscribe@1.71` ships: 1.70's frames, whose tool calls carry a post, a quiet line and the message they answer. */
 const openChatSubscribeWindowedServerFrameSchemaV171 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
@@ -11469,24 +11474,20 @@ export const chatSubscribeV170 = defineStreamRpcContract({
 });
 
 /**
- * 1.71: what a bot's connectors do, in its chat. A tool call or an approval
- * says how it changed a connector (`connectorLine`), also after its request
- * settled (`connector_line.stamped`), and a bot's message names the event it
- * answers (`answersEvent`). An outside message says what its event is about
- * (`event`, `deliveryId`), a permission request which change it asks for
- * (`change`), and a trigger proposal who gets the events and why a person has
- * to answer (`to`, `heldBecause`). The open request and the client frames are
- * 1.70's.
+ * 1.71: conversations outside Traycer in a bot's own chat. A tool call carries
+ * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
+ * message it answers (`answersEvent`), which a text and a question carry too.
+ * The open request and the client frames are 1.70's.
  *
- * `1.70` and every older line are sent rows and completions without the two
- * stamps, and no `connector_line.stamped` (`CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR`).
- * Their readers drop the other fields.
+ * `1.70` and every older line are sent the blocks without the three keys
+ * (`CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR`). What else 1.71 names sits on
+ * objects those lines read while dropping the keys they do not know.
  */
 export const chatSubscribeV171 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: {
     major: 1,
-    minor: CHAT_SUBSCRIBE_CONNECTOR_LINE_MINOR,
+    minor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   } as const,
   openRequestSchema: chatSubscribeV170.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV171,

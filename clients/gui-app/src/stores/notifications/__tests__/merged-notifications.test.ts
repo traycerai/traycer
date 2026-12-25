@@ -364,6 +364,37 @@ describe("merged notifications feed", () => {
     });
   });
 
+  it("opens the bot's own chat from a bot.service row", () => {
+    const entry: HostNotificationFeedEntry = {
+      id: "notification-bot-service",
+      updatedAt: 10,
+      readAt: null,
+      kind: "bot.service",
+      sourceRef: null,
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "bot_service",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        chatTitle: "Triage bot",
+        taskTitle: "Checkout",
+        service: "slack",
+        cause: "credits",
+        account: null,
+      },
+    };
+
+    expect(rowFromHostEntry(entry).payload).toEqual({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
+    });
+  });
+
   it("labels a paused completed chat row and keeps its Done navigation", () => {
     const row = rowFromHostEntry({
       id: "agent.stopped:chat-1",

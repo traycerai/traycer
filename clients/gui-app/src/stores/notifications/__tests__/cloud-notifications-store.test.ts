@@ -833,6 +833,62 @@ describe("cloud notifications store", () => {
     close();
   });
 
+  it("keeps a snapshot's bot.service row without reconnecting", () => {
+    const client = new ControlledWsStreamClient();
+    const close = openCloudNotificationsStream(
+      reconnectEngine,
+      client,
+      "user-a",
+      null,
+      null,
+    );
+    const session = client.sessions[0];
+    const reconnect = vi.spyOn(session, "requestReconnect");
+    const botService: HostNotificationsCloudFeedRowV115 = {
+      entryId: "bot-service-1",
+      originHostId: "host-a",
+      coalesceKey: "bot.service:chat-1",
+      entry: {
+        id: "bot-service-1",
+        updatedAt: 4,
+        readAt: null,
+        kind: "bot.service",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+        epicId: "epic-1",
+        chatId: "chat-1",
+        payload: {
+          kind: "bot_service",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          chatTitle: "Chat",
+          taskTitle: "Epic",
+          service: "slack",
+          cause: "credits",
+          account: null,
+        },
+      },
+      presentation: { epicTitle: "Epic", chatTitle: "Chat" },
+    };
+
+    session.emitServerFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      connectionState: "connected",
+      version: 4,
+      rows: [botService],
+      summary,
+    });
+
+    expect(useCloudNotificationsStore.getState().rows).toEqual({
+      [cloudNotificationFeedId("bot-service-1")]: botService,
+    });
+    expect(reconnect).not.toHaveBeenCalled();
+    close();
+  });
+
   it("keeps a V111 snapshot's review decision row without reconnecting", () => {
     const client = new ControlledWsStreamClient();
     const close = openCloudNotificationsStream(

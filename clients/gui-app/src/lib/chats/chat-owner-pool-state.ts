@@ -1,13 +1,14 @@
 import { useCallback, useSyncExternalStore } from "react";
 import {
+  isPoolHostDirectoryEntry,
   POOL_HOST_ID,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
-  isMachineHostDirectoryEntry,
-  isPersonalSandboxHostDirectoryEntry,
-  readProcessHostRpcTierPlan,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
@@ -26,6 +27,21 @@ export type ChatOwnerPoolState =
   | "ready"
   | "holding";
 
+/** A host the server starts and stops, which therefore has a state there. */
+type StartedHostEntry = RemoteHostDirectoryEntry & {
+  readonly sandbox: NonNullable<RemoteHostDirectoryEntry["sandbox"]>;
+};
+
+export function isStartedHostEntry(
+  entry: HostDirectoryEntry | null,
+): entry is StartedHostEntry {
+  return (
+    entry !== null &&
+    isRemoteHostDirectoryEntry(entry) &&
+    entry.sandbox !== null
+  );
+}
+
 interface OwnerHostFacts {
   readonly entry: HostDirectoryEntry | null;
   readonly lease: HostLeaseSnapshot | null;
@@ -35,15 +51,13 @@ interface OwnerHostFacts {
 
 function ownerPoolState(facts: OwnerHostFacts): ChatOwnerPoolState {
   const { entry, lease, discovered, poolOpen } = facts;
-  if (entry !== null && isPersonalSandboxHostDirectoryEntry(entry)) {
+  if (entry !== null && isPoolHostDirectoryEntry(entry)) return "legacy";
+  if (isStartedHostEntry(entry)) {
     const listed = useListedSandboxStatesStore.getState().byHostId;
-    return personalSandboxPoolState(facts, {
+    return startedHostPoolState(facts, {
       state: listed?.[entry.hostId] ?? entry.sandbox.state,
       hasSession: hasReadyRemoteSession(entry.hostId),
     });
-  }
-  if (entry !== null && !isMachineHostDirectoryEntry(entry)) {
-    return "legacy";
   }
   // The directory and lease arrive independently. A retained lease does not
   // settle discovery, and a tile already reading the pool can hold its view.
@@ -55,18 +69,19 @@ function ownerPoolState(facts: OwnerHostFacts): ChatOwnerPoolState {
 }
 
 /**
- * A sandbox with a session serves its chats in every state. Without one only an
- * awake one may still come: a dead lease can be left over from its sleep.
+ * A host the server starts and stops. With a session it serves its chats in
+ * every state. Without one only an awake one may still come: a dead lease can
+ * be left over from its sleep.
  */
-function personalSandboxPoolState(
+function startedHostPoolState(
   { lease, poolOpen }: OwnerHostFacts,
-  sandbox: {
+  host: {
     readonly state: HostSandboxState | null;
     readonly hasSession: boolean;
   },
 ): ChatOwnerPoolState {
-  if (sandbox.hasSession) return "ready";
-  if (sandbox.state !== "awake" || lease?.status === "dead") return "offline";
+  if (host.hasSession) return "ready";
+  if (host.state !== "awake" || lease?.status === "dead") return "offline";
   return poolOpen ? "connecting" : "holding";
 }
 
@@ -83,8 +98,8 @@ function discoverySucceeded(directory: HostDirectoryService | null): boolean {
 }
 
 /**
- * The owner's lease, and a personal sandbox's state, can move a published chat
- * without a witness update.
+ * The owner's lease, and the state of a host the server starts and stops, can
+ * move a published chat without a witness update.
  */
 export function useChatOwnerPoolState(
   hostId: string | null,

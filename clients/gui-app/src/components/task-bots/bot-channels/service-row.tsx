@@ -1,0 +1,282 @@
+import {
+  Fragment,
+  useId,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import {
+  ArrowUpRight,
+  Check,
+  ChevronRight,
+  Clock,
+  MoreHorizontal,
+  type LucideIcon,
+} from "lucide-react";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import { cn } from "@/lib/utils";
+import { BotEditorOverlay } from "../bot-editor-overlay";
+import type { ChannelRowMenu, ChannelService } from "./channel-row";
+
+/** The line under a service's name: the bot's name there, or how it stands. */
+export interface ServiceRowStatus {
+  readonly text: string;
+  /**
+   * `waiting` for the service itself, `asked` where a person has to act next.
+   * `attention`: the bot works there, but something about it needs a look.
+   */
+  readonly tone:
+    | "plain"
+    | "waiting"
+    | "asked"
+    | "done"
+    | "attention"
+    | "failed";
+}
+
+const STATUS_ICONS: Readonly<
+  Partial<Record<ServiceRowStatus["tone"], LucideIcon>>
+> = { asked: Clock, done: Check };
+
+const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
+  plain: "text-muted-foreground",
+  waiting: "text-muted-foreground",
+  asked: "text-muted-foreground",
+  done: "text-muted-foreground",
+  attention: "text-warning-foreground",
+  failed: "text-destructive",
+};
+
+/**
+ * One service in a bot's Channels: its mark, its name over one status line,
+ * then the controls in `children`. The name's button covers the row and the
+ * controls sit above it. That button is the row's own child, because the panel
+ * hung from it takes a press anywhere in its parent as one beside itself.
+ */
+export function ServiceRow(props: {
+  readonly provider: ChannelService;
+  readonly status: ServiceRowStatus;
+  /** Null while there is nothing to open. */
+  readonly menu: ChannelRowMenu | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { menu, provider, status } = props;
+  const statusId = useId();
+  const name = connectorProviderLabel(provider);
+  const StatusIcon = STATUS_ICONS[status.tone];
+  return (
+    <div className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2 py-2.5 sm:gap-x-3.5 sm:px-3.5 sm:py-3">
+      <span
+        aria-hidden
+        className="row-span-2 flex size-8 items-center justify-center rounded-lg bg-foreground/6 text-ui-sm font-semibold text-muted-foreground sm:size-9"
+      >
+        <ConnectorMarkImage
+          id={provider}
+          className="size-4.5 sm:size-5"
+          fallback={name.slice(0, 1)}
+        />
+      </span>
+      {menu === null ? (
+        <span className="truncate text-ui-sm font-medium text-foreground">
+          {name}
+        </span>
+      ) : (
+        <button
+          type="button"
+          data-check-mention=""
+          className="flex min-w-0 items-center gap-1 text-left text-ui-sm font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-lg hover:after:bg-foreground/5 focus-visible:after:ring-2 focus-visible:after:ring-ring aria-expanded:after:bg-foreground/6"
+          aria-label={`${name} settings`}
+          aria-describedby={statusId}
+          aria-expanded={menu.expanded}
+          ref={menu.expanded ? menu.setAnchor : undefined}
+          disabled={menu.disabled}
+          onClick={menu.onPress}
+        >
+          <span className="truncate">{name}</span>
+          <ChevronRight
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+        </button>
+      )}
+      <span
+        id={statusId}
+        role="status"
+        className={cn(
+          "col-start-2 flex min-w-0 items-center gap-1 text-ui-xs sm:gap-1.5 sm:text-ui-sm",
+          STATUS_COLORS[status.tone],
+        )}
+      >
+        {status.tone === "waiting" ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+        {StatusIcon === undefined ? null : (
+          <StatusIcon aria-hidden className="size-3.5 shrink-0" />
+        )}
+        <span className="min-w-0 wrap-anywhere">{status.text}</span>
+      </span>
+      <div className="relative col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3">
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * An action a row offers in place, sized to share a phone's line with the
+ * status. A quiet one is the way out beside it, Cancel or Dismiss, whose words
+ * end where the row's own padding starts.
+ */
+export function ServiceRowButton({
+  quiet,
+  ...props
+}: Omit<ComponentProps<typeof Button>, "className" | "size" | "variant"> & {
+  readonly quiet: boolean;
+}): ReactNode {
+  const phone = useBotEditorSheet();
+  return (
+    <Button
+      type="button"
+      {...props}
+      variant={quiet ? "muted" : "outline"}
+      size={phone ? "touch" : "sm"}
+      className={cn(quiet && "-mx-2", quiet && !phone && "sm:-mx-2.5")}
+    />
+  );
+}
+
+export interface ServiceRowAction {
+  readonly icon: LucideIcon;
+  readonly label: string;
+  /** Opens another app or the browser. */
+  readonly external: boolean;
+  readonly destructive: boolean;
+  readonly disabled: boolean;
+  readonly onSelect: () => void;
+}
+
+interface ServiceRowActionsProps {
+  readonly provider: ChannelService;
+  /** The bot's name in the service, over the actions on a phone. */
+  readonly handle: string;
+  readonly actions: readonly ServiceRowAction[];
+}
+
+/** A row's "⋯": a menu in a window, a bottom sheet on a phone. */
+export function ServiceRowActions(props: ServiceRowActionsProps): ReactNode {
+  return useBotEditorSheet() ? (
+    <ActionsSheet {...props} />
+  ) : (
+    <ActionsMenu {...props} />
+  );
+}
+
+function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="muted"
+          size="icon"
+          aria-label={`More for ${connectorProviderLabel(props.provider)}`}
+        >
+          <MoreHorizontal aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto">
+        {props.actions.map(({ icon: Icon, ...action }, index) => (
+          <Fragment key={action.label}>
+            {action.destructive && index > 0 ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuItem
+              variant={action.destructive ? "destructive" : "default"}
+              disabled={action.disabled}
+              onSelect={action.onSelect}
+            >
+              <Icon aria-hidden />
+              {action.label}
+              {action.external ? <ArrowUpRight aria-hidden /> : null}
+            </DropdownMenuItem>
+          </Fragment>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
+  const [open, setOpen] = useState(false);
+  const name = connectorProviderLabel(props.provider);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="muted"
+        size="icon-sm-touch"
+        className="-mr-1"
+        aria-label={`More for ${name}`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      >
+        <MoreHorizontal aria-hidden />
+      </Button>
+      {open ? (
+        <BotEditorOverlay
+          title={
+            <span className="flex min-w-0 items-center gap-2.5 pl-1">
+              <span aria-hidden className="contents">
+                <ConnectorMarkImage
+                  id={props.provider}
+                  className="size-5"
+                  fallback={null}
+                />
+              </span>
+              <span className="flex min-w-0 flex-col">
+                {name}
+                <span className="text-ui-xs font-normal wrap-anywhere text-muted-foreground">
+                  {props.handle}
+                </span>
+              </span>
+            </span>
+          }
+          onClose={() => setOpen(false)}
+        >
+          <div className="-mx-4 flex flex-col">
+            {props.actions.map(({ icon: Icon, ...action }) => (
+              <Button
+                key={action.label}
+                type="button"
+                variant={action.destructive ? "destructive-ghost" : "ghost"}
+                size="sheet-row"
+                disabled={action.disabled}
+                onClick={() => {
+                  setOpen(false);
+                  action.onSelect();
+                }}
+              >
+                <Icon aria-hidden />
+                {action.label}
+              </Button>
+            ))}
+          </div>
+        </BotEditorOverlay>
+      ) : null}
+    </>
+  );
+}

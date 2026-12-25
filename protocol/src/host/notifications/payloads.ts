@@ -440,6 +440,34 @@ export type HostNotificationAgentRequestPayload = z.infer<
 >;
 
 /**
+ * `bot.service` payload: the bot's own chat, the service it can't answer in,
+ * and why. For `sign_in`, `account` is the signed-out account's name as the
+ * person knows it, and `providerId` with `profileId` say which sign-in to open.
+ */
+export const hostNotificationBotServicePayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("bot_service"),
+      epicId: idSchema,
+      chatId: idSchema,
+      chatTitle: z.string(),
+      taskTitle: z.string(),
+      /** The connector's provider id, such as `slack`. */
+      service: idSchema,
+      cause: z.enum(["credits", "sign_in"]),
+      account: z.string().nullable(),
+      providerId: z.string().optional(),
+      profileId: z.string().optional(),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationBotServicePayload = z.infer<
+  typeof hostNotificationBotServicePayloadSchema
+>;
+
+/**
  * The common field convention EVERY `host.operation.finished` payload arm
  * must satisfy, read leniently as an open record.
  *
@@ -1660,6 +1688,7 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationHooksRemovedPayloadSchema,
     hostNotificationFeedbackDraftPayloadSchema,
     hostNotificationAgentRequestPayloadSchema,
+    hostNotificationBotServicePayloadSchema,
     hostNotificationCollabInvitedPayloadSchema,
     hostNotificationCollabRoleChangedPayloadSchema,
     hostNotificationCollabRevokedPayloadSchema,
@@ -1786,6 +1815,8 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "feedback_draft";
     case "request.opened":
       return payloadKind === "agent_request";
+    case "bot.service":
+      return payloadKind === "bot_service";
     case "collab.invited":
       return payloadKind === "collab_invited";
     case "collab.role.changed":

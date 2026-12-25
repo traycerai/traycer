@@ -183,6 +183,27 @@ function legacyEntityMentionAttachment(path: string): MentionAttachment | null {
     };
   }
 
+  const requestMatch = path.match(/^dashboard-request:([^/\s]+)$/u);
+  if (requestMatch !== null) {
+    // Its task and what it is about are not in the text.
+    return {
+      kind: "mention",
+      contextType: "dashboard-request",
+      path,
+      pathKind: null,
+      relPath: null,
+      absolutePath: null,
+      workspacePath: null,
+      label: "Dashboard request",
+      description: "",
+      epicId: "",
+      requestId: requestMatch[1],
+      tabId: null,
+      widgetId: null,
+      copyOf: null,
+    };
+  }
+
   // The prefix is the kind's mention context type, which is how the token was
   // minted (`epicArtifactMentionToken`); a file artifact reads `file-artifact`.
   const artifactMatch = path.match(

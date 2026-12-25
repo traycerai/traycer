@@ -1,4 +1,4 @@
-import { use, useCallback } from "react";
+import { useCallback } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   TEAM_COMPUTER_LABEL,
@@ -18,7 +18,6 @@ import {
   cloudChatOpensLive,
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
 import { useHostBinding } from "@/lib/host";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
@@ -40,7 +39,6 @@ export function useOpenCloudTaskChat(
   mobileTarget: MobileTileOpenTarget | null,
 ): (chat: CloudChatSummaryV13, name: string, pane: CloudChatPane) => void {
   const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
-  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   const directory = useHostBinding()?.directory ?? null;
   return useCallback(
     (chat, name, pane) => {
@@ -50,14 +48,12 @@ export function useOpenCloudTaskChat(
           name,
           directory,
           readingHostId: sessionHostId,
-          servingWitnessPresent,
         }) ??
         makeCloudChatOpenTileRef({
           chat,
           name,
           opensLive: cloudChatOpensLive(
             readHostDirectoryEntry(chat.ownerHostId),
-            servingWitnessPresent,
           ),
           sessionHostId,
         });
@@ -65,7 +61,7 @@ export function useOpenCloudTaskChat(
       if (pane === "bots") openInBotsPane(epicId, ref);
       else openInSidePane(epicId, ref);
     },
-    [directory, epicId, mobileTarget, servingWitnessPresent, sessionHostId],
+    [directory, epicId, mobileTarget, sessionHostId],
   );
 }
 
@@ -91,10 +87,9 @@ export function useTeammateChatLine(
     ownerUserId,
   );
   const entry = useHostDirectoryEntry(onTeamComputer ? chat.ownerHostId : null);
-  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   if (!onTeamComputer)
     return { line: teammateChatLockTooltip(name), locked: true };
-  return cloudChatOpensLive(entry, servingWitnessPresent)
+  return cloudChatOpensLive(entry)
     ? { line: TEAM_COMPUTER_LABEL, locked: false }
     : { line: teamChatLockTooltip(), locked: true };
 }

@@ -25,6 +25,13 @@ import {
   supportedImageMediaTypeSchema,
 } from "@traycer/protocol/persistence/epic/images";
 import {
+  externalMessageEventSchema,
+  externalMessageNoteSchema,
+  externalMessagePlaceSchema,
+  outsideIdSchema,
+  outsideTextSchema,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
+import {
   agentSenderSchema,
   agentSenderSchemaPreInReplyTo,
   agentSenderSchemaPreReasonix,
@@ -342,42 +349,6 @@ const externalPersonStandingSchema = lazySchema(() =>
   z.enum(["member", "outside", "app"]),
 );
 
-const externalEventText = lazySchema(() => z.string().min(1).max(1_000));
-
-/**
- * What an outside event says about itself, for a view that draws it as more
- * than its text (`chat.subscribe@1.71`). `content` still holds all of it.
- */
-export const externalEventSchema = lazySchema(() =>
-  z.object({
-    title: externalEventText,
-    /** The item in the service. */
-    url: z
-      .url({ protocol: /^https$/ })
-      .max(2_048)
-      .nullable(),
-    /** The service's own name for the item, such as "CHECKOUT-42". */
-    reference: externalEventText.nullable(),
-    /** Such as "Issue created", "Error", "checkout-web", in the order shown. */
-    facts: z.array(externalEventText).max(16),
-    /** Every trigger of this bot that brought it. */
-    triggers: z
-      .array(
-        z.object({ bindingId: z.string().min(1), line: externalEventText }),
-      )
-      .max(64),
-    /** Only on one message about several events the bot missed. Epoch ms. */
-    batch: z
-      .object({
-        count: z.number().int().positive(),
-        firstAt: z.number().finite(),
-        lastAt: z.number().finite(),
-      })
-      .nullable(),
-  }),
-);
-export type ExternalEvent = z.infer<typeof externalEventSchema>;
-
 /** An attributed message received from a conversation outside Traycer. */
 export const externalUserMessageSchema = lazySchema(() =>
   z.object({
@@ -388,6 +359,16 @@ export const externalUserMessageSchema = lazySchema(() =>
       provider: z.string().min(1),
       /** Absent: not checked. A `null` `displayName` is an event no person sent. */
       standing: externalPersonStandingSchema.optional(),
+      /**
+       * What the service says about a writer the team does not know, "in Acme's
+       * Slack, not a guest". Shown beside the name. Absent: nothing to say.
+       */
+      detail: outsideTextSchema.optional().catch(undefined),
+      /**
+       * The writer's own id in the service, to mention them in a post. Never
+       * drawn and never logged. Absent: not known, or no person wrote.
+       */
+      accountId: outsideIdSchema.optional().catch(undefined),
     }),
     replyable: z.boolean(),
     late: z.boolean(),
@@ -411,10 +392,16 @@ export const externalUserMessageSchema = lazySchema(() =>
         standing: externalPersonStandingSchema.optional(),
       })
       .optional(),
-    /** One this build can't read leaves the message as its text. */
-    event: externalEventSchema.optional().catch(undefined),
-    /** The delivery that brought it, as the bot's usage names its last one. */
-    deliveryId: z.string().min(1).max(255).optional().catch(undefined),
+    /** The server's id of the delivery that brought it, as the bot's usage names its last one. */
+    deliveryId: outsideIdSchema.optional().catch(undefined),
+    /** Absent: a conversation that is not kept by place. */
+    place: externalMessagePlaceSchema.optional().catch(undefined),
+    /** Absent: a message somebody wrote. */
+    note: externalMessageNoteSchema.optional().catch(undefined),
+    /** Absent: no trigger brought it. */
+    event: externalMessageEventSchema.optional().catch(undefined),
+    /** The work on this message is over. Absent: it is not, or was never told. */
+    ended: z.literal(true).optional().catch(undefined),
   }),
 );
 export type ExternalUserMessage = z.infer<typeof externalUserMessageSchema>;
