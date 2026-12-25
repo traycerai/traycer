@@ -19,36 +19,38 @@ import {
   Bot,
   Check,
   ChevronDown,
-  FileCode,
+  ChevronsUpDown,
   FileText,
-  FolderOpen,
-  FolderTree,
   GitBranch,
   GitPullRequest,
   Globe,
+  Globe2,
   History,
-  House,
   ImagePlus,
   List,
   ListFilter,
-  MessageSquare,
   Menu,
   Mic,
   MoreHorizontal,
   MousePointer2,
+  PanelLeft,
   Plus,
+  RefreshCw,
   Search,
+  Settings,
   ShieldOff,
   Split,
   SplitSquareHorizontal,
   SquareStack,
+  StretchHorizontal,
   Terminal,
   UserCircle,
+  UserPlus,
   X,
   type LucideIcon,
 } from "lucide-react";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
-import { TabChromeBackground } from "@/components/layout/tabs/tab-chrome-background";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import { OnboardingBrowserPreview } from "@/components/onboarding/onboarding-browser-preview";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -299,7 +301,7 @@ function WorkspaceDiorama() {
     <figure className="onboarding-workspace">
       <div
         className="diorama-scene"
-        data-chapter={chapter.index + 1}
+        data-chapter={active.id}
         data-stage={beat.stage}
       >
         <div className="diorama-stage">
@@ -327,9 +329,9 @@ function WorkspaceDiorama() {
         />
       </div>
       <figcaption className="sr-only">
-        Tasks live in horizontal tabs. Drag sidebar items onto the canvas to
-        tile them. Click a sidebar item to open it. Agents can work on the same
-        browser page.
+        Switch between tasks in the list at the left. Drag sidebar items onto
+        the canvas to tile them. Click a sidebar item to open it. Agents can
+        work on the same browser page.
       </figcaption>
     </figure>
   );
@@ -379,9 +381,19 @@ const DIORAMA_RAIL: readonly {
 }[] = [
   { panel: "chats", icon: Bot },
   { panel: "terminals", icon: Terminal },
+  { panel: "browsers", icon: Globe2 },
   { panel: "git", icon: GitBranch },
-  { panel: "pulls", icon: GitPullRequest },
-  { panel: "files", icon: FolderTree },
+  { panel: "sharing", icon: UserPlus },
+];
+
+/** Names the mock's one bot, and so which mascot it wears. */
+const DIORAMA_BOT_ID = "tour-bot";
+
+/** The tab list's rows. The first is the task the window shows. */
+const DIORAMA_TASKS: readonly string[] = [
+  "Launch website",
+  "Mobile app",
+  "API cleanup",
 ];
 
 function DioramaWindow(props: {
@@ -410,258 +422,9 @@ function DioramaWindow(props: {
           itself stays mounted: its entrance belongs to the page's arrival, not
           to every segment click. */}
       <Fragment key={props.run}>
-        <header
-          className={cn(
-            APP_HEADER_HEIGHT_CLASS,
-            "relative flex shrink-0 items-center gap-3 border-b border-border bg-canvas px-3 text-canvas-foreground",
-          )}
-        >
-          <ArrowLeft className="size-4 text-muted-foreground" />
-          <ArrowRight className="size-4 text-muted-foreground" />
-          <House className="ml-4 size-4 text-muted-foreground" />
-          <div
-            className="diorama-task-tabs ml-1 flex h-full min-w-0 flex-1 items-center rounded-md px-0.75"
-            data-region="tabs"
-            data-dim={dimOf(beat, "tabs")}
-            data-ring={ringOf(beat, "tabs")}
-          >
-            {["Launch website", "Mobile app", "API cleanup"].map(
-              (label, index) => (
-                <div
-                  key={label}
-                  className={cn(
-                    "relative flex h-9 min-w-0 flex-1 items-center gap-2 px-6 text-ui-sm",
-                    index === 0
-                      ? "diorama-active-tab z-10"
-                      : "text-muted-foreground",
-                  )}
-                >
-                  {index === 0 ? (
-                    <TabChromeBackground
-                      fill="var(--background)"
-                      borderColor="var(--canvas-border)"
-                      joined={null}
-                      className={undefined}
-                    />
-                  ) : null}
-                  <MessageSquare className="relative size-3.5 shrink-0" />
-                  <span className="relative min-w-0 flex-1 truncate">
-                    {label}
-                  </span>
-                  <X className="relative size-3 text-muted-foreground" />
-                </div>
-              ),
-            )}
-            <Plus className="mx-3 size-4 self-center text-muted-foreground" />
-          </div>
-          <History className="size-4 text-muted-foreground" />
-          <Bell className="size-4 text-muted-foreground" />
-          <UserCircle className="size-5 text-muted-foreground" />
-        </header>
-        <div className="relative grid min-h-0 flex-1 grid-cols-[22%_78%]">
-          <aside className="flex min-h-0 flex-col bg-background">
-            {/* `ml-1.5` and the 3px of padding are the ring's room, the same
-                deal the tab strip gets: the rail's left edge is the window's
-                own edge, which clips anything drawn outside it. */}
-            <div
-              className="relative ml-1.5 flex h-10 shrink-0 items-stretch justify-around rounded-md px-3 py-0.75"
-              data-region="rail"
-              data-dim={dimOf(beat, "rail")}
-              data-ring={ringOf(beat, "rail")}
-            >
-              {DIORAMA_RAIL.map(({ panel, icon: Icon }) => (
-                <span
-                  key={panel}
-                  className="diorama-rail-item flex w-9 items-center justify-center"
-                  data-active={panel === beat.panel}
-                >
-                  <Icon className="size-4" />
-                </span>
-              ))}
-              {/* One underline for the whole rail, so it slides between tabs
-                  instead of blinking out of one and into the next. */}
-              <span className="pointer-events-none absolute inset-x-3 bottom-0.75 flex">
-                <span
-                  className="diorama-rail-underline flex w-1/5 justify-center"
-                  style={{ "--diorama-rail-slot": railSlot } as CSSProperties}
-                >
-                  <span className="h-0.5 w-5 rounded-t bg-primary" />
-                </span>
-              </span>
-              {/* The slot is a fifth of the rail, so one 100% step is one icon
-                  at any window width. */}
-              <span className="pointer-events-none absolute inset-x-3 top-1/2 flex">
-                <span className="diorama-cursor diorama-rail-cursor flex w-1/5 justify-center">
-                  <MousePointer2 className="ml-1 size-4 fill-foreground text-background drop-shadow-sm" />
-                </span>
-              </span>
-            </div>
-            <div className="diorama-face-stack min-h-0 flex-1">
-              <div
-                className="diorama-face bg-background"
-                data-active={beat.panel === "chats"}
-              >
-                <SidebarSection
-                  title="Bots"
-                  icon={<Bot className="size-3.5" />}
-                  beat={beat}
-                  regionId="agents"
-                >
-                  <div className="diorama-sidebar-row bg-foreground/8">
-                    <MessageSquare className="size-3.5 text-info-foreground" />
-                    <span>Build the page</span>
-                    <span className="ml-auto text-ui-xs text-muted-foreground">
-                      2m
-                    </span>
-                  </div>
-                  <div className="diorama-sidebar-row">
-                    <MessageSquare className="size-3.5 text-info-foreground" />
-                    <span>Review changes</span>
-                    <span className="ml-auto text-ui-xs text-muted-foreground">
-                      5m
-                    </span>
-                  </div>
-                </SidebarSection>
-                <SidebarSection
-                  title="Browsers"
-                  icon={<Globe className="size-3.5" />}
-                  beat={beat}
-                  regionId="browsers"
-                >
-                  <div className="diorama-sidebar-row diorama-browser-row">
-                    <Globe className="size-3.5 text-muted-foreground" />
-                    <span>Website preview</span>
-                  </div>
-                </SidebarSection>
-                <SidebarSection
-                  title="Artifacts"
-                  icon={<FileText className="size-3.5" />}
-                  beat={beat}
-                  regionId="artifacts"
-                >
-                  <div className="diorama-sidebar-row diorama-source-row">
-                    <FileText className="size-3.5 text-success-foreground" />
-                    <span>Launch plan</span>
-                  </div>
-                  <div className="diorama-sidebar-row">
-                    <FileText className="size-3.5 text-muted-foreground" />
-                    <span>Design notes</span>
-                  </div>
-                </SidebarSection>
-              </div>
-              <DioramaPanel
-                id="terminals"
-                beat={beat}
-                title="Terminals"
-                icon={<Terminal className="size-3.5" />}
-                actions={<Plus className="size-3.5" />}
-              >
-                <div className="diorama-sidebar-row">
-                  <Terminal className="size-3.5 text-muted-foreground/70" />
-                  <span className="min-w-0 truncate">zsh · website</span>
-                </div>
-                <div className="diorama-sidebar-row bg-foreground/8">
-                  <Terminal className="size-3.5 text-muted-foreground/70" />
-                  <span className="min-w-0 truncate">bun dev</span>
-                  <span className="ml-auto size-1.5 shrink-0 rounded-full bg-success" />
-                </div>
-              </DioramaPanel>
-              <DioramaPanel
-                id="git"
-                beat={beat}
-                title="Git Diff"
-                icon={<GitBranch className="size-3.5" />}
-                actions={
-                  <>
-                    <List className="size-3.5" />
-                    <MoreHorizontal className="size-3.5" />
-                  </>
-                }
-              >
-                <div className="flex items-center gap-1.5 px-1 pb-1 text-ui-xs text-muted-foreground">
-                  <span className="font-medium uppercase tracking-wide text-foreground/90">
-                    Changes
-                  </span>
-                  <span className="tabular-nums">3 files</span>
-                  <span className="ml-auto flex shrink-0 items-center gap-1 font-medium tabular-nums">
-                    <span className="text-success-foreground">+128</span>
-                    <span className="text-destructive">-34</span>
-                  </span>
-                </div>
-                <DioramaGitRow
-                  letter="M"
-                  tone="warning"
-                  name="page.tsx"
-                  added="+42"
-                  removed="-12"
-                />
-                <DioramaGitRow
-                  letter="A"
-                  tone="success"
-                  name="hero.tsx"
-                  added="+64"
-                  removed={null}
-                />
-                <DioramaGitRow
-                  letter="D"
-                  tone="destructive"
-                  name="legacy.css"
-                  added={null}
-                  removed="-18"
-                />
-              </DioramaPanel>
-              <DioramaPanel
-                id="pulls"
-                beat={beat}
-                title="Pull Requests"
-                icon={<GitPullRequest className="size-3.5" />}
-                actions={null}
-              >
-                <div className="flex flex-col gap-1.5 rounded-md px-1.5 py-2">
-                  <div className="flex min-w-0 items-center gap-1.5 text-ui-xs">
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/10 px-1.5 py-0.5 tabular-nums">
-                      <GitPullRequest className="size-3 text-success-foreground" />
-                      #42
-                    </span>
-                    <span className="inline-flex min-w-0 items-center gap-1 rounded-full bg-success/10 px-1.5 py-0.5 tabular-nums">
-                      <Check className="size-3 shrink-0 text-success-foreground" />
-                      <span className="truncate">3 passed</span>
-                    </span>
-                  </div>
-                  <span className="min-w-0 truncate text-ui-sm font-medium">
-                    Launch page
-                  </span>
-                  <span className="flex min-w-0 items-center gap-1 font-mono text-ui-xs text-muted-foreground/80">
-                    <GitBranch className="size-3 shrink-0" />
-                    <span className="truncate">main ← launch-page</span>
-                  </span>
-                </div>
-              </DioramaPanel>
-              <DioramaPanel
-                id="files"
-                beat={beat}
-                title="File Tree"
-                icon={<FolderTree className="size-3.5" />}
-                actions={null}
-              >
-                <div className="mb-1.5 flex h-7 items-center gap-1.5 rounded-md px-2 text-ui-xs text-muted-foreground ring-1 ring-inset ring-border">
-                  <Search className="size-3 shrink-0" />
-                  <span className="min-w-0 truncate">
-                    Filter files by name…
-                  </span>
-                </div>
-                <DioramaTreeRow depth={0} name="src" folder />
-                <DioramaTreeRow depth={1} name="app" folder />
-                <DioramaTreeRow depth={2} name="page.tsx" folder={false} />
-                <DioramaTreeRow depth={2} name="styles.css" folder={false} />
-              </DioramaPanel>
-            </div>
-          </aside>
+        <div className="relative grid min-h-0 flex-1 grid-cols-[17%_61%_22%]">
+          <DioramaTabList beat={beat} />
           <div className="flex min-h-0 flex-col">
-            <div className="flex h-10 shrink-0 items-center justify-end gap-3 px-3 text-muted-foreground">
-              <span className="size-1 rounded-full bg-success" />
-              <MoreHorizontal className="size-4" />
-            </div>
             {/* The canvas is inset from the window edge and pads its tiles, the
               way the real app gutters them - which is also what gives both
               spotlight rings room to draw outside the region they ring. */}
@@ -724,6 +487,218 @@ function DioramaWindow(props: {
               <div className="diorama-drop-target pointer-events-none absolute inset-y-1.5 right-1.5 w-[48%] rounded-md border border-primary/50 bg-primary/10" />
             </div>
           </div>
+          <aside className="flex min-h-0 flex-col border-l border-border bg-background">
+            <div className="flex h-10 shrink-0 items-center gap-2 px-3 text-ui-sm">
+              <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-foreground/8 text-micro font-medium">
+                LW
+              </span>
+              <span className="min-w-0 flex-1 truncate font-medium">
+                {DIORAMA_TASKS[0]}
+              </span>
+              <MoreHorizontal className="size-4 shrink-0 text-muted-foreground" />
+            </div>
+            <div
+              className="relative mx-1.5 flex h-10 shrink-0 items-stretch justify-around rounded-md px-3 py-0.75"
+              data-region="rail"
+              data-dim={dimOf(beat, "rail")}
+              data-ring={ringOf(beat, "rail")}
+            >
+              {DIORAMA_RAIL.map(({ panel, icon: Icon }) => (
+                <span
+                  key={panel}
+                  className="diorama-rail-item flex w-9 items-center justify-center"
+                  data-active={panel === beat.panel}
+                >
+                  <Icon className="size-4" />
+                </span>
+              ))}
+              {/* One underline for the whole rail, so it slides between tabs
+                  instead of blinking out of one and into the next. */}
+              <span className="pointer-events-none absolute inset-x-3 bottom-0.75 flex">
+                <span
+                  className="diorama-rail-underline flex w-1/5 justify-center"
+                  style={{ "--diorama-rail-slot": railSlot } as CSSProperties}
+                >
+                  <span className="h-0.5 w-5 rounded-t bg-primary" />
+                </span>
+              </span>
+              {/* The slot is a fifth of the rail, so one 100% step is one icon
+                  at any window width. */}
+              <span className="pointer-events-none absolute inset-x-3 top-1/2 flex">
+                <span className="diorama-cursor diorama-rail-cursor flex w-1/5 justify-center">
+                  <MousePointer2 className="ml-1 size-4 fill-foreground text-background drop-shadow-sm" />
+                </span>
+              </span>
+            </div>
+            <div className="diorama-face-stack min-h-0 flex-1">
+              <div
+                className="diorama-face bg-background"
+                data-active={beat.panel === "chats"}
+              >
+                <SidebarSection
+                  title="Bots"
+                  icon={<Bot className="size-3.5" />}
+                  beat={beat}
+                  regionId="agents"
+                >
+                  <div className="mb-1 flex h-7 items-center gap-1.5 rounded-md px-2 text-ui-xs text-muted-foreground ring-1 ring-inset ring-border">
+                    <Search className="size-3 shrink-0" />
+                    <span className="min-w-0 truncate">
+                      Search bots and messages…
+                    </span>
+                  </div>
+                  <div className="diorama-sidebar-row bg-foreground/8">
+                    <BotMascot
+                      chatId={DIORAMA_BOT_ID}
+                      appearance={null}
+                      size="xs"
+                    />
+                    <span className="min-w-0 truncate">Build the page</span>
+                    <span className="ml-auto shrink-0 text-ui-xs text-muted-foreground">
+                      2m
+                    </span>
+                  </div>
+                </SidebarSection>
+                <SidebarSection
+                  title="Artifacts"
+                  icon={<FileText className="size-3.5" />}
+                  beat={beat}
+                  regionId="artifacts"
+                >
+                  <div className="diorama-sidebar-row diorama-source-row">
+                    <FileText className="size-3.5 text-success-foreground" />
+                    <span>Launch plan</span>
+                  </div>
+                  <div className="diorama-sidebar-row">
+                    <FileText className="size-3.5 text-muted-foreground" />
+                    <span>Design notes</span>
+                  </div>
+                </SidebarSection>
+              </div>
+              <DioramaPanel
+                id="terminals"
+                beat={beat}
+                title="Terminals"
+                icon={<Terminal className="size-3.5" />}
+                actions={<Plus className="size-3.5" />}
+              >
+                <div className="diorama-sidebar-row">
+                  <Terminal className="size-3.5 text-muted-foreground/70" />
+                  <span className="min-w-0 truncate">zsh · website</span>
+                </div>
+                <div className="diorama-sidebar-row bg-foreground/8">
+                  <Terminal className="size-3.5 text-muted-foreground/70" />
+                  <span className="min-w-0 truncate">bun dev</span>
+                  <span className="ml-auto size-1.5 shrink-0 rounded-full bg-success" />
+                </div>
+              </DioramaPanel>
+              <div
+                className="diorama-face bg-background"
+                data-active={beat.panel === "browsers"}
+              >
+                <SidebarSection
+                  title="Browsers"
+                  icon={<Globe2 className="size-3.5" />}
+                  beat={beat}
+                  regionId="browsers"
+                >
+                  <div className="diorama-sidebar-row diorama-browser-row">
+                    <Globe className="size-3.5 text-muted-foreground" />
+                    <span>Website preview</span>
+                  </div>
+                </SidebarSection>
+              </div>
+              <DioramaPanel
+                id="git"
+                beat={beat}
+                title="Git Diff"
+                icon={<GitBranch className="size-3.5" />}
+                actions={
+                  <>
+                    <List className="size-3.5" />
+                    <MoreHorizontal className="size-3.5" />
+                  </>
+                }
+              >
+                <div className="flex items-center gap-1.5 px-1 pb-1 text-ui-xs text-muted-foreground">
+                  <span className="font-medium uppercase tracking-wide text-foreground/90">
+                    Changes
+                  </span>
+                  <span className="tabular-nums">3 files</span>
+                  <span className="ml-auto flex shrink-0 items-center gap-1 font-medium tabular-nums">
+                    <span className="text-success-foreground">+128</span>
+                    <span className="text-destructive">-34</span>
+                  </span>
+                </div>
+                <DioramaGitRow
+                  letter="M"
+                  tone="warning"
+                  name="page.tsx"
+                  added="+42"
+                  removed="-12"
+                />
+                <DioramaGitRow
+                  letter="A"
+                  tone="success"
+                  name="hero.tsx"
+                  added="+64"
+                  removed={null}
+                />
+                <DioramaGitRow
+                  letter="D"
+                  tone="destructive"
+                  name="legacy.css"
+                  added={null}
+                  removed="-18"
+                />
+                <div className="mt-2 border-t border-border/60 pt-2">
+                  <DioramaPanelHeader
+                    title="Pull Requests"
+                    icon={<GitPullRequest className="size-3.5" />}
+                    actions={null}
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5 rounded-md px-1.5 py-2">
+                  <div className="flex min-w-0 items-center gap-1.5 text-ui-xs">
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/10 px-1.5 py-0.5 tabular-nums">
+                      <GitPullRequest className="size-3 text-success-foreground" />
+                      #42
+                    </span>
+                    <span className="inline-flex min-w-0 items-center gap-1 rounded-full bg-success/10 px-1.5 py-0.5 tabular-nums">
+                      <Check className="size-3 shrink-0 text-success-foreground" />
+                      <span className="truncate">3 passed</span>
+                    </span>
+                  </div>
+                  <span className="min-w-0 truncate text-ui-sm font-medium">
+                    Launch page
+                  </span>
+                  <span className="flex min-w-0 items-center gap-1 font-mono text-ui-xs text-muted-foreground/80">
+                    <GitBranch className="size-3 shrink-0" />
+                    <span className="truncate">main ← launch-page</span>
+                  </span>
+                </div>
+              </DioramaPanel>
+              <DioramaPanel
+                id="sharing"
+                beat={beat}
+                title="Sharing"
+                icon={<UserPlus className="size-3.5" />}
+                actions={<RefreshCw className="size-3.5" />}
+              >
+                <div className="diorama-sidebar-row">
+                  <UserCircle className="size-3.5 text-muted-foreground" />
+                  <span className="min-w-0 truncate">You</span>
+                  <span className="ml-auto text-ui-xs text-muted-foreground">
+                    Owner
+                  </span>
+                </div>
+                <div className="diorama-sidebar-row text-muted-foreground">
+                  <UserPlus className="size-3.5" />
+                  <span className="min-w-0 truncate">Invite people</span>
+                </div>
+              </DioramaPanel>
+            </div>
+          </aside>
           <div className="diorama-cursor diorama-cursor--open pointer-events-none absolute">
             <MousePointer2 className="size-4 fill-foreground text-background drop-shadow-sm" />
           </div>
@@ -739,9 +714,78 @@ function DioramaWindow(props: {
           <HarnessIcon harnessId="claude" className="size-3" />
           <span>Claude Code</span>
           <span className="opacity-50">12% used</span>
-          <span className="ml-auto">cpu 1% &nbsp; mem 240 MB</span>
+          <span className="ml-auto">cpu 1% · procs 4</span>
         </div>
       </Fragment>
+    </div>
+  );
+}
+
+/**
+ * The column at the window's left edge: the window's own controls, the fixed
+ * rows, then one flat list of tabs, the first of them the task on screen.
+ */
+function DioramaTabList(props: { readonly beat: DioramaBeat }) {
+  return (
+    <div className="flex min-h-0 flex-col border-r border-border bg-canvas text-canvas-foreground">
+      <div className="flex h-10 shrink-0 items-center justify-end gap-3 px-3 text-muted-foreground">
+        <ArrowLeft className="size-4" />
+        <ArrowRight className="size-4" />
+        <Bell className="size-4" />
+        <History className="size-4" />
+        <PanelLeft className="size-4" />
+      </div>
+      <div className="mx-1.5 flex h-8 items-center gap-2 px-2 text-ui-sm">
+        <Settings className="size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate">Settings</span>
+      </div>
+      <div className="mx-1.5 flex h-8 items-center gap-2 px-2 text-ui-sm">
+        <History className="size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate">History</span>
+      </div>
+      {/* `ml-1.5` is the ring's room: this column's left edge is the window's
+          own edge, which clips anything drawn outside it. */}
+      <div
+        className="diorama-task-tabs ml-1.5 mr-1 flex flex-col gap-0.5 rounded-md p-0.75"
+        data-region="tabs"
+        data-dim={dimOf(props.beat, "tabs")}
+        data-ring={ringOf(props.beat, "tabs")}
+      >
+        <div className="flex h-7 items-center gap-1.5 px-2 text-ui-xs text-muted-foreground">
+          <span className="truncate uppercase tracking-wide">Tabs</span>
+          <span className="tabular-nums">{DIORAMA_TASKS.length}</span>
+          <StretchHorizontal className="ml-auto size-3.5 shrink-0" />
+          <Plus className="size-3.5 shrink-0" />
+        </div>
+        {DIORAMA_TASKS.map((label, index) => (
+          <div
+            key={label}
+            className={cn(
+              "flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-ui-sm font-medium",
+              index === 0
+                ? "diorama-active-tab bg-foreground/16"
+                : "text-muted-foreground",
+            )}
+          >
+            <span className="min-w-0 flex-1 truncate">{label}</span>
+            {index === 0 ? (
+              <span className="shrink-0 text-ui-xs font-normal text-muted-foreground">
+                2m
+              </span>
+            ) : null}
+          </div>
+        ))}
+      </div>
+      <div className="mt-auto flex h-11 shrink-0 items-center gap-2 px-3">
+        <UserCircle className="size-5 shrink-0 text-muted-foreground" />
+        <span className="flex min-w-0 flex-col leading-tight">
+          <span className="truncate text-ui-sm">You</span>
+          <span className="truncate text-ui-xs text-muted-foreground">
+            My Mac
+          </span>
+        </span>
+        <ChevronsUpDown className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+      </div>
     </div>
   );
 }
@@ -761,13 +805,6 @@ function shownAt(
 ): "true" | "false" {
   return phoneTurnReached(turn, stage) ? "true" : "false";
 }
-
-/** The tasks the drawer lists. Real strings: this is life-size type now. */
-const PHONE_DRAWER_TASKS: readonly string[] = [
-  "Launch website",
-  "Mobile app",
-  "API cleanup",
-];
 
 /** The reply, one clause per streamed block. */
 const PHONE_REPLY_CLAUSES: readonly string[] = [
@@ -946,7 +983,7 @@ function PhoneScene(props: {
           <div className="flex h-11 shrink-0 items-center px-4 text-ui-sm font-medium text-muted-foreground">
             Tasks
           </div>
-          {PHONE_DRAWER_TASKS.map((task, index) => (
+          {DIORAMA_TASKS.map((task, index) => (
             <div
               key={task}
               className={cn(
@@ -954,7 +991,6 @@ function PhoneScene(props: {
                 index === 0 && "bg-foreground/8",
               )}
             >
-              <MessageSquare className="size-5 shrink-0 text-info-foreground" />
               <span className="min-w-0 flex-1 truncate">{task}</span>
             </div>
           ))}
@@ -1053,7 +1089,7 @@ function PhoneComposer() {
           </span>
           <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full px-2 py-1 text-ui-sm">
             <HarnessIcon harnessId="claude" className="size-4 shrink-0" />
-            <span className="min-w-0 truncate">Sonnet 4.5</span>
+            <span className="min-w-0 truncate">Sonnet 5.6</span>
           </span>
           <span className="ml-auto inline-flex size-9 shrink-0 items-center justify-center rounded-full">
             <Mic className="size-5" />
@@ -1074,11 +1110,11 @@ function SidebarSection(props: {
   readonly regionId: DioramaRegionId;
   readonly children: ReactNode;
 }) {
-  // `ml-1.5` is the spotlight ring's room: without it this row's left edge is
+  // `mx-1.5` is the spotlight ring's room: without it this row's right edge is
   // the window's own edge, which clips anything drawn outside it.
   return (
     <div
-      className="ml-1.5 min-h-0 flex-1 rounded-md border-b border-border/60 px-2 pt-2"
+      className="mx-1.5 min-h-0 flex-1 rounded-md border-b border-border/60 px-2 pt-2"
       data-region={props.regionId}
       data-dim={dimOf(props.beat, props.regionId)}
       data-ring={ringOf(props.beat, props.regionId)}
@@ -1118,7 +1154,7 @@ function DioramaPanelHeader(props: {
 }
 
 /**
- * A rail panel other than chats. All five share one grid cell, so a switch is a
+ * A rail panel with one section of its own. Every panel shares one grid cell, so a switch is a
  * crossfade in place - nothing mounts, unmounts or moves.
  */
 function DioramaPanel(props: {
@@ -1131,7 +1167,7 @@ function DioramaPanel(props: {
 }) {
   return (
     <div
-      className="diorama-face ml-1.5 bg-background px-2 pt-2"
+      className="diorama-face mx-1.5 bg-background px-2 pt-2"
       data-active={props.id === props.beat.panel}
     >
       <DioramaPanelHeader
@@ -1177,32 +1213,6 @@ function DioramaGitRow(props: {
           {props.removed}
         </span>
       ) : null}
-    </div>
-  );
-}
-
-/** The file tree's geometry is the chat tree's: 16px a level over an 8px base. */
-function DioramaTreeRow(props: {
-  readonly depth: number;
-  readonly name: string;
-  readonly folder: boolean;
-}) {
-  return (
-    <div
-      className="flex h-7 items-center gap-1.5 rounded-md pr-2 text-ui-sm"
-      style={{ paddingLeft: `${props.depth * 16 + 8}px` }}
-    >
-      {props.folder ? (
-        <ChevronDown className="size-3 shrink-0 text-muted-foreground/70" />
-      ) : (
-        <span className="size-3 shrink-0" />
-      )}
-      {props.folder ? (
-        <FolderOpen className="size-3.5 shrink-0 text-muted-foreground/70" />
-      ) : (
-        <FileCode className="size-3.5 shrink-0 text-muted-foreground/70" />
-      )}
-      <span className="min-w-0 truncate">{props.name}</span>
     </div>
   );
 }
@@ -1258,7 +1268,7 @@ const DioramaPane = memo(function DioramaPane(props: {
         <DioramaPaneTab
           icon={
             chat ? (
-              <MessageSquare className="size-3.5 shrink-0 text-info-foreground" />
+              <BotMascot chatId={DIORAMA_BOT_ID} appearance={null} size="xs" />
             ) : (
               <FileText className="size-3.5 shrink-0 text-success-foreground" />
             )
@@ -1351,7 +1361,7 @@ function DioramaComposer() {
               <span className="inline-flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 @max-lg:size-8 @max-lg:justify-center @max-lg:px-0">
                 <HarnessIcon harnessId="claude" />
                 <span className="truncate whitespace-nowrap @max-lg:hidden">
-                  Sonnet 4.5
+                  Sonnet 5.6
                 </span>
                 <span className="text-muted-foreground/70 @max-lg:hidden">
                   ·

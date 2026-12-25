@@ -11,6 +11,9 @@ export const cloudProviderKeyKeys = {
       identityGeneration,
       environmentId,
     ] as const,
+  /** Whether the key is one of `environmentId`'s {@link cloudProviderKeyKeys.records}. */
+  isRecordsOf: (queryKey: readonly unknown[], environmentId: string): boolean =>
+    queryKey[0] === "cloud-provider-keys" && queryKey[3] === environmentId,
   change: (
     viewerId: string,
     identityGeneration: number,

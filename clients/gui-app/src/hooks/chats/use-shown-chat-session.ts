@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useKeptAutoGate } from "@/hooks/chats/use-settle-kept-picks";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { useOptionalHostClient } from "@/lib/host";
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import {
   getChatSessionRegistry,
@@ -162,7 +160,6 @@ function useNextSessionState(
     (session) => session.store.getState().poolChatIdentityMismatch,
   );
   const writersRead = useWritersRead(
-    chat.epicId,
     onSandbox && next.servingHostId === POOL_HOST_ID,
   );
   return {
@@ -185,19 +182,13 @@ function accessAnswered(handle: ChatSessionStoreHandle): boolean {
 }
 
 /**
- * Whether no read is under way of who may write over the cloud's copy. The
- * tile's box makes the same reads once it stands over a sandbox at rest.
+ * Whether no read is under way of the person's teams, which say who may write
+ * over the cloud's copy (`useChatOwnerAdmits`).
  */
-function useWritersRead(epicId: string, enabled: boolean): boolean {
-  const client = useOptionalHostClient();
-  const chats = useCloudChatList({ client, taskId: epicId, enabled });
-  const environments = useEnvironmentListQuery(enabled);
+function useWritersRead(enabled: boolean): boolean {
+  const { fetchStatus } = useEnvironmentListQuery(enabled);
   // Switched off, a query still reports a fetch that another reader started.
-  return (
-    !enabled ||
-    (chats.fetchStatus !== "fetching" &&
-      environments.fetchStatus !== "fetching")
-  );
+  return !enabled || fetchStatus !== "fetching";
 }
 
 function leaseShownSession(

@@ -683,6 +683,7 @@ export const SAMPLE_RAIL_PRESENCE: Omit<
   LeftPanelAvailabilityContext,
   "visibilityOverrideById"
 > = {
+  assistantTask: false,
   commentsPanelRevealed: SAMPLE_COMMENT_THREADS.length > 0,
   // `SAMPLE_OPEN_ARTIFACT_ID` is always the open artifact.
   hasActiveCommentableArtifact: true,

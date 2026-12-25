@@ -284,3 +284,12 @@ paths = [
   '''^clients/gui-app/src/components/settings/hosts/tabs/__tests__/host-extension-segments\.test\.tsx$''',
 ]
 regexes = ['''^660e8400-e29b-41d4-a716-446655440023$''']
+
+[[rules.allowlists]]
+description = "Made-up secret id in the revision reread suite: `SECRET_ID` `3f2b0c1e-6a55-4d0e-9a39-1c9d6f0b6a11` is the id the test's service gives a secret it creates. The id names a secret and never holds its value; the generic-api-key rule fires on the constant name. Scoped to the exact value and the one suite so any other value there still reports."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/src/hooks/environment/__tests__/revision-rereads\.test\.tsx$''',
+]
+regexes = ['''^3f2b0c1e-6a55-4d0e-9a39-1c9d6f0b6a11$''']

@@ -1,6 +1,6 @@
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
-  deleteReadingPositionView,
+  deleteReadingPositionViews,
   deleteReadingPositionsForContent,
   deleteReadingPositionsForEpic,
   readExactReadingPosition,
@@ -498,7 +498,7 @@ export function promoteChatTabStateToDurable(
 }
 
 export function evictChatTabState(keys: ReadonlyArray<string>): void {
-  keys.forEach(deleteReadingPositionView);
+  deleteReadingPositionViews(keys);
 }
 
 export function evictChatTabStateForChat(

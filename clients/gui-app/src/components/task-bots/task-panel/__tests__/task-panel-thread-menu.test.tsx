@@ -216,6 +216,15 @@ vi.mock(
   }),
 );
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
 const EPIC_ID = "epic-thread-menu";
 const HOST = "host-a";
 const ME = "user-1";
@@ -467,6 +476,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   pointer.coarse = false;
   cleanup();
   resetPrimaryFocusCoordinatorForTests();
@@ -607,6 +617,18 @@ describe.each<MenuKind>(["more", "context"])(
         "Delete",
       ]);
     });
+
+    it.each(["private", "task"] as const)(
+      "offers no sharing or Make bot entry in the assistant task (%s thread)",
+      async (visibility) => {
+        assistant.task = true;
+        setCloudChats([published(LIVE, visibility)]);
+        renderTab("bots", false);
+        await OPENERS[kind](LIVE);
+
+        expect(entryLabels()).toEqual(["Rename", "Archive", "Delete"]);
+      },
+    );
 
     it("archives that thread on its own host, and not its bot", async () => {
       renderTab("bots", false);

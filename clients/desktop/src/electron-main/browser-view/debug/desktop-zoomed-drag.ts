@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { recordValue, stringValue } from "../guards";
-import { LONG_PRESS_DELAY_MS } from "./desktop-touch-gestures";
 import { DragLine } from "./drag-line";
 import { REST_MS } from "./embed-scroll";
 import { SCROLL_ROOM, sureWay, type SureWay } from "./page-scroll-room";
@@ -29,8 +28,13 @@ const TURNED_BACK_DIP = 3;
 const JUDGE_SLOW_AFTER_DIP = 10;
 /** A finger that has been down this long will soon count as a long press. */
 const SLOW_AFTER_MS = 400;
-/** Shared by all the questions of one drag. Without an answer it stays raw. */
+/** For the questions about what is under it. Unanswered, a drag stays raw. */
 const ANSWER_LIMIT_MS = 100;
+/**
+ * For the page to refuse. A busy one needs this long, and a slow drag that
+ * goes on without its word scrolls the wrong way. Nothing under it scrolls.
+ */
+const REFUSAL_LIMIT_MS = 1_000;
 /** A box the window doesn't shrink scrolls the right way by itself. */
 const FULL_SIZE = 0.99;
 
@@ -113,7 +117,8 @@ type DragPhase = "watching" | "judging" | "page" | "ahead" | "taken" | "spent";
 interface ZoomedDrag {
   readonly startMs: number;
   readonly start: Point;
-  readonly under: NodeUnderFinger | null;
+  /** Known once the page has answered for the landing. */
+  readonly under: Promise<NodeUnderFinger | null>;
   /** From the finger to the tab's own page. Null when part of it is hidden. */
   readonly ways: Promise<readonly SureWay[] | null>;
   readonly viewport: DesktopTouchViewportMetrics | null;
@@ -125,8 +130,6 @@ interface ZoomedDrag {
   phase: DragPhase;
   /** The step it was judged at. The one before may be answered after that. */
   judgedAt: DesktopTouchPoint | null;
-  /** When the page's answers come too late. */
-  answerBy: number;
   /** The place sent for the page to refuse, on the phone's tile. */
   ahead: Point | null;
   /** The page did not refuse that place in time, but may have scrolled to it. */
@@ -169,7 +172,8 @@ const WATCH_FINGER = String.raw`(() => {
   port1.onmessage = () => waiting.shift()();
   const turn = () => new Promise((resolve) => { waiting.push(resolve); port2.postMessage(0); });
   const drag = {
-    refused: false,
+    // Not known until it hears a finger land.
+    refused: null,
     hearMove: () => {},
     awaitMove: () => {
       drag.hearMove();
@@ -281,7 +285,7 @@ export class DesktopZoomedDrag {
 
   reset(): void {
     this.endGlide();
-    this.drag = null;
+    this.dropDrag();
     this.owed = { x: 0, y: 0 };
   }
 
@@ -298,7 +302,7 @@ export class DesktopZoomedDrag {
     // Chromium has no finger since the drag was taken, on the next page too.
     if (this.drag.phase === "taken" || this.drag.phase === "spent")
       this.drag.phase = "spent";
-    else this.drag = null;
+    else this.dropDrag();
   }
 
   /**
@@ -346,7 +350,8 @@ export class DesktopZoomedDrag {
     }
     const { drag } = this;
     if (drag === null) return pass;
-    await this.untilJudged(drag);
+    // No wait without need: the next step would pass this one before it is judged.
+    if (drag.phase === "judging") await this.untilJudged(drag);
     if (this.drag !== drag) return pass;
     if (drag.phase === "taken" || drag.phase === "spent") {
       if (input.type !== "touchStart") return suppressed;
@@ -410,12 +415,12 @@ export class DesktopZoomedDrag {
       if (finger === null || lastSent === undefined) return;
       drag.lastSent = lastSent;
       if (drag.velocity !== null) sampleVelocity(drag.velocity, finger, at);
-      // Told first: the finger goes on while the page answers for the cancel.
-      const step = drag.line.moveTo(finger);
       if (drag.phase === "judging" && lastSent === drag.judgedAt)
         await this.takeUnlessRefused(drag, finger, at);
-      else if (drag.phase === "taken" && drag.aim !== null)
+      else if (drag.phase === "taken" && drag.aim !== null) {
+        const step = drag.line.moveTo(finger);
         this.scrollBy(drag.aim, { x: -step.x, y: -step.y });
+      }
       return;
     }
     if (plan.nextContactCount > 0) return;
@@ -435,7 +440,7 @@ export class DesktopZoomedDrag {
     plan: DesktopTouchPlan,
   ): Promise<void> {
     const stopsGlide = this.endGlide();
-    this.drag = null;
+    this.dropDrag();
     this.owed = { x: 0, y: 0 };
     const finger = fingerOnTile(input, plan);
     const lastSent = input.touchPoints[0];
@@ -444,15 +449,18 @@ export class DesktopZoomedDrag {
     if (!zoomed && !stopsGlide) return;
     const startMs = this.port.now();
     const under = zoomed
-      ? await within(ANSWER_LIMIT_MS, this.watchNodeUnder(input, plan))
-      : null;
+      ? this.watchNodeUnder(input, plan)
+      : Promise.resolve(null);
+    // The landing goes on without the answer. The drag can still use it.
+    await within(ANSWER_LIMIT_MS, under);
     if (!this.port.isTouchApplied()) return;
     this.drag = {
       startMs,
       start: finger,
       under,
-      ways:
-        under === null ? Promise.resolve(null) : this.lookOutward(under, plan),
+      ways: under.then((node) =>
+        node === null ? null : this.lookOutward(node, plan),
+      ),
       viewport: plan.viewport,
       stopsGlide,
       isOnSlider: false,
@@ -460,7 +468,6 @@ export class DesktopZoomedDrag {
       judged: Promise.withResolvers<void>(),
       phase: "watching",
       judgedAt: null,
-      answerBy: 0,
       ahead: null,
       isAnswerLate: false,
       endsCancelled: false,
@@ -486,31 +493,27 @@ export class DesktopZoomedDrag {
     const finger = fingerOnTile(input, plan);
     const point = input.touchPoints[0];
     if (finger === null || point === undefined) return input;
+    // Told before it is sent: the next step can come before this one is answered.
+    drag.line.moveTo(finger);
     const travel = distance(finger, drag.start);
     const heldMs = this.port.now() - drag.startMs;
     if (
       travel < (heldMs < SLOW_AFTER_MS ? JUDGE_AFTER_DIP : JUDGE_SLOW_AFTER_DIP)
     )
       return input;
-    const { under } = drag;
     if (
-      under === null ||
       drag.aim === null ||
       !(drag.shownScale > 0) ||
-      drag.aim.wheelScale >= FULL_SIZE ||
-      // Held this long, Chromium selects or drags with it.
-      heldMs >= LONG_PRESS_DELAY_MS
+      drag.aim.wheelScale >= FULL_SIZE
     ) {
       drag.phase = "page";
       return input;
     }
     drag.phase = "judging";
     drag.judgedAt = point;
-    drag.answerBy = this.port.now() + ANSWER_LIMIT_MS;
     const way = { x: finger.x - drag.start.x, y: finger.y - drag.start.y };
-    drag.line.moveTo(finger);
-    const isHandedOn = await this.inTime(
-      drag,
+    const isHandedOn = await within(
+      ANSWER_LIMIT_MS,
       this.isHandedOn(drag, drag.line.way),
     );
     if (!this.isJudging(drag)) return input;
@@ -518,6 +521,7 @@ export class DesktopZoomedDrag {
       this.leaveWithPage(drag);
       return input;
     }
+    void this.limitRefusal(drag);
     const reach =
       (CHROMIUM_SLOP_DIP / drag.shownScale + PAST_SLOP_DIP) / travel;
     drag.ahead = {
@@ -539,9 +543,13 @@ export class DesktopZoomedDrag {
     finger: Point,
     movedAt: number,
   ): Promise<void> {
-    const { under, aim } = drag;
+    const { aim } = drag;
+    const under = await drag.under;
     if (under === null || aim === null) return;
-    const isRefused = await this.inTime(drag, this.isRefused(under));
+    const isRefused = await Promise.race([
+      this.isRefused(under),
+      drag.judged.promise.then(() => null),
+    ]);
     if (!this.isJudging(drag)) return;
     if (isRefused !== false) {
       drag.isAnswerLate = isRefused === null;
@@ -588,16 +596,26 @@ export class DesktopZoomedDrag {
     drag.judged.resolve();
   }
 
-  private async untilJudged(drag: ZoomedDrag): Promise<void> {
-    if (drag.phase !== "judging") return;
-    await this.inTime(drag, drag.judged.promise);
+  /** Counts from the judging: the move ahead can stay unanswered for long. */
+  private async limitRefusal(drag: ZoomedDrag): Promise<void> {
+    await within(REFUSAL_LIMIT_MS, drag.judged.promise);
     if (!this.isJudging(drag)) return;
     drag.isAnswerLate = true;
     this.leaveWithPage(drag);
   }
 
-  private inTime<T>(drag: ZoomedDrag, work: Promise<T>): Promise<T | null> {
-    return within(Math.max(0, drag.answerBy - this.port.now()), work);
+  /**
+   * One end for all the steps that wait. With a limit each, they would go on
+   * in another order than they came, and the finger would jump back.
+   */
+  private async untilJudged(drag: ZoomedDrag): Promise<void> {
+    if (drag.phase === "judging") await drag.judged.promise;
+  }
+
+  /** The steps that wait for its judging go on. */
+  private dropDrag(): void {
+    this.drag?.judged.resolve();
+    this.drag = null;
   }
 
   /**

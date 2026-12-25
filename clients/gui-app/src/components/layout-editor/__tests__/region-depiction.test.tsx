@@ -80,8 +80,8 @@ describe("the host context a depiction is drawn in", () => {
       ["resourceMonitor", "status-bar"],
       ["minimap", "chat"],
       ["contextUsage", "composer-foot"],
-      ["background", "dock"],
-      ["todo", "dock"],
+      ["background", "chip-strip"],
+      ["todo", "chip-strip"],
       ["access", "toolbar"],
       ["railComments", "rail"],
     ];
