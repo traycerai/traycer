@@ -17,7 +17,8 @@ import {
   taskSearchQuery,
 } from "@/lib/commands/sources/epics.source";
 import { PaletteQueryProvider } from "@/lib/commands/palette-query-context";
-import type { CommandContext, CommandItem } from "@/lib/commands/types";
+import { rootCommandContext } from "@/lib/commands/test-support/root-command-context";
+import type { CommandItem } from "@/lib/commands/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
@@ -81,6 +82,8 @@ function historyResult(
     activityRefreshScope: "fixture-recent-list",
     refetch: () => Promise.resolve(),
     refetchTasks: () => Promise.resolve(),
+    refetchOnScreen: () => Promise.resolve(),
+    pageIdentity: "fixture-page",
     fetchNextPage: () => undefined,
     fetchAllItems: () => Promise.resolve([]),
     hasNextPage: false,
@@ -128,31 +131,6 @@ function historyItem(overrides: HistoryItemOverrides): HistoryItem {
   };
 }
 
-function ctx(): CommandContext {
-  return {
-    pathname: "/",
-    router: {
-      getPathname: () => "/",
-      navigateHome: () => undefined,
-      navigateSettings: () => undefined,
-      navigateToEpic: () => undefined,
-      navigateToEpicTab: () => undefined,
-      navigateToEpicList: () => undefined,
-      navigateSettingsSection: () => undefined,
-      navigateToTabIntent: () => undefined,
-      goBack: () => undefined,
-      goForward: () => undefined,
-      isHistoryNavAvailable: () => false,
-      canGoBack: () => false,
-      canGoForward: () => false,
-    },
-    activeTabId: null,
-    activeEpicId: null,
-    focusedComposerKind: null,
-    targetGroupId: null,
-  };
-}
-
 function newQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -172,7 +150,7 @@ interface MountedEpicsItems {
 function mountEpicsItems(query: string): MountedEpicsItems {
   let captured: ReadonlyArray<CommandItem> = [];
   function Probe() {
-    captured = epicsSource.useItems(ctx());
+    captured = epicsSource.useItems(rootCommandContext());
     return null;
   }
   render(

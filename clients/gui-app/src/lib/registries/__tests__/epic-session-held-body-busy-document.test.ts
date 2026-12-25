@@ -85,12 +85,14 @@ async function placeInBusyDocument({
   blockedUntil,
   blockedBy,
   isTyping,
+  peerParagraph,
 }: {
   readonly name: string;
   readonly deletes: boolean;
   readonly blockedUntil: number;
   readonly blockedBy: "composing" | "no place found";
   readonly isTyping: (second: number) => boolean;
+  readonly peerParagraph?: number;
 }): Promise<{ second: number; lines: readonly string[] }> {
   let second = 0;
   const isBlocked = (by: typeof blockedBy) =>
@@ -123,7 +125,7 @@ async function placeInBusyDocument({
   for (; second < 90 && !isPlaced(); second += 1) {
     if (isTyping(second))
       await rig.computerEdits(
-        edits.append(1, `p${second}`),
+        edits.append(peerParagraph ?? 1, `p${second}`),
         73 + second,
         "now",
       );
@@ -175,21 +177,36 @@ it.each(["composing", "no place found"] as const)(
       isTyping: (at) => at >= 40 || at % 8 === 0,
     });
 
-    expect(lines).toEqual(["published words there", "published there held"]);
+    expect(lines).toEqual(["published there held"]);
     expect(second).toBeGreaterThan(55);
     expect(second).toBeLessThan(66);
   },
   20_000,
 );
 
-it("repeats no held deletion after that minute", async () => {
+it("applies a held deletion in an unchanged line after that minute when others only edited another line", async () => {
   const { lines } = await placeInBusyDocument({
-    name: "deletion",
+    name: "deletion-unchanged-line",
     deletes: true,
     blockedUntil: 0,
     blockedBy: "composing",
     isTyping: () => true,
   });
 
-  expect(lines).toEqual(["published words there", "published there held"]);
+  expect(lines).toEqual(["published there held"]);
+}, 20_000);
+
+it("repeats no held deletion after that minute when someone else changed the same line", async () => {
+  const { lines } = await placeInBusyDocument({
+    name: "deletion-same-line",
+    deletes: true,
+    blockedUntil: 0,
+    blockedBy: "composing",
+    isTyping: () => true,
+    peerParagraph: 0,
+  });
+
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toContain("published words there");
+  expect(lines[1]).toBe("published there held");
 }, 20_000);

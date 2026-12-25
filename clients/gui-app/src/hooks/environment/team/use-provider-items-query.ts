@@ -4,24 +4,27 @@ import {
   canonicalEnvOverrideKey,
   chooseEnvOverrideRow,
 } from "@traycer/protocol/host/environment/env-override-key";
+import type { ItemsPage } from "@/hooks/environment/use-environment-items-query";
 import {
   configurationItemsQueryKey,
   useConfigurationItemsQuery,
   type ConfigurationItem,
 } from "./use-configuration-items-query";
 
-const PROVIDERS_PAGE = "providers";
-
-const PROVIDER_ITEM_KINDS: ReadonlySet<string> = new Set([
-  "managed_profile",
-  "pack_policy",
-  "mcp_server",
-  "provider_enabled",
-  "provider_auto_judge",
-  "provider_options",
-  "model_provider_config",
-  "skill_provider_toggle",
-]);
+const PROVIDERS_PAGE: ItemsPage = {
+  name: "providers",
+  kinds: [
+    "managed_profile",
+    "env_override",
+    "pack_policy",
+    "mcp_server",
+    "provider_enabled",
+    "provider_auto_judge",
+    "provider_options",
+    "model_provider_config",
+    "skill_provider_toggle",
+  ],
+};
 
 /** One item per variable and OS, under one key whichever name it is stored under. */
 function projectEnvOverrides(
@@ -52,7 +55,7 @@ function projectProviderItems(
   items: readonly ConfigurationItem[],
 ): ConfigurationItem[] {
   return [
-    ...items.filter((item) => PROVIDER_ITEM_KINDS.has(item.kind)),
+    ...items.filter((item) => item.kind !== "env_override"),
     ...projectEnvOverrides(items),
   ];
 }

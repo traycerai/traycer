@@ -21,7 +21,10 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import type { ReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
-import type { PendingLandingSourceRef } from "@/lib/sandboxes/pending-landing-source-ref";
+import {
+  registerLandingSourceHolder,
+  type PendingLandingSourceRef,
+} from "@/lib/sandboxes/pending-landing-source-ref";
 import type { SandboxSetupFixFile } from "@/lib/sandboxes/sandbox-setup-fix-file";
 import type { SandboxSetupDraftStage } from "@/lib/sandboxes/sandbox-setup-draft-stage";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
@@ -1464,6 +1467,12 @@ registerExtraImageRootSource({
         : [],
     ),
 });
+
+registerLandingSourceHolder((draftId) =>
+  Object.values(usePendingSandboxSendStore.getState().sends).some(
+    (send) => send.landingSource?.draftId === draftId,
+  ),
+);
 
 /** The stage key a pending send's create runs under. */
 export function pendingSendSurfaceKey(id: string): string {

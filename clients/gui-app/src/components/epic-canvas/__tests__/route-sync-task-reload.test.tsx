@@ -87,6 +87,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
     error: null,
   }),
   useCloudChatHasCloudAuthorization: () => true,
+  useCloudChatViewerId: () => "",
   isCloudChatListSettled: () => true,
   cloudChatListAuthorizesRecordSweep: () => true,
 }));

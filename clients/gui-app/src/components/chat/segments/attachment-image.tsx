@@ -143,7 +143,7 @@ export function AttachmentImage(props: {
           className="absolute inset-0 z-10 flex items-center justify-center bg-foreground/10 text-ui-sm text-muted-foreground"
           role="status"
         >
-          Loading image
+          Loading image…
         </span>
       ) : null}
       {shouldSanitizeSvg && sanitizedSvg.src === null ? null : (
@@ -195,19 +195,19 @@ export function ResolvedImage(props: {
   if (image.status === "loading") {
     return (
       <AttachmentImageLoading
-        label="Waiting for image sync"
+        label="Loading image…"
         fullWidth={false}
         width={props.width}
         height={props.height}
       />
     );
   }
+  if (image.status === "computer-offline") {
+    return <AttachmentImageFailure alt={props.alt} reason={image.message} />;
+  }
   if (image.status === "unavailable") {
     return (
-      <AttachmentImageFailure
-        alt={props.alt}
-        reason="This image is no longer available."
-      />
+      <AttachmentImageFailure alt={props.alt} reason="Image unavailable" />
     );
   }
   return (
