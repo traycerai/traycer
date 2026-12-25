@@ -342,6 +342,37 @@ const externalPersonStandingSchema = lazySchema(() =>
   z.enum(["member", "outside", "app"]),
 );
 
+/**
+ * What the server said about the person who wrote, when the message was
+ * delivered: `person` names their account in this conversation, `service` is
+ * the service's own word on it, `answer` the team's (`at` is `null` for someone
+ * who counts as yes without having been asked about), and `approvedOnly` marks
+ * a bot that helps only people the team said yes to. Neither name is a proof.
+ * `place` is where they wrote, for a later turn that answers them there.
+ */
+const externalWriterSchema = lazySchema(() =>
+  z.object({
+    person: z.string().min(1).max(64),
+    username: z.string().nullable(),
+    service: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("said"), line: z.string() }),
+      z.object({ kind: z.literal("silent") }),
+      z.object({ kind: z.literal("unchecked") }),
+    ]),
+    answer: z
+      .object({
+        value: z.enum(["yes", "yes_here", "no"]),
+        at: z.string().nullable(),
+      })
+      .nullable(),
+    approvedOnly: z.boolean(),
+    place: z.object({
+      title: z.string().nullable(),
+      url: z.string().nullable(),
+    }),
+  }),
+);
+
 /** An attributed message received from a conversation outside Traycer. */
 export const externalUserMessageSchema = lazySchema(() =>
   z.object({
@@ -375,6 +406,11 @@ export const externalUserMessageSchema = lazySchema(() =>
         standing: externalPersonStandingSchema.optional(),
       })
       .optional(),
+    /**
+     * Absent: an older server sent none, or no person sent the message. One
+     * this build can't read is read as absent, never as a broken message.
+     */
+    writer: externalWriterSchema.optional().catch(undefined),
   }),
 );
 export type ExternalUserMessage = z.infer<typeof externalUserMessageSchema>;

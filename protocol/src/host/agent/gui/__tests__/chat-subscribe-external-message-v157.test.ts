@@ -594,11 +594,19 @@ describe("chat.subscribe external user message compatibility", () => {
     }
   });
 
-  it("keeps the sender's standing and the text's author on the current carrier and shows older readers nothing of them", () => {
+  it("keeps the sender's standing, the text's author and what is known of the writer on the current carrier and shows older readers nothing of them", () => {
     const marked = {
       ...externalPayload("Priya", false, true),
       sender: { displayName: "Priya", provider: "Slack", standing: "member" },
       textAuthor: { displayName: "Mallory", standing: "outside" },
+      writer: {
+        person: "per_priya",
+        username: null,
+        service: { kind: "silent" },
+        answer: null,
+        approvedOnly: false,
+        place: { title: "#support", url: null },
+      },
     };
     const frame = messageAcceptedFrame(marked);
 
