@@ -52,6 +52,7 @@ import {
   typeIntoEditor,
 } from "@/components/comments/__tests__/comment-submit-test-support";
 import { strToU8, zipSync } from "fflate";
+import { expectSearchControlsToWorkTheAppBar } from "@/components/epic-canvas/document-preview/__tests__/document-find-controls";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import type { OpenLink } from "@/lib/links/open-link";
@@ -370,6 +371,12 @@ describe("<PptxPreview />", () => {
     expect([...revoked].sort()).toEqual(
       created.map((entry) => entry.url).sort(),
     );
+  });
+
+  it("opens and closes the app's bar from Find and from its own search controls", async () => {
+    await renderDeck(DECK, {});
+
+    await expectSearchControlsToWorkTheAppBar("Search slides");
   });
 
   it("finds text across runs and counts matches across slides", async () => {

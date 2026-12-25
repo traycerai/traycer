@@ -8,6 +8,10 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import {
+  expectSearchControlsToWorkTheAppBar,
+  watchForNotAvailable,
+} from "@/components/epic-canvas/document-preview/__tests__/document-find-controls";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { openActiveTileFind } from "@/lib/commands/tile-find";
 import { resetReadingPositionServiceForTests } from "@/lib/reading-position";
@@ -428,7 +432,20 @@ describe("<PdfPreview /> document lifecycle", () => {
 });
 
 describe("<PdfPreview /> under the app's Find", () => {
-  it("is searched once ready for the words typed while the document loaded", async () => {
+  it("opens and closes the app's bar from Find and from its own search controls", async () => {
+    state.getDocument.mockReturnValueOnce(
+      makeTask(
+        Promise.resolve(makeDocument(Promise.resolve(null))),
+        vi.fn(() => Promise.resolve()),
+      ),
+    );
+    render(inTile(<PdfPreview {...baseProps({})} />));
+    await screen.findByText("/ 2");
+
+    await expectSearchControlsToWorkTheAppBar("Search document");
+  });
+
+  it("takes words while the document loads without calling itself unsearchable, and searches them once ready", async () => {
     const loading = new Deferred<FakePdfDocument>();
     state.getDocument.mockReturnValueOnce(
       makeTask(
@@ -437,6 +454,7 @@ describe("<PdfPreview /> under the app's Find", () => {
       ),
     );
     render(inTile(<PdfPreview {...baseProps({})} />));
+    const endWatch = watchForNotAvailable();
     act(() => {
       openActiveTileFind();
     });
@@ -448,6 +466,7 @@ describe("<PdfPreview /> under the app's Find", () => {
     });
 
     expect(await screen.findByText("1 of 2")).not.toBeNull();
+    expect(endWatch()).toBe(false);
     const box = screen.getByRole<HTMLInputElement>("textbox", {
       name: "Find in tile",
     });

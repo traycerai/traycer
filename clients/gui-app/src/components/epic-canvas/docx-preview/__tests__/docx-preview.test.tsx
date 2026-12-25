@@ -18,6 +18,10 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import {
+  expectSearchControlsToWorkTheAppBar,
+  watchForNotAvailable,
+} from "@/components/epic-canvas/document-preview/__tests__/document-find-controls";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { openActiveTileFind } from "@/lib/commands/tile-find";
@@ -781,7 +785,30 @@ describe("<DocxPreview />", () => {
 });
 
 describe("<DocxPreview /> under the app's Find", () => {
-  it("is searched once ready for the words typed while the document loaded", async () => {
+  it("opens and closes the app's bar from Find and from its own search controls", async () => {
+    mockRenderAsyncWith([{ widthPx: 400, paragraphs: [["Page one"]] }]);
+    render(inTile(<DocxPreview {...baseProps({})} />));
+    await waitForReady(1);
+
+    await expectSearchControlsToWorkTheAppBar("Search document");
+  });
+
+  it("counts and steps through more hits than one function call can take", async () => {
+    // V8 throws on a call of somewhat over 100,000 arguments.
+    mockRenderAsyncWith([
+      { widthPx: 400, paragraphs: [["a".repeat(130_000)]] },
+    ]);
+    render(inTile(<DocxPreview {...baseProps({})} />));
+    await waitForReady(1);
+    fireEvent.click(screen.getByRole("button", { name: "Search document" }));
+
+    typeInFindBox("a");
+    expect(screen.getByText("1 of 130000")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Previous match" }));
+    expect(screen.getByText("130000 of 130000")).toBeTruthy();
+  });
+
+  it("takes words while the document loads without calling itself unsearchable, and searches them once ready", async () => {
     const rendering = new Deferred<unknown>();
     state.renderAsync.mockImplementation((_data, body) => {
       body.append(
@@ -792,6 +819,7 @@ describe("<DocxPreview /> under the app's Find", () => {
       return rendering.promise;
     });
     render(inTile(<DocxPreview {...baseProps({})} />));
+    const endWatch = watchForNotAvailable();
     act(() => {
       openActiveTileFind();
     });
@@ -803,6 +831,7 @@ describe("<DocxPreview /> under the app's Find", () => {
     });
 
     expect(await screen.findByText("1 of 2")).toBeTruthy();
+    expect(endWatch()).toBe(false);
     const box = findBox();
     expect(box?.value).toBe("Pag");
     expect(document.activeElement).toBe(box);
