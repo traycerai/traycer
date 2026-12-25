@@ -1348,9 +1348,10 @@ export interface PendingChatAction {
   /** Immutable retry identity; null for all non-delivery-retry actions. */
   readonly interviewDeliveryRetry: InterviewDeliveryRetryIdentity | null;
   /**
-   * For `approvalDecision`, the approval it decides; absent for every other
-   * action. While the decision is in flight or accepted, the approval takes no
-   * second one (`existingApprovalActionId`).
+   * For `approvalDecision` and `fileEditApprovalDecision`, the approval it
+   * decides; absent for every other action. While the decision is in flight
+   * or accepted, the approval takes no second one
+   * (`existingApprovalActionId`).
    */
   readonly approvalId?: string;
   /**
@@ -18937,6 +18938,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         });
       },
       fileEditApprovalDecision: (approvalId, decision) => {
+        const existing = existingApprovalActionId(get(), approvalId);
+        if (existing !== null) return existing;
         const clientActionId = uuidv4();
         const frame: ChatOwnerActionFrame = {
           kind: "fileEditApprovalDecision",
@@ -18951,7 +18954,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           set,
           get,
           frame,
-          pending: basicPending(clientActionId, "fileEditApprovalDecision"),
+          pending: {
+            ...basicPending(clientActionId, "fileEditApprovalDecision"),
+            approvalId,
+          },
           pendingUserMessage: null,
         });
       },
@@ -21091,8 +21097,8 @@ function releasePendingWorktreeIntentDisplayByMessageId(
 
 // The client action id of an in-flight or accepted decision for
 // `approvalId`, or null: the one decision that approval takes.
-function existingApprovalActionId(
-  state: ChatSessionState,
+export function existingApprovalActionId(
+  state: Pick<ChatSessionState, "pendingActions" | "acceptedActions">,
   approvalId: string,
 ): string | null {
   const action = [
@@ -21138,8 +21144,8 @@ export function pendingRequestInterruptId(
 // The client action id of an in-flight (pending) or accepted-but-unresolved
 // interview action for `blockId`, or null. Used both to refuse a duplicate
 // dispatch and to derive the UI busy gate for that block's card.
-function existingInterviewActionId(
-  state: ChatSessionState,
+export function existingInterviewActionId(
+  state: Pick<ChatSessionState, "pendingActions" | "acceptedActions">,
   blockId: string,
 ): string | null {
   const pending = Object.values(state.pendingActions).find(

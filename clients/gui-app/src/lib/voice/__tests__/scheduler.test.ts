@@ -94,6 +94,7 @@ function item(
     delegationId: `d-${id}`,
     retry: true,
     confirmWords: ["tracy"],
+    ending: null,
     onDelivered: null,
     onGivenUp: null,
     ...overrides,

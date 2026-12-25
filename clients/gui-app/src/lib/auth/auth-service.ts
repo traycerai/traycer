@@ -126,6 +126,8 @@ import type {
   TeamChatAutoArchiveWriteResult,
 } from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import type {
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionMintFetchResult,
@@ -5434,6 +5436,16 @@ export class AuthService
     const bearer = this.voiceCallBearer(authority);
     if (bearer === null) return { kind: "principal-changed" };
     return this.runnerHost.mintVoiceSession(bearer, request);
+  }
+
+  async answerVoiceCard(
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+    authority: VoiceCallAuthority,
+  ): Promise<VoiceAnswerFetchResult | VoiceCallPrincipalChanged> {
+    const bearer = this.voiceCallBearer(authority);
+    if (bearer === null) return { kind: "principal-changed" };
+    return this.runnerHost.answerVoiceCard(bearer, voiceSessionId, request);
   }
 
   async endVoiceSession(

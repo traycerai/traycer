@@ -467,7 +467,7 @@ function repliesIn(
 }
 
 /** Whether the chat shows what the connection it now has says it holds. */
-function showsNow(state: ChatSessionState): boolean {
+export function showsNow(state: ChatSessionState): boolean {
   return (
     state.snapshotLoaded &&
     state.transcriptBaselineEpoch === state.connectionEpoch

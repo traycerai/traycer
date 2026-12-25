@@ -50,6 +50,8 @@ export interface SpeechItem {
    * {@link confirmationWords}.
    */
   readonly confirmWords: ReadonlyArray<string>;
+  /** Set where hearing only the item's start is not hearing it. */
+  readonly ending: SpeechEnding | null;
   /** Runs once, when delivery is confirmed. */
   readonly onDelivered: (() => void) | null;
   /**
@@ -58,6 +60,21 @@ export interface SpeechItem {
    * Never after `onDelivered`, and not when the session ends.
    */
   readonly onGivenUp: (() => void) | null;
+}
+
+/**
+ * The words an item's text closes with, for one that counts as delivered only
+ * once it was heard to its end: the output has said them as often as the text
+ * does, and has then fallen quiet. An utterance that stops before them was
+ * cut short, and is an attempt spent.
+ */
+export interface SpeechEnding {
+  readonly words: string;
+  /**
+   * Runs once in each attempt that says them, ahead of the delivery: the
+   * transcript runs ahead of the sound, so the last of it can still be playing.
+   */
+  readonly onSaid: () => void;
 }
 
 /** The three facts, as the call bar and the store read them. */
@@ -133,6 +150,8 @@ export interface SpeechScheduler {
   isClear(): boolean;
   /** Items waiting or in flight. */
   pendingCount(): number;
+  /** The id of the item the voice was last given to say; `null` for none. */
+  lastAppended(): string | null;
   subscribe(listener: (activity: SpeechActivity) => void): () => void;
   /**
    * A session ended: forgets every item and timer and clears the facts, and
@@ -196,6 +215,8 @@ interface QueuedItem {
 interface InFlight {
   readonly queued: QueuedItem;
   transcript: string;
+  /** Its {@link SpeechEnding} was said; the rest is waiting for quiet. */
+  endSaid: boolean;
   timer: unknown;
   /**
    * Taken back after its append: it confirms nothing and is not retried,
@@ -222,6 +243,7 @@ export function createSpeechScheduler(
   let ackHeardSpeech = false;
   let ackTimer: unknown = null;
   let inFlight: InFlight | null = null;
+  let lastAppendedId: string | null = null;
   let disposed = false;
   let ready = false;
   let levelDetection = false;
@@ -336,9 +358,16 @@ export function createSpeechScheduler(
       if (inFlight.transcript.length > 0) settleInFlight(false);
       return;
     }
-    if (confirmedAtCompletion(inFlight.transcript, inFlight.queued.item)) {
-      settleInFlight(true);
+    const { item } = inFlight.queued;
+    if (item.ending !== null) {
+      // Its own words began and stopped short of its end. Anything else said
+      // meanwhile (an acknowledgement) is not this item's utterance.
+      if (!inFlight.endSaid && confirmedByContent(inFlight.transcript, item)) {
+        settleInFlight(false);
+      }
+      return;
     }
+    if (confirmedAtCompletion(inFlight.transcript, item)) settleInFlight(true);
   }
 
   const settleInFlight = (delivered: boolean): void => {
@@ -371,22 +400,49 @@ export function createSpeechScheduler(
     // Every append spends one of the item's attempts, whatever becomes of it.
     next.attempts += 1;
     next.appended = true;
+    lastAppendedId = next.item.id;
     const holdMs = estimateSpeechMs(next.item.text);
     inFlight = {
       queued: next,
       transcript: "",
+      endSaid: false,
       withdrawn: false,
-      timer: deps.setTimer(
-        () => {
-          if (inFlight?.queued !== next) return;
-          inFlight.timer = null;
-          settleInFlight(false);
-          onFactsChanged();
-        },
-        Math.max(CONFIRM_WINDOW_MS, holdMs),
-      ),
+      timer: null,
     };
+    armConfirmWindow(inFlight, Math.max(CONFIRM_WINDOW_MS, holdMs));
     holdFloor(holdMs);
+  };
+
+  const armConfirmWindow = (current: InFlight, ms: number): void => {
+    current.timer = deps.setTimer(() => {
+      if (inFlight !== current) return;
+      current.timer = null;
+      // A long reading still being said is judged by where it stops.
+      if (
+        current.queued.item.ending !== null &&
+        !current.withdrawn &&
+        outputPlaying()
+      ) {
+        armConfirmWindow(current, CONFIRM_WINDOW_MS);
+        return;
+      }
+      settleInFlight(false);
+      onFactsChanged();
+    }, ms);
+  };
+
+  /** The end of an item was said: it is delivered once the voice is quiet. */
+  const noteEndSaid = (current: InFlight, ending: SpeechEnding): void => {
+    if (current.endSaid) return;
+    if (!holdsEnding(current.transcript, current.queued.item.text, ending)) {
+      return;
+    }
+    current.endSaid = true;
+    if (current.timer !== null) {
+      deps.clearTimer(current.timer);
+      current.timer = null;
+    }
+    ending.onSaid();
   };
 
   /** Holds the floor for `ms`; its end is a fact change the next item waits on. */
@@ -400,6 +456,14 @@ export function createSpeechScheduler(
   };
 
   const onFactsChanged = (): void => {
+    if (
+      inFlight !== null &&
+      inFlight.endSaid &&
+      !inFlight.withdrawn &&
+      !outputPlaying()
+    ) {
+      settleInFlight(true);
+    }
     notify();
     dispatch();
   };
@@ -451,10 +515,15 @@ export function createSpeechScheduler(
         inFlight.transcript += text;
       } else if (inFlight !== null) {
         inFlight.transcript += text;
+        const { ending } = inFlight.queued.item;
         // Ordinary content, once said, stays said; a short answer (a number,
         // a word of acknowledgement) is judged only once the utterance is
         // complete, since "42" may go on to ",000".
-        if (confirmedByContent(inFlight.transcript, inFlight.queued.item)) {
+        if (ending !== null) {
+          noteEndSaid(inFlight, ending);
+        } else if (
+          confirmedByContent(inFlight.transcript, inFlight.queued.item)
+        ) {
           settleInFlight(true);
         }
       }
@@ -530,6 +599,7 @@ export function createSpeechScheduler(
     activity,
     isClear,
     pendingCount: () => queue.length + (inFlight === null ? 0 : 1),
+    lastAppended: () => lastAppendedId,
     subscribe(listener) {
       listeners.add(listener);
       return () => {
@@ -547,6 +617,7 @@ export function createSpeechScheduler(
   function reset(): void {
     retireFacts();
     queue.length = 0;
+    lastAppendedId = null;
     ready = false;
     notify();
   }
@@ -1009,6 +1080,29 @@ function isWholeAnswer(item: SpeechItem, phrase: string): boolean {
   // The reply begins at a word's start in the text, not inside one.
   const before = text.charAt(text.length - reply.length - 1);
   return before === "" || /[\s"'“‘(]/u.test(before);
+}
+
+/** Whether the output says the ending as often as the item's whole text does. */
+function holdsEnding(
+  transcript: string,
+  text: string,
+  ending: SpeechEnding,
+): boolean {
+  const needle = wordsOf(ending.words).map(canonicalWord);
+  const due = timesHeld(wordsOf(text).map(canonicalWord), needle);
+  return (
+    due > 0 && timesHeld(wordsOf(transcript).map(canonicalWord), needle) >= due
+  );
+}
+
+/** How often `needle` stands in `spoken` as adjacent words. */
+function timesHeld(
+  spoken: ReadonlyArray<string>,
+  needle: ReadonlyArray<string>,
+): number {
+  return spoken.filter((_, start) =>
+    needle.every((word, offset) => spoken[start + offset] === word),
+  ).length;
 }
 
 /** Spellings the transcriber chooses between for one word. */

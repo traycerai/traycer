@@ -100,6 +100,8 @@ import {
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   isVoiceName,
+  voiceAnswerRequestOf,
+  voiceSessionsAnswerViaHttp,
   voiceSessionsAvailabilityViaHttp,
   voiceSessionsEndViaHttp,
   voiceSessionsMintViaHttp,
@@ -943,6 +945,30 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         bearerToken,
         await iapProxyToken(),
         voiceSessionMintRequestOf(request),
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.answerVoiceCard,
+    async (
+      _event,
+      bearerToken: unknown,
+      voiceSessionId: unknown,
+      request: unknown,
+    ) => {
+      assertString(bearerToken, "answerVoiceCard.bearerToken");
+      assertString(voiceSessionId, "answerVoiceCard.voiceSessionId");
+      const checked = voiceAnswerRequestOf(request);
+      if (checked === null) {
+        throw new Error("answerVoiceCard.request is not a card and its words");
+      }
+      return voiceSessionsAnswerViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        voiceSessionId,
+        checked,
       );
     },
   );
