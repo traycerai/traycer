@@ -274,7 +274,7 @@ describe("a draft saved on a person's computer", () => {
     const first = save(host, file.content);
     await asked.promise;
     signIn("user-next");
-    answer.resolve({ missing: [], unread: [] });
+    answer.resolve({ missing: [file.hash], unread: [] });
     await first;
     expect(host.asked()).toEqual(["drafts.findFiles"]);
 
