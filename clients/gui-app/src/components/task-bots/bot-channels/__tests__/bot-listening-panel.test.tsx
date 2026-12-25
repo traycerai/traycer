@@ -604,6 +604,8 @@ describe("picking a level", () => {
     expect(screen.queryAllByRole("option")).not.toEqual([]);
 
     view.rerender({ ...EDITABLE, saving: true }, server);
+    expect(screen.queryByRole("option")).toBeNull();
+    view.rerender(EDITABLE, server);
 
     expect(screen.queryByRole("option")).toBeNull();
   });
@@ -1119,6 +1121,10 @@ describe("who can message", () => {
     expect(screen.queryByRole("option")).toBeNull();
     expect(who.hasAttribute("disabled")).toBe(true);
     expect(remove.disabled).toBe(true);
+
+    view.rerender(EDITABLE, server);
+
+    expect(screen.queryByRole("option")).toBeNull();
   });
 
   it("leaves with the first view and comes back with it", async () => {
