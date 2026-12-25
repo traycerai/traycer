@@ -17,7 +17,8 @@
  *   descriptions; no answers or drafts.
  * - Approval, no request (decided line):
  *   `toolName`, `inputSummary`, `inputDetail` (whole), `decision.approved` and
- *   `reason`; `description` only when `toolName` is null.
+ *   `reason`; `description` only when `toolName` is null or it is a post
+ *   question (`askedPost`).
  * - Approval with a request (permission card), by subject:
  *   - command: `inputDetail.command` only;
  *   - named: `toolName`, `inputSummary`, `inputDetail`, and `description` only
@@ -271,6 +272,31 @@ describe("focused-copies cards", () => {
       approved: false,
       reason: "KEPT-UNNAMED-REASON",
     });
+  });
+
+  it("keeps a decided post's question without a request, while dropping another description", () => {
+    const post = decidedApprovalCopy(
+      parseApproval({
+        blockId: "ap-post-decided",
+        toolName: "mcp__traycer_a2a__traycer_post",
+        description: "Post in #run-4?\n\nDeployed.",
+        request: null,
+        decision: { approved: true, reason: null },
+      }),
+    );
+    expect(post.description).toBe("Post in #run-4?\n\nDeployed.");
+
+    const plainDesc = decidedApprovalCopy(
+      parseApproval({
+        blockId: "ap-post-plain-desc",
+        toolName: "mcp__traycer_a2a__traycer_post",
+        description: "MARKER-PLAIN-POST-DESC",
+        request: null,
+        decision: { approved: true, reason: null },
+      }),
+    );
+    expect(plainDesc.description).toBeNull();
+    expect(JSON.stringify(plainDesc)).not.toContain("MARKER-PLAIN-POST-DESC");
   });
 
   it("filters permission-card approval fields by subject and strips request form, secret, answers, and non-denied notes", () => {
