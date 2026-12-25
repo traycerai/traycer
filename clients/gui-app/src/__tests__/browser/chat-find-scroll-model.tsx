@@ -33,13 +33,71 @@ const NEEDLE_NEAR_SENTENCE =
 const NEEDLE_FAR_SENTENCE =
   "The glimmerfrost marker also sits inside this sentence, far below.";
 
-const TURNS = 14;
+/** `?turns=1` is a chat that does not fill the view. */
+const TURNS = Number(
+  new URLSearchParams(window.location.search).get("turns") ?? "14",
+);
 const NEAR_TURN = 3;
 const FAR_TURN = 10;
 /** Paragraphs ahead of the needle sentence in a needle reply's one unit -
  *  enough to make that unit much taller than the fixture's 700px viewport
  *  (each filler paragraph renders well over 100px). */
 const NEEDLE_UNIT_FILLER_PARAGRAPHS = 10;
+
+/**
+ * One word (`emberquill`) in each place a match can be hidden though its row
+ * is in view: past the fold of a long message, in a closed section, in the
+ * middle of a paragraph taller than the view, and past a note's ellipsis.
+ */
+const HIDDEN_MATCH_TURN = 6;
+const LONG_LINE = "The quick brown fox jumps over the lazy dog. ".repeat(40);
+
+const NOTED_PAGE = {
+  tabId: "tab-1",
+  sessionId: "session-1",
+  origin: "https://example.test",
+  pageUrl: "https://example.test/",
+  pageTitle: "Example",
+};
+
+function hiddenMatchQuestion(index: number): ChatMessage {
+  return {
+    ...makeMessage(index, "user"),
+    content: `${"A line of a long question.\n".repeat(20)}emberquill ends it.`,
+    browserAnnotations: [
+      {
+        kind: "browser-annotation",
+        annotationId: "note",
+        ...NOTED_PAGE,
+        source: { kind: "browser", ...NOTED_PAGE },
+        capturedAt: 0,
+        comment: "A note much longer than its card, about the emberquill",
+        counts: { elements: 1, regions: 0, strokes: 0 },
+        elements: [],
+        imageFileName: "note.png",
+        imageHash: "note-image",
+        droppedElementCount: 0,
+      },
+    ],
+    persistentMessageId: `message-${index}`,
+  };
+}
+
+function hiddenMatchReply(index: number): ChatMessage {
+  const id = `message-${index}`;
+  const markdown = [
+    "<details><summary>More</summary>\n\nThe emberquill is folded.\n\n</details>",
+    `${LONG_LINE} Midway, emberquill ${LONG_LINE}`,
+  ].join("\n\n");
+  return {
+    ...makeMessage(index, "assistant"),
+    segments: [
+      { id: `${id}:text`, kind: "text", markdown, isStreaming: false },
+    ],
+    completedAt: index,
+    persistentMessageId: id,
+  };
+}
 
 function fillerParagraph(seed: number): string {
   return `Paragraph ${seed}. ${"The quick brown fox jumps over the lazy dog. ".repeat(6)}`;
@@ -73,6 +131,8 @@ function assistantMessage(
 
 function initialMessages(): ChatMessage[] {
   return Array.from({ length: TURNS * 2 }, (_unused, index) => {
+    if (index === HIDDEN_MATCH_TURN * 2) return hiddenMatchQuestion(index);
+    if (index === HIDDEN_MATCH_TURN * 2 + 1) return hiddenMatchReply(index);
     if (index % 2 === 0) {
       return {
         ...makeMessage(index, "user"),
@@ -148,7 +208,7 @@ export function Fixture() {
             onScrollRequestSettled={null}
             onReaderMoved={null}
             layoutHandleRef={null}
-            composerOverlayHeight={0}
+            composerOverlayHeight={160}
             subagentDrillIn={subagentDrillIn}
           />
         </div>
