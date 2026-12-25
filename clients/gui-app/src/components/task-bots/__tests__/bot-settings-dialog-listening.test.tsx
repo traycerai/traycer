@@ -5,7 +5,10 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { TEAMS_PAGE_STATES } from "@/__tests__/browser/bot-teams-app-states";
+import {
+  TEAMS_PAGE_CHOICES,
+  TEAMS_PAGE_STATES,
+} from "@/__tests__/browser/bot-teams-app-states";
 import {
   DISABLED_SLACK,
   createServer,
@@ -18,6 +21,7 @@ import {
 import {
   openBotListening,
   openBotSettings,
+  openBotTeamsList,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
@@ -119,6 +123,40 @@ describe("opening a bot's listening", () => {
     expect(useBotSettingsDialogStore.getState().target?.listening).toBe(
       undefined,
     );
+  });
+});
+
+describe("opening a bot's list of teams", () => {
+  it("opens Channels with the list, once", async () => {
+    const user = userEvent.setup();
+    const app = TEAMS_PAGE_STATES.on.app;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    openWindowWith(
+      createServer({
+        channels: [DISABLED_SLACK],
+        teamsApp: { ...app, teams: [] },
+        teamsChoices: TEAMS_PAGE_CHOICES,
+      }),
+      "user-1",
+      () => {
+        openBotTeamsList(EPIC_ID, BOT_ID);
+      },
+    );
+    const list = { name: /^Add @.+ to$/ };
+    await screen.findByRole("dialog", list);
+    expect(
+      screen
+        .getByRole("tab", { name: "Channels", hidden: true })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", list)).toBeNull();
+    showTab("Profile");
+    showTab("Channels");
+
+    await screen.findByRole("button", { name: "Choose teams" });
+    expect(screen.queryByRole("dialog", list)).toBeNull();
   });
 });
 

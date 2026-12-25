@@ -35,6 +35,8 @@ const NEEDS_YOU_MARK: Readonly<Record<NeedsYouReason, BotTabMark>> = {
   sign_in: "approval",
   permissions: "approval",
   removed: "approval",
+  approved: "approval",
+  turned_down: "approval",
 };
 
 /**

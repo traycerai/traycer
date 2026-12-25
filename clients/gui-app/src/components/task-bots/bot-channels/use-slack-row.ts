@@ -443,11 +443,13 @@ export function useSlackRow(args: {
 }
 
 /** Which attempt's return code is being typed. The next one starts without. */
-export function useCodeEntry(attempt: ReturnView | null): {
+export interface CodeEntry {
   readonly view: ReturnView | null;
   readonly open: () => void;
   readonly close: () => void;
-} {
+}
+
+export function useCodeEntry(attempt: ReturnView | null): CodeEntry {
   const [typing, setTyping] = useState<number | null>(null);
   const entering =
     attempt !== null &&

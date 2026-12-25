@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   queryOptions,
   useQuery,
@@ -40,6 +39,10 @@ import {
   botConnectorQueryKeys,
   isBotConnectorRead,
 } from "@/lib/query-keys";
+import {
+  setFailedTeamsWrite,
+  useTeamsFailedWritesStore,
+} from "@/stores/task-bots/teams-failed-writes-store";
 
 /** While Traycer itself is at work. */
 const WORKING_POLL_MS = 3_000;
@@ -236,12 +239,6 @@ function selectTeamsWrite(mutation: Mutation): TeamsAppWrite | null {
   return parsed.success ? parsed.data : null;
 }
 
-interface FailedTeamsWrite {
-  readonly write: TeamsAppWrite;
-  /** What the row shows since, which ends the failure once it changes. */
-  readonly left: TeamsAppResponse;
-}
-
 export interface BotTeamsApp {
   /**
    * False once the server is known to have no apps for single bots.
@@ -257,6 +254,8 @@ export interface BotTeamsApp {
   readonly refresh: () => Promise<void>;
   /** Writes go out one after another. Answers whether this one went through. */
   readonly send: (write: TeamsAppWrite) => Promise<boolean>;
+  /** Whether a write is under way now, from here or from another row. */
+  readonly sending: () => boolean;
 }
 
 /** `GET` and `POST /api/connector-bindings/channels/teams-app`. */
@@ -291,6 +290,13 @@ export function useBotTeamsApp(args: {
       await query.refetch({ cancelRefetch: false });
   });
   const mutationKey = botConnectorMutationKeys.writeTeamsApp(viewer, bot);
+  const scope = mutationKey.join(" ");
+  const leftBy = (write: TeamsAppWrite) => {
+    const left = queryClient.getQueryData<TeamsAppResponse>(queryKey);
+    return left === undefined
+      ? null
+      : { write, left, landed: landed(write, left.teamsApp) };
+  };
   const { mutateAsync } = usePressCapturedMutation<
     void,
     Error,
@@ -298,21 +304,29 @@ export function useBotTeamsApp(args: {
     PressedTeamsWrite
   >(() => pressTeamsWrite(viewer, queryClient, bot), {
     mutationKey,
-    scope: { id: mutationKey.join(" ") },
+    scope: { id: scope },
     mutationFn: (write, pressed) =>
       runTeamsWrite(write, pressed, connectPicture),
+    // Before the write stops counting as pending, so no row sees neither.
+    onError: (_error, write) => {
+      const result = leftBy(write);
+      if (result !== null && !result.landed)
+        setFailedTeamsWrite(scope, { write, left: result.left });
+    },
   });
   const pending = useMutationStateOf(
     { mutationKey, status: "pending" },
     selectTeamsWrite,
   ).filter((write) => write !== null);
-  const [failed, setFailed] = useState<FailedTeamsWrite | null>(null);
+  const failed = useTeamsFailedWritesStore(({ byScope }) => byScope.get(scope));
   return {
     own: query.data?.teamsApp.state !== "unavailable",
     query,
     pending,
-    failed: failed !== null && failed.left === query.data ? failed.write : null,
-    forgetFailed: () => setFailed(null),
+    failed:
+      failed !== undefined && failed.left === query.data ? failed.write : null,
+    forgetFailed: () => setFailedTeamsWrite(scope, null),
+    sending: () => queryClient.isMutating({ mutationKey }) > 0,
     refresh: async () => {
       const current = queryClient.getQueryData<TeamsAppResponse>(queryKey);
       if (current === undefined || "installKey" in current.teamsApp)
@@ -320,15 +334,12 @@ export function useBotTeamsApp(args: {
     },
     send: async (write) => {
       if (!canEdit) return false;
-      setFailed(null);
+      setFailedTeamsWrite(scope, null);
       try {
         await mutateAsync(write);
         return true;
       } catch {
-        const left = queryClient.getQueryData<TeamsAppResponse>(queryKey);
-        if (left !== undefined && landed(write, left.teamsApp)) return true;
-        if (left !== undefined) setFailed({ write, left });
-        return false;
+        return leftBy(write)?.landed === true;
       }
     },
   };

@@ -57,6 +57,8 @@ export interface BotSettingsTarget {
   readonly initialTab?: "profile" | "channels" | "triggers";
   /** The service whose "Listening in" opens with Channels, until it has. */
   readonly listening?: ConnectorProviderId;
+  /** The list of teams to add the bot with opens with Channels, until it has. */
+  readonly pickTeams?: true;
   readonly webhook?: BotWebhookOpening;
   /** The service that Channels starts adding the bot to, until it has. */
   readonly adding?: ConnectorProviderId;
@@ -271,6 +273,28 @@ export function settleBotListening(): void {
   });
 }
 
+/** The bot's Channels, with the teams it can be added to beside its Teams row. */
+export function openBotTeamsList(taskId: string, botChatId: string): void {
+  openBotView({
+    taskId,
+    botChatId,
+    view: "settings",
+    initialTab: "channels",
+    pickTeams: true,
+    opener: null,
+    releaseAnchor: null,
+  });
+}
+
+/** Coming back to Channels later does not open the list again. */
+export function settleBotTeamsList(): void {
+  useBotSettingsDialogStore.setState(({ target }) => {
+    if (target?.pickTeams === undefined) return {};
+    const { pickTeams: _opened, ...rest } = target;
+    return { target: rest };
+  });
+}
+
 /** Opens Triggers at one webhook, at its recent requests, or adding one. */
 export function openBotWebhook(
   taskId: string,
@@ -319,6 +343,7 @@ interface BotViewRequest {
   readonly view: BotSettingsView;
   readonly initialTab?: "profile" | "channels" | "triggers";
   readonly listening?: ConnectorProviderId;
+  readonly pickTeams?: true;
   readonly webhook?: BotWebhookOpening;
   readonly adding?: ConnectorProviderId;
   readonly botOwnerKey?: string;
@@ -359,6 +384,7 @@ function openBotView(request: BotViewRequest): void {
       ...(request.listening === undefined
         ? {}
         : { listening: request.listening }),
+      ...(request.pickTeams === undefined ? {} : { pickTeams: true }),
       ...(request.webhook === undefined ? {} : { webhook: request.webhook }),
       ...(request.adding === undefined ? {} : { adding: request.adding }),
       opener,

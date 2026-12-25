@@ -267,3 +267,46 @@ describe("BotServiceNeeds", () => {
     expect(paused()).toBeUndefined();
   });
 });
+
+describe("BotServiceNeeds for a service that waits for its admins", () => {
+  const WAITING = { for: "bot", turnedDown: false } as const;
+
+  it.each<{
+    readonly when: string;
+    readonly service: Partial<ChatService>;
+    readonly reasons: ReadonlyArray<string>;
+  }>([
+    {
+      when: "marks a bot that was turned down",
+      service: { waiting: { ...WAITING, turnedDown: true } },
+      reasons: ["turned_down"],
+    },
+    {
+      when: "marks a bot whose service was approved for the workspace",
+      service: { approved: "workspace" },
+      reasons: ["approved"],
+    },
+    {
+      when: "marks a bot that was approved itself",
+      service: { approved: "bot" },
+      reasons: ["approved"],
+    },
+    {
+      when: "leaves a bot that only waits unmarked",
+      service: { waiting: WAITING },
+      reasons: [],
+    },
+    {
+      when: "leaves a bot unmarked once somebody went on",
+      service: { approved: null },
+      reasons: [],
+    },
+  ])("$when", async ({ service, reasons }) => {
+    server.service = { ...SLACK_SERVICE, ...service };
+    openTask();
+    await answered();
+
+    expect(server.reads).toBe(1);
+    expect((needs() ?? []).map(({ reason }) => reason)).toEqual(reasons);
+  });
+});

@@ -268,13 +268,13 @@ describe("a bot's Teams row for somebody who may not change the bot", () => {
       where: "Teams is not connected and nobody is named",
       app: { state: "not_connected", askName: null },
     },
-  ])("has no tile and no row where $where", async ({ app }) => {
+  ])("has the tile off where $where", async ({ app }) => {
+    const user = userEvent.setup();
     const server = teamsServer(app);
     await open(server);
 
-    expect(opsOf(server, "teams-app.get")).not.toEqual([]);
+    expect((await addTile(user, "Teams")).disabled).toBe(true);
     expect(pressable()).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Add to Teams" })).toBeNull();
     expect(writes(server)).toEqual([]);
   });
 

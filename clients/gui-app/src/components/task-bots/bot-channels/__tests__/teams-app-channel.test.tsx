@@ -42,6 +42,7 @@ import {
   opsOf,
   signIn,
   signOut,
+  statusLine,
   UNCONNECTED_GITHUB,
   type Mounted,
   type Server,
@@ -934,7 +935,9 @@ describe("listening in Teams", () => {
     const user = userEvent.setup();
     open(server);
 
-    await screen.findByText("@Reviewer · everything in Engineering › Alerts");
+    await screen.findByText(
+      statusLine("@Reviewer · everything in Engineering › Alerts"),
+    );
     await user.click(
       await screen.findByRole("button", { name: "Teams settings" }),
     );
@@ -965,7 +968,7 @@ describe("listening in Teams", () => {
     const user = userEvent.setup();
     open(server);
 
-    await screen.findByText("@Reviewer · mentions only");
+    await screen.findByText(statusLine("@Reviewer · mentions only"));
     await user.click(
       await screen.findByRole("button", { name: "Teams settings" }),
     );
