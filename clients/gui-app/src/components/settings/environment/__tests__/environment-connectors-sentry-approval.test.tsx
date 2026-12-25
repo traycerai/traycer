@@ -55,6 +55,7 @@ import {
 } from "./environment-connectors-support";
 import { pastedTokenServer } from "./environment-connectors-plain-row-fixtures";
 import {
+  NoBotUsageClient,
   OneBotUsageClient,
   SENTRY_ACTION_SNAPSHOT,
   SERVICES_READ,
@@ -124,6 +125,28 @@ const approvalEnded = sentryServiceRow({
   approval: null,
   tools: null,
 });
+
+const connected = sentryServiceRow({
+  status: "connected",
+  statusReason: null,
+  approval: null,
+  tools: null,
+});
+
+/** The states in which Sentry's connection needs a repair. */
+const NEEDS_REPAIR = [
+  { state: "access ended", line: "Not connected", row: () => accessEnded },
+  {
+    state: "waiting for an admin",
+    line: WAITING,
+    row: () => waiting("sentry_admin_requested", approval(OLD_LINK, true)),
+  },
+  {
+    state: "approval ended",
+    line: "Connected · Acme",
+    row: () => approvalEnded,
+  },
+];
 
 /** Sentry's row beside whatever `others` lists; `change` is what the next read answers. */
 function mountSentry(
@@ -740,6 +763,20 @@ describe("Sentry's row once Sentry ended the connection or its approval", () => 
     ).toBeNull();
   });
 
+  it("lists the bot without offering to add one while it connects again", async () => {
+    const { harness } = mountSentry("editor", accessEnded, []);
+    await mountConnectorReturns(harness, {});
+    await renderPageWithBots(harness, new OneBotUsageClient("sentry"));
+    await sentryRow("Not connected");
+
+    await press("Sentry", "Reconnect");
+    const row = await sentryRow("Waiting for Sentry");
+    fireEvent.click(await within(row).findByRole("button", { name: "1 bot" }));
+
+    expect(within(row).getByText("sentry bot")).toBeTruthy();
+    expect(addToBot(row)).toBeNull();
+  });
+
   it("stays connected when only the approval ended, and reconnects without asking to disconnect", async () => {
     const { harness } = mountSentry("editor", approvalEnded, []);
     const { wire } = await mountConnectorReturns(harness, {});
@@ -788,4 +825,84 @@ describe("Sentry's row once Sentry ended the connection or its approval", () => 
     expect(within(row).getByText(APPROVAL_ENDED)).toBeTruthy();
     expect(offeredBy(row)).toContain("Reconnect");
   });
+});
+
+/** An editor's Sentry row, once the page has its answer about the bots. */
+async function rowWithUsageRead(
+  summary: EnvironmentConnectorSummary,
+  line: string,
+  client: OneBotUsageClient,
+): Promise<HTMLElement> {
+  const { harness } = mountSentry("editor", summary, []);
+  const send = vi.spyOn(client, "send");
+  await renderPageWithBots(harness, client);
+  await sentryRow(line);
+  await waitFor(() =>
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "usage.list" }),
+      expect.anything(),
+    ),
+  );
+  await settled(harness);
+  return sentryRow(line);
+}
+
+function addToBot(row: HTMLElement): HTMLElement | null {
+  return within(row).queryByRole("button", { name: "Add to a bot" });
+}
+
+describe("Adding Sentry to a bot from its row", () => {
+  it("offers it on a connected row that no bot uses", async () => {
+    const row = await rowWithUsageRead(
+      connected,
+      "Connected · Acme",
+      new NoBotUsageClient("sentry"),
+    );
+
+    expect(addToBot(row)).not.toBeNull();
+  });
+
+  it.each(NEEDS_REPAIR)(
+    "does not offer it where no bot uses the row and it needs a repair: $state",
+    async ({ line, row: summary }) => {
+      const row = await rowWithUsageRead(
+        summary(),
+        line,
+        new NoBotUsageClient("sentry"),
+      );
+
+      expect(addToBot(row)).toBeNull();
+      expect(within(row).queryByText("0 bots")).toBeNull();
+      expect(within(row).queryByText("Unknown")).toBeNull();
+    },
+  );
+
+  it("offers it at the end of a connected row's bot list", async () => {
+    const row = await rowWithUsageRead(
+      connected,
+      "Connected · Acme",
+      new OneBotUsageClient("sentry"),
+    );
+
+    fireEvent.click(within(row).getByRole("button", { name: "1 bot" }));
+
+    expect(within(row).getByText("sentry bot")).toBeTruthy();
+    expect(addToBot(row)).not.toBeNull();
+  });
+
+  it.each(NEEDS_REPAIR)(
+    "lists the bot without offering it where the row needs a repair: $state",
+    async ({ line, row: summary }) => {
+      const row = await rowWithUsageRead(
+        summary(),
+        line,
+        new OneBotUsageClient("sentry"),
+      );
+
+      fireEvent.click(within(row).getByRole("button", { name: "1 bot" }));
+
+      expect(within(row).getByText("sentry bot")).toBeTruthy();
+      expect(addToBot(row)).toBeNull();
+    },
+  );
 });
