@@ -6,6 +6,7 @@ import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ToolbarIconButton } from "@/components/home/toolbar/toolbar-buttons";
+import { SWIPE_NAV_EXCLUDE_PROPS } from "@/components/layout/shell/screen-snapshot";
 import { CallLevelDot } from "@/components/layout/voice/call-level-dot";
 import { CallVoiceNotice } from "@/components/layout/voice/call-voice-notice";
 import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
@@ -19,7 +20,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { captionSpeaker } from "@/lib/voice/call";
 import { callStateWord } from "@/lib/voice/call-state-word";
-import { useReportCallBarOnScreen } from "@/stores/voice/call-bar-on-screen-store";
+import { useReportCallInBox } from "@/stores/voice/call-bar-on-screen-store";
 import {
   useVoiceSessionStore,
   type CallTarget,
@@ -103,7 +104,7 @@ export function ComposerCallRow(props: {
           <CallCaptions />
         </>
       )}
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center justify-end gap-2">
         {running ? <CallBar compact={compact} /> : <VoiceOutcomeLine />}
         {send}
       </div>
@@ -130,7 +131,8 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
   const setCaptions = useVoiceSessionStore((s) => s.setCaptions);
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
-  useReportCallBarOnScreen(!compact && paneVisible && tabSelected);
+  const shown = compact ? "end" : "bar";
+  useReportCallInBox(paneVisible && tabSelected ? shown : null);
   const { driver } = state;
   const end = (
     <Button
@@ -138,6 +140,7 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
       variant="outline"
       size="sm"
       data-testid="composer-call-end"
+      {...SWIPE_NAV_EXCLUDE_PROPS}
       disabled={driver === null}
       onClick={() => driver?.end()}
     >
@@ -150,6 +153,7 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
       aria-label="Call"
       data-testid="composer-call-bar"
       data-state={state.phase}
+      {...SWIPE_NAV_EXCLUDE_PROPS}
       className="flex min-w-0 flex-1 items-center gap-2 text-ui-xs text-muted-foreground"
     >
       <CallLevelDot className={undefined} />
@@ -219,6 +223,7 @@ function CallCaptions(): ReactNode {
     <ul
       data-testid="composer-call-caption-lines"
       aria-label="Captions"
+      {...SWIPE_NAV_EXCLUDE_PROPS}
       className="flex flex-col gap-0.5 px-1 text-ui-xs text-muted-foreground"
     >
       {state.captionLines.length === 0 ? (

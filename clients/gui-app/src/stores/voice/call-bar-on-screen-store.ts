@@ -3,32 +3,52 @@ import { create } from "zustand";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 /**
- * The bars drawing the running call that the person can see now: one in every
- * tile on screen that shows the chat the call was placed from.
+ * What a message box shows of the running call: its whole bar, or on a phone's
+ * one row End alone.
  */
-const useCallBarsOnScreen = create<{ readonly count: number }>(() => ({
-  count: 0,
-}));
+export type CallInBox = "bar" | "end";
 
-function addToCount(change: 1 | -1): void {
-  useCallBarsOnScreen.setState(({ count }) => ({ count: count + change }));
+/**
+ * How many boxes the person can see now show the running call, and how much of
+ * it: one in every tile on screen that shows the chat the call was placed from.
+ */
+const useCallBoxesOnScreen = create<Readonly<Record<CallInBox, number>>>(
+  () => ({ bar: 0, end: 0 }),
+);
+
+function addToCount(shown: CallInBox, change: 1 | -1): void {
+  useCallBoxesOnScreen.setState((counts) => ({
+    [shown]: counts[shown] + change,
+  }));
 }
 
 /**
- * Says a call bar is on screen for as long as `onScreen`. A layout effect, so
- * the header's control and the bar trade places in one paint.
+ * Says a box shows this much of the call for as long as it is on screen; `null`
+ * while it is not. A layout effect, so the header's control and the bar trade
+ * places in one paint.
  */
-export function useReportCallBarOnScreen(onScreen: boolean): void {
+export function useReportCallInBox(shown: CallInBox | null): void {
   useLayoutEffect(() => {
-    if (!onScreen) return undefined;
-    addToCount(1);
-    return () => addToCount(-1);
-  }, [onScreen]);
+    if (shown === null) return undefined;
+    addToCount(shown, 1);
+    return () => addToCount(shown, -1);
+  }, [shown]);
+}
+
+export function useCallRunning(): boolean {
+  return useVoiceSessionStore((state) => state.phase !== "idle");
 }
 
 /** Whether a call runs whose bar is nowhere on screen. */
 export function useCallOffScreen(): boolean {
-  const running = useVoiceSessionStore((state) => state.phase !== "idle");
-  const barOnScreen = useCallBarsOnScreen((state) => state.count > 0);
+  const running = useCallRunning();
+  const barOnScreen = useCallBoxesOnScreen(({ bar }) => bar > 0);
   return running && !barOnScreen;
+}
+
+/** Whether a call runs that no box on screen can end. */
+export function useCallEndOffScreen(): boolean {
+  const offScreen = useCallOffScreen();
+  const endOnScreen = useCallBoxesOnScreen(({ end }) => end > 0);
+  return offScreen && !endOnScreen;
 }

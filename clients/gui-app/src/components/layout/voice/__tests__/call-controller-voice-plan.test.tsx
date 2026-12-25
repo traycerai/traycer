@@ -3,20 +3,22 @@ import {
   dial,
   dialLive,
   engines,
-  events,
   okMint,
+  renew,
   setUpCall,
   settle,
   tearDownCall,
   world,
 } from "./call-controller-harness";
-import { act, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
   MintedVoiceSelection,
   VoiceSelectionCapability,
   VoiceSessionMintFetchResult,
 } from "@traycer-clients/shared/host-client/voice-sessions";
+import { CallVoiceSettingsRow } from "@/components/settings/voice-settings-section";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { CallVoiceNotice } from "../call-voice-notice";
@@ -71,12 +73,6 @@ function answered(
     effectiveVoice,
     reason,
   });
-}
-
-/** The engine's session closes with time left: the call moves to a new one. */
-async function renew(): Promise<void> {
-  act(() => events().onClosed("vendor"));
-  await settle();
 }
 
 beforeEach(setUpCall);
@@ -141,8 +137,7 @@ describe("the voice a call asks for", () => {
       );
     await dialLive(CALL);
 
-    act(() => events().onClosed("vendor"));
-    await settle();
+    await renew();
 
     expect(askedVoices().at(1)).toEqual({
       voice: "alloy",
@@ -235,6 +230,34 @@ describe("the voice a call asks for", () => {
       endReason: "voice-unavailable",
     });
     expect(world().mint).toHaveBeenCalledTimes(2);
+  });
+
+  it("no longer offers in Settings a voice that a renewal was refused for", async () => {
+    offerVoices(CHOICE);
+    useSettingsStore.setState({ callVoice: "verse" });
+    world()
+      .mint.mockImplementationOnce(() =>
+        Promise.resolve(answered("vs1", "verse", "verse", "selected")),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({ kind: "voice-unavailable" }),
+      );
+    await dialLive(CALL);
+    render(
+      <QueryClientProvider client={world().queryClient}>
+        <CallVoiceSettingsRow />
+      </QueryClientProvider>,
+    );
+    await settle();
+    const control = screen.getByRole("combobox", { name: "Voice for calls" });
+    expect(control.textContent).toBe("Verse");
+
+    offerVoices({ ...CHOICE, voices: ["alloy"] });
+    await renew();
+    // The cache tells its readers on the next timer turn.
+    await settle();
+
+    expect(control.textContent).toBe("Verse (unavailable)");
   });
 
   it("refuses a session that does not confirm the voice, and ends it", async () => {

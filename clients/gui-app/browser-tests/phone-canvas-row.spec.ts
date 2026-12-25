@@ -1,5 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import {
+  callControl,
+  expectEndReachesDriver,
+  startCall,
+} from "./support/call.ts";
 import { boxOf, centreOf, nextFrames } from "./support/fixtures.ts";
 import {
   PHONE,
@@ -164,4 +169,37 @@ test("full view stays in its pane on a screen wider than a phone's", async ({
     page.getByText("What's New — design", { exact: true }),
   ).toBeVisible();
   await expect(boardRow(page)).toBeVisible();
+});
+
+test("a call keeps its row over a board in full view, clear of the board's own row", async ({
+  page,
+}) => {
+  await openFittedCanvas(page);
+  await canvasBoard(page, "update-ready").tap();
+  await expect(boardRow(page)).toContainText(UPDATE_BOARD);
+  await startCall(page, "CI bot");
+
+  for (const held of [PHONE, SIDEWAYS]) {
+    await page.setViewportSize(held);
+    await expect(callControl(page)).toHaveAttribute("data-place", "row");
+    await nextFrames(page, 4);
+    await expectEndReachesDriver(page);
+    const row = await boxOf(callControl(page));
+    const controls = boardRow(page).getByRole("button");
+    await expect(
+      boardRow(page).getByRole("button", { name: "Back to canvas" }),
+    ).toBeVisible();
+    await expect(
+      boardRow(page).getByRole("button", { name: "More actions" }),
+    ).toBeVisible();
+    for (const control of await controls.all()) {
+      const box = await boxOf(control);
+      const apart =
+        box.x >= row.x + row.width ||
+        row.x >= box.x + box.width ||
+        box.y >= row.y + row.height ||
+        row.y >= box.y + box.height;
+      expect(apart, await control.ariaSnapshot()).toBe(true);
+    }
+  }
 });

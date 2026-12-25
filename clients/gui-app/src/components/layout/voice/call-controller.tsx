@@ -899,6 +899,11 @@ export function CallController(): ReactNode {
                 attempt.failure = "credits";
                 break;
               case "voice-unavailable":
+                // Settings lists the voices from the same answer, which still
+                // names this one.
+                void queryClient.invalidateQueries({
+                  queryKey: voiceQueryKeys.availabilityAll(),
+                });
                 attempt.failure = "voice-unavailable";
                 break;
               case "principal-changed":

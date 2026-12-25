@@ -18,6 +18,7 @@ import {
   usePaneVisible,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
+import { RaisedSurfaceCallControl } from "@/components/layout/voice/header-call-control";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { Button } from "@/components/ui/button";
 import {
@@ -389,6 +390,7 @@ export function ArtifactExpansion(props: {
                   <h2 className="min-w-0 flex-1 truncate font-heading text-ui-sm leading-snug font-semibold">
                     {props.title}
                   </h2>
+                  <RaisedSurfaceCallControl />
                   <Button
                     ref={closeRef}
                     type="button"

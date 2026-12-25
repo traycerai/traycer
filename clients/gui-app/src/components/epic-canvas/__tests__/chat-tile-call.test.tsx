@@ -36,7 +36,9 @@ import {
 } from "./chat-tile-evicted-send-pane-visibility-state";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { HeaderCallControl } from "@/components/layout/voice/header-call-control";
+import { captureScreenSnapshot } from "@/components/layout/shell/screen-snapshot";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
@@ -553,6 +555,95 @@ function openedChats() {
   );
 }
 
+/** The chat tile that holds the focus, and where it sits. */
+function focusedChat() {
+  const { activeTabId, canvasByTabId } = useEpicCanvasStore.getState();
+  if (activeTabId === null) return null;
+  const canvas = canvasByTabId[activeTabId];
+  if (canvas === undefined || canvas.root === null) return null;
+  if (canvas.activePaneId === null) return null;
+  const pane = findPaneById(canvas.root, canvas.activePaneId);
+  if (pane === null || pane.activeTabId === null) return null;
+  const tile = canvas.tilesByInstanceId[pane.activeTabId];
+  if (tile?.type !== "chat") return null;
+  return {
+    chatId: tile.id,
+    tabId: activeTabId,
+    paneId: pane.id,
+    instanceId: pane.activeTabId,
+  };
+}
+
+describe("A swipe's picture of the screen, taken during a call", () => {
+  const CALLER = "Zed on the line";
+  const HEARD = "the launch is on friday";
+  const SPOKEN = "noted for friday";
+
+  /** The text of the frozen copy, which still holds the rest of the screen. */
+  function pictured(): string {
+    const snapshot = captureScreenSnapshot(document.body);
+    if (snapshot === null) throw new Error("no picture was taken");
+    expect(
+      snapshot.node.querySelector("[data-composer-editor]"),
+    ).not.toBeNull();
+    for (const testId of ["composer-call-end", "header-call-end"]) {
+      expect(
+        snapshot.node.querySelector(`[data-testid="${testId}"]`),
+      ).toBeNull();
+    }
+    return snapshot.node.textContent;
+  }
+
+  function dialAndTalk(): void {
+    act(() => {
+      voice().sessionConnecting(TARGET, CALLER);
+      useVoiceSessionStore.setState({ phase: "live" });
+      voice().setVoiceNotice({ kind: "may-change" });
+      voice().setCaptions(true);
+      voice().pushCaptionLine({ direction: "input", text: HEARD });
+      voice().pushCaptionLine({ direction: "output", text: SPOKEN });
+    });
+  }
+
+  function expectNothingOfTheCall(text: string): void {
+    for (const part of [
+      CALLER,
+      "Listening",
+      HEARD,
+      SPOKEN,
+      "may change when reconnecting",
+    ]) {
+      expect(text).not.toContain(part);
+    }
+  }
+
+  it("holds nothing of the call, with its box on screen or off it", async () => {
+    await openTile("bot");
+    await openChrome();
+    dialAndTalk();
+    for (const part of [CALLER, "Listening", HEARD, SPOKEN, "may change"]) {
+      expect(document.body.textContent).toContain(part);
+    }
+
+    expectNothingOfTheCall(pictured());
+
+    setEvictedTilePaneVisible(false);
+    expect(headerControl()).not.toBeNull();
+
+    expectNothingOfTheCall(pictured());
+  });
+
+  it("holds no End from the phone's one-row box", async () => {
+    layout.phone = true;
+    layout.keyboardUp = true;
+    await openTile("bot");
+    dialAndTalk();
+    expect(screen.getByTestId("composer-call-end")).not.toBeNull();
+
+    expectNothingOfTheCall(pictured());
+  });
+});
+
 describe("The call in the app's chrome", () => {
   it("is not drawn without a call, or while the tile's bar is on screen", async () => {
     await openTile("bot");
@@ -657,5 +748,46 @@ describe("The call in the app's chrome", () => {
     await waitFor(() => {
       expect(openedChats()).toContainEqual(placedFrom);
     });
+  });
+
+  it("focuses that chat's tile while it is open, and opens it again once closed", async () => {
+    __resetTabNavigationControllerForTesting();
+    installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+    await openChrome();
+    const first = {
+      epicId: "epic-far",
+      chatId: "chat-far",
+      hostId: "host-far",
+    };
+    const other = { ...first, chatId: "chat-near" };
+    const returnTo = (target: typeof first) => {
+      act(() => voice().sessionConnecting(target, BOT_NAME));
+      fireEvent.click(screen.getByTestId("header-call-return"));
+    };
+    const chatsOpen = () => openedChats().map((chat) => chat.chatId);
+    returnTo(first);
+    await waitFor(() => expect(focusedChat()?.chatId).toBe(first.chatId));
+    returnTo(other);
+    await waitFor(() => expect(focusedChat()?.chatId).toBe(other.chatId));
+    expect(chatsOpen()).toEqual([first.chatId, other.chatId]);
+
+    returnTo(first);
+
+    await waitFor(() => expect(focusedChat()?.chatId).toBe(first.chatId));
+    expect(chatsOpen()).toEqual([first.chatId, other.chatId]);
+
+    const open = focusedChat();
+    if (open === null) throw new Error("no chat tile is focused");
+    act(() =>
+      useEpicCanvasStore
+        .getState()
+        .closeCanvasTab(open.tabId, open.paneId, open.instanceId),
+    );
+    expect(chatsOpen()).toEqual([other.chatId]);
+
+    returnTo(first);
+
+    await waitFor(() => expect(focusedChat()?.chatId).toBe(first.chatId));
+    expect(chatsOpen().toSorted()).toEqual([first.chatId, other.chatId]);
   });
 });

@@ -1,5 +1,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import {
+  callControl,
+  expectEndReachesDriver,
+  expectPressable,
+  startCall,
+} from "./support/call.ts";
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A hostile MCP App, in the real row and the real sandbox frame, asks for
@@ -141,4 +147,24 @@ test("Escape inside an inline app stays the app's", async ({ page }) => {
   );
   expect(await popoverOpen(page)).toBe(false);
   expect(await blockingClaimed(page)).toBe(false);
+});
+
+test("a fullscreen app carries a running call, and keeps Exit, also at phone width", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("mcp-app-fullscreen")}?scenario=escape`);
+  await page.waitForFunction(
+    () => document.body.dataset.appFullscreen === "true",
+  );
+  await startCall(page, "CI bot");
+  const exit = page.getByRole("button", { name: "Exit full screen" });
+
+  for (const width of [1200, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(callControl(page)).toHaveAttribute("data-place", "raised");
+    await nextFrames(page, 2);
+    expect(await popoverOpen(page)).toBe(true);
+    await expectEndReachesDriver(page);
+    await expectPressable(page, exit);
+  }
 });

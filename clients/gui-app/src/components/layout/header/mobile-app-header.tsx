@@ -14,7 +14,10 @@ import { MobileEpicHeaderTitle } from "@/components/epic-canvas/mobile/epic-mobi
 import { MobileArtifactSyncControl } from "@/components/layout/header/mobile-artifact-sync-control";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
-import { HeaderCallControl } from "@/components/layout/voice/header-call-control";
+import {
+  HeaderCallControl,
+  HeaderlessCallRow,
+} from "@/components/layout/voice/header-call-control";
 import { useStatusColumn } from "@/lib/layout/status-column";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
@@ -45,18 +48,28 @@ export function MobileAppHeader(): ReactNode {
   return (
     <>
       <MobileHeaderRow />
-      <UprightCallRow />
+      <MobileCallRow />
     </>
   );
 }
 
 /**
- * A call whose message box is off screen, under an upright phone's header: the
- * row above keeps its title. A wider screen draws the call in that row.
+ * A call whose message box is off screen, in a row of its own: under an upright
+ * phone's header, whose row keeps its title, and in the header's place while
+ * the keyboard has it give its height up.
  */
-function UprightCallRow(): ReactNode {
+function MobileCallRow(): ReactNode {
   const upright = useMobileStripForm() === null;
+  const headerHidden = useKeyboardFocusOwner() !== null;
+  if (headerHidden) return <HeaderlessCallRow />;
   return upright ? <HeaderCallControl place="row" /> : null;
+}
+
+/** That call in the header's own row, on a screen wider than an upright phone's. */
+function HeaderRowCall(): ReactNode {
+  const upright = useMobileStripForm() === null;
+  const headerHidden = useKeyboardFocusOwner() !== null;
+  return upright || headerHidden ? null : <HeaderCallControl place="phone" />;
 }
 
 function MobileHeaderRow(): ReactNode {
@@ -163,7 +176,7 @@ function MobileHeaderRow(): ReactNode {
         frontTab={frontTab}
         inert={taskInert}
       />
-      {stripForm === null ? null : <HeaderCallControl place="phone" />}
+      <HeaderRowCall />
       {/* Right cluster: global status controls sit parallel to the leading trio,
           mirroring the desktop header's rate-limit + resource-monitor gating
           (navDisabled never applies here - MobileAppHeader only renders for the

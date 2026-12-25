@@ -163,3 +163,33 @@ for (const width of [390, 768, 1400]) {
     await expectNoSidewaysScroll(page);
   });
 }
+
+for (const width of [390, 1400]) {
+  test(`at ${String(width)}px a caption too long for its row shows its last words`, async ({
+    page,
+  }) => {
+    await open(page, width, "");
+    await callButton(page).click();
+    await page.getByTestId("composer-call-captions").click();
+    const said = `${"the build is still running on the release branch ".repeat(8)}and it is green`;
+
+    await page.evaluate(
+      `import("/src/stores/voice/voice-session-store.ts").then((m) => { m.useVoiceSessionStore.getState().pushCaptionLine({ direction: "output", text: ${JSON.stringify(said)} }); })`,
+    );
+
+    const text = page.getByText(said, { exact: true });
+    await expect(text).toBeVisible();
+    await nextFrames(page, 2);
+    // Where the words are painted, which a box squeezed to the row is not.
+    const words = await text.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const { x, width: painted } = range.getBoundingClientRect();
+      return { x, width: painted };
+    });
+    const row = await boxOf(page.getByRole("listitem").filter({ has: text }));
+    // Longer than the row, so what is cut off is the start.
+    expect(words.width).toBeGreaterThan(row.width);
+    expect(words.x + words.width).toBeLessThanOrEqual(row.x + row.width + 0.5);
+  });
+}
