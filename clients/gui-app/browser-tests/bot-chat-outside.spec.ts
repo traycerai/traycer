@@ -7,8 +7,9 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // are at least 44px tall.
 //
 // Pictures, saved with each test's output path, named after the query:
-// <view>-<width>.png, <view>-long-<width>.png for long names, and
-// fold-opened-<width>.png for the fold pressed open.
+// <view>-<width>.png, <view>-long-<width>.png for long names,
+// fold-opened-<width>.png for the fold pressed open, and
+// incidents-opened-<width>.png for a card of resolved incidents pressed open.
 
 interface Picture {
   readonly view: string;
@@ -28,6 +29,8 @@ const PICTURES: ReadonlyArray<Picture> = [
   { view: "rows", long: true, press: null, ready: "Try again" },
   shown("fold", "Omar Farouk ·"),
   { view: "fold", long: true, press: null, ready: "Omar Farouk ·" },
+  shown("incidents", "Four are still open."),
+  shown("incidents-resolved", "Checkout errors started"),
   shown("ask-asked", "Add to Slack"),
   {
     view: "ask-waiting",
@@ -138,6 +141,29 @@ for (const form of FORMS) {
             page,
             testInfo,
             `fold-opened${long ? "-long" : ""}-${String(form.width)}`,
+          );
+          expect(await runsPast(page)).toEqual([]);
+        }
+
+        if (view === "incidents") {
+          // One of five is resolved: the card stays, with every incident it names.
+          await expect(page.getByTestId("outside-fold")).toHaveCount(0);
+          await expect(page.getByText(/^2 more incidents/)).toBeVisible();
+        }
+        if (view === "incidents-resolved") {
+          const dividers = page.getByTestId("outside-fold").getByRole("button");
+          await expect(dividers).toHaveText([
+            "PagerDuty · search",
+            "PagerDuty · 5 incidents",
+            "PagerDuty · checkout-api · 5",
+          ]);
+          await expect(page.getByText(/more incidents/)).toHaveCount(0);
+          await dividers.nth(1).click();
+          await expect(page.getByText(/^2 more incidents/)).toBeVisible();
+          await picture(
+            page,
+            testInfo,
+            `incidents-opened-${String(form.width)}`,
           );
           expect(await runsPast(page)).toEqual([]);
         }
