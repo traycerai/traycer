@@ -32,10 +32,11 @@ export type RequestKindLabel =
   | "Question"
   | "Secret"
   | "Trigger"
-  | "Connector";
+  | "Connector"
+  | "Dashboard";
 
 interface ProposalRequest {
-  readonly kind: "Trigger" | "Connector";
+  readonly kind: "Trigger" | "Connector" | "Dashboard";
   readonly readOnly: boolean;
   readonly subject: string;
   readonly verdict: string | null;
@@ -44,6 +45,12 @@ interface ProposalRequest {
   readonly body: ReactNode;
   readonly footer: ReactNode;
 }
+
+const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
+  Trigger: "Proposed trigger",
+  Connector: "Proposed connector",
+  Dashboard: "Dashboard request",
+};
 
 export type RenderProposalRequest = (request: ProposalRequest) => ReactNode;
 
@@ -63,12 +70,14 @@ export function ProposalRequestShell({
     verdict === "Dismissed" ||
     verdict === "Removed" ||
     verdict === "Disconnected" ||
-    verdict === "Paused";
+    verdict === "Paused" ||
+    verdict === "Discarded" ||
+    verdict === "Closed";
   return (
     <RequestShell
       find={find}
       readOnly={readOnly}
-      label={kind === "Trigger" ? "Proposed trigger" : "Proposed connector"}
+      label={PROPOSAL_LABEL[kind]}
       kind={kind}
       askedAt={askedAt}
       aside={null}
