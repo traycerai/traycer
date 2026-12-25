@@ -1634,6 +1634,7 @@ describe("<ArtifactRow />", () => {
 
       fireEvent.click(screen.getByRole("button", { name: /^Open/ }));
       const fromOpen = lastOpenedIntent();
+      fireEvent.pointerDown(cover);
       fireEvent.click(cover);
 
       expect(expandMocks.openTile).toHaveBeenCalledTimes(2);
@@ -1648,6 +1649,31 @@ describe("<ArtifactRow />", () => {
         "htmlVersion.manifest.capturedAt",
         1_000,
       );
+    });
+
+    it.each([
+      {
+        name: "a click without a press on it",
+        before: (): void => undefined,
+      },
+      {
+        name: "a click after a press that became a scroll",
+        before: (cover: HTMLButtonElement): void => {
+          fireEvent.pointerDown(cover);
+          fireEvent.pointerCancel(cover);
+        },
+      },
+    ])("does not open a cut page on $name", ({ before }) => {
+      const cover = pageCover(renderLongPage());
+      if (cover === null) throw new Error("the long page has no cover");
+
+      before(cover);
+      fireEvent.click(cover);
+      expect(expandMocks.openTile).not.toHaveBeenCalled();
+
+      fireEvent.pointerDown(cover);
+      fireEvent.click(cover);
+      expect(expandMocks.openTile).toHaveBeenCalledOnce();
     });
 
     it("lifts the cover from a long page whose files could not be read, leaving Retry", () => {

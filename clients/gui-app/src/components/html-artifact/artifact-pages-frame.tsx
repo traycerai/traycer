@@ -576,6 +576,14 @@ function CutPage(props: {
 }) {
   const expanded = useArtifactExpanded();
   const cut = props.onPress !== undefined && !expanded && !props.standIn;
+  // A short swipe on the chat's scroll bar makes iOS click the nearest button,
+  // which is this one, so a click counts only after a press that began here.
+  const pressBeganHere = useRef(false);
+  const openAfterPress = (): void => {
+    if (!pressBeganHere.current) return;
+    pressBeganHere.current = false;
+    props.onPress?.();
+  };
   return (
     <>
       <div inert={cut} className={cn("contents", cut && CUT_PAGE_FADE)}>
@@ -587,7 +595,13 @@ function CutPage(props: {
           // Beside the card's own Open, which says the same by name.
           aria-hidden
           tabIndex={-1}
-          onClick={props.onPress}
+          onPointerDown={() => {
+            pressBeganHere.current = true;
+          }}
+          onPointerCancel={() => {
+            pressBeganHere.current = false;
+          }}
+          onClick={openAfterPress}
           className="absolute inset-0 z-10 w-full cursor-pointer select-none"
         />
       ) : null}
