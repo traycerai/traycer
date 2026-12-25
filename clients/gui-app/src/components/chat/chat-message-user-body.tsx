@@ -384,8 +384,9 @@ function ExternalMessageDisplayView(props: {
     <div className="flex min-w-0 w-full flex-col gap-1.5">
       <div
         className={cn(
-          "flex min-w-0 items-center gap-1.5 text-ui-sm text-muted-foreground",
-          courierSkin && "justify-end",
+          "flex min-w-0 gap-1.5 text-ui-sm text-muted-foreground",
+          // A note wraps, with the mark on its first line.
+          note === undefined ? "items-center" : "items-start *:first:mt-0.5",
         )}
       >
         <ExternalProviderMark provider={external.sender.provider} />

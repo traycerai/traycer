@@ -323,7 +323,7 @@ export function useBotChannelsForm(args: {
   const viewer = useBotConnectorViewer();
   const canEdit = mayEdit(args.canEdit, viewer);
   const queryClient = useQueryClient();
-  const stamp = draftStamp(bot, viewer);
+  const stamp = botDraftStamp(bot, viewer);
   const claim = useClaimableChannels(bot, stamp, viewer, canEdit);
   const sendPicture = (
     saved: SavedBotLook,
@@ -580,7 +580,10 @@ function mayEdit(canEdit: boolean, viewer: BotConnectorViewer): boolean {
 }
 
 /** Names the bot, the viewer and the client's session a draft belongs to. */
-function draftStamp(bot: ConnectorBotKey, viewer: BotConnectorViewer): string {
+export function botDraftStamp(
+  bot: ConnectorBotKey,
+  viewer: BotConnectorViewer,
+): string {
   return JSON.stringify([
     bot.taskId,
     bot.botOwnerKey,

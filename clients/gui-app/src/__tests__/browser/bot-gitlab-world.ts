@@ -224,6 +224,7 @@ const DAN: ConnectorBotPeopleResponse["people"][number] = {
   username: "dankim",
   answer: "yes",
   answeredAt: "2026-12-25T09:00:00.000Z",
+  version: "version-1",
 };
 
 /**

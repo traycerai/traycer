@@ -5,6 +5,8 @@ import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 export interface BotServiceNeed {
   readonly epicId: string;
   readonly chatId: string;
+  /** The service, by its id in the catalogue. */
+  readonly provider: string;
   readonly reason: Extract<NeedsYouReason, "permissions" | "removed">;
 }
 

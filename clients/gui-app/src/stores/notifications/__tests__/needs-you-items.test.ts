@@ -185,6 +185,24 @@ describe("selectNeedsYouItems", () => {
     ).toEqual([[cause, ask]]);
   });
 
+  it("makes no item of a post that did not go out", () => {
+    const rows = (["post_failed", "credits"] as const).map((cause) =>
+      rowFromHostEntry({
+        ...botServiceEntry({
+          epicId: "epic-1",
+          chatId: "chat-1",
+          updatedAt: 1_000,
+          stop: { cause, account: null },
+        }),
+        readAt: 1_000,
+      }),
+    );
+
+    expect(
+      selectNeedsYouItems(rows, () => null).map((item) => item.reason),
+    ).toEqual(["credits"]);
+  });
+
   it("reads taskTitle from the row's title", () => {
     const items = selectNeedsYouItems(
       [buildRow({ title: "Ship the release" })],
