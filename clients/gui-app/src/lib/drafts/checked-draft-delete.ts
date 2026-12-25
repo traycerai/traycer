@@ -13,6 +13,7 @@ import type { VersionedHostRequester } from "@traycer-clients/shared/host-client
 import type { HostRpcRegistry } from "@/lib/host";
 import { RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS } from "./draft-capability";
 import { draftMirrorRequestLifetime } from "./draft-mirror-write-lifetime";
+import { draftPlaceKind } from "./draft-place-kind";
 
 export type CheckedDraftCommand = DraftsDeleteCheckedRequest;
 export type DraftDeleteSelection =
@@ -47,6 +48,8 @@ export function canCheckDraftDelete(hostId: string, draftId: string): boolean {
     draftId.startsWith(LEGACY_COMPOSER_DRAFT_ID_PREFIX)
   )
     return false;
+  // The cloud compares the revision itself.
+  if (draftPlaceKind(hostId) === "cloud") return true;
   const list = getNegotiatedHostMethodVersion(hostId, "drafts.list");
   const checked = getNegotiatedHostMethodVersion(
     hostId,

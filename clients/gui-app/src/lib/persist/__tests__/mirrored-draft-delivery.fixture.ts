@@ -372,6 +372,10 @@ async function confirmModalDraftDelete(
     const { useAuthStore } = await import("@/stores/auth/auth-store");
     useAuthStore.setState({ status: "signed-in" });
   }
+  const { registerPersonalDraftComputers, forgetDraftComputers } =
+    await import("@/lib/drafts/__tests__/draft-computers");
+  registerPersonalDraftComputers(target.accountId, [target.hostId]);
+  cleanup.push(forgetDraftComputers);
   const { startHeldLandingSends } =
     await import("@/lib/epics/held-landing-sends");
   cleanup.push(
@@ -1283,12 +1287,21 @@ function registerResumedOpenings(
               next.mirror.releaseDraftMirrorSession(target.hostId),
             );
             await vi.waitFor(() => {
-              expect(upsert).toHaveBeenCalledTimes(1);
-              expect(upsert.mock.calls[0]?.[0].draft).toMatchObject({
-                draftId: recoveryId,
-                kind: "landing",
-                portable: { content: recovered.content },
-              });
+              // The sibling's unsaved dialog goes out too, though it is not open.
+              expect(
+                upsert.mock.calls.map(([{ draft }]) => draft),
+              ).toMatchObject([
+                {
+                  draftId: recoveryId,
+                  kind: "landing",
+                  portable: { content: recovered.content },
+                },
+                {
+                  draftId: modalDraft?.draftId,
+                  kind: "new-chat",
+                  portable: { content: editedContent },
+                },
+              ]);
             });
             return;
           }
@@ -1666,7 +1679,7 @@ function registerSuccessorDeliveries(
           successor.draftId,
           1,
           successor.generation,
-          owner,
+          { ownerHostId: owner },
         );
       await main.flush();
       const secondSend = before.session.handle.store.getState().sendMessage({
