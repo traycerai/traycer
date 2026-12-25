@@ -93,6 +93,7 @@ interface PinchAnchor {
    * the fingers or the page may have moved on, and something else lies there.
    */
   readonly landing: Promise<PinchPolicy | null> | null;
+  isLandingAnswered: boolean;
   readonly spanDip: number;
   readonly focalDocX: number;
   readonly focalDocY: number;
@@ -592,9 +593,8 @@ export class DesktopTouchZoom {
     )
       return "waits";
     const span = Math.hypot(second.x - first.x, second.y - first.y) * scale;
-    return changesScale(this.pinch, scaleAt(this.pinch, span))
-      ? "takes"
-      : "waits";
+    if (!changesScale(this.pinch, scaleAt(this.pinch, span))) return "waits";
+    return this.pinch.isLandingAnswered ? "takes" : "asks";
   }
 
   /** The page has lost its fingers already: what they do next is a pinch's. */
@@ -841,10 +841,13 @@ export class DesktopTouchZoom {
                     false,
                   )
                 : null;
+            const landing =
+              isLate && before !== null ? before.landing : pair && asked;
+            const answer = asked ?? landing;
             const pinch: PinchAnchor = {
               pair,
-              landing:
-                isLate && before !== null ? before.landing : pair && asked,
+              landing,
+              isLandingAnswered: answer === null,
               spanDip: span,
               focalDocX: vp.pageX + midX / vp.scale,
               focalDocY: vp.pageY + midY / vp.scale,
@@ -875,8 +878,9 @@ export class DesktopTouchZoom {
               zoomed: false,
             };
             this.pinch = pinch;
-            void asked?.then((policy) => {
+            void answer?.then((policy) => {
               if (policy === null || this.pinch !== pinch) return;
+              pinch.isLandingAnswered = true;
               if (!policy.allowed) {
                 pinch.disallowed = true;
                 pinch.isKept = policy.isKept;

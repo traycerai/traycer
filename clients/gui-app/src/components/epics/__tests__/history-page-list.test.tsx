@@ -420,6 +420,7 @@ describe("History's page list", () => {
             pendingInterview: false,
             unreadDone: false,
             unreadCount: 1,
+            unreadWorthReading: false,
           },
         };
       });
@@ -439,6 +440,7 @@ describe("History's page list", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       useEpicCanvasStore

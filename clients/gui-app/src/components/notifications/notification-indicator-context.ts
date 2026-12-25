@@ -8,6 +8,7 @@ import {
   terminalFailureTone,
 } from "@/components/notifications/notification-indicator-tones";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { useArrangementValue } from "@/lib/layout-overrides";
 import {
   useAppLocalNotificationsStore,
   type AppLocalNotificationsState,
@@ -71,6 +72,7 @@ export function useSurfaceNotificationIndicatorState(
   originHostId: string | null,
 ): NotificationIndicatorState {
   const { epicId, chatId } = entity;
+  const highlightUnread = useArrangementValue("highlightUnread");
   // This entity's unread app-local failures alone, not every app-local row:
   // a terminal closing elsewhere re-renders no other row.
   const selectLocalFailures = useCallback(
@@ -91,9 +93,9 @@ export function useSurfaceNotificationIndicatorState(
         localFailures,
         entityRefOf(epicId, chatId),
         originHostId,
-        indicators,
+        { indicators, highlightUnread },
       ),
-    [localFailures, epicId, chatId, originHostId],
+    [localFailures, epicId, chatId, originHostId, highlightUnread],
   );
   return useNotificationIndicatorsSelector(select, sameIndicatorState);
 }
@@ -210,7 +212,7 @@ const NO_LOCAL_FAILURES: UnreadLocalFailures = {
 
 /**
  * Whether an entity holds a message a bot sent the person that they have not
- * read: its `unreadDone` under `originHostId`, the same value
+ * read and that stands out: its `unreadDone` under `originHostId`, the same value
  * {@link useSurfaceNotificationIndicatorState} reads for it. A reader selects
  * this one boolean, so it re-renders only when it changes and reads no
  * app-local notice: a reply is the host's alone.
@@ -220,22 +222,23 @@ export function useUnreadReply(
   originHostId: string | null,
 ): boolean {
   const { epicId, chatId } = entity;
+  const highlightUnread = useArrangementValue("highlightUnread");
   const select = useCallback(
     (indicators: SurfaceNotificationIndicators): boolean =>
       notificationIndicatorStateOf(
         NO_LOCAL_FAILURES,
         entityRefOf(epicId, chatId),
         originHostId,
-        indicators,
+        { indicators, highlightUnread },
       ).unreadDone,
-    [epicId, chatId, originHostId],
+    [epicId, chatId, originHostId, highlightUnread],
   );
   return useNotificationIndicatorsSelector(select, Object.is);
 }
 
 /**
  * Whether each of `entities` holds a message a bot sent the person that they
- * have not read: the chat's `unreadDone` under its host, as
+ * have not read and that stands out: the chat's `unreadDone` under its host, as
  * {@link useUnreadReply} reads it. Keyed by `chatFailureKey`; an answer equal
  * to the last is the same map.
  */
@@ -243,6 +246,7 @@ export function useChatUnreadReplies(
   entities: ReadonlyArray<ChatFailureEntity>,
 ): ReadonlyMap<string, boolean> {
   const held = useStableValue(entities, sameEntities);
+  const highlightUnread = useArrangementValue("highlightUnread");
   const select = useCallback(
     (
       indicators: SurfaceNotificationIndicators,
@@ -254,7 +258,7 @@ export function useChatUnreadReplies(
           NO_LOCAL_FAILURES,
           { epicId: entity.epicId, chatId: entity.chatId },
           entity.originHostId,
-          indicators,
+          { indicators, highlightUnread },
         );
         unread.set(
           chatFailureKey(entity.originHostId, entity.chatId),
@@ -263,7 +267,7 @@ export function useChatUnreadReplies(
       }
       return unread;
     },
-    [held],
+    [held, highlightUnread],
   );
   return useNotificationIndicatorsSelector(select, sameFailures);
 }
@@ -282,7 +286,11 @@ function chatFailuresIn(
       local,
       { epicId: entity.epicId, chatId: entity.chatId },
       entity.originHostId,
-      indicators,
+      {
+        indicators,
+        // A failure reads the same under either setting.
+        highlightUnread: "all",
+      },
     );
     failures.set(
       chatFailureKey(entity.originHostId, entity.chatId),

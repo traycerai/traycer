@@ -3,6 +3,7 @@ import type {
   LayoutArrangement,
   OrderGroupId,
   BarHost,
+  HighlightUnread,
   ReadingWidth,
   TaskTabLayout,
   TabStripPlacement,
@@ -34,6 +35,7 @@ export type SurfaceGroupId =
   | "topBar"
   | "sidebar"
   | "chat"
+  | "agent"
   | "composer"
   | "statusBar";
 
@@ -45,6 +47,7 @@ export const SURFACE_GROUPS: ReadonlyArray<{
   { id: "topBar", label: "Task tabs" },
   { id: "sidebar", label: "Sidebar" },
   { id: "chat", label: "Conversation" },
+  { id: "agent", label: "Agent" },
   { id: "composer", label: "Composer" },
   { id: "statusBar", label: "Usage and resources" },
 ];
@@ -287,6 +290,15 @@ export const TAB_OVERFLOW_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "scroll", label: "Scroll" },
   { value: "shrink", label: "Shrink to fit" },
+];
+
+/** Which unread messages stand out. */
+export const HIGHLIGHT_UNREAD_OPTIONS: ReadonlyArray<{
+  readonly value: HighlightUnread;
+  readonly label: string;
+}> = [
+  { value: "all", label: "All updates" },
+  { value: "worth-reading", label: "Important only" },
 ];
 
 export const EDGE_SIDE_OPTIONS: ReadonlyArray<SegmentOption> = [

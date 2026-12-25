@@ -122,6 +122,7 @@ export function HeaderTabVisual(props: HeaderTabVisualProps) {
             activityStatus={activityStatus}
             indicatorState={props.indicatorState}
             tabId={props.tab.id}
+            presentation="glyph"
           />
           {props.titleControl ?? (
             <span

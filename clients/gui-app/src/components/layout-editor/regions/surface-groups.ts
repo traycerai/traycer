@@ -91,6 +91,7 @@ export const SURFACE_ORDER_GROUPS: Readonly<
   topBar: [],
   sidebar: ["rail"],
   chat: [],
+  agent: [],
   composer: ["dock", "toolbarLeft", "toolbarRight"],
   statusBar: [],
 };

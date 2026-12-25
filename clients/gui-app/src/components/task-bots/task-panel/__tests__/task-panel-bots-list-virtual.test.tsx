@@ -32,6 +32,7 @@ import {
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   useLeftPanelStore,
@@ -715,6 +716,28 @@ describe("virtual Bots rows", () => {
     });
     expect(previews()).toEqual(["available"]);
   });
+
+  it.each([
+    ["all", "skippable"],
+    ["worth-reading", "must-read"],
+  ] as const)(
+    "takes the next unread shortcut, with %s chosen, to the %s reply first",
+    (highlightUnread, chatId) => {
+      botsListState.skippableReplies = new Set(["skippable"]);
+      botsListState.unreadReplies = new Set(["must-read"]);
+      mountBotsList([bot("skippable", 20), bot("must-read", 10)]);
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+
+      act(() => {
+        dispatchAction("attention.unread", stubRouter);
+      });
+
+      expect(previews()).toEqual([chatId]);
+    },
+  );
 
   it.each([
     ["attention.unread", "unread"],

@@ -896,6 +896,23 @@ export function isBrowserSessionsWindowCapRefusal(
   return errorMessage === BROWSER_SESSIONS_WINDOW_CAP_MESSAGE;
 }
 
+/** What main answers an open with for a host its directory does not list. */
+export const BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE =
+  "This host is not in the directory.";
+
+/**
+ * Did main turn this open away for a reason of its own, one that says nothing
+ * of whether the host can be reached?
+ */
+export function isBrowserSessionsRefusedByMain(
+  errorMessage: string | null,
+): boolean {
+  return (
+    isBrowserSessionsWindowCapRefusal(errorMessage) ||
+    errorMessage === BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE
+  );
+}
+
 /**
  * The renderer's name for one stream. Main keys its own streams by this plus
  * the sender's window id, and never dedupes across windows: one subscriber is

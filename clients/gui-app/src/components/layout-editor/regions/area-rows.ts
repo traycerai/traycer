@@ -38,6 +38,7 @@ export type AreaRowId =
   | "resourceReadings"
   | "readingWidth"
   | "wideReadingWidth"
+  | "highlightUnread"
   | "toolbarStyle"
   | "mobileFooter";
 
@@ -125,6 +126,12 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
             : disabledBy("Set Reading width to Wide to use this.", null),
         ]),
     },
+  },
+  {
+    id: "highlightUnread",
+    surface: "agent",
+    place: "leading",
+    depends: INDEPENDENT,
   },
   {
     // The whole toolbar row's chrome, on every layout (C3).

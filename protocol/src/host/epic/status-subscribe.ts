@@ -1111,7 +1111,78 @@ export type EpicStatusSubscribeServerFrameV14 = z.infer<
 >;
 
 /**
- * The downgrade bridge for a peer below {@link EPIC_STATUS_ARTIFACT_PAIR_MINOR},
+ * The minor from which `snapshot` and `cloudSyncStatus` carry `conversionLoss`.
+ */
+export const EPIC_STATUS_CONVERSION_LOSS_MINOR = 5;
+
+export const epicConversionLossItemSchema = lazySchema(() =>
+  z.object({
+    name: z.string(),
+    kind: z.enum(["document", "canvas", "file"]),
+    why: z.enum(["older", "partial", "lost"]),
+  }),
+);
+export type EpicConversionLossItem = z.infer<
+  typeof epicConversionLossItemSchema
+>;
+
+export const epicConversionLossSchema = lazySchema(() =>
+  z.object({
+    items: z.array(epicConversionLossItemSchema),
+    more: z.number().int().nonnegative(),
+  }),
+);
+export type EpicConversionLoss = z.infer<typeof epicConversionLossSchema>;
+
+const epicStatusSubscribeSnapshotFrameSchemaV15 = lazySchema(() =>
+  epicStatusSubscribeSnapshotFrameSchemaV13
+    .extend({
+      artifactPair: z
+        .union([epicArtifactPairSchema, z.literal("none")])
+        .nullable(),
+      conversionLoss: epicConversionLossSchema.optional(),
+    })
+    .superRefine(refineNoPairExactlyWhenDeleted),
+);
+
+const epicStatusSubscribeCloudSyncStatusFrameSchemaV15 = lazySchema(() =>
+  epicStatusSubscribeCloudSyncStatusFrameSchemaV13.extend({
+    conversionLoss: epicConversionLossSchema.optional(),
+  }),
+);
+
+/**
+ * `@1.5` server frames: `@1.4` plus optional `conversionLoss` on `snapshot`
+ * and `cloudSyncStatus`.
+ */
+export const epicStatusSubscribeServerFrameSchemaV15 = lazySchema(() => {
+  const [, , ...epicStatusSubscribeSharedFrameSchemasV13] =
+    epicStatusSubscribeServerFrameSchemaV13.options;
+  return z.discriminatedUnion("kind", [
+    epicStatusSubscribeSnapshotFrameSchemaV15,
+    epicStatusSubscribeCloudSyncStatusFrameSchemaV15,
+    ...epicStatusSubscribeSharedFrameSchemasV13,
+    epicStatusSubscribeArtifactPairSelectedFrameSchemaV14,
+  ]);
+});
+export type EpicStatusSubscribeServerFrameV15 = z.infer<
+  typeof epicStatusSubscribeServerFrameSchemaV15
+>;
+
+function stripConversionLoss<
+  Frame extends Extract<
+    EpicStatusSubscribeServerFrameV15,
+    { readonly kind: "snapshot" | "cloudSyncStatus" }
+  >,
+>(frame: Frame): Omit<Frame, "conversionLoss"> {
+  if (!("conversionLoss" in frame)) return frame;
+  const { conversionLoss: _conversionLoss, ...rest } = frame;
+  return rest;
+}
+
+/**
+ * The downgrade bridge for a peer below {@link EPIC_STATUS_CONVERSION_LOSS_MINOR},
+ * {@link EPIC_STATUS_ARTIFACT_PAIR_MINOR},
  * {@link EPIC_STATUS_CHAT_MIGRATION_MINOR},
  * {@link EPIC_STATUS_ARTIFACT_SYNC_MINOR} or
  * {@link EPIC_STATUS_DURABILITY_LEGS_MINOR}: the frame as that peer's minor
@@ -1131,19 +1202,32 @@ export type EpicStatusSubscribeServerFrameV14 = z.infer<
  * chat behaviour, and the host's own refusals still apply to it.
  */
 export function epicStatusFrameForNegotiatedMinor(
-  frame: EpicStatusSubscribeServerFrameV14,
+  frame: EpicStatusSubscribeServerFrameV15,
   negotiatedMinor: number,
 ):
+  | EpicStatusSubscribeServerFrameV15
   | EpicStatusSubscribeServerFrameV14
   | EpicStatusSubscribeServerFrameV13
   | null {
-  if (negotiatedMinor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR) return frame;
-  if (frame.kind === "artifactPairSelected") return null;
-  if (frame.kind === "snapshot") {
-    const { artifactPair: _artifactPair, ...belowArtifactPair } = frame;
+  if (negotiatedMinor >= EPIC_STATUS_CONVERSION_LOSS_MINOR) return frame;
+  const withoutConversionLoss: EpicStatusSubscribeServerFrameV14 =
+    frame.kind === "snapshot"
+      ? stripConversionLoss(frame)
+      : frame.kind === "cloudSyncStatus"
+        ? stripConversionLoss(frame)
+        : frame;
+  if (negotiatedMinor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR)
+    return withoutConversionLoss;
+  if (withoutConversionLoss.kind === "artifactPairSelected") return null;
+  if (withoutConversionLoss.kind === "snapshot") {
+    const { artifactPair: _artifactPair, ...belowArtifactPair } =
+      withoutConversionLoss;
     return epicStatusFrameBelowArtifactPair(belowArtifactPair, negotiatedMinor);
   }
-  return epicStatusFrameBelowArtifactPair(frame, negotiatedMinor);
+  return epicStatusFrameBelowArtifactPair(
+    withoutConversionLoss,
+    negotiatedMinor,
+  );
 }
 
 /**
@@ -1284,5 +1368,14 @@ export const epicStatusSubscribeV14 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 4 } as const,
   openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStatusSubscribeServerFrameSchemaV14,
+  clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
+});
+
+/** Additive minor: optional `conversionLoss` on `snapshot` and `cloudSyncStatus`. */
+export const epicStatusSubscribeV15 = defineStreamRpcContract({
+  method: "epic.status.subscribe",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStatusSubscribeServerFrameSchemaV15,
   clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
 });

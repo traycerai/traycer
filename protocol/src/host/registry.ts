@@ -1206,6 +1206,7 @@ import {
   epicStatusSubscribeV12,
   epicStatusSubscribeV13,
   epicStatusSubscribeV14,
+  epicStatusSubscribeV15,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1395,9 +1396,11 @@ import {
   hostNotificationsClearAllV11,
   hostNotificationsIndicatorStateUpgradeV10ToV11,
   hostNotificationsIndicatorStateUpgradeV11ToV12,
+  hostNotificationsIndicatorStateUpgradeV12ToV13,
   hostNotificationsIndicatorStateV10,
   hostNotificationsIndicatorStateV11,
   hostNotificationsIndicatorStateV12,
+  hostNotificationsIndicatorStateV13,
   hostNotificationsListUpgradeV10ToV20,
   hostNotificationsListUpgradeV20ToV21,
   hostNotificationsListUpgradeV21ToV22,
@@ -13767,7 +13770,7 @@ const HOST_RPC_NOTIFICATION_METHODS = {
   "host.notifications.indicatorState": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: hostNotificationsIndicatorStateV10,
@@ -13782,6 +13785,11 @@ const HOST_RPC_NOTIFICATION_METHODS = {
           contract: hostNotificationsIndicatorStateV12,
           upgradeFromPreviousVersion:
             hostNotificationsIndicatorStateUpgradeV11ToV12,
+        },
+        3: {
+          contract: hostNotificationsIndicatorStateV13,
+          upgradeFromPreviousVersion:
+            hostNotificationsIndicatorStateUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -16708,7 +16716,7 @@ type HostRpcNotificationMethodMap = {
   readonly "host.notifications.indicatorState": {
     readonly degrade: { readonly kind: "unsupported" };
     readonly 1: {
-      readonly latestMinor: 2;
+      readonly latestMinor: 3;
       readonly versions: {
         readonly 0: {
           readonly contract: typeof hostNotificationsIndicatorStateV10;
@@ -16721,6 +16729,10 @@ type HostRpcNotificationMethodMap = {
         readonly 2: {
           readonly contract: typeof hostNotificationsIndicatorStateV12;
           readonly upgradeFromPreviousVersion: typeof hostNotificationsIndicatorStateUpgradeV11ToV12;
+        };
+        readonly 3: {
+          readonly contract: typeof hostNotificationsIndicatorStateV13;
+          readonly upgradeFromPreviousVersion: typeof hostNotificationsIndicatorStateUpgradeV12ToV13;
         };
       };
       readonly downgradePathsFromLatest: Record<never, never>;
@@ -17345,7 +17357,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // for older peers (`EPIC_STATUS_ARTIFACT_PAIR_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -17361,6 +17373,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         4: {
           contract: epicStatusSubscribeV14,
+        },
+        5: {
+          contract: epicStatusSubscribeV15,
         },
       },
     },

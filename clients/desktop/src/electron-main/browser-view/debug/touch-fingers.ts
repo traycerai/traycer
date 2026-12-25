@@ -437,10 +437,11 @@ export class TouchFingers {
 
   /**
    * As `take` for a finger that lands, but the page hears all of `points` land,
-   * after a cancel of those it has.
+   * after a cancel of those it has. The last one lands on its own, as fingers do.
    */
   landAnew(points: readonly DesktopTouchPoint[]): readonly DesktopTouchInput[] {
-    const before = points.filter(({ id }) => this.down.has(id));
+    const held = points.filter(({ id }) => this.down.has(id));
+    const before = held.length === points.length ? held.slice(0, -1) : held;
     // A drag has taken them already, and Chromium lands all in one step.
     if (before.length === 0) return [this.take("touchStart", points)];
     return [

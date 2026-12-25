@@ -521,6 +521,8 @@ const DEFINITION_SWEEP: Record<
   resourceReadings: SWEPT,
   chat: heading("the Chat card; its rows are swept as themselves"),
   readingWidth: SWEPT,
+  agent: heading("the Agent card; its row is swept as itself"),
+  highlightUnread: SWEPT,
   composer: heading("the Composer card; its rows are swept as themselves"),
   toolbarStyle: SWEPT,
   statusBar: heading(
@@ -568,6 +570,7 @@ const ARRANGEMENT_SWEEP: Record<keyof LayoutArrangement, Sweep | NotSwept> = {
   sidebarStartCollapsed: SWEPT,
   taskTitleActions: SWEPT,
   taskTabLayout: SWEPT,
+  highlightUnread: SWEPT,
   readingWidth: SWEPT,
   wideReadingWidthPx: SWEPT,
 };
