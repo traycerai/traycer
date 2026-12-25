@@ -16,7 +16,7 @@ export function AddToBotButton(props: {
 }): ReactNode {
   const { editing, edit } = useUsageBotLinks();
   const [open, setOpen] = useState(false);
-  const bots = pickable(useEditableBots(props.environmentId));
+  const bots = pickable(useEditableBots(props.environmentId, open));
   return (
     <AddToBotPicker
       title={props.title}

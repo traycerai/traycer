@@ -33,6 +33,7 @@ import {
   type BotConnectorSettingsClient,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { formatMessageTime } from "@/lib/relative-time";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { ConnectorBotList, ConnectorBotsButton } from "../connector-bots";
@@ -82,13 +83,18 @@ const EDITABLE = [
 const AT = "2026-01-05T10:00:00.000Z";
 const LAST_EVENT = { at: AT, deliveryId: "delivery-a" };
 
+type OpenLookup = (
+  scopeKey: string,
+  levels: readonly string[] | undefined,
+) => number | null;
+
 interface ServerReads {
   /** Each bot's triggers, by the bot's chat. */
   readonly bindings: Readonly<
     Record<string, readonly ConnectorBindingDetails[]>
   >;
   /** What Sentry has open in each scope; null where it can't say. */
-  readonly open: Readonly<Record<string, number | null>>;
+  readonly open: Readonly<Record<string, number | null>> | OpenLookup;
   readonly bots: () => Promise<BotConnectorSettingsResult>;
 }
 
@@ -131,7 +137,10 @@ function botServer(reads: ServerReads) {
               scopeKey,
               week: null,
               byLevel: null,
-              open: reads.open[scopeKey] ?? null,
+              open:
+                typeof reads.open === "function"
+                  ? reads.open(scopeKey, request.query.levels)
+                  : (reads.open[scopeKey] ?? null),
             })),
           },
         });
@@ -162,6 +171,18 @@ function binding(
     updatedAt: AT,
     paused: false,
     origin: "manual",
+  };
+}
+
+function filteredBinding(
+  bot: ConnectorUsageBot,
+  id: string,
+  scopeKey: string,
+  triggers: ConnectorBindingDetails["triggers"],
+): ConnectorBindingDetails {
+  return {
+    ...binding(bot, id, scopeKey),
+    triggers,
   };
 }
 
@@ -494,6 +515,366 @@ describe("what is open in Sentry before a bot's first issue", () => {
     expect(server.sent("bindings.list")).toEqual([]);
     expect(server.sent("counts.list")).toEqual([]);
   });
+
+  it("normalizes and dedupes filtered levels on the counts request", async () => {
+    const { server } = await openList(
+      {
+        ...NO_READS,
+        bindings: {
+          [BOT.botChatId]: [
+            filteredBinding(BOT, "t1", "p1", [
+              {
+                kind: "issue.created",
+                parameters: { levels: ["fatal", "error", "fatal"] },
+              },
+            ]),
+          ],
+        },
+        open: (_scopeKey, levels) =>
+          JSON.stringify(levels) === JSON.stringify(["error", "fatal"])
+            ? 7
+            : 38,
+      },
+      sentryRow([waiting(BOT, ["t1"])]),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "7 open now" }),
+    ).toBeTruthy();
+    expect(server.sent("counts.list")).toEqual([
+      {
+        op: "counts.list",
+        query: {
+          taskId: BOT.taskId,
+          botOwnerKey: BOT.botOwnerKey,
+          botChatId: BOT.botChatId,
+          provider: "sentry",
+          installKey: EVENTS_INSTALL_KEY,
+          scopeKeys: ["p1"],
+          want: "open",
+          levels: ["error", "fatal"],
+        },
+      },
+    ]);
+  });
+
+  it("omits levels when an unfiltered trigger shares the same scope", async () => {
+    const { server } = await openList(
+      {
+        ...NO_READS,
+        bindings: {
+          [BOT.botChatId]: [
+            filteredBinding(BOT, "t1", "p1", [
+              { kind: "issue.created", parameters: { levels: ["fatal"] } },
+            ]),
+            filteredBinding(BOT, "t2", "p1", [
+              { kind: "issue.created", parameters: {} },
+            ]),
+          ],
+        },
+        open: (_scopeKey, levels) => (levels === undefined ? 42 : 5),
+      },
+      sentryRow([waiting(BOT, ["t1", "t2"])]),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "42 open now" }),
+    ).toBeTruthy();
+    const sent = server.sent("counts.list");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].op === "counts.list" && "levels" in sent[0].query).toBe(
+      false,
+    );
+    expect(sent).toEqual([
+      {
+        op: "counts.list",
+        query: {
+          taskId: BOT.taskId,
+          botOwnerKey: BOT.botOwnerKey,
+          botChatId: BOT.botChatId,
+          provider: "sentry",
+          installKey: EVENTS_INSTALL_KEY,
+          scopeKeys: ["p1"],
+          want: "open",
+        },
+      },
+    ]);
+  });
+
+  it("keeps different level filters on different scopes in separate requests", async () => {
+    const { server } = await openList(
+      {
+        ...NO_READS,
+        bindings: {
+          [BOT.botChatId]: [
+            filteredBinding(BOT, "t1", "p1", [
+              { kind: "issue.created", parameters: { levels: ["fatal"] } },
+            ]),
+            filteredBinding(BOT, "t2", "p2", [
+              { kind: "issue.created", parameters: { levels: ["error"] } },
+            ]),
+          ],
+        },
+        open: (scopeKey, levels) => {
+          if (scopeKey === "p1" && JSON.stringify(levels) === '["fatal"]')
+            return 5;
+          if (scopeKey === "p2" && JSON.stringify(levels) === '["error"]')
+            return 12;
+          return 99;
+        },
+      },
+      sentryRow([waiting(BOT, ["t1", "t2"])]),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "17 open now" }),
+    ).toBeTruthy();
+    expect(server.sent("counts.list")).toEqual([
+      {
+        op: "counts.list",
+        query: {
+          taskId: BOT.taskId,
+          botOwnerKey: BOT.botOwnerKey,
+          botChatId: BOT.botChatId,
+          provider: "sentry",
+          installKey: EVENTS_INSTALL_KEY,
+          scopeKeys: ["p1"],
+          want: "open",
+          levels: ["fatal"],
+        },
+      },
+      {
+        op: "counts.list",
+        query: {
+          taskId: BOT.taskId,
+          botOwnerKey: BOT.botOwnerKey,
+          botChatId: BOT.botChatId,
+          provider: "sentry",
+          installKey: EVENTS_INSTALL_KEY,
+          scopeKeys: ["p2"],
+          want: "open",
+          levels: ["error"],
+        },
+      },
+    ]);
+  });
+
+  it("keeps a filtered scope separate from an unfiltered scope", async () => {
+    const { server } = await openList(
+      {
+        ...NO_READS,
+        bindings: {
+          [BOT.botChatId]: [
+            filteredBinding(BOT, "t1", "p1", [
+              { kind: "issue.created", parameters: { levels: ["fatal"] } },
+            ]),
+            filteredBinding(BOT, "t2", "p2", [
+              { kind: "issue.created", parameters: {} },
+            ]),
+          ],
+        },
+        open: (scopeKey, levels) => {
+          if (scopeKey === "p1" && JSON.stringify(levels) === '["fatal"]')
+            return 5;
+          if (scopeKey === "p2" && levels === undefined) return 20;
+          return 99;
+        },
+      },
+      sentryRow([waiting(BOT, ["t1", "t2"])]),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "25 open now" }),
+    ).toBeTruthy();
+    expect(server.sent("counts.list")).toEqual([
+      {
+        op: "counts.list",
+        query: {
+          taskId: BOT.taskId,
+          botOwnerKey: BOT.botOwnerKey,
+          botChatId: BOT.botChatId,
+          provider: "sentry",
+          installKey: EVENTS_INSTALL_KEY,
+          scopeKeys: ["p1"],
+          want: "open",
+          levels: ["fatal"],
+        },
+      },
+      {
+        op: "counts.list",
+        query: {
+          taskId: BOT.taskId,
+          botOwnerKey: BOT.botOwnerKey,
+          botChatId: BOT.botChatId,
+          provider: "sentry",
+          installKey: EVENTS_INSTALL_KEY,
+          scopeKeys: ["p2"],
+          want: "open",
+        },
+      },
+    ]);
+  });
+
+  it("subtracts all-projects levels from a narrower project scope", async () => {
+    const { server } = await openList(
+      {
+        ...NO_READS,
+        bindings: {
+          [BOT.botChatId]: [
+            filteredBinding(BOT, "t1", "all", [
+              { kind: "issue.created", parameters: { levels: ["fatal"] } },
+            ]),
+            filteredBinding(BOT, "t2", "p1", [
+              {
+                kind: "issue.created",
+                parameters: { levels: ["fatal", "error"] },
+              },
+            ]),
+          ],
+        },
+        open: (scopeKey, levels) => {
+          if (scopeKey === "all" && JSON.stringify(levels) === '["fatal"]')
+            return 4;
+          if (scopeKey === "p1" && JSON.stringify(levels) === '["error"]')
+            return 9;
+          return 99;
+        },
+      },
+      sentryRow([waiting(BOT, ["t1", "t2"])]),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "13 open now" }),
+    ).toBeTruthy();
+    expect(server.sent("counts.list")).toEqual([
+      {
+        op: "counts.list",
+        query: {
+          taskId: BOT.taskId,
+          botOwnerKey: BOT.botOwnerKey,
+          botChatId: BOT.botChatId,
+          provider: "sentry",
+          installKey: EVENTS_INSTALL_KEY,
+          scopeKeys: ["all"],
+          want: "open",
+          levels: ["fatal"],
+        },
+      },
+      {
+        op: "counts.list",
+        query: {
+          taskId: BOT.taskId,
+          botOwnerKey: BOT.botOwnerKey,
+          botChatId: BOT.botChatId,
+          provider: "sentry",
+          installKey: EVENTS_INSTALL_KEY,
+          scopeKeys: ["p1"],
+          want: "open",
+          levels: ["error"],
+        },
+      },
+    ]);
+  });
+
+  it("shows no count when all-projects is filtered and a project scope is unfiltered", async () => {
+    const { server } = await openList(
+      {
+        ...NO_READS,
+        bindings: {
+          [BOT.botChatId]: [
+            filteredBinding(BOT, "t1", "all", [
+              { kind: "issue.created", parameters: { levels: ["fatal"] } },
+            ]),
+            filteredBinding(BOT, "t2", "p1", [
+              { kind: "issue.created", parameters: {} },
+            ]),
+          ],
+          [OTHER_BOT.botChatId]: [binding(OTHER_BOT, "t3", "p2")],
+        },
+        open: { all: 4, p1: 20, p2: 30 },
+      },
+      sentryRow([waiting(BOT, ["t1", "t2"]), waiting(OTHER_BOT, ["t3"])]),
+    );
+
+    await screen.findByRole("button", { name: "30 open now" });
+
+    expect(botRows().map((row) => row.textContent)).toEqual([
+      "Build bott1t2Edit",
+      "Release bott330 open nowEdit",
+    ]);
+    expect(
+      server
+        .sent("counts.list")
+        .filter(
+          (request) =>
+            request.op === "counts.list" &&
+            request.query.botChatId === BOT.botChatId,
+        ),
+    ).toEqual([]);
+  });
+
+  it("keeps cached counts separated by levels when bindings change", async () => {
+    const bindings: Record<string, readonly ConnectorBindingDetails[]> = {
+      [BOT.botChatId]: [
+        filteredBinding(BOT, "t1", "p1", [
+          { kind: "issue.created", parameters: { levels: ["fatal"] } },
+        ]),
+      ],
+    };
+    const { harness, server } = await openList(
+      {
+        ...NO_READS,
+        bindings,
+        open: (_scopeKey, levels) => {
+          if (JSON.stringify(levels) === '["fatal"]') return 5;
+          if (JSON.stringify(levels) === '["error"]') return 30;
+          if (levels === undefined) return 90;
+          return null;
+        },
+      },
+      sentryRow([waiting(BOT, ["t1"])]),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "5 open now" }),
+    ).toBeTruthy();
+    expect(server.sent("counts.list")).toHaveLength(1);
+
+    bindings[BOT.botChatId] = [
+      filteredBinding(BOT, "t1", "p1", [
+        { kind: "issue.created", parameters: { levels: ["error"] } },
+      ]),
+    ];
+    act(() => {
+      void harness.queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.bindingsPrefix,
+      });
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "30 open now" }),
+    ).toBeTruthy();
+    expect(server.sent("counts.list")).toHaveLength(2);
+
+    bindings[BOT.botChatId] = [
+      filteredBinding(BOT, "t1", "p1", [
+        { kind: "issue.created", parameters: {} },
+      ]),
+    ];
+    act(() => {
+      void harness.queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.bindingsPrefix,
+      });
+    });
+
+    expect(
+      await screen.findByRole("button", { name: "90 open now" }),
+    ).toBeTruthy();
+    const sent = server.sent("counts.list");
+    expect(sent).toHaveLength(3);
+    const last = sent[2];
+    expect(last.op === "counts.list" && "levels" in last.query).toBe(false);
+  });
 });
 
 describe("adding a connector no bot uses to one", () => {
@@ -505,7 +886,8 @@ describe("adding a connector no bot uses to one", () => {
   const addButton = () => screen.getByRole("button", { name: "Add to a bot" });
 
   it("opens the triggers of the bot picked from the menu", async () => {
-    await draw(NO_READS, <Row {...unused} />);
+    const { server } = await draw(NO_READS, <Row {...unused} />);
+    expect(server.sent("bots.list")).toEqual([]);
     const button = addButton();
 
     await userEvent.click(button);
@@ -549,14 +931,23 @@ describe("adding a connector no bot uses to one", () => {
       },
       <Row {...unused} />,
     );
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
-    act(() => {
-      void harness.queryClient.invalidateQueries();
+    harness.queryClient.setDefaultOptions({
+      queries: {
+        ...harness.queryClient.getDefaultOptions().queries,
+        staleTime: 60_000,
+      },
     });
-    await waitFor(() => expect(server.sent("bots.list")).toHaveLength(2));
+    expect(server.sent("bots.list")).toEqual([]);
 
     await userEvent.click(addButton());
+    expect(await screen.findByText("No bots you can edit.")).toBeTruthy();
+    expect(server.sent("bots.list")).toHaveLength(1);
 
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    await userEvent.click(addButton());
+    await waitFor(() => expect(server.sent("bots.list")).toHaveLength(2));
     expect(screen.getByTestId("bots-to-pick-loading")).toBeTruthy();
     expect(screen.queryByText("No bots you can edit.")).toBeNull();
     await act(async () => {
@@ -568,6 +959,22 @@ describe("adding a connector no bot uses to one", () => {
     ).toBeTruthy();
   });
 
+  it("treats a missing bots route as an empty list rather than a load failure", async () => {
+    await draw(
+      {
+        ...NO_READS,
+        bots: () => Promise.resolve({ kind: "not_found" }),
+      },
+      <Row {...unused} />,
+    );
+
+    await userEvent.click(addButton());
+
+    expect(await screen.findByText("No bots you can edit.")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load bots.")).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Retry" })).toBeNull();
+  });
+
   it("says the bots couldn't be loaded, and asks again on Retry", async () => {
     let asked = 0;
     await draw(
@@ -577,7 +984,7 @@ describe("adding a connector no bot uses to one", () => {
           asked += 1;
           // Not an outage, which the read would try again by itself.
           return Promise.resolve(
-            asked === 1 ? { kind: "not_found" } : editableAnswer(EDITABLE),
+            asked === 1 ? { kind: "forbidden" } : editableAnswer(EDITABLE),
           );
         },
       },

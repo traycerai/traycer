@@ -14,6 +14,12 @@ export interface BotConnectorCountsScope {
   readonly installKey: string;
   readonly scopeKeys: readonly string[];
   readonly want: string;
+  readonly levels?: readonly string[] | undefined;
+}
+
+function compareText(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
 }
 
 /**
@@ -112,6 +118,9 @@ export const botConnectorQueryKeys = {
     asked.installKey,
     asked.want,
     asked.scopeKeys,
+    asked.levels === undefined || asked.levels.length === 0
+      ? null
+      : [...new Set(asked.levels)].sort(compareText),
   ],
   mentions: (
     scope: BotConnectorReadScope,
