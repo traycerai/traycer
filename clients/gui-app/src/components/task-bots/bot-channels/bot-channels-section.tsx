@@ -3,6 +3,7 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
@@ -73,6 +74,7 @@ import { AddServices, type AddableService } from "./add-services";
 import { ServiceRow } from "./service-row";
 import { SlackServiceRow } from "./slack-row";
 import { TelegramChannel } from "./telegram-channel";
+import { useKeyboardStays } from "./use-keyboard-stays";
 import type { SlackRow } from "./use-slack-row";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
 import { cn } from "@/lib/utils";
@@ -624,6 +626,8 @@ function ChannelList(
   const { panel } = form;
   useSlackAppArrivalRefresh(form.slackApp);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const section = useRef<HTMLElement>(null);
+  const keyboard = useKeyboardStays(section);
   const { sandboxRemoved, removeLocked, locked } = channelLocks(props);
   // A press here waits for a running name check, or leaves it to finish.
   const mentionRowLocked = locked || mentions.pending;
@@ -782,7 +786,8 @@ function ChannelList(
         <SlackServiceRow
           slack={slack}
           state={slack.state}
-          locked={removeLocked}
+          locked={locked}
+          removeLocked={removeLocked}
           menu={listening.menu}
         />
       ),
@@ -800,6 +805,8 @@ function ChannelList(
   const active = channels.find((entry) => entry.provider === panel);
   return (
     <section
+      ref={section}
+      {...keyboard}
       aria-label={BOT_CHANNELS_COPY.section}
       className="flex min-w-0 flex-col gap-3"
     >

@@ -170,6 +170,8 @@ interface WriteHold {
 function useSlackAppSlot(scope: string): {
   readonly holder: SlackAppHold | null;
   readonly take: (kind: SlackAppHold) => WriteHold | null;
+  /** Lets go of a trip to Slack's page. Its return adds no bot any more. */
+  readonly endTrip: () => void;
 } {
   const held = useRef<HeldWrite | null>(null);
   const liveScope = useRef(scope);
@@ -202,7 +204,14 @@ function useSlackAppSlot(scope: string): {
       },
     };
   };
-  return { holder: drawn?.scope === scope ? drawn.kind : null, take };
+  const endTrip = (): void => {
+    const trip = held.current;
+    if (trip?.kind !== "sign_in") return;
+    trip.superseded = true;
+    held.current = null;
+    setDrawn(null);
+  };
+  return { holder: drawn?.scope === scope ? drawn.kind : null, take, endTrip };
 }
 
 interface PressedSlackAppWrite {
@@ -468,6 +477,8 @@ export interface BotSlackApp {
   readonly connect: (press: SlackAppConnectPress) => void;
   /** Opens Slack's page first, where the server already awaits its answer. */
   readonly finish: (press: SlackAppConnectPress) => void;
+  /** Lets go of a trip to Slack's page. Its return adds no bot any more. */
+  readonly endTrip: () => void;
   /** Clears what the last press left on the row. */
   readonly dismiss: () => void;
   /** Disconnect, and Cancel while a Connect waits. Settles either way. */
@@ -564,6 +575,7 @@ export function useBotSlackApp(args: {
         void send(press, false);
     },
     finish: openSignIn,
+    endTrip: slot.endTrip,
     dismiss: () => {
       setFailed(null);
       forget();

@@ -79,7 +79,10 @@ export function ServiceRow(props: {
   const statusId = useId();
   const name = connectorProviderLabel(provider);
   return (
-    <div className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2 py-2.5 sm:gap-x-3.5 sm:px-3.5 sm:py-3">
+    <div
+      data-service={provider}
+      className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2 py-2.5 sm:gap-x-3.5 sm:px-3.5 sm:py-3"
+    >
       <span
         aria-hidden
         className="row-span-2 flex size-8 items-center justify-center rounded-lg bg-foreground/6 text-ui-sm font-semibold text-muted-foreground sm:size-9"
