@@ -501,6 +501,17 @@ export class OneBotUsageClient implements BotConnectorSettingsClient {
     return () => undefined;
   }
 
+  protected botsOf(provider: "slack" | "gitlab" | "sentry") {
+    return [
+      {
+        taskId: `${provider}-task`,
+        botOwnerKey: `${provider}-owner`,
+        botChatId: `${provider}-chat`,
+        title: `${provider} bot`,
+      },
+    ];
+  }
+
   send(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
@@ -513,18 +524,18 @@ export class OneBotUsageClient implements BotConnectorSettingsClient {
         installKey: SLACK_INSTALL_KEY,
         ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
         complete: true,
-        total: 1,
-        bots: [
-          {
-            taskId: `${provider}-task`,
-            botOwnerKey: `${provider}-owner`,
-            botChatId: `${provider}-chat`,
-            title: `${provider} bot`,
-          },
-        ],
+        total: this.botsOf(provider).length,
+        bots: this.botsOf(provider),
       })),
     };
     return Promise.resolve({ kind: "ok", answer: { op: "usage.list", usage } });
+  }
+}
+
+/** Answers that no bot uses each named provider's install. */
+export class NoBotUsageClient extends OneBotUsageClient {
+  protected override botsOf() {
+    return [];
   }
 }
 
