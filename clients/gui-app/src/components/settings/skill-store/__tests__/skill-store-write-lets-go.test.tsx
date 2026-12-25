@@ -1,0 +1,343 @@
+import "../../../../../__tests__/test-browser-apis";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { notifyManager } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { skillStoreQueryKeys } from "@/lib/query-keys";
+import {
+  ACME_PLACE,
+  ENVIRONMENT_ID,
+  SIGNED_IN_USER,
+  WHOLE_ENVIRONMENT,
+  answered,
+  appliesToButton,
+  botRow,
+  chooseSkillMode,
+  environmentRow,
+  findNotice,
+  modeLabelOf,
+  modeSelectOf,
+  mountSkillsPage,
+  unmountSkillsPage,
+  whenQueryState,
+  type ListedSkill,
+  type Place,
+  type SkillMode,
+  type SkillStoreShell,
+} from "./skill-store-test-support";
+import {
+  CHANGE,
+  TEN_MINUTES_AGO,
+  notes,
+  openSkill,
+  shellWith,
+} from "./skill-store-actions-test-support";
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
+afterEach(unmountSkillsPage);
+
+const RELEASE_BOT: Place = {
+  kind: "bot",
+  taskId: "task-release",
+  chatId: "chat-release",
+  name: "Release bot",
+};
+
+/**
+ * Resolves once the list is being read again after a write. A write that ends
+ * with its answer has ended by then, and one that waits for this read has not,
+ * so the same moment tells the two apart.
+ */
+async function rereadAsked(harness: TeamPageHarness): Promise<void> {
+  const listKey = skillStoreQueryKeys.list(SIGNED_IN_USER, ENVIRONMENT_ID);
+  await act(async () => {
+    await whenQueryState(
+      harness,
+      listKey,
+      () =>
+        harness.queryClient.getQueryState(listKey)?.fetchStatus === "fetching",
+    );
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+  });
+}
+
+function isModeOff(dialog: HTMLElement): boolean {
+  return modeSelectOf(dialog).getAttribute("aria-disabled") === "true";
+}
+
+function isAppliesToOff(dialog: HTMLElement, reach: string): boolean {
+  return appliesToButton(dialog, reach).hasAttribute("disabled");
+}
+
+function notesAt(places: readonly Place[], version: string): ListedSkill {
+  return notes({
+    shared: version,
+    inUse: {
+      version,
+      name: "notes",
+      description: null,
+      places,
+      changedAt: TEN_MINUTES_AGO,
+    },
+  });
+}
+
+function shellAppliedTo(places: readonly Place[]): SkillStoreShell {
+  const shell = shellWith(notesAt(places, "v1"));
+  shell.places = [
+    environmentRow(ACME_PLACE),
+    botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+  ];
+  for (const version of ["v2", "v3"])
+    shell.addVersion(version, { "SKILL.md": "old line\n" }, {});
+  return shell;
+}
+
+/** Opens "Applies to" where it says `reach`, ticks `box` and applies, answering the question a narrowing asks. */
+async function applyTo(
+  user: UserEvent,
+  dialog: HTMLElement,
+  change: {
+    readonly reach: string;
+    readonly box: string;
+    readonly narrows: boolean;
+  },
+): Promise<void> {
+  await user.click(appliesToButton(dialog, change.reach));
+  const panel = await screen.findByRole("dialog", { name: "Applies to" });
+  await user.click(
+    await within(panel).findByRole("checkbox", { name: change.box }),
+  );
+  await user.click(within(panel).getByRole("button", { name: "Apply" }));
+  if (change.narrows)
+    await user.click(await screen.findByRole("button", { name: "Narrow" }));
+}
+
+describe("a mode change whose answer says what it left", () => {
+  it("shows the new mode and can be pressed again while the list is still being read", async () => {
+    const shell = shellWith(notes({ mode: "self_evolving" }));
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const dialog = await openSkill(userEvent.setup());
+    shell.hold("list");
+
+    chooseSkillMode(dialog, "supervised");
+    await findNotice("Set to Supervised.");
+    await rereadAsked(harness);
+
+    expect(modeLabelOf(dialog)).toBe("Supervised");
+    expect(isModeOff(dialog)).toBe(false);
+    chooseSkillMode(dialog, "frozen");
+    await findNotice("Set to Frozen.");
+    await rereadAsked(harness);
+    expect(modeLabelOf(dialog)).toBe("Frozen");
+    expect(shell.writes()).toHaveLength(2);
+  });
+
+  it("shows what the server says once the list is read, where that is something else", async () => {
+    const shell = shellWith(notes({ mode: "self_evolving" }));
+    mountSkillsPage(shell, "team", "admin");
+    const dialog = await openSkill(userEvent.setup());
+    const answerTheList = shell.hold("list");
+    chooseSkillMode(dialog, "supervised");
+    await findNotice("Set to Supervised.");
+    await waitFor(() => expect(modeLabelOf(dialog)).toBe("Supervised"));
+
+    // Another admin froze it before the list was read.
+    shell.skills = [notes({ mode: "frozen" })];
+    answerTheList();
+
+    await waitFor(() => expect(modeLabelOf(dialog)).toBe("Frozen"));
+  });
+
+  it.each<{
+    readonly because: string;
+    readonly skill: ListedSkill;
+    readonly chosen: SkillMode;
+    readonly held: readonly string[];
+    readonly released: readonly string[];
+    readonly notice: string;
+  }>([
+    {
+      because: "it held a change",
+      skill: notes({ mode: "self_evolving" }),
+      chosen: "supervised",
+      held: ["w1"],
+      released: [],
+      notice: "Set to Supervised. A change that was in use now waits.",
+    },
+    {
+      because: "it released a change",
+      skill: notes({ mode: "supervised" }),
+      chosen: "self_evolving",
+      held: [],
+      released: ["w1"],
+      notice: "Set to Self-evolving. The waiting change is now in use.",
+    },
+    {
+      because: "a change waits",
+      skill: notes({ mode: "supervised", waiting: [CHANGE] }),
+      chosen: "frozen",
+      held: [],
+      released: [],
+      notice: "Set to Frozen.",
+    },
+    {
+      because: "it is from a repository",
+      skill: notes({
+        mode: "supervised",
+        source: { kind: "repo", label: "acme/skills" },
+      }),
+      chosen: "frozen",
+      held: [],
+      released: [],
+      notice: "Set to Frozen.",
+    },
+  ])(
+    "keeps the setting off until the list is read where $because",
+    async ({ skill, chosen, held, released, notice }) => {
+      const shell = shellWith(skill);
+      shell.onWrite = () => {
+        shell.skills = [{ ...skill, mode: chosen }];
+        return answered({
+          outcome: "mode_set",
+          skillId: "notes",
+          mode: chosen,
+          held,
+          released,
+        });
+      };
+      const { harness } = mountSkillsPage(shell, "team", "admin");
+      const dialog = await openSkill(userEvent.setup());
+      const answerTheList = shell.hold("list");
+
+      chooseSkillMode(dialog, chosen);
+      await findNotice(notice);
+      await rereadAsked(harness);
+
+      expect(isModeOff(dialog)).toBe(true);
+      answerTheList();
+      await waitFor(() => expect(isModeOff(dialog)).toBe(false));
+    },
+  );
+});
+
+describe("an Applies to change whose answer says what it left", () => {
+  it("says the new places at once, and sends the next change on the version the answer made", async () => {
+    const shell = shellAppliedTo([WHOLE_ENVIRONMENT]);
+    shell.onWrite = () =>
+      answered({
+        outcome: "live",
+        skillId: "notes",
+        version: `v${String(shell.writes().length + 1)}`,
+      });
+    const { harness } = mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openSkill(user);
+    shell.hold("list");
+
+    await applyTo(user, dialog, {
+      reach: "All of Acme",
+      box: "Release bot",
+      narrows: true,
+    });
+    await findNotice("Applied");
+    await rereadAsked(harness);
+
+    expect(isAppliesToOff(dialog, "Only Release bot")).toBe(false);
+    await applyTo(user, dialog, {
+      reach: "Only Release bot",
+      box: "All of Acme",
+      narrows: false,
+    });
+    await waitFor(() => expect(shell.writes()).toHaveLength(2));
+    expect(shell.writes().map((write) => write.base)).toEqual(["v1", "v2"]);
+  });
+
+  it.each<{
+    readonly where: string;
+    readonly before: Place;
+    readonly reach: string;
+    readonly box: string;
+    readonly narrows: boolean;
+    readonly answer: object;
+    readonly notice: string;
+    readonly after: Place;
+    readonly reachAfter: string;
+  }>([
+    {
+      where: "it goes to everyone",
+      before: WHOLE_ENVIRONMENT,
+      reach: "All of Acme",
+      box: "Everywhere",
+      narrows: false,
+      answer: { outcome: "live", version: "v2" },
+      notice: "Applied",
+      after: { kind: "all_users" },
+      reachAfter: "Everywhere",
+    },
+    {
+      where: "it was on everyone",
+      before: { kind: "all_users" },
+      reach: "Everywhere",
+      box: "All of Acme",
+      narrows: true,
+      answer: { outcome: "live", version: "v2" },
+      notice: "Applied",
+      after: WHOLE_ENVIRONMENT,
+      reachAfter: "All of Acme",
+    },
+    {
+      where: "no version is named",
+      before: RELEASE_BOT,
+      reach: "Only Release bot",
+      box: "All of Acme",
+      narrows: false,
+      answer: { outcome: "live" },
+      notice: "Applied",
+      after: WHOLE_ENVIRONMENT,
+      reachAfter: "All of Acme",
+    },
+    {
+      where: "it was only sent in",
+      before: RELEASE_BOT,
+      reach: "Only Release bot",
+      box: "All of Acme",
+      narrows: false,
+      answer: { outcome: "waiting" },
+      notice: "Sent for approval",
+      after: RELEASE_BOT,
+      reachAfter: "Only Release bot",
+    },
+  ])(
+    "keeps Applies to off until the list is read where $where",
+    async (change) => {
+      const shell = shellAppliedTo([change.before]);
+      shell.onWrite = () => {
+        shell.skills = [notesAt([change.after], "v2")];
+        return answered({ ...change.answer, skillId: "notes" });
+      };
+      const { harness } = mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await openSkill(user);
+      const answerTheList = shell.hold("list");
+
+      await applyTo(user, dialog, change);
+      await findNotice(change.notice);
+      await rereadAsked(harness);
+
+      expect(isAppliesToOff(dialog, change.reach)).toBe(true);
+      answerTheList();
+      await waitFor(() =>
+        expect(isAppliesToOff(dialog, change.reachAfter)).toBe(false),
+      );
+    },
+  );
+});
