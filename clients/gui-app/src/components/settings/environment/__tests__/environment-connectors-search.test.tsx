@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -27,7 +28,11 @@ import {
   serverDeclaration,
   settled,
 } from "./environment-connectors-plain-row-support";
-import { connectorNamed, isTile } from "./connector-list-test-support";
+import {
+  connectorNamed,
+  connectorsNamed,
+  isTile,
+} from "./connector-list-test-support";
 
 // No service, category or address holds either word.
 const WORKSPACE = "Harbor Quill";
@@ -157,7 +162,7 @@ describe("searching Connectors by a workspace name", () => {
     },
   );
 
-  it("reveals both a connected row and an unconnected tile by their connector anchors", async () => {
+  async function mountConnectorsRevealPage(): Promise<void> {
     letLandingsEnd();
     onTestFinished(() => {
       Reflect.deleteProperty(Element.prototype, "checkVisibility");
@@ -198,6 +203,10 @@ describe("searching Connectors by a workspace name", () => {
     );
     await waitFor(() => connectorNamed("Linear"));
     await settled(harness);
+  }
+
+  it("reveals both a connected row and an unconnected tile by their connector anchors", async () => {
+    await mountConnectorsRevealPage();
 
     const linearRow = connectorNamed("Linear");
     const sentryTile = connectorNamed("Sentry");
@@ -221,5 +230,57 @@ describe("searching Connectors by a workspace name", () => {
     await waitFor(() =>
       expect(sentryTile.hasAttribute("data-settings-anchor-flash")).toBe(true),
     );
+  });
+
+  it("clears an active search query hiding Sentry and flashes Sentry's tile on reveal", async () => {
+    await mountConnectorsRevealPage();
+    const search = screen.getByRole<HTMLInputElement>("searchbox", {
+      name: "Search connectors",
+    });
+
+    fireEvent.change(search, { target: { value: "linear" } });
+    expect(search.value).toBe("linear");
+    expect(connectorsNamed("Sentry")).toEqual([]);
+
+    act(() => {
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("mcp-servers", connectorAnchor("sentry"));
+    });
+
+    expect(search.value).toBe("");
+    await waitFor(() => {
+      const sentryTile = connectorNamed("Sentry");
+      expect(isTile(sentryTile)).toBe(true);
+      expect(sentryTile.hasAttribute("data-settings-anchor-flash")).toBe(true);
+    });
+  });
+
+  it("resets a selected category filter hiding Sentry and flashes Sentry's tile on reveal", async () => {
+    await mountConnectorsRevealPage();
+    const categories = screen.getByRole("group", { name: "Category" });
+    const all = within(categories).getByRole("button", { name: "All" });
+    const development = within(categories).getByRole("button", {
+      name: "Development",
+    });
+
+    fireEvent.click(development);
+    expect(development.getAttribute("aria-pressed")).toBe("true");
+    expect(all.getAttribute("aria-pressed")).toBe("false");
+    expect(connectorsNamed("Sentry")).toEqual([]);
+
+    act(() => {
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("mcp-servers", connectorAnchor("sentry"));
+    });
+
+    expect(all.getAttribute("aria-pressed")).toBe("true");
+    expect(development.getAttribute("aria-pressed")).toBe("false");
+    await waitFor(() => {
+      const sentryTile = connectorNamed("Sentry");
+      expect(isTile(sentryTile)).toBe(true);
+      expect(sentryTile.hasAttribute("data-settings-anchor-flash")).toBe(true);
+    });
   });
 });

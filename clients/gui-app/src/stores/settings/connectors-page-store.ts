@@ -1,5 +1,8 @@
 import { create } from "zustand";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+
+const CONNECTOR_ANCHOR_PREFIX = "connector-";
 
 /** A service in an environment, which the Connectors page is opened on. */
 export interface ConnectorsPageRequest {
@@ -37,5 +40,20 @@ export function clearConnectorsPageRequest(
 
 /** Where a service stands on the page, as a row or as a tile. */
 export function connectorAnchor(catalogueId: string): string {
-  return `connector-${catalogueId}`;
+  return `${CONNECTOR_ANCHOR_PREFIX}${catalogueId}`;
+}
+
+/** Runs `onReveal` whenever Settings asks to show a connector on this page. */
+export function subscribeConnectorReveal(onReveal: () => void): () => void {
+  return useSettingsSearchStore.subscribe((state, previous) => {
+    const reveal = state.pendingReveal;
+    if (
+      reveal !== previous.pendingReveal &&
+      reveal?.section === "mcp-servers" &&
+      reveal.anchor !== null &&
+      reveal.anchor.startsWith(CONNECTOR_ANCHOR_PREFIX)
+    ) {
+      onReveal();
+    }
+  });
 }
