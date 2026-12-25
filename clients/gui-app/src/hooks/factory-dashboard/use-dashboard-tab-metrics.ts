@@ -42,6 +42,18 @@ export interface DashboardTabMetrics {
  */
 const LAGGING_REREAD_MS = 30_000;
 
+export function useLaggingReread(lagging: boolean, reread: () => void): void {
+  const tick = useEffectEvent(reread);
+  useEffect(() => {
+    if (!lagging) return;
+    return startVisibleInterval({
+      tick: () => tick(),
+      intervalMs: LAGGING_REREAD_MS,
+      fireOnShow: true,
+    });
+  }, [lagging]);
+}
+
 /**
  * Asks for a tab's `work` widgets together, in as few requests as the host's
  * limit allows. A request that fails fails its own widgets only.
@@ -69,18 +81,9 @@ export function useDashboardTabMetrics(input: {
   });
   const answered = indexFactoryMetrics(queries.map((query) => query.data));
   const freshness = factoryFreshness(answered.values());
-  const rereading = input.enabled && freshness.lagging;
-  const reread = useEffectEvent(() => {
+  useLaggingReread(input.enabled && freshness.lagging, () => {
     for (const query of queries) void query.refetch();
   });
-  useEffect(() => {
-    if (!rereading) return;
-    return startVisibleInterval({
-      tick: () => reread(),
-      intervalMs: LAGGING_REREAD_MS,
-      fireOnShow: true,
-    });
-  }, [rereading]);
   const resultOf = (queryId: string | undefined): FactoryMetricResult | null =>
     queryId === undefined ? null : (answered.get(queryId) ?? null);
   const requestOf = (queryId: string | undefined) => {
