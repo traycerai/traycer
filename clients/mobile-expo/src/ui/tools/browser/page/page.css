@@ -1,0 +1,26 @@
+/* The page keeps its size under the keyboard; the tile pans over the band the
+   keyboard covers. */
+#page {
+  height: calc(100% - var(--keyboard-inset, 0px));
+}
+
+@keyframes agent-cursor-ripple {
+  from {
+    transform: translate(-50%, -50%) scale(0.4);
+    opacity: 0.7;
+  }
+  to {
+    transform: translate(-50%, -50%) scale(1.8);
+    opacity: 0;
+  }
+}
+.agent-cursor-ripple {
+  animation: agent-cursor-ripple 600ms ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-cursor-ripple {
+    animation: none;
+    transform: translate(-50%, -50%);
+    opacity: 0.5;
+  }
+}
