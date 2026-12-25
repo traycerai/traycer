@@ -78,6 +78,8 @@ import "@/index.css";
 
 interface NewBotProbe {
   readonly createRequested: () => boolean;
+  /** What the message box held when the request was on the wire. */
+  readonly boxAtRequest: () => string | null;
   readonly answerCreate: () => void;
   readonly refuseCreate: () => void;
   readonly streamConnected: () => boolean;
@@ -173,6 +175,14 @@ handleHostIds.set(SESSION, HOST_ID);
 SESSION.store.setState({ snapshotLoaded: true });
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
+/**
+ * How many steps the app's own connection takes, at least, from a call to the
+ * wire: it reads the sign-in and the session before it writes. None of them
+ * waits for anything outside the page.
+ */
+const CONNECTION_STEPS = 20;
+
+let boxAtRequest: string | null = null;
 let createRequest: CreateChatRequestV18 | null = null;
 let createAnswer = Promise.withResolvers<CreateChatResponseV18>();
 
@@ -300,7 +310,12 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       }),
       "providers.list": () => ({ providers: [], native: null }),
       "worktree.listBindingsForEpic": () => ({ rows: [], folderlessCwd: null }),
-      "epic.createChat": (request) => {
+      "epic.createChat": async (request) => {
+        for (let step = 0; step < CONNECTION_STEPS; step += 1)
+          await Promise.resolve();
+        boxAtRequest =
+          document.querySelector("[data-chat-composer] [contenteditable=true]")
+            ?.textContent ?? null;
         createRequest = request;
         return createAnswer.promise;
       },
@@ -462,6 +477,7 @@ createRoot(container).render(<RouterProvider router={router} />);
 
 window.__newBotProbe = {
   createRequested: () => createRequest !== null,
+  boxAtRequest: () => boxAtRequest,
   answerCreate: () => {
     if (createRequest === null) throw new Error("no create to answer");
     createAnswer.resolve({

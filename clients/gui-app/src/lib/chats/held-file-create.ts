@@ -58,7 +58,6 @@ export async function sendWhenChatFileReady<T>(
 ): Promise<T> {
   const viewer = currentViewerGeneration();
   const owner = useAuthStore.getState().profile?.userId ?? null;
-  const handoff = matchingHandoff(request, owner);
   try {
     return await send();
   } catch (error) {
@@ -69,6 +68,8 @@ export async function sendWhenChatFileReady<T>(
       client.getActiveHostId() === request.hostId &&
       sendsAsQueueOwner(client, owner) &&
       !signal?.aborted;
+    // The message can be shown as sent only after its request has left.
+    const handoff = matchingHandoff(request, owner);
     const paused = handoff === null ? null : pauseChatCreateProjection(handoff);
     try {
       await waitForReady(request, error, current, signal);
