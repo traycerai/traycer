@@ -25,6 +25,7 @@ import {
   rulesQueryClient,
   webhookRule,
   type RulesServer,
+  ownJiraApp,
 } from "@/components/task-bots/__tests__/bot-rules-test-support";
 import { useBotLeavingStore } from "@/stores/task-bots/bot-leaving-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -163,6 +164,19 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual(["Alerts", "releasebot"]);
+  });
+
+  it("says a bot's name in Jira goes with it, and is no trigger", async () => {
+    mountDialog(
+      [BOT],
+      createRulesServer(ownJiraApp("@Reviewer", [])),
+      () => undefined,
+    );
+    expect(
+      await screen.findByText(
+        "It is deleted for good, with its Jira name. This can't be undone.",
+      ),
+    ).not.toBeNull();
   });
 
   it.each([

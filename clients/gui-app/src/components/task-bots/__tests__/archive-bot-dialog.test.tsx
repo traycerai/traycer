@@ -41,6 +41,7 @@ import {
   IN_USE_REMOVE,
   mountBotTask,
   nameOnly,
+  ownJiraApp,
   removedItems,
   rulesQueryClient,
   webhookRule,
@@ -48,7 +49,10 @@ import {
   type RulesServer,
 } from "@/components/task-bots/__tests__/bot-rules-test-support";
 import { useBotLeavingStore } from "@/stores/task-bots/bot-leaving-store";
-import { useBotRulesListStore } from "@/stores/task-bots/bot-rules-list-store";
+import {
+  hideBotRulesList,
+  useBotRulesListStore,
+} from "@/stores/task-bots/bot-rules-list-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 
@@ -355,6 +359,37 @@ describe("<ArchiveBotDialog /> what it removes", () => {
         botWrite(BOT_ID, [nameOnly("releasebot")]),
       ]),
     );
+  });
+
+  it("lists Jira's name and counts its triggers on one line", async () => {
+    const items = [
+      nameOnly("releasebot"),
+      ...ownJiraApp("@Reviewer", ["jira-1", "jira-2", "jira-3"]),
+    ];
+    const { server, onArchived } = mountDialog(createRulesServer(items), []);
+    await screen.findByText("Removed for good");
+    expect(listedNames()).toEqual([
+      "releasebot",
+      "Jira@Reviewer",
+      "3 triggersJira",
+    ]);
+    await confirm();
+    await waitFor(() => expect(onArchived).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(server.removals()).toEqual([botWrite(BOT_ID, items)]),
+    );
+  });
+
+  it("counts Jira's name apart from triggers once the list is hidden", async () => {
+    hideBotRulesList(BOT_OWNER);
+    mountDialog(
+      createRulesServer(ownJiraApp("@Reviewer", ["jira-1", "jira-2"])),
+      [],
+    );
+    expect(
+      await screen.findByText("2 triggers and Jira name are removed for good."),
+    ).not.toBeNull();
+    expect(screen.queryByTestId("bot-rules-list")).toBeNull();
   });
 
   it("holds Archive until the first answer", async () => {

@@ -15,7 +15,7 @@ import {
   botHasBotBelow,
   NESTED_BOT_REASON,
 } from "@/lib/task-bots/bot-delete-guard";
-import { countBotRules } from "@/lib/task-bots/bot-rules-copy";
+import { botRulesRemovedSentence } from "@/lib/task-bots/bot-rules-copy";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   beginBotLeaving,
@@ -294,7 +294,7 @@ export function ArchiveBotDialog(props: {
           <GroupCounts threads={threads.length} agents={agents.length} />
         )}
         {removed.length > 0 ? (
-          <p>{`${countBotRules(removed)} ${removed.length === 1 ? "is" : "are"} removed for good.`}</p>
+          <p>{botRulesRemovedSentence(removed, !listChoice.hidden)}</p>
         ) : null}
         {inUse.isError ? (
           <p>Couldn&apos;t check its triggers. They stay with the bot.</p>

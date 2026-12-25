@@ -17,7 +17,7 @@ import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutati
 import { displayTitle } from "@/lib/display-title";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { botDeletePlan } from "@/lib/task-bots/bot-delete-guard";
-import { countBotRules } from "@/lib/task-bots/bot-rules-copy";
+import { removedBotRuleParts } from "@/lib/task-bots/bot-rules-copy";
 import type { ConnectorInUseItem } from "@traycer/protocol/environment/connector-in-use";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -169,7 +169,7 @@ function goesWithIt(
   const parts = [
     ...(threads > 0 ? [countOf(threads, "thread")] : []),
     ...(workers > 0 ? [countOf(workers, "worker")] : []),
-    ...(rules.length > 0 ? [countBotRules(rules)] : []),
+    ...removedBotRuleParts(rules),
   ];
   return parts.length === 0
     ? "It is deleted for good. It has no threads or workers."

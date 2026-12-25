@@ -9,6 +9,7 @@ import { ExternalProviderMark } from "@/components/task-bots/external-provider-m
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import type { BotRulesListChoice } from "@/hooks/bot-connectors/use-bot-rules-list-choice";
+import { countBotRules } from "@/lib/task-bots/bot-rules-copy";
 
 /**
  * What an archive or a delete removes from the services that reach the bot,
@@ -30,13 +31,18 @@ export function BotRulesList(props: {
         data-testid="bot-rules-list"
         className="flex max-h-60 min-w-0 flex-col divide-y divide-border/60 overflow-y-auto rounded-lg border border-border/60"
       >
-        {rules.map((rule, index) => (
+        {listedLines(rules).map((line) => (
           <li
-            key={rule.bindingId ?? `${rule.provider}:${String(index)}`}
+            key={line.key}
             className="flex min-w-0 items-center gap-2 px-3 py-2 text-foreground"
           >
-            <RuleMark provider={rule.provider} />
-            <span className="min-w-0 wrap-anywhere">{rule.name}</span>
+            <RuleMark provider={line.provider} />
+            <span className="min-w-0 flex-1 wrap-anywhere">{line.title}</span>
+            {line.detail === null ? null : (
+              <span className="min-w-0 text-muted-foreground wrap-anywhere">
+                {line.detail}
+              </span>
+            )}
           </li>
         ))}
       </ul>
@@ -55,6 +61,47 @@ export function BotRulesList(props: {
   );
 }
 
+interface RuleLine {
+  readonly key: string;
+  readonly provider: ConnectorProviderId;
+  readonly title: string;
+  readonly detail: string | null;
+}
+
+/**
+ * One line for each rule, by its name. Jira's draw differently: its name for
+ * the bot stands beside "Jira", and its triggers are one counted line.
+ */
+function listedLines(rules: readonly ConnectorInUseItem[]): RuleLine[] {
+  const jiraTriggers = rules.filter(
+    (rule) => rule.provider === "jira" && rule.kind === "trigger",
+  );
+  const lines = rules
+    .filter((rule) => !jiraTriggers.includes(rule))
+    .map((rule, index): RuleLine => {
+      const key = rule.bindingId ?? `${rule.provider}:${String(index)}`;
+      const { provider, name } = rule;
+      return provider === "jira"
+        ? {
+            key,
+            provider,
+            title: connectorProviderLabel(provider),
+            detail: name,
+          }
+        : { key, provider, title: name, detail: null };
+    });
+  if (jiraTriggers.length === 0) return lines;
+  return [
+    ...lines,
+    {
+      key: "jira:triggers",
+      provider: "jira",
+      title: countBotRules(jiraTriggers),
+      detail: connectorProviderLabel("jira"),
+    },
+  ];
+}
+
 function RuleMark(props: {
   readonly provider: ConnectorProviderId;
 }): ReactNode {
@@ -70,7 +117,12 @@ function RuleMark(props: {
       ) : (
         <span aria-hidden className="contents">
           <ConnectorMarkImage
-            id={connectorCatalogueIdForProvider(provider) ?? provider}
+            // Jira has its own mark, though its connector is Atlassian's.
+            id={
+              provider === "jira"
+                ? provider
+                : (connectorCatalogueIdForProvider(provider) ?? provider)
+            }
             className="size-4"
             fallback={<ExternalProviderMark provider={provider} />}
           />
