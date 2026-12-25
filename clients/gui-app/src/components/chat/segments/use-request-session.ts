@@ -140,12 +140,14 @@ type ExternalMessage = Extract<
 >;
 
 /**
- * The message a waiting approval of the running turn answers, for the card
- * that holds the turn: it has no stamp of its own. The message the turn
- * started on, while the turn has been given no other, as the host marks what a
- * turn writes. `null` for a call of any other turn, and while a sub-agent an
- * earlier turn launched is still running: it asks inside this turn, and its
- * card does not say so.
+ * The message a waiting approval answers, for the card that holds the turn: it
+ * has no stamp of its own. The message the running turn started on, while the
+ * turn has been given no other, as the host marks what a turn writes.
+ *
+ * `null` unless the host recorded the approval under the running turn (a
+ * helper's goes under the turn that launched it), and while a sub-agent of an
+ * earlier turn still runs, which can ask inside this one. A judged call has no
+ * record until the judge hands it to the person.
  */
 export function useRunningTurnMessage(approvalId: string): string | null {
   const store = useCardSession();
@@ -156,34 +158,52 @@ function runningTurnMessageOf(
   state: CardSessionSlice,
   approvalId: string,
 ): string | null {
-  const started = state.activeTurn?.userMessageId ?? null;
-  if (started === null) return null;
+  const turn = state.activeTurn;
+  if (turn === null || turn.userMessageId === null) return null;
+  const askedByTurn = state.events.some(
+    (event) =>
+      event.type === "approval.requested" &&
+      event.approvalId === approvalId &&
+      event.turnId === turn.turnId,
+  );
+  if (!askedByTurn) return null;
   const at = state.messages.findLastIndex(
-    (message) => message.role === "user" && message.messageId === started,
+    (message) =>
+      message.role === "user" && message.messageId === turn.userMessageId,
   );
   if (at === -1) return null;
   const since = state.messages.slice(at + 1);
   if (since.some((message) => message.role === "user")) return null;
-  const blocks = [
-    ...since.flatMap((message) =>
-      message.role === "assistant" ? message.blocks : [],
-    ),
-    ...(state.liveAssistantMessage?.blocks ?? []),
-  ];
-  const fromEarlier = (state.backgroundItems ?? []).some(
+  return earlierHelperRuns(state, at) ? null : turn.userMessageId;
+}
+
+/** Whether a sub-agent or workflow from before row `at` is still running. */
+function earlierHelperRuns(state: CardSessionSlice, at: number): boolean {
+  const cardStillOpen = state.messages
+    .slice(0, at)
+    .some(
+      (message) =>
+        message.role === "assistant" &&
+        message.blocks.some(
+          (block) => block.type === "subagent" && block.status === "streaming",
+        ),
+    );
+  if (cardStillOpen) return true;
+  const ofThisTurn = new Set(
+    [
+      ...state.messages
+        .slice(at + 1)
+        .flatMap((message) =>
+          message.role === "assistant" ? message.blocks : [],
+        ),
+      ...(state.liveAssistantMessage?.blocks ?? []),
+    ].map(({ blockId }) => blockId),
+  );
+  return (state.backgroundItems ?? []).some(
     (item) =>
       (item.kind === "subagent" || item.kind === "workflow") &&
-      !blocks.some(({ blockId }) => blockId === item.blockId),
+      !ofThisTurn.has(item.blockId),
   );
-  if (fromEarlier) return null;
-  // A file edit's blocks are numbered under its approval's id.
-  return blocks.some(
-    ({ blockId }) =>
-      blockId === approvalId ||
-      blockId.startsWith(`${approvalId}:file-change:`),
-  )
-    ? started
-    : null;
 }
 
 /** What somebody wrote to the bot in a place outside. */
@@ -298,6 +318,7 @@ type CardSessionSlice = Pick<
   | "activeTurn"
   | "liveAssistantMessage"
   | "backgroundItems"
+  | "events"
 >;
 const noSessionSlice = create<CardSessionSlice>()(() => ({
   pendingRequests: [],
@@ -318,6 +339,7 @@ const noSessionSlice = create<CardSessionSlice>()(() => ({
   activeTurn: null,
   liveAssistantMessage: null,
   backgroundItems: undefined,
+  events: [],
 }));
 
 /**

@@ -109,14 +109,51 @@ function fromDiscord(messageId: string, name: string): Message {
   };
 }
 
-/** A turn that started on `started` and has made the call `blockId`. */
+type Block = NonNullable<
+  ChatSessionState["liveAssistantMessage"]
+>["blocks"][number];
+
+const AGENT = {
+  type: "agent",
+  agentId: "agent-1",
+  displayName: "Checkout Reviewer",
+  reply: { expectsReply: false },
+  inReplyTo: null,
+  harnessId: "opencode",
+} as const;
+
+/**
+ * A turn that started on `started` and waits on `approval-1`, which the host
+ * recorded under `askedBy` (`null`: no record). The call has no block yet, as
+ * on OpenCode.
+ */
 function runTurn(
   messages: ReadonlyArray<Message>,
   started: string,
-  blockId: string,
+  askedBy: string | null,
 ): void {
   session.handle.store.setState({
     messages,
+    events:
+      askedBy === null
+        ? []
+        : [
+            {
+              eventId: "event-1",
+              type: "approval.requested",
+              timestamp: 1,
+              clientActionId: null,
+              actor: null,
+              message: "Run a shell command",
+              messageId: started,
+              queueItemId: null,
+              approvalId: "approval-1",
+              blockId: null,
+              turnId: askedBy,
+              severity: "warning",
+              metadata: null,
+            },
+          ],
     activeTurn: {
       turnId: "turn-1",
       status: "running",
@@ -133,28 +170,8 @@ function runTurn(
     },
     liveAssistantMessage: {
       turnId: "turn-1",
-      sender: {
-        type: "agent",
-        agentId: "agent-1",
-        displayName: "Checkout Reviewer",
-        reply: { expectsReply: false },
-        inReplyTo: null,
-        harnessId: "opencode",
-      },
-      blocks: [
-        {
-          type: "approval",
-          blockId,
-          status: "streaming",
-          toolName: "bash",
-          description: "Run a shell command",
-          inputSummary: null,
-          inputDetail: null,
-          decision: null,
-          request: null,
-          timestamp: 1,
-        },
-      ],
+      sender: AGENT,
+      blocks: [helperBlock("launched-now", "completed")],
       startedAt: 1,
       blocksVersion: 1,
       imageResolutions: [],
@@ -164,6 +181,45 @@ function runTurn(
       serviceTier: null,
     },
   });
+}
+
+function helperBlock(
+  blockId: string,
+  status: "streaming" | "completed",
+): Block {
+  return {
+    type: "subagent",
+    blockId,
+    status,
+    name: "Audit",
+    agentType: null,
+    task: null,
+    progressUpdates: [],
+    result: null,
+    startedAt: 1,
+    spawnToolCallId: null,
+    stopped: false,
+    workflowMeta: null,
+    timestamp: 1,
+  };
+}
+
+/** The reply row of an earlier turn whose sub-agent is still running. */
+function earlierReply(): Message {
+  return {
+    role: "assistant",
+    messageId: "reply-0",
+    sender: AGENT,
+    blocks: [helperBlock("launched-earlier", "streaming")],
+    startedAt: 1,
+    timestamp: 1,
+    turnId: "turn-0",
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
 }
 
 /** A sub-agent or workflow still running, launched by the call `blockId`. */
@@ -210,14 +266,14 @@ function asker(): string | null {
 
 describe("the asker on a card that holds the turn", () => {
   it("names who asked for the command", () => {
-    runTurn([fromDiscord("m-1", "Priya K")], "m-1", "approval-1");
+    runTurn([fromDiscord("m-1", "Priya K")], "m-1", "turn-1");
     showCommandCard();
 
     expect(asker()).toBe("Priya K asked for it in #web");
   });
 
   it("names who asked for the file edit", () => {
-    runTurn([fromDiscord("m-1", "Priya K")], "m-1", "approval-1:file-change:0");
+    runTurn([fromDiscord("m-1", "Priya K")], "m-1", "turn-1");
     render(
       <ChatAttachmentScopeContext.Provider value={SCOPE}>
         <ComposerSlotFileEditApprovalQueue
@@ -236,8 +292,25 @@ describe("the asker on a card that holds the turn", () => {
     runTurn(
       [fromDiscord("m-1", "Priya K"), fromDiscord("m-2", "Dan Kim")],
       "m-1",
-      "approval-1",
+      "turn-1",
     );
+    showCommandCard();
+
+    expect(asker()).toBeNull();
+  });
+
+  it.each([
+    ["recorded under an earlier turn", "turn-0"],
+    ["with no record yet", null],
+  ])("names nobody for an approval %s", (_case, askedBy) => {
+    runTurn([fromDiscord("m-1", "Priya K")], "m-1", askedBy);
+    showCommandCard();
+
+    expect(asker()).toBeNull();
+  });
+
+  it("names nobody while an earlier turn's sub-agent card is open", () => {
+    runTurn([earlierReply(), fromDiscord("m-1", "Priya K")], "m-1", "turn-1");
     showCommandCard();
 
     expect(asker()).toBeNull();
@@ -246,7 +319,7 @@ describe("the asker on a card that holds the turn", () => {
   it.each(["subagent", "workflow"] as const)(
     "names nobody while a %s of an earlier turn is running",
     (kind) => {
-      runTurn([fromDiscord("m-1", "Priya K")], "m-1", "approval-1");
+      runTurn([fromDiscord("m-1", "Priya K")], "m-1", "turn-1");
       session.handle.store.setState({
         backgroundItems: [runningHelper(kind, "launched-earlier")],
       });
@@ -257,19 +330,12 @@ describe("the asker on a card that holds the turn", () => {
   );
 
   it("still names who asked while a sub-agent of this turn is running", () => {
-    runTurn([fromDiscord("m-1", "Priya K")], "m-1", "approval-1");
+    runTurn([fromDiscord("m-1", "Priya K")], "m-1", "turn-1");
     session.handle.store.setState({
-      backgroundItems: [runningHelper("subagent", "approval-1")],
+      backgroundItems: [runningHelper("subagent", "launched-now")],
     });
     showCommandCard();
 
     expect(asker()).toBe("Priya K asked for it in #web");
-  });
-
-  it("names nobody for a call the running turn did not make", () => {
-    runTurn([fromDiscord("m-1", "Priya K")], "m-1", "another-call");
-    showCommandCard();
-
-    expect(asker()).toBeNull();
   });
 });
