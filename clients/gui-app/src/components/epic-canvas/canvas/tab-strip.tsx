@@ -54,6 +54,8 @@ import {
   ChatProgressIcon,
   type ChatProgressRollup,
 } from "@/components/chat/chat-progress-icon";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ChatDraftMark } from "@/components/task-bots/chat-draft-mark";
 import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
@@ -1055,6 +1057,7 @@ function TabItemBody(
     tab.instanceId,
   );
   const stateMark = useChatTabMarkKind(tab);
+  const unreadReply = useUnreadReply({ epicId, chatId: tab.id }, tab.hostId);
   const isActivePane = useIsActivePane(tabId, groupId);
   const leaderModifier = useCanvasTabLeaderModifierForIndex(
     index,
@@ -1277,6 +1280,7 @@ function TabItemBody(
               leaderBadge={leaderBadge}
               pinClose={isActive}
               taskPane={taskPane}
+              unread={stateMark === "bot" ? unreadReply : null}
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}
@@ -1330,6 +1334,11 @@ interface TabItemLabelSlotProps {
    * the button never cuts the title, and take a longer title before cutting.
    */
   readonly taskPane: boolean;
+  /**
+   * Whether the bot sent the person a message they have not read, which makes
+   * its name bold; `null` for a tab that is no bot's.
+   */
+  readonly unread: boolean | null;
   readonly onClose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly tabInstanceId: string;
   readonly tabIndex: number;
@@ -1366,12 +1375,14 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     leaderBadge,
     pinClose,
     taskPane,
+    unread,
     onClose,
     tabInstanceId,
     tabIndex,
     stateDot,
   } = props;
   const stateSlot = stateDot !== null;
+  const titleWeight = titleWeightClass(isActive, unread);
 
   if (isEditing) {
     return (
@@ -1410,12 +1421,13 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
                 "inline-flex max-w-full min-w-0 items-center gap-1 pr-1 align-bottom group-focus-within:opacity-0 group-hover:opacity-0",
                 (leaderBadge !== null || pinClose) && "opacity-0",
                 isPreview && "italic",
-                isActive ? "font-medium" : "font-normal",
+                titleWeight,
               )}
             >
               <TabDisplayTitle
                 displayTitle={displayTitle}
                 isArchived={isArchived}
+                keepsBoldWidth={unread !== null}
               />
             </span>
           </TooltipTrigger>
@@ -1426,7 +1438,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
             "pointer-events-none absolute inset-y-0 left-0 flex min-w-0 items-center gap-1 pr-1",
             shortenedTitleClass(pinClose, leaderBadge, stateSlot),
             isPreview && "italic",
-            isActive ? "font-medium" : "font-normal",
+            titleWeight,
           )}
         >
           <span
@@ -1436,6 +1448,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
             <TabDisplayTitle
               displayTitle={displayTitle}
               isArchived={isArchived}
+              keepsBoldWidth={false}
             />
           </span>
           {leaderBadge !== null ? (
@@ -1479,9 +1492,16 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
   );
 }
 
+function titleWeightClass(isActive: boolean, unread: boolean | null): string {
+  if (unread === true) return UNREAD_NAME_CLASS;
+  return isActive ? "font-medium" : "font-normal";
+}
+
 function TabDisplayTitle(props: {
   readonly displayTitle: string;
   readonly isArchived: boolean;
+  /** As wide as the title is in bold, so its weight never moves the strip. */
+  readonly keepsBoldWidth: boolean;
 }): ReactNode {
   return (
     <>
@@ -1495,7 +1515,16 @@ function TabDisplayTitle(props: {
           </span>
         </>
       ) : null}
-      <span className="min-w-0 flex-1 truncate">{props.displayTitle}</span>
+      <span
+        data-title={props.displayTitle}
+        className={cn(
+          "min-w-0 flex-1 truncate",
+          props.keepsBoldWidth &&
+            "before:invisible before:block before:h-0 before:overflow-hidden before:font-bold before:content-[attr(data-title)]",
+        )}
+      >
+        {props.displayTitle}
+      </span>
     </>
   );
 }

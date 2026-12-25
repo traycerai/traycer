@@ -1,3 +1,4 @@
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { knownFeedPayload } from "@/lib/notifications/feed-payload";
 import {
   HOST_NOTIFICATION_PENDING_PROMPT_KINDS,
@@ -31,6 +32,8 @@ export interface NotificationIndicatorState {
   readonly unreadTerminalFailure?: boolean;
   readonly pendingApproval: boolean;
   readonly pendingInterview: boolean;
+  /** An unread completion that stands out under the "Highlight unread
+   * messages" setting. */
   readonly unreadDone: boolean;
 }
 
@@ -116,17 +119,23 @@ export function indicatorHasUnread(
   );
 }
 
+/** The indicators, and which of their unread messages stand out. */
+export interface IndicatorReading {
+  readonly indicators: SurfaceNotificationIndicators;
+  readonly highlightUnread: HighlightUnread;
+}
+
 export function selectNotificationIndicatorState(
   state: Pick<AppLocalNotificationsState, "byId">,
   entity: HostNotificationsEntityRef,
   originHostId: string | null,
-  indicators: SurfaceNotificationIndicators,
+  reading: IndicatorReading,
 ): NotificationIndicatorState {
   return notificationIndicatorStateOf(
     selectUnreadLocalFailures(state, entity, originHostId),
     entity,
     originHostId,
-    indicators,
+    reading,
   );
 }
 
@@ -134,12 +143,17 @@ export function selectNotificationIndicatorState(
  * {@link selectNotificationIndicatorState} from an entity's unread app-local
  * failures already selected, so a reader can subscribe to those alone rather
  * than to every app-local row.
+ *
+ * The one place `highlightUnread` is applied: whether a message stands out is
+ * read from `unreadDone` here and never worked out again by a reader. A host
+ * that cannot say whether its messages are worth reading has them all stand
+ * out.
  */
 export function notificationIndicatorStateOf(
   localFailures: UnreadLocalFailures,
   entity: HostNotificationsEntityRef,
   originHostId: string | null,
-  indicators: SurfaceNotificationIndicators,
+  { indicators, highlightUnread }: IndicatorReading,
 ): NotificationIndicatorState {
   const hostState = selectHostIndicatorState(indicators, entity, originHostId);
   const {
@@ -165,7 +179,9 @@ export function notificationIndicatorStateOf(
       (hostState.unreadFailure && !hostFailureIsAggregateAttention),
     pendingApproval: hostState.pendingApproval,
     pendingInterview: hostState.pendingInterview,
-    unreadDone: hostState.unreadDone,
+    unreadDone:
+      hostState.unreadDone &&
+      (highlightUnread === "all" || (hostState.unreadWorthReading ?? true)),
   };
 }
 

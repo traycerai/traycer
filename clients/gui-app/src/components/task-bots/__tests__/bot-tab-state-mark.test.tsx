@@ -61,6 +61,9 @@ import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 
 const EPIC = "bot-state-mark-test";
 const failureAnswers = vi.hoisted(() => ({
@@ -177,6 +180,7 @@ afterEach(() => {
   resetChatRemoteDeletionRegistryForTesting();
   unreachableHostIds.clear();
   failureAnswers.byHost.clear();
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
   act(() => {
     useAppLocalNotificationsStore.getState().reset();
     useAppLocalNotificationsStore.getState().deactivateIdentity();
@@ -933,6 +937,7 @@ describe("thread tab child worker rollup", () => {
     readonly tileOwner?: string | null;
     readonly workerHostId?: string;
     readonly threadIndicator?: HostNotificationsIndicatorState;
+    readonly botIndicator?: HostNotificationsIndicatorState;
   }) {
     const botChat = chatProjection("bot", {
       chatKind: "bot",
@@ -956,19 +961,19 @@ describe("thread tab child worker rollup", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const hostIndicators: SurfaceNotificationIndicators =
-      options.threadIndicator === undefined
-        ? { epics: {}, chats: {} }
-        : {
-            epics: {},
-            chats: { thread: options.threadIndicator },
-            byOriginHostId: {
-              "host-a": {
-                epics: {},
-                chats: { thread: options.threadIndicator },
-              },
-            },
-          };
+    const chats = Object.fromEntries(
+      Object.entries({
+        thread: options.threadIndicator,
+        bot: options.botIndicator,
+      }).flatMap(([id, indicator]) =>
+        indicator === undefined ? [] : [[id, indicator]],
+      ),
+    );
+    const hostIndicators: SurfaceNotificationIndicators = {
+      epics: {},
+      chats,
+      byOriginHostId: { "host-a": { epics: {}, chats } },
+    };
     const threadTab: EpicCanvasTileRef = {
       id: "thread",
       instanceId: "thread-tab",
@@ -986,6 +991,15 @@ describe("thread tab child worker rollup", () => {
       name: "Bot",
       hostId: "host-a",
     };
+    const fileTab: EpicCanvasTileRef = {
+      id: "file",
+      instanceId: "file-tab",
+      type: "workspace-file",
+      name: "notes.md",
+      hostId: "host-a",
+      workspacePath: "/workspace",
+      filePath: "notes.md",
+    };
     return render(
       <QueryClientProvider client={queryClient}>
         <NotificationIndicatorsContext
@@ -998,7 +1012,7 @@ describe("thread tab child worker rollup", () => {
                   epicId={EPIC}
                   tabId="bot-tab-state-test-view"
                   groupId="bot-tab-state-test-group"
-                  tabs={[threadTab, botTab]}
+                  tabs={[threadTab, botTab, fileTab]}
                   activeTabId={botTab.instanceId}
                   onSelectTab={() => undefined}
                   onCloseTab={() => undefined}
@@ -1030,6 +1044,61 @@ describe("thread tab child worker rollup", () => {
       `tab-item-${name === "Thread" ? "thread" : "bot"}-tab`,
     );
   }
+
+  it.each([
+    {
+      message: "a skippable message",
+      botIndicator: { ...DONE, unreadWorthReading: false },
+      all: true,
+      worthReading: false,
+    },
+    {
+      message: "a must-read message",
+      botIndicator: DONE,
+      all: true,
+      worthReading: true,
+    },
+    {
+      message: "a read message",
+      botIndicator: { ...DONE, unreadDone: false, unreadCount: 0 },
+      all: false,
+      worthReading: false,
+    },
+  ])(
+    "bolds and dots a bot's tab for $message as Highlight unread messages says, and no other tab's name",
+    ({ botIndicator, all, worthReading }) => {
+      renderThreadTabWithWorker({ botIndicator, threadIndicator: DONE });
+      const titleBold = (instanceId: string) =>
+        screen
+          .getByTestId(`tab-title-${instanceId}`)
+          .className.includes(UNREAD_NAME_CLASS);
+      const bot = () => ({
+        bold: titleBold("bot-tab"),
+        dot:
+          within(stripTab("Bot")).queryByRole("status", { name: "Unread" }) !==
+          null,
+      });
+      const expectHighlight = (on: boolean) => {
+        expect(bot()).toEqual({ bold: on, dot: on });
+        expect([titleBold("thread-tab"), titleBold("file-tab")]).toEqual([
+          false,
+          false,
+        ]);
+      };
+      const highlight = (highlightUnread: HighlightUnread) => {
+        act(() => {
+          const { arrangement, setArrangement } = useLayoutStore.getState();
+          setArrangement({ ...arrangement, highlightUnread });
+        });
+      };
+
+      expectHighlight(all);
+      highlight("worth-reading");
+      expectHighlight(worthReading);
+      highlight("all");
+      expectHighlight(all);
+    },
+  );
 
   it("shows a running dot on an idle thread tab when its child worker runs a turn, and clears when done", () => {
     __setAgentActivityStateForTests(

@@ -29,9 +29,11 @@ import {
   createChatSessionStore,
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
   groupNeedsYouByEpic,
   useNeedsYouItems,
@@ -179,6 +181,7 @@ afterEach(() => {
   coolAllEpics();
   __resetAgentActivityStoreForTests();
   useCloudNotificationsStore.getState().reset();
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
 });
 
 describe("useStripSections", () => {
@@ -433,6 +436,66 @@ describe("useStripSections", () => {
 
     expect(subscribed).toBeGreaterThan(0);
     expect(subscribe.mock.calls.length).toBe(subscribed);
+  });
+
+  it("leaves a task with only a skippable message out of To review while Important only is chosen", () => {
+    const skippable = epicTab("epic-skippable");
+    const mustRead = epicTab("epic-must-read");
+    const failed = epicTab("epic-failed");
+    const asking = epicTab("epic-asking");
+    const tabs = [skippable, mustRead, failed, asking];
+    const layoutItems = tabs.map(tabItem);
+    const unread = { ...NO_FLAGS, unreadDone: true };
+    const { result } = renderHook(
+      () =>
+        useStripSections({
+          headerItemIds: layoutItems.map((item) => item.id),
+          layoutItems,
+          tabs,
+        }),
+      {
+        wrapper: wrapperOf(
+          {
+            "epic-skippable": unread,
+            "epic-must-read": { ...unread, unreadWorthReading: true },
+            "epic-failed": { ...unread, unreadFailure: true },
+            "epic-asking": { ...unread, pendingInterview: true },
+          },
+          new Set(
+            tabs.flatMap((tab) => (tab.kind === "epic" ? [tab.epicId] : [])),
+          ),
+        ),
+      },
+    );
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+    const sections = () =>
+      result.current.map(({ section, entries }) => ({
+        section,
+        keys: entries.map(keyOf),
+      }));
+    const key = (tab: HeaderTab) => tabItemId(refOf(tab));
+    const everyUpdate = [
+      { section: "needs-you", keys: [key(asking)] },
+      {
+        section: "to-review",
+        keys: [key(skippable), key(mustRead), key(failed)],
+      },
+    ];
+
+    expect(sections()).toEqual(everyUpdate);
+    highlight("worth-reading");
+    expect(sections()).toEqual([
+      { section: "needs-you", keys: [key(asking)] },
+      { section: "to-review", keys: [key(mustRead), key(failed)] },
+      { section: "idle", keys: [key(skippable)] },
+    ]);
+    highlight("all");
+    expect(sections()).toEqual(everyUpdate);
   });
 
   describe("a task worked only on another machine", () => {

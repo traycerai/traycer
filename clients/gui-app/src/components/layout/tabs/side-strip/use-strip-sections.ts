@@ -9,6 +9,7 @@ import { useAccountActivityCoverage } from "@/hooks/agent/use-account-activity-c
 import { useEpicWaitingReasons } from "@/hooks/epic/use-epic-activity-status";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
+import { useArrangementValue } from "@/lib/layout-overrides";
 import { notificationEntityFromPayload } from "@/lib/notifications";
 import {
   getEpicAgentActivityWithFleetCarry,
@@ -93,6 +94,7 @@ export function useStripSections(
   const { headerItemIds, layoutItems, tabs } = controller;
   const { byEpic, rowless } = useContext(StripNeedsYouContext);
   const indicators = useNotificationIndicatorsSnapshot();
+  const highlightUnread = useArrangementValue("highlightUnread");
   const localRows = useAppLocalNotificationsStore((state) => state.byId);
   const coverage = useAccountActivityCoverage();
   const notificationRows = useMergedNotificationRows();
@@ -140,7 +142,7 @@ export function useStripSections(
                 { byId: localRows },
                 { epicId: epicId ?? tab.id },
                 null,
-                indicators,
+                { indicators, highlightUnread },
               ),
               epicId === null ? null : (waitingByEpic.get(epicId) ?? null),
             ),
@@ -176,6 +178,7 @@ export function useStripSections(
     stripItems,
     localRows,
     indicators,
+    highlightUnread,
     activityByEpic,
     waitingByEpic,
     coverage,
