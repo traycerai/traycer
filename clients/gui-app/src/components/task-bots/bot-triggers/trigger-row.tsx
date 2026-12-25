@@ -12,6 +12,7 @@ import {
   unnamedPlace,
   type ExistingBindingDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
+import type { SharedRowText } from "@/hooks/bot-triggers/trigger-row-text";
 import type { BotTriggerScopeOptions } from "@/hooks/bot-triggers/use-bot-connector-options";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 
@@ -22,6 +23,8 @@ export function TriggerRow(props: {
   readonly projectOff: boolean;
   readonly descriptor: ConnectorBindingSchema;
   readonly options: BotTriggerScopeOptions["options"];
+  /** For a service whose events have their filters in common. */
+  readonly text: SharedRowText | null;
   readonly disabled: boolean;
   readonly removeDisabled: boolean;
   readonly onDraft: (draft: ExistingBindingDraft) => void;
@@ -30,7 +33,9 @@ export function TriggerRow(props: {
 }) {
   const { binding, draft, descriptor } = props;
   const webhook = binding.provider === "webhook";
-  const label = scopeLabel(binding.provider, props.options, draft.scopeKey);
+  const label =
+    props.text?.places ??
+    scopeLabel(binding.provider, props.options, draft.scopeKey);
   const mentions = keptMentions(descriptor, binding);
   return (
     <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
@@ -40,6 +45,7 @@ export function TriggerRow(props: {
           draft={draft}
           descriptor={descriptor}
           label={label}
+          lines={props.text?.lines ?? null}
         />
         {props.projectOff ? (
           <span className="text-ui-xs text-muted-foreground">
@@ -98,11 +104,14 @@ function TriggerSummary({
   draft,
   descriptor,
   label,
+  lines,
 }: {
   readonly binding: ConnectorBindingDetails;
   readonly draft: ExistingBindingDraft;
   readonly descriptor: ConnectorBindingSchema;
   readonly label: string;
+  /** Said in place of the events alone. */
+  readonly lines: readonly string[] | null;
 }) {
   const webhook = binding.provider === "webhook";
   const author = useCollaboratorDisplayName(
@@ -125,9 +134,13 @@ function TriggerSummary({
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
       <span className="truncate text-ui-sm font-medium">{label}</span>
-      {!webhook ? (
-        <span className="text-ui-xs wrap-anywhere">{events.join(", ")}</span>
-      ) : null}
+      {webhook
+        ? null
+        : (lines ?? [events.join(", ")]).map((line) => (
+            <span key={line} className="text-ui-xs wrap-anywhere">
+              {line}
+            </span>
+          ))}
       <span className="text-ui-xs text-muted-foreground">
         {author === null ? origin : `${origin} · ${author}`}
       </span>

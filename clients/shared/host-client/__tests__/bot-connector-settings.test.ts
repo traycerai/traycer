@@ -1995,6 +1995,42 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
     },
   );
 
+  it("sends each PagerDuty service and priority, and says which counts have more", async () => {
+    const counts = [
+      {
+        scopeKey: "all",
+        week: null,
+        byLevel: { high: 4, low: 8 },
+        open: null,
+        orMore: ["byLevel"],
+      },
+    ];
+
+    const { query, result } = await sendOne(json(200, { counts }), {
+      op: "counts.list",
+      query: {
+        ...BOT,
+        provider: "pagerduty",
+        installKey: "P1",
+        scopeKeys: ["all"],
+        want: "levels",
+        serviceIds: ["PCHECK", "PPAY"],
+        priorityIds: ["none"],
+      },
+    });
+
+    expect(result).toEqual({
+      kind: "ok",
+      answer: { op: "counts.list", counts },
+    });
+    expect(query.slice(-4)).toEqual([
+      ["scopeKey", "all"],
+      ["serviceId", "PCHECK"],
+      ["serviceId", "PPAY"],
+      ["priorityId", "none"],
+    ]);
+  });
+
   it("lists what a bot may do without asking", async () => {
     expect(
       await sendOne(json(200, { standing: [row] }), {

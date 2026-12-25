@@ -360,6 +360,7 @@ const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {
   toStatuses: "New status",
   stateTypes: "State type",
   urgencies: "Urgency",
+  priorityIds: "Priority",
   levels: "Level",
   rules: "Rule",
   emoji: "Emoji",
