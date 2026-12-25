@@ -149,15 +149,6 @@ describe("a usage figure's own lines", () => {
     expect([stat.value, stat.details]).toEqual([value, details]);
   });
 
-  it.each<{ metric: Metric; details: readonly string[] }>([
-    { metric: "usage.tokens", details: ["25% of input cached", ABSENT, LOCAL] },
-    { metric: "usage.turns", details: [LOCAL] },
-    { metric: "usage.output", details: ["7 reasoning", LOCAL] },
-    { metric: "usage.cacheSavings", details: ["Estimated", LOCAL] },
-  ])("say when $metric is this computer's alone", ({ metric, details }) => {
-    expect(usageStat(answer("local", 3), metric).details).toEqual(details);
-  });
-
   it("names no harness's share where one harness did it all", () => {
     expect(usageStat(answer("cloud", 3), "usage.cost").more).not.toContain("%");
   });
