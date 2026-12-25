@@ -377,11 +377,24 @@ export class TouchFingers {
       return points.map((point) => before.get(point.id)?.told ?? point);
     }
     const places = [...next.values()].map(({ place }) => place);
-    const lowest = lowestOf(places);
-    const touchPoints = nearer(places, scale).map((point) =>
-      point.id === lowest.id
-        ? this.beside(lowest, before.get(lowest.id)?.told)
-        : point,
+    // A page that keeps its touches may throw by a finger's last move. One that
+    // stays is told as before, so that Chromium leaves it out, and only those
+    // that move are placed: a move too small to see would read as a stop. A
+    // scroll keeps all told by the lowest number, as its lift needs (`take`).
+    const placedAnew = this.canJump()
+      ? places
+      : places.filter((point) => !isNear(before.get(point.id)?.place, point));
+    const lowest = lowestOf(placedAnew);
+    const placed = new Map(
+      nearer(placedAnew, scale).map((point) => [
+        point.id,
+        point.id === lowest.id
+          ? this.beside(lowest, before.get(lowest.id)?.told)
+          : point,
+      ]),
+    );
+    const touchPoints = places.map(
+      (point) => placed.get(point.id) ?? before.get(point.id)?.told ?? point,
     );
     this.noteMoved(before, touchPoints);
     return this.tell(touchPoints);

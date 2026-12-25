@@ -3769,11 +3769,12 @@ describe("the number Chromium is told a finger by", () => {
       onPage(2, second),
     ];
 
-    it("tells the higher of two fingers nearer to the lowest, which changes at each move", async () => {
-      const { step, sent } = await drawnFingers(0.5);
+    it("tells the higher of two fingers nearer to the lowest, which changes at each move, once scrolled", async () => {
+      const { harness, step, sent } = await drawnFingers(0.5);
 
       await step("touchStart", [left]);
       await step("touchStart", [left, right]);
+      harness.session.notifyTouchScrollStepped();
       await step("touchMove", move(44, 70));
       await step("touchMove", move(44, 80));
       await step("touchMove", move(44, 90));
@@ -11214,28 +11215,48 @@ describe("two fingers on a tab drawn at 0.29, before Chromium's scroll begins", 
     {
       way: "up",
       second: { x: 200.3, y: 190 },
-      told: [
+      scrolledTold: [
         { id: 0, x: 100, y: 200.0625 },
         { id: 1, x: nearer(100, 200), y: nearer(200, 190) },
+      ],
+      unscrolledTold: [
+        { id: 0, x: 100, y: 200 },
+        { id: 1, x: 200, y: 190 },
       ],
     },
     {
       way: "sideways",
       second: { x: 190, y: 199.7 },
-      told: [
+      scrolledTold: [
         { id: 0, x: 100.0625, y: 200 },
         { id: 1, x: nearer(100, 190), y: 200 },
       ],
+      unscrolledTold: [
+        { id: 0, x: 100, y: 200 },
+        { id: 1, x: 190, y: 200 },
+      ],
     },
   ])(
-    "nudges the first finger along the way, $way, when only the second moves while an axis is held",
-    async ({ second, told }) => {
-      const { step, land } = await drawnTab(true);
-      await land();
+    "keeps a resting first finger still before a scroll steps and nudges it along $way once scrolled, while an axis is held",
+    async ({ second, scrolledTold, unscrolledTold }) => {
+      const beforeScroll = await drawnTab(true);
+      await beforeScroll.land();
+      expect(
+        await beforeScroll.step(
+          "touchMove",
+          pair(100, 200, second.x, second.y),
+        ),
+      ).toEqual([unscrolledTold]);
 
-      const sent = await step("touchMove", pair(100, 200, second.x, second.y));
-
-      expect(sent).toEqual([told]);
+      const whileScrolling = await drawnTab(true);
+      await whileScrolling.land();
+      whileScrolling.harness.session.notifyTouchScrollStepped();
+      expect(
+        await whileScrolling.step(
+          "touchMove",
+          pair(100, 200, second.x, second.y),
+        ),
+      ).toEqual([scrolledTold]);
     },
   );
 
@@ -11299,16 +11320,15 @@ describe("two fingers on a tab drawn at 0.29, before Chromium's scroll begins", 
       ],
       [
         { id: 0, x: 103, y: 100 },
-        { id: 1, x: nearer(103, 200), y: nearer(100, 200) },
-      ],
-      // Only the second moved, so the first is nudged, along x.
-      [
-        { id: 0, x: 103.0625, y: 100 },
-        { id: 1, x: nearer(103, 203), y: 100 },
+        { id: 1, x: nearer(100, 200), y: 200 },
       ],
       [
         { id: 0, x: 103, y: 100 },
-        { id: 1, x: nearer(103, 203.3), y: nearer(100, 90) },
+        { id: 1, x: 203, y: 100 },
+      ],
+      [
+        { id: 0, x: 103, y: 100 },
+        { id: 1, x: 203.3, y: 90 },
       ],
     ]);
   });
@@ -11420,4 +11440,107 @@ describe("two fingers on a tab drawn at 0.29, before Chromium's scroll begins", 
     expect(questions).toHaveLength(2);
     expect(questions[1]?.endsWith(", false, true) ?? null")).toBe(true);
   });
+
+  it.each([
+    {
+      name: "lower finger stays while higher moves",
+      start: pair(120, 150, 220, 150),
+      move: pair(120, 150, 220, 140),
+      expected: [
+        { id: 0, x: 120, y: 150 },
+        { id: 1, x: 220, y: 140 },
+      ],
+    },
+    {
+      name: "higher finger stays while lower moves",
+      start: pair(140, 160, 240, 160),
+      move: pair(140, 150, 240, 160),
+      expected: [
+        { id: 0, x: 140, y: 150 },
+        { id: 1, x: nearer(140, 240), y: 160 },
+      ],
+    },
+    {
+      name: "both fingers move",
+      start: pair(115, 170, 215, 170),
+      move: pair(115, 160, 215, 160),
+      expected: [
+        { id: 0, x: 115, y: 160 },
+        { id: 1, x: nearer(115, 215), y: 160 },
+      ],
+    },
+  ])(
+    "places only moved fingers and keeps a staying finger as last told when $name",
+    async ({ start, move, expected }) => {
+      const { step } = await drawnTab(true);
+      await step("touchStart", start.slice(0, 1));
+      await step("touchStart", start);
+
+      expect(await step("touchMove", move)).toEqual([expected]);
+    },
+  );
+
+  it.each([
+    {
+      name: "lower finger rested while higher moved, then lower lifts",
+      start: pair(130, 180, 230, 180),
+      move: pair(130, 180, 230, 170),
+      lifted: [{ id: 1, x: 130, y: 180 }],
+      expectedMove: [
+        { id: 0, x: 130, y: 180 },
+        { id: 1, x: 230, y: 170 },
+      ],
+      expectedLift: [
+        [
+          { id: 0, x: 130, y: 180 },
+          { id: 1, x: 230.5, y: 170 },
+        ],
+        [{ id: 0, x: 130, y: 180 }],
+      ],
+    },
+    {
+      name: "higher finger rested while lower moved, then higher lifts",
+      start: pair(150, 190, 250, 190),
+      move: pair(150, 180, 250, 190),
+      lifted: [{ id: 2, x: 250, y: 190 }],
+      expectedMove: [
+        { id: 0, x: 150, y: 180 },
+        { id: 1, x: nearer(150, 250), y: 190 },
+      ],
+      expectedLift: [
+        [
+          { id: 0, x: 150.5, y: 180 },
+          { id: 1, x: nearer(150, 250), y: 190 },
+        ],
+        [{ id: 1, x: 250, y: 190 }],
+      ],
+    },
+    {
+      name: "both moved, then lower lifts",
+      start: pair(125, 175, 225, 175),
+      move: pair(125, 165, 225, 165),
+      lifted: [{ id: 1, x: 125, y: 165 }],
+      expectedMove: [
+        { id: 0, x: 125, y: 165 },
+        { id: 1, x: nearer(125, 225), y: 165 },
+      ],
+      expectedLift: [
+        [
+          { id: 0, x: 125, y: 165 },
+          { id: 1, x: 225.5, y: 165 },
+        ],
+        [{ id: 0, x: 125, y: 165 }],
+      ],
+    },
+  ])(
+    "keeps the resting lifting finger untouched before and at its lift when $name",
+    async ({ start, move, lifted, expectedMove, expectedLift }) => {
+      const { step } = await drawnTab(true);
+      await step("touchStart", start.slice(0, 1));
+      await step("touchStart", start);
+
+      expect(await step("touchMove", move)).toEqual([expectedMove]);
+      expect(await step("touchEnd", lifted)).toEqual(expectedLift);
+    },
+  );
 });
