@@ -1237,6 +1237,29 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       ).toBeDefined();
     });
 
+    it("keeps a bot being added when its list of teams is closed with no pick", async () => {
+      beginTeamsAdding("env-answered-10", BOT_KEY);
+      const { server } = mountAnswered(NONE_APP, "approved", "env-answered-10");
+      const user = userEvent.setup();
+      const channels = await channelsSection(server);
+      // For a bot being added the list opens by itself.
+      await screen.findByRole("dialog", { name: "Add @Reviewer to" });
+
+      await user.keyboard("{Escape}");
+
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: "Add @Reviewer to" }),
+        ).toBeNull(),
+      );
+      expect(
+        within(channels).getByRole("button", { name: "Choose teams" }),
+      ).toBeDefined();
+      expect(
+        screen.getByText(statusLine("Approved for Teams · not in a team yet")),
+      ).toBeDefined();
+    });
+
     it("waits for a press to add a bot that needs no team chosen", async () => {
       const { server } = mountAnswered(
         { ...NONE_APP, access: "each" },
