@@ -373,6 +373,23 @@ async function restartApp(userId: string): Promise<void> {
   mountCoordinator();
 }
 
+/**
+ * Restarts the app and waits until the new run has read which tasks it still
+ * has to ask about, and has acted on that. Resolves with what it read.
+ */
+async function restartAndReadQuestions(userId: string): Promise<unknown> {
+  const read = vi.spyOn(
+    __getOpenEpicRegistryForTests(),
+    "tasksWithOpenAccessQuestion",
+  );
+  cleanups.push(() => read.mockRestore());
+  await restartApp(userId);
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  const pending: unknown = read.mock.results[0].value;
+  read.mockRestore();
+  return act(async () => await pending);
+}
+
 /** Closes the task on a computer's refusal while the cloud can't be reached. */
 async function loseAccessWhileCloudIsAway(): Promise<void> {
   mocks.poolReady.current = false;
@@ -913,8 +930,7 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
 
     // The question is gone for good, whatever the cloud would say later.
     const later = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
-    await restartApp("user-1");
-    await settleAnswers();
+    expect(await restartAndReadQuestions("user-1")).toEqual([]);
     expect(asked).toHaveBeenCalledTimes(1);
     expect(later).not.toHaveBeenCalled();
     expect(await journalKeys()).toHaveLength(1);
@@ -990,8 +1006,7 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
 
       mocks.poolReady.current = true;
       const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
-      await restartApp("user-1");
-      await settleAnswers();
+      expect(await restartAndReadQuestions("user-1")).toEqual([]);
 
       expect(await journalKeys()).toEqual(written);
       expect(asked).not.toHaveBeenCalled();
@@ -1010,8 +1025,7 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
       ),
     ).toEqual([]);
 
-    await restartApp("user-1");
-    await settleAnswers();
+    expect(await restartAndReadQuestions("user-1")).toEqual([]);
     expect(asked).not.toHaveBeenCalled();
     expect(await journalKeys()).toHaveLength(1);
   });
@@ -1038,8 +1052,11 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
 
     const handle = openTask({ owner: VIEWER });
     await emitSignalAndWaitClose(handle, UNAVAILABLE);
-    slow.resolve();
-    await settleAnswers();
+    // The coordinator takes the answer before this wait resumes.
+    await act(async () => {
+      slow.resolve();
+      await spy.mock.results[0].value;
+    });
 
     expect(asked).not.toHaveBeenCalled();
     expect(await journalKeys()).toHaveLength(1);

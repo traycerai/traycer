@@ -290,12 +290,21 @@ async function givenBack(): Promise<number> {
 
 describe("an edit left behind in a record it shares with one that arrived", () => {
   it.each([
-    ["before", 0],
-    ["after", 1],
+    // Only the arrival frees the record by itself. What a fence leaves last
+    // is read back when the fence lifts.
+    ["before", 0, 1],
+    ["after", 1, 0],
   ])(
     "is given back when it was left %s the other arrived",
-    async (_label, turn) => {
+    async (_label, turn, told) => {
       const [left, arrived] = await keepTwoEdits();
+      const freed = vi.fn();
+      heldBodyJournal.observe({
+        writerReleased: freed,
+        stored: () => undefined,
+        faulted: () => undefined,
+        cleared: () => undefined,
+      });
       const steps = [
         () => heldBodyJournal.abandonCut(left),
         () => heldBodyJournal.release(arrived),
@@ -303,9 +312,14 @@ describe("an edit left behind in a record it shares with one that arrived", () =
       if (turn === 1) steps.reverse();
       steps[0]();
       expect(await givenBack()).toBe(0);
+      expect(freed).not.toHaveBeenCalled();
       steps[1]();
       await heldBodyJournal.flush();
 
+      // An open task that is told need not be closed to show the edit.
+      expect(freed.mock.calls).toEqual(
+        Array.from({ length: told }, () => [ACCOUNT, "epic"]),
+      );
       expect(await givenBack()).toBe(1);
       // It is out once: a second reader gets nothing.
       expect(await givenBack()).toBe(0);

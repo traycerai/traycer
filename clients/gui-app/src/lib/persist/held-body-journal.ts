@@ -79,6 +79,10 @@ export interface ClaimedBody {
 }
 
 interface JournalObserver {
+  /**
+   * Kept edits of the task are free to be read: another window let go of them,
+   * or a record of this one is given back and the device has it.
+   */
   writerReleased(account: string, epic: string): void;
   stored(): void;
   faulted(): void;
@@ -380,6 +384,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
   let draining = false;
   let wake = 0;
   const listeners = new Set<JournalObserver>();
+  /** Batches given back that an open task hasn't been told about. */
+  const givenBack = new Set<Batch>();
 
   // Queue behind the live writer. Its release wakes any open task, including
   // after a crash; the ensuing read competes for the durable claim.
@@ -605,7 +611,20 @@ function createHeldBodyJournal(): HeldBodyJournal {
       }
     }
     settlePlaces(saved.map(({ batch }) => batch));
+    announceStored(saved.map(({ batch }) => batch));
+  }
+
+  function announceStored(saved: readonly Batch[]): void {
     for (const listener of listeners) listener.stored();
+    for (const batch of saved) announceGivenBack(batch);
+  }
+
+  /** A batch can be read only once the device has its last change. */
+  function announceGivenBack(batch: Batch): void {
+    if (dirty.has(batch) || !givenBack.delete(batch)) return;
+    if (!batch.data.edits.some((edit) => edit.pending)) return;
+    const [account, epic] = batch.key;
+    for (const listener of listeners) listener.writerReleased(account, epic);
   }
 
   /** The device has taken `saved`, with the places noted in them. */
@@ -774,6 +793,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
     batch.tail = null;
     const path = JSON.stringify(batch.key.slice(0, 3));
     if (open.get(path) === batch) open.delete(path);
+    givenBack.add(batch);
+    mark(batch);
   }
 
   function appendRestoredBody(
