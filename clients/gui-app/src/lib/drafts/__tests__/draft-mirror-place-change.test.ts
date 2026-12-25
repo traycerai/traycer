@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import type { StreamFrameEnvelope } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import {
@@ -45,7 +46,7 @@ import {
   SUPPORTED_DELETE_VERSIONS,
   typed,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
-import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -56,7 +57,10 @@ import {
   useInterviewDraftStore,
 } from "@/stores/composer/interview-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  applyLandingHostDocument,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 
 const binding = vi.hoisted(() => ({ current: null as object | null }));
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
@@ -162,18 +166,24 @@ async function settle(): Promise<void> {
 
 /** The computer is the person's own, and its session has listed it. */
 async function openOnComputer() {
+  return (await openOnStreamingComputer()).session;
+}
+
+/** {@link openOnComputer}, with the stream in the test's hands. */
+async function openOnStreamingComputer() {
   registerPersonalDraftComputers("user-1", [COMPUTER]);
   // The stream opens once the listing is applied.
   const subscribed = vi.fn();
+  const stream = drivenDraftStreamClient(subscribed);
   const session = acquireDraftMirrorSession({
     hostId: COMPUTER,
     client: computer.client as never,
-    streamClient: signallingDraftStreamClient(subscribed),
+    streamClient: stream.client,
     timing: { debounceMs: 0, maxWaitMs: 0 },
   });
   await vi.waitFor(() => expect(subscribed).toHaveBeenCalled());
   await settle();
-  return session;
+  return { session, emitFrame: stream.emitFrame };
 }
 
 /** The computer is a team's, and its session has listed the cloud. */
@@ -346,6 +356,22 @@ describe("a change of the place a computer's drafts are kept", () => {
     expect(sent("unsaved")).toEqual([0, 1]);
     expect(sent("absent")).toEqual([0]);
     expect(sent("deleted")).toEqual([]);
+  });
+
+  it("keeps an edited Start page draft's numbering over the directory's copy", async () => {
+    cloud.put(startDraft("d", 5, "in the cloud", 5));
+    await openInCloud();
+    useLandingDraftStore
+      .getState()
+      .setDraftContent("d", typed("typed and unsaved"), null);
+
+    applyLandingHostDocument(
+      startDraft("d", 0, "directory copy", 5),
+      typed("directory copy"),
+    );
+
+    expect(row("d")).toMatchObject({ hostRevision: 5, numberedBy: "cloud" });
+    expect(textOf("d")).toContain("typed and unsaved");
   });
 
   it("asks the cloud about a draft the computer lacks and removes only a deleted one", async () => {
@@ -561,6 +587,67 @@ describe("an unsaved edit of a draft that is not open here", () => {
       expect(computer.upserts).toEqual([]);
       expect(rig.held()).toMatchObject({
         text: "older, typed here",
+        unsaved: true,
+      });
+    },
+  );
+
+  /** Another device's save reaches the computer, and its stream says so. */
+  function saveElsewhere(
+    rig: DraftKindRig,
+    emitFrame: (frame: StreamFrameEnvelope) => void,
+  ): void {
+    const draft = rig.document("draft-old", 4, "newer");
+    computer.rows = [draft];
+    emitFrame({
+      kind: "upsert",
+      draftId: draft.draftId,
+      revision: draft.revision,
+      storeSeq: 1,
+      draft,
+      hasBinaryPayload: false,
+    });
+  }
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "leaves newer text the computer streams before the first save: $name",
+    async (rig) => {
+      computer.rows = [rig.document("draft-old", 1, "first")];
+      const { emitFrame } = await openOnStreamingComputer();
+      typeAndClose(rig);
+      saveElsewhere(rig, emitFrame);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(computer.upserts).toEqual([]);
+      expect(computer.rows.map(rig.textOf)).toEqual(["newer"]);
+      expect(rig.held()).toMatchObject({
+        text: "older, typed here",
+        unsaved: true,
+      });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "leaves newer text the computer streams while a second save waits: $name",
+    async (rig) => {
+      computer.rows = [rig.document("draft-old", 1, "first")];
+      const { emitFrame } = await openOnStreamingComputer();
+      const answered = Promise.withResolvers<void>();
+      computer.answersAfter = answered.promise;
+      rig.type(COMPUTER, "part one");
+      await settle();
+      rig.type(COMPUTER, "part one and two");
+      close();
+      close();
+      await settle();
+      saveElsewhere(rig, emitFrame);
+      answered.resolve();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(computer.upserts.map(rig.textOf)).toEqual(["part one"]);
+      expect(computer.rows.map(rig.textOf)).toEqual(["newer"]);
+      expect(rig.held()).toMatchObject({
+        text: "part one and two",
         unsaved: true,
       });
     },

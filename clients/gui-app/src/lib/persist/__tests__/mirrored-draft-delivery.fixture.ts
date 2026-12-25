@@ -1270,7 +1270,11 @@ function registerResumedOpenings(
                   kind: "landing",
                   portable: { content: recovered.content },
                 },
-                { draftId: modalDraft?.draftId, kind: "new-chat" },
+                {
+                  draftId: modalDraft?.draftId,
+                  kind: "new-chat",
+                  portable: { content: editedContent },
+                },
               ]);
             });
             return;

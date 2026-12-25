@@ -19,9 +19,15 @@ import {
   UndeliveredSendsTestMain,
 } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import { openModalWindow } from "./new-conversation-modal-desktop-window";
-// The first load of this module's graph can outlast a case's time limit on a
+// The first load of these modules' graphs can outlast a case's time limit on a
 // busy machine. Loaded here, it counts against no case.
 import "@/lib/epics/held-landing-sends";
+import "../new-conversation-modal";
+
+// Keep the query policy's symbol identity through the two renderer imports.
+vi.mock("@/lib/query/condition-poll-episode-coordinator", (importOriginal) =>
+  importOriginal(),
+);
 
 const USER = "user-1";
 const EPIC = "epic-1";

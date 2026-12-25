@@ -5556,13 +5556,14 @@ function mergeLandingHostDocument(
   }
   // A local edit in flight wins on content; the host wins on placement.
   adoptLandingDraft(document.draftId, document.adoption.hostId);
+  const { hostRevision, numberedBy } = landingHostRevision(document, existing);
   // The document's OWNER, not its adoption host: this records whose
-  // revision `document.revision` is, and the two differ on a replica.
+  // revision `hostRevision` is, and the two differ on a replica.
   landingDraftRememberSynced(
     document.draftId,
-    document.revision,
+    hostRevision,
     existing.syncedGeneration,
-    { ownerHostId: document.ownerHostId, numberedBy: document.numberedBy },
+    { ownerHostId: document.ownerHostId, numberedBy },
   );
   if (importedEdit) notifyDraftLocalEdit(document.draftId);
 }

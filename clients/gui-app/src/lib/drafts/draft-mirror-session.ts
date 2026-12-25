@@ -477,6 +477,8 @@ export class DraftMirrorSession {
   private readonly held = new Map<string, HeldDraft>();
   /** The revision each draft's last save from here got. */
   private readonly savedHere = new Map<string, number>();
+  /** The revision the stream last named for a draft while it had unsaved edits. */
+  private readonly seenWhileUnsaved = new Map<string, number>();
   /** Highest revision installed or saved here, never an unseen listed row. */
   private readonly installedRevisions = new Map<string, number>();
   /** Drafts whose `hostRevision` was bumped on a conflict without installing. */
@@ -1233,6 +1235,7 @@ export class DraftMirrorSession {
   private forgetStore(): void {
     this.held.clear();
     this.savedHere.clear();
+    this.seenWhileUnsaved.clear();
     this.installedRevisions.clear();
     this.rebasedDraftIds.clear();
   }
@@ -1826,6 +1829,8 @@ export class DraftMirrorSession {
       held.uninstalled !== undefined &&
       held.uninstalled !== signal &&
       !localDirty;
+    if (localDirty && frame.kind === "upsert")
+      this.seenWhileUnsaved.set(frame.draftId, frame.revision);
     if (!applies && !replay) return;
     if (frame.kind === "upsert") {
       await this.applyStreamUpsert(frame.draft, frame.storeSeq, signal);
@@ -1972,7 +1977,11 @@ export class DraftMirrorSession {
       write.revision,
       this.savedHere.get(write.draftId) ?? 0,
     );
-    return notOpenHere === true && savedRevision > madeOn;
+    const newest = Math.max(
+      savedRevision,
+      this.seenWhileUnsaved.get(write.draftId) ?? 0,
+    );
+    return notOpenHere === true && newest > madeOn;
   }
 
   /**
@@ -2051,6 +2060,13 @@ export class DraftMirrorSession {
     }
 
     if (entry.changed.has(draftId)) return "refresh";
+    // A computer keeps the last save it gets, and another device may have saved
+    // since this one was collected. The chat may also have opened since, so the
+    // draft is collected again.
+    if (this.waitsForOpening(entry, this.revisionOfHeld(draftId))) {
+      this.noteDirty(draftId);
+      return null;
+    }
     return this.rpc.upsert(prepared, signal, entry.supersedesRevision ?? null);
   }
 
@@ -2076,11 +2092,16 @@ export class DraftMirrorSession {
     return latest === undefined ? null : { ...latest, changed };
   }
 
-  private async sendCurrent(entry: CollectedWrite, signal: AbortSignal) {
+  private async sendCurrent(
+    entry: CollectedWrite,
+    signal: AbortSignal,
+    sending: (ready: CollectedWrite) => void,
+  ) {
     // Bound immediate recollection. Continued typing uses the normal debounce.
     for (let attempt = 0; attempt < 2; attempt++) {
       const ready = await this.latestWrite(entry, signal);
       if (ready === null) return null;
+      sending(ready);
       const response = await this.prepareAndSend(ready, signal);
       if (response === "refresh") continue;
       return response === null ? null : { response, ready };
@@ -2120,9 +2141,12 @@ export class DraftMirrorSession {
     if (!this.isCurrentWrite(signal)) return;
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return;
+    let latest = entry;
     try {
       const storeId = this.listedStoreId;
-      const sent = await this.sendCurrent(entry, signal);
+      const sent = await this.sendCurrent(entry, signal, (ready) => {
+        latest = ready;
+      });
       if (sent === null || !this.isCurrentWrite(signal)) return;
       await this.acceptUpsert(sent.ready, sent.response, signal, storeId);
     } catch (error: unknown) {
@@ -2134,7 +2158,7 @@ export class DraftMirrorSession {
       const refusal = this.keptInCloud() ? cloudSaveRefusal(error) : null;
       if (refusal !== null) {
         if (this.isCurrentWrite(signal))
-          await this.acceptCloudRefusal(entry, refusal, signal);
+          await this.acceptCloudRefusal(latest, refusal, signal);
         return;
       }
       appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {
