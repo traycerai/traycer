@@ -26,6 +26,7 @@ import type {
   ExternalMessagePlace,
   OutsidePlace,
   OutsidePostCount,
+  PastEvent,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   AgentFailure,
@@ -452,7 +453,26 @@ function connectorLineCopy(line: ConnectorLine): ConnectorLine {
       };
       return copy;
     }
+    case "recent": {
+      const copy: LineOf<"recent"> = {
+        kind: "recent",
+        provider: line.provider,
+        events: line.events.map(pastEventCopy),
+      };
+      return copy;
+    }
   }
+}
+
+function pastEventCopy(event: PastEvent): Every<PastEvent> {
+  return {
+    id: event.id,
+    title: event.title,
+    at: event.at,
+    level: event.level,
+    place: event.place,
+    url: event.url,
+  };
 }
 
 function requestChangeCopy(

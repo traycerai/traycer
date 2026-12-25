@@ -31,6 +31,10 @@ import {
   transcriptErrorText,
 } from "@/components/chat/segments/error-row-words";
 import {
+  pastEventFindUnitId,
+  pastEventsOf,
+} from "@/components/chat/segments/past-events";
+import {
   proposalFindText,
   proposalFindUnitId,
 } from "@/components/chat/segments/proposal-card-text";
@@ -51,11 +55,13 @@ import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic
 import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
   drawnExternalEvent,
+  drawnTriedEvent,
   externalBatchLine,
   externalEventLines,
   externalSenderName,
   omittedSlackFileNames,
   slackSenderName,
+  userMessageShownSentAt,
 } from "@/components/chat/external-sender-label";
 import { sentMessageParts } from "@/components/chat/sent-message-parts";
 import { mentionChipLabel } from "@/lib/composer/mentions/attachments";
@@ -92,6 +98,7 @@ import {
   namedExchangePeers,
 } from "@/components/courier/courier-bot-exchanges";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
+import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import {
   courierDocumentsLayout,
   documentsNamedIn,
@@ -724,6 +731,16 @@ function textCard(
     const text = uncheckedCommandOf(segment.message ?? null);
     return { cardId: unitId, texts: [{ unitId, text }] };
   }
+  const past = segment.kind === "tool" ? pastEventsOf(segment) : null;
+  if (past !== null) {
+    return {
+      cardId: segment.id,
+      texts: past.events.map((event) => ({
+        unitId: pastEventFindUnitId(segment.id, event.id),
+        text: searchableLine(event.title),
+      })),
+    };
+  }
   if (segment.kind === "tool" && segment.managedCommand !== null) {
     const { inputDetail, managedCommand } = segment;
     const commandUnitId = chatFindBackgroundCommandUnitId(segment.id);
@@ -854,6 +871,33 @@ function permissionAnswer(
   ];
 }
 
+/**
+ * The words of the card a message draws in place of its text, one line above
+ * the other: an event's, one the person has the bot try, or many incidents'.
+ */
+function eventCardText(message: ChatMessageModel): string | null {
+  const { externalMessage } = message;
+  // The facts of an event the person has the bot try name its day as seen now.
+  const tried = drawnTriedEvent(message);
+  if (tried !== null) return searchableLine(tried.title);
+  if (externalMessage === undefined) return null;
+  const incidents = courierIncidentsOf(message);
+  if (incidents !== null) {
+    return [
+      ...incidents.shown.flatMap(({ title, facts }) => [title, facts]),
+      incidents.more,
+    ].join("\n");
+  }
+  const event = drawnExternalEvent(message);
+  if (event === null) return null;
+  const { title, facts } = externalEventLines(
+    externalMessage.sender,
+    event,
+    userMessageShownSentAt(message),
+  );
+  return [title, facts].join("\n");
+}
+
 /** A message drawn by `UserMessageBody`: its content, and what stands around it. */
 function personMessageSearchUnits(
   message: ChatMessageModel,
@@ -868,14 +912,12 @@ function personMessageSearchUnits(
   // is on screen only at the message it answers.
   const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
   const { externalMessage, slackMessage } = message;
-  const event = drawnExternalEvent(message);
-  if (event !== null) {
-    // Its card alone (`ExternalEventCard`), one line above the other.
-    const { title, facts } = externalEventLines(event);
+  const cardText = eventCardText(message);
+  if (cardText !== null) {
     return compactUnits([
       chatFindUnit({
         unitId: chatFindMessageContentUnitId(message.id),
-        text: [title, facts].join("\n"),
+        text: cardText,
         owningChain: [],
       }),
     ]);

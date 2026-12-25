@@ -1,10 +1,17 @@
-import { formatAbsoluteDateTime, formatClockTime } from "@/lib/relative-time";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  formatAbsoluteDateTime,
+  formatClockTime,
+  hasRenderableMessageTime,
+} from "@/lib/relative-time";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import {
   connectorHeaderLabel,
   connectorProviderLabel,
 } from "@traycer/protocol/environment/connector-provider-labels";
+import { triedEventOf } from "@traycer/protocol/host/courier/tried-event";
+import type { TriedEvent } from "@traycer/protocol/persistence/epic/outside-conversation";
 
 type SlackMessage = NonNullable<ChatMessage["slackMessage"]>;
 type ExternalMessage = NonNullable<ChatMessage["externalMessage"]>;
@@ -54,6 +61,16 @@ export function outsideStarterName(first: ChatMessage | null): string | null {
   );
 }
 
+/**
+ * The send time the row shows. An external message shows the vendor's
+ * `occurredAt`; `at` stays the admission-ordered anchor.
+ */
+export function userMessageShownSentAt(message: ChatMessage): number {
+  return (
+    message.externalMessage?.occurredAt ?? message.sentAt ?? message.createdAt
+  );
+}
+
 /** The event a row draws as its card. Any other outside message has its text. */
 export function drawnExternalEvent(message: ChatMessage): ExternalEvent | null {
   const event = message.externalMessage?.event;
@@ -62,6 +79,20 @@ export function drawnExternalEvent(message: ChatMessage): ExternalEvent | null {
     connectorHeaderLabel(event.title).length === 0
     ? null
     : event;
+}
+
+/** The past event a person's own message has the bot try, drawn as its card. */
+export function drawnTriedEvent(message: ChatMessage): TriedEvent | null {
+  const tried =
+    message.role === "user" &&
+    message.agentSenderInfo === null &&
+    message.externalMessage === undefined &&
+    message.slackMessage === undefined
+      ? triedEventOf(message.structuredContent)
+      : null;
+  return tried === null || connectorHeaderLabel(tried.title).length === 0
+    ? null
+    : tried;
 }
 
 /**
@@ -87,15 +118,40 @@ function timeSpan(firstAt: number, lastAt: number): string {
 }
 
 /** The two lines an event's card shows, each on one line of plain text. */
-export function externalEventLines(event: ExternalEvent): {
+export interface ExternalEventLines {
   readonly title: string;
   readonly facts: string;
-} {
+}
+
+/**
+ * An incident is read by when it began, so PagerDuty's facts hold the time
+ * and its card needs none beside them.
+ */
+export function eventFactsHoldTime(sender: ExternalMessage["sender"]): boolean {
+  return sender.provider === "pagerduty";
+}
+
+export function externalEventLines(
+  sender: ExternalMessage["sender"],
+  event: ExternalEvent,
+  at: number,
+): ExternalEventLines {
+  const [kind, ...about] = event.facts;
   return {
     title: connectorHeaderLabel(event.title),
-    facts: event.facts
-      .map(connectorHeaderLabel)
-      .filter((fact) => fact.length > 0)
-      .join(" · "),
+    facts: factsLine(
+      eventFactsHoldTime(sender) &&
+        event.facts.length > 0 &&
+        hasRenderableMessageTime(at)
+        ? [kind, courierClockLabel(at), ...about]
+        : event.facts,
+    ),
   };
+}
+
+export function factsLine(facts: ReadonlyArray<string>): string {
+  return facts
+    .map(connectorHeaderLabel)
+    .filter((fact) => fact.length > 0)
+    .join(" · ");
 }

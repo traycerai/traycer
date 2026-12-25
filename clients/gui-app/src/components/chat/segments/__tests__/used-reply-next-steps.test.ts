@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
+  offerSegment,
+  recentIncidents,
+} from "@/components/chat/__tests__/incident-fixtures";
+import { tryEventPrompt } from "@/components/chat/segments/past-events";
+import {
   sameUsedReplyNextSteps,
   usedReplyNextSteps,
 } from "@/components/chat/segments/used-reply-next-steps";
@@ -51,6 +56,27 @@ describe("usedReplyNextSteps", () => {
 
     expect(used.get("reply-1")).toEqual(new Set(["Go ahead"]));
     expect(used.has("reply-2")).toBe(false);
+  });
+
+  it("marks the past incident the person had the bot try, and leaves the others", () => {
+    const past = recentIncidents(REPLY_AT);
+    const [, second] = past.events;
+    const used = usedReplyNextSteps([
+      {
+        ...makeMessageAt(0, "assistant", REPLY_AT),
+        segments: [offerSegment("offer", past)],
+      },
+      personSaid(
+        "try",
+        tryEventPrompt({ ...second, provider: past.provider }),
+        REPLY_AT + 10,
+        {},
+      ),
+    ]);
+
+    expect([...(used.get("offer") ?? [])]).toEqual([
+      expect.stringContaining(second.url ?? second.id),
+    ]);
   });
 
   it("does not count a user row sent by an agent", () => {

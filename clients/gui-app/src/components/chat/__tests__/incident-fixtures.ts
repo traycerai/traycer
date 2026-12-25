@@ -1,6 +1,8 @@
 import type { ExternalEvent } from "@/components/chat/external-sender-label";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
-import type { ChatMessage } from "@/stores/composer/chat-store";
+import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
+import type { PastEvents } from "@/components/chat/segments/past-events";
+import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 export const INCIDENT: ExternalEvent = {
   title: "Checkout API error rate above 5%",
@@ -26,5 +28,58 @@ export function incidentMessage(
       occurredAt: at,
       event,
     },
+  };
+}
+
+/** Three incidents of the days before `now`, newest first. */
+export function recentIncidents(now: number): PastEvents {
+  const daysAgo = (days: number, hour: number, minute: number) => {
+    const day = new Date(now);
+    return new Date(
+      day.getFullYear(),
+      day.getMonth(),
+      day.getDate() - days,
+      hour,
+      minute,
+    ).getTime();
+  };
+  const incident = (id: string, title: string) => ({
+    id,
+    title,
+    url: `https://acme.pagerduty.com/incidents/${id}`,
+  });
+  return {
+    kind: "recent",
+    provider: "pagerduty",
+    events: [
+      {
+        ...incident("Q1RETRY", "Payments webhook retries"),
+        at: daysAgo(1, 9, 40),
+        level: "High",
+        place: "payments",
+      },
+      {
+        ...incident("Q2SEARCH", "Search latency above 2 s"),
+        at: daysAgo(3, 16, 5),
+        level: "Low",
+        place: "search",
+      },
+      {
+        ...incident("Q3SLOW", "Checkout API slow responses"),
+        at: daysAgo(4, 11, 0),
+        level: "High",
+        place: "checkout-api",
+      },
+    ],
+  };
+}
+
+/** The bot's call that offers `past`, as its row holds it. */
+export function offerSegment(id: string, past: PastEvents): MessageSegment {
+  return {
+    ...sendTool(id, ""),
+    toolName: "mcp__traycer_a2a__traycer_pagerduty_read",
+    agentMessageSend: null,
+    connectorLine: past,
   };
 }

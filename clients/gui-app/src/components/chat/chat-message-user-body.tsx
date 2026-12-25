@@ -126,19 +126,26 @@ import {
   useCourierChatScope,
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
+import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
-import { ExternalEventCard } from "@/components/chat/external-event-card";
+import {
+  ExternalEventCard,
+  IncidentsCard,
+  TriedEventCard,
+} from "@/components/chat/external-event-card";
 import {
   drawnExternalEvent,
+  drawnTriedEvent,
   externalBatchLine,
   externalSenderName,
   omittedSlackFileNames,
   slackSenderName,
   type ExternalEvent,
+  userMessageShownSentAt,
 } from "@/components/chat/external-sender-label";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
@@ -320,6 +327,15 @@ export function UserMessageBody({
     );
   }
 
+  const tried = drawnTriedEvent(message);
+  if (tried !== null) {
+    return (
+      <EventCardColumn>
+        <TriedEventCard messageId={message.id} tried={tried} />
+      </EventCardColumn>
+    );
+  }
+
   if (message.slackMessage !== undefined) {
     return (
       <>
@@ -381,9 +397,21 @@ interface ExternalMessageProps {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
 }
 
-/** An outside message: an event's card, the line of several, or its text. */
+/** An outside message: an event's card, one of many, the line of several, or its text. */
 function ExternalMessageView(props: ExternalMessageProps): ReactNode {
   const { message, external } = props;
+  const incidents = courierIncidentsOf(message);
+  if (incidents !== null) {
+    return (
+      <EventCardColumn>
+        <IncidentsCard
+          messageId={message.id}
+          provider={external.sender.provider}
+          incidents={incidents}
+        />
+      </EventCardColumn>
+    );
+  }
   const event = drawnExternalEvent(message);
   if (event !== null) {
     return (
@@ -402,6 +430,17 @@ function ExternalMessageView(props: ExternalMessageProps): ReactNode {
       provider={external.sender.provider}
       line={line}
     />
+  );
+}
+
+/** A card nobody in this chat wrote, where the others' messages stand. */
+function EventCardColumn(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <CourierOtherPersonContext value>
+      <div className="w-full max-w-160 min-w-0 self-start">
+        {props.children}
+      </div>
+    </CourierOtherPersonContext>
   );
 }
 
@@ -1173,16 +1212,6 @@ function useCourierReplyQuote(
   return useMemo(
     () => (inBotChat ? courierReplyQuoteOf(displayContent, botName) : null),
     [botName, displayContent, inBotChat],
-  );
-}
-
-/**
- * The send time the row shows. An external message shows the vendor's
- * `occurredAt`; `at` stays the admission-ordered anchor.
- */
-function userMessageShownSentAt(message: ChatMessageModel): number {
-  return (
-    message.externalMessage?.occurredAt ?? message.sentAt ?? message.createdAt
   );
 }
 
