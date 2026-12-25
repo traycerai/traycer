@@ -392,6 +392,28 @@ describe("ConnectorProposalLive in a team bot's chat", () => {
     expect(card.connect.mock.calls[0][0].catalogueId).toBe("sentry");
   });
 
+  it.each([
+    { noDismiss: false, buttons: ["Not now", "Connect"] },
+    { noDismiss: true, buttons: ["Connect"] },
+  ])(
+    "offers a teammate $buttons in a chat their window's computer holds as another's",
+    async ({ noDismiss, buttons }) => {
+      mountTeamCard({
+        catalogueId: "sentry",
+        role: "editor",
+        chat: "foreign",
+        noDismiss,
+        first: sentryRead(SENTRY_UNCONNECTED),
+        cancel: CANCELLED,
+      });
+      const connect = await screen.findByRole("button", { name: "Connect" });
+      await waitFor(() => expect(connect).toHaveProperty("disabled", false));
+      expect(buttonNames()).toEqual(buttons);
+      for (const button of screen.getAllByRole("button"))
+        expect(button).toHaveProperty("disabled", false);
+    },
+  );
+
   it("keeps a teammate's card, and the press on it, when a refresh of the environments fails", async () => {
     const card = mountTeamCard({
       catalogueId: "sentry",

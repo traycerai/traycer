@@ -1032,6 +1032,24 @@ describe("the question before a change", () => {
     expect(labels()).toEqual(["No", "Yes"]);
   });
 
+  it("keeps the place of an Always that turns out not to be offered", () => {
+    standing.status = "unsupported";
+    ask(OWNER_ACCESS, OPEN);
+
+    expect(
+      Array.from(document.querySelectorAll("button"))
+        .filter((button) => button.textContent !== "")
+        .map((button) => [
+          button.textContent,
+          button.classList.contains("invisible"),
+        ]),
+    ).toEqual([
+      ["No", false],
+      ["Always resolve", true],
+      ["Yes", false],
+    ]);
+  });
+
   it("tells someone who may not answer who can", () => {
     ask(VIEWER_ACCESS, OPEN);
 
