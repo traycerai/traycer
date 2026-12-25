@@ -9176,42 +9176,193 @@ describe("two tabs of one window", () => {
     b.release();
   });
 
-  it("refuses a tap after 1,500 ms while another tab holds the window, without entering around, sending commands, or renewing", async () => {
+  it.each([
+    { start: "a finger without a time", points: [OWN_POINT], timestamp: null },
+    {
+      start: "two fingers at once",
+      points: [OWN_POINT, SECOND_POINT],
+      timestamp: 10,
+    },
+  ])(
+    "refuses $start after 1,500 ms while another tab holds the window, without entering around, sending commands, or renewing",
+    async ({ points, timestamp }) => {
+      vi.useFakeTimers();
+      const windowHost = {};
+      const a = await openTab(windowHost);
+      const b = await openTab(windowHost);
+      const aroundCalls: number[] = [];
+      const renew = vi.spyOn(b.harness.session, "renewAttachment");
+      const detach = vi.spyOn(b.harness.webContents.debugger, "detach");
+      await a.harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [OWN_POINT]),
+      );
+      b.harness.webContents.debugger.commands.length = 0;
+
+      const startB = b.harness.session.dispatchAround(
+        ROOT_TARGET,
+        { ...touchCommand("touchStart", points), timestamp },
+        b.harness.session.inputResetCount(),
+        (send) => {
+          aroundCalls.push(1);
+          return send(1);
+        },
+        () => null,
+      );
+      const startSettled = settledOf(startB);
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(startSettled).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(startB).resolves.toEqual(REFUSED_TOUCH_RESULT);
+      expect(b.harness.webContents.debugger.commands).toEqual([]);
+      expect(aroundCalls).toEqual([]);
+      expect(renew).not.toHaveBeenCalled();
+      expect(detach).not.toHaveBeenCalled();
+      a.release();
+      b.release();
+    },
+  );
+
+  /** A tab whose lone finger the window's other tab has kept out for 1.5 s. */
+  async function openHeldTap() {
     vi.useFakeTimers();
     const windowHost = {};
     const a = await openTab(windowHost);
     const b = await openTab(windowHost);
-    const aroundCalls: number[] = [];
-    const renew = vi.spyOn(b.harness.session, "renewAttachment");
-    const detach = vi.spyOn(b.harness.webContents.debugger, "detach");
     await a.harness.session.dispatch(
       ROOT_TARGET,
       touchCommand("touchStart", [OWN_POINT]),
     );
-    b.harness.webContents.debugger.commands.length = 0;
-
-    const startB = b.harness.session.dispatchAround(
-      ROOT_TARGET,
-      touchCommand("touchStart", [OWN_POINT]),
-      b.harness.session.inputResetCount(),
-      (send) => {
-        aroundCalls.push(1);
-        return send(1);
+    const stepB = (
+      type: TouchCommand["type"],
+      points: readonly TouchCommand["touchPoints"][number][],
+      timestamp: number,
+    ) =>
+      b.harness.session.dispatch(ROOT_TARGET, {
+        ...touchCommand(type, points),
+        timestamp,
+      });
+    const start = stepB("touchStart", [OWN_POINT], 10);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await expect(start).resolves.toMatchObject({ ok: true });
+    return {
+      a,
+      b,
+      stepB,
+      release: (): void => {
+        a.release();
+        b.release();
       },
-      () => null,
-    );
-    const startSettled = settledOf(startB);
-    await vi.advanceTimersByTimeAsync(1_499);
-    expect(startSettled).toEqual([]);
+    };
+  }
 
-    await vi.advanceTimersByTimeAsync(1);
-    await expect(startB).resolves.toEqual(REFUSED_TOUCH_RESULT);
-    expect(b.harness.webContents.debugger.commands).toEqual([]);
-    expect(aroundCalls).toEqual([]);
-    expect(renew).not.toHaveBeenCalled();
-    expect(detach).not.toHaveBeenCalled();
-    a.release();
-    b.release();
+  it("holds a lone finger after 1,500 ms without the page or the window's touch, and has its tap clicked where it landed", async () => {
+    const { a, b, stepB, release } = await openHeldTap();
+    const issuedAt = b.harness.session.inputResetCount();
+    await expect(
+      stepB("touchMove", [{ ...OWN_POINT, x: OWN_POINT.x + 12 }], 10.2),
+    ).resolves.toMatchObject({ ok: true });
+    // The window is free for the other tab's next finger.
+    for (const [type, points] of [
+      ["touchEnd", []],
+      ["touchStart", [OWN_POINT]],
+    ] as const)
+      await a.harness.session.dispatch(ROOT_TARGET, touchCommand(type, points));
+    expect(a.sentTypes()).toEqual(["touchStart", "touchEnd", "touchStart"]);
+    expect(b.harness.session.takeRefusedTap()).toBeNull();
+
+    await expect(stepB("touchEnd", [], 10.499)).resolves.toMatchObject({
+      ok: true,
+    });
+
+    expect(b.harness.session.takeRefusedTap()).toEqual({
+      x: OWN_POINT.x,
+      y: OWN_POINT.y,
+      issuedAt,
+    });
+    expect(b.harness.session.takeRefusedTap()).toBeNull();
+    expect(b.sentTypes()).toEqual([]);
+    release();
+  });
+
+  it.each([
+    { how: "lifts after 500 ms", type: "touchEnd", points: [], at: 10.5 },
+    { how: "is cancelled", type: "touchCancel", points: [], at: 10.1 },
+    {
+      how: "lifts beyond the slop",
+      type: "touchEnd",
+      points: [{ ...OWN_POINT, x: OWN_POINT.x + 13 }],
+      at: 10.1,
+    },
+  ] as const)(
+    "answers a held finger that $how without a click",
+    async ({ type, points, at }) => {
+      const { b, stepB, release } = await openHeldTap();
+
+      await expect(stepB(type, points, at)).resolves.toMatchObject({
+        ok: true,
+      });
+
+      expect(b.harness.session.takeRefusedTap()).toBeNull();
+      expect(b.sentTypes()).toEqual([]);
+      release();
+    },
+  );
+
+  it.each([
+    {
+      how: "moves beyond the slop",
+      type: "touchMove",
+      points: [{ ...OWN_POINT, x: OWN_POINT.x + 13 }],
+    },
+    {
+      how: "is joined by a second one",
+      type: "touchStart",
+      points: [OWN_POINT, SECOND_POINT],
+    },
+  ] as const)(
+    "refuses a held finger that $how, and the rest of its press",
+    async ({ type, points }) => {
+      const { b, stepB, release } = await openHeldTap();
+
+      await expect(stepB(type, points, 10.1)).resolves.toEqual(
+        REFUSED_TOUCH_RESULT,
+      );
+      await expect(stepB("touchMove", [OWN_POINT], 10.12)).resolves.toEqual(
+        REFUSED_TOUCH_RESULT,
+      );
+      await expect(
+        stepB("touchStart", [OWN_POINT, SECOND_POINT], 10.14),
+      ).resolves.toEqual(REFUSED_TOUCH_RESULT);
+      await stepB("touchEnd", [], 10.16);
+
+      expect(b.harness.session.takeRefusedTap()).toBeNull();
+      expect(b.sentTypes()).not.toContain("touchStart");
+      release();
+    },
+  );
+
+  it("sends a new finger to the page in place of a held one once the window is free", async () => {
+    const { a, b, stepB, release } = await openHeldTap();
+    await a.harness.session.dispatch(ROOT_TARGET, touchCommand("touchEnd", []));
+
+    await stepB("touchStart", [SECOND_POINT], 10.2);
+    await stepB("touchEnd", [], 10.3);
+
+    expect(b.sentTypes()).toEqual(["touchStart", "touchEnd"]);
+    expect(b.harness.session.takeRefusedTap()).toBeNull();
+    release();
+  });
+
+  it("forgets a held finger once the tab shows a new document", async () => {
+    const { b, stepB, release } = await openHeldTap();
+
+    b.harness.commitNavigation();
+    await stepB("touchEnd", [], 10.1);
+
+    expect(b.harness.session.takeRefusedTap()).toBeNull();
+    release();
   });
 
   it.each(["touchEnd", "touchCancel"] as const)(
