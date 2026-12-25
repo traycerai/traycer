@@ -49,6 +49,10 @@ describe("which tool calls draw a preview card", () => {
       what: "that brings a tab back and changes a chart",
       edits: { tabs: '[{"op":"bringBack"}]', widgets: '[{"source":"work"}]' },
     },
+    {
+      what: "whose tab edits cannot be read",
+      edits: { tabs: '[{"op":"bringBack"},' },
+    },
   ])("draws one for a preview $what, asked for in the chat", ({ edits }) => {
     expect(
       dashboardPreviewCall({
@@ -66,17 +70,16 @@ describe("which tool calls draw a preview card", () => {
         inputDetail: fields({ ...ASKED_IN_CHAT, preview: "false" }),
       },
     },
-    {
-      what: "a preview that only brings tabs back, which is saved at once",
+    ...[
+      '[{"op":"bringBack","tabId":"usage"}]',
+      '[ { "tabId": "usage", "op": "bringBack" } ]',
+    ].map((tabs) => ({
+      what: `a preview that only brings tabs back (${tabs}), which is saved at once`,
       call: {
         ...finished,
-        inputDetail: fields({
-          ...ASKED_IN_CHAT,
-          tabs: '[{"op":"bringBack"}]',
-          widgets: "null",
-        }),
+        inputDetail: fields({ ...ASKED_IN_CHAT, tabs, widgets: "null" }),
       },
-    },
+    })),
     {
       what: "a change whose request was given as `null`",
       call: {

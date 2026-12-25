@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
 import type { ToolInputDetail } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
@@ -47,10 +48,18 @@ export function dashboardPreviewCall(
   return { by: "operation", operationId };
 }
 
-/** `tabs` is the JSON of the call's tab edits, each named by its `op`. */
+const bringingTabsBackSchema = z
+  .array(z.object({ op: z.literal("bringBack") }))
+  .min(1);
+
+/** `tabs` is the JSON of the call's tab edits; one that cannot be read is not. */
 function onlyBringsTabsBack(tabs: string | null): boolean {
-  const ops = [...(tabs ?? "").matchAll(/"op":"(\w+)"/g)];
-  return ops.length > 0 && ops.every(([, op]) => op === "bringBack");
+  if (tabs === null) return false;
+  try {
+    return bringingTabsBackSchema.safeParse(JSON.parse(tabs)).success;
+  } catch {
+    return false;
+  }
 }
 
 /** A preview call's name and input with nothing in them but its preview. */
