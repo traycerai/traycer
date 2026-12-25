@@ -7,6 +7,7 @@ import {
   connectorInstallStatusSchema,
   connectorInstallSummarySchema,
   connectorServiceConnection,
+  endedToolsServerId,
   CONNECTOR_ACCESS_ENDED,
   sentryWaitingReason,
   sentryConnectorInstallStartResponseSchema,
@@ -1108,6 +1109,34 @@ describe("how much of a service is connected", () => {
       expect(connectorServiceConnection(summary)).toBe(expected);
     },
   );
+});
+
+describe("the tools server that waits with an ended connection", () => {
+  const ENDED = { ...slackInstall, access: "ended" };
+  const REVOKED = {
+    ...slackInstall,
+    status: "disconnected",
+    statusReason: "credential_revoked",
+  };
+  const DISCONNECTED = { ...REVOKED, statusReason: null };
+  const SIGNED_IN = { status: "connected", serverId: MCP_SERVER_ID };
+
+  it.each([
+    ["GitLab ended", "gitlab", null, ENDED, MCP_SERVER_ID],
+    ["Linear revoked", "linear", null, REVOKED, MCP_SERVER_ID],
+    ["GitLab connected", "gitlab", null, slackInstall, null],
+    ["Linear disconnected here", "linear", null, DISCONNECTED, null],
+    ["tools signed in on their own", "gitlab", SIGNED_IN, ENDED, null],
+    ["Slack, whose tools can be", "slack", null, REVOKED, null],
+  ])("%s", (_name, catalogueId, tools, install, expected) => {
+    const summary = environmentConnectorSummarySchema.parse({
+      catalogueId,
+      tools,
+      events: { status: install.status, installs: [install] },
+      actionSnapshot: { tools: toolsSnapshot, install: installSnapshot },
+    });
+    expect(endedToolsServerId(summary)).toBe(expected);
+  });
 });
 
 describe("what the GitHub Unlink question says it ends", () => {
