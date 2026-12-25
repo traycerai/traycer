@@ -1,10 +1,11 @@
-import { use, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { Button } from "@/components/ui/button";
 import {
+  useBindingsReadFor,
   useBotConnectorBindings,
   type BotBindingsList,
 } from "@/hooks/bot-triggers/use-bot-connector-bindings";
@@ -92,11 +93,17 @@ interface SessionProps extends WatchProps {
 }
 
 function ListedTrigger(props: SessionProps): ReactNode {
-  const { data } = useBotConnectorBindings(props.session.bot);
+  const { bot } = props.session;
+  const list = useBotConnectorBindings(bot);
   const binding = triggerOf(
-    data?.bindings.find(({ id }) => id === props.bindingId),
+    list.data?.bindings.find(({ id }) => id === props.bindingId),
     props,
   );
+  // One the list had and lacks now was replaced or removed since.
+  const [known, setKnown] = useState(false);
+  if (binding !== null && !known) setKnown(true);
+  const missing = list.data !== undefined && binding === null && !known;
+  useBindingsReadFor(bot, list, missing ? (props.originRef ?? null) : null);
   return binding === null ? (
     <GoneTrigger {...props} />
   ) : (

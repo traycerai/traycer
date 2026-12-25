@@ -1,4 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
+import type { ReactNode } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +14,7 @@ import { eventsAfterReplacing } from "@traycer/protocol/environment/connector-tr
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
+import { CourierConnectorLine } from "@/components/courier/courier-connector-line";
 import {
   closeBotSettings,
   useBotSettingsDialogStore,
@@ -201,10 +203,31 @@ function mount(
 ): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: {
-      queries: { queryKeyHashFn: hashAppQueryKey, retry: false },
+      queries: {
+        queryKeyHashFn: hashAppQueryKey,
+        retry: false,
+        // The app's own: a card drawn within it doesn't read the list again.
+        staleTime: 60 * 1000,
+      },
       mutations: { retry: false },
     },
   });
+  drawIn(
+    server,
+    queryClient,
+    canEdit,
+    <TriggerProposalLive blockId={BLOCK_ID} proposal={proposal} />,
+  );
+  return queryClient;
+}
+
+/** Draws `cards` in the bot's chat, over the reads `queryClient` has. */
+function drawIn(
+  server: Server,
+  queryClient: QueryClient,
+  canEdit: boolean,
+  cards: ReactNode,
+): void {
   render(
     <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext value={server.client}>
@@ -212,13 +235,12 @@ function mount(
           value={{ entries: [computer("host-1", "Old Mac")], loading: false }}
         >
           <TriggerProposalProvider bot={BOT} hostId="host-1" canEdit={canEdit}>
-            <TriggerProposalLive blockId={BLOCK_ID} proposal={proposal} />
+            {cards}
           </TriggerProposalProvider>
         </HostDirectoryReadingContext>
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>,
   );
-  return queryClient;
 }
 
 function button(name: string): HTMLElement {
@@ -455,6 +477,53 @@ describe("a proposed PagerDuty trigger", () => {
       expect(buttons()).toEqual(["Not now", "Edit", ...offered, "Allow"]);
     },
   );
+
+  it("leaves its buttons to the card of a change the bot makes right after Always allow", async () => {
+    const server = pagerdutyServer(UNSEEN);
+    const queryClient = mount(
+      server,
+      { ...PROPOSAL, heldBecause: "allow" },
+      true,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Always allow" }),
+    );
+    await screen.findByRole("button", { name: "Pause" });
+    await waitFor(() => {
+      expect(only(server, "standing.allow")).toHaveLength(1);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    server.state.bindings = [
+      {
+        ...single(server.state.bindings),
+        triggers: [
+          { kind: "incident.triggered", parameters: { urgencies: ["high"] } },
+        ],
+        originRef: "call-2",
+      },
+    ];
+    drawIn(
+      server,
+      queryClient,
+      true,
+      <CourierConnectorLine
+        segmentId="segment-2"
+        line={{
+          kind: "watching",
+          provider: "pagerduty",
+          bindingId: "pd-1",
+          line: "Set by call-2",
+          originRef: "call-2",
+        }}
+      />,
+    );
+
+    await screen.findByText("All services · Incident triggered · High urgency");
+    await waitFor(() => expect(buttons()).toEqual(["Edit", "Pause"]));
+    screen.getByText(WORDS);
+    expect(screen.queryByText("Set by call-2")).toBeNull();
+  });
 
   it("offers no Always allow where what the bot may do can't be read", async () => {
     const server = pagerdutyServer({ ...UNSEEN, standing: null });
