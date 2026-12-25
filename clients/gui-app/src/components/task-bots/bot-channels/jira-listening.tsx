@@ -72,11 +72,11 @@ const EVENT_TITLES: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** "New issues in Support". */
-function triggerTitle({ triggers }: JiraTriggerBinding): string {
-  const events = triggers
-    .flatMap(({ kind }) => EVENT_TITLES.get(kind) ?? [])
+function triggerTitle({ trigger }: JiraTriggerBinding): string {
+  const { kinds, place } = trigger;
+  const events = kinds
+    .flatMap((kind) => EVENT_TITLES.get(kind) ?? [])
     .join(" and ");
-  const place = triggers.at(0)?.place ?? null;
   const title = place === null ? events : `${events} in ${place}`;
   return `${title.charAt(0).toUpperCase()}${title.slice(1)}`;
 }
@@ -514,12 +514,13 @@ function whereLabel(
   state: ConnectorMentionChoice["state"],
 ): string {
   if (picked.length === 0) return state === "removed" ? "None" : ALL_PROJECTS;
-  return picked
-    .map(
-      (key) =>
-        projects.find((project) => project.key === key)?.label ?? "A project",
-    )
-    .join(", ");
+  const names = picked.flatMap((key) =>
+    projects.filter((project) => project.key === key).map(({ label }) => label),
+  );
+  // A list with a name missing is counted: it can't be read out.
+  if (names.length < picked.length)
+    return picked.length === 1 ? "1 project" : `${picked.length} projects`;
+  return names.join(", ");
 }
 
 /** "Where": every project, or the ticked ones. Each tick saves at once. */

@@ -13,9 +13,9 @@ const MANY =
   "stop answering in Jira now. Their names stay in Jira's @ list until a Jira admin uninstalls them.";
 
 const SITE = "https://acme.atlassian.net";
-const NEW: JiraAppTrigger = { kind: "issue.created", place: "Support" };
-const ASSIGNED: JiraAppTrigger = { kind: "issue.assigned", place: "Ops" };
-const MOVED: JiraAppTrigger = { kind: "issue.transitioned", place: "Ops" };
+const NEW: JiraAppTrigger = { kinds: ["issue.created"], place: "Support" };
+const ASSIGNED: JiraAppTrigger = { kinds: ["issue.assigned"], place: "Ops" };
+const MOVED: JiraAppTrigger = { kinds: ["issue.transitioned"], place: "Ops" };
 
 describe("where a bot in Jira is said to be", () => {
   it("adds the site to the name only when given one", () => {
@@ -44,6 +44,12 @@ describe("what removing a bot from Jira stops", () => {
       triggers: [NEW, ASSIGNED],
     },
     { stops: ", and 3 triggers stop", triggers: [NEW, ASSIGNED, MOVED] },
+    {
+      stops: ", and new issues and status changes in Support stop",
+      triggers: [
+        { kinds: ["issue.created", "issue.transitioned"], place: "Support" },
+      ],
+    },
     {
       stops: ", and 1 trigger stops",
       triggers: [{ ...MOVED, place: null }],

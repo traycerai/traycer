@@ -75,6 +75,7 @@ export function FixedChoiceField(
         summary={stored === null ? choices.all : tickedLabels(options, stored)}
         any={null}
         emptiable={false}
+        search={null}
         options={options}
         values={stored}
         read={null}
@@ -171,6 +172,7 @@ export function ListedChoiceField(
         }
         any={choices.any}
         emptiable={choices.choose !== null}
+        search={choices.searchable ? `Search ${choices.plural}` : null}
         // Until the list is read, only what was ticked is known to be in it.
         options={
           read.status === "ready"

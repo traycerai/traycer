@@ -38,6 +38,7 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/jira-app-fixtures";
 import { ALL_SCOPE } from "@/hooks/bot-triggers/bot-trigger-model";
 import { setMobileApp } from "@/lib/mobile-app";
+import { forgetJiraRemoval } from "@/stores/task-bots/jira-removals-dismissed-store";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 
 // The harness has no host runtime: the bot's computer is in one environment.
@@ -53,7 +54,10 @@ vi.mock("@/hooks/environment/use-host-own-environment", () => ({
 }));
 
 setupBotChannelsHooks();
-afterEach(() => setMobileApp(false));
+afterEach(() => {
+  setMobileApp(false);
+  forgetJiraRemoval(BOT);
+});
 
 const SITE = "https://acme.atlassian.net";
 const SECOND_SITE = "https://acme-labs.atlassian.net";
@@ -579,6 +583,17 @@ describe("a bot in Jira", () => {
       says: ", and 1 trigger stops",
       rows: [jiraTrigger("unread", "project:9", ["issue.created"], {})],
     },
+    {
+      says: ", and new issues and status changes in Support stop",
+      rows: [
+        jiraTrigger(
+          "both",
+          "project:1",
+          ["issue.created", "issue.transitioned"],
+          {},
+        ),
+      ],
+    },
   ])("says on Remove what stops: '$says'", async ({ says, rows }) => {
     const server = serverFor(worldAt("connected"));
     server.state.bindings = rows;
@@ -757,6 +772,27 @@ describe("a bot Jira would not take", () => {
 
     await screen.findByRole("button", { name: "Add to Jira" });
     expect(screen.queryByText(line)).toBeNull();
+  });
+
+  it("keeps a removal dismissed until the bot has been in Jira again", async () => {
+    const world = worldAt("removed_in_jira");
+    const view = mount(serverFor(world), EDITABLE);
+    const user = userEvent.setup();
+    await screen.findByText("Removed in Jira");
+    await user.click(buttonNamed("Dismiss"));
+    await screen.findByRole("button", { name: "Add to Jira" });
+
+    // The server still says it was removed.
+    await act(() => view.queryClient.invalidateQueries());
+    expect(screen.queryByText("Removed in Jira")).toBeNull();
+
+    world.move(NAME, "connected");
+    await act(() => view.queryClient.invalidateQueries());
+    await screen.findByText(CONNECTED);
+
+    world.move(NAME, "removed_in_jira");
+    await act(() => view.queryClient.invalidateQueries());
+    await screen.findByText("Removed in Jira");
   });
 });
 

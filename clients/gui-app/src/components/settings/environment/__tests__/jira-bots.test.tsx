@@ -65,6 +65,9 @@ class JiraClient implements BotConnectorSettingsClient {
   /** Fails each read of the environment's bots. */
   botsFail = false;
 
+  /** Holds each read of the environment's bots until this settles. */
+  botsAfter: Promise<void> | null = null;
+
   /** Those on the shared connection's triggers; null fails that read. */
   onShared: readonly ConnectorUsageBot[] | null = null;
 
@@ -96,7 +99,12 @@ class JiraClient implements BotConnectorSettingsClient {
           usage: sharedUsage(request.environmentId, this.onShared),
         },
       });
-    return this.world.answer(request) ?? Promise.resolve({ kind: "not_found" });
+    const answer =
+      this.world.answer(request) ??
+      Promise.resolve<BotConnectorSettingsResult>({ kind: "not_found" });
+    return this.botsAfter !== null && request.op === "jira-apps.list"
+      ? this.botsAfter.then(() => answer)
+      : answer;
   }
 }
 
@@ -691,6 +699,68 @@ describe("Atlassian with bots in Jira", () => {
       await screen.findByRole("button", { name: "3 bots" }),
     );
     expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(3);
+    // In Jira both ways: its triggers are what there is to edit.
+    await userEvent.click(
+      screen.getByRole("button", { name: `Edit ${title}` }),
+    );
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      initialTab: "triggers",
+    });
+  });
+
+  it("leaves out a bot that isn't connected to Jira yet", async () => {
+    const world = worldWithBots([SITE, SITE]);
+    world.move(world.bots[1].title, "install");
+    await mountAtlassian({
+      row: {
+        jiraBots: { count: 1, siteUrls: [SITE] },
+        tools: "none",
+        shared: "none",
+      },
+      world,
+      role: "editor",
+    });
+
+    await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
+
+    expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(1);
+  });
+
+  it("counts nothing while the bots in Jira are still being read", async () => {
+    const world = worldWithBots([SITE, SITE]);
+    const page = await mountAtlassian({
+      row: {
+        jiraBots: { count: 2, siteUrls: [SITE] },
+        tools: "none",
+        shared: "working",
+      },
+      world,
+      role: "editor",
+    });
+    page.client.onShared = [
+      {
+        taskId: "task-1",
+        botOwnerKey: "owner-9",
+        botChatId: "chat-9",
+        title: "On call",
+      },
+    ];
+    await act(() => page.harness.queryClient.invalidateQueries());
+    await screen.findByRole("button", { name: "3 bots" });
+    const read = Promise.withResolvers<void>();
+    page.client.botsAfter = read.promise;
+
+    act(() => {
+      void page.harness.queryClient.resetQueries({
+        queryKey: botConnectorQueryKeys.jiraAppBotsPrefix,
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /\d bots?$/ })).toBeNull(),
+    );
+    read.resolve();
+    await screen.findByRole("button", { name: "3 bots" });
   });
 
   it("says the number is unknown while the shared connection's can't be read", async () => {

@@ -3,7 +3,7 @@
  * own name: who can message it, what it hears and in which projects. Over the
  * fake connector server.
  */
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
@@ -448,6 +448,28 @@ async function press(
 }
 
 describe("where it answers", () => {
+  it("sends one save for two presses in one tick", async () => {
+    const server = ownAppServer(EVERYWHERE);
+    const release = holdSaves(server, "mentions.update", "saved");
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user, EDITABLE);
+    const menu = await openWhere(panel, user, "All projects");
+    const support = await within(menu).findByRole("menuitemcheckbox", {
+      name: "Support",
+    });
+    const sales = within(menu).getByRole("menuitemcheckbox", { name: "Sales" });
+
+    // Nothing is drawn between the two.
+    act(() => {
+      support.click();
+      sales.click();
+    });
+    release();
+    await free(menu);
+
+    expect(savedScopes(server)).toEqual([scopes(["project:1"])]);
+  });
+
   function savedScopes(server: Server) {
     return opsOf(server, "mentions.update").map(({ write }) => write);
   }
@@ -529,7 +551,7 @@ describe("where it answers", () => {
     const user = userEvent.setup();
     const panel = await openPanel(server, user, EDITABLE);
 
-    const menu = await openWhere(panel, user, "Support, A project");
+    const menu = await openWhere(panel, user, "2 projects");
     await press(menu, user, "A project");
     await free(menu);
 
@@ -586,7 +608,7 @@ describe("where it answers", () => {
     const panel = await openPanel(server, userEvent.setup(), EDITABLE);
 
     // The projects' names are refused too, and the stored choice keeps none.
-    await within(panel).findByText("A project");
+    await within(panel).findByText("1 project");
 
     expect(
       within(panel).queryByRole("button", { name: /^Where:/u }),
@@ -636,7 +658,7 @@ describe("where it answers", () => {
     const user = userEvent.setup();
     const panel = await openPanel(server, user, EDITABLE);
 
-    const menu = await openWhere(panel, user, "A project");
+    const menu = await openWhere(panel, user, "1 project");
 
     expect((await within(menu).findByRole("alert")).textContent).toBe(
       "Couldn’t load projects.",

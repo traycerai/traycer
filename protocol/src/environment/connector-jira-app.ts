@@ -180,16 +180,24 @@ export type JiraAppBotsResponse = z.infer<typeof jiraAppBotsResponseSchema>;
 function botNames(names: readonly string[], count: number): string {
   const shown = names.slice(0, 3);
   if (shown.length === 0) return count === 1 ? "1 bot" : `${count} bots`;
-  const parts =
-    count > shown.length ? [...shown, `${count - shown.length} more`] : shown;
+  return inWords(
+    count > shown.length ? [...shown, `${count - shown.length} more`] : shown,
+  );
+}
+
+/** "a", "a and b", "a, b and c". */
+function inWords(parts: readonly string[]): string {
   return parts.length === 1
     ? parts[0]
     : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
 
-/** A trigger of a bot in Jira. `place` is null where its name can't be read. */
+/**
+ * A trigger of a bot in Jira, as the person made it: one place, and the kinds
+ * of event it sends. `place` is null where its name can't be read.
+ */
 export interface JiraAppTrigger {
-  readonly kind: string;
+  readonly kinds: readonly string[];
   readonly place: string | null;
 }
 
@@ -207,11 +215,11 @@ export function isJiraTriggerKind(kind: string): boolean {
 /** ", and new issues in Support stop": one or two by name, more by number. */
 function triggersStop(triggers: readonly JiraAppTrigger[]): string {
   if (triggers.length === 0) return "";
-  const named = triggers.flatMap(({ kind, place }) => {
-    const event = TRIGGER_EVENTS.get(kind);
-    return event === undefined || place === null
+  const named = triggers.flatMap(({ kinds, place }) => {
+    const events = kinds.flatMap((kind) => TRIGGER_EVENTS.get(kind) ?? []);
+    return events.length === 0 || place === null
       ? []
-      : [`${event} in ${place}`];
+      : [`${inWords(events)} in ${place}`];
   });
   if (triggers.length <= 2 && named.length === triggers.length)
     return `, and ${named.join(" and ")} stop`;

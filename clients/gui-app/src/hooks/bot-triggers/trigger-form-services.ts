@@ -37,6 +37,8 @@ export type ListedChoices = {
    */
   readonly choose: string | null;
   readonly plural: string;
+  /** Whether the list is long enough to be searched. */
+  readonly searchable: boolean;
   /** A stored entry that the service no longer lists. */
   readonly gone: string;
   /** A choice that can't start the bot until a person changes the service. */
@@ -120,6 +122,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
           any: "Any rule",
           choose: null,
           plural: "rules",
+          searchable: false,
           gone: "Rule no longer in Sentry",
           unsent: {
             note: "Not sent to Traycer",
@@ -153,6 +156,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
           any: "Anyone",
           choose: "Choose people",
           plural: "people",
+          searchable: true,
           gone: "Person no longer in Jira",
           unsent: null,
           // Stored by account id, which no person is ever shown.
@@ -169,6 +173,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
           any: "Any status",
           choose: "Choose statuses",
           plural: "statuses",
+          searchable: true,
           gone: "Status no longer in Jira",
           unsent: null,
           // Jira matches a status by its name, whatever its case.

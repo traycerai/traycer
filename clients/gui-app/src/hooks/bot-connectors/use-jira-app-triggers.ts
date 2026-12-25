@@ -16,7 +16,8 @@ export interface JiraTriggerBinding {
   readonly updatedAt: string;
   /** The thread or worker that gets what it brings; null for the bot itself. */
   readonly receiverChatId: string | null;
-  readonly triggers: readonly JiraAppTrigger[];
+  /** One binding is one trigger, however many kinds of event it sends. */
+  readonly trigger: JiraAppTrigger;
 }
 
 export interface JiraTriggerBindings {
@@ -71,7 +72,7 @@ export function useJiraAppTriggerBindings(
         paused: binding.paused,
         updatedAt: binding.updatedAt,
         receiverChatId: binding.receiverChatId ?? null,
-        triggers: kinds.map((kind) => ({ kind, place })),
+        trigger: { kinds, place },
       };
     }),
   };
@@ -83,6 +84,6 @@ export function useJiraAppTriggers(
   installKey: string,
 ): readonly JiraAppTrigger[] {
   return useJiraAppTriggerBindings(bot, installKey).bindings.flatMap(
-    ({ paused, triggers }) => (paused ? [] : triggers),
+    ({ paused, trigger }) => (paused ? [] : [trigger]),
   );
 }

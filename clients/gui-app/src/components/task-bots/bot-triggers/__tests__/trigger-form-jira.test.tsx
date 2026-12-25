@@ -3,7 +3,7 @@
  * account id is ever on screen. Over a fake connector client
  * (`bot-triggers-test-support.tsx`).
  */
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -26,7 +26,6 @@ import {
   answerJiraLists,
   jiraRow,
 } from "./jira-trigger-test-support";
-import { closeMenu } from "./sentry-trigger-test-support";
 
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => null,
@@ -36,6 +35,11 @@ beforeEach(startTriggersTest);
 afterEach(endTriggersTest);
 
 const MOUNT = { ...BASE, services: [JIRA_FORM] };
+
+/** The people and status lists are a search box over their options. */
+function closeList(): void {
+  fireEvent.keyDown(screen.getByPlaceholderText(/^Search /), { key: "Escape" });
+}
 
 describe("Jira's trigger form", () => {
   it("starts on new issues, names the events in order and stores what is picked", async () => {
@@ -57,16 +61,12 @@ describe("Jira's trigger form", () => {
       screen.getByRole("checkbox", { name: "Issues assigned to" }),
     );
     await user.click(screen.getByRole("button", { name: /^Assignee: / }));
-    await user.click(
-      await screen.findByRole("menuitemcheckbox", { name: "Dana Lee" }),
-    );
-    closeMenu();
+    await user.click(await screen.findByRole("option", { name: "Dana Lee" }));
+    closeList();
     await user.click(screen.getByRole("checkbox", { name: "Issues moved to" }));
     await user.click(screen.getByRole("button", { name: /^New status: / }));
-    await user.click(
-      await screen.findByRole("menuitemcheckbox", { name: "Done" }),
-    );
-    closeMenu();
+    await user.click(await screen.findByRole("option", { name: "Done" }));
+    closeList();
     // The event's name says what each control chooses.
     expect(screen.queryByText("Assignee")).toBeNull();
     expect(screen.queryByText("New status")).toBeNull();
@@ -112,9 +112,9 @@ describe("Jira's trigger form", () => {
       await screen.findByRole("button", { name: "New status: Done" }),
     ).not.toBeNull();
     await user.click(screen.getByRole("button", { name: /^New status: / }));
-    expect(
-      isChecked(await screen.findByRole("menuitemcheckbox", { name: "Done" })),
-    ).toBe(true);
+    expect(isChecked(await screen.findByRole("option", { name: "Done" }))).toBe(
+      true,
+    );
     expect(screen.queryByText("Status no longer in Jira")).toBeNull();
     expect(document.body.textContent).not.toContain("5b10");
   });
@@ -166,31 +166,29 @@ describe("Jira's trigger form", () => {
       }),
     );
     const gone = (): HTMLElement =>
-      screen.getByRole("menuitemcheckbox", {
+      screen.getByRole("option", {
         name: "Person no longer in Jira",
       });
-    await screen.findByRole("menuitemcheckbox", { name: "Dana Lee" });
+    await screen.findByRole("option", { name: "Dana Lee" });
 
     await user.click(gone());
 
     expect(isChecked(gone())).toBe(false);
-    expect(
-      isChecked(screen.getByRole("menuitemcheckbox", { name: "Anyone" })),
-    ).toBe(false);
+    expect(isChecked(screen.getByRole("option", { name: "Anyone" }))).toBe(
+      false,
+    );
     await user.click(gone());
     expect(isChecked(gone())).toBe(true);
     await user.click(gone());
-    closeMenu();
+    closeList();
     expect(
       screen.getByRole("button", { name: "Assignee: Choose people" }),
     ).not.toBeNull();
     expect(saveButton().disabled).toBe(true);
 
     await user.click(screen.getByRole("button", { name: /^Assignee: / }));
-    await user.click(
-      await screen.findByRole("menuitemcheckbox", { name: "Anyone" }),
-    );
-    closeMenu();
+    await user.click(await screen.findByRole("option", { name: "Anyone" }));
+    closeList();
     await user.click(saveButton());
 
     await waitFor(() => {
@@ -208,15 +206,41 @@ describe("Jira's trigger form", () => {
     await openService("Jira");
     await user.click(screen.getByRole("checkbox", { name: "Issues moved to" }));
     await user.click(screen.getByRole("button", { name: /^New status: / }));
-    const done = await screen.findByRole("menuitemcheckbox", { name: "Done" });
+    const done = await screen.findByRole("option", { name: "Done" });
     await user.click(done);
-    await user.click(screen.getByRole("menuitemcheckbox", { name: "Done" }));
-    closeMenu();
+    await user.click(screen.getByRole("option", { name: "Done" }));
+    closeList();
 
     expect(
       screen.getByRole("button", { name: "New status: Choose statuses" }),
     ).not.toBeNull();
     expect(saveButton().disabled).toBe(true);
+  });
+
+  it("narrows the people to what is typed, and forgets it once closed", async () => {
+    const server = createServer({ intercept: answerJiraLists });
+    const user = userEvent.setup();
+    mount(server, MOUNT);
+    await openService("Jira");
+    await user.click(
+      screen.getByRole("checkbox", { name: "Issues assigned to" }),
+    );
+    await user.click(screen.getByRole("button", { name: /^Assignee: / }));
+    await screen.findByRole("option", { name: "Dana Lee" });
+
+    await user.type(screen.getByPlaceholderText("Search people"), "nobody");
+
+    expect(screen.queryByRole("option", { name: "Dana Lee" })).toBeNull();
+    // Enter takes the first row, which must not be the one that unticks all.
+    expect(screen.queryByRole("option", { name: "Anyone" })).toBeNull();
+    expect(screen.getByText("No matches")).not.toBeNull();
+
+    closeList();
+    await user.click(screen.getByRole("button", { name: /^Assignee: / }));
+    expect(
+      await screen.findByRole("option", { name: "Dana Lee" }),
+    ).not.toBeNull();
+    expect(screen.getByRole("option", { name: "Anyone" })).not.toBeNull();
   });
 
   it("reads a stored empty list as anyone, and saves past it", async () => {
@@ -275,7 +299,7 @@ describe("Jira's trigger form", () => {
     await screen.findByRole("button", { name: "Assignee: Loading people" });
     await user.click(screen.getByRole("button", { name: /^Assignee: / }));
     expect(
-      screen.getByRole("menuitemcheckbox", { name: "Someone in Jira" }),
+      screen.getByRole("option", { name: "Someone in Jira" }),
     ).not.toBeNull();
     expect(document.body.textContent).not.toContain("5b10");
 
@@ -284,7 +308,7 @@ describe("Jira's trigger form", () => {
     await screen.findByText("Couldn't load people", undefined, {
       timeout: 10_000,
     });
-    closeMenu();
+    closeList();
     expect(
       screen.getByRole("button", { name: "Assignee: Someone in Jira" }),
     ).not.toBeNull();

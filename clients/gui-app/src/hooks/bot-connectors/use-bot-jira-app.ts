@@ -43,6 +43,11 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useOpenLink } from "@/lib/links/open-link";
 import { isMobileApp } from "@/lib/mobile-app";
 import {
+  dismissJiraRemoval,
+  forgetJiraRemoval,
+  useJiraRemovalDismissed,
+} from "@/stores/task-bots/jira-removals-dismissed-store";
+import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
   isBotConnectorRead,
@@ -93,7 +98,10 @@ export interface BotJiraApp {
   /** Ends it, or cancels. Null when another write already holds the row. */
   readonly disconnect: (installKey: string) => Promise<boolean> | null;
   readonly openPage: (url: string) => void;
-  /** Forgets the trouble in this app. The server keeps its own. */
+  /**
+   * Forgets the trouble in this app. The server keeps its own; a removal in
+   * Jira stays forgotten on this device.
+   */
   readonly dismiss: () => void;
 }
 
@@ -350,6 +358,24 @@ function troubleOf(
   return last?.data?.refusal ?? null;
 }
 
+/**
+ * The answer with a removal the person dismissed taken out, so that what fails
+ * afterwards is still said. An answer of another kind ends the dismissal.
+ */
+function useAnswerWithoutDismissedRemoval(
+  bot: ConnectorBotKey,
+  data: JiraAppState | undefined,
+): JiraAppState | undefined {
+  const dismissed = useJiraRemovalDismissed(bot);
+  const removed = data?.state === "none" && data.refusal === "removed_in_jira";
+  const other = data !== undefined && data.state !== "unavailable" && !removed;
+  const { taskId, botOwnerKey, botChatId } = bot;
+  useEffect(() => {
+    if (other) forgetJiraRemoval({ taskId, botOwnerKey, botChatId });
+  }, [other, taskId, botOwnerKey, botChatId]);
+  return removed && dismissed ? { state: "none", refusal: null } : data;
+}
+
 /** Outside the installed apps a browser blocks a page that opens after a wait. */
 function useOpensAfterWait(): boolean {
   const runnerHost = use(RunnerHostContext);
@@ -398,11 +424,12 @@ export function useBotJiraApp(args: {
     );
   };
   const { data } = query;
+  const answer = useAnswerWithoutDismissedRemoval(bot, data);
   return {
     bot,
     query,
     writing: last?.status === "pending" ? last.variables.op : null,
-    trouble: troubleOf(data, last, failed, botKey),
+    trouble: troubleOf(answer, last, failed, botKey),
     pageNeedsPress:
       !opensAfterWait && data?.state === "install" && data.url !== openedUrl,
     connect: () => {
@@ -456,6 +483,10 @@ export function useBotJiraApp(args: {
       const cache = queryClient.getMutationCache();
       for (const mutation of cache.findAll({ mutationKey }))
         if (mutation.state.status !== "pending") cache.remove(mutation);
+      if (data?.state === "none" && data.refusal === "removed_in_jira") {
+        dismissJiraRemoval(bot);
+        return;
+      }
       queryClient.setQueryData<JiraAppState>(
         botConnectorQueryKeys.jiraApp(viewer, bot),
         (state) =>
