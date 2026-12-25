@@ -138,6 +138,7 @@ let active = buildWorld(initialScene);
 
 const base = new ConnectorPageRunner({
   localHost: null,
+  environments: [],
   onRequest: (request) => {
     const { pathname } = new URL(request.url);
     if (

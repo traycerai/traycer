@@ -28,6 +28,7 @@ import {
   DISABLED_SLACK,
   ENABLED_SLACK,
   NOT_CONNECTED_SLACK,
+  UNCONNECTED_GITHUB,
   binding,
   buttonOf,
   createServer,
@@ -935,6 +936,46 @@ describe("the bot settings dialog's Channels section", () => {
         },
       },
     ]);
+  });
+
+  it("puts a narrowed repository back when GitHub refuses it", async () => {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      descriptors: [
+        {
+          ...UNCONNECTED_GITHUB,
+          installs: [{ installKey: "G1", accountDisplayName: "acme-org" }],
+        },
+      ],
+      mentions: [{ provider: "github", state: "everywhere", scopes: [] }],
+      optionsByScopeKind: {
+        repo: [{ key: "repo:acme/two", label: "acme/two" }],
+      },
+      mentionsUpdateFailure: { kind: "not_found" },
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    const openGithub = async () => {
+      await user.click(
+        await within(dialog).findByRole("button", { name: "GitHub" }),
+      );
+      return screen.findByRole("dialog", { name: "GitHub" });
+    };
+    const menu = await openGithub();
+    await user.click(
+      await within(menu).findByRole("button", { name: "acme/two" }),
+    );
+    await screen.findByText("Couldn't save Channels.");
+    await writesSettled();
+    expect(opsOf(server, "mentions.update")).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    const reopened = await openGithub();
+    expect(
+      within(reopened)
+        .getByRole("button", { name: "acme/two" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
   });
 
   it("puts a rule back and says which field when a channel write fails", async () => {

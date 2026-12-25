@@ -7,7 +7,7 @@ import {
 } from "react";
 import { Bot, Pencil, Trash2 } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
+import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/gitlab/gitlab-channel-model";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { TriggerServiceMark } from "@/components/task-bots/bot-triggers/trigger-service-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";

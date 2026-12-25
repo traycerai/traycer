@@ -1,4 +1,8 @@
 import {
+  parseAddToBotLink,
+  type AddToBotLink,
+} from "@traycer-clients/shared/platform/add-to-bot-link";
+import {
   parseChatLink,
   type ChatLink,
 } from "@traycer-clients/shared/platform/chat-link";
@@ -45,7 +49,7 @@ const AUTH_CALLBACK_PATH = "auth/callback";
 export type AuthReturnSignalHandler = () => void;
 
 /** A link that opens a place in the app. */
-export type AppLink = ChatLink | ConnectorLink;
+export type AppLink = ChatLink | AddToBotLink;
 
 /**
  * Whether `uri` is a `traycer://auth/callback` deep link (ignoring any query).
@@ -107,12 +111,13 @@ export function connectorReturnScheme(): string | null {
  * The protocol registration is unchanged from the redirect era; only the
  * handler is demoted. A `traycer://auth/callback` deep link fires the
  * payload-free `AuthReturnSignalHandler` (focus + poll-nudge); it parses no
- * payload and drives no exchange. Connector returns and links to a place in
- * the app each use a separate handler.
+ * payload and drives no exchange. Connector returns, links that open a
+ * connector and links to a place in the app each use a separate handler.
  */
 export function registerDeepLinkHandling(
   handler: AuthReturnSignalHandler,
   onConnectorReturn: (delivery: ConnectorReturnDelivery) => void,
+  onConnectorLink: (link: ConnectorLink) => void,
   onAppLink: (link: AppLink) => void,
 ): void {
   if (process.defaultApp) {
@@ -133,13 +138,18 @@ export function registerDeepLinkHandling(
     }
     const link =
       parseChatLink(uri, PROTOCOL_SCHEME) ??
-      parseConnectorLink(uri, PROTOCOL_SCHEME);
+      parseAddToBotLink(uri, PROTOCOL_SCHEME);
     if (link !== null) {
       onAppLink(link);
       return;
     }
     const delivery = parseConnectorReturn(uri, connectorReturnScheme());
-    if (delivery !== null) onConnectorReturn(delivery);
+    if (delivery !== null) {
+      onConnectorReturn(delivery);
+      return;
+    }
+    const connectorLink = parseConnectorLink(uri, PROTOCOL_SCHEME);
+    if (connectorLink !== null) onConnectorLink(connectorLink);
   };
 
   app.on("open-url", (event, url) => {

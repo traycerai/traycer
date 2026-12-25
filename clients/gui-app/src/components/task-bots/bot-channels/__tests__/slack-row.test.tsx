@@ -534,6 +534,7 @@ describe("a Connect that needs Slack's own page", () => {
       key: "slack",
       name: "Slack",
       catalogueId: "slack",
+      bots: [],
       phase: 1,
       state,
       busy: false,

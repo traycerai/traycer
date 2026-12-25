@@ -122,6 +122,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       () => undefined,
       () => undefined,
       () => undefined,
+      () => undefined,
     );
     expect(electron.app.setAsDefaultProtocolClient).toHaveBeenCalled();
   });
@@ -130,7 +131,12 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
+    mod.registerDeepLinkHandling(
+      authReturn,
+      connectorReturn,
+      () => undefined,
+      () => undefined,
+    );
 
     fireOpenUrl("traycer://auth/callback");
 
@@ -143,7 +149,12 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
+    mod.registerDeepLinkHandling(
+      authReturn,
+      connectorReturn,
+      () => undefined,
+      () => undefined,
+    );
 
     fireOpenUrl(
       "traycer://auth/callback?code=recorded-fake-code&error=ignored",
@@ -161,6 +172,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       handler,
       () => undefined,
       () => undefined,
+      () => undefined,
     );
 
     fireOpenUrl("traycer://auth/callback/");
@@ -172,7 +184,12 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
+    mod.registerDeepLinkHandling(
+      authReturn,
+      connectorReturn,
+      () => undefined,
+      () => undefined,
+    );
 
     fireOpenUrl("traycer://session/fake");
     fireOpenUrl(
@@ -187,8 +204,14 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
+    const connectorLink = vi.fn();
     const appLink = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
+    mod.registerDeepLinkHandling(
+      authReturn,
+      connectorReturn,
+      connectorLink,
+      appLink,
+    );
 
     fireOpenUrl(fakeConnectorLink("traycer"));
     fireOpenUrl("traycer://connector/return#malformed-fake-return");
@@ -206,7 +229,12 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
+    mod.registerDeepLinkHandling(
+      authReturn,
+      connectorReturn,
+      () => undefined,
+      () => undefined,
+    );
     const secondInstance = appListeners.get("second-instance");
 
     secondInstance?.({}, [
@@ -220,6 +248,35 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       receipt: "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
     });
     expect(connectorReturn).toHaveBeenCalledTimes(1);
+  });
+
+  it("delivers a link to a connector to its handler and no other", async () => {
+    const mod = await import("../deep-link");
+    const authReturn = vi.fn();
+    const connectorReturn = vi.fn();
+    const connectorLink = vi.fn();
+    const appLink = vi.fn();
+    mod.registerDeepLinkHandling(
+      authReturn,
+      connectorReturn,
+      connectorLink,
+      appLink,
+    );
+
+    fireOpenUrl(
+      "traycer://settings/connectors/gitlab?environment=env-a&press=a1b2",
+    );
+    fireOpenUrl("traycer-dev://settings/connectors/gitlab");
+    fireOpenUrl("traycer://auth/callback");
+    fireOpenUrl(fakeConnectorLink("traycer"));
+
+    expect(connectorLink).toHaveBeenCalledExactlyOnceWith({
+      catalogueId: "gitlab",
+      environmentId: "env-a",
+    });
+    expect(authReturn).toHaveBeenCalledTimes(1);
+    expect(connectorReturn).toHaveBeenCalledTimes(1);
+    expect(appLink).not.toHaveBeenCalled();
   });
 
   describe.each(APP_LINKS)("$name", ({ url, link }) => {
@@ -240,8 +297,14 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       const mod = await import("../deep-link");
       const authReturn = vi.fn();
       const connectorReturn = vi.fn();
+      const connectorLink = vi.fn();
       const appLink = vi.fn();
-      mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
+      mod.registerDeepLinkHandling(
+        authReturn,
+        connectorReturn,
+        connectorLink,
+        appLink,
+      );
 
       deliver(url);
 
@@ -254,11 +317,17 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       const mod = await import("../deep-link");
       const authReturn = vi.fn();
       const connectorReturn = vi.fn();
+      const connectorLink = vi.fn();
       const appLink = vi.fn();
       const argv = process.argv;
       process.argv = [...argv, url];
       try {
-        mod.registerDeepLinkHandling(authReturn, connectorReturn, appLink);
+        mod.registerDeepLinkHandling(
+          authReturn,
+          connectorReturn,
+          connectorLink,
+          appLink,
+        );
         // The start's argv is read once the app is ready.
         await Promise.resolve();
       } finally {
@@ -275,14 +344,21 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
+    const connectorLink = vi.fn();
     const chatLink = vi.fn();
-    mod.registerDeepLinkHandling(authReturn, connectorReturn, chatLink);
+    mod.registerDeepLinkHandling(
+      authReturn,
+      connectorReturn,
+      connectorLink,
+      chatLink,
+    );
 
     fireOpenUrl(`${chatLinkUrl("traycer")}/`);
     fireOpenUrl("traycer://open/not-a-task/not-a-bot/not-a-chat");
 
     expect(authReturn).not.toHaveBeenCalled();
     expect(connectorReturn).not.toHaveBeenCalled();
+    expect(connectorLink).not.toHaveBeenCalled();
     expect(chatLink).not.toHaveBeenCalled();
 
     fireOpenUrl("traycer://auth/callback");
@@ -309,6 +385,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const logger = await import("electron-log");
     const mod = await import("../deep-link");
     mod.registerDeepLinkHandling(
+      () => undefined,
       () => undefined,
       () => undefined,
       () => undefined,
@@ -346,7 +423,12 @@ describe("registerDeepLinkHandling under a dev-desktop slot", () => {
     const connectorReturn = vi.fn();
     const scheme = mod.connectorReturnScheme();
     if (scheme === null) throw new Error("registered dev slot scheme missing");
-    mod.registerDeepLinkHandling(authReturn, connectorReturn, () => undefined);
+    mod.registerDeepLinkHandling(
+      authReturn,
+      connectorReturn,
+      () => undefined,
+      () => undefined,
+    );
 
     expect(scheme.slice("traycer-dev-".length)).toHaveLength(64);
     expect(scheme.endsWith("-")).toBe(true);

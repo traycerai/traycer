@@ -188,6 +188,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  gitlab: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "gitlab",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   chatServices: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -304,8 +313,7 @@ export function isGitlabProjectRead(queryKey: readonly unknown[]): boolean {
   const [area, kind] = queryKey;
   return (
     area === "bot-connector-settings" &&
-    (kind === "mentions" ||
-      (kind === "options" && queryKey.at(-3) === "gitlab"))
+    (kind === "gitlab" || (kind === "options" && queryKey.at(-3) === "gitlab"))
   );
 }
 
@@ -354,6 +362,7 @@ export const botConnectorMutationKeys = {
     ] as const,
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
+  addToGitlab: () => ["bot-connector-settings.addToGitlab"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
   writeSlackApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
@@ -389,6 +398,11 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.standing",
       hashAppQueryKey(botConnectorQueryKeys.standing(scope, bot)),
+    ] as const,
+  writeGitlab: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.gitlab",
+      hashAppQueryKey(botConnectorQueryKeys.gitlab(scope, bot)),
     ] as const,
   savePlaceLevel: (
     scope: BotConnectorReadScope,

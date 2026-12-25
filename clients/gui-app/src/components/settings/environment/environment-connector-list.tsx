@@ -389,6 +389,7 @@ function standingRank(
     slack.request !== null ||
     standing === "unfinished" ||
     standing === "lost" ||
+    standing === "ended" ||
     connectorApprovalEnded(service)
   )
     return NEEDS_THE_PERSON;

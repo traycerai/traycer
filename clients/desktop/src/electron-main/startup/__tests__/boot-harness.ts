@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { AppLink } from "../../auth/deep-link";
 import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-lifecycle-types";
@@ -61,6 +62,10 @@ const shell = vi.hoisted(() => ({
   stopRequests: [] as unknown[],
   launchAppLink: null as AppLink | null,
   appLinkHandler: null as ((link: AppLink) => void) | null,
+  launchConnectorLink: null as ConnectorLink | null,
+  connectorLinkHandler: null as ((link: ConnectorLink) => void) | null,
+  // What the main process answers a window's `sendSync` with.
+  syncListeners: new Map<string, (event: unknown) => void>(),
   modeWrites: [] as unknown[],
   serviceRefreshes: 0,
   soundtrackFinishes: 0,
@@ -132,8 +137,12 @@ vi.mock("electron", () => ({
     removeHandler: (channel: string) => {
       shell.ipcHandlers.delete(channel);
     },
-    on: () => undefined,
-    removeListener: () => undefined,
+    on: (channel: string, listener: (event: unknown) => void) => {
+      shell.syncListeners.set(channel, listener);
+    },
+    removeListener: (channel: string) => {
+      shell.syncListeners.delete(channel);
+    },
   },
   BrowserWindow: {
     fromWebContents: () => null,
@@ -188,13 +197,17 @@ vi.mock("../../app/jumplist-commands", () => ({
 }));
 vi.mock("../../auth/deep-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auth/deep-link")>()),
-  // Keeps the app link handler the boot registers, and hands it the link that
+  // Keeps the link handlers the boot registers, and hands each the link that
   // started the app, as the real registration does.
   registerDeepLinkHandling: (
     _onAuthReturn: unknown,
     _onConnectorReturn: unknown,
+    onConnectorLink: (link: ConnectorLink) => void,
     onAppLink: (link: AppLink) => void,
   ) => {
+    shell.connectorLinkHandler = onConnectorLink;
+    if (shell.launchConnectorLink !== null)
+      onConnectorLink(shell.launchConnectorLink);
     shell.appLinkHandler = onAppLink;
     if (shell.launchAppLink !== null) onAppLink(shell.launchAppLink);
   },
@@ -835,6 +848,9 @@ export function useBootHarness(): void {
     shell.pageLoad = null;
     shell.launchAppLink = null;
     shell.appLinkHandler = null;
+    shell.launchConnectorLink = null;
+    shell.connectorLinkHandler = null;
+    shell.syncListeners.clear();
   });
 
   afterEach(() => {

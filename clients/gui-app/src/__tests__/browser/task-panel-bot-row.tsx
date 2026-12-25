@@ -39,7 +39,6 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   ConnectorChatMention,
-  ConnectorGitlabConnected,
   ConnectorMentionChoice,
   ConnectorMentionNameResponse,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -87,6 +86,9 @@ import {
 import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
 import { createPageQueryClient } from "./page-query-client";
 import { signInTriggerRunner, triggerFormWorld } from "./trigger-form-world";
+import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
+import { gitlabConnectRunner } from "./bot-gitlab-connect";
+import { BotGitlabWorld, gitlabSceneSchema } from "./bot-gitlab-world";
 
 /**
  * THE TASK PANEL'S BOT ROW, in real Chrome with real mouse and keyboard input.
@@ -155,6 +157,12 @@ const UNCHECKED_THREAD_ID = "bot-row-thread-unchecked";
 const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
 const PARAMS = new URLSearchParams(window.location.search);
 const SETTINGS_MENTIONS = PARAMS.get("settings-mentions");
+/** `&settings-gitlab=<scene>` answers the settings from a {@link BotGitlabWorld}. */
+const SETTINGS_GITLAB = PARAMS.get("settings-gitlab");
+/** `&settings-bot-name=<name>` names the bot whose settings are opened. */
+const SETTINGS_BOT_NAME = PARAMS.get("settings-bot-name") ?? "Release helper";
+/** Settings that draw bots' looks ask for bots that have one. */
+const BOTS_HAVE_LOOKS = SETTINGS_MENTIONS !== null || SETTINGS_GITLAB !== null;
 const OWNER_ID = "bot-row-owner";
 const NOW = Date.now();
 /** The signed-in person: a thread row is under Mine only for the person who started it. */
@@ -184,8 +192,7 @@ function threadRow(
     parentKind: threadOf === null ? "none" : "chat",
     threadOf,
     chatKind: null,
-    appearance:
-      SETTINGS_MENTIONS === null ? undefined : { mark: null, color: null },
+    appearance: BOTS_HAVE_LOOKS ? { mark: null, color: null } : undefined,
     createdAt: NOW - 60_000,
     updatedAt: NOW - 60_000,
     archivedAt: null,
@@ -208,7 +215,7 @@ const REST: TaskBotState = {
 
 const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
-    chat: botRow(IDLE_BOT_ID, "Release helper"),
+    chat: botRow(IDLE_BOT_ID, SETTINGS_BOT_NAME),
     state: REST,
     threads: [],
     archivedThreadIds: [],
@@ -606,9 +613,14 @@ const INDICATORS = {
 };
 
 const queryClient = createPageQueryClient();
-const runnerHost = PARAMS.has("settings-triggers")
-  ? signInTriggerRunner(HOST_ID)
-  : createFixtureRunnerHost();
+// Nothing is connected in the `off` scene, so its Connect is the real one.
+const CONNECT_RUNNER =
+  SETTINGS_GITLAB === "off" ? gitlabConnectRunner(HOST_ID) : null;
+const runnerHost =
+  CONNECT_RUNNER ??
+  (PARAMS.has("settings-triggers")
+    ? signInTriggerRunner(HOST_ID)
+    : createFixtureRunnerHost());
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-row",
   extra: {
@@ -678,8 +690,7 @@ function labelledBot(id: string): ChatProjection {
     hostId: HOST_ID,
     userId: OWNER_ID,
     chatKind: "bot",
-    appearance:
-      SETTINGS_MENTIONS === null ? undefined : { mark: null, color: null },
+    appearance: BOTS_HAVE_LOOKS ? { mark: null, color: null } : undefined,
   });
 }
 
@@ -897,7 +908,6 @@ const SETTINGS_NAME_TAKEN = PARAMS.has("settings-name-taken");
 const SETTINGS_NAME_UPDATE_TAKEN = PARAMS.has("settings-name-update-taken");
 const SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
 const LINEAR_INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
-const GITLAB_INSTALL_KEY = "33333333-3333-4333-8333-333333333333";
 const CONNECTOR_STAMP = "2026-12-12T08:30:00.000Z";
 const MENTION_NAME: ConnectorMentionNameResponse = {
   mentionName: "Release helper 2",
@@ -936,42 +946,6 @@ const LINEAR_MENTION: ConnectorMentionChoice = {
       workspaceKey: MENTION_NAME.workspaceKey,
       workspaceLabel: MENTION_NAME.workspaceLabel,
       followsDisplayName: MENTION_NAME.followsDisplayName,
-    },
-  ],
-};
-const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
-  provider: "gitlab",
-  bindingSchema: {
-    triggers: [],
-    scopeKinds: ["project"],
-    mentionScope: {
-      key: "all",
-      label: "All connected projects",
-      narrowKind: "project",
-    },
-  },
-  installs: [{ installKey: GITLAB_INSTALL_KEY, accountDisplayName: "Acme" }],
-};
-const GITLAB_MENTION: ConnectorMentionChoice = {
-  provider: "gitlab",
-  state: "everywhere",
-  scopes: [],
-  names: [
-    {
-      installKey: GITLAB_INSTALL_KEY,
-      scopeKey: "project:1",
-      mentionName: "Release helper 2",
-      workspaceKey: "b".repeat(64),
-      workspaceLabel: "Workspace One",
-      followsDisplayName: false,
-    },
-    {
-      installKey: GITLAB_INSTALL_KEY,
-      scopeKey: "project:2",
-      mentionName: "Release helper 2",
-      workspaceKey: "c".repeat(64),
-      workspaceLabel: "Workspace Two",
-      followsDisplayName: false,
     },
   ],
 };
@@ -1181,20 +1155,6 @@ const EVERY_CHAT_MENTION: ConnectorChatMention[] = (
     },
   ],
 }));
-const EVERY_GITLAB_PROJECT: ConnectorGitlabConnected[] = [
-  {
-    installKey: GITLAB_INSTALL_KEY,
-    scopeKey: "project:2",
-    label: "acme/website",
-    state: "setting-up",
-  },
-  {
-    installKey: GITLAB_INSTALL_KEY,
-    scopeKey: "project:3",
-    label: "acme/legacy",
-    state: "plan",
-  },
-];
 const EVERY_DESCRIPTOR: ConnectorTriggerDescriptor[] = [
   {
     ...LINEAR_DESCRIPTOR,
@@ -1209,7 +1169,6 @@ const EVERY_DESCRIPTOR: ConnectorTriggerDescriptor[] = [
     },
   },
   { ...LINEAR_DESCRIPTOR, installs: [] },
-  GITLAB_DESCRIPTOR,
   { ...LINEAR_DESCRIPTOR, provider: "jira" },
 ];
 const EVERY_MENTION: ConnectorMentionChoice[] = [
@@ -1222,7 +1181,6 @@ const EVERY_MENTION: ConnectorMentionChoice[] = [
       { installKey: LINEAR_INSTALL_KEY, scopeKey: "channel:C2" },
     ],
   },
-  GITLAB_MENTION,
   { ...LINEAR_MENTION, provider: "jira", state: "removed", names: [] },
 ];
 const TEAMS_DISABLED: ConnectedBotChannel = {
@@ -1294,6 +1252,14 @@ let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
 /** `&settings-slow-writes` holds each channel write until the probe lets it go. */
 const SETTINGS_SLOW_WRITES = PARAMS.has("settings-slow-writes");
 const heldWrites: Array<() => void> = [];
+const GITLAB_WORLD =
+  SETTINGS_GITLAB === null
+    ? null
+    : new BotGitlabWorld(gitlabSceneSchema.parse(SETTINGS_GITLAB), {
+        taskId: EPIC_ID,
+        botOwnerKey: OWNER_ID,
+        botChatId: IDLE_BOT_ID,
+      });
 
 type MentionFixtureRequest = Extract<
   BotConnectorSettingsRequest,
@@ -1313,17 +1279,14 @@ function connectorMentionAnswer(
   switch (request.op) {
     case "mentions.list": {
       let mentions: ConnectorMentionChoice[] = [];
-      if (SETTINGS_MENTIONS === "gitlab") mentions = [GITLAB_MENTION];
-      else if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
+      if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
       if (EVERY_SERVICE) mentions = EVERY_MENTION;
       return {
         kind: "ok",
         answer: {
           op: request.op,
           mentions,
-          gitlabProjects: null,
           chatMentions: EVERY_SERVICE ? EVERY_CHAT_MENTION : null,
-          gitlabConnected: EVERY_SERVICE ? EVERY_GITLAB_PROJECT : null,
         },
       };
     }
@@ -1332,28 +1295,11 @@ function connectorMentionAnswer(
         kind: "ok",
         answer: { op: request.op, mention: LINEAR_MENTION },
       };
-    case "mention-name.get": {
-      let name = MENTION_NAME;
-      if (request.query.provider === "gitlab") {
-        name = {
-          ...MENTION_NAME,
-          workspaceLabel: "Workspace One",
-          workspaceKey: "b".repeat(64),
-          mentionName: "Release helper 2",
-          followsDisplayName: false,
-        };
-        if (request.query.scopeKey === "project:2") {
-          name = {
-            ...MENTION_NAME,
-            workspaceLabel: "Workspace Two",
-            workspaceKey: "c".repeat(64),
-            mentionName: "Release helper 2",
-            followsDisplayName: false,
-          };
-        }
-      }
-      return { kind: "ok", answer: { op: request.op, name } };
-    }
+    case "mention-name.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, name: MENTION_NAME },
+      };
     case "mention-name.check":
       if (SETTINGS_NAME_TAKEN) return { kind: "mention_taken" };
       return { kind: "ok", answer: { op: request.op, available: true } };
@@ -1381,15 +1327,6 @@ function connectorDescriptorAnswer(
       },
     };
   if (SETTINGS_MENTIONS === null) return { kind: "not_found" };
-  if (SETTINGS_MENTIONS === "gitlab") {
-    return {
-      kind: "ok",
-      answer: {
-        op: request.op,
-        descriptors: { providers: [GITLAB_DESCRIPTOR] },
-      },
-    };
-  }
   return {
     kind: "ok",
     answer: { op: request.op, descriptors: { providers: [LINEAR_DESCRIPTOR] } },
@@ -1511,7 +1448,7 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     connectorOperations.push(request.op);
     const sentry = TRIGGER_WORLD?.answer(request) ?? null;
     if (sentry !== null) return sentry;
-    const answer = connectorAnswer(request);
+    const answer = GITLAB_WORLD?.respond(request) ?? connectorAnswer(request);
     if (SETTINGS_SLOW_WRITES && request.op === "channels.update") {
       return new Promise((resolve) => {
         heldWrites.push(() => resolve(answer));
@@ -1536,6 +1473,7 @@ if (WITH_SETTINGS_DIALOG && SETTINGS_TRIGGERS === null) {
     contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
   });
 }
+await CONNECT_RUNNER?.signInFixture();
 
 const SETTINGS_THREAD_ID = "bot-row-idle-thread";
 const SETTINGS_BOT_DESCRIPTION =
@@ -1557,6 +1495,12 @@ if (WITH_SETTINGS_DIALOG) {
     createdAt: NOW,
     updatedAt: NOW,
   });
+  const workerTitle = (() => {
+    if (SETTINGS_LISTENING === "long")
+      return "Payments and billing alerts, first look";
+    if (SETTINGS_GITLAB !== null) return "Pipeline watch";
+    return null;
+  })();
   SESSION.store.setState((state) => ({
     chats: {
       allIds: [...state.chats.allIds, SETTINGS_THREAD_ID, SETTINGS_WORKER_ID],
@@ -1564,6 +1508,7 @@ if (WITH_SETTINGS_DIALOG) {
         ...state.chats.byId,
         [IDLE_BOT_ID]: {
           ...state.chats.byId[IDLE_BOT_ID],
+          title: SETTINGS_BOT_NAME,
           description: SETTINGS_BOT_DESCRIPTION,
         },
         [SETTINGS_THREAD_ID]: chatProjection(SETTINGS_THREAD_ID, {
@@ -1577,10 +1522,7 @@ if (WITH_SETTINGS_DIALOG) {
           hostId: HOST_ID,
           userId: OWNER_ID,
           parentId: SETTINGS_THREAD_ID,
-          title:
-            SETTINGS_LISTENING === "long"
-              ? "Payments and billing alerts, first look"
-              : "Notes worker",
+          title: workerTitle ?? "Notes worker",
         }),
       },
     },
@@ -1619,6 +1561,9 @@ recordNegotiatedHostManifest(HOST_ID, {
         "epic.renameChat": { major: 1, minor: 1 },
       }
     : {}),
+  ...(CONNECT_RUNNER === null
+    ? {}
+    : { "environment.status": { major: 1, minor: 4 } }),
 });
 const TASK_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 if (SURFACE === "menu") {
@@ -1789,6 +1734,7 @@ export function BotRowFixture(): ReactNode {
               </NotificationIndicatorsProvider>
             </div>
           </TaskPanelDrawerContext>
+          {CONNECT_RUNNER === null ? null : <UnifiedConnectorConnectMount />}
           {WITH_SETTINGS_DIALOG ? (
             <EpicViewTabContext value={VIEW_TAB_ID}>
               <BotConnectorSettingsClientContext value={CONNECTOR_CLIENT}>

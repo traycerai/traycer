@@ -65,10 +65,14 @@ import {
   ChannelTitle,
   TypedText,
   type ChannelRowMenu,
+  type ChannelService,
 } from "./channel-row";
 import { MentionDetails, MentionPanel } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
 import type { MentionProvider, MentionService } from "./mention-model";
+import { GitlabRow } from "./gitlab/gitlab-channel";
+import { hasGitlabRow, isGitlabUnsettled } from "./gitlab/gitlab-channel-model";
+import type { GitlabChannel } from "./gitlab/use-gitlab-channel";
 import { ChannelSubmenu } from "./channel-submenu";
 import { AddServices, type AddableService } from "./add-services";
 import { ServiceRow } from "./service-row";
@@ -485,6 +489,7 @@ function ChannelSheet(props: {
 interface ChannelSectionProps {
   /** The bot's own app in Slack. */
   readonly slack: SlackRow;
+  readonly gitlab: GitlabChannel;
   readonly mentions: BotMentionsForm;
   readonly profile?: string;
   readonly sandboxRemoved?: boolean;
@@ -535,7 +540,8 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     mentions.services.length > 0 ||
     mentions.unavailable ||
     mentions.failed ||
-    mentions.pending;
+    mentions.pending ||
+    props.gitlab.view.kind !== "none";
   if (!mentionPart && (chats === null || offersNothing(form)))
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
@@ -611,7 +617,7 @@ function ownSlackShown(
 }
 
 interface ListedService {
-  readonly provider: BotChannelProvider | MentionProvider;
+  readonly provider: ChannelService;
   readonly row: ReactNode;
 }
 
@@ -622,7 +628,7 @@ function ChannelList(
     readonly chatsRead: boolean;
   },
 ): ReactNode {
-  const { form, slack, channels, mentions, chatsRead } = props;
+  const { form, slack, gitlab, channels, mentions, chatsRead } = props;
   const { panel } = form;
   useSlackAppArrivalRefresh(form.slackApp);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -793,11 +799,22 @@ function ChannelList(
       ),
     };
   }
+  function onGitlab(): ListedService | AddableService | null {
+    const { view, add } = gitlab;
+    if (view.kind === "tile")
+      return addable("gitlab", add === null, () => add?.());
+    if (!hasGitlabRow(view)) return null;
+    return {
+      provider: "gitlab",
+      row: <GitlabRow channel={gitlab} name={props.profile ?? ""} />,
+    };
+  }
   const own = ownSlack();
   const services = [
     own,
     ...channels.map(chatRow),
     ...mentions.services.map(mentionRow),
+    onGitlab(),
   ].filter((service) => service !== null);
   const rows = services
     .filter((service) => "row" in service)
@@ -818,7 +835,11 @@ function ChannelList(
         sandboxRemoved={sandboxRemoved}
       />
       <AddServices
-        services={services.filter((service) => "onPress" in service)}
+        services={
+          isGitlabUnsettled(gitlab.view)
+            ? []
+            : services.filter((service) => "onPress" in service)
+        }
         inChatService={
           (own !== null && "row" in own) || inChatService(channels, mentions)
         }

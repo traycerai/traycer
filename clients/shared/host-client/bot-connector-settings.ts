@@ -110,12 +110,21 @@ import {
   connectorMentionsResponseSchema,
   connectorMentionUpdateSchema,
   type ConnectorChatMention,
-  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
-  type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
+import {
+  GITLAB_NAME_INVALID,
+  GITLAB_UNAVAILABLE,
+  gitlabBotAddSchema,
+  gitlabBotMentionsSchema,
+  gitlabBotQuerySchema,
+  gitlabBotRenameSchema,
+  gitlabBotResponseReaderSchema,
+  gitlabNameTakenSchema,
+  type GitlabBotResponse,
+} from "@traycer/protocol/environment/gitlab-bots";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import {
   CAPABILITIES_HEADER,
@@ -324,6 +333,17 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     op: z.literal("descriptors.list"),
     bot: connectorBotKeySchema,
   }),
+  z.strictObject({ op: z.literal("gitlab.get"), bot: gitlabBotQuerySchema }),
+  z.strictObject({ op: z.literal("gitlab.add"), write: gitlabBotAddSchema }),
+  z.strictObject({
+    op: z.literal("gitlab.rename"),
+    write: gitlabBotRenameSchema,
+  }),
+  z.strictObject({
+    op: z.literal("gitlab.mentions"),
+    write: gitlabBotMentionsSchema,
+  }),
+  z.strictObject({ op: z.literal("gitlab.remove"), bot: gitlabBotQuerySchema }),
   z.strictObject({
     op: z.literal("webhook.get"),
     bot: connectorBotKeySchema,
@@ -443,12 +463,8 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "mentions.list";
       readonly mentions: readonly ConnectorMentionChoice[];
-      /** Null when this server cannot connect a project from here. */
-      readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
       /** Null when this server's bots do not answer by name in chat. */
       readonly chatMentions: readonly ConnectorChatMention[] | null;
-      /** Null when this server does not list the connected projects. */
-      readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
     }
   | {
       readonly op: "mentions.update";
@@ -504,6 +520,11 @@ export type BotConnectorSettingsAnswer =
       readonly op: "descriptors.list";
       readonly descriptors: ConnectorTriggerDescriptors;
     }
+  | { readonly op: "gitlab.get"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.add"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.rename"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.mentions"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.remove"; readonly gitlab: GitlabBotResponse }
   | { readonly op: "webhook.get"; readonly webhook: BotWebhook | null }
   | { readonly op: "webhook.create"; readonly webhook: IssuedBotWebhook }
   | { readonly op: "webhook.remove" };
@@ -525,6 +546,9 @@ export type BotConnectorSettingsAnswer =
  *                         accepts, or too large (400, 413 on a picture call).
  *  - `unsupported`      — an older server, which holds one audience for the
  *                         whole bot and none for a service (400 on that read).
+ *  - `gitlab_name_taken`   — somebody on GitLab has `username` (409).
+ *  - `gitlab_name_invalid` — GitLab takes this name from nobody (422).
+ *  - `gitlab_unavailable`  — GitLab didn't answer (503). Retryable.
  *  - `unavailable`      — transport, timeout, 5xx, or an answer this build
  *                         cannot read. Retryable.
  */
@@ -539,6 +563,9 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "not_connected" }
   | { readonly kind: "invalid" }
   | { readonly kind: "unsupported" }
+  | { readonly kind: "gitlab_name_taken"; readonly username: string }
+  | { readonly kind: "gitlab_name_invalid" }
+  | { readonly kind: "gitlab_unavailable" }
   | { readonly kind: "unavailable" };
 
 export type BotConnectorSettingsResult =
@@ -891,6 +918,33 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
+    case "gitlab.get":
+    case "gitlab.remove":
+      return {
+        root: "connector-bindings",
+        method: request.op === "gitlab.get" ? "GET" : "DELETE",
+        path: "gitlab",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "gitlab.add":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "gitlab",
+        query: null,
+        body: request.write,
+      };
+    case "gitlab.rename":
+    case "gitlab.mentions":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path:
+          request.op === "gitlab.rename" ? "gitlab/name" : "gitlab/mentions",
+        query: null,
+        body: request.write,
+      };
     case "webhook.get":
       return {
         root: "connector-bindings",
@@ -1107,16 +1161,13 @@ function answerOf(
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
-      const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
-        parsed.data;
+      const { mentions, chatMentions } = parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
         ? {
             op: request.op,
             mentions,
-            gitlabProjects: gitlabProjects ?? null,
             chatMentions: chatMentions ?? null,
-            gitlabConnected: gitlabConnected ?? null,
           }
         : null;
     }
@@ -1198,6 +1249,14 @@ function answerOf(
         ? { op: request.op, descriptors: parsed.data }
         : null;
     }
+    case "gitlab.get":
+    case "gitlab.add":
+    case "gitlab.rename":
+    case "gitlab.mentions":
+    case "gitlab.remove": {
+      const parsed = gitlabBotResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, gitlab: parsed.data } : null;
+    }
     case "webhook.get": {
       const parsed = botWebhookReadReaderSchema.safeParse(body);
       if (!parsed.success) return null;
@@ -1257,6 +1316,19 @@ function conflictOf(
     )
       return { kind: "stale" };
   }
+  if (request.op === "gitlab.rename") {
+    const taken = gitlabNameTakenSchema.safeParse(body);
+    if (taken.success)
+      return {
+        kind: "gitlab_name_taken",
+        username: taken.data.details.username,
+      };
+    if (
+      z.object({ code: z.literal(CONNECTOR_MENTION_STALE) }).safeParse(body)
+        .success
+    )
+      return { kind: "stale" };
+  }
   if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
   if (request.op === "places.update") {
     const refused = connectorPlaceRefusalBodySchema.safeParse(body);
@@ -1275,6 +1347,23 @@ function conflictOf(
     return { kind: "channel_refused", code: refusal.data.code };
   }
   return { kind: "unavailable" };
+}
+
+const gitlabFailureBodySchema = z.object({
+  code: z.enum([GITLAB_NAME_INVALID, GITLAB_UNAVAILABLE]),
+});
+
+function gitlabFailureOf(
+  status: number,
+  body: unknown,
+): BotConnectorSettingsFailure | null {
+  const parsed = gitlabFailureBodySchema.safeParse(body);
+  if (!parsed.success) return null;
+  if (status === 422 && parsed.data.code === GITLAB_NAME_INVALID)
+    return { kind: "gitlab_name_invalid" };
+  return status === 503 && parsed.data.code === GITLAB_UNAVAILABLE
+    ? { kind: "gitlab_unavailable" }
+    : null;
 }
 
 function isPictureCall(request: BotConnectorSettingsRequest): boolean {
@@ -1302,7 +1391,7 @@ function failureOf(
     case 409:
       return conflictOf(request, body);
     default:
-      return { kind: "unavailable" };
+      return gitlabFailureOf(status, body) ?? { kind: "unavailable" };
   }
 }
 

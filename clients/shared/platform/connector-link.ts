@@ -1,34 +1,28 @@
-import { z } from "zod";
-import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-
-/** The connector that an "Add to a bot" link of the dashboard names. */
-export const connectorLinkSchema = lazySchema(() =>
-  z.strictObject({
-    kind: z.literal("connectorLink"),
-    environmentId: z.string().regex(/^env_[0-9A-HJKMNP-TV-Z]{26}$/),
-    catalogueId: z.string().regex(/^[a-z0-9-]{1,64}$/),
-  }),
-);
-export type ConnectorLink = z.infer<typeof connectorLinkSchema>;
+/** A link that opens a connector in Settings ▸ Connectors. */
+export interface ConnectorLink {
+  /** The service as the catalogue names it, such as `gitlab`. */
+  readonly catalogueId: string;
+  /** Null: the environment the app has open. */
+  readonly environmentId: string | null;
+}
 
 /**
- * Reads `<scheme>://connector/open?environment=<id>&service=<id>`, and nothing
- * else.
+ * Reads `<scheme>://settings/connectors/<service>`, with `?environment=<id>`
+ * where the link is about one. Anybody can send the app a link, so it only ever
+ * opens a page: nothing changes without a press there. The sender adds
+ * `press=<random>` anew at each press, which tells a new press from a link the
+ * OS announces again. It is no part of what the link says.
  */
 export function parseConnectorLink(
   url: string,
-  scheme: string,
+  scheme: string | null,
 ): ConnectorLink | null {
-  // Compare the original text, as `parseChatLink` does.
-  const prefix = `${scheme}://connector/open?environment=`;
-  if (!url.startsWith(prefix)) return null;
-  const ids = url.slice(prefix.length).split("&service=");
-  if (ids.length !== 2) return null;
-  const [environmentId, catalogueId] = ids;
-  const link = connectorLinkSchema.safeParse({
-    kind: "connectorLink",
-    environmentId,
-    catalogueId,
-  });
-  return link.success ? link.data : null;
+  const prefix = `${scheme}://settings/connectors/`;
+  if (scheme === null || !url.startsWith(prefix)) return null;
+  const [catalogueId, query] = url.slice(prefix.length).split("?", 2);
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(catalogueId)) return null;
+  const environmentId = new URLSearchParams(query ?? "").get("environment");
+  if (environmentId !== null && !/^[A-Za-z0-9_-]{1,128}$/.test(environmentId))
+    return null;
+  return { catalogueId, environmentId };
 }

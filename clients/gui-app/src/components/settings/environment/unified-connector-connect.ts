@@ -61,6 +61,7 @@ export async function connectUnifiedConnectorService(
               // It is still connected, so only a Reconnect starts anything.
               reconnect: connectorApprovalEnded(input.row),
             },
+      ...input.forBot,
       name,
       current: input.current,
       lifetime: input.lifetime,

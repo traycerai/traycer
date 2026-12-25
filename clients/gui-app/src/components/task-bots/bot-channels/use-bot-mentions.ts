@@ -1,7 +1,6 @@
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
@@ -21,6 +20,8 @@ import {
   type BotRename,
 } from "@/stores/task-bots/bot-rename-store";
 import {
+  mentionListing,
+  mentionProviderOf,
   mentionServices,
   mentionWrite,
   nameFollowsTitle,
@@ -106,7 +107,7 @@ function useMentionReads(bot: ConnectorBotKey) {
     descriptors.data?.providers.some(
       (row) =>
         row.bindingSchema.mentionScope !== undefined &&
-        connectorMentionProviderSchema.safeParse(row.provider).success,
+        mentionProviderOf(row.provider) !== null,
     ) === true;
   const mentions = useQuery(
     queryOptions({
@@ -115,9 +116,9 @@ function useMentionReads(bot: ConnectorBotKey) {
       enabled: viewer.ready && supported,
       retry: retryBotConnectorRead,
       queryFn: async (): Promise<MentionListing> => {
-        const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
-          await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
-        return { mentions, gitlabProjects, chatMentions, gitlabConnected };
+        return mentionListing(
+          await sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
+        );
       },
     }),
   );
@@ -370,22 +371,11 @@ export function useBotMentions(
             }
           }),
         );
-        // A GitLab write can connect a project or release one.
-        const gitlab = draft.changes.get("gitlab");
         await Promise.all([
           refreshMentions(),
           refreshBotConnectorReads(client, {
             queryKey: botConnectorQueryKeys.bindings(viewer, bot),
           }),
-          gitlab === undefined
-            ? undefined
-            : refreshBotConnectorReads(client, {
-                queryKey: botConnectorQueryKeys.options(viewer, bot, {
-                  provider: "gitlab",
-                  installKey: gitlab.installKey,
-                  scopeKind: "mention-project",
-                }),
-              }),
         ]);
         // Landed or not, each row now shows what is stored.
         update((current) => {

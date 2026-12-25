@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import { MobileChatLinks } from "../src/chat-links";
+import { MobileConnectorLinks } from "../src/connector-links";
 import {
   MobileLinkLoginDeepLinks,
   type AppPluginSlice,
@@ -41,6 +42,7 @@ async function loadPage(launchUrl: string | undefined) {
   deepLinks.onLinkLoginCode((delivery) => signInCodes.push(delivery.code));
   deepLinks.start(
     null,
+    new MobileConnectorLinks("traycer"),
     new MobileChatLinks("traycer", (link) => opened.push(link)),
   );
   await launchRead;

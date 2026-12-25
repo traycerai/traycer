@@ -143,6 +143,7 @@ class TriggerRunner extends ConnectorPageRunner {
         displayName: "This computer",
         availability: "available",
       },
+      environments: [],
       onRequest: ({ url }) =>
         new URL(url).pathname.endsWith("/connector-services")
           ? { status: 200, text: JSON.stringify(CONNECTOR_SERVICES) }

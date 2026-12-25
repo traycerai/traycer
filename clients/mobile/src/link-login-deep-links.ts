@@ -6,8 +6,8 @@
  * launches that predate the listener. Capacitor can report a launch through
  * both paths and return it again when the WebView is recreated.
  *
- * Connector returns and chat links share this one launch read and have their
- * own brokers.
+ * Connector returns, links that open a connector and chat links share this one
+ * launch read and are kept by their own classes.
  * Sign-in input is parsed by the shared `parseLinkLoginInput`, never by
  * hand: it already owns every accepted payload shape, and it is what makes a
  * non-payload URL fall out silently. That silence is deliberate — this flow is
@@ -30,6 +30,7 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import type { MobileChatLinks } from "./chat-links";
+import type { MobileConnectorLinks } from "./connector-links";
 import type { MobileConnectorReturns } from "./connector-returns";
 
 /**
@@ -79,12 +80,17 @@ export class MobileLinkLoginDeepLinks implements ILinkLoginDeepLinkSource {
    */
   start(
     connectorReturns: MobileConnectorReturns | null,
+    connectorLinks: MobileConnectorLinks | null,
     chatLinks: MobileChatLinks | null,
   ): void {
     if (this.started) return;
     this.started = true;
     const route = (url: string, arrival: "launch" | "open"): void => {
-      if (connectorReturns?.offer(url) || chatLinks?.offer(url, arrival)) {
+      if (
+        connectorReturns?.offer(url) ||
+        connectorLinks?.offer(url) ||
+        chatLinks?.offer(url, arrival)
+      ) {
         return;
       }
       this.offer(url);

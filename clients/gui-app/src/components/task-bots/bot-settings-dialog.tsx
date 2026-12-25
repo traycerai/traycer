@@ -29,7 +29,11 @@ import {
   ShowBotTaskContext,
 } from "@/components/task-bots/bot-settings-leave";
 import { useChatSharingValue } from "@/components/epic-canvas/sidebar/chat-row-actions";
-import { isProjectOff } from "./bot-channels/mention-model";
+import {
+  gitlabStartScope,
+  isGitlabPlaceOff,
+} from "./bot-channels/gitlab/gitlab-channel-model";
+import { useGitlabChannel } from "./bot-channels/gitlab/use-gitlab-channel";
 import {
   useBotMentions,
   type BotMentionsForm,
@@ -598,6 +602,13 @@ function ConnectorSections(props: {
   });
   const { visit, connect } = props;
   useTriggersOpening(props.triggersOn, triggers, props.onLeave);
+  const gitlab = useGitlabChannel({
+    bot: channels.bot,
+    hostId: props.hostId,
+    removable: channels.canEdit && !props.busy,
+    sandboxRemoved,
+    openConnectors: (connected) => connect("gitlab", connected),
+  });
   const visitAllowed = channels.canEdit || triggers.canEdit;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
@@ -607,6 +618,7 @@ function ConnectorSections(props: {
       <TabsContent value="channels" className="min-w-0">
         <BotChannelsSection
           slack={slack}
+          gitlab={gitlab}
           mentions={props.connectors.mentions}
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
@@ -634,12 +646,14 @@ function ConnectorSections(props: {
             bot={channels.bot}
             sandboxRemoved={sandboxRemoved}
             shown={props.tab === "triggers"}
-            projectOff={(binding) =>
-              props.connectors.mentions.services.some(
-                (service) =>
-                  service.provider === binding.provider &&
-                  isProjectOff(service, binding),
-              )
+            projectOff={({ provider, scopeKey }) =>
+              provider === "gitlab" &&
+              isGitlabPlaceOff(gitlab.answer?.connection ?? null, scopeKey)
+            }
+            startScope={(provider) =>
+              provider === "gitlab"
+                ? gitlabStartScope(gitlab.answer?.bot ?? null)
+                : null
             }
             onConnectors={(provider) =>
               connect(provider, () =>

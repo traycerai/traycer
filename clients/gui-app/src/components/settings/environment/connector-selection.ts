@@ -74,6 +74,16 @@ export function connectorShownAccount(
   );
 }
 
+/**
+ * The service ended the connection's sign-in. What is set up works on, and
+ * only a Reconnect lets anything change.
+ */
+export function connectorAccessEnded(
+  service: EnvironmentConnectorSummary | undefined,
+): boolean {
+  return service?.events?.installs[0]?.access === "ended";
+}
+
 export function isManagedElsewhere(
   events: EnvironmentConnectorSummary["events"],
 ): boolean {
@@ -89,13 +99,27 @@ function hasDirectEvents(service: EnvironmentConnectorSummary): boolean {
 function directProvider(
   service: EnvironmentConnectorSummary,
 ): DirectProvider | null {
-  if (!hasDirectEvents(service) || service.events?.status === "connected")
+  if (
+    !hasDirectEvents(service) ||
+    (service.events?.status === "connected" && !connectorAccessEnded(service))
+  )
     return null;
   const provider = connectorCatalogueProvider(service.catalogueId);
   return provider !== null &&
     (provider === "sentry" || isDirectStartProvider(provider))
     ? provider
     : null;
+}
+
+/**
+ * Whether the service's own sign-in comes before its tools': an admin's approval
+ * waits to be taken up, or the bots wait for a new sign-in.
+ */
+function asksServiceFirst(service: EnvironmentConnectorSummary): boolean {
+  return (
+    connectorApprovalWait(service)?.phase === "approved" ||
+    connectorAccessEnded(service)
+  );
 }
 
 export function unifiedConnectStep(
@@ -112,6 +136,7 @@ export function unifiedConnectStep(
   }
   if (
     connectorServiceConnection(service) === "connected" &&
+    !connectorAccessEnded(service) &&
     (ownedCatalogueId(service.catalogueId) !== null || service.tools !== null)
   ) {
     return { kind: "done" };
@@ -120,14 +145,8 @@ export function unifiedConnectStep(
     return { kind: "start", provider: "slack" };
   }
   const provider = directProvider(service);
-  // The admin's approval is waiting to be taken up. No sign-in comes before it.
-  if (
-    provider !== null &&
-    connectorApprovalWait(service)?.phase === "approved"
-  ) {
+  if (provider !== null && asksServiceFirst(service))
     return { kind: "start", provider };
-  }
-
   if (service.tools !== null && service.tools.status === "disconnected") {
     return { kind: "tools" };
   }

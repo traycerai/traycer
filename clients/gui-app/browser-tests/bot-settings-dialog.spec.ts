@@ -10,12 +10,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const BOT_ID = "bot-row-idle";
 
-type MentionFixture =
-  | false
-  | "linear"
-  | "linear-taken"
-  | "linear-update-taken"
-  | "gitlab";
+type MentionFixture = false | "linear" | "linear-taken" | "linear-update-taken";
 
 type BotRowConnectorProbe = {
   readonly connectorOperations: () => ReadonlyArray<string>;
@@ -31,16 +26,8 @@ async function loadFixture(
   page: Page,
   settingsMentions: MentionFixture,
 ): Promise<Locator> {
-  let provider = "";
-  if (
-    typeof settingsMentions === "string" &&
-    settingsMentions.startsWith("linear")
-  ) {
-    provider = "linear";
-  } else if (settingsMentions === "gitlab") {
-    provider = "gitlab";
-  }
-  const mentionQuery = provider ? `&settings-mentions=${provider}` : "";
+  const mentionQuery =
+    settingsMentions === false ? "" : "&settings-mentions=linear";
   const takenQuery =
     settingsMentions === "linear-taken" ? "&settings-name-taken=1" : "";
   const updateTakenQuery =
@@ -62,7 +49,7 @@ async function openSettings(
 ): Promise<Locator> {
   await (await loadFixture(page, settingsMentions)).click();
   await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-  const dialog = page.getByRole("dialog", { name: "Chat settings" });
+  const dialog = page.getByRole("dialog", { name: "Release helper settings" });
   await expect(dialog).toBeVisible();
   // A bot in no chat service opens on Channels.
   await expect(
@@ -357,26 +344,6 @@ for (const viewport of [
         ).toHaveLength(updates);
       });
     }
-
-    test("groups GitLab projects by workspace label in the service submenu", async ({
-      page,
-    }) => {
-      const dialog = await openSettings(page, "gitlab");
-      await dialog.getByRole("tab", { name: "Channels" }).click();
-      await dialog.getByRole("button", { name: "GitLab", exact: true }).click();
-      const submenu = page.getByRole("dialog", { name: "GitLab" });
-      await expect(submenu).toBeVisible();
-      await expect(
-        submenu.getByText("Workspace One", { exact: true }),
-      ).toBeVisible();
-      await expect(
-        submenu.getByText("Workspace Two", { exact: true }),
-      ).toBeVisible();
-      await expect(
-        submenu.getByRole("button", { name: "Edit mention name" }),
-      ).toHaveCount(2);
-      await expectNoHorizontalOverflow(submenu);
-    });
 
     test("keeps the footer actions inside the editor surface", async ({
       page,

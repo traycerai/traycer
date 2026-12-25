@@ -33,6 +33,7 @@ import {
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
 import { systemDesktopStateClock } from "../../desktop-state/desktop-state-service";
+import { ConnectorLinkInbox } from "../../ipc/connector-link-ipc";
 import { ConnectorReturnInbox } from "../../ipc/connector-return-ipc";
 import type { DraftImageLedger } from "../../draft-images/draft-image-store";
 import { appIconBadgeWindows } from "../../windows/app-icon-badge-windows";
@@ -773,6 +774,7 @@ describe("runPreReady - scheme/crash-reporter ordering", () => {
       pendingAppLink: null,
       openAppLink: null,
       connectorReturns: new ConnectorReturnInbox(),
+      connectorLinks: new ConnectorLinkInbox(),
       bridge: null,
     });
 

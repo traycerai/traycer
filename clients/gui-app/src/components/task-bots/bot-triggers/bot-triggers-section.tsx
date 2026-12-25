@@ -42,6 +42,8 @@ interface SectionProps {
   readonly shown: boolean;
   /** Whether a trigger's GitLab project is off the Connectors list. */
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
+  /** Where a new trigger starts, for a bot that is kept to one place. */
+  readonly startScope: (provider: ConnectorProviderId) => string | null;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
   /** Connects a service again whose access ended. */
   readonly onReconnect: (provider: ConnectorProviderId) => void;
@@ -140,7 +142,16 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
         <TriggerServiceList
           services={services}
           disabled={controller.saving}
-          onPick={setAdding}
+          onPick={(picked) => {
+            const { provider, installKey } = picked;
+            const scopeKey = props.startScope(provider);
+            if (scopeKey !== null && installKey !== null)
+              controller.setNewScopeKey(
+                serviceDraftKey(provider, installKey),
+                scopeKey,
+              );
+            setAdding(picked);
+          }}
           onConnect={props.onConnectors}
         />
       ) : null}

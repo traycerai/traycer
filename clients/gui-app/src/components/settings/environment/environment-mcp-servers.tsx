@@ -15,6 +15,7 @@ import {
 } from "@/hooks/environment/use-cancel-connector-approval";
 import { useSlackServiceQuery } from "@/hooks/environment/use-slack-service-query";
 import { useConnectorUsageQuery } from "@/hooks/bot-connectors/use-connector-usage-query";
+import { useGitlabAccountsIn } from "@/hooks/environment/use-gitlab-projects";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useEnvironmentReachLine } from "./environment-reach-line";
 import {
@@ -80,7 +81,11 @@ import {
   githubAccountStart,
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
-import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import {
+  gitlabAccountsStay,
+  gitlabBotsStop,
+  CONNECTOR_LIST_COPY,
+} from "@traycer/protocol/environment/connector-list";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
@@ -162,6 +167,7 @@ import {
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
+import { useDropLinkOnClose, useFirstBotPicker } from "./use-first-bot-picker";
 import { DISCONNECT_FAILED } from "./use-server-writes";
 
 interface ConnectorVisit {
@@ -190,9 +196,10 @@ export function EnvironmentMcpServersPage(props: {
 }): ReactNode {
   const configurationKey = useConfigurationKey();
   const source = useConfigurationSource();
-  const services = useConnectorServices(
-    source.kind === "pool" ? source.environmentId : null,
-  );
+  const environmentId = source.kind === "pool" ? source.environmentId : null;
+  const services = useConnectorServices(environmentId);
+  // The view below is drawn anew when the sign-in moves; the page stays open.
+  useDropLinkOnClose(props.visit === undefined ? environmentId : null);
   // An owner lifts a suspension on GitHub, and an admin approves in the
   // service, so the row changes behind this page.
   // A Connect view doesn't reread: its Connect is out of reach during a read.
@@ -557,6 +564,8 @@ interface ServiceDisconnect {
   readonly name: string;
   /** The bots it stops. Null where the read couldn't tell. */
   readonly bots: readonly ConnectorUsageBot[] | null;
+  /** What it costs, in the service's own words. Null: the usual words. */
+  readonly effect: string | null;
   /** The button pressed, where focus returns. Null: the press had none. */
   readonly opener: HTMLElement | null;
   readonly send: () => void;
@@ -733,6 +742,19 @@ function disconnectName(
   );
 }
 
+/** The bots that stop, then their accounts that a Disconnect leaves at GitLab. */
+function gitlabDisconnectEffect(
+  bots: number | null,
+  accountsIn: readonly string[],
+  place: string | null,
+): string | null {
+  const stops =
+    gitlabBotsStop(bots, place) ??
+    disconnectReach(place === null, place ?? "", "GitLab", bots);
+  const stays = gitlabAccountsStay(bots, accountsIn);
+  return stays === null ? stops : `${stops} ${stays}`;
+}
+
 function DisconnectServiceDialog(props: {
   readonly disconnect: ServiceDisconnect;
   readonly onClose: () => void;
@@ -751,6 +773,7 @@ function DisconnectServiceDialog(props: {
         displayName={disconnect.name}
         disconnects
         bots={disconnect.bots}
+        effect={disconnect.effect}
         pending={false}
         returnFocusTo={disconnect.opener}
         onOpenChange={props.onClose}
@@ -762,12 +785,15 @@ function DisconnectServiceDialog(props: {
       open
       onOpenChange={props.onClose}
       title={disconnectTitle(disconnect.name)}
-      description={disconnectReach(
-        personal,
-        name,
-        disconnect.name,
-        disconnect.bots?.length ?? null,
-      )}
+      description={
+        disconnect.effect ??
+        disconnectReach(
+          personal,
+          name,
+          disconnect.name,
+          disconnect.bots?.length ?? null,
+        )
+      }
       cascadeSummary={null}
       actionLabel="Disconnect"
       isPending={false}
@@ -830,6 +856,7 @@ function EnvironmentMcpServers({
   const query = useConfigurationMcpServersQuery(false);
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
+  const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
   const source = useConfigurationSource();
   const cloudSource = useEnvironmentCloud();
@@ -916,6 +943,17 @@ function EnvironmentMcpServers({
   );
   const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
   const slack = useSlackServiceQuery(usageEnvId);
+  const gitlabAccountsIn = useGitlabAccountsIn(usageEnvId);
+  const disconnectEffect = (
+    service: EnvironmentConnectorSummary,
+  ): string | null =>
+    service.catalogueId === "gitlab"
+      ? gitlabDisconnectEffect(
+          botsStopping(service, usage)?.length ?? null,
+          gitlabAccountsIn(),
+          personal ? null : name,
+        )
+      : null;
   const github = useGithubConnect(
     services,
     canEdit,
@@ -957,6 +995,12 @@ function EnvironmentMcpServers({
     rows,
     environmentId,
     combinedUnavailable,
+  });
+  const firstBotPicker = useFirstBotPicker({
+    environmentId: usageEnvId,
+    canEdit,
+    listings,
+    usage,
   });
   const { disconnect, setDisconnect } = useServiceDisconnect(
     canEdit &&
@@ -1195,11 +1239,14 @@ function EnvironmentMcpServers({
       const pasted =
         server !== undefined &&
         (server.authType !== "OAUTH" || server.ownCredential);
+      const effect = disconnectEffect(service);
       setDisconnect({
         ends: { catalogueId, serverId: toolsId ?? null },
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
-        bots: botsStopping(service, usage),
+        effect,
+        // GitLab's own words count its bots.
+        bots: effect === null ? botsStopping(service, usage) : null,
         opener,
         send,
       });
@@ -1213,6 +1260,7 @@ function EnvironmentMcpServers({
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
       bots: null,
+      effect: null,
       opener,
       send: () => {
         const release = disconnectSlot.take("disconnect");
@@ -1328,6 +1376,7 @@ function EnvironmentMcpServers({
         server: null,
         name: connectorDisplayName(server),
         bots: null,
+        effect: null,
         opener,
         send: () => {
           const release = disconnectSlot.take("disconnect");
@@ -1493,6 +1542,7 @@ function EnvironmentMcpServers({
     environmentId,
     rows: combined,
     slack,
+    firstBotPicker,
     disconnectingKey,
     onPress: pressConnector,
     onReconnect: (service: EnvironmentConnectorSummary): void =>

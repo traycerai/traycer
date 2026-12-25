@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { CONNECTOR_CATALOGUE } from "./connector-catalogue";
+import { connectorBotKeySchema } from "./connector-bot-settings";
+import {
+  gitlabGroupChoiceSchema,
+  gitlabProjectSearchTextSchema,
+} from "./gitlab-projects";
 import {
   connectorServiceActionSnapshotSchema,
   connectorServiceActionSnapshotReaderSchema,
@@ -45,6 +50,8 @@ export const connectorReturnCapabilitiesSchema = lazySchema(() =>
     fixedMcpCatalogueIds: z.array(z.string().refine(isFixedMcpCatalogueId)),
     /** One browser trip can collect the tools and the events approval. */
     continuesToEvents: z.literal(true).optional(),
+    /** The start takes the bot a GitLab Connect was begun from. */
+    startsForBot: z.literal(true).optional(),
   }),
 );
 // An older app may see an additional provider, but cannot start it.
@@ -53,6 +60,7 @@ export const connectorReturnCapabilitiesReaderSchema = lazySchema(() =>
     providers: z.array(z.string().min(1)),
     fixedMcpCatalogueIds: z.array(z.string().min(1)),
     continuesToEvents: z.literal(true).optional().catch(undefined),
+    startsForBot: z.literal(true).optional().catch(undefined),
   }),
 );
 export type ConnectorReturnCapabilities = z.infer<
@@ -238,6 +246,11 @@ export const connectorReturnStartBodySchema = lazySchema(() =>
   z.strictObject({
     attemptId: connectorReturnAttemptIdSchema,
     verifier: proofBytes,
+    /**
+     * The bot a GitLab Connect was begun from, which is on GitLab once it ends.
+     * Sent only to a server whose capabilities say `startsForBot`.
+     */
+    forBot: connectorBotKeySchema.optional(),
   }),
 );
 export type ConnectorReturnStartBody = z.infer<
@@ -562,7 +575,7 @@ function browserAnswerShapes(reader: boolean) {
     retry,
     ...names,
   });
-  return { object, label, names, retry, refused };
+  return { object, shown, label, names, retry, refused };
 }
 
 const organizationState = lazySchema(() =>
@@ -580,7 +593,13 @@ export type ConnectorReturnOrganizationBody = z.infer<
 >;
 
 function receiveAnswerSchema(reader: boolean) {
-  const { object, names, retry, refused } = browserAnswerShapes(reader);
+  const { object, shown, names, retry, refused } = browserAnswerShapes(reader);
+  const projects = z.nullable(
+    object({
+      items: z.array(object({ id: z.string(), name: z.string() })),
+      more: z.boolean(),
+    }),
+  );
   return z.discriminatedUnion("kind", [
     object({ kind: z.literal("continue"), url: httpsUrl }),
     object({
@@ -591,8 +610,6 @@ function receiveAnswerSchema(reader: boolean) {
       code: manualCode,
       expiresAtMs,
       copied: z.boolean(),
-      /** The project list could not be read, so every project is connected. */
-      projects: z.null().optional(),
       message: z.string().optional(),
       retry,
       ...names,
@@ -600,10 +617,22 @@ function receiveAnswerSchema(reader: boolean) {
     object({
       kind: z.literal("choose-projects"),
       attemptId: connectorReturnAttemptIdSchema,
-      projects: object({
-        items: z.array(object({ id: z.string(), name: z.string() })).min(1),
-        more: z.boolean(),
-      }),
+      /** Null when GitLab's list could not be read. Nothing goes on without it.
+       * The reader takes one that is left out the same way. */
+      projects: reader ? projects.default(null) : projects,
+      /** The GitLab username that signed in. */
+      account: shown(z.string().min(1)),
+      groups: shown(
+        z.array(
+          reader ? gitlabGroupChoiceSchema.strip() : gitlabGroupChoiceSchema,
+        ),
+      ),
+      /** The choice from before a Disconnect, else "All". A `selected` project
+       * is always among `projects.items`. */
+      all: shown(z.boolean()),
+      selected: shown(z.array(z.string())),
+      /** Names of the connected projects this account can't keep. */
+      loses: shown(z.array(z.string().min(1))),
       expiresAtMs,
       retry,
       ...names,
@@ -640,6 +669,39 @@ export const connectorReturnReceiveAnswerReaderSchema = lazySchema(() =>
 );
 export type ConnectorReturnReceiveAnswer = z.infer<
   typeof connectorReturnReceiveAnswerSchema
+>;
+
+/**
+ * The calls of the page that chooses GitLab's projects, beside `projects`. The
+ * browser cookie authorizes them.
+ *
+ * `projects/reload` reads GitLab's list again and answers as `receive` does.
+ */
+export const connectorReturnProjectsReloadBodySchema = lazySchema(() =>
+  z.strictObject({ attemptId: connectorReturnAttemptIdSchema }),
+);
+/** `projects/search` answers a `gitlabProjectSearchResponseSchema`. */
+export const connectorReturnProjectsSearchBodySchema = lazySchema(() =>
+  z.strictObject({
+    attemptId: connectorReturnAttemptIdSchema,
+    search: gitlabProjectSearchTextSchema,
+  }),
+);
+/** `projects/cancel` ends the attempt, in the app too. */
+export const connectorReturnProjectsCancelBodySchema =
+  connectorReturnProjectsReloadBodySchema;
+function projectsCancelAnswerSchema(reader: boolean) {
+  const { object, retry } = browserAnswerShapes(reader);
+  return object({ kind: z.literal("cancelled"), retry });
+}
+export const connectorReturnProjectsCancelAnswerSchema = lazySchema(() =>
+  projectsCancelAnswerSchema(false),
+);
+export const connectorReturnProjectsCancelAnswerReaderSchema = lazySchema(() =>
+  projectsCancelAnswerSchema(true),
+);
+export type ConnectorReturnProjectsCancelAnswer = z.infer<
+  typeof connectorReturnProjectsCancelAnswerSchema
 >;
 
 export const connectorReturnOutcomeBodySchema = lazySchema(() =>

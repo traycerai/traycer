@@ -59,6 +59,9 @@ export const CONNECTOR_LIST_COPY = {
   notLoggedIn: (address: string) => `Not logged in · ${address}`,
   off: (address: string | null) => withPlace("Off", address),
   unfinished: "Setup not finished",
+  /** Its sign-in ended there. Only a Reconnect brings it back. */
+  accessEnded: (name: string, place: string | null) =>
+    withPlace(`${name} ended the access`, place),
   opening: (name: string) => `Opening ${name}`,
   waiting: (name: string) => `Waiting for ${name}`,
   checking: (name: string) => `Checking ${name}`,
@@ -100,7 +103,19 @@ export const CONNECTOR_LIST_COPY = {
   turnOn: "Turn on",
   turnOff: "Turn off",
   disconnect: "Disconnect",
+  disconnectFor: (environment: string) => `Disconnect for ${environment}`,
   remove: "Remove",
+  addBot: "Add a bot",
+  addBotTo: (name: string) => `Add a bot to ${name}`,
+  addBotFailed: (bot: string, name: string) =>
+    `Couldn't add ${bot} to ${name}. Try again.`,
+  /** `whose` is the person's own account there, or the service's name. */
+  unlink: (whose: string) => `Unlink ${whose}`,
+  unlinkTitle: (name: string) => `Unlink ${name}?`,
+  unlinkEffect: (name: string) =>
+    `Bots in this environment will no longer recognize you on ${name}.`,
+  unlinkAction: "Unlink",
+  unlinkFailed: "Couldn't unlink. Try again.",
   ownerApproved: "Approved on GitHub",
   ownerMustFinish: (login: string | null) =>
     `An owner of ${login ?? "this GitHub account"} can finish connecting`,
@@ -108,6 +123,51 @@ export const CONNECTOR_LIST_COPY = {
 
 function withPlace(line: string, place: string | null): string {
   return place === null ? line : `${line} · ${place}`;
+}
+
+/** A connected service's line where the row names its bots' number too. */
+export function connectedWithBots(
+  account: string | null,
+  bots: number,
+): string {
+  const line = CONNECTOR_LIST_COPY.connected(account);
+  return bots === 0
+    ? line
+    : `${line} · ${bots === 1 ? "1 bot" : `${bots} bots`}`;
+}
+
+/**
+ * How many bots a Disconnect of GitLab stops, and where: `place` is null for
+ * the person's own environment. Null where there is no number to say.
+ */
+export function gitlabBotsStop(
+  bots: number | null,
+  place: string | null,
+): string | null {
+  if (bots === null || bots === 0) return null;
+  const where = place === null ? "" : ` in ${place}`;
+  return bots === 1
+    ? `1 bot${where} stops working with GitLab.`
+    : `${bots} bots${where} stop working with GitLab.`;
+}
+
+/**
+ * What a Disconnect of GitLab leaves there: the bots' accounts, in the root
+ * groups `accountsIn` names. Null where no bot has one. `bots` is null while
+ * nobody knows how many there are.
+ */
+export function gitlabAccountsStay(
+  bots: number | null,
+  accountsIn: readonly string[],
+): string | null {
+  if (bots === 0 || accountsIn.length === 0) return null;
+  const place =
+    accountsIn.length > 2
+      ? "on GitLab"
+      : `in ${accountsIn.join(" and ")} on GitLab`;
+  return bots === 1
+    ? `Its account stays ${place}, so old answers keep its name.`
+    : `Their accounts stay ${place}, so old answers keep their names.`;
 }
 
 /** A catalogue name as a tile splits it: "Atlassian" and "Jira, Confluence". */
@@ -122,6 +182,16 @@ export function connectorNameParts(name: string): {
     name: short,
     detail: detail.charAt(0).toUpperCase() + detail.slice(1),
   };
+}
+
+/** The two lines of a tile. GitLab's says which GitLab: only gitlab.com connects. */
+export function connectorTileParts(
+  catalogueId: string,
+  name: string,
+): { readonly name: string; readonly detail: string | null } {
+  return catalogueId === "gitlab"
+    ? { name, detail: "gitlab.com" }
+    : connectorNameParts(name);
 }
 
 /** A connector as a sentence names it. Atlassian's login and events are Jira's. */

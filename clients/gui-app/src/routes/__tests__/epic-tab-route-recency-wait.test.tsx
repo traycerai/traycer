@@ -231,6 +231,11 @@ vi.mock("@/components/layout/bridges/notification-emission-controller", () => ({
 vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
   VisibleScreenPublisher: () => null,
 }));
+// Always mounted by RootComponent too, and it takes connector links from the
+// runner host this harness does not build.
+vi.mock("@/components/layout/bridges/connector-link-bridge", () => ({
+  ConnectorLinkBridge: () => null,
+}));
 vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
   useAppIconBadge: () => undefined,
 }));

@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
-import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
+import type { AddToBotLink } from "@traycer-clients/shared/platform/add-to-bot-link";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -27,7 +27,7 @@ const LINK: ChatLink = {
   chatId: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
 };
 
-const CONNECTOR_LINK: ConnectorLink = {
+const CONNECTOR_LINK: AddToBotLink = {
   kind: "connectorLink",
   environmentId: "env_01M58F897MYSJ077J7VCBWSRW2",
   catalogueId: "sentry",

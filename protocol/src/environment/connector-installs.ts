@@ -369,11 +369,21 @@ export const connectorInstallSummarySchema = lazySchema(() =>
     botAddress: z.string().min(1).nullable(),
     status: connectorInstallStatusSchema,
     statusReason: z.string().nullable(),
+    /** The service ended the sign-in while `status` stays connected: what is
+     * already set up works on, and a change needs a Reconnect. */
+    access: z.literal("ended").optional(),
   }),
 );
 export type ConnectorInstallSummary = z.infer<
   typeof connectorInstallSummarySchema
 >;
+
+/** A later server's `access` must not cost a reader the whole list. */
+const connectorInstallSummaryReaderSchema = lazySchema(() =>
+  connectorInstallSummarySchema.strip().extend({
+    access: z.literal("ended").optional().catch(undefined),
+  }),
+);
 
 /** Server serializers reject unknown fields; readers project only the known fields. */
 export const connectorInstallListResponseSchema = lazySchema(() =>
@@ -383,7 +393,7 @@ export const connectorInstallListResponseSchema = lazySchema(() =>
 );
 export const connectorInstallListResponseReaderSchema = lazySchema(() =>
   connectorInstallListResponseSchema.strip().extend({
-    installs: z.array(connectorInstallSummarySchema.strip()),
+    installs: z.array(connectorInstallSummaryReaderSchema),
   }),
 );
 export type ConnectorInstallListResponse = z.infer<
@@ -486,7 +496,8 @@ const environmentInstallSchema = lazySchema(() =>
 );
 // The row must outlive an approval this build can't read.
 const environmentInstallReaderSchema = lazySchema(() =>
-  environmentInstallSchema.strip().extend({
+  connectorInstallSummaryReaderSchema.extend({
+    botAddress: z.null(),
     approval: connectorApprovalSchema.strip().optional().catch(undefined),
   }),
 );

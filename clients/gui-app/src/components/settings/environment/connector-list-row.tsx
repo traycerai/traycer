@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { Fragment, useRef, useState, type ReactNode } from "react";
 import {
   Check,
   CircleAlert,
@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import {
   CONNECTOR_LIST_COPY as COPY,
-  connectorNameParts,
+  connectorTileParts,
 } from "@traycer/protocol/environment/connector-list";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -121,6 +122,8 @@ export type ConnectorTone =
   | "busy"
   | "waiting"
   | "asked"
+  /** Something ended or was left out, and a press here settles it. */
+  | "warning"
   | "failed";
 
 interface ConnectorToneLook {
@@ -141,6 +144,7 @@ const TONES: Readonly<Record<ConnectorTone, ConnectorToneLook>> = {
   done: { ...PLAIN, Icon: Check, icon: "text-success-foreground" },
   waiting: { Icon: Clock, line: "text-warning-foreground", icon: "" },
   asked: { ...PLAIN, Icon: Clock },
+  warning: { Icon: CircleAlert, line: "text-warning-foreground", icon: "" },
   failed: { Icon: CircleAlert, line: "text-destructive", icon: "" },
 };
 
@@ -186,6 +190,8 @@ export interface ConnectorMenuItem {
   /** Whether it opens a panel in this row, which then takes focus. */
   readonly opensPanel: boolean;
   readonly destructive: boolean;
+  /** A line sets it apart from the items above it. */
+  readonly apart: boolean;
   /** Its "⋯", where a dialog gives focus back. */
   readonly onSelect: (menu: HTMLButtonElement) => void;
 }
@@ -238,17 +244,19 @@ export function ConnectorMenu(props: {
           panel.focus();
         }}
       >
-        {props.items.map((item) => (
-          <DropdownMenuItem
-            key={item.label}
-            variant={item.destructive ? "destructive" : "default"}
-            onSelect={() => {
-              openedPanel.current = item.opensPanel;
-              if (trigger.current !== null) item.onSelect(trigger.current);
-            }}
-          >
-            {item.label}
-          </DropdownMenuItem>
+        {props.items.map((item, index) => (
+          <Fragment key={item.label}>
+            {item.apart && index > 0 ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuItem
+              variant={item.destructive ? "destructive" : "default"}
+              onSelect={() => {
+                openedPanel.current = item.opensPanel;
+                if (trigger.current !== null) item.onSelect(trigger.current);
+              }}
+            >
+              {item.label}
+            </DropdownMenuItem>
+          </Fragment>
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
@@ -265,7 +273,7 @@ export function ConnectorTile(props: {
   readonly held: boolean;
 }): ReactNode {
   const { name, onPress, held } = props;
-  const parts = connectorNameParts(name);
+  const parts = connectorTileParts(props.connector, name);
   return (
     <li
       data-connector={props.connector}

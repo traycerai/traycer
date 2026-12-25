@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
+import type { AddToBotLink } from "@traycer-clients/shared/platform/add-to-bot-link";
 import { useAppLinkReady } from "@/hooks/notifications/use-app-link-ready";
 import type { NotificationActivationController } from "@/hooks/notifications/use-notification-activation";
 import {
@@ -13,7 +13,7 @@ import {
  */
 export function useConnectorLinkOpening(
   event: NotificationClickEvent | null,
-  link: ConnectorLink | null,
+  link: AddToBotLink | null,
   activate: NotificationActivationController["activate"],
 ): void {
   const ready = useAppLinkReady();

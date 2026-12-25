@@ -3,9 +3,7 @@ import {
   connectorMentionProviderSchema,
   connectorMentionUpdateSchema,
   type ConnectorChatMention,
-  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
-  type ConnectorMentionProject,
   type ConnectorMentionUpdate,
   type ConnectorNamedProvider,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -16,7 +14,8 @@ import {
 } from "@traycer/protocol/environment/connector-mention-text";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 
-export type MentionProvider = ConnectorNamedProvider;
+/** GitLab knows each bot by a username of its own, so none has a name here. */
+export type MentionProvider = Exclude<ConnectorNamedProvider, "gitlab">;
 type MentionChoice = Omit<ConnectorMentionChoice, "provider"> & {
   readonly provider: MentionProvider;
 };
@@ -30,12 +29,9 @@ export type MentionWorkspace = NonNullable<
 };
 /** What one read of the bot's mentions answers. */
 export interface MentionListing {
-  readonly mentions: readonly ConnectorMentionChoice[];
-  readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
+  readonly mentions: readonly MentionChoice[];
   /** Discord and Teams. Null when the server cannot answer them. */
   readonly chatMentions: readonly ConnectorChatMention[] | null;
-  /** Every connected GitLab project. Null when the server cannot list them. */
-  readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
 }
 type Install = Pick<
   ConnectorTriggerDescriptors["providers"][number]["installs"][number],
@@ -55,16 +51,30 @@ export interface MentionService {
   /** Whether the bot answers here as saved, whatever is being edited. */
   readonly answers: boolean;
   readonly workspaces: readonly MentionWorkspace[];
-  /** The connected GitLab projects. */
-  readonly projects: readonly ConnectorGitlabConnected[];
-  /** Whether `projects` is all of them, so that a missing one is off. */
-  readonly listsProjects: boolean;
 }
 export interface MentionDraft {
   readonly identity: string;
   readonly state: ConnectorMentionChoice["state"];
   readonly scopes: readonly MentionScope[];
   readonly installKey: string;
+}
+
+export function mentionProviderOf(
+  provider: string,
+): Exclude<ConnectorMentionChoice["provider"], "gitlab"> | null {
+  const parsed = connectorMentionProviderSchema.safeParse(provider);
+  return parsed.success && parsed.data !== "gitlab" ? parsed.data : null;
+}
+
+export function mentionListing(answer: {
+  readonly mentions: readonly ConnectorMentionChoice[];
+  readonly chatMentions: readonly ConnectorChatMention[] | null;
+}): MentionListing {
+  const mentions = answer.mentions.flatMap((choice) => {
+    const provider = mentionProviderOf(choice.provider);
+    return provider === null ? [] : [{ ...choice, provider }];
+  });
+  return { mentions, chatMentions: answer.chatMentions };
 }
 
 function coversInstalls(
@@ -74,13 +84,9 @@ function coversInstalls(
   const names = choice.names ?? [];
   if (!names.some((name) => name.workspaceKey !== undefined)) return true;
   if (names.some((name) => name.workspaceKey === undefined)) return false;
-  // Grouped names outside GitLab cover every unique install. GitLab
-  // lists only projects with reply identities and can have none.
-  return choice.provider === "gitlab" || names.length === keys.size;
+  return names.length === keys.size;
 }
 
-// An install can span many GitLab roots. A project is a route to its
-// workspace, never the identity of the name being edited.
 function groupedNames(
   choice: MentionChoice,
   keys: ReadonlySet<string>,
@@ -91,13 +97,7 @@ function groupedNames(
   for (const name of choice.names ?? []) {
     const { installKey, scopeKey, workspaceKey } = name;
     const target = JSON.stringify([installKey, scopeKey]);
-    if (
-      !keys.has(installKey) ||
-      targets.has(target) ||
-      (choice.provider === "gitlab"
-        ? !scopeKey || !/^project:[1-9][0-9]*$/u.test(scopeKey)
-        : scopeKey !== null)
-    )
+    if (!keys.has(installKey) || targets.has(target) || scopeKey !== null)
       return null;
     targets.add(target);
     const id = JSON.stringify([choice.provider, workspaceKey ?? target]);
@@ -111,44 +111,6 @@ function groupedNames(
       return null;
   }
   return [...groups.values()];
-}
-
-function connectedProjects(
-  listing: MentionListing,
-): readonly ConnectorGitlabConnected[] {
-  return (
-    listing.gitlabConnected ??
-    (listing.gitlabProjects ?? []).map(({ installKey, scopeKey, replies }) => ({
-      installKey,
-      scopeKey,
-      state: replies,
-    }))
-  );
-}
-
-/** Beside a project that the bot's settings name and the Connectors list lacks. */
-export const PROJECT_OFF_NOTE = "Not connected";
-
-/** Whether a GitLab project is off the Connectors list. */
-export function isProjectOff(
-  { projects, listsProjects }: MentionService,
-  scope: MentionScope,
-): boolean {
-  return (
-    listsProjects &&
-    scope.scopeKey !== "all" &&
-    !projects.some((project) => sameScope(project, scope))
-  );
-}
-
-/** Whether a place takes mentions. For a GitLab project the connected ones say
- * so, because the list of places can be older than they are. */
-export function takesMentions(
-  { projects, listsProjects }: MentionService,
-  scope: MentionScope,
-): boolean {
-  const project = projects.find((item) => sameScope(item, scope));
-  return project ? project.state === "ready" : !listsProjects;
 }
 
 function isOn(choice: MentionChoice | null): boolean {
@@ -166,16 +128,12 @@ export function mentionServices(
   );
   if (byProvider.size !== choices.length) return null;
   for (const descriptor of descriptors) {
-    const parsed = connectorMentionProviderSchema.safeParse(
-      descriptor.provider,
-    );
+    const provider = mentionProviderOf(descriptor.provider);
     const scope = descriptor.bindingSchema.mentionScope;
-    if (!parsed.success || !scope) continue;
-    const provider = parsed.data;
+    if (provider === null || !scope) continue;
     const installs = descriptor.installs;
     const keys = new Set(installs.map((item) => item.installKey));
-    const optionsKind =
-      provider === "gitlab" ? "mention-project" : scope.narrowKind;
+    const optionsKind = scope.narrowKind;
     const identity = JSON.stringify([provider, optionsKind, [...keys].sort()]);
     const choice = byProvider.get(provider) ?? null;
     if (
@@ -194,8 +152,6 @@ export function mentionServices(
       answers: isOn(choice),
       workspaces,
       where: { allLabel: scope.label, optionsKind },
-      projects: provider === "gitlab" ? connectedProjects(listing) : [],
-      listsProjects: provider === "gitlab" && listing.gitlabConnected !== null,
     });
     byProvider.delete(provider);
   }
@@ -220,8 +176,6 @@ function withChats(
       answers: isOn(choice),
       workspaces,
       where: null,
-      projects: [],
-      listsProjects: false,
     });
   }
   return rows;

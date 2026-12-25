@@ -33,15 +33,16 @@ import type {
   GuardedConnectorFence,
 } from "@/hooks/environment/team/use-mcp-servers";
 import {
+  connectorAccessEnded,
   connectorShownAccount,
   isManagedElsewhere,
   ownedCatalogueId,
   unifiedConnectStep,
 } from "./connector-selection";
 import {
-  connectorAccessEnded,
   connectorApprovalEnded,
   connectorApprovalWait,
+  connectorLost,
 } from "./connector-approval";
 import type { ReturnView } from "./connector-return-broker";
 
@@ -201,7 +202,7 @@ function catalogueConnection(
   if (connectorSwitchedOff(server)) return "off";
   return connectorSignedIn(server) ||
     connectorServiceConnection(service) !== "not_connected" ||
-    connectorAccessEnded(service)
+    connectorLost(service)
     ? "on"
     : null;
 }
@@ -407,6 +408,8 @@ type ConnectorStanding =
   | "lost"
   /** It waits for the service's own admin. */
   | "approval"
+  /** The service ended the access. Only a Reconnect lets anything change. */
+  | "ended"
   | "signed-out"
   | "off"
   /** The two reads don't agree on it, or one of them failed. */
@@ -441,6 +444,7 @@ function serverStanding(
   if (model.uncertain) return "unsure";
   const interrupted = interruptedStanding(model.service);
   if (interrupted !== null) return interrupted;
+  if (connectorAccessEnded(model.owned)) return "ended";
   if (connectorSwitchedOff(server)) return "off";
   if (model.owned !== undefined && (model.connected || model.partly))
     return model.connected ? "connected" : "unfinished";
@@ -453,7 +457,7 @@ function interruptedStanding(
   service: EnvironmentConnectorSummary | undefined,
 ): "lost" | "approval" | null {
   if (connectorApprovalWait(service) !== null) return "approval";
-  return connectorAccessEnded(service) ? "lost" : null;
+  return connectorLost(service) ? "lost" : null;
 }
 
 function serviceStanding(
@@ -466,6 +470,7 @@ function serviceStanding(
   // Its connection is a server's, and that server isn't in the list yet.
   if (ownedCatalogueId(service.catalogueId) === null)
     return connection === "not_connected" ? "absent" : "unsure";
+  if (connectorAccessEnded(service)) return "ended";
   switch (connection) {
     case "connected":
       return "connected";
@@ -620,7 +625,9 @@ function accountShown(
 ): string | null {
   if (standing === "approval")
     return connectorApprovalWait(service)?.place ?? null;
-  return standing === "connected" ? connectorShownAccount(service) : null;
+  return standing === "connected" || standing === "ended"
+    ? connectorShownAccount(service)
+    : null;
 }
 
 /** An account is found by its name only while the row shows it. */

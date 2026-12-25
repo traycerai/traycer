@@ -40,6 +40,7 @@ import {
   findJumplistCommandInArgv,
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
+import { ConnectorLinkInbox } from "../ipc/connector-link-ipc";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
 import { registerDeepLinkHandling, type AppLink } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
@@ -402,6 +403,7 @@ export async function runDesktopStartup(): Promise<void> {
 
 interface BootState {
   readonly connectorReturns: ConnectorReturnInbox;
+  readonly connectorLinks: ConnectorLinkInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
   // Set when a browser-return deep link arrives before the bridge is installed;
@@ -495,6 +497,7 @@ async function runTestStartupPhases(
     ),
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorLinks: new ConnectorLinkInbox(),
     pendingAuthReturnSignal: false,
     pendingAppLink: null,
     openAppLink: null,
@@ -521,6 +524,7 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     ),
     config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorLinks: new ConnectorLinkInbox(),
     pendingAuthReturnSignal: false,
     pendingAppLink: null,
     openAppLink: null,
@@ -692,6 +696,7 @@ export function runPreReady(state: BootState): void {
   registerDeepLinkHandling(
     () => deliverAuthReturnSignal(state),
     (delivery) => state.connectorReturns.receive(delivery),
+    (link) => state.connectorLinks.receive(link),
     (link) => {
       if (state.openAppLink === null) state.pendingAppLink = link;
       else state.openAppLink(link);
@@ -2021,14 +2026,12 @@ function wireAppLifecycle(
       });
     }
   };
-  state.connectorReturns.install(
-    services.bridge,
-    services.windowRegistry,
-    reopenWindow,
-  );
+  const { bridge, windowRegistry } = services;
+  state.connectorReturns.install(bridge, windowRegistry, reopenWindow);
+  state.connectorLinks.install(bridge, windowRegistry, reopenWindow);
   const openAppLink = (link: AppLink): void => {
-    services.bridge.deliverAppLink(link);
-    if (services.windowRegistry.windowIdsByRecency().length === 0) {
+    bridge.deliverAppLink(link);
+    if (windowRegistry.windowIdsByRecency().length === 0) {
       reopenWindow();
     }
   };
