@@ -547,6 +547,8 @@ function DialogContent({
     });
   if (concealed) return null;
   const touchMenu = appearance === "touch-menu";
+  // One wrapper each: Radix waits for the exit animation of every child of the
+  // portal by itself, and one wrapper around both would hide the two from it.
   return (
     <DialogPortal>
       <PaneFocusedContent>

@@ -37,24 +37,24 @@ function Select({
 }: React.ComponentProps<typeof SelectPrimitive.Root>) {
   const controlled = open !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
-  const paneFocused = usePaneFocusedWhileOpen(open ?? uncontrolledOpen);
-  const [wasPaneFocused, setWasPaneFocused] = React.useState(paneFocused);
+  const presented = usePaneFocusedWhileOpen(open ?? uncontrolledOpen);
+  const [wasPresented, setWasPresented] = React.useState(presented);
 
   // Adjust during render rather than in an effect (the pattern `useMountedSurfaceKeys`
   // uses): settling the remembered state on blur makes backgrounding a real close, so
   // the menu does not spring back open when the pane is refocused. An effect here would
   // be a cascading render, and Radix does not call `onOpenChange` for a controlled
   // close, so nothing else would clear it.
-  if (wasPaneFocused !== paneFocused) {
-    setWasPaneFocused(paneFocused);
-    if (!paneFocused && uncontrolledOpen) setUncontrolledOpen(false);
+  if (wasPresented !== presented) {
+    setWasPresented(presented);
+    if (!presented && uncontrolledOpen) setUncontrolledOpen(false);
   }
 
   return (
     <SelectPrimitive.Root
       data-slot="select"
       {...props}
-      open={paneFocused}
+      open={presented}
       onOpenChange={(next) => {
         if (!controlled) setUncontrolledOpen(next);
         props.onOpenChange?.(next);
@@ -126,7 +126,7 @@ function SelectContent({
   onKeyDown,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
-  // Deliberately NOT `if (!paneFocused) return null` like the sibling wrappers:
+  // Deliberately NOT in a `PaneFocusedContent` like the sibling wrappers' content:
   // the closed content is what feeds the trigger's label (see `Select` above).
   // The root forces itself closed in a background pane, which is what actually
   // drops the focus trap / `hideOthers` / scroll lock.
