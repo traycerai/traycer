@@ -6,7 +6,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import { LANDING_COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
@@ -484,6 +484,9 @@ vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   useResolvedWorkspaceFolders: () => ({ folders: [], isLoading: false }),
 }));
 
+vi.mock("@/components/epic-canvas/renderers/opening-chat-view", () => ({
+  OpeningChatView: (props: { readonly status: ReactNode }) => props.status,
+}));
 vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   deriveFolderlessAllowedWorkspaceAvailability: () => ({
     disabledHint: null,

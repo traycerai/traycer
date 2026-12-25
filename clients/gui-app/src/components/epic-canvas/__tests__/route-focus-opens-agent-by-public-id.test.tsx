@@ -229,6 +229,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicChatRecordListFailed: () => false,
   useEpicLastFocusedArtifactId: () => null,
   useEpicSnapshotLoaded: () => true,
+  useEpicShown: () => true,
 }));
 
 function agentAnswer(taskId: string): ReferencedAgent {

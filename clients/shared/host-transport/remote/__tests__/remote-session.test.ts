@@ -8121,6 +8121,139 @@ describe("local multiplexed RemoteSession transport", () => {
       expect(slept.recoveries).toEqual(["reconnect"]);
     },
   );
+
+  /** An open stream on a local connection whose socket can refuse a message. */
+  async function openLocalStream() {
+    const order: string[] = [];
+    const connection = { mayContinue: true, refusesMessages: false };
+    const message = Promise.withResolvers<void>();
+    const factory = createAdmissionSocketFactory(
+      (socket, open) =>
+        queueMicrotask(() =>
+          socket.onmessage?.({
+            type: "text",
+            data: JSON.stringify({
+              kind: "openAck",
+              manifest: open.manifest,
+              capabilities: [STREAM_CAPABILITY_MUX_V1],
+              hostCredentialState: null,
+            }),
+          }),
+        ),
+      (socket, received) => {
+        if (received.type === MuxFrameType.SUBSCRIBE) {
+          const snapshot = encodeMuxFrame({
+            type: MuxFrameType.STREAM_FRAME,
+            streamId: received.streamId,
+            seq: 0,
+            qos: QosClass.INTERACTIVE,
+            chunked: false,
+            chunkFirst: false,
+            chunkLast: false,
+            compressed: false,
+            json: null,
+            binary: encodeMuxMessageBody(
+              { kind: "snapshot", hasBinaryPayload: false },
+              null,
+            ),
+          });
+          queueMicrotask(() =>
+            socket.onmessage?.({ type: "binary", data: snapshot }),
+          );
+        }
+        if (received.type === MuxFrameType.STREAM_FRAME) {
+          if (connection.refusesMessages) throw new Error("socket is closing");
+          order.push("message");
+          message.resolve();
+        }
+      },
+      () => undefined,
+    );
+    const session = createAdmissionSession(
+      createAdmissionFixture(),
+      new FakeRelayHost(),
+      new MutableBearerLease("token", "user-1"),
+      factory,
+      async (manifest, identity) => ({
+        frame: {
+          kind: "open",
+          token: "local-host-token",
+          manifest,
+          clientIdentity: identity,
+        },
+        mayWrite: () => true,
+        mayContinue: () => connection.mayContinue,
+        mayWriteCredential: () => true,
+        onWritten: () => undefined,
+        onAcknowledged: () => undefined,
+        onEnded: () => undefined,
+        recoverFatal: () => "none",
+      }),
+    );
+    const stream = new RemoteStreamClient(session).subscribe(
+      "cursor.subscribe",
+      { cursor: null },
+    );
+    const opened = Promise.withResolvers<void>();
+    const lost = Promise.withResolvers<void>();
+    stream.onServerFrame(() => undefined);
+    stream.onStatusChange((status) => {
+      if (status === "open") opened.resolve();
+      if (status !== "reconnecting") return;
+      order.push("connection lost");
+      lost.resolve();
+    });
+    onTestFinished(() => {
+      stream.close();
+      session.close();
+    });
+    session.start();
+    await opened.promise;
+    return {
+      order,
+      connection,
+      send: () =>
+        stream.sendClientFrame({ kind: "noop", hasBinaryPayload: false }, null),
+      message: message.promise,
+      lost: lost.promise,
+    };
+  }
+
+  it("writes a stream's message before work its sender had already queued", async () => {
+    const local = await openLocalStream();
+
+    queueMicrotask(() => local.order.push("queued work"));
+    local.send();
+    local.order.push("sender returned");
+    await local.message;
+    await Promise.resolve();
+
+    expect(local.order).toEqual(["message", "sender returned", "queued work"]);
+  });
+
+  it.each([
+    {
+      name: "the socket refuses the message",
+      stop: { mayContinue: true, refusesMessages: true },
+    },
+    {
+      name: "the connection may no longer write",
+      stop: { mayContinue: false, refusesMessages: false },
+    },
+  ])(
+    "loses the connection once, and only after the sender returned, when $name",
+    async ({ stop }) => {
+      const local = await openLocalStream();
+
+      Object.assign(local.connection, stop);
+      local.send();
+      local.order.push("sender returned");
+      await local.lost;
+      await Promise.resolve();
+
+      expect(local.order).toEqual(["sender returned", "connection lost"]);
+    },
+  );
 });
 
 describe("RemoteSession unary idempotency negotiation", () => {

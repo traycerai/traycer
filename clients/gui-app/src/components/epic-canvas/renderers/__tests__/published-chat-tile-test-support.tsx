@@ -735,7 +735,10 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
               {stateLine.actions}
             </>
           )}
-          <ChatSandboxFooter line={props.sandboxLine} />
+          <ChatSandboxFooter
+            line={props.sandboxLine}
+            typingStarts={props.restingSandbox?.kind === "resting"}
+          />
         </div>
       );
     },

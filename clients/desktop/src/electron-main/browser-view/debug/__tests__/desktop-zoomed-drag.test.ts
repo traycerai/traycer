@@ -61,7 +61,7 @@ class TurnChannel {
 }
 
 interface HeardTouch {
-  readonly type: "touchmove";
+  readonly type: "touchstart" | "touchmove";
   readonly isTrusted: boolean;
   readonly touches: readonly object[];
   defaultPrevented: boolean;
@@ -81,11 +81,11 @@ class FingerWorld {
     ) => this.listeners.set(type, listener),
   });
 
-  async hearMove(refuses: boolean): Promise<void> {
-    const listener = this.listeners.get("touchmove");
-    if (listener === undefined) throw new Error("nothing listens for a move");
+  async hear(type: HeardTouch["type"], refuses: boolean): Promise<void> {
+    const listener = this.listeners.get(type);
+    if (listener === undefined) throw new Error(`nothing listens for ${type}`);
     const event: HeardTouch = {
-      type: "touchmove",
+      type,
       isTrusted: true,
       touches: [{}],
       defaultPrevented: false,
@@ -125,7 +125,7 @@ class DragPage {
   /** Whether the page scrolls by what a wheel asks. */
   follows = true;
   /** Questions the page leaves open, until `answer` is called. */
-  readonly silent = new Set<"owner" | "refusal" | "describe">();
+  readonly silent = new Set<"node" | "owner" | "refusal" | "describe">();
   answer: (value: unknown) => void = () => {};
   /** The elements with a shadow root that no script is shown. */
   readonly closedHosts = new Set<object>();
@@ -315,6 +315,7 @@ class DragPage {
     this.methods.push(method);
     switch (method) {
       case "DOM.getNodeForLocation":
+        if (this.silent.has("node")) return this.leaveOpen();
         return Promise.resolve({ frameId: "frame", backendNodeId: 1 });
       case "Page.createIsolatedWorld":
         return Promise.resolve({ executionContextId: 3 });
@@ -801,6 +802,39 @@ describe("a finger that drags a zoomed page", () => {
     expect(page.wheels).toEqual([]);
   });
 
+  it("takes the drag when what is under the finger is answered after the landing went out", async () => {
+    const page = new DragPage();
+    page.silent.add("node");
+    const pressed = page.start(300);
+    await vi.advanceTimersByTimeAsync(100);
+    await pressed;
+    expect(page.sentTypes()).toEqual(["touchStart"]);
+
+    page.answer({ frameId: "frame", backendNodeId: 1 });
+    await page.move(280);
+
+    expect(page.cancels).toEqual([undefined]);
+  });
+
+  it("sends the landing after 100 ms without that answer, and the drag stays raw", async () => {
+    const page = new DragPage();
+    page.silent.add("node");
+    const pressed = page.start(300);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(page.sentTypes()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page.sentTypes()).toEqual(["touchStart"]);
+    await pressed;
+    const moved = page.move(280);
+    await vi.advanceTimersByTimeAsync(100);
+    await moved;
+    await page.move(260);
+
+    expect(page.heights()).toEqual([300, 280, 260]);
+    expect(page.cancels).toEqual([]);
+    expect(page.wheels).toEqual([]);
+  });
+
   it.each([
     { px: 11, heldMs: 399, asked: [] },
     { px: 11, heldMs: 400, asked: [undefined] },
@@ -817,6 +851,17 @@ describe("a finger that drags a zoomed page", () => {
     },
   );
 
+  it("takes the drag of a finger held for a long press before it moves", async () => {
+    const page = new DragPage();
+    await page.start(300);
+    await vi.advanceTimersByTimeAsync(LONG_PRESS_DELAY_MS);
+    await page.move(280);
+    await page.move(270);
+
+    expect(page.cancels).toEqual([undefined]);
+    expect(page.wheels.map((wheel) => wheel.deltaY)).toEqual([3, 5]);
+  });
+
   it("turns no wheel the other way for a slow finger whose drag is taken 11 px from its start", async () => {
     const page = new DragPage();
     await page.start(300);
@@ -830,12 +875,12 @@ describe("a finger that drags a zoomed page", () => {
     expect(page.wheels).toEqual([{ x: 416, y: 616, deltaX: 0, deltaY: 5 }]);
   });
 
-  it("leaves the page the finger when it does not say in 100 ms whether it refused, whatever it says later", async () => {
+  it("leaves the page the finger when it does not say in 1 s whether it refused, whatever it says later", async () => {
     const page = new DragPage();
     page.silent.add("refusal");
     await page.start(300);
     const moved = page.move(280);
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(1_000);
     await moved;
 
     page.answer({ result: { value: false } });
@@ -852,7 +897,7 @@ describe("a finger that drags a zoomed page", () => {
     page.silent.add("refusal");
     await page.start(300);
     const moved = page.move(280);
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(1_000);
     await moved;
 
     await page.move(275);
@@ -865,6 +910,122 @@ describe("a finger that drags a zoomed page", () => {
       "touchCancel",
     ]);
     expect(page.heights()).toEqual([300, 268, 275]);
+  });
+
+  it("takes the drag when the page says after 900 ms that it doesn't refuse, with all the finger went meanwhile", async () => {
+    const page = new DragPage();
+    page.silent.add("refusal");
+    await page.start(300);
+    const moves = [280, 270, 260, 250].map((y) => page.move(y));
+    await vi.advanceTimersByTimeAsync(900);
+    page.answer({ result: { value: false } });
+    await Promise.all(moves);
+
+    expect(page.cancels).toEqual([undefined]);
+    // 50px of finger less the first 15, at half size: 17.5 in whole pixels.
+    const scrolled = page.wheels.reduce((sum, wheel) => sum + wheel.deltaY, 0);
+    expect(scrolled).toBe(18);
+  });
+
+  it("sends the moves that waited for the first question after the judged one, in the order they came", async () => {
+    const page = new DragPage();
+    page.silent.add("owner");
+    await page.start(300);
+    const moves = [280, 270, 260, 250, 240].map((y) => page.move(y));
+    await vi.advanceTimersByTimeAsync(100);
+    await Promise.all(moves);
+
+    expect(page.heights()).toEqual([300, 280, 270, 260, 250, 240]);
+  });
+
+  it.each<{
+    what: string;
+    type: DesktopTouchEventType;
+    places: Place[];
+    heights: number[];
+  }>([
+    {
+      what: "a move",
+      type: "touchMove",
+      places: [at(250)],
+      heights: [300, 268, 250],
+    },
+    { what: "a lift", type: "touchEnd", places: [], heights: [300, 268] },
+  ])("ends the wait of $what at once when a navigation starts", async (row) => {
+    const page = new DragPage();
+    page.silent.add("refusal");
+    await page.start(300);
+    const moved = page.move(280);
+    await vi.advanceTimersByTimeAsync(0);
+    const waited = page.dispatch(row.type, row.places);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(page.heights()).toEqual([300, 268]);
+
+    page.drag.navigationStarted();
+    await Promise.all([moved, waited]);
+
+    expect(page.sentTypes()).toEqual(["touchStart", "touchMove", row.type]);
+    expect(page.heights()).toEqual(row.heights);
+  });
+
+  it("sends the moves and the lift that waited out the 1 s after the judged step, in the order they came", async () => {
+    const page = new DragPage();
+    page.silent.add("refusal");
+    await page.start(300);
+    const judged = page.move(280);
+    await vi.advanceTimersByTimeAsync(0);
+    const waited = [260, 250, 240, 230].map((y) => page.move(y));
+    await vi.advanceTimersByTimeAsync(0);
+    const lifted = page.lift();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(page.heights()).toEqual([300, 268]);
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all([judged, ...waited, lifted]);
+
+    expect(page.heights()).toEqual([300, 268, 260, 250, 240, 230]);
+    expect(page.sentTypes()).toEqual([
+      "touchStart",
+      "touchMove",
+      "touchMove",
+      "touchMove",
+      "touchMove",
+      "touchMove",
+      "touchEnd",
+    ]);
+  });
+
+  it("ends the wait after 1 s when the move ahead is never answered", async () => {
+    const page = new DragPage();
+    await page.start(300);
+    await page.dispatch("touchMove", [at(280)]);
+    const waited = page.dispatch("touchMove", [at(250)]);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(page.heights()).toEqual([300, 268]);
+    await vi.advanceTimersByTimeAsync(1);
+    await waited;
+
+    expect(page.heights()).toEqual([300, 268, 250]);
+  });
+
+  it("holds a second finger that lands during the judging, and sends the first one's own place before it", async () => {
+    const page = new DragPage();
+    page.silent.add("refusal");
+    await page.start(300);
+    const moved = page.move(280);
+    await vi.advanceTimersByTimeAsync(0);
+    const joined = page.step("touchStart", [at(280), at(400)]);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(page.heights()).toEqual([300, 268]);
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all([moved, joined]);
+
+    expect(page.sentTypes()).toEqual([
+      "touchStart",
+      "touchMove",
+      "touchMove",
+      "touchStart",
+    ]);
+    expect(page.heights()).toEqual([300, 268, 280, 280, 400]);
   });
 
   it.each([
@@ -891,18 +1052,6 @@ describe("a finger that drags a zoomed page", () => {
     expect(page.asked).toEqual([]);
     expect(page.cancels).toEqual([]);
     expect(page.wheels).toEqual([]);
-  });
-
-  it("takes the drag of a finger that was held long before it moved", async () => {
-    const page = new DragPage();
-    await page.start(300);
-    await vi.advanceTimersByTimeAsync(LONG_PRESS_DELAY_MS);
-    await page.move(280);
-    await page.move(270);
-
-    expect(page.heights()).toEqual([300, 268]);
-    expect(page.cancels).toEqual([undefined]);
-    expect(page.wheels.map((wheel) => wheel.deltaY)).toEqual([3, 5]);
   });
 
   it("takes the drag when the window shrinks a denser box to the phone's own size", async () => {
@@ -982,6 +1131,7 @@ async function judgeWithRealScripts(
   const world = new FingerWorld();
   page.world = world;
   await page.start(300);
+  await world.hear("touchstart", false);
   await earlier(world);
   const judged = page.move(280);
   await page.refusalAsked.promise;
@@ -995,7 +1145,7 @@ describe("a move the page hears after Chromium answered for it", () => {
     const page = new DragPage();
     const { world, judged } = await judgeWithRealScripts(page, hearNothing);
     await vi.advanceTimersByTimeAsync(50);
-    await world.hearMove(true);
+    await world.hear("touchmove", true);
     await judged;
     await page.move(267);
     await page.move(250);
@@ -1011,7 +1161,7 @@ describe("a move the page hears after Chromium answered for it", () => {
     await vi.advanceTimersByTimeAsync(99);
     expect(page.cancels).toEqual([]);
 
-    await world.hearMove(false);
+    await world.hear("touchmove", false);
     await judged;
     await page.move(270);
 
@@ -1019,10 +1169,10 @@ describe("a move the page hears after Chromium answered for it", () => {
     expect(page.wheels.map((wheel) => wheel.deltaY)).toEqual([3, 5]);
   });
 
-  it("leaves the finger with a page that has not heard it in 100 ms", async () => {
+  it("leaves the finger with a page that has not heard it in 1 s", async () => {
     const page = new DragPage();
     const { judged } = await judgeWithRealScripts(page, hearNothing);
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(1_000);
     await judged;
     await page.move(250);
 
@@ -1031,132 +1181,34 @@ describe("a move the page hears after Chromium answered for it", () => {
     expect(page.wheels).toEqual([]);
   });
 
+  it("leaves the finger with a page that did not hear it land", async () => {
+    const page = new DragPage();
+    page.world = new FingerWorld();
+    await page.start(300);
+    const moved = page.move(280);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await moved;
+
+    expect(page.heights()).toEqual([300, 280]);
+    expect(page.cancels).toEqual([]);
+  });
+
   it("is not answered for by a move heard before the drag was judged", async () => {
     const page = new DragPage();
     const { world, judged } = await judgeWithRealScripts(
       page,
       async (world) => {
         await page.move(290);
-        await world.hearMove(false);
+        await world.hear("touchmove", false);
       },
     );
     await vi.advanceTimersByTimeAsync(99);
     expect(page.cancels).toEqual([]);
 
-    await world.hearMove(false);
+    await world.hear("touchmove", false);
     await judged;
 
     expect(page.cancels).toEqual([undefined]);
-  });
-});
-
-describe("a finger that moves before its landing is answered", () => {
-  /** Down, and 20 px on, with Chromium yet to answer for the landing. */
-  async function movedEarly(page: DragPage) {
-    const landing = await page.dispatch("touchStart", [at(300)]);
-    const moved = page.move(280);
-    await vi.advanceTimersByTimeAsync(0);
-    return { landing, moved };
-  }
-
-  it("has its drag taken once the landing is answered", async () => {
-    const page = new DragPage();
-    const { landing, moved } = await movedEarly(page);
-    await vi.advanceTimersByTimeAsync(50);
-    expect(page.heights()).toEqual([300]);
-
-    await landing.answered();
-    await moved;
-
-    expect(page.heights()).toEqual([300, 268]);
-    expect(page.cancels).toEqual([undefined]);
-    expect(page.wheels.map((wheel) => wheel.deltaY)).toEqual([3]);
-  });
-
-  it("goes out as it is after 100 ms without that answer", async () => {
-    const page = new DragPage();
-    const { moved } = await movedEarly(page);
-    await vi.advanceTimersByTimeAsync(99);
-    expect(page.heights()).toEqual([300]);
-
-    await vi.advanceTimersByTimeAsync(1);
-    await moved;
-
-    expect(page.heights()).toEqual([300, 280]);
-    expect(page.asked).toEqual([]);
-    expect(page.cancels).toEqual([]);
-  });
-
-  it("goes out at once over another site's embed", async () => {
-    const page = new DragPage();
-    page.sessionId = "embed";
-    const { landing, moved } = await movedEarly(page);
-
-    expect(page.heights()).toEqual([300, 280]);
-
-    await landing.answered();
-    await moved;
-    expect(page.asked).toEqual([]);
-    expect(page.cancels).toEqual([]);
-  });
-
-  it("waits for no answer when it only stops a glide on a page that is not zoomed", async () => {
-    const page = new DragPage();
-    await page.flick(1, 10);
-    page.viewport = { ...ZOOMED, layoutWidth: 200, layoutHeight: 300 };
-    await vi.advanceTimersByTimeAsync(50);
-    await page.dispatch("touchStart", [at(200)]);
-
-    const moved = page.dispatch("touchMove", [at(180)]);
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(page.heights().at(-1)).toBe(180);
-    await moved;
-  });
-
-  it("asks the page nothing when the drag is dropped as the answer comes", async () => {
-    const page = new DragPage();
-    const { landing, moved } = await movedEarly(page);
-
-    // Dropped before the move that waits goes on.
-    const answered = landing.answered();
-    page.renew();
-    await answered;
-    await moved;
-
-    expect(page.asked).toEqual([]);
-    expect(page.heights()).toEqual([300, 280]);
-    expect(page.cancels).toEqual([]);
-    expect(page.wheels).toEqual([]);
-  });
-
-  it("sends that move and the next at once when the page turns out to be at full size", async () => {
-    const page = new DragPage();
-    page.guestScale = 1;
-    const { landing, moved } = await movedEarly(page);
-    const next = page.move(275);
-
-    await landing.answered();
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(page.heights()).toEqual([300, 280, 275]);
-    expect(page.asked).toEqual([]);
-    await Promise.all([moved, next]);
-  });
-
-  it("has its drag taken when the long press comes during the wait", async () => {
-    const page = new DragPage();
-    const landing = await page.dispatch("touchStart", [at(300)]);
-    await vi.advanceTimersByTimeAsync(LONG_PRESS_DELAY_MS - 20);
-    const moved = page.move(280);
-    await vi.advanceTimersByTimeAsync(40);
-
-    await landing.answered();
-    await moved;
-
-    expect(page.heights()).toEqual([300, 268]);
-    expect(page.cancels).toEqual([undefined]);
-    expect(page.wheels.map((wheel) => wheel.deltaY)).toEqual([3]);
   });
 });
 
@@ -1727,7 +1779,7 @@ describe("what may want the drag", () => {
     page.silent.add("refusal");
     await page.start(300);
     const moved = page.move(280);
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(1_000);
     await moved;
     await page.lift();
 
@@ -1885,6 +1937,54 @@ describe("the line a drag began along", () => {
 
     expect(turned(page)).toEqual(expected);
   });
+
+  it.each([
+    {
+      name: "keeps to the way the first one went",
+      steps: [
+        { x: 0, y: -9 },
+        { x: 20, y: -40 },
+      ],
+      expected: { x: 0, y: 13 },
+    },
+    {
+      name: "leaves the line where the finger does",
+      steps: [
+        { x: 11, y: 6 },
+        { x: 16, y: 20 },
+        { x: 24, y: 34 },
+        { x: 32, y: 50 },
+      ],
+      expected: { x: -11, y: -15 },
+    },
+    {
+      name: "counts each step once on the way off the line",
+      steps: [
+        { x: 0, y: -9 },
+        { x: 15, y: -19 },
+        { x: 18, y: -60 },
+      ],
+      expected: { x: 0, y: 24 },
+    },
+  ])(
+    "$name, whether the steps come one by one or before any is answered",
+    async ({ steps, expected }) => {
+      const places = steps.map(({ x, y }) => ({ x: 100 + x, y: 300 + y }));
+      const slow = new DragPage();
+      await slow.start(300);
+      for (const place of places) await slow.step("touchMove", [place]);
+      const busy = new DragPage();
+      await busy.start(300);
+
+      const sent = places.map((place) => busy.dispatch("touchMove", [place]));
+      await vi.advanceTimersByTimeAsync(0);
+      for (const step of sent) await (await step).answered();
+
+      expect(turned(slow)).toEqual(expected);
+      expect(turned(busy)).toEqual(expected);
+      expect(busy.touches).toEqual(slow.touches);
+    },
+  );
 
   it("glides along it only", async () => {
     const page = new DragPage();

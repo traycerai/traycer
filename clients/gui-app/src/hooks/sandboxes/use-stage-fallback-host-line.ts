@@ -19,7 +19,18 @@ export function stageFallbackHostLineIn(
   hosts: readonly HostScopeOption[],
   hostId: string | null,
 ): string {
-  const host = findHostOption(hosts, hostId);
-  const title = host?.name ?? null;
-  return stageFallbackHostLine(title === UNNAMED_HOST_LABEL ? null : title);
+  return stageFallbackHostLine(stageFallbackHostName(hosts, hostId));
+}
+
+/** The name that line has for `hostId`; `null` when it says "another host". */
+export function useStageFallbackHostName(hostId: string | null): string | null {
+  return stageFallbackHostName(useHostOptions().hosts, hostId);
+}
+
+function stageFallbackHostName(
+  hosts: readonly HostScopeOption[],
+  hostId: string | null,
+): string | null {
+  const title = findHostOption(hosts, hostId)?.name ?? null;
+  return title === UNNAMED_HOST_LABEL ? null : title;
 }

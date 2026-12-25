@@ -7,6 +7,7 @@ import {
   queryMountedChatMessageRoot,
   queryMountedChatMessageRoots,
   subagentChatFindRowId,
+  threadOpeningFindRow,
   type ChatFindAdapter,
   type ChatFindLandingOutcome,
   type ChatFindReconcileTarget,
@@ -32,10 +33,12 @@ import {
   selectActiveUserMessageId,
   type ChatTimelineNavigationLocation,
 } from "@/components/chat/chat-messages-scroll-helpers";
-import { useProposedEventLabels } from "@/components/chat/segments/use-proposed-event-labels";
 import { useScopedChatSession } from "@/components/chat/use-open-chat-requests";
 import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-labels";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
+import { THREAD_OPENING_FIND_ID } from "@/components/courier/courier-find-units";
+import { useCourierNames } from "@/components/courier/use-courier-names";
+import { useThreadOpening } from "@/components/courier/use-thread-opening";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
@@ -124,6 +127,11 @@ interface ChatFindControllerArgs {
    */
   readonly requestIndexRead: (read: ChatFindIndexRead | null) => void;
   readonly rowIndexByKeyRef: RefObject<ReadonlyMap<string, number>>;
+  /**
+   * The chat's first row, in the list's slice or not, or `null` with none: a
+   * match in the thread's opening, above the rows, is reached by it.
+   */
+  readonly getFirstRowKey: () => string | null;
   /**
    * Brings a chat row the list does not hold into it (the list holds a slice
    * of the chat) and calls `then` once it does.
@@ -215,6 +223,7 @@ export function useChatFindController(
     requestIndexJump,
     requestIndexRead,
     rowIndexByKeyRef,
+    getFirstRowKey,
     revealRowInSlice,
     openFoldOverRow,
     getScroller,
@@ -247,23 +256,26 @@ export function useChatFindController(
   // The renderer's answer for which notices it hides.
   const queuePauseReasonSupport = useTranscriptQueuePauseReasonSupport();
   const readChipLabels = useReferenceChipLabels();
+  const readCourierNames = useCourierNames();
+  const threadOpening = useThreadOpening();
   const session = useScopedChatSession();
-  const eventLabel = useProposedEventLabels();
   // Read when the adapter asks. Any of them taken in directly would register a
   // new adapter as it changes, and drop the search the old one is holding.
   const latest = {
     drawnReplyQuote,
-    eventLabel,
     getFindPlacement,
+    getFirstRowKey,
     getNavigationGeneration,
     getSubagentViewRoot,
     isBotConversationRow,
     openFoldOverRow,
     queuePauseReasonSupport,
     readChipLabels,
+    readCourierNames,
     requestIndexJump,
     requestIndexRead,
     session,
+    threadOpening,
   };
   const latestRef = useRef(latest);
   useLayoutEffect(() => {
@@ -422,7 +434,9 @@ export function useChatFindController(
       }
       const scroller = getScroller();
       if (scroller === null) return null;
-      return queryMountedChatMessageRoot(scroller, messageId);
+      return messageId === THREAD_OPENING_FIND_ID
+        ? queryMountedChatFindUnit(scroller, THREAD_OPENING_FIND_ID)
+        : queryMountedChatMessageRoot(scroller, messageId);
     },
     [getScroller],
   );
@@ -438,6 +452,10 @@ export function useChatFindController(
         return messageRoot === null
           ? null
           : queryMountedChatFindUnit(messageRoot, unitId);
+      }
+      // It stands above the rows, in none of them.
+      if (unitId === THREAD_OPENING_FIND_ID) {
+        return getMountedMessageRoot(THREAD_OPENING_FIND_ID);
       }
       // Across every mounted part of the turn: a long turn is drawn as several
       // list items and the unit may be in a later one than the first mounted.
@@ -700,6 +718,7 @@ export function useChatFindController(
     messages,
     queuePauseReasonSupport,
     thinkingShown,
+    threadOpening,
   ]);
 
   useLayoutEffect(() => {
@@ -732,7 +751,7 @@ export function useChatFindController(
             latestRef.current.readChipLabels(),
           ),
           shownPath: (path) => shownPath(path, roots),
-          eventLabel: latestRef.current.eventLabel,
+          courierNames: latestRef.current.readCourierNames(),
         };
         const openId = openSubagentIdRef.current;
         if (openId !== null) {
@@ -741,7 +760,7 @@ export function useChatFindController(
             reading,
           );
         }
-        return buildChatFindRows(
+        const rows = buildChatFindRows(
           messagesRef.current,
           instanceId,
           backgroundToolBlockIdsRef.current,
@@ -755,6 +774,11 @@ export function useChatFindController(
             ...reading,
           },
         );
+        const opening = latestRef.current.threadOpening;
+        const firstRowKey = latestRef.current.getFirstRowKey();
+        return opening === null || firstRowKey === null
+          ? rows
+          : [threadOpeningFindRow(opening, firstRowKey, reading), ...rows];
       },
       releaseRows: () => {
         markdownTexts = new DrawnMarkdownTexts();

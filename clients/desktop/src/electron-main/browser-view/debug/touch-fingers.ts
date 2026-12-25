@@ -37,6 +37,14 @@ export class TouchFingers {
     return this.kept.get(page) ?? 0;
   }
 
+  /**
+   * Whether a lone finger scrolls the tab's own page, as it does from an
+   * embedded one that doesn't scroll. A drag the app makes takes the finger.
+   */
+  scrollsTab(): boolean {
+    return this.down.size === 1 && this.hasScrolled;
+  }
+
   /** A scroll began. With no finger down it is a wheel's. */
   noteScroll(): void {
     if (this.down.size > 0) this.hasScrolled = true;
