@@ -10,15 +10,20 @@ import {
   scopeLabels,
 } from "@/hooks/bot-triggers/trigger-form-services";
 import {
-  listedEntriesOf,
-  listedFilterOf,
+  listedFiltersOf,
   triggerLines,
+  type ListedFilter,
 } from "@/hooks/bot-triggers/trigger-words";
 import {
   useBotTriggerScopeOptions,
   useNextPages,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
-import { choicesAtPlace } from "@/hooks/bot-triggers/use-listed-choices";
+import type { TriggerCountSource } from "@/hooks/bot-triggers/use-trigger-counts";
+import {
+  choiceLabel,
+  choicesAtPlace,
+  type StoredChoice,
+} from "@/hooks/bot-triggers/use-listed-choices";
 
 /** What a trigger listens to, in words, with the names its service gives. */
 export function useTriggerText(input: {
@@ -47,18 +52,12 @@ export function useTriggerText(input: {
     places,
     listed === undefined && shownLabel(binding.scopeName ?? "", "") === "",
   );
-  const filter = listedFilterOf(binding);
-  const entries = listedEntriesOf(binding);
-  const choices = useBotTriggerScopeOptions({
-    ...source,
-    scopeKind: filter?.scopeKind ?? "",
-    enabled: read && filter !== null && entries.length > 0,
-  });
-  useNextPages(choices, true);
-  const stored =
-    filter === null
-      ? []
-      : choicesAtPlace(filter, entries, choices.whole, scopeKey).entries;
+  // A service lists the choices of two filters at most: Jira's people and
+  // statuses.
+  const filters = listedFiltersOf(binding);
+  const first = useStoredChoices(source, filters.at(0), scopeKey, read);
+  const second = useStoredChoices(source, filters.at(1), scopeKey, read);
+  const stored = [...first.entries, ...second.entries];
   return {
     lines: triggerLines({
       binding,
@@ -72,6 +71,46 @@ export function useTriggerText(input: {
       listedName: (entry) =>
         stored.find((choice) => choice.stored === entry)?.label ?? null,
     }),
-    gone: stored.some((choice) => choice.gone) ? (filter?.gone ?? null) : null,
+    gone: first.gone ?? second.gone,
+  };
+}
+
+/** What a filter's stored entries stand for, read where it has any. */
+function useStoredChoices(
+  source: TriggerCountSource,
+  filter: ListedFilter | undefined,
+  scopeKey: string,
+  read: boolean,
+): {
+  readonly entries: readonly StoredChoice[];
+  /** Said where an entry is no longer listed. */
+  readonly gone: string | null;
+} {
+  const list = useBotTriggerScopeOptions({
+    ...source,
+    scopeKind: filter?.choices.scopeKind ?? "",
+    enabled: read && filter !== undefined && filter.entries.length > 0,
+  });
+  useNextPages(list, true);
+  if (filter === undefined) return { entries: [], gone: null };
+  const { choices } = filter;
+  const { entries } = choicesAtPlace(
+    choices,
+    filter.entries,
+    list.whole,
+    scopeKey,
+  );
+  return {
+    // After an event's name stands the service's name for a choice: what is
+    // stored may be an account id, or a status typed in another case.
+    entries:
+      choices.afterEvent === null
+        ? entries
+        : entries.map((entry) =>
+            entry.option === null
+              ? entry
+              : { ...entry, label: choiceLabel(choices, entry.option) },
+          ),
+    gone: entries.some((entry) => entry.gone) ? filter.choices.gone : null,
   };
 }

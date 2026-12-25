@@ -33,6 +33,9 @@ function filterText(
       .join(", ");
   }
   const label = triggerParameterLabel(key);
+  // Account ids are no names, and a card asks no service for them.
+  if (key === "assigneeAccountIds")
+    return `${label} · ${values.length === 1 ? "1 person" : `${values.length} people`}`;
   if (key !== "rules") return `${label} · ${values.join(", ")}`;
   const rules = values.map((value) => {
     const { id, name } = readSentryRule(value);

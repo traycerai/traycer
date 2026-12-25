@@ -376,7 +376,7 @@ export function unnamedPlace(provider: string, scopeKey: string): string {
 }
 
 const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {
-  assigneeAccountIds: "Assignee account IDs",
+  assigneeAccountIds: "Assignee",
   toStatuses: "New status",
   stateTypes: "State type",
   urgencies: "Urgency",

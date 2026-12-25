@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import { PUSH_WITH_MENTION_DESCRIPTOR } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { JIRA_EVENTS } from "@/components/task-bots/bot-triggers/__tests__/jira-trigger-test-support";
 import { SENTRY_EVENTS } from "@/components/task-bots/bot-triggers/__tests__/sentry-trigger-test-support";
 import { triggerLines } from "@/hooks/bot-triggers/trigger-words";
 
@@ -107,6 +108,52 @@ const CASES: readonly LineCase[] = [
     ],
     listed: {},
     expected: ["Repo One · Push", "Branch: main"],
+  },
+  {
+    name: "Jira's events, each leading into its own names",
+    provider: "jira",
+    descriptor: JIRA_EVENTS,
+    place: "All projects",
+    triggers: [
+      { kind: "issue.created", parameters: {} },
+      {
+        kind: "issue.assigned",
+        parameters: { assigneeAccountIds: ["5b10-dana"] },
+      },
+      { kind: "issue.transitioned", parameters: { toStatuses: ["Done"] } },
+    ],
+    listed: { "5b10-dana": "Dana Lee", Done: "Done" },
+    expected: [
+      "All projects · New issues, Issues assigned to Dana Lee, Issues moved to Done",
+    ],
+  },
+  {
+    name: "Jira's events limited to nobody and no status",
+    provider: "jira",
+    descriptor: JIRA_EVENTS,
+    place: "All projects",
+    triggers: [
+      { kind: "issue.assigned", parameters: {} },
+      { kind: "issue.transitioned", parameters: {} },
+    ],
+    listed: {},
+    expected: [
+      "All projects · Issues assigned to anyone, Issues moved to any status",
+    ],
+  },
+  {
+    name: "Jira's people without names, counted and never by account id",
+    provider: "jira",
+    descriptor: JIRA_EVENTS,
+    place: "All projects",
+    triggers: [
+      {
+        kind: "issue.assigned",
+        parameters: { assigneeAccountIds: ["5b10-dana", "5b10-sam"] },
+      },
+    ],
+    listed: {},
+    expected: ["All projects · Issues assigned to 2 people"],
   },
 ];
 

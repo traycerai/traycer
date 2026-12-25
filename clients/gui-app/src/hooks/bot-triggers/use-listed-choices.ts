@@ -125,7 +125,7 @@ function storedChoices(
     const { key, label } = choices.read(entry);
     const option =
       whole?.find((item) =>
-        key === null ? item.label === label : item.key === key,
+        key === null ? sameName(choices, item.label, label) : item.key === key,
       ) ?? null;
     return {
       stored: entry,
@@ -134,4 +134,14 @@ function storedChoices(
       gone: whole !== null && option === null,
     };
   });
+}
+
+function sameName(
+  { ignoresCase }: ListedChoices,
+  listed: string,
+  stored: string | null,
+): boolean {
+  return ignoresCase
+    ? listed.toLowerCase() === stored?.toLowerCase()
+    : listed === stored;
 }

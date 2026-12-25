@@ -24,6 +24,7 @@ import {
   type TriggerDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
+  formEvents,
   placeKind,
   triggerServiceForm,
   withKnownChoices,
@@ -197,7 +198,7 @@ function TriggerEvents(props: {
   const { counted } = triggerServiceForm(source.provider);
   return (
     <div className="flex flex-col gap-1">
-      {props.descriptor.triggers
+      {formEvents(source.provider, props.descriptor.triggers)
         .filter((def) => !def.addressesBot)
         .map((definition) => {
           const { kind } = definition;

@@ -131,7 +131,7 @@ describe("Triggers create", () => {
     expect(nothingCanBeSent()).toBe(true);
   });
 
-  it("sends the stored parameter keys and values when typing in Assignee account IDs and Emoji", async () => {
+  it("sends the stored parameter keys and values when typing in Assignee and Emoji", async () => {
     const server = createServer({});
     const user = userEvent.setup();
     mount(server, {
@@ -167,10 +167,9 @@ describe("Triggers create", () => {
     await choosePlace(user, "linear", "Repo One");
     await user.click(screen.getByRole("checkbox", { name: "Issue activity" }));
     // Match both the shown words and the raw key so the write guard runs across label changes.
-    fireEvent.change(
-      screen.getByRole("textbox", { name: /^assignee\s*account\s*ids$/i }),
-      { target: { value: "acc-1, acc-2" } },
-    );
+    fireEvent.change(screen.getByRole("textbox", { name: /^assignee$/i }), {
+      target: { value: "acc-1, acc-2" },
+    });
     fireEvent.change(screen.getByRole("textbox", { name: /^emoji$/i }), {
       target: { value: "eyes" },
     });

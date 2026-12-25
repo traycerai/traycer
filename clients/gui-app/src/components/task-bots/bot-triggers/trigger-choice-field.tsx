@@ -26,6 +26,7 @@ import {
   type TriggerCountSource,
 } from "@/hooks/bot-triggers/use-trigger-counts";
 import { useOpenLink } from "@/lib/links/open-link";
+import { cn } from "@/lib/utils";
 
 type ChoiceFieldProps = {
   readonly label: string;
@@ -68,7 +69,7 @@ export function FixedChoiceField(
     fix: null,
   }));
   return (
-    <ChoiceRow label={props.label}>
+    <ChoiceRow label={props.label} labelled>
       <PickManyList
         label={props.label}
         summary={stored === null ? choices.all : tickedLabels(options, stored)}
@@ -153,7 +154,7 @@ export function ListedChoiceField(
       ? shown.every((option) => option.sendsToTraycer === false)
       : false;
   return (
-    <ChoiceRow label={props.label}>
+    <ChoiceRow label={props.label} labelled={choices.afterEvent === null}>
       <PickManyList
         label={props.label}
         summary={
@@ -191,16 +192,29 @@ export function ListedChoiceField(
   );
 }
 
-/** A filter under its event: what it is called, then its control. */
+/**
+ * A filter under its event: what it is called, then its control. The name is
+ * left out where the event's own name already says it.
+ */
 function ChoiceRow(props: {
   readonly label: string;
+  readonly labelled: boolean;
   readonly children: ReactNode;
 }) {
   return (
-    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 pl-6">
-      <span className="min-w-9 text-ui-sm text-muted-foreground">
-        {props.label}
-      </span>
+    <div
+      className={cn(
+        "grid items-center gap-x-3 gap-y-1 pl-6",
+        props.labelled
+          ? "grid-cols-[auto_minmax(0,1fr)]"
+          : "grid-cols-[minmax(0,1fr)]",
+      )}
+    >
+      {props.labelled ? (
+        <span className="min-w-9 text-ui-sm text-muted-foreground">
+          {props.label}
+        </span>
+      ) : null}
       {props.children}
     </div>
   );

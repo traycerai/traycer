@@ -1239,13 +1239,9 @@ describe("Triggers parameter labels", () => {
     mount(server, { ...BASE, services });
 
     await openEdit(user, "1 project");
-    expect(
-      screen.getByRole("textbox", { name: "Assignee account IDs" }),
-    ).toHaveProperty("value", "acc-1");
-    expect(screen.getByRole("textbox", { name: "New status" })).toHaveProperty(
-      "value",
-      "Done",
-    );
+    // Jira's two filters are lists to pick from, not typed values.
+    expect(screen.getByRole("button", { name: /^Assignee: / })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^New status: / })).toBeTruthy();
     await cancelForm(user);
 
     for (const [service, event, label] of [
