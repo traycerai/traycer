@@ -96,6 +96,7 @@ import { RestoredComposerContext } from "@/components/chat/composer/restored-cha
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
   boxSandboxOf,
+  UNREACHABLE_SANDBOX_COPY_NOTICE,
   footerReplacesBox,
   resolveChatSandbox,
   type ChatBoxSandbox,
@@ -2333,8 +2334,18 @@ function useChatTileSandboxPresentation(input: {
     readOnlyNotice:
       line !== null && closesToItsSandbox(line, ownerSessionReady)
         ? line.text
-        : poolReadOnlyNotice,
+        : besideSandboxLine(line, poolReadOnlyNotice),
   };
+}
+
+/** The copy's own notice, which must not call a running sandbox offline. */
+function besideSandboxLine(
+  line: ChatSandboxLine | null,
+  copyNotice: string | null,
+): string | null {
+  return copyNotice !== null && line?.state.kind === "unreachable"
+    ? UNREACHABLE_SANDBOX_COPY_NOTICE
+    : copyNotice;
 }
 
 /** Whether a tile leaves its sandbox alone while the chat has this line. */
@@ -6058,6 +6069,7 @@ function useChatTileSessionViewModel(
   });
   const { refusalNow: sandboxSendRefusalNow } = sandboxSend;
   const sendWait = useTileSendWait({
+    canAct,
     keptPicks,
     sandboxSend,
     agentInstall: useChatAgentInstall(
@@ -7020,14 +7032,14 @@ function useChatTileSessionViewModel(
     activeEditingQueueItemId,
     queueEditWorkspace,
   });
-  const canSendOnceReady =
-    canAct &&
+  const takesSends =
     !inputClosed &&
     !turnStopBusy &&
     !composerHasBlockingApprovals(
       state.pendingApprovals,
       state.pendingFileEditApprovals.length,
     );
+  const canSendOnceReady = canAct && takesSends;
   const canSendNextStep = canSendOnceReady && !sendWait.waits;
   // `canSendNextStep`, re-derived from LIVE store state for the consent
   // dialog's deferred dispatch. The render-scope boolean above is what the
@@ -7951,7 +7963,7 @@ function useChatTileSessionViewModel(
     restoreContext,
     messages: pinnedTodoRenderState.messages,
     reactions: reactionsValue,
-    sendOffReason: canSendOnceReady ? sendWait.reason : null,
+    sendOffReason: takesSends ? sendWait.reason : null,
     pendingInlineEditMessageId: uiState.inlineEdit?.pendingMessageId ?? null,
     reopenedInlineEditTargetMessageId:
       uiState.inlineEdit?.pendingMessageId &&
@@ -8367,9 +8379,11 @@ const AGENT_MODEL_LOADING =
  * Whether a message of the tile's own has to wait: for the chat's sandbox, the
  * model of a kept agent or the agent's install. `reason` is what a button says
  * meanwhile, `null` where there is nothing to say; `refusal` answers it as of
- * the call.
+ * the call. A sandbox on its way has no connection to act on, so its reason
+ * alone needs none.
  */
 function useTileSendWait(input: {
+  readonly canAct: boolean;
   readonly keptPicks: {
     readonly chat: KeptPicksChat;
     readonly agentModelUnresolved: boolean;
@@ -8401,7 +8415,7 @@ function useTileSendWait(input: {
     (agentModelUnresolved ? AGENT_MODEL_LOADING : agentInstall.reason);
   return {
     waits: reason !== null || agentInstall.installing,
-    reason,
+    reason: input.canAct ? reason : sandboxSend.refusal,
     refusal,
   };
 }
