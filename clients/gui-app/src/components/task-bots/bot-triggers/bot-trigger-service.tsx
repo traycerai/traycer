@@ -1,6 +1,4 @@
-import { useLayoutEffect, useState, type Ref } from "react";
-import { Switch } from "@/components/ui/switch";
-import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
+import { useLayoutEffect, type Ref } from "react";
 import type {
   ConnectorBindingSchema,
   ConnectorProviderId,
@@ -9,12 +7,11 @@ import type {
   ConnectorBotKey,
   ConnectorBindingDetails,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
 import { BotWebhookEndpoint } from "@/components/task-bots/bot-triggers/bot-webhook-endpoint";
+import { TriggerEditor } from "@/components/task-bots/bot-triggers/trigger-form";
+import { TriggerRow } from "@/components/task-bots/bot-triggers/trigger-row";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -30,13 +27,8 @@ import {
   serviceLabels,
   canPauseBinding,
   shownLabel,
-  triggerParameterLabel,
   unnamedPlace,
-  withParameter,
-  withTriggerToggled,
   type BotTriggerServiceAdvertisement,
-  type ExistingBindingDraft,
-  type TriggerDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   useBotTriggerScopeOptions,
@@ -197,7 +189,7 @@ export function BotTriggerService(props: {
         );
         if (draft === undefined || draft.removed) return null;
         return (
-          <ExistingTrigger
+          <TriggerRow
             key={binding.id}
             binding={binding}
             allowPause={
@@ -253,104 +245,6 @@ export function ServiceTitle(props: {
         </span>
       )}
     </span>
-  );
-}
-
-function ExistingTrigger(props: {
-  readonly binding: ConnectorBindingDetails;
-  readonly allowPause: boolean;
-  readonly draft: ExistingBindingDraft;
-  readonly projectOff: boolean;
-  readonly descriptor: ConnectorBindingSchema;
-  readonly options: BotTriggerScopeOptions["options"];
-  readonly disabled: boolean;
-  readonly removeDisabled: boolean;
-  readonly listKey: string;
-  readonly onDraft: (draft: ExistingBindingDraft) => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const { binding, draft, descriptor } = props;
-  const webhook = binding.provider === "webhook";
-  const label = scopeLabel(binding.provider, props.options, draft.scopeKey);
-  const mentions = mixedMentions(descriptor, binding);
-  return (
-    <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/60 p-3">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <TriggerSummary
-          binding={binding}
-          draft={draft}
-          descriptor={descriptor}
-          label={label}
-        />
-        {props.projectOff ? (
-          <span className="text-ui-xs text-muted-foreground">
-            {PROJECT_OFF_NOTE}
-          </span>
-        ) : null}
-        {draft.paused ? (
-          <span className="text-ui-xs text-muted-foreground">Paused</span>
-        ) : null}
-        {props.allowPause ? (
-          <Switch
-            aria-label={`${draft.paused ? "Resume" : "Pause"} ${label}`}
-            checked={!draft.paused}
-            disabled={props.disabled}
-            onCheckedChange={(enabled) =>
-              props.onDraft({ ...draft, paused: !enabled })
-            }
-          />
-        ) : null}
-        {!webhook ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={props.removeDisabled}
-            aria-expanded={editing}
-            onClick={() => setEditing(!editing)}
-          >
-            {editing ? "Done" : "Edit"}
-          </Button>
-        ) : null}
-      </div>
-      {editing && !webhook ? (
-        <>
-          <TriggerEditor
-            descriptor={descriptor}
-            triggers={props.draft.triggers}
-            disabled={props.disabled}
-            idPrefix={props.draft.bindingId}
-            listKey={props.listKey}
-            onTriggers={(triggers) =>
-              props.onDraft({ ...props.draft, triggers })
-            }
-          />
-          {!props.disabled && props.draft.triggers.length === 0 ? (
-            <p role="status" className="text-ui-xs text-muted-foreground">
-              Select at least one event or remove this trigger.
-            </p>
-          ) : null}
-          <Button
-            type="button"
-            size="xs"
-            variant="destructive-ghost"
-            className="self-start"
-            // Keeping the mention is an edit, so it is locked as the others are.
-            disabled={mentions === null ? props.removeDisabled : props.disabled}
-            data-testid={`bot-trigger-remove-${draft.bindingId}`}
-            onClick={() =>
-              props.onDraft(
-                mentions !== null
-                  ? { ...draft, triggers: mentions }
-                  : { ...draft, removed: true },
-              )
-            }
-          >
-            Remove
-          </Button>
-        </>
-      ) : null}
-    </div>
   );
 }
 
@@ -549,174 +443,6 @@ function PlacesRead(props: {
   );
 }
 
-function TriggerEditor(props: {
-  readonly descriptor: ConnectorBindingSchema;
-  readonly triggers: readonly TriggerDraft[];
-  readonly disabled: boolean;
-  readonly idPrefix: string;
-  readonly listKey: string;
-  readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
-}) {
-  return (
-    <div className="flex flex-col gap-3">
-      {props.descriptor.triggers
-        .filter((def) => !def.addressesBot)
-        .map((definition) => {
-          const selected = props.triggers.some(
-            (trigger) => trigger.kind === definition.kind,
-          );
-          return (
-            <div key={definition.kind} className="flex flex-col gap-1.5">
-              <label className="flex items-center gap-2">
-                <Checkbox
-                  checked={selected}
-                  disabled={props.disabled}
-                  data-testid={`bot-trigger-kind-${props.idPrefix}-${definition.kind}`}
-                  onCheckedChange={(value) => {
-                    if (value === "indeterminate") return;
-                    props.onTriggers(
-                      withTriggerToggled(
-                        props.triggers,
-                        definition.kind,
-                        value,
-                      ),
-                    );
-                  }}
-                />
-                <span className="min-w-0 text-ui-sm text-foreground">
-                  {shownLabel(definition.label, definition.kind)}
-                </span>
-              </label>
-              {selected
-                ? definition.parameters.map((parameter) => (
-                    <ParameterField
-                      key={parameter.key}
-                      kind={definition.kind}
-                      parameterKey={parameter.key}
-                      parameterType={parameter.type}
-                      triggers={props.triggers}
-                      disabled={props.disabled}
-                      idPrefix={props.idPrefix}
-                      listKey={props.listKey}
-                      onTriggers={props.onTriggers}
-                    />
-                  ))
-                : null}
-            </div>
-          );
-        })}
-    </div>
-  );
-}
-
-function ParameterField(props: {
-  readonly kind: string;
-  readonly parameterKey: string;
-  readonly parameterType: "string" | "number" | "boolean" | "string-list";
-  readonly triggers: readonly TriggerDraft[];
-  readonly disabled: boolean;
-  readonly idPrefix: string;
-  readonly listKey: string;
-  readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
-}) {
-  const parameterType = props.parameterType;
-  const label = triggerParameterLabel(props.parameterKey);
-  const current = props.triggers.find((trigger) => trigger.kind === props.kind)
-    ?.parameters[props.parameterKey];
-  const setValue = (
-    value: string | number | boolean | readonly string[] | undefined,
-  ) => {
-    props.onTriggers(
-      withParameter(props.triggers, props.kind, props.parameterKey, value),
-    );
-  };
-  if (parameterType === "boolean") {
-    return (
-      <label className="flex items-center gap-2">
-        <Checkbox
-          checked={current === true}
-          disabled={props.disabled}
-          data-testid={`bot-trigger-param-${props.idPrefix}-${props.kind}-${props.parameterKey}`}
-          onCheckedChange={(value) => {
-            if (value === "indeterminate") return;
-            setValue(value);
-          }}
-        />
-        <span className="min-w-0 text-ui-sm text-foreground">{label}</span>
-      </label>
-    );
-  }
-  if (parameterType === "string-list") {
-    const listed = Array.isArray(current)
-      ? current.filter(isString)
-      : undefined;
-    return (
-      <StringListParameter
-        label={label}
-        value={listed}
-        disabled={props.disabled}
-        listKey={props.listKey}
-        onValue={setValue}
-      />
-    );
-  }
-  return (
-    <label className="flex flex-col gap-1.5">
-      <span className="text-ui-sm font-medium text-foreground">{label}</span>
-      <Input
-        size="sm"
-        variant="default"
-        type={parameterType === "number" ? "number" : "text"}
-        disabled={props.disabled}
-        value={inputValue(current, parameterType)}
-        data-testid={`bot-trigger-param-${props.idPrefix}-${props.kind}-${props.parameterKey}`}
-        onChange={(event) => {
-          setValue(readInput(event.target.value, parameterType));
-        }}
-      />
-    </label>
-  );
-}
-
-function StringListParameter(props: {
-  readonly label: string;
-  readonly value: readonly string[] | undefined;
-  readonly disabled: boolean;
-  readonly listKey: string;
-  readonly onValue: (value: readonly string[]) => void;
-}) {
-  const [seen, setSeen] = useState(props.listKey);
-  const [text, setText] = useState(() => joined(props.value));
-  if (seen !== props.listKey) {
-    setSeen(props.listKey);
-    setText(joined(props.value));
-  }
-  return (
-    <label className="flex flex-col gap-1.5">
-      <span className="text-ui-sm font-medium text-foreground">
-        {props.label}
-      </span>
-      <Input
-        size="sm"
-        variant="default"
-        type="text"
-        disabled={props.disabled}
-        value={text}
-        onChange={(event) => {
-          const next = event.target.value;
-          setText(next);
-          props.onValue(
-            next
-              .split(",")
-              .map((part) => part.trim())
-              .filter((part) => part.length > 0),
-          );
-        }}
-      />
-    </label>
-  );
-}
-
 function draftOf(
   drafts: Readonly<Record<string, NewTriggerDraft>>,
   key: string,
@@ -769,34 +495,6 @@ function isPicked(
   );
 }
 
-function joined(value: readonly string[] | undefined): string {
-  return value === undefined ? "" : value.join(", ");
-}
-
-function isString(value: string | number | boolean | null): value is string {
-  return typeof value === "string";
-}
-
-function inputValue(
-  current: TriggerDraft["parameters"][string] | undefined,
-  parameterType: "string" | "number",
-): string {
-  if (parameterType === "number") {
-    return typeof current === "number" ? String(current) : "";
-  }
-  return typeof current === "string" ? current : "";
-}
-
-function readInput(
-  raw: string,
-  parameterType: "string" | "number",
-): string | number | undefined {
-  if (parameterType === "string") return raw;
-  if (raw.trim() === "") return undefined;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
 function useTriggerServiceScope(
   bot: ConnectorBotKey,
   service: BotTriggerServiceAdvertisement,
@@ -827,70 +525,4 @@ function useTriggerServiceScope(
   });
   const optionsClosed = scope.status === "not_connected";
   return { ready, draftKey, newDraft, scope, places, optionsClosed };
-}
-
-function mixedMentions(
-  descriptor: ConnectorBindingSchema,
-  binding: ConnectorBindingDetails,
-) {
-  const mentions = binding.triggers.filter((trigger) =>
-    descriptor.triggers.some(
-      (def) => def.kind === trigger.kind && def.addressesBot,
-    ),
-  );
-  return mentions.length > 0 && mentions.length < binding.triggers.length
-    ? mentions
-    : null;
-}
-
-function scopeLabel(
-  provider: ConnectorProviderId,
-  options: BotTriggerScopeOptions["options"],
-  key: string,
-): string {
-  if (provider === "webhook") return "Incoming webhook";
-  const match = options.find((option) => option.key === key);
-  return shownLabel(match?.label ?? "", unnamedPlace(provider, key));
-}
-
-function TriggerSummary({
-  binding,
-  draft,
-  descriptor,
-  label,
-}: {
-  readonly binding: ConnectorBindingDetails;
-  readonly draft: ExistingBindingDraft;
-  readonly descriptor: ConnectorBindingSchema;
-  readonly label: string;
-}) {
-  const webhook = binding.provider === "webhook";
-  const author = useCollaboratorDisplayName(
-    binding.taskId,
-    binding.createdByUserId,
-  );
-  const events = draft.triggers
-    .filter(
-      (trigger) =>
-        !descriptor.triggers.some(
-          (def) => def.kind === trigger.kind && def.addressesBot,
-        ),
-    )
-    .map(
-      (trigger) =>
-        descriptor.triggers.find((def) => def.kind === trigger.kind)?.label ??
-        trigger.kind,
-    );
-  const origin = binding.origin === "chat" ? "From chat" : "By hand";
-  return (
-    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-      <span className="truncate text-ui-sm font-medium">{label}</span>
-      {!webhook ? (
-        <span className="text-ui-xs wrap-anywhere">{events.join(", ")}</span>
-      ) : null}
-      <span className="text-ui-xs text-muted-foreground">
-        {author === null ? origin : `${origin} · ${author}`}
-      </span>
-    </div>
-  );
 }

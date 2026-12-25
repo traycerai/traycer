@@ -1028,3 +1028,23 @@ set of fields and states. Extending it needs a new minor, frozen stream
 leaves and a reader floor on affected publications, because a 1.27 reader
 rejects unknown fields or states in this known block. Preserve the
 standalone-card refinement when extending a live leaf with `.safeExtend()`.
+
+### Connector lines and outside events (chat-sync 1.28)
+
+A completed tool block and an approval block can carry `connectorLine`: what
+a bot did with one of its connectors, in one line. A tool block that sent a
+message can carry `answersEvent`, the outside message it answers. A request
+stamp can carry `change`, a trigger proposal `to` and `heldBecause`, and an
+outside message `event` and `deliveryId`.
+
+Every field is optional and an unreadable value reads as absent, so there is
+no reader floor. A 1.27 reader keeps the raw block or row and re-emits it
+verbatim. A block rebuilt from the 1.27 typed view loses the fields: the
+transcript then shows the tool call or the message without its line.
+
+`connectorLine` never sits on a block with a `deferredTriggerProposal`,
+whose set of fields is closed.
+
+Below `chat.subscribe@1.71` a host strips `connectorLine` and `answersEvent`
+from blocks and drops `connector_line.stamped`. The nested fields stay on the
+wire, and an older app ignores them.

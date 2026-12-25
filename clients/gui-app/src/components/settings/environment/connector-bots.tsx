@@ -45,7 +45,9 @@ export function ConnectorBotsButton(props: {
 }
 
 /** An open task's own row is newer than the picture the usage read carried. */
-function UsageBotMascot(props: { readonly bot: ConnectorUsageBot }): ReactNode {
+export function UsageBotMascot(props: {
+  readonly bot: ConnectorUsageBot;
+}): ReactNode {
   const { bot } = props;
   return (
     <OpenTaskChatMark

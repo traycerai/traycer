@@ -74,6 +74,7 @@ import {
   fileChangeCompletedEventSchema,
   fileChangeStartedEventSchema,
   imageResolutionUpdatedEventSchema,
+  connectorLineStampedEventSchema,
   requestStampedEventSchema,
   interviewErroredEventSchema,
   interviewRequestedEventSchema,
@@ -101,6 +102,7 @@ import {
   toolCallCompletedEventSchemaPreNextSteps,
   toolCallCompletedEventSchemaPreSkillChange,
   toolCallCompletedEventSchemaPreTriggerProposal,
+  toolCallCompletedEventSchemaPreConnectorLine,
   toolCallCompletedEventSchemaPreDeferredTriggerProposal,
   toolCallCompletedEventSchemaPreRemoteShell,
   toolCallCompletedEventSchemaPreQuotedPerson,
@@ -155,6 +157,7 @@ export {
   openMessageSchemaPreNextSteps,
   openMessageSchemaPreSkillChange,
   openMessageSchemaPreTriggerProposal,
+  openMessageSchemaPreConnectorLine,
   openMessageSchemaPreDeferredTriggerProposal,
   openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
@@ -422,7 +425,8 @@ function openRuntimeEvents<
     | typeof toolCallCompletedEventSchemaPreNextSteps
     | typeof toolCallCompletedEventSchemaPreSkillChange
     | typeof toolCallCompletedEventSchemaPreTriggerProposal
-    | typeof toolCallCompletedEventSchemaPreDeferredTriggerProposal,
+    | typeof toolCallCompletedEventSchemaPreDeferredTriggerProposal
+    | typeof toolCallCompletedEventSchemaPreConnectorLine,
 >(toolCallCompleted: T) {
   return [
     textDeltaEventSchema,
@@ -554,10 +558,18 @@ export const openRuntimeEventSchemaPreDeferredTriggerProposal = lazySchema(() =>
     requestStampedEventSchema,
   ]),
 );
+/** The open runtime events `chat.subscribe@1.68` through `@1.70` ship: no `connector_line.stamped`. */
+export const openRuntimeEventSchemaPreConnectorLine = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEvents(toolCallCompletedEventSchemaPreConnectorLine),
+    requestStampedEventSchema,
+  ]),
+);
 export const openRuntimeEventSchema = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openRuntimeEvents(toolCallCompletedEventSchema),
     requestStampedEventSchema,
+    connectorLineStampedEventSchema,
   ]),
 );
 export type OpenRuntimeEvent = z.infer<typeof openRuntimeEventSchema>;
