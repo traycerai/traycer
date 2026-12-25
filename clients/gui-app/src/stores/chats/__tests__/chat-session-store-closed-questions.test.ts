@@ -8,11 +8,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  acquireDraftMirrorSession,
+  resetDraftMirrorCoordinatorForTests,
+} from "@/lib/drafts/draft-mirror-coordinator";
 import {
   forgetDraftComputers,
   registerDraftComputers,
 } from "@/lib/drafts/__tests__/draft-computers";
+import { interviewDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { FakeDraftCloud } from "@/lib/drafts/__tests__/fake-draft-cloud";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -79,6 +83,9 @@ function deletedIds(): readonly string[] {
 beforeEach(() => {
   installFreshIndexedDb();
   window.localStorage.clear();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
@@ -103,14 +110,16 @@ afterEach(() => {
   forgetDraftComputers();
   useAuthStore.getState().setSignedOut();
   binding.current = null;
+  vi.useRealTimers();
 });
 
 describe("the questions a chat's stream closes", () => {
-  it("drops none for a snapshot the pool serves, which lists no question", () => {
+  it("drops none for a snapshot the pool serves, which lists no question", async () => {
     const held = halfAnswer("block-1");
 
     open(POOL_HOST_ID, []);
 
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(draftIdOf("block-1")).toBe(held);
     expect(deletedIds()).toEqual([]);
   });
@@ -127,7 +136,7 @@ describe("the questions a chat's stream closes", () => {
     expect(deletedIds()).toEqual([closed]);
   });
 
-  it("drops none for a late snapshot whose transcript is refused", () => {
+  it("drops none for a late snapshot whose transcript is refused", async () => {
     open(HOST_ID, []);
     const asked = [{ blockId: "block-1", requestedAt: 2 }];
     emitWindowedSnapshot(harness, { pendingInterviews: asked });
@@ -139,11 +148,12 @@ describe("the questions a chat's stream closes", () => {
 
     emitWindowedSnapshot(harness, { indexRevision: 1, pendingInterviews: [] });
 
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(draftIdOf("block-1")).toBe(held);
     expect(deletedIds()).toEqual([]);
   });
 
-  it("drops none for a refused snapshot that came while an accepted one waited for its rows", () => {
+  it("drops none for a refused snapshot that came while an accepted one waited for its rows", async () => {
     open(HOST_ID, []);
     const waiting = {
       rowCount: 1,
@@ -163,6 +173,7 @@ describe("the questions a chat's stream closes", () => {
 
     answerRange(harness);
 
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(harness.handle.store.getState().messages).toHaveLength(1);
     expect(draftIdOf("block-1")).toBe(held);
     expect(deletedIds()).toEqual([]);
@@ -223,4 +234,35 @@ describe("the questions a chat's stream closes", () => {
       expect(draftIdOf("block-2")).toBe(other);
     },
   );
+
+  it("keeps a same-id question draft listed on another computer when this computer's snapshot closes it", async () => {
+    const team = { kind: "team", id: "team-1", name: "Team" } as const;
+    registerDraftComputers(
+      new Map([
+        [HOST_ID, team],
+        ["host-other", team],
+      ]),
+    );
+    const ownClosed = halfAnswer("block-closed");
+    const otherDraftId = "other-host-question";
+    cloud.put({
+      ...interviewDocument(otherDraftId, 1, ADDRESS, "block-closed"),
+      ownerHostId: "host-other",
+      adoption: { state: "adopted", hostId: "host-other" },
+    });
+    const otherSession = acquireDraftMirrorSession({
+      hostId: "host-other",
+      client: cloud.client,
+      streamClient: null,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+    await otherSession.refresh();
+
+    open(HOST_ID, []);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(draftIdOf("block-closed")).toBeNull();
+    expect(deletedIds()).toEqual([ownClosed]);
+    expect(cloud.document(otherDraftId)).not.toBeNull();
+  });
 });

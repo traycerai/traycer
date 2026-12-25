@@ -667,8 +667,13 @@ function deletedSessionHome(handle: OpenEpicStoreHandle | null): {
   const state = handle?.store.getState();
   const durability =
     state?.durabilityStatus ?? state?.retainedDurabilityStatus ?? null;
+  const pre16Cloud =
+    state !== undefined &&
+    durability === null &&
+    state.hasFreshCloudSyncStatus &&
+    !state.durabilityLegsNegotiated;
   return {
-    cloudHome: durability === "cloud" || durability === "offline",
+    cloudHome: durability === "cloud" || durability === "offline" || pre16Cloud,
     localHome: durability === "local" || durability === "promoting",
     hostId: handle === null ? null : getEpicSessionHandleHostId(handle),
   };

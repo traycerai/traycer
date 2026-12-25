@@ -4668,11 +4668,12 @@ export function createChatSessionStoreWithNotificationDependencies(
   const noteClosedQuestions = (closed: (blockId: string) => boolean): void => {
     notifyDraftTargetsGone({
       hostId: options.hostId,
-      includes: ({ epicId, chatId, blockId }) =>
+      includes: ({ epicId, chatId, blockId }, computer) =>
         epicId === options.epicId &&
         chatId === options.chatId &&
         blockId !== null &&
-        closed(blockId),
+        closed(blockId) &&
+        (computer === null || computer === options.hostId),
     });
   };
   // A snapshot is authoritative for which interviews are still pending, so any

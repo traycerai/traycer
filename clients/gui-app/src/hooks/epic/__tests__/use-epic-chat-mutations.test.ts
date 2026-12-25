@@ -1574,6 +1574,39 @@ describe("useEpicDeleteChat", () => {
         target.instanceId
       ],
     ).toEqual(target);
+    expect(gone).toEqual([]);
+  });
+
+  it("scopes gone draft targets to the deleted chat's owning computer", () => {
+    renderHook(() => useEpicDeleteChat(), { wrapper: makeWrapper() });
+    const opts = getCapturedMutation("epic.deleteChat")
+      .options as DeleteChatMutationOptions;
+    if (opts.onSuccess === undefined) {
+      throw new Error("expected deleteChat success handler");
+    }
+
+    opts.onSuccess(
+      { deleted: true, publicationChatId: null, outcome: "applied" },
+      { epicId: "epic-1", chatId: "chat-1", hostId: "host-test" },
+      {
+        hostId: "host-test",
+        viewerHostId: "host-test",
+        viewerUserId: null,
+        viewerGeneration: currentViewerGeneration(),
+        ownerUserId: null,
+        servingHostId: "host-test",
+        cloudDeletionToken: null,
+      },
+      { client: new QueryClient(), meta: undefined },
+    );
+
+    expect(gone).toHaveLength(1);
+    const notified = gone[0];
+    expect(notified.hostId).toBe("host-test");
+    const target = { epicId: "epic-1", chatId: "chat-1", blockId: null };
+    expect(notified.includes(target, "host-test")).toBe(true);
+    expect(notified.includes(target, null)).toBe(true);
+    expect(notified.includes(target, "host-other")).toBe(false);
   });
 
   it("shows fallback on error", () => {

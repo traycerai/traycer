@@ -2906,12 +2906,18 @@ export async function adoptUnadoptedLandingDraftsForHost(
     // The first listing this computer answers adopts and sends them.
     if (!admitted) return;
   }
+  if (
+    !current() ||
+    landingAdoptionHostId !== hostId ||
+    mirroredDraftPlace(hostId) !== place
+  )
+    return;
   // `upsertDirty` awaits this before it collects a single write, so awaiting
   // each draft's blobs in turn put N serialized round trips in front of the
   // first upsert of every bootstrap flush. The uploads are independent.
   const uploads: Promise<ReadonlyArray<string>>[] = [];
   for (const draft of collectUnadoptedLandingDrafts()) {
-    if (!current()) break;
+    if (!current() || landingAdoptionHostId !== hostId) break;
     if (wanted !== null && !wanted.has(draft.id)) continue;
     adoptLandingDraft(draft.id, hostId);
     if (place === null || !current()) continue;

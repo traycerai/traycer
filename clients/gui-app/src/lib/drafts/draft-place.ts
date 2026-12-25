@@ -91,9 +91,17 @@ export function draftPlace(
 ): DraftPlace | null {
   const kind = draftPlaceKind(hostId);
   if (kind === "cloud") return cloudDraftPlace(hostId);
-  if (client === null) return null;
+  if (client === null || isPoolDraftClient(client)) return null;
   const own = hostDraftPlace(hostId, client);
   return kind === "host" ? own : unconfirmedDraftPlace(own);
+}
+
+function isPoolDraftClient(client: DraftPlaceClient): boolean {
+  return (
+    client === cloudDraftClient() ||
+    (typeof client.getActiveHostId === "function" &&
+      client.getActiveHostId() === POOL_HOST_ID)
+  );
 }
 
 function hostDraftPlace(hostId: string, client: DraftPlaceClient): DraftPlace {

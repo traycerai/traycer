@@ -1162,7 +1162,7 @@ export function newChatDraftRememberSynced(
       draftPatchesByEpicId: {
         ...state.draftPatchesByEpicId,
         [found.epicId]: {
-          ...withoutOwnEchoProofWhenClamped(current, hostRevision),
+          ...withoutOwnEchoProofWhenClamped(current, hostRevision, numberedBy),
           // Never backward. This field IS the frontier
           // `applyNewChatHostDocument` fences on, and the store cannot check
           // the ordering of what reaches it: the session's held revision is
@@ -1487,9 +1487,11 @@ function sameNewChatHostContent(
 function withoutOwnEchoProofWhenClamped(
   current: NewConversationModalDraftPatch,
   hostRevision: number,
+  numberedBy: DraftNumbering["numberedBy"],
 ): NewConversationModalDraftPatch {
   if (
     current.accountFollowsDefault !== true ||
+    !continuesDraftNumbering(current, { numberedBy }) ||
     hostRevision >= current.hostRevision
   ) {
     return current;

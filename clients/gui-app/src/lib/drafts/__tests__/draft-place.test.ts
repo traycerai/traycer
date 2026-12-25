@@ -307,6 +307,14 @@ describe("a person's computer", () => {
     expect(computer.calls).toEqual(["drafts.upsert"]);
     expect(cloudCalls()).toBe(0);
   });
+
+  it("never wraps the pool client as a computer's own place", () => {
+    ownedBy("person");
+    expect(draftPlace(COMPUTER, cloud.client)).toBeNull();
+
+    ownedBy("unknown");
+    expect(draftPlace(COMPUTER, cloud.client)).toBeNull();
+  });
 });
 
 describe("a computer whose owner is not known", () => {

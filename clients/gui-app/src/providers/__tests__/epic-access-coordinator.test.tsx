@@ -673,6 +673,8 @@ describe("EpicAccessCoordinator", () => {
     {
       home: "cloud",
       durabilityStatus: "cloud" as const,
+      hasFreshCloudSyncStatus: false,
+      durabilityLegsNegotiated: false,
       unstampedHost: false,
       localRows: [],
       siblingRows: [],
@@ -681,10 +683,13 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists: false,
       expectedPagesReset: true,
       expectedSiblingPagesReset: true,
+      expectedGoneHostId: null,
     },
     {
       home: "offline cloud",
       durabilityStatus: "offline" as const,
+      hasFreshCloudSyncStatus: false,
+      durabilityLegsNegotiated: false,
       unstampedHost: false,
       localRows: [],
       siblingRows: [],
@@ -693,10 +698,28 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists: false,
       expectedPagesReset: true,
       expectedSiblingPagesReset: true,
+      expectedGoneHostId: null,
+    },
+    {
+      home: "pre-1.6 cloud peer (fresh sync, no durability legs)",
+      durabilityStatus: null,
+      hasFreshCloudSyncStatus: true,
+      durabilityLegsNegotiated: false,
+      unstampedHost: false,
+      localRows: [],
+      siblingRows: [],
+      expectedAccountTombstone: true,
+      expectedLocalTombstone: true,
+      expectedStaleLists: false,
+      expectedPagesReset: true,
+      expectedSiblingPagesReset: true,
+      expectedGoneHostId: null,
     },
     {
       home: "local",
       durabilityStatus: "local" as const,
+      hasFreshCloudSyncStatus: false,
+      durabilityLegsNegotiated: false,
       unstampedHost: false,
       localRows: [],
       siblingRows: ["epic-1"],
@@ -705,10 +728,13 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists: false,
       expectedPagesReset: true,
       expectedSiblingPagesReset: false,
+      expectedGoneHostId: "host-local",
     },
     {
       home: "unstated with a known host",
       durabilityStatus: null,
+      hasFreshCloudSyncStatus: false,
+      durabilityLegsNegotiated: false,
       unstampedHost: false,
       localRows: [],
       siblingRows: ["epic-1"],
@@ -717,10 +743,28 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists: true,
       expectedPagesReset: true,
       expectedSiblingPagesReset: false,
+      expectedGoneHostId: "host-local",
+    },
+    {
+      home: "@1.6 unknown peer (fresh sync, durability legs negotiated)",
+      durabilityStatus: null,
+      hasFreshCloudSyncStatus: true,
+      durabilityLegsNegotiated: true,
+      unstampedHost: false,
+      localRows: [],
+      siblingRows: ["epic-1"],
+      expectedAccountTombstone: false,
+      expectedLocalTombstone: true,
+      expectedStaleLists: true,
+      expectedPagesReset: true,
+      expectedSiblingPagesReset: false,
+      expectedGoneHostId: "host-local",
     },
     {
       home: "local without a host stamp",
       durabilityStatus: "local" as const,
+      hasFreshCloudSyncStatus: false,
+      durabilityLegsNegotiated: false,
       unstampedHost: true,
       localRows: ["epic-1"],
       siblingRows: ["epic-1"],
@@ -729,11 +773,14 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists: false,
       expectedPagesReset: false,
       expectedSiblingPagesReset: false,
+      expectedGoneHostId: null,
     },
   ])(
     "closes a deleted $home task and applies its History scope without admitting a pending page",
     async ({
       durabilityStatus,
+      hasFreshCloudSyncStatus,
+      durabilityLegsNegotiated,
       localRows,
       siblingRows,
       expectedAccountTombstone,
@@ -741,6 +788,7 @@ describe("EpicAccessCoordinator", () => {
       expectedStaleLists,
       expectedPagesReset,
       expectedSiblingPagesReset,
+      expectedGoneHostId,
       unstampedHost,
     }) => {
       signInTestUser();
@@ -749,7 +797,11 @@ describe("EpicAccessCoordinator", () => {
       expect(getEpicSessionHandleHostId(handle)).toBe(
         unstampedHost ? null : "host-local",
       );
-      handle.store.setState({ durabilityStatus });
+      handle.store.setState({
+        durabilityStatus,
+        hasFreshCloudSyncStatus,
+        durabilityLegsNegotiated,
+      });
       seedTabs(
         [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
         "tab-1",
@@ -845,8 +897,11 @@ describe("EpicAccessCoordinator", () => {
           "epic-1",
         ),
       ).toBe(expectedAccountTombstone);
+      expect(goneDrafts.map(({ hostId }) => hostId)).toEqual([
+        expectedGoneHostId,
+      ]);
       expect(
-        ["host-local", "host-sibling"].map((computer) =>
+        ["host-local", "host-sibling", "host-other"].map((computer) =>
           goneDrafts.some((targets) =>
             targets.includes(
               { epicId: "epic-1", chatId: null, blockId: null },
@@ -854,7 +909,11 @@ describe("EpicAccessCoordinator", () => {
             ),
           ),
         ),
-      ).toEqual([expectedLocalTombstone, expectedAccountTombstone]);
+      ).toEqual([
+        expectedLocalTombstone,
+        expectedAccountTombstone,
+        expectedAccountTombstone,
+      ]);
 
       for (const [index, identity] of identities.entries()) {
         useCloudEpicTasksPagesStore

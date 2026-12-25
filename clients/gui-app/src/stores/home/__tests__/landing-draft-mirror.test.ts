@@ -2128,6 +2128,73 @@ describe("landing draft host-mirror bookkeeping", () => {
     ).toEqual([id]);
   });
 
+  it("does not adopt a landing draft onto an unconfirmed computer whose placement changed before admission finished", async () => {
+    const listAnswer = Promise.withResolvers<{
+      readonly drafts: readonly DraftDocument[];
+      readonly tombstones: readonly [];
+      readonly snapshotSeq: number;
+      readonly scopeId: null;
+    }>();
+    const listStarted = Promise.withResolvers<void>();
+    const messenger = new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "landing-unconfirmed-switch",
+      handlers: {},
+    });
+    const spine = new HostClient({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => undefined },
+      findHostById: (hostId) =>
+        hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      messenger,
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        identity: {
+          userId: MIRROR_ACCOUNT,
+          username: MIRROR_ACCOUNT,
+          providerHandle: null,
+        },
+      }),
+    );
+    const client = spine.createRequester(mockLocalHostEntry);
+    messenger.setHandlerAtVersion(
+      "drafts.list",
+      DRAFT_LIST_OPTIONS.callerVersion,
+      () => {
+        listStarted.resolve();
+        return listAnswer.promise;
+      },
+    );
+
+    const id = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore.getState().setDraftContent(id, TYPED_CONTENT, null);
+    bindLandingAdoptionHost("host-a");
+    acquireDraftMirrorSession({
+      hostId: "host-a",
+      client,
+      streamClient: fakeDraftStreamClient(),
+      timing: undefined,
+    });
+    await listStarted.promise;
+
+    const adopting = adoptUnadoptedLandingDraftsForHost("host-a", null);
+    bindLandingAdoptionHost("host-other");
+    listAnswer.resolve({
+      drafts: [],
+      tombstones: [],
+      snapshotSeq: 0,
+      scopeId: null,
+    });
+    await adopting;
+
+    expect(
+      useLandingDraftStore.getState().drafts.find((d) => d.id === id)?.adoption,
+    ).toEqual({ state: "unadopted" });
+    spine.setRequestContext(null);
+  });
+
   it("does not upsert a draft after its account changes during adoption", async () => {
     const listed = Promise.withResolvers<void>();
     let upserts = 0;
