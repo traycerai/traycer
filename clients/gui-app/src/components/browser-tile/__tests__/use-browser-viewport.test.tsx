@@ -4575,6 +4575,19 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
       expect(claims()).toHaveLength(1);
     });
 
+    it("fits the pane again after a second step that began before the host took the claim the first one held back", async () => {
+      desktopWindowId.value = null;
+      const { claims, rerender } = await openedDuringStep(DEFAULT_SIZE);
+      await rerender(DEFAULT_SIZE, 1, STREAM);
+      expect(claims()).toHaveLength(1);
+
+      await rerender(DEFAULT_SIZE, 1, ACTING);
+      expect(claims()).toHaveLength(1);
+      await rerender(DEFAULT_SIZE, 1, STREAM);
+
+      expect(claims()).toHaveLength(2);
+    });
+
     it.each([
       {
         app: "the desktop app",
