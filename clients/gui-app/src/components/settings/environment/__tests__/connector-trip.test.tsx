@@ -1076,6 +1076,7 @@ describe("Connect for Sentry in a bot's window", () => {
 
   it("comes back connected when the service connects after its link ended", async () => {
     const bot = await connectOnEndedLink();
+    bot.server.state.optionsClosed = [];
 
     sentryRows.now = sentryServiceRow({
       status: "connected",
