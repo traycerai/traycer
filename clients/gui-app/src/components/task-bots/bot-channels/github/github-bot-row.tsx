@@ -15,7 +15,8 @@ import {
   type ServiceRowAction,
   type ServiceRowStatus,
 } from "../service-row";
-import type { GithubDrawnRow } from "./github-bot-row-model";
+import { rowOpens, type GithubDrawnRow } from "./github-bot-row-model";
+import type { GithubPressFailure } from "./use-github-trip";
 
 export interface GithubBotRowActs {
   /** Copies one of the bot's addresses. */
@@ -25,21 +26,12 @@ export interface GithubBotRowActs {
   readonly remove: (opener: HTMLElement | null) => void;
   /** Reads the accounts again. */
   readonly retry: () => void;
-  /** Connects the account a button is about. */
-  readonly connect: () => void;
-  /**
-   * Gives up a request that hasn't connected an account. Null while something
-   * else of GitHub's is under way.
-   */
+  /** Does what an account's own button says. */
+  readonly connect: (linkId: string, action: GithubAccountAction) => void;
+  /** Gives up a request that hasn't connected an account. Null while it can't. */
   readonly giveUp: ((linkId: string) => void) | null;
   /** Opens an account's page on GitHub. */
   readonly page: (linkId: string, url: string) => void;
-}
-
-/** Why the request for an account wasn't given up. */
-export interface GithubGiveUpFailure {
-  readonly linkId: string;
-  readonly reason: string;
 }
 
 /** GitHub's row with its one button: beside the line, on a phone under it. */
@@ -49,6 +41,8 @@ export function GithubStatusRow(props: {
   readonly button: ReactNode;
   /** What went wrong with the last press. */
   readonly notice: string | null;
+  /** A form under the line, in place of the button. */
+  readonly form: ReactNode;
   /** The row's end: its "⋯", or its ✕. */
   readonly children: ReactNode;
 }): ReactNode {
@@ -60,7 +54,12 @@ export function GithubStatusRow(props: {
       menu={props.menu}
       below={
         <>
-          {phone ? props.button : null}
+          {props.form}
+          {phone ? (
+            <div className="flex flex-wrap gap-2 empty:hidden">
+              {props.button}
+            </div>
+          ) : null}
           {props.notice === null ? null : (
             <p role="alert" className="text-ui-xs text-destructive">
               {props.notice}
@@ -83,33 +82,42 @@ export function GithubBotRow(props: {
   readonly acts: GithubBotRowActs;
   /** The person may edit the bot. */
   readonly canEdit: boolean;
-  /** The person may change the environment's connectors. */
+  /** The person can connect GitHub in this row. */
   readonly canConnect: boolean;
   /** Its computer is gone: it can only be copied or removed. */
   readonly removalsOnly: boolean;
   readonly busy: boolean;
-  readonly notGivenUp: GithubGiveUpFailure | null;
+  /** An account is being connected: no other button may start. */
+  readonly connecting: boolean;
+  readonly failure: GithubPressFailure | null;
 }): ReactNode {
-  const { view, addresses, acts, canEdit, canConnect, removalsOnly, busy } =
-    props;
-  const answers = view.kind !== "stopped" || view.answers;
-  const exit = canConnect && !removalsOnly ? rowExit(view) : null;
+  const { view, addresses, acts, canEdit, removalsOnly, busy } = props;
+  const answers = rowOpens(view);
+  const presses = props.canConnect;
+  const { giveUp } = acts;
+  const exit = giveUp === null ? null : rowExit(view);
   return (
     <GithubStatusRow
       status={view.status}
       menu={answers ? props.menu : null}
-      notice={reasonBeside(exit, props.notGivenUp)}
+      notice={presses ? reasonBeside(view, exit, props.failure) : null}
+      form={null}
       button={
-        !removalsOnly && (canConnect || view.kind === "unread") ? (
-          <RowButton view={view} acts={acts} busy={busy} />
+        presses || (!removalsOnly && view.kind === "unread") ? (
+          <RowButton
+            view={view}
+            acts={acts}
+            busy={busy}
+            connecting={props.connecting}
+          />
         ) : null
       }
     >
-      {exit !== null ? (
+      {giveUp !== null && exit !== null ? (
         <GithubRowExit
           label={exit.label}
-          disabled={busy || acts.giveUp === null}
-          onPress={() => acts.giveUp?.(exit.linkId)}
+          disabled={busy || props.connecting}
+          onPress={() => giveUp(exit.linkId)}
         />
       ) : (
         <ServiceRowActions
@@ -145,14 +153,16 @@ function rowExit(view: GithubDrawnRow): RowExit | null {
   };
 }
 
-/** The reason stands only beside the ✕ that can be pressed again. */
+/** The reason stands only beside the press that can be made again. */
 function reasonBeside(
+  view: GithubDrawnRow,
   exit: RowExit | null,
-  failure: GithubGiveUpFailure | null,
+  failure: GithubPressFailure | null,
 ): string | null {
-  return failure !== null && failure.linkId === exit?.linkId
-    ? failure.reason
-    : null;
+  if (failure === null || view.kind !== "stopped") return null;
+  const { linkId, action } = view.stopped;
+  const again = failure.press === "give-up" ? exit !== null : action !== null;
+  return again && failure.linkId === linkId ? failure.reason : null;
 }
 
 function rowActions(
@@ -204,6 +214,7 @@ function RowButton(props: {
   readonly view: GithubDrawnRow;
   readonly acts: GithubBotRowActs;
   readonly busy: boolean;
+  readonly connecting: boolean;
 }): ReactNode {
   const { view, acts, busy } = props;
   switch (view.kind) {
@@ -234,11 +245,11 @@ function RowButton(props: {
       return action === null ? null : (
         <AccountButton
           action={action}
-          busy={busy}
+          busy={busy || (props.connecting && action.kind !== "open")}
           onPress={() =>
             action.kind === "open"
               ? acts.page(linkId, action.url)
-              : acts.connect()
+              : acts.connect(linkId, action)
           }
         />
       );
@@ -247,7 +258,7 @@ function RowButton(props: {
 }
 
 /** Filled when it brings the account back by itself. */
-function AccountButton(props: {
+export function AccountButton(props: {
   readonly action: GithubAccountAction;
   readonly busy: boolean;
   readonly onPress: () => void;

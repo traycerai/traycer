@@ -25,6 +25,7 @@ import {
   type ConnectorBotPeopleResponse,
 } from "@traycer/protocol/environment/connector-bot-people";
 import {
+  CONNECTOR_BINDING_LIMIT,
   CONNECTOR_BINDING_STALE,
   CONNECTOR_NOT_CONNECTED,
   CONNECTOR_BOT_SETTINGS_STALE,
@@ -461,6 +462,8 @@ export type BotConnectorSettingsAnswer =
       readonly chatMentions: readonly ConnectorChatMention[] | null;
       /** Null when this server does not list the connected projects. */
       readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
+      /** The bot was taken off GitHub. False from a server that doesn't say. */
+      readonly githubRemoved: boolean;
     }
   | {
       readonly op: "mentions.update";
@@ -547,6 +550,7 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "not_found" }
   | { readonly kind: "stale" }
   | { readonly kind: "mention_taken" }
+  | { readonly kind: "binding_limit" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "place_refused"; readonly message: string }
   | { readonly kind: "not_connected" }
@@ -1157,6 +1161,7 @@ function answerOf(
         gitlabProjects,
         chatMentions,
         gitlabConnected,
+        removed,
       } = parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
@@ -1166,6 +1171,7 @@ function answerOf(
             gitlabProjects: gitlabProjects ?? null,
             chatMentions: chatMentions ?? null,
             gitlabConnected: gitlabConnected ?? null,
+            githubRemoved: removed === true,
           }
         : null;
     }
@@ -1311,6 +1317,12 @@ function conflictOf(
       return { kind: "stale" };
   }
   if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
+  if (
+    request.op === "mentions.update" &&
+    z.object({ code: z.literal(CONNECTOR_BINDING_LIMIT) }).safeParse(body)
+      .success
+  )
+    return { kind: "binding_limit" };
   if (request.op === "places.update") {
     const refused = connectorPlaceRefusalBodySchema.safeParse(body);
     if (refused.success)

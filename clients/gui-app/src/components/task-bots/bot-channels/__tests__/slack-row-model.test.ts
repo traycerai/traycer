@@ -42,6 +42,7 @@ const ATTEMPT: ReturnView = {
   line: null,
   workspace: null,
   asksForEvents: false,
+  askers: [],
 };
 
 function failedAttempt(code: string): ReturnView {

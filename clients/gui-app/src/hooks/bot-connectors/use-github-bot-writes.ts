@@ -1,5 +1,7 @@
 import {
   useQueryClient,
+  type Mutation,
+  type MutationStatus,
   type QueryClient,
   type UseMutationResult,
 } from "@tanstack/react-query";
@@ -17,6 +19,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { botConnectorMutationKeys } from "@/lib/query-keys";
 
@@ -90,29 +93,75 @@ export function useGithubBotReachSave<Reach>(
   });
 }
 
-/**
- * Puts a bot that was taken off GitHub back, in every repository. It reads
- * how the bot stands itself: the account may have been connected just now.
- */
-export function useGithubBotAdd(
-  bot: ConnectorBotKey,
-): UseMutationResult<void, Error, void> {
-  const viewer = useBotConnectorViewer();
-  return usePressCapturedMutation<void, Error, void, Pressed>(useCapture(bot), {
-    mutationKey: botConnectorMutationKeys.githubAdd(viewer, bot),
-    scope: inPressOrder(viewer, bot),
-    mutationFn: async (_none, pressed) => {
-      try {
-        await addToGithub(pressed);
-      } finally {
-        await reread(pressed);
-      }
-    },
-  });
+/** Putting a bot that was taken off GitHub back, in every repository. */
+export interface GithubBotAdd {
+  readonly pending: boolean;
+  /** The last one failed, also one whose window was gone by then. */
+  readonly failed: boolean;
+  readonly put: () => void;
+  /**
+   * Taken at the press that connects an account first: what it returns adds
+   * the bot of that press once there is one, whatever is on screen by then.
+   */
+  readonly whenConnected: () => () => void;
+  /** Drops what `failed` says. */
+  readonly forget: () => void;
 }
 
+function statusOf({ state }: Mutation): MutationStatus {
+  return state.status;
+}
+
+/** How it went is kept by bot in the mutation cache, and not in the window. */
+export function useGithubBotAdd(bot: ConnectorBotKey): GithubBotAdd {
+  const capture = useCapture(bot);
+  const viewer = useBotConnectorViewer();
+  const mutations = useQueryClient().getMutationCache();
+  const mutationKey = botConnectorMutationKeys.githubAdd(viewer, bot);
+  const statuses = useMutationStateOf({ mutationKey }, statusOf);
+  const pending = statuses.includes("pending");
+  const forget = (): void => {
+    for (const mutation of mutations.findAll({ mutationKey, status: "error" }))
+      mutations.remove(mutation);
+  };
+  const whenConnected = (): (() => void) => {
+    const pressed = capture();
+    return () => {
+      if (mutations.find({ mutationKey, status: "pending" })) return;
+      forget();
+      const mutation = mutations.build<void, Error, void, unknown>(
+        pressed.client,
+        {
+          mutationKey,
+          scope: inPressOrder(viewer, bot),
+          gcTime: Number.POSITIVE_INFINITY,
+          mutationFn: async () => {
+            try {
+              await addToGithub(pressed);
+            } finally {
+              await reread(pressed);
+            }
+          },
+        },
+      );
+      void mutation
+        .execute(undefined)
+        .then(() => mutations.remove(mutation))
+        .catch(() => undefined);
+    };
+  };
+  return {
+    pending,
+    failed: !pending && statuses.includes("error"),
+    put: () => whenConnected()(),
+    whenConnected,
+    forget,
+  };
+}
+
+/** Reads how the bot stands itself: its account may be a moment old. */
 async function addToGithub({ viewer, bot }: Pressed): Promise<void> {
-  const [{ descriptors }, { mentions }] = await Promise.all([
+  const [{ descriptors }, { mentions, githubRemoved }] = await Promise.all([
     sendBotConnectorRead(viewer, { op: "descriptors.list", bot }),
     sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
   ]);
@@ -120,7 +169,8 @@ async function addToGithub({ viewer, bot }: Pressed): Promise<void> {
     .find(({ provider }) => provider === "github")
     ?.installs.at(0);
   const choice = mentions.find(({ provider }) => provider === "github");
-  if (install === undefined || choice?.state !== "removed") return;
+  const removed = githubRemoved || choice?.state === "removed";
+  if (install === undefined || !removed) return;
   await sendBotConnectorRead(viewer, {
     op: "mentions.update",
     write: {

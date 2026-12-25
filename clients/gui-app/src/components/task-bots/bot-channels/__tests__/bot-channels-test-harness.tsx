@@ -1,8 +1,9 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import { useGithubChannel } from "@/components/task-bots/bot-channels/github/use-github-channel";
 import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
 import { useBotMentions } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import {
@@ -71,6 +72,34 @@ function Harness(props: HarnessOptions): ReactNode {
     onRename: () => undefined,
     onHandle: () => form.setPanel("slack"),
   });
+  const onConnect: ComponentProps<typeof BotChannelsSection>["onConnect"] = (
+    provider,
+    success,
+  ) => {
+    connectRequests.push(provider);
+    if (props.onConnect === undefined) success();
+    else props.onConnect(provider, success);
+  };
+  const github = useGithubChannel({
+    bot: form.bot,
+    botName: props.botName,
+    hostId: props.hostId,
+    service:
+      mentions.services.find(({ provider }) => provider === "github") ?? null,
+    canEdit: form.canEdit,
+    locked: props.saving,
+    removalsOnly: removed,
+    leave: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+    onConnect: (connected) =>
+      onConnect("github", () => {
+        mentions.retry();
+        connected();
+      }),
+  });
   const allWrites = [...form.writes, ...mentions.writes];
   const read = readOf(form);
   async function onSave(): Promise<void> {
@@ -84,21 +113,15 @@ function Harness(props: HarnessOptions): ReactNode {
     <>
       <BotChannelsSection
         slack={slack}
+        github={github}
         form={form}
         mentions={mentions}
         profile={props.botName}
-        hostId={props.hostId}
         disabled={props.saving}
         sandboxRemoved={removed}
-        onConnect={(provider, success) => {
-          connectRequests.push(provider);
-          if (props.onConnect !== undefined) {
-            props.onConnect(provider, success);
-            return;
-          }
-          success();
-        }}
+        onConnect={onConnect}
       />
+      {github.windows}
       <span>{read}</span>
       <span>{`list ${form.channelList}`}</span>
       <output aria-label="Save result">{saved}</output>

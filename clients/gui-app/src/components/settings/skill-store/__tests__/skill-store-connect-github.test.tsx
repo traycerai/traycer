@@ -554,7 +554,7 @@ describe("Connect GitHub from an unreadable private repository", () => {
           accountType: "Organization",
         },
         GITHUB_SELECTION_VERSION,
-        listsView,
+        [listsView],
       ),
     );
 

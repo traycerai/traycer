@@ -196,6 +196,8 @@ type Doing = "opening" | "copying" | "connecting" | "checking" | "cancelling";
 
 export interface ReturnView {
   readonly github: boolean;
+  /** Who is told once a GitHub account is connected. */
+  readonly askers: readonly GithubListAsker[];
   readonly key: string;
   readonly name: string;
   readonly catalogueId: string | null;
@@ -934,6 +936,7 @@ class Connection {
       name: press.name,
       catalogueId: null,
       github: github !== null,
+      askers: github?.askers ?? [],
       phase: ++sequence,
       exhausted: false,
       copyLimit: false,

@@ -1,19 +1,23 @@
-import { useRef, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   GITHUB_BOT_COPY as COPY,
   githubBotConnectRequest,
 } from "@traycer/protocol/environment/connector-github-bot";
-import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import { connectorFailureLine } from "@traycer/protocol/environment/connector-list";
-import { useGithubAccountPage } from "@/components/settings/environment/use-github-account-page";
+import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useGithubBotAdd,
   useGithubBotReachSave,
   useGithubBotReread,
+  type GithubBotAdd,
 } from "@/hooks/bot-connectors/use-github-bot-writes";
-import { useGithubConnect } from "@/hooks/environment/use-github-connect";
-import { useWriteSlot } from "@/hooks/use-write-slot";
 import { mentionWrite, type MentionService } from "../mention-model";
 import {
   GithubAddFailedRow,
@@ -22,30 +26,38 @@ import {
 } from "./github-channel";
 import {
   githubBotRowView,
+  githubWorks,
   type GithubBotReach,
   type GithubBotStanding,
 } from "./github-bot-row-model";
-import type { GithubGiveUpFailure } from "./github-bot-row";
 import type { GithubChosenReach } from "./github-repositories-menu";
+import { GithubTripRow, GithubTripWindows } from "./github-trip-row";
 import {
   githubBotNames,
   githubMenuAccounts,
+  githubScopeKind,
   useGithubBotReach,
   useGithubBotTriggers,
   useGithubConnector,
   useGithubInEnvironment,
-  type GithubInEnvironment,
 } from "./use-github-bot";
+import {
+  useGithubTrip,
+  type GithubTrip,
+  type GithubTrips,
+} from "./use-github-trip";
 
 /** GitHub in a bot's Channels: its row, or the press that adds it. */
 export interface GithubInChannels {
   /** Null while the bot has nothing on GitHub. */
   readonly row: ReactNode;
   /** Null once it has, and for someone who can't edit the bot. */
-  readonly add: (() => void) | null;
+  readonly add: { readonly press: () => void; readonly held: boolean } | null;
+  /** What GitHub asks on the way, over whatever is on screen. */
+  readonly windows: ReactNode;
 }
 
-const NOTHING: GithubInChannels = { row: null, add: null };
+const NOTHING: GithubInChannels = { row: null, add: null, windows: null };
 
 interface GithubChannelArgs {
   readonly bot: ConnectorBotKey;
@@ -61,24 +73,41 @@ interface GithubChannelArgs {
   readonly removalsOnly: boolean;
   /** Runs `then` once the panel that is open lets go. */
   readonly leave: (then: () => void) => void;
-  /** Connects a GitHub account, and tells when one is. */
+  /**
+   * Opens Connect in Settings where nothing can be connected here: it says
+   * why, and tells when an account is connected there after all.
+   */
   readonly onConnect: (connected: () => void) => void;
 }
 
+/**
+ * GitHub for one bot. It holds a trip to GitHub, so it belongs where the bot's
+ * window is and not in a tab of it, whose end would lose the trip.
+ */
 export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
   const { bot, service, locked, canEdit, removalsOnly, leave } = args;
   const botId = botIdOf(bot);
   const [askingBot, setAskingBot] = useState<string | null>(null);
   const environment = useGithubInEnvironment(args.hostId, service !== null);
-  const { canConnect } = environment;
+  const { connector } = environment;
+  const canConnect = connector === "person" && !removalsOnly;
   const person = useGithubConnector(
     environment.environmentId,
-    service !== null && !canConnect,
+    service !== null && connector === "other",
   );
   const reread = useGithubBotReread(bot);
-  const accounts = useGithubAccountActs(environment, botId, reread);
-  const add = useGithubAdd(bot, botId);
+  const add = useGithubBotAdd(bot);
+  const trips = useGithubTrip(
+    { services: environment.services, canConnect },
+    botId,
+    reread,
+  );
   const stored = useGithubBotReach(bot, service);
+  useEffect(() => {
+    // On GitHub after all: kept, the failed Add would come back with a Remove.
+    if (add.failed && service !== null && stored.kind !== "removed")
+      add.forget();
+  });
   const reachSave = useGithubReachSave(bot, botId, service, stored);
   const triggers = useGithubBotTriggers(
     hasAccounts(service, environment.github) ? bot : null,
@@ -98,36 +127,69 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
     triggers,
   };
   const view = githubBotRowView(standing);
-  const connect = (connected: () => void): void =>
-    leave(() =>
-      args.onConnect(() => {
-        environment.retry();
-        connected();
-      }),
-    );
+  const connectInSettings = (connected: () => void): void =>
+    args.onConnect(() => {
+      environment.retry();
+      connected();
+    });
+  const connect = (): void =>
+    (trips.add ?? connectInSettings)(add.whenConnected());
+  const trip = tripTold(trips, {
+    works: githubWorks(environment.github),
+    removed: stored.kind === "removed",
+  });
+  const windows = removalsOnly ? null : (
+    <GithubTripWindows
+      source={environment.source}
+      connection={trips.connection}
+    />
+  );
   const pressFor = (connected: boolean, asks: boolean): (() => void) => {
     if (connected) return () => leave(add.put);
-    return asks ? () => setAskingBot(botId) : () => connect(add.put);
+    return asks ? () => setAskingBot(botId) : () => leave(connect);
   };
-  if (view.kind === "reading") return NOTHING;
+  const onAdd = trips.add === null ? null : connect;
+  const onGoOn: ComponentProps<typeof GithubTripRow>["onGoOn"] = (
+    refused,
+    action,
+  ) => trips.goOn(refused, action, add.whenConnected());
+  if (view.kind === "reading") return { ...NOTHING, windows };
   if (view.kind === "addable") {
-    const asks = !view.connected && !canConnect;
-    return addable({
-      canEdit,
-      locked,
-      add,
-      ask:
-        asks && askingBot === botId
-          ? {
-              line: askLine(person, environment.name),
-              request: githubBotConnectRequest(environment.name),
-              onDismiss: () => setAskingBot(null),
-            }
-          : null,
-      press: pressFor(view.connected, asks),
-    });
+    if (trip !== null)
+      return {
+        row: (
+          <GithubTripRow
+            trip={trip}
+            trips={trips}
+            environment={environment.name}
+            onAdd={onAdd}
+            onGoOn={onGoOn}
+            menu={null}
+          />
+        ),
+        add: null,
+        windows,
+      };
+    const asks = !view.connected && connector === "other";
+    return {
+      ...addable({
+        canEdit,
+        locked,
+        add,
+        ask:
+          asks && askingBot === botId
+            ? {
+                line: askLine(person, environment.name),
+                request: githubBotConnectRequest(environment.name),
+                onDismiss: () => setAskingBot(null),
+              }
+            : null,
+        press: pressFor(view.connected, asks),
+        held: !view.connected && trips.busy,
+      }),
+      windows,
+    };
   }
-  forgetSettled(add, stored);
   return {
     row: (
       <GithubChannel
@@ -136,12 +198,12 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
         standing={standing}
         view={view}
         accounts={githubMenuAccounts(service)}
-        scopeKind={service.where?.optionsKind ?? "repo"}
+        scopeKind={githubScopeKind(service)}
         canEdit={canEdit}
         canConnect={canConnect}
         locked={locked}
         removalsOnly={removalsOnly}
-        refused={reachSave.failed}
+        refusal={reachSave.refusal}
         leave={leave}
         onReach={reachSave.save}
         onPanelClosed={reachSave.forget}
@@ -149,98 +211,36 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
           environment.retry();
           void reread();
         }}
-        // Connecting an account never puts back a bot that was removed.
-        onConnect={() => connect(() => void reread())}
-        onPage={accounts.open}
-        onGiveUp={accounts.giveUp}
-        notGivenUp={accounts.notGivenUp}
+        trips={trips}
+        trip={trip}
+        onConnect={(linkId, action) =>
+          leave(() => {
+            if (trips.act !== null) trips.act(linkId, action);
+            else connectInSettings(() => void reread());
+          })
+        }
+        onAdd={onAdd}
+        onGoOn={onGoOn}
       />
     ),
     add: null,
-  };
-}
-
-function botIdOf(bot: ConnectorBotKey): string {
-  return `${bot.taskId}\0${bot.botOwnerKey}\0${bot.botChatId}`;
-}
-
-/** The press that puts the bot back on GitHub, and how the last one went. */
-interface GithubAdd {
-  readonly pending: boolean;
-  readonly failed: boolean;
-  readonly put: () => void;
-  /** Drops what `failed` says. */
-  readonly forget: () => void;
-}
-
-function useGithubAdd(bot: ConnectorBotKey, botId: string): GithubAdd {
-  const mutation = useGithubBotAdd(bot);
-  const slot = useWriteSlot<string>();
-  const [failedBot, setFailedBot] = useState<string | null>(null);
-  return {
-    pending: slot.holder === botId,
-    failed: failedBot === botId,
-    put: () => {
-      const release = slot.take(botId);
-      if (release === null) return;
-      setFailedBot(null);
-      void mutation
-        .mutateAsync()
-        .catch(() => setFailedBot(botId))
-        .finally(release);
-    },
-    forget: () => setFailedBot(null),
+    windows,
   };
 }
 
 /**
- * A bot that is on GitHub after all has no failed Add to tell about: a later
- * Remove would bring it back up.
+ * The connection the row tells about. Beside an account that works, and for a
+ * bot that was removed, that is only one asked for here.
  */
-function forgetSettled(add: GithubAdd, stored: GithubBotReach): void {
-  if (add.failed && !add.pending && stored.kind !== "removed") add.forget();
+function tripTold(
+  trips: GithubTrips,
+  bot: { readonly works: boolean; readonly removed: boolean },
+): GithubTrip | null {
+  return trips.own || !(bot.works || bot.removed) ? trips.trip : null;
 }
 
-/** What a press does with one account. The connect window makes the trips. */
-function useGithubAccountActs(
-  { services, canConnect }: GithubInEnvironment,
-  botId: string,
-  reread: () => Promise<void>,
-): {
-  /** Opens the account's page on GitHub. */
-  readonly open: (linkId: string, url: string) => void;
-  /** Null while something else of GitHub's is under way. */
-  readonly giveUp: ((linkId: string) => void) | null;
-  readonly notGivenUp: GithubGiveUpFailure | null;
-} {
-  const [pressed, setPressed] = useState<string | null>(null);
-  const connection = useGithubConnect(
-    services,
-    canConnect,
-    botId,
-    () => undefined,
-  );
-  const openPage = useGithubAccountPage(connection, async () => {
-    await Promise.all([connection.reread(), reread()]);
-  });
-  const accountOf = (linkId: string): GithubConnectorAccount | undefined =>
-    connection.row?.github.accounts.find((item) => item.linkId === linkId);
-  return {
-    open: (linkId, url) =>
-      openPage(accountOf(linkId) ?? { linkId, accountLogin: null }, url),
-    giveUp: connection.busy
-      ? null
-      : (linkId) => {
-          const account = accountOf(linkId);
-          if (account === undefined) return;
-          setPressed(linkId);
-          void connection.disconnect(account).then(reread);
-        },
-    notGivenUp:
-      pressed === null || connection.message === null
-        ? null
-        : { linkId: pressed, reason: connection.message },
-  };
+function botIdOf(bot: ConnectorBotKey): string {
+  return `${bot.taskId}\0${bot.botOwnerKey}\0${bot.botChatId}`;
 }
 
 function sameReach(left: GithubBotReach, right: GithubChosenReach): boolean {
@@ -270,17 +270,18 @@ function useGithubReachSave(
   stored: GithubBotReach,
 ): {
   readonly pending: GithubChosenReach | null;
-  readonly failed: boolean;
+  /** Why the last choice wasn't stored. Null when it was. */
+  readonly refusal: string | null;
   readonly save: (reach: GithubChosenReach) => void;
-  /** Drops what `failed` says. */
+  /** Drops what `refusal` says. */
   readonly forget: () => void;
 } {
   const mutation = useGithubBotReachSave<GithubChosenReach>(bot);
   const [state, setState] = useState<{
     readonly botId: string;
     readonly pending: GithubChosenReach | null;
-    readonly failed: boolean;
-  }>({ botId, pending: null, failed: false });
+    readonly refusal: string | null;
+  }>({ botId, pending: null, refusal: null });
   const latest = useRef<{
     botId: string;
     pending: GithubChosenReach | null;
@@ -298,13 +299,15 @@ function useGithubReachSave(
     if (write === null) return;
     const ticket = latest.current.ticket + 1;
     latest.current = { botId, pending: reach, ticket };
-    setState({ botId, pending: reach, failed: false });
+    setState({ botId, pending: reach, refusal: null });
     void mutation
       .mutateAsync({ write, reach })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (latest.current.botId === botId && latest.current.ticket === ticket)
           setState((shown) =>
-            shown.botId === botId ? { ...shown, failed: true } : shown,
+            shown.botId === botId
+              ? { ...shown, refusal: reachRefusal(error) }
+              : shown,
           );
       })
       .finally(() => {
@@ -321,11 +324,20 @@ function useGithubReachSave(
   };
   return {
     pending: active?.pending ?? null,
-    failed: active?.failed ?? false,
+    refusal: active?.refusal ?? null,
     save,
     forget: () =>
-      setState((shown) => (shown.failed ? { ...shown, failed: false } : shown)),
+      setState((shown) =>
+        shown.refusal === null ? shown : { ...shown, refusal: null },
+      ),
   };
+}
+
+function reachRefusal(error: unknown): string {
+  return error instanceof BotConnectorSettingsError &&
+    error.failure.kind === "binding_limit"
+    ? COPY.tooManyRepositories
+    : COPY.saveFailed;
 }
 
 /** GitHub has an account for the bot, working or not. */
@@ -358,12 +370,14 @@ function reachShown(
 function addable(state: {
   readonly canEdit: boolean;
   readonly locked: boolean;
-  readonly add: GithubAdd;
+  readonly add: GithubBotAdd;
   readonly ask: ComponentProps<typeof GithubAskRow> | null;
   readonly press: () => void;
-}): GithubInChannels {
-  const { add, ask } = state;
-  if (!state.canEdit) return NOTHING;
+  /** Something of GitHub's is under way that isn't told about here. */
+  readonly held: boolean;
+}): Pick<GithubInChannels, "row" | "add"> {
+  const { add, ask, press, held } = state;
+  if (!state.canEdit) return { row: null, add: null };
   if (add.failed)
     return {
       row: (
@@ -376,7 +390,7 @@ function addable(state: {
       add: null,
     };
   if (ask !== null) return { row: <GithubAskRow {...ask} />, add: null };
-  return { row: null, add: state.press };
+  return { row: null, add: { press, held } };
 }
 
 function askLine(person: string | null, environment: string | null): string {

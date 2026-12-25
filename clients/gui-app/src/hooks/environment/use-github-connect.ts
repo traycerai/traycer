@@ -34,6 +34,7 @@ import { useConnectorReturn } from "@/components/settings/environment/use-connec
 import {
   closeGithubAccountList,
   dropGithubConnect,
+  githubConnectAskers,
   githubConnecting,
   githubListAskers,
   useGithubEnvironment,
@@ -45,6 +46,7 @@ import {
   cancelGithubAccountList,
   connectGithubAccountDirectly,
   rereadGithub,
+  tellGithubConnected,
   type GithubOperationScope,
 } from "./github-account-operations";
 import {
@@ -76,7 +78,26 @@ async function refreshAfterRefusal(
     await retireUnreplacedConnectorRead(read);
 }
 
-export interface GithubConnection {
+/** What a press can begin. */
+export interface GithubStarts {
+  /** Shows the accounts to connect, after GitHub's approval where it needs one. */
+  readonly connect: () => void;
+  /** The same, for whichever account, and not for one that lost its sign-in. */
+  readonly choose: () => void;
+  readonly start: (trip: GithubConnectTrip) => void;
+  /** `version` is the sign-in the account was offered for. */
+  readonly connectAccount: (
+    account: GithubAccountToConnect,
+    version: string,
+  ) => void;
+  /** Takes an account that couldn't be connected further, for whoever waits. */
+  readonly goOn: (
+    connect: GithubDirectConnect,
+    action: GithubAccountAction,
+  ) => void;
+}
+
+export interface GithubConnection extends GithubStarts {
   readonly row: GithubConnectorSummary | undefined;
   /** What the row was read with. Null while there is no row. */
   readonly scope: GithubOperationScope | null;
@@ -88,28 +109,19 @@ export interface GithubConnection {
   readonly waiting: boolean;
   readonly opener: Element | null;
   readonly message: string | null;
+  /** Who waited for the account that `message` says wasn't connected. */
+  readonly messageAskers: readonly GithubListAsker[];
   readonly attempt: ReturnView | null;
   /** The accounts to connect are shown. */
   readonly listOpen: boolean;
+  /** Who waits for the account that is chosen there. */
+  readonly listAskers: readonly GithubListAsker[];
   /** The connections made without a browser that the row doesn't show yet. */
   readonly connects: readonly GithubDirectConnect[];
   /** The `linkId` of the account that is being disconnected. */
   readonly disconnecting: string | null;
-  /** Shows the accounts to connect, after GitHub's approval where it needs one. */
-  readonly connect: () => void;
-  /** The same, for whichever account, and not for one that lost its sign-in. */
-  readonly choose: () => void;
-  readonly start: (trip: GithubConnectTrip) => void;
-  /** `version` is the sign-in the account was offered for. */
-  readonly connectAccount: (
-    account: GithubAccountToConnect,
-    version: string,
-  ) => void;
-  /** Takes an account that couldn't be connected further, for whoever asked. */
-  readonly goOn: (
-    connect: GithubDirectConnect,
-    action: GithubAccountAction,
-  ) => void;
+  /** What it begins is waited for by `asker` too, also once this view is gone. */
+  readonly startsFor: (asker: GithubListAsker) => GithubStarts;
   readonly dismissConnect: (installationId: string) => void;
   readonly closeList: () => void;
   /** Settles once what came of it is shown. */
@@ -117,6 +129,14 @@ export interface GithubConnection {
   /** Puts what became of a write where `message` is shown. Null clears it. */
   readonly say: (message: string | null) => void;
 }
+
+/** Why nothing was begun or connected, and who waited for it. */
+interface ConnectNotice {
+  readonly line: string | null;
+  readonly askers: readonly GithubListAsker[];
+}
+
+const NO_NOTICE: ConnectNotice = { line: null, askers: [] };
 
 export function useGithubConnect(
   services: ConnectorServicesResult,
@@ -135,7 +155,11 @@ export function useGithubConnect(
   const environmentId = row && rendered ? rendered.environmentId : null;
   const ownId = canEdit ? environmentId : null;
   const attempt = useConnectorReturn(ownId, "github", null);
-  const { listOpen, connects: noted } = useGithubEnvironment(ownId);
+  const {
+    listOpen,
+    askers: listAskers,
+    connects: noted,
+  } = useGithubEnvironment(ownId);
   const accounts = row?.github.accounts ?? [];
   const connects = noted.filter(
     (connect) => githubConnectedFor(accounts, connect) === null,
@@ -152,12 +176,12 @@ export function useGithubConnect(
   const mounted = useRef<string | null>(null);
   const held = useRef<object | null>(null);
   const [owner, setOwner] = useState(identity);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ConnectNotice>(NO_NOTICE);
   const [disconnecting, setDisconnecting] = useState<string | null>(null);
   const [opener, setOpener] = useState<Element | null>(null);
   if (owner !== identity) {
     setOwner(identity);
-    setNotice(null);
+    setNotice(NO_NOTICE);
     setDisconnecting(null);
     setOpener(null);
   }
@@ -193,8 +217,8 @@ export function useGithubConnect(
     };
   });
 
-  // One that failed is settled once the row shows its account connected, by a
-  // lost answer or by somebody else. Kept, it would come back after a Disconnect.
+  // One that failed is settled once the row shows its account connected, however
+  // that came. Kept, it would come back after a Disconnect.
   useEffect(() => {
     if (ownId === null || !rendered) return;
     for (const connect of noted) {
@@ -202,22 +226,16 @@ export function useGithubConnect(
       if (connect.code === null || account === null) continue;
       if (!dropGithubConnect(ownId, rendered.cloud, connect.installationId))
         continue;
-      const { linkId, ownershipGeneration, revision, installKey } = account;
       void runConnectorOperation(rendered.client, async () => {
-        // The answer that got lost would have read this again.
         await rereadGithub(rendered, true);
-        if (installKey === null) return;
-        for (const tell of connect.askers)
-          tell({
-            kind: "connected",
-            linkId,
-            ownershipGeneration,
-            revision,
-            installKey,
-          });
+        tellGithubConnected(githubConnectAskers(connect), account);
       });
     }
   });
+
+  function say(line: string | null): void {
+    setNotice({ line, askers: [] });
+  }
 
   /** What a press here may act on, when nothing else is under way. */
   function pressed(): {
@@ -234,7 +252,7 @@ export function useGithubConnect(
       githubConnecting(rendered.environmentId)
     )
       return null;
-    setNotice(null);
+    setNotice(NO_NOTICE);
     if (attempt) dismissFailedReturn(attempt);
     return { row, read: rendered };
   }
@@ -275,7 +293,7 @@ export function useGithubConnect(
       },
       refused: (code, _serverId, failed) => {
         if (!failed && shownStill())
-          setNotice(githubRefusalLine(code, {}, null));
+          setNotice({ line: githubRefusalLine(code, {}, null), askers });
       },
     }).finally(() => {
       if (held.current === action) held.current = null;
@@ -293,17 +311,24 @@ export function useGithubConnect(
     const { cloud, environmentId } = press.read;
     const askers = [...new Set([...others, asker])];
     if (openGithubAccounts(environmentId, cloud, askers)) return true;
-    setNotice(githubRefusalLine("connector_return_unavailable", {}, null));
+    setNotice({
+      line: githubRefusalLine("connector_return_unavailable", {}, null),
+      askers,
+    });
     return false;
   }
 
   function connectAccount(
     account: GithubAccountToConnect,
     version: string,
+    others: readonly GithubListAsker[],
   ): void {
     const press = pressed();
     if (press === null) return;
-    void connectGithubAccountDirectly(press.read, account, version, asker);
+    void connectGithubAccountDirectly(press.read, account, version, [
+      ...others,
+      asker,
+    ]);
   }
 
   function chooseAny(others: readonly GithubListAsker[]): boolean {
@@ -320,13 +345,16 @@ export function useGithubConnect(
   function goOn(
     connect: GithubDirectConnect,
     { kind }: GithubAccountAction,
+    others: readonly GithubListAsker[],
   ): void {
     if (!row) return;
-    const { installationId, accountLogin, accountType, askers } = connect;
+    const { installationId, accountLogin, accountType } = connect;
+    const askers = [...others, ...githubConnectAskers(connect)];
     if (kind === "again") {
       connectAccount(
         { installationId, accountLogin, accountType },
         row.github.signIn?.version ?? row.github.selectionVersion,
+        askers,
       );
       return;
     }
@@ -352,7 +380,7 @@ export function useGithubConnect(
       authorized: true,
     });
     if (!read) {
-      setNotice(COPY.changed);
+      say(COPY.changed);
       await services.refetch();
       return;
     }
@@ -367,12 +395,12 @@ export function useGithubConnect(
       mounted.current === identity &&
       lifetime.current();
     held.current = action;
-    setNotice(null);
+    setNotice(NO_NOTICE);
     if (attempt) dismissFailedReturn(attempt);
     setDisconnecting(account.linkId);
     await runConnectorOperation(read.client, async () => {
       if (!ownsView() || !read.current()) {
-        if (ownsView()) setNotice(COPY.changed);
+        if (ownsView()) say(COPY.changed);
         return;
       }
       try {
@@ -389,7 +417,7 @@ export function useGithubConnect(
       } catch (error) {
         await refreshAfterRefusal(read, error, ownsView);
         if (!ownsView()) return;
-        setNotice(
+        say(
           error instanceof ConnectorRevisionConflictError
             ? COPY.changed
             : COPY.disconnectFailed,
@@ -402,7 +430,31 @@ export function useGithubConnect(
     });
   }
 
+  function startsFor(others: readonly GithubListAsker[]): GithubStarts {
+    return {
+      connect: () => {
+        if (row) choose(githubConnectTrip(row), others);
+      },
+      choose: () => {
+        chooseAny(others);
+      },
+      start: (trip) => {
+        begin(trip, others);
+      },
+      connectAccount: (account, version) =>
+        connectAccount(account, version, others),
+      goOn: (connect, action) => goOn(connect, action, others),
+    };
+  }
+
   return {
+    connect: () => startsFor([]).connect(),
+    choose: () => startsFor([]).choose(),
+    start: (trip) => startsFor([]).start(trip),
+    connectAccount: (account, version) =>
+      startsFor([]).connectAccount(account, version),
+    goOn: (connect, action) => startsFor([]).goOn(connect, action),
+    startsFor: (press) => startsFor([press]),
     row,
     scope: row ? rendered : null,
     isFetching: services.isFetching,
@@ -412,29 +464,20 @@ export function useGithubConnect(
       disconnecting !== null ||
       waiting ||
       noted.some(({ code }) => code === null),
-    message: notice,
+    message: notice.line,
+    messageAskers: notice.askers,
     opener,
     attempt,
     listOpen,
+    listAskers,
     connects,
     disconnecting,
-    connect: () => {
-      if (row) choose(githubConnectTrip(row), []);
-    },
-    choose: () => {
-      chooseAny([]);
-    },
-    start: (trip) => {
-      begin(trip, []);
-    },
-    connectAccount,
-    goOn,
     dismissConnect,
     closeList: () => {
       if (ownId !== null && rendered)
         cancelGithubAccountList(rendered, row?.github.signIn);
     },
     disconnect,
-    say: setNotice,
+    say,
   };
 }

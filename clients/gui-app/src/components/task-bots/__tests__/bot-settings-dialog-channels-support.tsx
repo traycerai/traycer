@@ -96,6 +96,15 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
   useHostClientForHostId: () => null,
   useHostDirectoryEntryForHostId: () => null,
 }));
+vi.mock(
+  "@/hooks/environment/use-window-host-is-team-computer",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-window-host-is-team-computer")
+    >()),
+    useWindowHostOwnership: () => "not-team",
+  }),
+);
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-chat-mutations")

@@ -74,7 +74,7 @@ import { AddServices, type AddableService } from "./add-services";
 import { ServiceRow } from "./service-row";
 import { SlackServiceRow } from "./slack-row";
 import { TelegramChannel } from "./telegram-channel";
-import { useGithubChannel } from "./github/use-github-channel";
+import type { GithubInChannels } from "./github/use-github-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
 import type { SlackRow } from "./use-slack-row";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
@@ -486,10 +486,9 @@ function ChannelSheet(props: {
 interface ChannelSectionProps {
   /** The bot's own app in Slack. */
   readonly slack: SlackRow;
+  readonly github: GithubInChannels;
   readonly mentions: BotMentionsForm;
   readonly profile?: string;
-  /** The bot's own computer. */
-  readonly hostId: string;
   readonly sandboxRemoved?: boolean;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
@@ -625,7 +624,7 @@ function ChannelList(
     readonly chatsRead: boolean;
   },
 ): ReactNode {
-  const { form, slack, channels, mentions, chatsRead } = props;
+  const { form, slack, github, channels, mentions, chatsRead } = props;
   const { panel } = form;
   useSlackAppArrivalRefresh(form.slackApp);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -643,26 +642,6 @@ function ChannelList(
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => form.setPanel(next));
   }
-  const github = useGithubChannel({
-    bot: form.bot,
-    botName: props.profile ?? "",
-    hostId: props.hostId,
-    service:
-      mentions.services.find(({ provider }) => provider === "github") ?? null,
-    canEdit: form.canEdit,
-    locked: props.disabled,
-    removalsOnly: sandboxRemoved,
-    leave: (then) =>
-      mentions.leave(() => {
-        form.setPanel(null);
-        then();
-      }),
-    onConnect: (connected) =>
-      props.onConnect("github", () => {
-        mentions.retry();
-        connected();
-      }),
-  });
   const slackState = form.slackApp.query.data?.state;
   const listening = useBotListening({
     bot: form.bot,
@@ -757,7 +736,10 @@ function ChannelList(
     const { provider, choice } = service;
     if (provider === "github") {
       if (github.row !== null) return { provider, row: github.row };
-      return github.add === null ? null : addable(provider, locked, github.add);
+      const { add } = github;
+      return add === null
+        ? null
+        : addable(provider, locked || add.held, add.press);
     }
     if (choice === null)
       return addable(provider, mentionRowLocked, () =>

@@ -1146,7 +1146,7 @@ function publishAccountTeams(
   useAuthStore.setState({ shareableTeams });
 }
 
-function negotiatedTeamSubscription(team: {
+export function negotiatedTeamSubscription(team: {
   readonly teamId: string;
   readonly slug: string;
 }): unknown {

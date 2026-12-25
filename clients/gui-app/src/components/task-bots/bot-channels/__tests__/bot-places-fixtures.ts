@@ -57,6 +57,8 @@ export interface PlacesState {
   allPlaces: Readonly<Record<string, ConnectorPlacesResponse>>;
   /** Fails each places.list with this. */
   placesFailure: BotConnectorSettingsFailure | null;
+  /** Holds each places.list until it settles. */
+  placesGate: Promise<void> | null;
   /** Fails each places.update with this, storing nothing. */
   placeUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds each places.update until it settles. */
@@ -67,6 +69,7 @@ export const NO_PLACES: PlacesState = {
   places: null,
   allPlaces: {},
   placesFailure: null,
+  placesGate: null,
   placeUpdateFailure: null,
   placeUpdateGate: null,
 };

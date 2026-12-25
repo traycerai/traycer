@@ -4,7 +4,6 @@ import {
   CONNECTOR_LIST_COPY as COPY,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
-import { githubFailedAttemptTone } from "@traycer/protocol/environment/github-account-view";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,17 +14,20 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
-import { attemptPhase, attemptStatus } from "./connector-attempt-status";
+import {
+  attemptCancel,
+  attemptPhase,
+  attemptStatus,
+  failedAttemptTone,
+} from "./connector-attempt-status";
 import { attemptFailure } from "./connector-list-model";
 import {
   ConnectorLine,
   ConnectorRowHead,
   ConnectorRowPanel,
   ConnectorStatus,
-  type ConnectorTone,
 } from "./connector-list-row";
 import {
-  canCancelReturn,
   dismissFailedReturn,
   returnActions,
   returnNotice,
@@ -61,26 +63,18 @@ export function CopyMessageButton(props: {
 }
 
 function CancelAttempt({ view }: { readonly view: ReturnView }): ReactNode {
-  const phase = attemptPhase(view);
-  if (
-    phase === "failed" ||
-    phase === "connecting" ||
-    phase === "choosing" ||
-    phase === "cancel-failed" ||
-    (phase === "checking" && view.state.kind === "rereading")
-  )
-    return null;
-  const cancelling = phase === "cancelling";
+  const cancel = attemptCancel(view);
+  if (cancel === null) return null;
   return (
     <Button
       type="button"
       variant="ghost"
       size="default-touch"
-      disabled={cancelling || (phase === "checking" && !canCancelReturn(view))}
+      disabled={!cancel.enabled}
       onClick={returnActions(view).cancel}
     >
       {COPY.cancel}
-      {cancelling ? <MutedAgentSpinner /> : null}
+      {attemptPhase(view) === "cancelling" ? <MutedAgentSpinner /> : null}
     </Button>
   );
 }
@@ -388,16 +382,6 @@ export function ConnectorAttempt(props: AttemptProps): ReactNode {
   );
 }
 
-function failedTone(
-  { github, failure }: ReturnView,
-  waitsForSomeone: boolean,
-): ConnectorTone {
-  if (waitsForSomeone) return "waiting";
-  return github && failure !== null
-    ? githubFailedAttemptTone(failure.code)
-    : "failed";
-}
-
 /** A connector's row after connecting it failed. */
 export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
   const { view, title, catalogueId } = props;
@@ -415,7 +399,7 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
       status={
         <ConnectorStatus
           name={title}
-          tone={failedTone(view, failure.waitsForSomeone)}
+          tone={failedAttemptTone(view, failure.waitsForSomeone)}
           line={failure.line}
         >
           {null}

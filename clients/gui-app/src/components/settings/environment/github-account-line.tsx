@@ -23,7 +23,6 @@ import { cn } from "@/lib/utils";
 import type { GithubDirectConnect } from "@/stores/settings/github-accounts-store";
 import { CopyMessageButton } from "./connector-attempt";
 import { hasGithubTools } from "./connector-list-model";
-import { githubInstallTrip } from "./connector-selection";
 import {
   ConnectorLine,
   ConnectorMenu,
@@ -31,6 +30,7 @@ import {
   type ConnectorTone,
 } from "./connector-list-row";
 import type { ConnectorRowPage } from "./connector-settled-row";
+import { pressGithubAccountAction } from "./github-account-press";
 import { GithubAgentsDialog } from "./github-agents-dialog";
 import { GithubAvatar } from "./github-avatar";
 import { OnGithub } from "./github-dialog";
@@ -227,38 +227,6 @@ export function GithubConnectLine(props: {
   );
 }
 
-/** The action of an account's own line, on the way that needs no browser first. */
-function pressAccountAction(
-  connection: GithubConnection,
-  account: GithubConnectorAccount,
-  action: GithubAccountAction,
-  openPage: OpenGithubPage,
-): void {
-  const { accountLogin, accountType, linkId, installationId } = account;
-  const github = connection.row?.github;
-  switch (action.kind) {
-    case "open":
-      openPage(account, action.url);
-      return;
-    case "install":
-      connection.start(githubInstallTrip(accountLogin, linkId));
-      return;
-    case "sign-in":
-      if (action.linkId === null) connection.choose();
-      else connection.start({ trip: "connect", linkId: action.linkId });
-      return;
-    case "again":
-    case "connect":
-      if (installationId === undefined || github === undefined)
-        connection.start({ trip: "connect", linkId });
-      else
-        connection.connectAccount(
-          { installationId, accountLogin, accountType },
-          github.signIn?.version ?? github.selectionVersion,
-        );
-  }
-}
-
 type AccountWindow = {
   readonly kind: "repositories" | "agents" | "disconnect";
   readonly opener: HTMLElement;
@@ -344,7 +312,7 @@ function SettledLine(
               nameId={nameId}
               disabled={connection.busy}
               onPress={(action) =>
-                pressAccountAction(connection, account, action, openPage)
+                pressGithubAccountAction(connection, account, action, openPage)
               }
             />
             <GiveUpButton

@@ -41,3 +41,20 @@ export function threadPlace({
 }: ConnectorPlaceRow): string | null {
   return inPlace === null ? null : placeName(inPlace, kind);
 }
+
+export function rowKey({ place, thread }: ConnectorPlaceRow): string {
+  return JSON.stringify([place, thread]);
+}
+
+/** A thread that moved between two page loads is on both: the first stays. */
+export function withoutRepeats(
+  rows: readonly ConnectorPlaceRow[],
+): readonly ConnectorPlaceRow[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = rowKey(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}

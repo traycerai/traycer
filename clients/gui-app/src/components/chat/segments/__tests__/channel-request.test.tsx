@@ -480,6 +480,7 @@ describe("a request to add the bot to Slack", () => {
       line: null,
       workspace: null,
       asksForEvents: true,
+      askers: [],
     };
     const server = new SlackChatServer({
       state: "waiting",

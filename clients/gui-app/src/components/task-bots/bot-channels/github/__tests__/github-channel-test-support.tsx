@@ -1,5 +1,10 @@
-import { notifyManager, QueryClient } from "@tanstack/react-query";
 import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import {
+  act,
   cleanup,
   render,
   screen,
@@ -7,20 +12,47 @@ import {
   within,
 } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { afterEach, beforeEach, vi } from "vitest";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, expect, vi } from "vitest";
+import type {
+  EnvironmentHttpMethod,
+  EnvironmentTransportRequest,
+} from "@traycer-clients/shared/environment/environment-cloud";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { teamSandboxEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { ListedMentionChoice } from "@traycer-clients/shared/host-client/bot-connector-settings";
-import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
+import type {
+  GithubConnectorAccount,
+  GithubSignIn,
+} from "@traycer/protocol/environment/connector-installs";
+import type { GithubListedAccount } from "@traycer/protocol/environment/github-accounts";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  installConnectorReturnWire,
+  mountConnectorReturnRuntime,
+  wireJson,
+  type ConnectorReturnWire,
+  type ConnectorReturnWireOptions,
+  type ConnectorRuntimeFixture,
+} from "@/components/settings/environment/__tests__/connector-return-runtime-test-support";
+import {
   GITHUB_PATHS,
+  GITHUB_SELECTION_VERSION,
   githubAccount,
   githubRow,
 } from "@/components/settings/environment/__tests__/environment-connectors-support";
+import { negotiatedTeamSubscription } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import type { TeamEnvironmentCloudResponses } from "@/components/settings/environment/__tests__/team-environment-cloud-handlers";
+import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import {
+  BOT,
   connectRequests,
   createServer,
   EDITABLE,
@@ -30,12 +62,14 @@ import {
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
+import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
 import {
   authnHostRowFixture,
   createOwnEnvironmentAuthRuntime,
   installOwnEnvironmentTransport,
   jsonResponse,
+  PROFILE,
   signInOwnEnvironment,
   WINDOW_HOST,
   type OwnEnvironmentAuthRuntime,
@@ -48,9 +82,27 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { handleHostIds } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { useGithubAccountsStore } from "@/stores/settings/github-accounts-store";
 
 const BOT_HOST = "host-bot";
 const ENVIRONMENT = "env-a";
+
+function httpMethod(method: string): EnvironmentHttpMethod {
+  switch (method) {
+    case "GET":
+    case "POST":
+    case "PUT":
+    case "PATCH":
+    case "DELETE":
+      return method;
+    default:
+      throw new Error(`Unsupported HTTP method: ${method}`);
+  }
+}
 
 export const ACME = githubAccount(1, { accountLogin: "acme" });
 export const LABS = githubAccount(2, { accountLogin: "acme-labs" });
@@ -152,8 +204,16 @@ export function githubServer(
 interface GithubWorld {
   /** What Connect lists in the bot's environment. */
   accounts: readonly GithubConnectorAccount[];
+  /** Sign-in state reported on Connect's GitHub row. */
+  signIn: GithubSignIn | null;
   /** The viewer's role there; a viewer may not change connectors. */
   role: "admin" | "viewer";
+  /** The bot's environment kind. */
+  environmentKind: "team" | "personal";
+  /** Whether the window runs on a team's computer. */
+  windowOnTeamComputer: boolean;
+  /** The task session wrapping the rendered surface. */
+  task: OpenEpicStoreHandle | null;
   /** The people the environment lists, beside the viewer. */
   members: ReadonlyArray<{
     readonly name: string;
@@ -168,10 +228,22 @@ interface GithubWorld {
   disconnectFails: boolean;
   /** Holds the answer to a disconnect. */
   disconnectGate: Promise<void> | null;
+  /** Route answers for Connect return and account-list endpoints. */
+  readonly cloudResponses: TeamEnvironmentCloudResponses;
+}
+
+/** Connect over its fake wire, and the browser. */
+interface MountedReturns {
+  readonly wire: ConnectorReturnWire;
+  readonly runtime: ConnectorRuntimeFixture;
 }
 
 export interface GithubWorldHandle {
   readonly state: GithubWorld;
+  /** Waits until nothing on screen is being read. */
+  readonly settled: () => Promise<void>;
+  /** Opens the bot's task around what is mounted next. */
+  readonly openTask: () => void;
   /** The links the app opened outside. */
   readonly opened: () => string[];
   /** How often Connect's accounts were read. */
@@ -182,37 +254,80 @@ export interface GithubWorldHandle {
     server: Server,
     options: Partial<HarnessOptions>,
   ) => (next: Partial<HarnessOptions>) => void;
+  /** The same, where GitHub can be connected. */
+  readonly mountConnect: (
+    server: Server,
+    options: Partial<HarnessOptions>,
+    wireOverrides: Partial<ConnectorReturnWireOptions>,
+  ) => Promise<
+    MountedReturns & {
+      readonly rerender: (next: Partial<HarnessOptions>) => void;
+      /** Closes the first bot's window. */
+      readonly close: () => void;
+      /** Reads all that is on screen again. */
+      readonly readAgain: () => Promise<void>;
+      /** Draws another bot of the same environment beside the first. */
+      readonly mountBeside: (
+        server: Server,
+        options: Partial<HarnessOptions>,
+      ) => void;
+    }
+  >;
+  /** Any surface, where GitHub can be connected. */
+  readonly mountSurface: (
+    surface: ReactNode,
+    wireOverrides: Partial<ConnectorReturnWireOptions>,
+  ) => Promise<MountedReturns>;
 }
 
 /** The bot's environment as Traycer answers it, for every test of a file. */
 export function setupGithubWorld(): GithubWorldHandle {
+  const cloudResponses: TeamEnvironmentCloudResponses = new Map();
   const state: GithubWorld = {
     accounts: [],
+    signIn: null,
     role: "admin",
+    environmentKind: "team",
+    windowOnTeamComputer: false,
+    task: null,
     members: [],
     down: false,
     computerAnswers: true,
     phone: false,
     disconnectFails: false,
     disconnectGate: null,
+    cloudResponses,
   };
   let runtime: OwnEnvironmentAuthRuntime;
   let transport: OwnEnvironmentTransport;
+  let queryClient: QueryClient;
   const links: string[] = [];
 
   const directory = () => ({
     environments: [
-      {
-        environmentId: ENVIRONMENT,
-        ownerKind: "organization",
-        ownerId: "team-1",
-        roomId: "room-a",
-        label: "Acme Team",
-        effectiveRole: state.role,
-        kind: "team",
-        hostCount: 1,
-        providerHandle: null,
-      },
+      state.environmentKind === "personal"
+        ? {
+            environmentId: ENVIRONMENT,
+            ownerKind: "user",
+            ownerId: "user-1",
+            roomId: "room-a",
+            label: "Personal",
+            effectiveRole: "owner",
+            kind: "personal",
+            hostCount: 1,
+            providerHandle: null,
+          }
+        : {
+            environmentId: ENVIRONMENT,
+            ownerKind: "organization",
+            ownerId: "team-1",
+            roomId: "room-a",
+            label: "Acme Team",
+            effectiveRole: state.role,
+            kind: "team",
+            hostCount: 1,
+            providerHandle: null,
+          },
     ],
   });
   const members = () => ({
@@ -233,9 +348,14 @@ export function setupGithubWorld(): GithubWorldHandle {
   });
 
   beforeEach(async () => {
+    cloudResponses.clear();
     Object.assign(state, {
       accounts: [ACME],
+      signIn: null,
       role: "admin",
+      environmentKind: "team",
+      windowOnTeamComputer: false,
+      task: null,
       members: [],
       down: false,
       computerAnswers: true,
@@ -247,6 +367,35 @@ export function setupGithubWorld(): GithubWorldHandle {
     connectRequests.length = 0;
     transport = installOwnEnvironmentTransport((request) => {
       const path = request.url.pathname;
+      const custom = cloudResponses.get(`${request.method} ${path}`);
+      if (custom !== undefined) {
+        let parsedBody: unknown = null;
+        if (typeof request.body === "string" && request.body.length > 0) {
+          parsedBody = JSON.parse(request.body);
+        }
+        const envRequest: EnvironmentTransportRequest = {
+          url: request.url.toString(),
+          method: httpMethod(request.method),
+          headers: Object.fromEntries(request.headers.entries()),
+          body: parsedBody,
+          signal: request.signal ?? new AbortController().signal,
+        };
+        return Promise.resolve(custom(envRequest)).then(
+          (answer) =>
+            new Response(answer.text, {
+              status: answer.status,
+              headers: { "Content-Type": "application/json" },
+            }),
+        );
+      }
+      if (path === "/api/v3/user/negotiated") {
+        return jsonResponse(200, {
+          ...PROFILE,
+          teamSubscriptions: [
+            negotiatedTeamSubscription({ teamId: "team-1", slug: "acme" }),
+          ],
+        });
+      }
       if (path === "/api/environments") return jsonResponse(200, directory());
       if (path.endsWith("/hosts")) {
         return jsonResponse(200, {
@@ -255,11 +404,22 @@ export function setupGithubWorld(): GithubWorldHandle {
       }
       if (path.endsWith("/members")) return jsonResponse(200, members());
       if (path.endsWith("/connector-services")) {
-        return state.down
-          ? jsonResponse(500, {})
-          : jsonResponse(200, {
-              connectors: [githubRow(state.accounts, true)],
-            });
+        if (state.down) return jsonResponse(500, {});
+        const row = githubRow(
+          state.accounts,
+          state.signIn === null ? true : state.signIn.status === "linked",
+        );
+        return jsonResponse(200, {
+          connectors: [
+            {
+              ...row,
+              github: {
+                ...row.github,
+                ...(state.signIn === null ? {} : { signIn: state.signIn }),
+              },
+            },
+          ],
+        });
       }
       const target = state.accounts.find(
         ({ linkId }) => path === GITHUB_PATHS.disconnect(linkId),
@@ -286,15 +446,129 @@ export function setupGithubWorld(): GithubWorldHandle {
 
   afterEach(() => {
     cleanup();
+    coolAllEpics();
+    state.task?.dispose();
     signOut();
     setPhoneLayoutOnly(false);
+    useGithubAccountsStore.setState(
+      useGithubAccountsStore.getInitialState(),
+      true,
+    );
     transport.restore();
     runtime.dispose();
     resetNegotiatedManifests();
   });
 
+  function setupEnvironment() {
+    setPhoneLayoutOnly(state.phone);
+    const host = buildEnvironmentClient({
+      hostId: BOT_HOST,
+      handlers: {
+        "environment.status": () =>
+          environmentStatusFixture({
+            principal:
+              state.environmentKind === "personal"
+                ? { kind: "personal" }
+                : { kind: "team", teamName: "Acme Team" },
+          }),
+      },
+    });
+    host.hosts.set(WINDOW_HOST, hostEntryFixture(WINDOW_HOST));
+    if (state.windowOnTeamComputer) {
+      host.hosts.set(teamSandboxEntry.hostId, teamSandboxEntry);
+    }
+    if (state.computerAnswers) {
+      recordNegotiatedHostMethods(BOT_HOST, ["environment.status"]);
+    }
+    // The app's own stale time: only an invalidation reads again.
+    queryClient = new QueryClient({
+      defaultOptions: {
+        queries: {
+          queryKeyHashFn: hashAppQueryKey,
+          retryDelay: 0,
+          staleTime: 60_000,
+          refetchOnWindowFocus: false,
+        },
+      },
+    });
+    const hostClient = state.windowOnTeamComputer
+      ? host.spine.createRequester(teamSandboxEntry)
+      : host.spine;
+    const Wrapper = ({ children }: { readonly children: ReactNode }) => (
+      <ResolvedThemeContext.Provider
+        value={{ resolvedTheme: "light", themePreset: "neutral" }}
+      >
+        <OwnEnvironmentAuthProvider
+          binding={{ ...runtime.binding, hostClient }}
+        >
+          <QueryClientProvider client={queryClient}>
+            {state.task === null ? (
+              children
+            ) : (
+              <MarkTask handle={state.task}>{children}</MarkTask>
+            )}
+          </QueryClientProvider>
+        </OwnEnvironmentAuthProvider>
+      </ResolvedThemeContext.Provider>
+    );
+    const harnessTree = (server: Server, options: Partial<HarnessOptions>) => (
+      <HarnessTree
+        queryClient={queryClient}
+        server={server}
+        options={{
+          ...EDITABLE,
+          hostId: BOT_HOST,
+          botName: "Reviewer",
+          ...options,
+        }}
+        runnerHost={runtime.runnerHost}
+      />
+    );
+    const connectable = async (
+      wireOverrides: Partial<ConnectorReturnWireOptions>,
+    ): Promise<MountedReturns> => ({
+      wire: installConnectorReturnWire(cloudResponses, wireOverrides),
+      runtime: await mountConnectorReturnRuntime(
+        { auth: runtime.auth, runnerHost: runtime.runnerHost, Wrapper },
+        wireOverrides.launch ?? "opens",
+      ),
+    });
+    return { Wrapper, harnessTree, connectable };
+  }
+
   return {
     state,
+    settled: () => waitFor(() => expect(queryClient.isFetching()).toBe(0)),
+    openTask: () => {
+      const task = openStoreForTestAtHost(
+        {
+          epicId: BOT.taskId,
+          userId: null,
+          factories: silentLaneFactories(),
+          writeCommand: null,
+        },
+        BOT_HOST,
+      );
+      task.store.setState({
+        snapshotLoaded: true,
+        chatRecordListAuthoritative: true,
+        permissionRole: "owner",
+        chats: {
+          allIds: [BOT.botChatId],
+          byId: {
+            [BOT.botChatId]: chatProjection(BOT.botChatId, {
+              title: "Reviewer",
+              userId: BOT.botOwnerKey,
+              ownedByViewer: true,
+              hostId: BOT_HOST,
+              chatKind: "bot",
+            }),
+          },
+        },
+      });
+      handleHostIds.set(task, BOT_HOST);
+      state.task = task;
+    },
     opened: () => links,
     accountReads: () =>
       transport.requests.filter((request) =>
@@ -307,51 +581,31 @@ export function setupGithubWorld(): GithubWorldHandle {
           : [],
       ),
     mount: (server, options) => {
-      setPhoneLayoutOnly(state.phone);
-      const host = buildEnvironmentClient({
-        hostId: BOT_HOST,
-        handlers: {
-          "environment.status": () =>
-            environmentStatusFixture({
-              principal: { kind: "team", teamName: "Acme Team" },
-            }),
+      const { Wrapper, harnessTree } = setupEnvironment();
+      const view = render(harnessTree(server, options), { wrapper: Wrapper });
+      return (next) =>
+        view.rerender(harnessTree(server, { ...options, ...next }));
+    },
+    mountConnect: async (server, options, wireOverrides) => {
+      const { Wrapper, harnessTree, connectable } = setupEnvironment();
+      const returns = await connectable(wireOverrides);
+      const view = render(harnessTree(server, options), { wrapper: Wrapper });
+      return {
+        ...returns,
+        rerender: (next) =>
+          view.rerender(harnessTree(server, { ...options, ...next })),
+        close: () => view.unmount(),
+        readAgain: () => act(() => queryClient.invalidateQueries()),
+        mountBeside: (otherServer, otherOptions) => {
+          render(harnessTree(otherServer, otherOptions), { wrapper: Wrapper });
         },
-      });
-      host.hosts.set(WINDOW_HOST, hostEntryFixture(WINDOW_HOST));
-      if (state.computerAnswers) {
-        recordNegotiatedHostMethods(BOT_HOST, ["environment.status"]);
-      }
-      // The app's own stale time: only an invalidation reads again.
-      const queryClient = new QueryClient({
-        defaultOptions: {
-          queries: {
-            queryKeyHashFn: hashAppQueryKey,
-            retryDelay: 0,
-            staleTime: 60_000,
-            refetchOnWindowFocus: false,
-          },
-        },
-      });
-      const tree = (current: Partial<HarnessOptions>) => (
-        <OwnEnvironmentAuthProvider
-          binding={{ ...runtime.binding, hostClient: host.spine }}
-        >
-          <HarnessTree
-            queryClient={queryClient}
-            server={server}
-            options={{
-              ...EDITABLE,
-              hostId: BOT_HOST,
-              botName: "Reviewer",
-              ...options,
-              ...current,
-            }}
-            runnerHost={runtime.runnerHost}
-          />
-        </OwnEnvironmentAuthProvider>
-      );
-      const view = render(tree({}));
-      return (next) => view.rerender(tree(next));
+      };
+    },
+    mountSurface: async (surface, wireOverrides) => {
+      const { Wrapper, connectable } = setupEnvironment();
+      const returns = await connectable(wireOverrides);
+      render(surface, { wrapper: Wrapper });
+      return returns;
     },
   };
 }
@@ -375,6 +629,65 @@ export async function holdingNotifications(
   }
 }
 
+const GITHUB_ACCOUNTS =
+  "/api/v3/environments/env-a/connector-installs/github/accounts";
+/** Connects the account that was picked in the list. */
+export const CONNECT_ACCOUNT = `POST ${GITHUB_ACCOUNTS}/connect`;
+
+function listed(n: number, accountLogin: string): GithubListedAccount {
+  return {
+    installationId: String(n),
+    accountLogin,
+    accountType: "Organization",
+    repositorySelection: "selected",
+    repositoryCount: 3,
+    state: "available",
+    linkId: null,
+    manageUrl: null,
+    alsoIn: [],
+  };
+}
+
+/** Someone whose GitHub user needs no browser, with two accounts to choose from. */
+export function offerTwoAccounts(state: GithubWorld): void {
+  state.accounts = [];
+  state.signIn = {
+    status: "known",
+    login: "octocat",
+    version: GITHUB_SELECTION_VERSION,
+    severalUsers: false,
+  };
+  state.cloudResponses.set(`GET ${GITHUB_ACCOUNTS}`, () =>
+    wireJson(200, {
+      login: "octocat",
+      version: "7".repeat(64),
+      accounts: [listed(1, "acme"), listed(2, "labs")],
+    }),
+  );
+}
+
+/** Picks `account` in the open list. */
+export async function pickAccount(
+  user: UserEvent,
+  account: string,
+): Promise<void> {
+  const list = await screen.findByRole("dialog", {
+    name: "Choose a GitHub account",
+  });
+  await user.click(
+    within(list).getByRole("button", { name: `Connect ${account}` }),
+  );
+}
+
+/** The browser hands the last attempt back to the app. */
+export function returnFromGithub({ wire, runtime }: MountedReturns): void {
+  const attemptId = wire.prepares().at(-1)?.attemptId;
+  if (typeof attemptId !== "string") throw new Error("no attempt was prepared");
+  act(() => {
+    runtime.receive({ attemptId, receipt: "github-receipt" });
+  });
+}
+
 /** GitHub's row, once it says `line`; an open panel may say the same words. */
 export function rowSaying(line: string): Promise<HTMLElement> {
   return waitFor(() => {
@@ -385,6 +698,28 @@ export function rowSaying(line: string): Promise<HTMLElement> {
     if (row === undefined) throw new Error("no row");
     return row;
   });
+}
+
+/** Presses the row and answers its panel. */
+export async function openPanel(
+  world: GithubWorldHandle,
+  user: UserEvent,
+  server: Server,
+  line: string,
+): Promise<HTMLElement> {
+  world.mount(server, {});
+  await rowSaying(line);
+  await user.click(screen.getByRole("button", { name: "GitHub settings" }));
+  return screen.findByRole("dialog", { name: "Listening in GitHub" });
+}
+
+export async function openRepositories(
+  user: UserEvent,
+  panel: HTMLElement,
+  button: string,
+): Promise<HTMLElement> {
+  await user.click(within(panel).getByRole("button", { name: button }));
+  return screen.findByRole("menu");
 }
 
 export function buttonNamesIn(element: HTMLElement): string[] {

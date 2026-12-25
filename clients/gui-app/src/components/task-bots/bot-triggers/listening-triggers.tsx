@@ -33,6 +33,7 @@ export function ListeningTriggers(props: {
             bot={bot}
             row={row}
             dense={false}
+            thread="in-place"
           >
             <span className="shrink-0 text-ui-xs text-muted-foreground">
               {LEVEL_LABELS[row.level]}

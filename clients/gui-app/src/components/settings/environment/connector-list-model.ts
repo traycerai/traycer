@@ -8,6 +8,7 @@ import {
 import {
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
+  type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   connectorUsageBots,
@@ -670,6 +671,20 @@ export function attemptFailure(
   return connectorFailureLine(
     failure ?? { code: "unknown", reason: null, approvalUrl: null },
     connector,
+  );
+}
+
+/**
+ * Whether an attempt that ran out installed Traycer all the same: the account
+ * then says so on a line of its own.
+ */
+export function attemptInstalledAccount(
+  { failure }: Pick<ReturnView, "failure">,
+  accounts: readonly Pick<GithubConnectorAccount, "reason">[],
+): boolean {
+  return (
+    failure?.code === "connector_state_expired" &&
+    accounts.some(({ reason }) => reason === "installed_not_connected")
   );
 }
 

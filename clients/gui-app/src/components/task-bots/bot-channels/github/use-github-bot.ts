@@ -2,8 +2,10 @@ import { useQueries } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { EnvironmentDescriptor } from "@traycer/protocol/host/environment/contracts";
 import {
-  configurationRoleOf,
+  canEditSource,
+  configurationSourceOf,
   mayChangeConfiguration,
+  type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { scopeOptionsQuery } from "@/hooks/bot-triggers/use-bot-connector-options";
@@ -20,6 +22,7 @@ import {
   useHostOwnEnvironment,
   type HostPlacement,
 } from "@/hooks/environment/use-host-own-environment";
+import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
 import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import type { MentionScope, MentionService } from "../mention-model";
@@ -31,14 +34,26 @@ import type {
 } from "./github-bot-row-model";
 import type { GithubMenuAccount } from "./github-repositories-menu";
 
+type PoolSource = Extract<ConfigurationSource, { readonly kind: "pool" }>;
+
+/** Who connects GitHub where the bot lives. */
+export type GithubConnector =
+  /** The person, in the bot's own row. */
+  | "person"
+  /** Somebody else: the person may not change the environment's connectors. */
+  | "other"
+  /** Not known, or not from here. Settings says what stands in the way. */
+  | "unknown";
+
 /** What Connect says about GitHub where the bot lives. */
 export interface GithubInEnvironment {
   readonly github: GithubBotStanding["github"];
   readonly environmentId: string | null;
   /** The environment's name. Null when unknown. */
   readonly name: string | null;
-  /** False once it is known that the person may not change connectors. */
-  readonly canConnect: boolean;
+  readonly connector: GithubConnector;
+  /** The environment as its own settings read it. Null while it isn't listed. */
+  readonly source: ConfigurationSource | null;
   readonly services: ConnectorServicesResult;
   /** Asks again. */
   readonly retry: () => void;
@@ -47,9 +62,10 @@ export interface GithubInEnvironment {
 function githubTold(
   placement: HostPlacement,
   services: ConnectorServicesResult,
+  roleRead: boolean,
 ): GithubBotStanding["github"] {
   if (placement.failed) return "failed";
-  if (!placement.resolved) return "reading";
+  if (!placement.resolved || !roleRead) return "reading";
   if (placement.environmentId === null || services.accessRefused)
     return "unknown";
   if (services.data !== undefined)
@@ -62,6 +78,21 @@ function githubTold(
     );
   if (services.isError) return "failed";
   return services.fetchStatus === "idle" ? "unknown" : "reading";
+}
+
+function connectorOf(
+  source: PoolSource | null,
+  read: {
+    readonly accessRefused: boolean;
+    /** What the environments say of the person's role holds. */
+    readonly roleKnown: boolean;
+  },
+): GithubConnector {
+  if (source !== null && canEditSource(source) && !read.accessRefused)
+    return "person";
+  // Personal is always its owner's: there is nobody else to ask.
+  if (source?.configuration === "personal") return "unknown";
+  return read.roleKnown || read.accessRefused ? "other" : "unknown";
 }
 
 /**
@@ -98,7 +129,9 @@ export function useGithubInEnvironment(
 ): GithubInEnvironment {
   const client = useHostClientForHostId(hostId);
   const own = useHostOwnEnvironment(client, hostId, enabled);
-  const environments = useEnvironmentListQuery(enabled).data?.environments;
+  const list = useEnvironmentListQuery(enabled);
+  const onTeamComputer = useWindowHostOwnership() !== "not-team";
+  const environments = list.data?.environments;
   const listed = useListedPlacement(
     hostId,
     environments,
@@ -110,18 +143,26 @@ export function useGithubInEnvironment(
   const entry = environments?.find(
     (item) => item.environmentId === environmentId,
   );
+  const source: PoolSource | null =
+    entry === undefined
+      ? null
+      : configurationSourceOf(entry, {
+          listFailed: list.isError,
+          onTeamComputer,
+        });
   return {
-    github: githubTold(placement, services),
+    github: githubTold(placement, services, !list.isLoading),
     environmentId,
     name:
       entry === undefined || entry.ownerKind !== "user"
         ? (entry?.label ?? null)
         : "Personal",
-    canConnect:
-      environmentId === null ||
-      environments === undefined ||
-      (entry !== undefined &&
-        mayChangeConfiguration(configurationRoleOf(entry))),
+    connector: connectorOf(source, {
+      accessRefused: services.accessRefused,
+      roleKnown:
+        environmentId !== null && environments !== undefined && !list.isError,
+    }),
+    source,
     services,
     retry: () => {
       placement.retry();
@@ -159,6 +200,11 @@ export function githubMenuAccounts(
     installKey,
     account: accountDisplayName ?? installKey,
   }));
+}
+
+/** The kind the server lists repositories by. */
+export function githubScopeKind(service: MentionService | null): string {
+  return service?.where?.optionsKind ?? "repo";
 }
 
 /** The bot's name in each account that knows it. */
@@ -210,12 +256,13 @@ export function useGithubBotReach(
         bot,
         provider: "github",
         installKey,
-        scopeKind: service?.where?.optionsKind ?? "repo",
+        scopeKind: githubScopeKind(service),
         enabled: true,
       }),
     ),
   });
-  if (choice?.state === "removed") return { kind: "removed" };
+  if (service?.removed === true || choice?.state === "removed")
+    return { kind: "removed" };
   if (choice?.state !== "narrowed") return { kind: "everywhere" };
   return {
     kind: "picked",

@@ -277,6 +277,7 @@ interface ServerState extends PlacesState {
   chatMentions: ConnectorChatMention[] | null;
   /** Every connected GitLab project; null is a server that cannot list them. */
   gitlabConnected: ConnectorGitlabConnected[] | null;
+  githubRemoved: boolean;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds each mentions.update until it settles. */
@@ -797,6 +798,7 @@ function answerGithubRemove(state: ServerState): BotConnectorSettingsResult {
       : choice,
   );
   state.bindings = state.bindings.filter((row) => row.provider !== "github");
+  state.githubRemoved = true;
   return { kind: "ok", answer: { op: "github.remove" } };
 }
 
@@ -978,6 +980,7 @@ function storeMention(
     ...state.mentions.filter((item) => item.provider !== provider),
     choice,
   ];
+  if (provider === "github") state.githubRemoved = stateValue === "removed";
   return { kind: "ok", answer: { op: "mentions.update", mention: choice } };
 }
 
@@ -996,6 +999,7 @@ function answerMentions(
             gitlabProjects: state.gitlabProjects,
             chatMentions: state.chatMentions,
             gitlabConnected: state.gitlabConnected,
+            githubRemoved: state.githubRemoved,
           },
         }
       );
@@ -1287,6 +1291,7 @@ export function createServer(init: Partial<ServerState>): Server {
     gitlabProjects: null,
     chatMentions: null,
     gitlabConnected: null,
+    githubRemoved: false,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
     mentionsUpdateGate: null,
@@ -1404,6 +1409,8 @@ function otherGate(
       return state.bindingCreateGate;
     case "chat-services.list":
       return state.chatServicesGate;
+    case "places.list":
+      return state.placesGate;
     default:
       return null;
   }

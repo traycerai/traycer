@@ -44,6 +44,7 @@ function servicesOf(
     gitlabProjects: null,
     chatMentions: null,
     gitlabConnected: null,
+    githubRemoved: false,
   });
 }
 
@@ -132,6 +133,7 @@ describe("Discord and Teams mentions", () => {
       gitlabProjects: null,
       chatMentions: [chatMention("discord"), chatMention("teams")],
       gitlabConnected: null,
+      githubRemoved: false,
     });
 
     expect(services).toMatchObject([
@@ -168,6 +170,7 @@ describe("Discord and Teams mentions", () => {
         },
       ],
       gitlabConnected: null,
+      githubRemoved: false,
     });
 
     expect(mentionNamesFollow(listing("Triage Bot"), "Night Triage")).toBe(

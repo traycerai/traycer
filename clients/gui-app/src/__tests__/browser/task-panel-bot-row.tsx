@@ -1263,6 +1263,7 @@ function connectorMentionAnswer(
           gitlabProjects: null,
           chatMentions: EVERY_SERVICE ? EVERY_CHAT_MENTION : null,
           gitlabConnected: EVERY_SERVICE ? EVERY_GITLAB_PROJECT : null,
+          githubRemoved: false,
         },
       };
     }

@@ -10,6 +10,8 @@ export const GITHUB_BOT_COPY = {
   allRepositories: "All repositories",
 
   nameCount: (count: number) => `${count} names`,
+  conversations: (count: number) =>
+    count === 1 ? "1 conversation" : `${count} conversations`,
   onlyIn: (repository: string) => `only in ${repository}`,
   notConnected: (repository: string) => `${repository} isn’t connected`,
   severalNotConnected: (count: number) =>
@@ -27,6 +29,8 @@ export const GITHUB_BOT_COPY = {
   removeTitle: (bot: string) => `Remove ${bot} from GitHub?`,
   removeFailed: (bot: string) => `Couldn’t remove ${bot}. Try again.`,
   saveFailed: "Couldn’t save. Try again.",
+  tooManyRepositories:
+    "Too many repositories. Choose fewer, or All repositories.",
   addFailed: "Couldn’t add GitHub",
   canConnect: (person: string) => `${person} can connect GitHub`,
   copyRequest: "Copy request",

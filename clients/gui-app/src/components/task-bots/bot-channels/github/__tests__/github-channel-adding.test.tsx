@@ -8,6 +8,16 @@ import {
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import {
+  WIRE_PHASE_ID,
+  wireEnvelope,
+  wireJson,
+} from "@/components/settings/environment/__tests__/connector-return-runtime-test-support";
+import {
+  CONNECTOR_SERVICES_PATH,
+  githubConnectedResult,
+  githubRow,
+} from "@/components/settings/environment/__tests__/environment-connectors-support";
+import {
   BOT,
   connectRequests,
   opsOf,
@@ -23,9 +33,11 @@ import {
   installKeyOf,
   OFF,
   onGithub,
+  returnFromGithub,
   rowSaying,
   setupGithubWorld,
   stopped,
+  SUSPENDED,
 } from "./github-channel-test-support";
 
 const world = setupGithubWorld();
@@ -50,23 +62,113 @@ describe("the press that adds GitHub", () => {
       world.state.accounts = [account];
       const server = githubServer([], {});
       const user = userEvent.setup();
-      world.mount(server, {
-        onConnect: (_provider, success) => {
-          world.state.accounts = [ACME];
-          server.state.descriptors = [descriptor([ACME])];
-          server.state.mentions = OFF;
-          success();
+      let finished = false;
+      const { wire, runtime } = await world.mountConnect(
+        server,
+        {},
+        {
+          attempt: (call, operation) =>
+            operation === "status" && finished
+              ? wireEnvelope(call, githubConnectedResult(ACME), WIRE_PHASE_ID)
+              : null,
         },
-      });
+      );
       const row = await rowSaying(line);
 
       await user.click(within(row).getByRole("button", { name: press }));
+      await waitFor(() => expect(runtime.opened).toHaveLength(1));
+
+      finished = true;
+      world.state.accounts = [ACME];
+      server.state.descriptors = [descriptor([ACME])];
+      server.state.mentions = OFF;
+      returnFromGithub({ wire, runtime });
 
       await addPress();
-      expect(connectRequests).toEqual(["github"]);
+      expect(connectRequests).toEqual([]);
       expect(opsOf(server, "mentions.update")).toEqual([]);
     },
   );
+
+  it("shows Add to GitHub instead of a stopped account when no account works and mentions mark it removed", async () => {
+    world.state.accounts = [SUSPENDED];
+    const server = githubServer([], { githubRemoved: true });
+
+    world.mount(server, {});
+
+    await addPress();
+    expect(screen.queryByText("acme · Suspended on GitHub")).toBeNull();
+  });
+
+  it("puts a removed bot back in all repositories when the answer has no GitHub choice", async () => {
+    const server = githubServer([], { githubRemoved: true });
+    const user = userEvent.setup();
+    world.mount(server, {});
+    const add = await addPress();
+    server.state.descriptors = [descriptor([ACME])];
+
+    await user.click(add);
+
+    await screen.findByRole("button", { name: "GitHub settings" });
+    expect(opsOf(server, "mentions.update").map(({ write }) => write)).toEqual([
+      expect.objectContaining({
+        installKey: installKeyOf(ACME),
+        scopeKeys: ["all"],
+      }),
+    ]);
+  });
+
+  it("opens Settings instead of connecting in the row for a Personal bot on a team's computer", async () => {
+    world.state.accounts = [];
+    world.state.environmentKind = "personal";
+    world.state.windowOnTeamComputer = true;
+    const server = githubServer([], {});
+    const user = userEvent.setup();
+    const { wire } = await world.mountConnect(server, {}, {});
+
+    await user.click(await addPress());
+
+    expect(connectRequests).toEqual(["github"]);
+    expect(wire.prepares()).toEqual([]);
+  });
+
+  it("tells whom to ask where the team's connectors can't be read", async () => {
+    world.state.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+      wireJson(403, {}),
+    );
+    const user = userEvent.setup();
+    world.mount(githubServer([], {}), {});
+
+    await user.click(await addPress());
+
+    await screen.findByText("You can't change connectors in Acme Team");
+    expect(connectRequests).toEqual([]);
+  });
+
+  it("offers a removed bot's tile only once Connect has answered", async () => {
+    world.state.accounts = [];
+    const gate = Promise.withResolvers<void>();
+    world.state.cloudResponses.set(
+      `GET ${CONNECTOR_SERVICES_PATH}`,
+      async () => {
+        await gate.promise;
+        return wireJson(200, { connectors: [githubRow([], true)] });
+      },
+    );
+    const server = githubServer([], { githubRemoved: true });
+    world.mount(server, {});
+    await waitFor(() => expect(world.accountReads()).toBe(1));
+    await waitFor(() =>
+      expect(opsOf(server, "mentions.list")).not.toHaveLength(0),
+    );
+    // The rest of Channels is there by now.
+    await screen.findByText("channels loaded");
+    expect(screen.queryByRole("button", { name: "Add to GitHub" })).toBeNull();
+
+    gate.resolve();
+
+    await addPress();
+  });
 
   it("puts the bot back in all repositories with one request for two quick presses", async () => {
     const server = githubServer([ACME], { mentions: OFF });
@@ -179,19 +281,29 @@ describe("the press that adds GitHub", () => {
     world.state.accounts = [];
     const server = githubServer([], {});
     const user = userEvent.setup();
-    world.mount(server, {
-      onConnect: (_provider, success) => {
-        world.state.accounts = [ACME];
-        server.state.descriptors = [descriptor([ACME])];
-        server.state.mentions = OFF;
-        success();
+    let finished = false;
+    const { wire, runtime } = await world.mountConnect(
+      server,
+      {},
+      {
+        attempt: (call, operation) =>
+          operation === "status" && finished
+            ? wireEnvelope(call, githubConnectedResult(ACME), WIRE_PHASE_ID)
+            : null,
       },
-    });
+    );
 
     await user.click(await addPress());
+    await waitFor(() => expect(runtime.opened).toHaveLength(1));
+
+    finished = true;
+    world.state.accounts = [ACME];
+    server.state.descriptors = [descriptor([ACME])];
+    server.state.mentions = OFF;
+    returnFromGithub({ wire, runtime });
 
     await screen.findByRole("button", { name: "GitHub settings" });
-    expect(connectRequests).toEqual(["github"]);
+    expect(connectRequests).toEqual([]);
     expect(opsOf(server, "mentions.update").map(({ write }) => write)).toEqual([
       expect.objectContaining({ scopeKeys: ["all"] }),
     ]);

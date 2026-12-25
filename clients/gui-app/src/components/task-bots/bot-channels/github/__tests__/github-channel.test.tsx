@@ -49,6 +49,17 @@ const binding = (id: string) => ({
   updatedAt: "2026-12-12T08:30:00.000Z",
 });
 
+const SUSPENDED_LINE = "acme · Suspended on GitHub";
+const WAITING_LINE = "Waiting for a GitHub owner";
+const TEAM_VIEWER = {
+  name: "someone who may not change connectors",
+  state: { role: "viewer" },
+} as const;
+const FROM_TEAM_COMPUTER = {
+  name: "someone whose Personal is open on a team's computer",
+  state: { environmentKind: "personal", windowOnTeamComputer: true },
+} as const;
+
 describe("the button of a row that needs a person", () => {
   it.each([
     {
@@ -95,14 +106,19 @@ describe("the button of a row that needs a person", () => {
   });
 
   it.each([
-    { line: "acme · Suspended on GitHub", account: SUSPENDED },
-    { line: "Waiting for a GitHub owner", account: WAITING },
-    { line: "acme · Removed on GitHub", account: REMOVED_ACCOUNT },
+    { who: TEAM_VIEWER, line: SUSPENDED_LINE, account: SUSPENDED },
+    { who: TEAM_VIEWER, line: WAITING_LINE, account: WAITING },
+    {
+      who: TEAM_VIEWER,
+      line: "acme · Removed on GitHub",
+      account: REMOVED_ACCOUNT,
+    },
+    { who: FROM_TEAM_COMPUTER, line: SUSPENDED_LINE, account: SUSPENDED },
+    { who: FROM_TEAM_COMPUTER, line: WAITING_LINE, account: WAITING },
   ])(
-    "offers none of them to someone who may not change connectors: $line",
-    async ({ line, account }) => {
-      world.state.accounts = [account];
-      world.state.role = "viewer";
+    "offers none of them, and no ✕, to $who.name: $line",
+    async ({ who, line, account }) => {
+      Object.assign(world.state, who.state, { accounts: [account] });
       world.mount(githubServer([ACME], {}), {});
 
       const row = await rowSaying(line);
@@ -354,6 +370,24 @@ describe("the menu of the row", () => {
 
     await addPress();
     expect(screen.queryByText(ADDRESS)).toBeNull();
+    expect(opsOf(server, "github.remove")).toHaveLength(1);
+  });
+
+  it("removes a stopped account's row and leaves the press that adds it back", async () => {
+    world.state.accounts = [SUSPENDED];
+    const server = githubServer([], {});
+    const user = userEvent.setup();
+    world.mount(server, {});
+    await rowSaying("acme · Suspended on GitHub");
+    await choose(user, "Remove from GitHub");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove Reviewer from GitHub?",
+    });
+
+    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await addPress();
+    expect(screen.queryByText("acme · Suspended on GitHub")).toBeNull();
     expect(opsOf(server, "github.remove")).toHaveLength(1);
   });
 

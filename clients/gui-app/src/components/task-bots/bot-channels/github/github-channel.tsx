@@ -7,6 +7,7 @@ import {
 } from "@traycer/protocol/environment/connector-github-bot";
 import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import type { GithubAccountAction } from "@traycer/protocol/environment/github-account-view";
 import { normalizeConnectorMentionName } from "@traycer/protocol/environment/connector-mention-text";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
@@ -17,24 +18,24 @@ import {
 } from "@/hooks/bot-connectors/use-github-bot-writes";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useWriteSlot } from "@/hooks/use-write-slot";
+import type { GithubDirectConnect } from "@/stores/settings/github-accounts-store";
+import type { ChannelRowMenu } from "../channel-row";
 import { ServiceRowButton } from "../service-row";
-import {
-  GithubBotRow,
-  GithubRowExit,
-  GithubStatusRow,
-  type GithubGiveUpFailure,
-} from "./github-bot-row";
+import { GithubBotRow, GithubRowExit, GithubStatusRow } from "./github-bot-row";
 import {
   githubBotAddresses,
+  rowOpens,
   type GithubBotStanding,
   type GithubDrawnRow,
 } from "./github-bot-row-model";
 import { GithubListening } from "./github-listening";
 import { GithubNameWindow } from "./github-name-window";
+import { GithubTripRow } from "./github-trip-row";
 import type {
   GithubChosenReach,
   GithubMenuAccount,
 } from "./github-repositories-menu";
+import type { GithubTrip, GithubTrips } from "./use-github-trip";
 
 /** A name to change, in one account or in all that share it. */
 interface Renaming {
@@ -60,22 +61,28 @@ export function GithubChannel(props: {
   readonly locked: boolean;
   /** Its computer is gone: it can still be taken off GitHub. */
   readonly removalsOnly: boolean;
-  /** The last choice of repositories wasn't stored. */
-  readonly refused: boolean;
+  /** Why the last choice of repositories wasn't stored. */
+  readonly refusal: string | null;
   /** Runs `then` once the panel that is open lets go. */
   readonly leave: (then: () => void) => void;
   readonly onReach: (reach: GithubChosenReach) => void;
-  /** The panel closed, and what it said about `refused` with it. */
+  /** The panel closed, and what it said about `refusal` with it. */
   readonly onPanelClosed: () => void;
   readonly onRetry: () => void;
-  readonly onConnect: () => void;
-  /** Opens an account's page on GitHub. */
-  readonly onPage: (linkId: string, url: string) => void;
-  /** Null while something else of GitHub's is under way. */
-  readonly onGiveUp: ((linkId: string) => void) | null;
-  readonly notGivenUp: GithubGiveUpFailure | null;
+  readonly trips: GithubTrips;
+  /** The connecting to tell about here. Null while there is none. */
+  readonly trip: GithubTrip | null;
+  /** Does what an account's own button says. */
+  readonly onConnect: (linkId: string, action: GithubAccountAction) => void;
+  /** Connects an account, as the tile does. Null while it can't be done here. */
+  readonly onAdd: (() => void) | null;
+  /** Takes an account that couldn't be connected further. */
+  readonly onGoOn: (
+    connect: GithubDirectConnect,
+    action: GithubAccountAction,
+  ) => void;
 }): ReactNode {
-  const { bot, standing, locked, canEdit, removalsOnly } = props;
+  const { bot, standing, locked, canEdit, removalsOnly, trip, trips } = props;
   const [listening, setListening] = useState(false);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const [renaming, setRenaming] = useState<Renaming | null>(null);
@@ -94,49 +101,60 @@ export function GithubChannel(props: {
     setListening(false);
     props.onPanelClosed();
   };
+  const menu: ChannelRowMenu | null = edits
+    ? {
+        expanded: listening,
+        disabled: locked,
+        setAnchor,
+        onPress: () =>
+          props.leave(() => {
+            if (listening) closePanel();
+            else setListening(true);
+          }),
+      }
+    : null;
   return (
     <>
-      <GithubBotRow
-        view={props.view}
-        addresses={addresses}
-        menu={
-          edits
-            ? {
-                expanded: listening,
-                disabled: locked,
-                setAnchor,
-                onPress: () =>
-                  props.leave(() => {
-                    if (listening) closePanel();
-                    else setListening(true);
-                  }),
-              }
-            : null
-        }
-        canEdit={canEdit}
-        canConnect={props.canConnect}
-        removalsOnly={removalsOnly}
-        busy={removingNow || locked}
-        notGivenUp={props.notGivenUp}
-        acts={{
-          copy,
-          changeName:
-            edits && addresses.length === 1 && first !== undefined
-              ? (opener) =>
-                  setRenaming({
-                    name: first.name,
-                    targets: names,
-                    account: null,
-                    opener,
-                  })
-              : null,
-          remove: (opener) => setRemoving({ opener }),
-          retry: props.onRetry,
-          connect: props.onConnect,
-          giveUp: props.onGiveUp,
-          page: props.onPage,
-        }}
-      />
+      {trip === null ? (
+        <GithubBotRow
+          view={props.view}
+          addresses={addresses}
+          menu={menu}
+          canEdit={canEdit}
+          canConnect={props.canConnect}
+          removalsOnly={removalsOnly}
+          busy={removingNow || locked}
+          connecting={trips.busy}
+          failure={trips.failure}
+          acts={{
+            copy,
+            changeName:
+              edits && addresses.length === 1 && first !== undefined
+                ? (opener) =>
+                    setRenaming({
+                      name: first.name,
+                      targets: names,
+                      account: null,
+                      opener,
+                    })
+                : null,
+            remove: (opener) => setRemoving({ opener }),
+            retry: props.onRetry,
+            connect: props.onConnect,
+            giveUp: trips.giveUp,
+            page: trips.open,
+          }}
+        />
+      ) : (
+        <GithubTripRow
+          trip={trip}
+          trips={trips}
+          environment={standing.environment}
+          onAdd={props.onAdd}
+          onGoOn={props.onGoOn}
+          menu={rowOpens(props.view) ? menu : null}
+        />
+      )}
       {listening && edits ? (
         <GithubListening
           bot={bot}
@@ -145,7 +163,7 @@ export function GithubChannel(props: {
           accounts={props.accounts}
           scopeKind={props.scopeKind}
           locked={locked}
-          refused={props.refused}
+          refusal={props.refusal}
           anchor={anchor}
           onReach={props.onReach}
           onRename={(name) => {
@@ -274,6 +292,7 @@ export function GithubAddFailedRow(props: {
       status={{ tone: "attention", text: COPY.addFailed }}
       menu={null}
       notice={null}
+      form={null}
       button={
         <ServiceRowButton
           quiet={false}
@@ -305,6 +324,7 @@ export function GithubAskRow(props: {
       status={{ tone: "plain", text: props.line }}
       menu={null}
       notice={null}
+      form={null}
       button={
         <ServiceRowButton quiet={false} onClick={() => copy(props.request)}>
           {COPY.copyRequest}

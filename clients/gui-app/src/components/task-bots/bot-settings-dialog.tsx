@@ -32,6 +32,7 @@ import {
   type BotMentionsForm,
 } from "./bot-channels/use-bot-mentions";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import { useGithubChannel } from "@/components/task-bots/bot-channels/github/use-github-channel";
 import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
 import {
   HANDLE_FIELD,
@@ -591,7 +592,7 @@ function ConnectorSections(props: {
   ) => void;
   readonly onRename: () => void;
 }): ReactNode {
-  const { channels, triggers, sandboxRemoved } = props.connectors;
+  const { channels, mentions, triggers, sandboxRemoved } = props.connectors;
   // Here and not in its tab, whose end would lose a trip to Slack's page.
   const slack = useSlackRow({
     bot: channels.bot,
@@ -602,7 +603,32 @@ function ConnectorSections(props: {
     onRename: props.onRename,
     onHandle: () => channels.setPanel("slack"),
   });
-  const { visit, connect } = props;
+  const { visit, connect, tab } = props;
+  // Asked about from the first look at Channels on, and not of every window.
+  const [channelsSeen, setChannelsSeen] = useState(tab === "channels");
+  if (!channelsSeen && tab === "channels") setChannelsSeen(true);
+  const github = useGithubChannel({
+    bot: channels.bot,
+    botName: props.name,
+    hostId: props.hostId,
+    service: channelsSeen
+      ? (mentions.services.find(({ provider }) => provider === "github") ??
+        null)
+      : null,
+    canEdit: channels.canEdit,
+    locked: props.busy,
+    removalsOnly: sandboxRemoved,
+    leave: (then) =>
+      mentions.leave(() => {
+        channels.setPanel(null);
+        then();
+      }),
+    onConnect: (connected) =>
+      connect("github", () => {
+        mentions.retry();
+        connected();
+      }),
+  });
   const visitAllowed = channels.canEdit || triggers.canEdit;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
@@ -612,9 +638,9 @@ function ConnectorSections(props: {
       <TabsContent value="channels" className="min-w-0">
         <BotChannelsSection
           slack={slack}
-          mentions={props.connectors.mentions}
+          github={github}
+          mentions={mentions}
           profile={props.name}
-          hostId={props.hostId}
           sandboxRemoved={sandboxRemoved}
           form={channels}
           disabled={props.busy}
@@ -623,7 +649,7 @@ function ConnectorSections(props: {
       </TabsContent>
       <TabsContent
         value="triggers"
-        hidden={props.tab !== "triggers"}
+        hidden={tab !== "triggers"}
         forceMount
         className="min-w-0 data-[state=inactive]:hidden"
       >
@@ -637,7 +663,7 @@ function ConnectorSections(props: {
           bot={channels.bot}
           sandboxRemoved={sandboxRemoved}
           projectOff={(binding) =>
-            props.connectors.mentions.services.some(
+            mentions.services.some(
               (service) =>
                 service.provider === binding.provider &&
                 isProjectOff(service, binding),
@@ -650,6 +676,7 @@ function ConnectorSections(props: {
           }
         />
       </TabsContent>
+      {github.windows}
       {visit !== null && visitAllowed ? (
         <Suspense
           fallback={

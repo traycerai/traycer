@@ -1,6 +1,7 @@
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import { githubFailedAttemptTone } from "@traycer/protocol/environment/github-account-view";
 import type { ConnectorTone } from "./connector-list-row";
-import type { ReturnView } from "./connector-return-broker";
+import { canCancelReturn, type ReturnView } from "./connector-return-broker";
 
 export type AttemptPhase =
   | "failed"
@@ -60,4 +61,33 @@ export function attemptStatus(
       };
     }
   }
+}
+
+/** Whether an attempt can be cancelled now. Null where Cancel isn't offered. */
+export function attemptCancel(
+  view: ReturnView,
+): { readonly enabled: boolean } | null {
+  const phase = attemptPhase(view);
+  if (
+    phase === "failed" ||
+    phase === "connecting" ||
+    phase === "choosing" ||
+    phase === "cancel-failed" ||
+    (phase === "checking" && view.state.kind === "rereading")
+  )
+    return null;
+  return {
+    enabled:
+      phase !== "cancelling" && (phase !== "checking" || canCancelReturn(view)),
+  };
+}
+
+export function failedAttemptTone(
+  { github, failure }: Pick<ReturnView, "github" | "failure">,
+  waitsForSomeone: boolean,
+): ConnectorTone {
+  if (waitsForSomeone) return "waiting";
+  return github && failure !== null
+    ? githubFailedAttemptTone(failure.code)
+    : "failed";
 }

@@ -1438,6 +1438,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         gitlabProjects: null,
         chatMentions: null,
         gitlabConnected: null,
+        githubRemoved: false,
       },
     });
     expect(sent[0]?.request.method).toBe("GET");
@@ -1505,7 +1506,21 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         gitlabProjects,
         chatMentions: [chat],
         gitlabConnected: [connected],
+        githubRemoved: false,
       },
+    });
+  });
+
+  it("reads removed: true on mentions as githubRemoved: true", async () => {
+    const { transport } = transportAnswering(
+      json(200, { mentions: [], removed: true }),
+    );
+
+    expect(
+      await call(transport, { op: "mentions.list", bot: BOT }),
+    ).toMatchObject({
+      kind: "ok",
+      answer: { githubRemoved: true },
     });
   });
 
@@ -1593,6 +1608,22 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
     expect(sent[0]?.request.method).toBe("PUT");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mentions");
     expect(sent[0]?.request.body).toEqual(write);
+  });
+
+  it("reads a 409 CONNECTOR_BINDING_LIMIT on mentions.update as binding_limit", async () => {
+    const write: ConnectorMentionUpdate = {
+      ...BOT,
+      provider: "github",
+      installKey: "github-install",
+      scopeKeys: ["repo:1"],
+    };
+    const { transport } = transportAnswering(
+      json(409, { code: "CONNECTOR_BINDING_LIMIT" }),
+    );
+
+    expect(await call(transport, { op: "mentions.update", write })).toEqual({
+      kind: "binding_limit",
+    });
   });
 
   it.each([

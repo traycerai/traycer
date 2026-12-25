@@ -13,19 +13,22 @@ export interface GithubAccountToConnect {
 export interface GithubDirectConnect extends GithubAccountToConnect {
   /** Why it connected nothing. Null while it is on its way. */
   readonly code: string | null;
-  /** Told once it is connected, also when that takes another try. */
+  /** Who it was begun for. `githubConnectAskers` says who still waits. */
   readonly askers: readonly GithubListAsker[];
 }
 
 type CommittedGithubLink = GithubAccountConnectResponse["githubLink"];
 
 /**
- * A view that waits for an account, told which one connected. It is one function
- * for as long as the view stands, and does nothing once the view is gone.
+ * Who waits for an account, told which one connected. A view's is one function
+ * for as long as the view stands, and does nothing once the view is gone. A
+ * press can bring its own, which outlives the view.
  */
-export type GithubListAsker = (
-  choice: { readonly kind: "connected" } & CommittedGithubLink,
-) => void;
+export interface GithubListAsker {
+  (choice: { readonly kind: "connected" } & CommittedGithubLink): void;
+  /** Waits for what its press began, and for nothing after that has failed. */
+  readonly oneTry?: true;
+}
 
 interface GithubEnvironment {
   /** The sign-in it belongs to. Nothing here outlives it. */
@@ -145,6 +148,14 @@ export function githubConnect(
   );
 }
 
+/** Who still waits for the account of a direct Connect. */
+export function githubConnectAskers({
+  code,
+  askers,
+}: Pick<GithubDirectConnect, "code" | "askers">): readonly GithubListAsker[] {
+  return code === null ? askers : askers.filter((asker) => !asker.oneTry);
+}
+
 /** Whether a direct Connect is on its way, as of now and not of the last draw. */
 export function githubConnecting(environmentId: string): boolean {
   const kept = useGithubAccountsStore
@@ -196,7 +207,7 @@ export function retireGithubAccounts(): void {
 /** What GitHub's row is busy with in an environment, for the present sign-in. */
 export function useGithubEnvironment(
   environmentId: string | null,
-): Pick<GithubEnvironment, "listOpen" | "connects"> {
+): Pick<GithubEnvironment, "listOpen" | "askers" | "connects"> {
   const kept = useGithubAccountsStore(({ environments }) =>
     environmentId === null ? undefined : environments.get(environmentId),
   );

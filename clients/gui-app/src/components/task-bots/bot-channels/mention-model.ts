@@ -35,6 +35,8 @@ export interface MentionListing {
   readonly chatMentions: readonly ConnectorChatMention[] | null;
   /** Every connected GitLab project. Null when the server cannot list them. */
   readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
+  /** The bot was taken off GitHub, also where no account lists its choice. */
+  readonly githubRemoved: boolean;
 }
 type Install = Pick<
   ConnectorTriggerDescriptors["providers"][number]["installs"][number],
@@ -51,6 +53,8 @@ export interface MentionService {
   } | null;
   readonly identity: string;
   readonly choice: MentionChoice | null;
+  /** The server says the bot was taken off GitHub. False for the others. */
+  readonly removed: boolean;
   /** Whether the bot answers here as saved, whatever is being edited. */
   readonly answers: boolean;
   readonly workspaces: readonly MentionWorkspace[];
@@ -154,6 +158,19 @@ function isOn(choice: MentionChoice | null): boolean {
   return choice !== null && choice.state !== "removed";
 }
 
+/** What the listing says about one service apart from the bot's choice. */
+function besideChoice(
+  provider: MentionProvider,
+  listing: MentionListing,
+): Pick<MentionService, "removed" | "projects" | "listsProjects"> {
+  const gitlab = provider === "gitlab";
+  return {
+    removed: provider === "github" && listing.githubRemoved,
+    projects: gitlab ? connectedProjects(listing) : [],
+    listsProjects: gitlab && listing.gitlabConnected !== null,
+  };
+}
+
 export function mentionServices(
   descriptors: ConnectorTriggerDescriptors["providers"],
   listing: MentionListing,
@@ -193,8 +210,7 @@ export function mentionServices(
       answers: isOn(choice),
       workspaces,
       where: { allLabel: scope.label, optionsKind },
-      projects: provider === "gitlab" ? connectedProjects(listing) : [],
-      listsProjects: provider === "gitlab" && listing.gitlabConnected !== null,
+      ...besideChoice(provider, listing),
     });
     byProvider.delete(provider);
   }
@@ -216,6 +232,7 @@ function withChats(
       installs: [{ installKey, accountDisplayName: null }],
       identity: JSON.stringify([provider, installKey]),
       choice,
+      removed: false,
       answers: isOn(choice),
       workspaces,
       where: null,

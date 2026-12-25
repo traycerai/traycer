@@ -1,5 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -8,19 +8,20 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   ACME,
+  ADDRESS,
   githubServer,
   holdingNotifications,
   installKeyOf,
   LABS,
   nameIn,
   onGithub,
+  openPanel,
+  openRepositories,
   rowSaying,
   setupGithubWorld,
 } from "./github-channel-test-support";
 
 const world = setupGithubWorld();
-
-const ADDRESS = "@traycerai Reviewer";
 
 /** The bot limited to these repositories of `acme`, by their numbers. */
 function limitedTo(...numbers: readonly number[]) {
@@ -36,27 +37,6 @@ function limitedTo(...numbers: readonly number[]) {
   ];
 }
 
-/** Presses the row and answers its panel. */
-async function openPanel(
-  user: UserEvent,
-  server: Server,
-  line: string,
-): Promise<HTMLElement> {
-  world.mount(server, {});
-  await rowSaying(line);
-  await user.click(screen.getByRole("button", { name: "GitHub settings" }));
-  return screen.findByRole("dialog", { name: "Listening in GitHub" });
-}
-
-async function openRepositories(
-  user: UserEvent,
-  panel: HTMLElement,
-  button: string,
-): Promise<HTMLElement> {
-  await user.click(within(panel).getByRole("button", { name: button }));
-  return screen.findByRole("menu");
-}
-
 function repository(menu: HTMLElement, name: string | RegExp): HTMLElement {
   return within(menu).getByRole("menuitemcheckbox", { name });
 }
@@ -70,7 +50,7 @@ describe("where the bot listens", () => {
     const gate = Promise.withResolvers<void>();
     const server = githubServer([ACME], { mentionsUpdateGate: gate.promise });
     const user = userEvent.setup();
-    const panel = await openPanel(user, server, ADDRESS);
+    const panel = await openPanel(world, user, server, ADDRESS);
     const menu = await openRepositories(user, panel, "All repositories");
     const api = await within(menu).findByRole("menuitemcheckbox", {
       name: "acme/api",
@@ -105,6 +85,7 @@ describe("where the bot listens", () => {
     const server = githubServer([ACME], { mentions: limitedTo(3) });
     const user = userEvent.setup();
     const panel = await openPanel(
+      world,
       user,
       server,
       `${ADDRESS} · only in acme/web`,
@@ -125,30 +106,45 @@ describe("where the bot listens", () => {
     ]);
   });
 
-  it("shows a tick at once and takes it back, saying so, when it isn't stored", async () => {
-    const gate = Promise.withResolvers<void>();
-    const server = githubServer([ACME], {
-      mentionsUpdateGate: gate.promise,
-      mentionsUpdateFailure: { kind: "unavailable" },
-    });
-    const user = userEvent.setup();
-    const panel = await openPanel(user, server, ADDRESS);
-    const menu = await openRepositories(user, panel, "All repositories");
+  it.each([
+    {
+      caseName: "too many rules (over 128)",
+      failure: { kind: "binding_limit" },
+      line: "Too many repositories. Choose fewer, or All repositories.",
+    },
+    {
+      caseName: "server is unavailable",
+      failure: { kind: "unavailable" },
+      line: "Couldn’t save. Try again.",
+    },
+  ] as const)(
+    "shows a tick at once and takes it back, saying $line, when $caseName",
+    async ({ failure, line }) => {
+      const gate = Promise.withResolvers<void>();
+      const server = githubServer([ACME], {
+        mentionsUpdateGate: gate.promise,
+        mentionsUpdateFailure: failure,
+      });
+      const user = userEvent.setup();
+      const panel = await openPanel(world, user, server, ADDRESS);
+      const menu = await openRepositories(user, panel, "All repositories");
 
-    await user.click(
-      await within(menu).findByRole("menuitemcheckbox", { name: "acme/web" }),
-    );
-    await rowSaying(`${ADDRESS} · only in acme/web`);
-    gate.resolve();
+      await user.click(
+        await within(menu).findByRole("menuitemcheckbox", { name: "acme/web" }),
+      );
+      await rowSaying(`${ADDRESS} · only in acme/web`);
+      gate.resolve();
 
-    await rowSaying(ADDRESS);
-    await within(panel).findByText("Couldn’t save. Try again.");
-  });
+      await rowSaying(ADDRESS);
+      await within(panel).findByText(line);
+    },
+  );
 
   it("keeps the last tick", async () => {
     const server = githubServer([ACME], { mentions: limitedTo(3) });
     const user = userEvent.setup();
     const panel = await openPanel(
+      world,
       user,
       server,
       `${ADDRESS} · only in acme/web`,
@@ -166,6 +162,7 @@ describe("where the bot listens", () => {
     const server = githubServer([ACME], { mentions: limitedTo(3, 9) });
     const user = userEvent.setup();
     const panel = await openPanel(
+      world,
       user,
       server,
       `${ADDRESS} · only in 2 repositories`,
@@ -203,7 +200,12 @@ describe("where the bot listens", () => {
     });
     const user = userEvent.setup();
 
-    const panel = await openPanel(user, server, "acme/docs isn’t connected");
+    const panel = await openPanel(
+      world,
+      user,
+      server,
+      "acme/docs isn’t connected",
+    );
     within(panel).getByText("acme/docs isn’t connected");
     const menu = await openRepositories(user, panel, "acme/docs");
 
@@ -221,7 +223,7 @@ describe("where the bot listens", () => {
       },
     });
     const user = userEvent.setup();
-    const panel = await openPanel(user, server, ADDRESS);
+    const panel = await openPanel(world, user, server, ADDRESS);
 
     const menu = await openRepositories(user, panel, "All repositories");
 
@@ -241,7 +243,7 @@ describe("where the bot listens", () => {
       moreOptions: [{ key: "repo:4", label: "acme/kiosk" }],
     });
     const user = userEvent.setup();
-    const panel = await openPanel(user, server, ADDRESS);
+    const panel = await openPanel(world, user, server, ADDRESS);
     const menu = await openRepositories(user, panel, "All repositories");
 
     await user.click(
@@ -256,7 +258,7 @@ describe("where the bot listens", () => {
       optionsFailureByCursor: { root: { kind: "unavailable" } },
     });
     const user = userEvent.setup();
-    const panel = await openPanel(user, server, ADDRESS);
+    const panel = await openPanel(world, user, server, ADDRESS);
     const menu = await openRepositories(user, panel, "All repositories");
     const again = await within(menu).findByRole("menuitem", {
       name: "Try again",
@@ -275,6 +277,7 @@ describe("the bot's names", () => {
     const user = userEvent.setup();
 
     const panel = await openPanel(
+      world,
       user,
       githubServer([ACME, LABS], {}),
       ADDRESS,
@@ -294,7 +297,7 @@ describe("the bot's names", () => {
       ],
     });
     const user = userEvent.setup();
-    const panel = await openPanel(user, server, "2 names");
+    const panel = await openPanel(world, user, server, "2 names");
     const names = within(panel).getByRole("region", { name: "Names" });
     expect(names.textContent).toBe(
       `Namesacme${ADDRESS}Changeacme-labs${ADDRESS} 2Change`,
@@ -331,6 +334,7 @@ describe("the rest of the panel", () => {
     const user = userEvent.setup();
 
     const panel = await openPanel(
+      world,
       user,
       githubServer([ACME], {}),
       "acme-labs · Suspended on GitHub",
@@ -344,7 +348,7 @@ describe("the rest of the panel", () => {
     const server = githubServer([ACME], {});
     const user = userEvent.setup();
 
-    await openPanel(user, server, ADDRESS);
+    await openPanel(world, user, server, ADDRESS);
 
     await waitFor(() =>
       expect(

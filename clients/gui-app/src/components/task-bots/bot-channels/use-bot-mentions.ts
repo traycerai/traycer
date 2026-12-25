@@ -115,9 +115,20 @@ function useMentionReads(bot: ConnectorBotKey) {
       enabled: viewer.ready && supported,
       retry: retryBotConnectorRead,
       queryFn: async (): Promise<MentionListing> => {
-        const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
-          await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
-        return { mentions, gitlabProjects, chatMentions, gitlabConnected };
+        const {
+          mentions,
+          gitlabProjects,
+          chatMentions,
+          gitlabConnected,
+          githubRemoved,
+        } = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
+        return {
+          mentions,
+          gitlabProjects,
+          chatMentions,
+          gitlabConnected,
+          githubRemoved,
+        };
       },
     }),
   );

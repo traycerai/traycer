@@ -14,11 +14,20 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 
+/** How a thread says where it is: "in #eng", or "acme/web #42". */
+type ThreadForm = "in-place" | "place-and-number";
+
 /** What `row` shows after its receiver: what came in, or where a thread is. */
-function besideReceiver(row: ConnectorPlaceRow): string | null {
+function besideReceiver(
+  row: ConnectorPlaceRow,
+  thread: ThreadForm,
+): string | null {
   const { posts } = row;
   const inPlace = threadPlace(row);
-  if (inPlace !== null) return `in ${inPlace}`;
+  if (inPlace !== null)
+    return thread === "in-place"
+      ? `in ${inPlace}`
+      : [inPlace, row.thread].filter(Boolean).join(" ");
   return posts === null ? null : postsIn24h(posts);
 }
 
@@ -26,6 +35,7 @@ function besideReceiver(row: ConnectorPlaceRow): string | null {
 function Receiver(props: {
   readonly bot: ConnectorBotKey;
   readonly row: ConnectorPlaceRow;
+  readonly threadForm: ThreadForm;
 }): ReactNode {
   const { bot, row } = props;
   const leaveSettings = use(LeaveBotSettingsContext);
@@ -35,7 +45,7 @@ function Receiver(props: {
     (state) => chatRow(state.chats.byId, chatId)?.title ?? "",
     "",
   );
-  const beside = besideReceiver(row);
+  const beside = besideReceiver(row, props.threadForm);
   const thread = row.thread !== null;
   return (
     <div className="mt-0.5 flex min-w-0 items-center text-ui-xs text-muted-foreground">
@@ -89,6 +99,7 @@ export function ListeningRow(props: {
   readonly row: ConnectorPlaceRow;
   /** Closer to its neighbours, in a long list. */
   readonly dense: boolean;
+  readonly thread: ThreadForm;
   readonly children: ReactNode;
 }): ReactNode {
   const { bot, row } = props;
@@ -108,7 +119,9 @@ export function ListeningRow(props: {
         <div className="truncate text-ui-sm text-foreground">
           {rowTitle(row)}
         </div>
-        {untouched ? null : <Receiver bot={bot} row={row} />}
+        {untouched ? null : (
+          <Receiver bot={bot} row={row} threadForm={props.thread} />
+        )}
         {row.setBy === null ? null : (
           <div className="mt-0.5 truncate text-ui-xs text-muted-foreground">
             {`${row.setBy.how === "set" ? "Set by" : "Asked by"} ${row.setBy.name}`}

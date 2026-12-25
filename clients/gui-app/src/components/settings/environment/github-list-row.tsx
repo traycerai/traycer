@@ -26,6 +26,7 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
+  attemptInstalledAccount,
   canToggleConnector,
   connectorBots,
   connectorConfigured,
@@ -139,11 +140,7 @@ function GithubHead(props: GithubHeadProps): ReactNode {
   const { attempt, row, listOpen, closeList } = props.connection;
   const accounts = row?.github.accounts ?? [];
   if (attempt?.state.kind === "failed") {
-    // The account GitHub installed all the same says so on its own line.
-    const installed =
-      attempt.failure?.code === "connector_state_expired" &&
-      accounts.some(({ reason }) => reason === "installed_not_connected");
-    if (!installed)
+    if (!attemptInstalledAccount(attempt, accounts))
       return (
         <ConnectorAttemptFailed
           view={attempt}

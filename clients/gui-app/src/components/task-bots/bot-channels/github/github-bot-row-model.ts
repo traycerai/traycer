@@ -114,6 +114,11 @@ export type GithubDrawnRow = Exclude<
   { readonly kind: "addable" | "reading" }
 >;
 
+/** Whether an account works, so the row opens its panel. */
+export function rowOpens(view: GithubDrawnRow): boolean {
+  return view.kind !== "stopped" || view.answers;
+}
+
 function stoppedAccount(
   account: GithubConnectorAccount,
   github: GithubConnection,
@@ -172,9 +177,7 @@ export function githubStoppedAccounts(
 ): readonly GithubStoppedAccount[] {
   const { github, environment } = standing;
   if (typeof github === "string") return [];
-  const most = github.accounts.some(({ status }) => status === "connected")
-    ? 1
-    : 2;
+  const most = githubWorks(github) ? 1 : 2;
   return github.accounts
     .flatMap((account) => {
       const rank = trouble(
@@ -236,6 +239,14 @@ function onStatus(standing: GithubBotStanding): ServiceRowStatus {
   return { tone: "plain", text: parts.filter(Boolean).join(" · ") };
 }
 
+/** Whether Connect lists an account that works. */
+export function githubWorks(github: GithubBotStanding["github"]): boolean {
+  return (
+    typeof github !== "string" &&
+    github.accounts.some(({ status }) => status === "connected")
+  );
+}
+
 /** How the row stands without a word from Connect. */
 function untoldRowView(
   github: "reading" | "failed" | "unknown",
@@ -259,7 +270,7 @@ export function githubBotRowView(
 ): GithubBotRowView {
   const { github, reach } = standing;
   if (typeof github === "string")
-    return reach.kind === "removed"
+    return reach.kind === "removed" && standing.listed
       ? { kind: "addable", connected: true }
       : untoldRowView(github, standing);
   const connected = github.accounts.filter(

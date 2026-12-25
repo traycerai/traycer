@@ -19,11 +19,13 @@ import {
   generateCodeVerifier,
 } from "@traycer-clients/shared/auth/pkce";
 import type {
+  GithubConnectorAccount,
   GithubConnectorSummary,
   GithubSignIn,
 } from "@traycer/protocol/environment/connector-installs";
 import { runConnectorOperation } from "@/components/settings/environment/connector-return-operation";
 import {
+  githubConnectedFor,
   githubSelection,
   readService,
 } from "@/components/settings/environment/connector-selection";
@@ -31,6 +33,7 @@ import {
   closeGithubAccountList,
   dropGithubConnect,
   githubConnect,
+  githubConnectAskers,
   githubListAskers,
   noteGithubConnect,
   type GithubAccountToConnect,
@@ -80,24 +83,55 @@ function refusedCode(error: unknown): string {
   return error instanceof EnvironmentCloudError ? error.kind : "unknown";
 }
 
+/** Tells who waited for `account` that it is connected. */
+export function tellGithubConnected(
+  askers: readonly GithubListAsker[],
+  account: GithubConnectorAccount,
+): void {
+  const { linkId, ownershipGeneration, revision, installKey } = account;
+  if (installKey === null) return;
+  for (const tell of askers)
+    tell({
+      kind: "connected",
+      linkId,
+      ownershipGeneration,
+      revision,
+      installKey,
+    });
+}
+
+/** The account as the server has it connected now. Null while it hasn't. */
+async function connectedNow(
+  { cloud, environmentId }: GithubOperationScope,
+  account: GithubAccountToConnect,
+): Promise<GithubConnectorAccount | null> {
+  const row = await readService(cloud, environmentId, "github").catch(
+    () => undefined,
+  );
+  return row !== undefined && "github" in row
+    ? githubConnectedFor(row.github.accounts, account)
+    : null;
+}
+
 /**
  * Connects an account without a browser. It goes on when the view that asked
- * closes: how it stands is kept beside the row, not in the view. `asker` is told
- * with everybody who waits for this account already.
+ * closes: how it stands is kept beside the row, not in the view. `others` are
+ * told with everybody who waits for this account already.
  */
 export function connectGithubAccountDirectly(
   scope: GithubOperationScope,
   account: GithubAccountToConnect,
   version: GithubSignIn["version"],
-  asker: GithubListAsker,
+  others: readonly GithubListAsker[],
 ): Promise<void> {
   const { client, cloud, environmentId } = scope;
   const { installationId } = account;
+  const before = githubConnect(environmentId, installationId);
   const askers = [
     ...new Set([
       ...githubListAskers(environmentId),
-      ...(githubConnect(environmentId, installationId)?.askers ?? []),
-      asker,
+      ...(before === null ? [] : githubConnectAskers(before)),
+      ...others,
     ]),
   ];
   const note = (code: string | null): void =>
@@ -115,10 +149,21 @@ export function connectGithubAccountDirectly(
       for (const tell of askers) tell({ kind: "connected", ...githubLink });
     } catch (error) {
       if (!cloud.onOriginSignIn()) return;
-      // The answer can get lost after the account was connected. Then the row
-      // shows it, and what is noted here is settled by that.
-      await rereadGithub(scope, false);
-      if (cloud.onOriginSignIn()) note(refusedCode(error));
+      // Without an answer, the account may have been connected all the same.
+      const [connected] = await Promise.all([
+        error instanceof GithubAccountRefused
+          ? null
+          : connectedNow(scope, account),
+        rereadGithub(scope, false),
+      ]);
+      if (!cloud.onOriginSignIn()) return;
+      if (connected === null) {
+        note(refusedCode(error));
+        return;
+      }
+      await rereadGithub(scope, true);
+      dropGithubConnect(environmentId, cloud, installationId);
+      tellGithubConnected(askers, connected);
     }
   });
 }
