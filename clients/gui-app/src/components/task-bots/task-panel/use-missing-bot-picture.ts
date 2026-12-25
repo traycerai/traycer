@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   useBotSettingsDialogStore,
@@ -80,7 +79,6 @@ export function useMissingBotPicture(
   chat: TaskChatRow,
   mayEdit: boolean,
 ): void {
-  const queryClient = useQueryClient();
   const viewer = useBotConnectorViewer();
   const settingsOpen = useBotSettingsDialogStore((state) =>
     showsSettings(state.target, epicId, chat.id),
@@ -92,7 +90,6 @@ export function useMissingBotPicture(
     if (giveBack === null) return;
     void inTurn(async () => {
       const spent = await sendMissingPicture({
-        queryClient,
         viewer,
         bot,
         wanted: () =>
