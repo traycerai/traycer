@@ -15,7 +15,7 @@ import { connectorProviderIdSchema } from "./connector-bindings";
  */
 
 const identifier = lazySchema(() => z.string().min(1).max(255));
-const label = lazySchema(() => z.string().min(1).max(255));
+const label = lazySchema(() => z.string().min(1).max(512));
 const cursor = lazySchema(() => z.string().min(1).max(2_048));
 
 export const connectorPlacesQuerySchema = lazySchema(() =>
