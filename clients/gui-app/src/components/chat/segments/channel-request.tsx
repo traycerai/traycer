@@ -56,11 +56,7 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   const card = { ...props, name, service };
   if (channel.state === "added")
     return (
-      <AddedRequest
-        {...card}
-        name={channel.name === null ? name : `@${channel.name}`}
-        url={channel.url}
-      />
+      <AddedRequest {...card} name={channel.name ?? name} url={channel.url} />
     );
   if (props.dismissed)
     return props.keepsDismissed
@@ -210,7 +206,7 @@ function AddedRequest(
           variant="outline"
           onClick={(event) => void openLink(url, "auth", event)}
         >
-          Open in {service}
+          <span className="@max-xs:sr-only">Open in {service}</span>
           <ArrowUpRight aria-hidden />
         </Button>
       ),

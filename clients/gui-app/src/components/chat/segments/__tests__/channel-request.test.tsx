@@ -577,7 +577,7 @@ describe("a request to add the bot to Slack", () => {
   }>([
     {
       from: "the stamp",
-      channel: { state: "added", name: "Triage", url: PAGE },
+      channel: { state: "added", name: "@Triage", url: PAGE },
       slackApp: NONE,
       name: "@Triage",
     },
@@ -616,7 +616,7 @@ describe("a request to add the bot to Slack", () => {
   it("has no link where the stamp has no page", () => {
     mount(
       new SlackChatServer(NONE),
-      proposal("slack", { state: "added", name: "Triage", url: null }, false),
+      proposal("slack", { state: "added", name: "@Triage", url: null }, false),
       CONVERSATION,
     );
 
