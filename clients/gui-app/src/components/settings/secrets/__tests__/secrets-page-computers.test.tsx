@@ -296,7 +296,7 @@ describe("the environment form once computers get secrets", () => {
     }
   });
 
-  it("closes an opened row once the reason it was opened for is gone", async () => {
+  it("closes an opened row once its reason is gone, also when the reason comes back", async () => {
     const user = userEvent.setup();
     // A key with no address and no connector says nothing else when opened.
     const page = mountSecretsPage({
@@ -332,7 +332,19 @@ describe("the environment form once computers get secrets", () => {
     await waitFor(() => {
       expect(texts("secret-row-sandboxes-only")).toEqual([]);
     });
-    expect(opener().getAttribute("aria-expanded")).not.toBe("true");
+    expect(opener().hasAttribute("disabled")).toBe(true);
+    expect(texts("secret-row-expanded")).toEqual([]);
+
+    page.state.computers.set("SHELL_PATH", {
+      computerRelease: "reserved_name",
+      receivedByComputers: [],
+    });
+    await pollList(page.harness);
+
+    await waitFor(() => {
+      expect(opener().hasAttribute("disabled")).toBe(false);
+    });
+    expect(opener().getAttribute("aria-expanded")).toBe("false");
     expect(texts("secret-row-expanded")).toEqual([]);
   });
 

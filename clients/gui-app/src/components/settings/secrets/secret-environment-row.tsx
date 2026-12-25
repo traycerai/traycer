@@ -845,9 +845,9 @@ function KeyRow(props: {
     computers.sandboxesOnly !== null,
     replaced > 0,
   ].some(Boolean);
-  // What the row was opened for can go; it then stands closed.
-  const shown = expanded && expandable;
-  const opened = shown || panel !== null;
+  // What the row was opened for can go; it then closes, and stays closed if that comes back.
+  if (expanded && !expandable) setExpanded(false);
+  const opened = expanded || panel !== null;
   const submitLocked = busy || !writable;
   return (
     <SecretsListRow
@@ -901,7 +901,7 @@ function KeyRow(props: {
       />
       {panel === null ? (
         <RowUnderLines
-          expanded={shown}
+          expanded={expanded}
           line={model.openedLine}
           sandboxesOnly={computers.sandboxesOnly}
           replacements={replaced}
