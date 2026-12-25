@@ -11,6 +11,25 @@ export function getHighlights(): SupportedHighlightsAPI | null {
   return registry ?? null;
 }
 
+/** CSS declarations for the hits and for the current one. */
+export interface HighlightStyle {
+  readonly match: string;
+  readonly active: string;
+}
+
+export const THEME_HIGHLIGHT: HighlightStyle = {
+  match: `background-color: color-mix(in srgb, var(--primary) 35%, transparent);
+  color: inherit;`,
+  active: `background-color: color-mix(in srgb, var(--primary) 75%, transparent);
+  color: var(--primary-foreground);`,
+};
+
+/** For pages and documents, whose paper does not follow the app's theme. */
+export const PAPER_HIGHLIGHT: HighlightStyle = {
+  match: "background-color: rgb(250 204 21 / 45%);",
+  active: "background-color: rgb(249 115 22); color: rgb(0 0 0);",
+};
+
 let nextHighlightId = 1;
 
 /** Owns only its ranges and styles, even when viewers share a document. */
@@ -19,7 +38,7 @@ export class RangeHighlighter {
   private readonly activeName: string;
   private styleElement: HTMLStyleElement | null = null;
 
-  constructor() {
+  constructor(private readonly style: HighlightStyle) {
     const id = nextHighlightId++;
     this.matchName = `traycer-find-match-${id}`;
     this.activeName = `traycer-find-active-${id}`;
@@ -83,14 +102,8 @@ export class RangeHighlighter {
       const style = root.ownerDocument.createElement("style");
       style.dataset.traycerFindHighlight = this.matchName;
       style.textContent = `
-::highlight(${this.matchName}) {
-  background-color: color-mix(in srgb, var(--primary) 35%, transparent);
-  color: inherit;
-}
-::highlight(${this.activeName}) {
-  background-color: color-mix(in srgb, var(--primary) 75%, transparent);
-  color: var(--primary-foreground);
-}`;
+::highlight(${this.matchName}) { ${this.style.match} }
+::highlight(${this.activeName}) { ${this.style.active} }`;
       this.styleElement = style;
     }
     if (this.styleElement.parentNode !== styleRoot)

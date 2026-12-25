@@ -6,7 +6,6 @@ import {
   render,
   screen,
   waitFor,
-  type RenderResult,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
@@ -55,6 +54,14 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
       this.listeners.set(name, listeners);
     }
 
+    off(name: string, listener: (event: unknown) => void): void {
+      const listeners = this.listeners.get(name) ?? [];
+      this.listeners.set(
+        name,
+        listeners.filter((entry) => entry !== listener),
+      );
+    }
+
     dispatch(name: string, event: unknown): void {
       for (const listener of this.listeners.get(name) ?? []) listener(event);
     }
@@ -68,16 +75,17 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
     }
   }
 
-  // Counts the query in a two-chapter text, as pdf.js reports a count.
+  const FindState = { FOUND: 0, NOT_FOUND: 1 };
+
+  // Counts the query in a two-chapter text, as pdf.js reports its last word on
+  // a search.
   class PDFFindController {
     constructor(options: { readonly eventBus: EventBus }) {
       options.eventBus.on("find", (event) => {
         const { query } = event as { readonly query: string };
-        const total =
-          query === ""
-            ? 0
-            : "Chapter one. Chapter two.".split(query).length - 1;
-        options.eventBus.dispatch("updatefindmatchescount", {
+        const total = "Chapter one. Chapter two.".split(query).length - 1;
+        options.eventBus.dispatch("updatefindcontrolstate", {
+          state: total === 0 ? FindState.NOT_FOUND : FindState.FOUND,
           matchesCount: { current: Math.min(total, 1), total },
         });
       });
@@ -137,7 +145,13 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
     }
   }
 
-  return { EventBus, PDFFindController, PDFLinkService, PDFViewer };
+  return {
+    EventBus,
+    FindState,
+    PDFFindController,
+    PDFLinkService,
+    PDFViewer,
+  };
 });
 
 vi.mock("@/lib/links/open-link", () => ({
@@ -194,6 +208,26 @@ function makeTask(
   };
 }
 
+function inTile(viewer: ReactNode): ReactNode {
+  return (
+    <TileFindScope
+      node={{ id: "report", instanceId: "pdf-tile", type: "workspace-file" }}
+      viewTabId="view-1"
+      tileId="pane-1"
+      epicId="epic-1"
+      isActive
+    >
+      {viewer}
+    </TileFindScope>
+  );
+}
+
+function typeInFindBox(words: string): void {
+  fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+    target: { value: words },
+  });
+}
+
 function installFetch(): void {
   vi.stubGlobal(
     "fetch",
@@ -221,7 +255,7 @@ afterEach(() => {
 });
 
 describe("<PdfPreview /> document lifecycle", () => {
-  it("resets page, zoom, search and outline state when the URL changes", async () => {
+  it("resets page, zoom and outline state when the URL changes, and searches the new document for the same words", async () => {
     const firstOutline = Promise.resolve(OUTLINE);
     const secondOutline = Promise.resolve(OUTLINE);
     const firstDestroy = vi.fn(() => Promise.resolve());
@@ -238,7 +272,9 @@ describe("<PdfPreview /> document lifecycle", () => {
     const onRenderFailure = vi.fn();
 
     const { rerender } = render(
-      <PdfPreview {...baseProps({ onRenderFailure, url: "blob:first" })} />,
+      inTile(
+        <PdfPreview {...baseProps({ onRenderFailure, url: "blob:first" })} />,
+      ),
     );
 
     await waitFor(() => expect(screen.getByText("/ 2")).not.toBeNull());
@@ -248,9 +284,8 @@ describe("<PdfPreview /> document lifecycle", () => {
       await screen.findByRole("button", { name: "Document outline" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Search document" }));
-    fireEvent.change(screen.getByLabelText("Find in document"), {
-      target: { value: "old query" },
-    });
+    typeInFindBox("Chapter");
+    expect(screen.getByText("1 of 2")).not.toBeNull();
     expect(screen.getByLabelText<HTMLInputElement>("Page number").value).toBe(
       "2",
     );
@@ -260,7 +295,9 @@ describe("<PdfPreview /> document lifecycle", () => {
     expect(screen.getByTestId("pdf-outline-panel")).not.toBeNull();
 
     rerender(
-      <PdfPreview {...baseProps({ onRenderFailure, url: "blob:second" })} />,
+      inTile(
+        <PdfPreview {...baseProps({ onRenderFailure, url: "blob:second" })} />,
+      ),
     );
 
     await waitFor(() => expect(screen.getByText("/ 2")).not.toBeNull());
@@ -270,7 +307,11 @@ describe("<PdfPreview /> document lifecycle", () => {
     expect(screen.getByLabelText<HTMLInputElement>("Zoom level").value).toBe(
       "100%",
     );
-    expect(screen.queryByLabelText("Find in document")).toBeNull();
+    expect(await screen.findByText("1 of 2")).not.toBeNull();
+    expect(
+      screen.getByRole<HTMLInputElement>("textbox", { name: "Find in tile" })
+        .value,
+    ).toBe("Chapter");
     expect(
       await screen.findByRole("button", { name: "Document outline" }),
     ).not.toBeNull();
@@ -386,63 +427,8 @@ describe("<PdfPreview /> document lifecycle", () => {
   });
 });
 
-describe("<PdfPreview /> answering the app's Find", () => {
-  function tileShowing(url: string): ReactNode {
-    return (
-      <TileFindScope
-        node={{ id: "report", instanceId: "pdf-tile", type: "workspace-file" }}
-        viewTabId="view-1"
-        tileId="pane-1"
-        epicId="epic-1"
-        isActive
-      >
-        <PdfPreview {...baseProps({ url })} />
-      </TileFindScope>
-    );
-  }
-
-  function renderInTile(): RenderResult {
-    return render(tileShowing("blob:first"));
-  }
-
-  function pressFind(): void {
-    act(() => {
-      openActiveTileFind();
-    });
-  }
-
-  it("opens its own search box with the cursor in it, and selects the words there on the next press", async () => {
-    state.getDocument.mockReturnValueOnce(
-      makeTask(
-        Promise.resolve(makeDocument(Promise.resolve(null))),
-        vi.fn(() => Promise.resolve()),
-      ),
-    );
-    renderInTile();
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Next page" })).toHaveProperty(
-        "disabled",
-        false,
-      ),
-    );
-
-    pressFind();
-    const searchBox =
-      screen.getByLabelText<HTMLInputElement>("Find in document");
-    expect(document.activeElement).toBe(searchBox);
-    expect(screen.queryByRole("textbox", { name: "Find in tile" })).toBeNull();
-
-    fireEvent.change(searchBox, { target: { value: "chapter" } });
-    act(() => searchBox.blur());
-    pressFind();
-
-    expect(document.activeElement).toBe(searchBox);
-    expect(searchBox.value).toBe("chapter");
-    expect(searchBox.selectionStart).toBe(0);
-    expect(searchBox.selectionEnd).toBe("chapter".length);
-  });
-
-  it("takes over from the app's bar once ready, with the words typed there while the document loaded", async () => {
+describe("<PdfPreview /> under the app's Find", () => {
+  it("is searched once ready for the words typed while the document loaded", async () => {
     const loading = new Deferred<FakePdfDocument>();
     state.getDocument.mockReturnValueOnce(
       makeTask(
@@ -450,74 +436,24 @@ describe("<PdfPreview /> answering the app's Find", () => {
         vi.fn(() => Promise.resolve()),
       ),
     );
-    renderInTile();
-    pressFind();
-    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
-      target: { value: "Chap" },
+    render(inTile(<PdfPreview {...baseProps({})} />));
+    act(() => {
+      openActiveTileFind();
     });
+    typeInFindBox("Chap");
 
-    vi.useFakeTimers();
     await act(async () => {
       loading.resolve(makeDocument(Promise.resolve(null)));
       await loading.promise;
     });
 
-    const searchBox =
-      screen.getByLabelText<HTMLInputElement>("Find in document");
-    expect(searchBox.value).toBe("Chap");
-    expect(document.activeElement).toBe(searchBox);
+    expect(await screen.findByText("1 of 2")).not.toBeNull();
+    const box = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Find in tile",
+    });
+    expect(box.value).toBe("Chap");
+    expect(document.activeElement).toBe(box);
     // The cursor waits after the words, ready for the next letter.
-    expect([searchBox.selectionStart, searchBox.selectionEnd]).toEqual([4, 4]);
-    expect(screen.queryByRole("textbox", { name: "Find in tile" })).toBeNull();
-
-    act(() => {
-      vi.advanceTimersByTime(250);
-    });
-    expect(screen.getByText("1 / 2")).not.toBeNull();
-  });
-
-  it("brings none of those words to the next version of the file", async () => {
-    const first = new Deferred<FakePdfDocument>();
-    const second = new Deferred<FakePdfDocument>();
-    state.getDocument
-      .mockReturnValueOnce(
-        makeTask(
-          first.promise,
-          vi.fn(() => Promise.resolve()),
-        ),
-      )
-      .mockReturnValueOnce(
-        makeTask(
-          second.promise,
-          vi.fn(() => Promise.resolve()),
-        ),
-      );
-    const view = renderInTile();
-    pressFind();
-    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
-      target: { value: "Chap" },
-    });
-    await act(async () => {
-      first.resolve(makeDocument(Promise.resolve(null)));
-      await first.promise;
-    });
-    fireEvent.keyDown(screen.getByLabelText("Find in document"), {
-      key: "Escape",
-    });
-
-    view.rerender(tileShowing("blob:second"));
-    pressFind();
-    expect(
-      screen.getByRole<HTMLInputElement>("textbox", { name: "Find in tile" })
-        .value,
-    ).toBe("");
-
-    await act(async () => {
-      second.resolve(makeDocument(Promise.resolve(null)));
-      await second.promise;
-    });
-    expect(
-      screen.getByLabelText<HTMLInputElement>("Find in document").value,
-    ).toBe("");
+    expect([box.selectionStart, box.selectionEnd]).toEqual([4, 4]);
   });
 });

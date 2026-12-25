@@ -1,0 +1,52 @@
+import { use, useEffect, useMemo } from "react";
+import {
+  createPageFindAdapter,
+  type SearchablePage,
+} from "@/components/epic-canvas/tile-find/page-find-adapter";
+import {
+  TileFindContext,
+  useRegisterTileFindAdapter,
+} from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
+import { useTileFindStore } from "@/stores/tile-find";
+
+/**
+ * Puts a viewer's own finder behind the tile's find bar, and gives the viewer's
+ * search button that bar to open and close. `searchable` is `null` until the
+ * document can be searched.
+ */
+export function useDocumentFind(searchable: SearchablePage | null): {
+  readonly searchOpen: boolean;
+  readonly toggleSearch: () => void;
+} {
+  const tileInstanceId = use(TileFindContext)?.tileInstanceId;
+  const tileKind = use(TilePageFindContext)?.tileKind;
+  // One per document, so an open search starts over in the next one.
+  const adapter = useMemo(
+    () =>
+      searchable === null ||
+      tileInstanceId === undefined ||
+      tileKind === undefined
+        ? null
+        : createPageFindAdapter({ tileInstanceId, tileKind }),
+    [searchable, tileInstanceId, tileKind],
+  );
+  useRegisterTileFindAdapter(adapter);
+  useEffect(() => {
+    if (adapter === null || searchable === null) return undefined;
+    return adapter.showPage(searchable, "document", null);
+  }, [adapter, searchable]);
+
+  const searchOpen = useTileFindStore(
+    (state) =>
+      tileInstanceId !== undefined &&
+      state.uiByTileInstanceId[tileInstanceId]?.isOpen === true,
+  );
+  const toggleSearch = (): void => {
+    if (tileInstanceId === undefined) return;
+    const { close, openForTile } = useTileFindStore.getState();
+    if (searchOpen) close(tileInstanceId);
+    else openForTile(tileInstanceId);
+  };
+  return { searchOpen, toggleSearch };
+}

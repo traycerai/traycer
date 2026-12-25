@@ -52,6 +52,7 @@ import {
   typeIntoEditor,
 } from "@/components/comments/__tests__/comment-submit-test-support";
 import { strToU8, zipSync } from "fflate";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import type { OpenLink } from "@/lib/links/open-link";
 
@@ -256,7 +257,17 @@ async function renderDeck(
   overrides: Partial<DocumentViewerProps>,
 ): Promise<RenderResult> {
   stubFetchWith(buildPptx(deck));
-  const view = render(<PptxPreview {...baseProps(overrides)} />);
+  const view = render(
+    <TileFindScope
+      node={{ id: "deck", instanceId: "pptx-tile", type: "file" }}
+      viewTabId="view-1"
+      tileId="pane-1"
+      epicId="epic-1"
+      isActive
+    >
+      <PptxPreview {...baseProps(overrides)} />
+    </TileFindScope>,
+  );
   await screen.findByText(`/ ${deck.slides.length}`);
   return view;
 }
@@ -360,16 +371,12 @@ describe("<PptxPreview />", () => {
   it("finds text across runs and counts matches across slides", async () => {
     await renderDeck(DECK, {});
     fireEvent.click(screen.getByRole("button", { name: "Search slides" }));
-    const input = screen.getByLabelText<HTMLInputElement>("Find in document");
-
-    vi.useFakeTimers();
-    fireEvent.change(input, { target: { value: "needle" } });
-    act(() => {
-      vi.advanceTimersByTime(250);
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "needle" },
     });
 
     // "ne" + "edle ..." on slide 2 spans two runs; slide 3 has it in one.
-    expect(screen.getByText("1 / 2")).toBeTruthy();
+    expect(screen.getByText("1 of 2")).toBeTruthy();
   });
 
   it("posts on linked text, restores keyboard focus on Escape, and opens a pinned thread", async () => {

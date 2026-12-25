@@ -26,6 +26,7 @@ import { getDocument, GlobalWorkerOptions } from "pdfjs-dist";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from "pdfjs-dist";
 import {
   EventBus,
+  FindState,
   PDFFindController,
   PDFLinkService,
   PDFViewer,
@@ -42,9 +43,9 @@ import { useNativeDivScrollRestoration } from "@/hooks/scroll/use-native-div-scr
 import { usePinchZoom } from "@/hooks/ui/use-pinch-zoom";
 import { useWheelZoom } from "@/hooks/ui/use-wheel-zoom";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
-import { DocumentSearchBar } from "@/components/epic-canvas/document-preview/document-search-bar";
 import { DocumentPreviewToolbar } from "@/components/epic-canvas/document-preview/document-preview-toolbar";
-import { useRegisterTileFindOpener } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { useDocumentFind } from "@/components/epic-canvas/document-preview/use-document-find";
+import type { SearchablePage } from "@/components/epic-canvas/tile-find/page-find-adapter";
 import { FileCommentContext } from "../document-preview/file-comment-context";
 import { PdfComments } from "./pdf-comments";
 import { pdfDataFileUrls } from "./pdf-asset-urls";
@@ -92,10 +93,64 @@ export type PdfPreviewProps = DocumentViewerProps;
 
 type ViewerBinding = {
   readonly viewer: PDFViewer;
-  readonly eventBus: EventBus;
   readonly linkService: PDFLinkService;
   readonly document: PDFDocumentProxy;
 };
+
+/** Has pdf.js's find controller answer the tile's find bar as a served page does. */
+function searchablePdf(eventBus: EventBus): SearchablePage {
+  let search = { requestId: 0, query: "", matchCase: false };
+  const dispatchFind = (type: "" | "again", findPrevious: boolean): void => {
+    eventBus.dispatch("find", {
+      source: null,
+      type,
+      query: search.query,
+      caseSensitive: search.matchCase,
+      entireWord: false,
+      highlightAll: true,
+      findPrevious,
+      matchDiacritics: false,
+    });
+  };
+  return {
+    find: (command) => {
+      if (command.kind === "clear") {
+        eventBus.dispatch("findbarclose", { source: null });
+      } else if (command.kind === "step") {
+        dispatchFind("again", command.direction === -1);
+      } else {
+        search = command;
+        dispatchFind("", false);
+      }
+    },
+    onFindReport: (listener) => {
+      const report = (evt: {
+        readonly state: number | undefined;
+        readonly matchesCount: {
+          readonly current: number;
+          readonly total: number;
+        };
+      }): void => {
+        const { current, total } = evt.matchesCount;
+        // pdf.js counts zero until it reaches the first match: only its last
+        // word on a search says that there is none.
+        if (total === 0 && evt.state !== FindState.NOT_FOUND) return;
+        listener({
+          current,
+          total,
+          requestId: search.requestId,
+          shownAt: null,
+        });
+      };
+      eventBus.on("updatefindmatchescount", report);
+      eventBus.on("updatefindcontrolstate", report);
+      return () => {
+        eventBus.off("updatefindmatchescount", report);
+        eventBus.off("updatefindcontrolstate", report);
+      };
+    },
+  };
+}
 
 export default function PdfPreview(props: PdfPreviewProps): ReactNode {
   return <PdfDocument key={props.url} {...props} />;
@@ -126,12 +181,8 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
   const [scalePercent, setScalePercent] = useState<number | null>(null);
   const [outline, setOutline] = useState<readonly PdfOutlineEntry[]>([]);
   const [outlineOpen, setOutlineOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [matchState, setMatchState] = useState<{
-    readonly current: number;
-    readonly total: number;
-  } | null>(null);
+  const [searchable, setSearchable] = useState<SearchablePage | null>(null);
+  const { searchOpen, toggleSearch } = useDocumentFind(searchable);
 
   // Which automatic scale mode is in force: `"page-width"` until the user
   // zooms manually, then `null`. A resize observer re-applies the mode so
@@ -150,21 +201,6 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
   useEffect(() => {
     onRenderFailureRef.current = props.onRenderFailure;
   });
-
-  // Focus-on-open for the search field (jsx-a11y forbids the `autoFocus`
-  // prop; an explicit user gesture opening the bar is the a11y-sane case).
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  useEffect(() => {
-    if (searchOpen) searchInputRef.current?.focus();
-  }, [searchOpen]);
-
-  const matchCountLabel = (() => {
-    if (matchState === null) return "";
-    if (matchState.total > 0) {
-      return `${matchState.current} / ${matchState.total}`;
-    }
-    return query === "" ? "" : "0 results";
-  })();
 
   useEffect(() => {
     const container = containerRef.current;
@@ -227,6 +263,7 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
         // first question is "what does this say", and page-fit renders
         // text too small in a height-constrained tile.
         viewer.currentScaleValue = "page-width";
+        setSearchable(searchablePdf(eventBus));
         setDocumentReady(true);
       });
       eventBus.on("pagechanging", (evt: { readonly pageNumber: number }) => {
@@ -235,28 +272,6 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
       eventBus.on("scalechanging", (evt: { readonly scale: number }) => {
         setScalePercent(Math.round(evt.scale * 100));
       });
-      eventBus.on(
-        "updatefindmatchescount",
-        (evt: {
-          readonly matchesCount: {
-            readonly current: number;
-            readonly total: number;
-          };
-        }) => {
-          setMatchState(evt.matchesCount);
-        },
-      );
-      eventBus.on(
-        "updatefindcontrolstate",
-        (evt: {
-          readonly matchesCount: {
-            readonly current: number;
-            readonly total: number;
-          };
-        }) => {
-          setMatchState(evt.matchesCount);
-        },
-      );
 
       viewer.setDocument(pdfDocument);
       linkService.setDocument(pdfDocument, null);
@@ -269,7 +284,6 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
       // that window was silently dropped.
       bindingRef.current = {
         viewer,
-        eventBus,
         linkService,
         document: pdfDocument,
       };
@@ -420,72 +434,6 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
     [openLink],
   );
 
-  const dispatchFind = useCallback(
-    (type: "" | "again", findPrevious: boolean) => {
-      const binding = bindingRef.current;
-      if (binding === null) return;
-      binding.eventBus.dispatch("find", {
-        source: null,
-        type,
-        query,
-        caseSensitive: false,
-        entireWord: false,
-        highlightAll: true,
-        findPrevious,
-        matchDiacritics: false,
-      });
-    },
-    [query],
-  );
-
-  // Live search: dispatch a fresh find as the query changes (debounced), the
-  // way every findbar behaves - live testing showed Enter-only search reads
-  // as broken (a standing "0 results" while typing, nothing until Enter).
-  // An emptied query dispatches too: pdf.js treats it as "clear highlights".
-  // Enter stays "next match" via `dispatchFind("again", ...)`.
-  useEffect(() => {
-    if (!searchOpen) return;
-    const timer = setTimeout(() => {
-      const binding = bindingRef.current;
-      if (binding === null) return;
-      binding.eventBus.dispatch("find", {
-        source: null,
-        type: "",
-        query,
-        caseSensitive: false,
-        entireWord: false,
-        highlightAll: true,
-        findPrevious: false,
-        matchDiacritics: false,
-      });
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [query, searchOpen]);
-
-  const stepMatch = useCallback(
-    (previous: boolean) => dispatchFind("again", previous),
-    [dispatchFind],
-  );
-
-  const closeSearch = useCallback(() => {
-    setSearchOpen(false);
-    setQuery("");
-    setMatchState(null);
-    const binding = bindingRef.current;
-    if (binding === null) return;
-    // Empty query clears the highlights.
-    binding.eventBus.dispatch("find", {
-      source: null,
-      type: "",
-      query: "",
-      caseSensitive: false,
-      entireWord: false,
-      highlightAll: true,
-      findPrevious: false,
-      matchDiacritics: false,
-    });
-  }, []);
-
   // Desktop zoom affordance beyond the buttons (touch has the pinch above).
   const wheelZoneRef = useRef<HTMLDivElement | null>(null);
   useWheelZoom(wheelZoneRef, zoomBy);
@@ -506,23 +454,6 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
     () => setOutlineOpen((value) => !value),
     [],
   );
-
-  const openSearch = useCallback((typedWords: string) => {
-    setSearchOpen(true);
-    if (typedWords !== "") setQuery(typedWords);
-    // Already open: select its words, ready to be typed over.
-    searchInputRef.current?.focus();
-    searchInputRef.current?.select();
-  }, []);
-  useRegisterTileFindOpener(documentReady ? openSearch : null);
-
-  const toggleSearch = useCallback(() => {
-    if (searchOpen) {
-      closeSearch();
-    } else {
-      setSearchOpen(true);
-    }
-  }, [closeSearch, searchOpen]);
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
@@ -571,16 +502,6 @@ function PdfDocument(props: PdfPreviewProps): ReactNode {
         searchOpen={searchOpen}
         onToggleSearch={toggleSearch}
       />
-      {searchOpen ? (
-        <DocumentSearchBar
-          inputRef={searchInputRef}
-          query={query}
-          onQueryChange={setQuery}
-          onStep={stepMatch}
-          onClose={closeSearch}
-          matchCountLabel={matchCountLabel}
-        />
-      ) : null}
       <div className="flex min-h-0 flex-1">
         {outlineOpen && hasOutline ? (
           <div className="w-1/3 max-w-64 shrink-0 bg-canvas">

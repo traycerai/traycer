@@ -45,19 +45,22 @@ export function TileFindScope(props: TileFindScopeProps): ReactNode {
   const adapterRegistrationIdRef = useRef(0);
   const mountedRef = useRef(false);
   const [barHost, setBarHost] = useState<HTMLElement | null>(null);
-  const pageFind = useMemo<TilePageFind | null>(
-    () =>
-      node.type === "html" || node.type === "canvas"
-        ? {
-            adapter: createPageFindAdapter({
-              tileInstanceId: node.instanceId,
-              tileKind: node.type,
-            }),
-            setBarHost,
-          }
-        : null,
-    [node.instanceId, node.type],
-  );
+  const pageFind = useMemo<TilePageFind | null>(() => {
+    const tileKind = node.type;
+    const showsPage = tileKind === "html" || tileKind === "canvas";
+    const canShowDocument =
+      tileKind === "file" ||
+      tileKind === "workspace-file" ||
+      tileKind === "deleted-artifacts";
+    if (!showsPage && !canShowDocument) return null;
+    return {
+      tileKind,
+      adapter: showsPage
+        ? createPageFindAdapter({ tileInstanceId: node.instanceId, tileKind })
+        : undefined,
+      setBarHost,
+    };
+  }, [node.instanceId, node.type]);
   const defaultAdapter = useMemo(
     () =>
       pageFind?.adapter ??

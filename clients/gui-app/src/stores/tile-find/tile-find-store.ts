@@ -32,10 +32,7 @@ export interface TileFindState {
     registeredAt: number | null,
   ) => void;
   readonly setOwnerBlocker: (blocker: TileFindOwnerBlocker | null) => void;
-  readonly registerFindOpener: (
-    tileInstanceId: string,
-    open: ((typedWords: string) => void) | null,
-  ) => void;
+  readonly setFindSilent: (tileInstanceId: string, silent: boolean) => void;
   readonly openForTile: (tileInstanceId: string) => boolean;
   readonly openActiveOwner: () => boolean;
   readonly advanceActiveOwner: (direction: 1 | -1) => boolean;
@@ -80,9 +77,8 @@ const adapterSubscriptions = new Map<string, TileFindAdapterSubscription>();
 // directly and never goes through the bar's own `handleNavigate` flush.
 const pendingSearchFlushes = new Map<string, () => boolean>();
 
-// What answers Find on a tile whose content does so itself, such as a document
-// viewer with its own search box. The app's bar stays shut on these tiles.
-const findOpeners = new Map<string, (typedWords: string) => void>();
+// Tiles where Find has nothing to search and stays silent.
+const silentTiles = new Set<string>();
 
 // Durable chat-key mirror of a tile's find session
 // (query + bar state only), keyed by `(epicId, contentId)` - the same
@@ -288,29 +284,19 @@ export const useTileFindStore = create<TileFindState>((set, get) => ({
     });
   },
 
-  registerFindOpener: (tileInstanceId, open) => {
-    if (open === null) {
-      findOpeners.delete(tileInstanceId);
+  setFindSilent: (tileInstanceId, silent) => {
+    if (!silent) {
+      silentTiles.delete(tileInstanceId);
       return;
     }
-    findOpeners.set(tileInstanceId, open);
-    // The bar may be up already, raised before this content could answer Find.
-    const ui = get().uiByTileInstanceId[tileInstanceId];
-    if (ui?.isOpen !== true) return;
+    silentTiles.add(tileInstanceId);
     get().close(tileInstanceId);
-    // The words are the content's now: the bar must not hand them over again.
-    get().setQuery(tileInstanceId, "");
-    open(ui.query);
   },
 
   openForTile: (tileInstanceId) => {
     const target = get().targetsByTileInstanceId[tileInstanceId];
     if (target === undefined) return false;
-    const open = findOpeners.get(tileInstanceId);
-    if (open !== undefined) {
-      open("");
-      return true;
-    }
+    if (silentTiles.has(tileInstanceId)) return true;
     set((state) => {
       const ui = getUiState(state, target);
       return {
@@ -504,7 +490,7 @@ export function resetFind(): void {
   adapterSubscriptions.forEach((subscription) => subscription.unsubscribe());
   adapterSubscriptions.clear();
   pendingSearchFlushes.clear();
-  findOpeners.clear();
+  silentTiles.clear();
   durableTileFindUiCache.clear();
   // A late unmount must not unregister a new adapter with the same tile id.
   useTileFindStore.setState((state) => ({

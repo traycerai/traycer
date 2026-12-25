@@ -1,6 +1,7 @@
 import {
   type ChangeEvent,
   type KeyboardEvent,
+  type RefObject,
   useCallback,
   useEffect,
   useRef,
@@ -44,6 +45,24 @@ function placementClass(placement: TileFindBarProps["placement"]): string {
     : "absolute right-3 top-3 max-w-[min(92vw,42rem)]";
 }
 
+/**
+ * Puts the cursor in the box, with its words selected, each time the person
+ * asks for the bar; `request` is `null` while it is shut. A bar that mounts
+ * open has only moved, to below the controls of a page or a document that has
+ * just loaded: they may be in the middle of a word, which stays unselected.
+ */
+function useFocusAtRequest(
+  inputRef: RefObject<HTMLInputElement | null>,
+  request: number | null,
+): void {
+  const [requestAtMount] = useState(request);
+  useEffect(() => {
+    if (request === null) return;
+    inputRef.current?.focus();
+    if (request !== requestAtMount) inputRef.current?.select();
+  }, [inputRef, request, requestAtMount]);
+}
+
 export function TileFindBar(props: TileFindBarProps) {
   const { tileInstanceId } = props;
   const ui = useTileFindStore(selectTileFindUi(tileInstanceId));
@@ -70,11 +89,10 @@ export function TileFindBar(props: TileFindBarProps) {
 
   const debounceSearch = tileKind === "chat" || tileKind === "browser-session";
 
-  useEffect(() => {
-    if (ui?.isOpen !== true) return;
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, [ui?.isOpen, ui?.focusRequestNonce]);
+  useFocusAtRequest(
+    inputRef,
+    ui?.isOpen === true ? ui.focusRequestNonce : null,
+  );
 
   const cancelPendingSearch = useCallback(() => {
     if (searchDebounceRef.current === null) return;
@@ -229,7 +247,7 @@ export function TileFindBar(props: TileFindBarProps) {
         autoComplete="off"
         autoCorrect="off"
         spellCheck={false}
-        className="h-7 w-[min(42vw,14rem)] min-w-[8rem] px-1"
+        className="h-7 w-[min(42vw,14rem)] min-w-[6rem] grow basis-24 px-1"
         variant="bare"
       />
       {!replaceEnabled ? statusLabel : null}

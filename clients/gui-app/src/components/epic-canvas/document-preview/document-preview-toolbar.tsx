@@ -34,6 +34,7 @@ import {
   type ZoomControlsModel,
 } from "@/components/epic-canvas/zoom-controls/zoom-controls";
 import { fitLabel } from "@/components/epic-canvas/zoom-controls/fit-label";
+import { TileFindBarPlace } from "@/components/epic-canvas/tile-find/tile-find-bar-place";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -245,6 +246,7 @@ export function DocumentPreviewToolbar(
         <DocumentPreviewOverflowMenu {...props} />
         {props.toolbarActions}
       </div>
+      <TileFindBarPlace top="100%" />
     </div>
   );
 }

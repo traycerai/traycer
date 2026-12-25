@@ -12,13 +12,10 @@ import {
   type CanvasPageItems,
 } from "./canvas-model";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
-import { useRegisterTileFindOpener } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { useSilenceTileFind } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { useCanvasBoardMounts } from "./use-canvas-board-mounts";
 import type { CanvasFullscreenSizing } from "./canvas-fullscreen";
 import { useCanvasFullscreenSurface } from "./use-canvas-fullscreen-surface";
-
-/** The canvas overview has no search, and Find says nothing there. */
-const staySilent = (): void => undefined;
 
 function currentFullscreen(
   boards: Readonly<Record<string, unknown>>,
@@ -57,7 +54,7 @@ export function useCanvasPresentation({
   const activeFullscreen = paneFocused && tabSelected ? keptFullscreen : null;
   // Only a board in full view is searched. A tab the reader left in full view
   // keeps its search for their return.
-  useRegisterTileFindOpener(keptFullscreen === null ? staySilent : null);
+  useSilenceTileFind(keptFullscreen === null);
   const closeFullscreen = useCallback(() => setFullscreen(null), []);
   const rememberBoard = useCallback(
     (path: string): void => {
