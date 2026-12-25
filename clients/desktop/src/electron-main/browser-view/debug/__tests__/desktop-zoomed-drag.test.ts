@@ -833,6 +833,92 @@ describe("a finger that drags a zoomed page", () => {
     expect(page.cancels).toEqual([undefined]);
   });
 
+  it("sends the judged move at once and stays raw when an embedded page silent for the landing is still silent", async () => {
+    const page = new DragPage();
+    const inner = embed(document.body);
+    cutOff(inner.view);
+    page.sessionId = "embed";
+    page.rootFrameId = "embed-frame";
+    page.frameIds.set(inner.page, "embed-frame");
+    page.under = child(inner.page.body);
+    page.owners.set(2, inner.frame);
+    page.outerFrames = [
+      { sessionId: undefined, ownerNodeId: 2, rootFrameId: null },
+    ];
+    page.silent.add("node");
+    const pressed = page.start(300);
+    await vi.advanceTimersByTimeAsync(100);
+    await pressed;
+    const atDrag = Date.now();
+
+    await page.move(280);
+    expect(Date.now()).toBe(atDrag);
+    await page.move(260);
+
+    expect(page.heights()).toEqual([300, 280, 260]);
+    expect(page.asked).toEqual([]);
+    expect(page.cancels).toEqual([]);
+    expect(page.wheels).toEqual([]);
+  });
+
+  it("asks the embedded page and takes the drag when it was silent for the landing and answers before the drag", async () => {
+    const page = new DragPage();
+    const world = new FingerWorld();
+    page.world = world;
+    const inner = embed(document.body);
+    cutOff(inner.view);
+    page.sessionId = "embed";
+    page.rootFrameId = "embed-frame";
+    page.frameIds.set(inner.page, "embed-frame");
+    page.under = child(inner.page.body);
+    page.owners.set(2, inner.frame);
+    page.outerFrames = [
+      { sessionId: undefined, ownerNodeId: 2, rootFrameId: null },
+    ];
+    await page.start(300);
+    await page.lift();
+    page.silent.add("node");
+    const pressed = page.start(300);
+    await vi.advanceTimersByTimeAsync(100);
+    await pressed;
+    await world.hear("touchstart", false);
+
+    page.silent.delete("node");
+    page.answer({ frameId: "embed-frame", backendNodeId: 1 });
+    await vi.advanceTimersByTimeAsync(16);
+    const moved = page.move(280);
+    await Promise.race([page.refusalAsked.promise, moved]);
+    expect(page.asked).toEqual(["embed", undefined]);
+    await world.hear("touchmove", false);
+    await moved;
+
+    expect(page.cancels).toEqual(["embed"]);
+  });
+
+  it("waits for an embedded page and takes the drag when it answered for the landing in time and takes 50 ms for the second question", async () => {
+    const page = new DragPage();
+    const world = new FingerWorld();
+    page.world = world;
+    page.sessionId = "embed";
+    page.rootFrameId = "embed-frame";
+    page.frameIds.set(document, "embed-frame");
+    page.under = document.documentElement;
+    page.silent.add("describe");
+    await page.start(300);
+    await world.hear("touchstart", false);
+
+    const moved = page.move(280);
+    await vi.advanceTimersByTimeAsync(50);
+    page.silent.delete("describe");
+    page.answer({ node: { frameId: "embed-frame" } });
+    await Promise.race([page.refusalAsked.promise, moved]);
+    expect(page.asked).toEqual(["embed"]);
+    await world.hear("touchmove", false);
+    await moved;
+
+    expect(page.cancels).toEqual(["embed"]);
+  });
+
   it("sends the landing after 100 ms without that answer, and the drag stays raw", async () => {
     const page = new DragPage();
     page.silent.add("node");
