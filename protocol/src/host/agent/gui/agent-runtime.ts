@@ -52,6 +52,7 @@ import {
   toolCallArtifactStampSchema,
   toolCallQuotedPersonMessageSchema,
   toolCallPersonReactionSchema,
+  toolCallAnswersEventSchema,
   toolCallNextStepsSchema,
   toolCallSkillChangeSchema,
   externalReplyStampSchema,
@@ -64,6 +65,7 @@ import {
   connectorProposalStampSchema,
   triggerProposalStampSchema,
   canCarryDeferredTrigger,
+  connectorLineStampSchema,
   deferredTriggerProposalStampSchema,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 
@@ -681,15 +683,37 @@ export const toolCallCompletedEventSchemaPreDeferredTriggerProposal =
     }),
   );
 
+const toolCallCompletedEventWithDeferredTrigger = lazySchema(() =>
+  toolCallCompletedEventSchemaPreDeferredTriggerProposal.extend({
+    deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+  }),
+);
+function holdsStandaloneDeferredTrigger(
+  value: z.infer<typeof toolCallCompletedEventWithDeferredTrigger>,
+): boolean {
+  return (
+    value.deferredTriggerProposal === undefined ||
+    canCarryDeferredTrigger(value)
+  );
+}
+/** Tool-call completion on `chat.subscribe@1.68` through `@1.70`: no `connectorLine`, no `answersEvent`. */
+export const toolCallCompletedEventSchemaPreConnectorLine = lazySchema(() =>
+  toolCallCompletedEventWithDeferredTrigger.refine(
+    holdsStandaloneDeferredTrigger,
+    "Expected a standalone deferred trigger proposal",
+  ),
+);
+
 export const toolCallCompletedEventSchema = lazySchema(() =>
-  toolCallCompletedEventSchemaPreDeferredTriggerProposal
+  toolCallCompletedEventWithDeferredTrigger
     .extend({
-      deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+      // Host-stamped on an accepted call (`chat.subscribe@1.71`). Optional for
+      // the same reason as `quotedPersonMessage`.
+      connectorLine: connectorLineStampSchema,
+      answersEvent: toolCallAnswersEventSchema.optional(),
     })
     .refine(
-      (value) =>
-        value.deferredTriggerProposal === undefined ||
-        canCarryDeferredTrigger(value),
+      holdsStandaloneDeferredTrigger,
       "Expected a standalone deferred trigger proposal",
     ),
 );
@@ -2226,6 +2250,21 @@ export const requestStampedEventSchema = lazySchema(() =>
   }),
 );
 
+/**
+ * How a change the bot asked about ended, written on the running turn's block
+ * that asked (`connectorLineSchema`, `chat.subscribe@1.71`). It comes after the
+ * request settled, when `request.stamped` no longer changes the block. The
+ * host's own event, never an adapter's. A block keeps the first line it gets.
+ */
+export const connectorLineStampedEventSchema = lazySchema(() =>
+  z.object({
+    ...baseRuntimeEventFields,
+    type: z.literal("connector_line.stamped"),
+    blockType: z.enum(["tool_call", "approval"]),
+    connectorLine: connectorLineStampSchema,
+  }),
+);
+
 function runtimeEventOptions<
   T extends
     | typeof toolCallCompletedEventSchema
@@ -2313,6 +2352,7 @@ export const runtimeEventSchema = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...runtimeEvents(toolCallCompletedEventSchema),
     requestStampedEventSchema,
+    connectorLineStampedEventSchema,
   ]),
 );
 export type RuntimeEvent = z.infer<typeof runtimeEventSchema>;

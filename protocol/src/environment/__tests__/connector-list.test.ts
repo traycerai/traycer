@@ -283,7 +283,7 @@ const CASES: ReadonlyArray<
       SLACK,
       {
         ...final("You can't change connectors in Acme"),
-        message: "Can you connect Slack in Traycer for Acme?",
+        message: "Can you connect Slack to Acme in Traycer?",
       },
     ] as const,
     [

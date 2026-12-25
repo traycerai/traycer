@@ -342,6 +342,42 @@ const externalPersonStandingSchema = lazySchema(() =>
   z.enum(["member", "outside", "app"]),
 );
 
+const externalEventText = lazySchema(() => z.string().min(1).max(1_000));
+
+/**
+ * What an outside event says about itself, for a view that draws it as more
+ * than its text (`chat.subscribe@1.71`). `content` still holds all of it.
+ */
+export const externalEventSchema = lazySchema(() =>
+  z.object({
+    title: externalEventText,
+    /** The item in the service. */
+    url: z
+      .url({ protocol: /^https$/ })
+      .max(2_048)
+      .nullable(),
+    /** The service's own name for the item, such as "CHECKOUT-42". */
+    reference: externalEventText.nullable(),
+    /** Such as "Issue created", "Error", "checkout-web", in the order shown. */
+    facts: z.array(externalEventText).max(16),
+    /** Every trigger of this bot that brought it. */
+    triggers: z
+      .array(
+        z.object({ bindingId: z.string().min(1), line: externalEventText }),
+      )
+      .max(64),
+    /** Only on one message about several events the bot missed. Epoch ms. */
+    batch: z
+      .object({
+        count: z.number().int().positive(),
+        firstAt: z.number().finite(),
+        lastAt: z.number().finite(),
+      })
+      .nullable(),
+  }),
+);
+export type ExternalEvent = z.infer<typeof externalEventSchema>;
+
 /** An attributed message received from a conversation outside Traycer. */
 export const externalUserMessageSchema = lazySchema(() =>
   z.object({
@@ -375,6 +411,10 @@ export const externalUserMessageSchema = lazySchema(() =>
         standing: externalPersonStandingSchema.optional(),
       })
       .optional(),
+    /** One this build can't read leaves the message as its text. */
+    event: externalEventSchema.optional().catch(undefined),
+    /** The delivery that brought it, as the bot's usage names its last one. */
+    deliveryId: z.string().min(1).max(255).optional(),
   }),
 );
 export type ExternalUserMessage = z.infer<typeof externalUserMessageSchema>;

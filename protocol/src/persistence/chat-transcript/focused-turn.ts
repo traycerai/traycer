@@ -384,6 +384,7 @@ type ToolCallBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 
 /** `projectToolSegment`: a top-level call the bots view draws. */
 function toolDraws(block: ToolCallBlock): boolean {
+  if (block.connectorLine !== undefined) return true;
   const request = block.request ?? null;
   if (request !== null && (request.input !== null || request.secret !== null)) {
     return true;
@@ -395,7 +396,11 @@ function toolDraws(block: ToolCallBlock): boolean {
 
 /** A host card that survives the removal of a subagent's private work. */
 function liftedToolCard(block: ToolCallBlock): boolean {
-  if ((block.artifact ?? null) !== null || block.skillChange !== undefined)
+  if (
+    (block.artifact ?? null) !== null ||
+    block.skillChange !== undefined ||
+    block.connectorLine !== undefined
+  )
     return true;
   const request = block.request ?? null;
   if (request !== null && (request.input !== null || request.secret !== null))
@@ -413,8 +418,9 @@ function liftedToolCard(block: ToolCallBlock): boolean {
 /**
  * `nestedKeptCalls`: what a card shows the person of its children, at any
  * depth: a call to the person (as `projectToolSegment` decides it) and a
- * call stamped with an artifact, a skill change, a proposal or a created
- * sandbox, or one that answered a dashboard request with a preview.
+ * call stamped with an artifact, a skill change, a connector's line, a
+ * proposal or a created sandbox, or one that answered a dashboard request with
+ * a preview.
  */
 function liftedIds(children: readonly FocusedSegment[]): readonly string[] {
   return children.flatMap((child) => {
