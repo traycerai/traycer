@@ -20,8 +20,8 @@ interface TouchRowCase {
   readonly otherRowTestId: string;
   readonly triggerTestId: string;
   readonly entries: ReadonlyArray<string>;
-  /** What a tap opens; null for an archived thread, which opens nothing. */
-  readonly openedId: string | null;
+  /** What a tap opens. */
+  readonly openedId: string;
 }
 
 const ROWS: ReadonlyArray<TouchRowCase> = [
@@ -76,7 +76,7 @@ const ROWS: ReadonlyArray<TouchRowCase> = [
     otherRowTestId: "task-panel-bot-menu-host-task-panel-tabs-bot",
     triggerTestId: "epic-sidebar-more-task-panel-tabs-archived-thread",
     entries: ["Rename", "Unarchive", "Share with task", "Delete"],
-    openedId: null,
+    openedId: "task-panel-tabs-archived-thread",
   },
 ];
 
@@ -244,7 +244,7 @@ test.describe("coarse pointer rows", () => {
       ["middle", 0],
       ["right edge", 1],
     ] as const) {
-      test(`${rowCase.name}: a tap at the ${pointName} opens ${rowCase.openedId === null ? "nothing" : "its row"}`, async ({
+      test(`${rowCase.name}: a tap at the ${pointName} opens its row`, async ({
         page,
       }) => {
         await page.clock.install();
@@ -267,16 +267,12 @@ test.describe("coarse pointer rows", () => {
         await cdp.detach();
         await page.clock.runFor(700);
         const { openedId } = rowCase;
-        if (openedId === null) {
-          expect(await openTileIds(page)).toEqual(before);
-        } else {
-          expect(before.some((id) => id.includes(openedId))).toBe(false);
-          await expect
-            .poll(async () =>
-              (await openTileIds(page)).some((id) => id.includes(openedId)),
-            )
-            .toBe(true);
-        }
+        expect(before.some((id) => id.includes(openedId))).toBe(false);
+        await expect
+          .poll(async () =>
+            (await openTileIds(page)).some((id) => id.includes(openedId)),
+          )
+          .toBe(true);
         await expect(menu(page)).toHaveCount(0);
       });
     }

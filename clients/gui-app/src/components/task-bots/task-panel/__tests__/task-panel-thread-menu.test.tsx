@@ -1392,6 +1392,19 @@ describe("an archived set-aside thread", () => {
   });
 });
 
+it("does not open an archived set-aside bot, and still offers its Restore", () => {
+  showArchived(true);
+  setAside([OLD_BOT]);
+  renderTab("bots", false);
+
+  const row = screen.getByTestId("task-panel-archived-bot-row");
+  expect(
+    within(row)
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["Restore"]);
+});
+
 describe("a live thread that turns set-aside while its menu is open", () => {
   it("closes the menu and sends nothing", async () => {
     renderTab("bots", false);
