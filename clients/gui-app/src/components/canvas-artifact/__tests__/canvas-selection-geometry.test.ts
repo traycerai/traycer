@@ -184,6 +184,25 @@ describe("canvasSelectionCaptureRect", () => {
     ).toBeNull();
   });
 
+  // Counted as a whole pixel wide or tall, it would reach into the pane.
+  it.each([
+    ["left", { x: 99.5, y: 150, width: 0.25, height: 40 }],
+    ["top", { x: 150, y: 99.5, width: 40, height: 0.25 }],
+  ])(
+    "gives nothing for an element thinner than a pixel, wholly past the pane's %s edge",
+    (_edge, box) => {
+      const pane = clippingBoxAt(document.body, {
+        x: 100,
+        y: 100,
+        width: 400,
+        height: 400,
+      });
+      const frame = frameAt(pane, { x: 0, y: 0, width: 800, height: 600 });
+
+      expect(canvasSelectionCaptureRect(frame, box)).toBeNull();
+    },
+  );
+
   it("still frames an element that has no size of its own", () => {
     const frame = frameAt(document.body, {
       x: 0,

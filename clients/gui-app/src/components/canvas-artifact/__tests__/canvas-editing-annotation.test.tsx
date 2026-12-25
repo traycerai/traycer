@@ -686,7 +686,11 @@ describe("attaching a selected range to a chat", () => {
     await waitFor(() => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
     });
-    expect(outside.capture.current.captureRegion).toHaveBeenCalledOnce();
+    expect(
+      outside.capture.current.captureRegion,
+    ).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ edges: "inside" }),
+    );
     expect(outside.attach.mock.calls[0][0]).toMatchObject({
       address: epic1Chat("chat-1"),
       crop: png,
@@ -718,7 +722,22 @@ describe("attaching a selected range to a chat", () => {
     expect(useCanvasSelectionStore.getState().capturing).toBe(false);
   });
 
-  it("says the picture could not be taken, and sends no card, when the capture comes back empty", async () => {
+  it("sends the card without a picture when the window holds no whole pixel of it", async () => {
+    outside.capture.current = {
+      captureRegion: vi.fn(() => Promise.resolve(new ArrayBuffer(0))),
+    };
+    mountOverlay();
+    select(LITERAL);
+    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+    });
+    expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says the picture could not be taken, and sends no card, when the capture fails", async () => {
     outside.capture.current = {
       captureRegion: vi.fn(() => Promise.resolve(null)),
     };
