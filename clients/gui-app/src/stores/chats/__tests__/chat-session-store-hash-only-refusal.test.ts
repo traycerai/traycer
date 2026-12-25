@@ -582,6 +582,24 @@ afterEach(() => {
 });
 
 describe("a resent message refused for its missing image", () => {
+  const UNSENT_STAGING_KEY: WorktreeStagingKey = {
+    surface: "owner",
+    hostId: HOST_ID,
+    epicId: EPIC_ID,
+    ownerKind: "chat",
+    ownerId: CHAT_ID,
+  };
+  const UNSENT_INTENT: WorktreeIntent = {
+    entries: [
+      {
+        kind: "local",
+        workspacePath: "/repo",
+        repoIdentifier: null,
+        isPrimary: true,
+      },
+    ],
+  };
+
   function reconnect(target: Harness): void {
     target.callbacks().onConnectionStatus("reconnecting", null, null, null);
     emitOwnerSnapshot(target.callbacks(), []);
@@ -613,10 +631,15 @@ describe("a resent message refused for its missing image", () => {
     expect(state.errorNotices).toEqual([]);
   }
 
-  it("stays in the chat as unsent when its image retry is refused too", async () => {
+  it("stays in the chat as unsent, with its folders, when its image retry is refused too", async () => {
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(UNSENT_STAGING_KEY, UNSENT_INTENT);
     const { target, messageId, retryActionId } = await retriedResend();
     rejectMissingAttachmentBytes(target, retryActionId, "not-on-host");
     expectUnsent(target, messageId);
+    expect(readUnsentMessage(messageId)?.worktreeIntent).toEqual(UNSENT_INTENT);
+    expect(readStagedWorktreeIntent(UNSENT_STAGING_KEY)).toBeNull();
   });
 
   it("stays in the chat as unsent, and is not sent again, when its image retry is lost", async () => {

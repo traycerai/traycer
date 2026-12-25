@@ -14335,6 +14335,9 @@ export function createChatSessionStoreWithNotificationDependencies(
             "The message was not accepted.",
           ),
         );
+        // The message keeps its folders; the composer's next one must not run
+        // in them.
+        releaseStagingRevisionFor(frame.clientActionId);
         // The row says it; the host's own notice for it would say it again.
         suppressNoticeAfterDispatch(frame.clientActionId);
         return "unsent";
