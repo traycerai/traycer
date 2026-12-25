@@ -11,6 +11,7 @@ import {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { eventsAfterReplacing } from "@traycer/protocol/environment/connector-trigger-replacement";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import {
@@ -91,6 +92,8 @@ interface Setup {
   /** Last week by urgency; "never" leaves the read unanswered. */
   readonly byLevel: Readonly<Record<string, number>> | null | "never";
   readonly bindings: ConnectorBindingDetails[];
+  /** The connector right; "never" leaves the read of it unanswered. */
+  readonly mayChange: boolean | "never";
 }
 
 const UNSEEN: Setup = {
@@ -98,6 +101,7 @@ const UNSEEN: Setup = {
   standing: [],
   byLevel: null,
   bindings: [],
+  mayChange: true,
 };
 
 function allowedToSetUp(installKey: string | undefined): ConnectorStandingRow {
@@ -108,6 +112,25 @@ function allowedToSetUp(installKey: string | undefined): ConnectorStandingRow {
     label: "Set up in PagerDuty",
     allowedBy: "user-1",
   };
+}
+
+function rightAnswer(
+  mayChange: Setup["mayChange"],
+): Promise<BotConnectorSettingsResult> {
+  return mayChange === "never"
+    ? new Promise(() => undefined)
+    : Promise.resolve(mentionsAnswer(mayChange));
+}
+
+function standingAnswer(
+  standing: Setup["standing"],
+): Promise<BotConnectorSettingsResult> | null {
+  return standing === null
+    ? null
+    : Promise.resolve({
+        kind: "ok",
+        answer: { op: "standing.list", standing: [...standing] },
+      });
 }
 
 /** The triggers server, which also answers what a proposal's card asks. */
@@ -167,9 +190,7 @@ function pagerdutyServer(setup: Setup): Server {
           return ok({ op: "bindings.allow", binding, alreadyAdded: false });
         }
         case "standing.list":
-          return setup.standing === null
-            ? null
-            : ok({ op: "standing.list", standing: setup.standing });
+          return standingAnswer(setup.standing);
         case "counts.list":
           if (setup.byLevel === "never") return new Promise(() => undefined);
           return ok({
@@ -181,6 +202,8 @@ function pagerdutyServer(setup: Setup): Server {
               open: null,
             })),
           });
+        case "mentions.list":
+          return rightAnswer(setup.mayChange);
         case "standing.allow":
           return ok({
             op: "standing.allow",
@@ -318,6 +341,68 @@ describe("a proposed PagerDuty trigger", () => {
     screen.getByText("All services · Incident resolved · Low urgency");
     expect(buttons()).toEqual(["Edit", "Pause"]);
   });
+
+  it("offers neither Edit nor Allow without the connector right, and says who can", async () => {
+    mount(
+      pagerdutyServer({ ...UNSEEN, mayChange: false }),
+      { ...PROPOSAL, heldBecause: "allow" },
+      true,
+    );
+
+    await screen.findByText("Ask a team admin to change the triggers.");
+
+    screen.getByText(WORDS);
+    expect(buttons()).toEqual(["Not now"]);
+  });
+
+  it("is still checking, with no answer at all, until the right is read", async () => {
+    const server = pagerdutyServer({ ...UNSEEN, mayChange: "never" });
+    const queryClient = mount(server, PROPOSAL, true);
+
+    await waitFor(() => {
+      expect(only(server, "mentions.list")).toHaveLength(1);
+      expect(queryClient.isFetching()).toBe(1);
+    });
+
+    screen.getByText("Checking…");
+    expect(buttons()).toEqual([]);
+  });
+
+  it.each([
+    { right: "can't change it", mayChange: false },
+    { right: "may not have the right, while that is read", mayChange: "never" },
+  ] as const)(
+    "is the running trigger with nothing to press for someone who $right",
+    async ({ mayChange }) => {
+      const running = stored({
+        id: "pd-1",
+        provider: "pagerduty",
+        installKey: "PD1",
+        scopeKey: "all",
+        triggers: [{ kind: "incident.triggered", parameters: {} }],
+      });
+      const server = pagerdutyServer({
+        ...UNSEEN,
+        decision: {
+          state: "bound",
+          bindingId: running.id,
+          createdAt: running.createdAt,
+        },
+        bindings: [running],
+        mayChange,
+      });
+      const queryClient = mount(server, PROPOSAL, true);
+
+      await screen.findByText(HOST_SENTENCE);
+      await waitFor(() => {
+        expect(only(server, "mentions.list")).toHaveLength(1);
+        expect(queryClient.isFetching()).toBe(mayChange === "never" ? 1 : 0);
+      });
+
+      screen.getByText(WORDS);
+      expect(buttons()).toEqual([]);
+    },
+  );
 
   it("stays as the running trigger after Allow, and pauses and resumes it", async () => {
     const server = pagerdutyServer(UNSEEN);

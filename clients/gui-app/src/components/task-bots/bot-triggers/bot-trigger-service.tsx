@@ -95,6 +95,10 @@ export function BotTriggerService(props: {
   readonly sandboxRemoved: boolean;
   /** The services to add by hand stand in for the list. */
   readonly choosing: boolean;
+  /** The server refuses this person every change, so nothing offers one. */
+  readonly readOnly: boolean;
+  /** Keeps out the read of place names. */
+  readonly readsHeld: boolean;
   readonly listKey: string;
   readonly formRef: Ref<HTMLDivElement>;
   readonly onChange: (
@@ -108,6 +112,7 @@ export function BotTriggerService(props: {
     props.bot,
     service,
     controller,
+    props.readsHeld,
   );
   const { form } = controller;
   if (form !== null && form.serviceKey === draftKey)
@@ -139,7 +144,7 @@ export function BotTriggerService(props: {
     >
       <div className="flex items-center justify-between gap-2">
         <ServiceTitle provider={provider} account={account} />
-        {controller.accessEnded(service) ? (
+        {!props.readOnly && controller.accessEnded(service) ? (
           <Button
             type="button"
             size="xs"
@@ -307,6 +312,7 @@ function useTriggerServiceScope(
   bot: ConnectorBotKey,
   service: BotTriggerServiceAdvertisement,
   controller: BotTriggersController,
+  readsHeld: boolean,
 ) {
   const ready = installReady(service);
   const draftKey =
@@ -320,7 +326,7 @@ function useTriggerServiceScope(
     provider: service.provider,
     installKey: service.installKey ?? "",
     scopeKind,
-    enabled: ready && newDraft !== null && scopeKind.length > 0,
+    enabled: !readsHeld && ready && newDraft !== null && scopeKind.length > 0,
   });
   const places = placesOf(service.descriptor, scope);
   useTriggerDraftScopeEffects({

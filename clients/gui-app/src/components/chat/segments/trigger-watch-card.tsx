@@ -1,6 +1,7 @@
 import { use, type ReactNode } from "react";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { Button } from "@/components/ui/button";
@@ -52,11 +53,19 @@ interface WatchProps {
  */
 export function TriggerWatchCard(props: WatchProps): ReactNode {
   const session = use(TriggerProposalContext);
-  return session === null ? (
-    <GoneTrigger {...props} />
+  const canEdit = useCanEditProposals();
+  if (session === null) return <GoneTrigger {...props} />;
+  return canEdit ? (
+    <EditorsTrigger {...props} session={session} />
   ) : (
-    <ListedTrigger {...props} session={session} />
+    <ListedTrigger {...props} session={session} mayChange={false} />
   );
+}
+
+/** Only for someone who can edit the bot is the connector right read. */
+function EditorsTrigger(props: SessionProps): ReactNode {
+  const right = useBotConnectorRight(props.session.bot);
+  return <ListedTrigger {...props} mayChange={right === "may"} />;
 }
 
 function GoneTrigger(props: WatchProps): ReactNode {
@@ -91,7 +100,12 @@ interface SessionProps extends WatchProps {
   readonly session: TriggerProposalSession;
 }
 
-function ListedTrigger(props: SessionProps): ReactNode {
+interface ListedProps extends SessionProps {
+  /** Whether the server takes this person's changes to it. */
+  readonly mayChange: boolean;
+}
+
+function ListedTrigger(props: ListedProps): ReactNode {
   const { data } = useBotConnectorBindings(props.session.bot);
   const binding = triggerOf(
     data?.bindings.find(({ id }) => id === props.bindingId),
@@ -120,10 +134,9 @@ function triggerOf(
 }
 
 function LiveTrigger(
-  props: SessionProps & { readonly binding: Binding },
+  props: ListedProps & { readonly binding: Binding },
 ): ReactNode {
   const { session, binding, provider } = props;
-  const canEdit = useCanEditProposals();
   const { paused } = binding;
   const words = useTriggerRowWords({
     bot: session.bot,
@@ -139,7 +152,9 @@ function LiveTrigger(
         props,
         words ?? { line: props.line, week: null },
         paused,
-        canEdit ? <WatchActions session={session} binding={binding} /> : null,
+        props.mayChange ? (
+          <WatchActions session={session} binding={binding} />
+        ) : null,
       )}
       {paused ? null : <BotHostLine session={session} waiting="Incidents" />}
     </div>

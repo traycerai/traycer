@@ -20,6 +20,8 @@ import {
   openBotTriggers,
   type ProposedStart,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
+import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -548,6 +550,18 @@ function proposalVerdict(view: ProposalView) {
     : null;
 }
 
+/** Whether the request's own button would add the trigger, or lead to it. */
+function adds(view: ProposalView) {
+  return view.action === "allow" || view.action === "connect";
+}
+
+const UNAVAILABLE: ProposalView = { action: "none", status: "Unavailable" };
+
+/** The view its buttons follow: one that adds nothing without the right. */
+function offeredView(view: ProposalView, mayAdd: boolean): ProposalView {
+  return mayAdd || !adds(view) ? view : UNAVAILABLE;
+}
+
 function dismissible(view: ProposalView) {
   return (
     view.action === "allow" ||
@@ -685,6 +699,32 @@ function AddedCard({
   );
 }
 
+/**
+ * Whether the person may add, and what the buttons offer by it. Until that is
+ * read the card is still checking, so that its answers come all at once.
+ */
+function useOfferedView(
+  bot: ConnectorBotKey,
+  read: {
+    readonly view: ProposalView;
+    readonly loading: boolean;
+    readonly disconnected: boolean;
+  },
+) {
+  const right = useBotConnectorRight(bot);
+  const mayAdd = right === "may";
+  const checking = right === "unread" && adds(read.view);
+  const view = checking ? UNAVAILABLE : read.view;
+  return {
+    view,
+    loading: read.loading || checking,
+    disconnected: read.disconnected && !checking,
+    mayAdd,
+    offered: offeredView(view, mayAdd),
+    askAdmin: right === "may_not" && adds(view),
+  };
+}
+
 function EditableCard(props: EditableProps) {
   const { session, proposal, blockId, viewer } = props;
   const { bot } = session;
@@ -705,13 +745,15 @@ function EditableCard(props: EditableProps) {
     inFlight,
     isAdded,
   } = useProposalWrites(props, client, confirmed);
-  const { view, loading, replaces, label, disconnected } = useProposalRead(
+  const { replaces, label, ...read } = useProposalRead(
     props,
     stillConfirmed(confirmed, allow.error),
     duplicate,
   );
   const [selection, select] = useState("");
-  const chosen = selectedAccount(view, selection);
+  const { view, loading, disconnected, mayAdd, offered, askAdmin } =
+    useOfferedView(bot, read);
+  const chosen = selectedAccount(offered, selection);
   const allowLater = useAlwaysAllow(bot, proposal, chosen);
   const row = rowProvider(proposal.catalogueId);
   if (row !== null && view.action === "manage") {
@@ -736,6 +778,7 @@ function EditableCard(props: EditableProps) {
   const canPress = !busy && viewer.ready && !loading;
   function approve(always: (() => Promise<void>) | null) {
     if (!canPress || !mayWrite() || !chosen || scopeGone || inFlight()) return;
+    if (!mayAdd) return;
     const release = slot.take("allow");
     if (release)
       void add(
@@ -798,7 +841,8 @@ function EditableCard(props: EditableProps) {
       actions={
         <ProposalActions
           focused={props.renderRequest !== undefined}
-          view={view}
+          view={offered}
+          askAdmin={askAdmin}
           chosen={chosen?.installKey}
           select={select}
           canPress={canPress}
@@ -872,6 +916,7 @@ function AllowButtons(props: {
 function ProposalActions({
   focused,
   view,
+  askAdmin,
   chosen,
   select,
   canPress,
@@ -886,6 +931,7 @@ function ProposalActions({
 }: {
   readonly focused: boolean;
   readonly view: ProposalView;
+  readonly askAdmin: boolean;
   readonly chosen: string | undefined;
   readonly select: (key: string) => void;
   readonly canPress: boolean;
@@ -902,6 +948,7 @@ function ProposalActions({
   const target = focused ? REQUEST_PROPOSAL_TARGET : undefined;
   return (
     <>
+      <AskAdminLine shown={askAdmin} className="mr-auto" />
       <ProposalAccount
         view={view}
         chosen={chosen}
@@ -995,7 +1042,7 @@ function ProposalAccount({
       <SelectContent>
         {view.accounts.map((row) => (
           <SelectItem key={row.installKey} value={row.installKey}>
-            {row.accountDisplayName ?? row.installKey}
+            {row.accountDisplayName ?? "1 account"}
           </SelectItem>
         ))}
       </SelectContent>

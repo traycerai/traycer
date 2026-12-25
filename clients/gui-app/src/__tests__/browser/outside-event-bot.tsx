@@ -10,6 +10,7 @@ import {
   type ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import {
   ProposalEditContext,
   TriggerProposalContext,
@@ -151,6 +152,8 @@ class PageConnectorClient implements BotConnectorSettingsClient {
           kind: "ok",
           answer: { op: request.op, descriptors: SENTRY_DESCRIPTORS },
         };
+      case "mentions.list":
+        return mentionsAnswer(true);
       case "standing.list":
         return { kind: "ok", answer: { op: request.op, standing: [] } };
       case "standing.allow":

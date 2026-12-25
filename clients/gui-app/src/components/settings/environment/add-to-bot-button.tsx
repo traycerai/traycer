@@ -26,6 +26,7 @@ import {
 } from "./add-to-bot-picker";
 import { triggersAtOnce, type AddingBots } from "./connector-added-bot";
 import { newBotMessage } from "./connector-list-model";
+import { ADD_TO_A_BOT } from "./mcp-skills-copy";
 import { useNewBotWindow } from "./new-bot-context";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
@@ -120,7 +121,7 @@ export function AddToBotButton(props: {
         aria-disabled={busy || undefined}
         className="aria-disabled:opacity-50"
       >
-        Add to a bot
+        {ADD_TO_A_BOT}
         {opening || add.isPending ? (
           <AgentSpinningDots
             className={undefined}

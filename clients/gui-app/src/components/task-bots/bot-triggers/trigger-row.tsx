@@ -42,10 +42,14 @@ interface TriggerRowProps {
   readonly service: BotTriggerServiceAdvertisement;
   /** Whether it can be paused and edited, not only removed. */
   readonly live: boolean;
-  /** Whether the list is on the screen, so its names are worth reading. */
+  /** Whether the list is on the screen, so what it says is worth reading. */
   readonly shown: boolean;
+  /** Keeps out the reads of the names. */
+  readonly namesHeld: boolean;
   readonly supportsPause: boolean;
   readonly projectOff: boolean;
+  /** The row says what there is, with nothing to press. */
+  readonly readOnly: boolean;
   readonly disabled: boolean;
   /** The controls stand under the words, as wide as a finger needs. */
   readonly stacked: boolean;
@@ -69,7 +73,7 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
     bot,
     binding,
     descriptor: service.descriptor,
-    read,
+    read: read && !props.namesHeld,
   });
   const row = useRef<HTMLLIElement>(null);
   useFocusKept(row, removed, props.onFocusLost);
@@ -137,7 +141,9 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
             variant={undefined}
           />
         ) : null}
-        <Controls {...props} name={[serviceName, ...lines].join(", ")} />
+        {props.readOnly ? null : (
+          <Controls {...props} name={[serviceName, ...lines].join(", ")} />
+        )}
       </div>
     </li>
   );
