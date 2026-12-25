@@ -90,7 +90,7 @@ export function DashboardUsageWidget(props: {
       <UsageWidgetState
         widget={widget}
         data={query.data}
-        failed={query.error !== null}
+        failed={query.error !== null && query.data === undefined}
         onRetry={() => retryDashboardRead(scope.hostId, query.refetch)}
       />
     </FactoryWidgetCard>

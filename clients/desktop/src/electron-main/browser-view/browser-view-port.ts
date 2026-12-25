@@ -1,5 +1,6 @@
 import type {
   BrowserWindowConstructorOptions,
+  KeyboardInputEvent,
   MouseInputEvent,
   WebContents,
   WebFrameMain,
@@ -333,8 +334,8 @@ export interface BrowserViewWebContents {
   setIgnoreMenuShortcuts(ignore: boolean): void;
   loadURL(url: string): Promise<unknown>;
   executeJavaScript(script: string, userGesture: boolean): Promise<unknown>;
-  /** Sends a mouse event to the page itself, never to a page embedded in it. */
-  sendInputEvent(mouse: MouseInputEvent): void;
+  /** Sends an event to the page itself, never to a page embedded in it. */
+  sendInputEvent(input: MouseInputEvent | KeyboardInputEvent): void;
   /** Runs in a world of its own: page scripts cannot see or replace its globals. */
   executeJavaScriptInIsolatedWorld(
     worldId: number,

@@ -71,6 +71,11 @@ import {
   type DecodedVideoGeometry,
 } from "@/lib/browser-view/sessions/decoded-video-geometry";
 import {
+  COUNTED_PAGE_PICTURE,
+  createVideoPageMarks,
+  type VideoPageMarks,
+} from "@/lib/browser-view/sessions/video-page-marks";
+import {
   createVideoPlaneSession,
   NO_VIDEO_VIEW,
   startPlayback,
@@ -455,6 +460,8 @@ export function useScreencastSession(
   const profile = screencastProfile();
   const streamRef = useRef<BrowserScreencastStreamClient | null>(null);
   const videoPlaneRef = useRef<VideoPlaneSession | null>(null);
+  /** How this subscription's host names the current page's first picture. */
+  const pageMarksRef = useRef<VideoPageMarks | null>(null);
   /**
    * The last geometry the viewport bridge measured, restated whenever the
    * transport reports `open` below.
@@ -815,6 +822,15 @@ export function useScreencastSession(
       if (stream === null) beforeOpen.push(frame);
       else sendOn(stream, frame);
     };
+    const pageMarks = createVideoPageMarks({
+      hostNamesPictures: () => stream?.servesVideoMarks() ?? false,
+      current: () => ({
+        epoch: controller.viewportEpoch(),
+        negotiationId: media.entry.getSnapshot().negotiationId,
+      }),
+      onGivenUp: () => geometryRef.current?.pageNamed(),
+    });
+    pageMarksRef.current = pageMarks;
     const isCurrent = (): boolean =>
       stream !== null && streamRef.current === stream;
 
@@ -892,6 +908,30 @@ export function useScreencastSession(
       readControlPlaneRttMs,
     });
     videoPlaneRef.current = videoPlane;
+    // A mark can get lost with its transport, and its picture while the
+    // document is hidden and the engine reports none.
+    const askForPageMark = (): void => {
+      const epoch = controller.viewportEpoch();
+      const { negotiationId } = media.entry.getSnapshot();
+      if (
+        epoch === null ||
+        negotiationId === null ||
+        document.visibilityState !== "visible" ||
+        geometryRef.current?.awaitsNamedPage() !== true
+      )
+        return;
+      send({
+        kind: "videoMarkNeeded",
+        hasBinaryPayload: false,
+        epoch,
+        negotiationId,
+      });
+    };
+    const onDocumentVisibility = (): void => {
+      geometryRef.current?.visibilityChanged();
+      askForPageMark();
+    };
+    document.addEventListener("visibilitychange", onDocumentVisibility);
     const hostSilence = watchHostSilence((silent) => {
       patchStreamState({ hostSilent: silent });
     });
@@ -947,6 +987,7 @@ export function useScreencastSession(
         // Plane state cannot outlive the transport that established it: the
         // next subscription starts on JPEG until the host says otherwise.
         controller.noteViewportEpoch(null);
+        pageMarks.reset();
         controller.setCaptureMode("jpeg");
         controller.noteStreamLost(status !== "closed");
         if (status === "closed") onStreamStopped(null);
@@ -972,6 +1013,7 @@ export function useScreencastSession(
       }
       if (continuity === "continued") {
         videoPlane.setSignalingHeld(false);
+        askForPageMark();
         patchStreamState((base) =>
           base.lifecycle === "stale"
             ? { lifecycle: "waiting", details: null }
@@ -985,6 +1027,8 @@ export function useScreencastSession(
             : {},
         );
       } else {
+        // A subscribe held before its first frame ends in a plain open.
+        videoPlane.setSignalingHeld(false);
         hostSilence.stop();
         patchStreamState({ captureMode: "jpeg", hostSilent: false });
         handleStreamStatus(status, reason, patchStreamState);
@@ -1078,10 +1122,31 @@ export function useScreencastSession(
       if (previous !== null && previous !== frame.epoch)
         invalidatePicture("layout");
       controller.noteViewportEpoch(frame.epoch);
+      pageMarks.enterEpoch(frame.epoch);
       logicalViewportRef.current = frame.logicalViewport;
       patchStreamState({ logicalViewport: frame.logicalViewport });
       if (previous !== frame.epoch) geometryRef.current?.changeEpoch();
       else geometryRef.current?.recheck();
+    };
+
+    const onPlaneFrame = (frame: BrowserScreencastServerFrame): void => {
+      switch (frame.kind) {
+        case "viewportEpoch":
+          onViewportEpoch(frame);
+          return;
+        case "videoMark":
+          pageMarks.note(frame);
+          geometryRef.current?.pageNamed();
+          return;
+        case "inputAck":
+          controller.noteInputAck(frame.armEpoch, frame.lastSeq);
+          return;
+        case "captureMode":
+          onCaptureMode(frame.mode);
+          return;
+        default:
+          return;
+      }
     };
 
     const onServerFrame = (
@@ -1096,10 +1161,9 @@ export function useScreencastSession(
         invalidatePicture(frame.kind === "resized" ? "layout" : "stream");
         freshJpegReceipts.current = null;
       }
+      onPlaneFrame(frame);
       if (frame.kind === "frame") {
         onJpegFrame(frame, binaryPayload);
-      } else if (frame.kind === "viewportEpoch") {
-        onViewportEpoch(frame);
       } else if (frame.kind === "rttProbe") {
         // Answered before anything else this frame could imply: the host is
         // timing this reply, so any work in between would be measured as link
@@ -1111,10 +1175,6 @@ export function useScreencastSession(
           probeId: frame.probeId,
         });
         hostSilence.noteProbe(frame.probeId);
-      } else if (frame.kind === "inputAck") {
-        controller.noteInputAck(frame.armEpoch, frame.lastSeq);
-      } else if (frame.kind === "captureMode") {
-        onCaptureMode(frame.mode);
       } else if (frame.kind === "sdpOffer") {
         attemptedVideo = true;
       } else if (frame.kind === "agentCursor") {
@@ -1249,6 +1309,9 @@ export function useScreencastSession(
       controller.noteViewportEpoch(null);
       controller.setCaptureMode("jpeg");
       controller.setInputTransport(null);
+      document.removeEventListener("visibilitychange", onDocumentVisibility);
+      if (pageMarksRef.current === pageMarks) pageMarksRef.current = null;
+      pageMarks.reset();
       videoPlane.close();
       if (videoPlaneRef.current === videoPlane) videoPlaneRef.current = null;
       // H28: the view goes with the stats, or a healthy re-subscribe paints the
@@ -1345,6 +1408,10 @@ export function useScreencastSession(
       media,
       plane,
       viewport: () => logicalViewportRef.current,
+      pagePicture: () =>
+        pageMarksRef.current?.pagePicture() ?? COUNTED_PAGE_PICTURE,
+      onHeld: (held) => pageMarksRef.current?.noteHeld(held),
+      drawn: () => element.ownerDocument.visibilityState === "visible",
       onMismatch: holdUnsafeVideo,
       onUsable: () => {
         const newlyDecoded = !videoDecodedRef.current;
@@ -1405,7 +1472,10 @@ export function useScreencastSession(
       if (geometry.canSnapshot(element))
         captureDormantSnapshotRef.current(element, videoActiveRef.current);
       removeInputGuard();
-      if (geometryRef.current === geometry) geometryRef.current = null;
+      if (geometryRef.current === geometry) {
+        geometryRef.current = null;
+        pageMarksRef.current?.noteHeld(false);
+      }
       element.style.removeProperty("opacity");
       if (frameHandle !== null) element.cancelVideoFrameCallback(frameHandle);
       element.removeEventListener("playing", noteFrame);
