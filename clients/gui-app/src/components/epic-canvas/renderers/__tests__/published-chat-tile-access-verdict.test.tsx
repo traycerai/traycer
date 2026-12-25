@@ -12,6 +12,7 @@ import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-t
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { effectiveChatAccessVerdict } from "@/stores/chats/chat-session-store";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 installPublishedChatTileHooks(undefined);
 
@@ -55,7 +56,7 @@ describe("PublishedChatTile T5 inapplicable access verdict", () => {
       ],
     };
     const sent = state.sendMessage({
-      content,
+      content: sendable(content),
       sender: { type: "user", userId: "u-1" },
       settings: {
         ultracode: false,

@@ -56,6 +56,7 @@ const CONNECTOR_PROPOSAL_STAMP = {
   catalogueId: "github",
   reason: "PRIVATE-CONNECTOR-REASON",
   dismissed: true,
+  place: { name: "Launch team", state: "added" },
 };
 
 const TRIGGER_PROPOSAL_STAMP = {

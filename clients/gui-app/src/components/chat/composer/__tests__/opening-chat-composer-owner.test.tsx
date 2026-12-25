@@ -72,6 +72,7 @@ const LIVE_INPUT: ChatComposerProps = {
   steerProtocolSupported: false,
   autoPermissionModeProtocolSupported: null,
   ultracodeProtocolSupported: false,
+  supplyFiles: () => null,
   getDraftBlobBridgeSupported: () => false,
   getActiveTurnForSteer: () => null,
   editingQueueItemId: null,

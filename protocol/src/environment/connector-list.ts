@@ -403,12 +403,23 @@ export function connectorFailureLine(
         : failed(`${name} refused the connection`);
     case "connector_scope_conflict":
       return failed(`${name} didn't give every permission Traycer asked for`);
+    case "connector_organisation_install":
+      return final(
+        "This Slack is part of an organisation-wide install, which isn't supported",
+      );
     case "connector_account_taken":
       return failed(`This ${name} ${noun} is connected in another environment`);
+    case "connector_identity_taken":
+      return failed(
+        `This ${name} account is linked to another Traycer account`,
+      );
+    case "connector_account_mismatch":
+      return failed(`Choose the ${noun} that is already connected`);
     case "jira_no_site":
       return failed("Your Jira account has no site you can connect");
     case "jira_site_unavailable":
     case "connector_install_changed":
+    case "connector_link_unavailable":
     case "revision_conflict":
       return changed;
     case "teams_admin_consent_required":
