@@ -153,7 +153,14 @@ function listed(state: "awake" | "stopped"): SandboxListFetchResult {
 
 /** Real registry/list queries, host options, picker chip, and chat footer. */
 function ChatHostStatus(): ReactNode {
-  const live = useLiveChatSandboxState("epic", "chat", HOST, true);
+  const live = useLiveChatSandboxState({
+    epicId: "epic",
+    chatId: "chat",
+    hostId: HOST,
+    ownerReachable: true,
+    hostCopy: "none",
+    arrival: null,
+  });
   const view = resolveChatSandbox(live.state, {
     reachable: live.reachable,
     ownedByViewer: true,
@@ -404,7 +411,14 @@ it.each(["forward", "reverse"])(
     const commits = vi.fn<(id: string) => void>();
     const picker = vi.fn<(options: HostOptions) => void>();
     function Live({ id, hostId }: { id: string; hostId: string }) {
-      const live = useLiveChatSandboxState("epic", "chat", hostId, true);
+      const live = useLiveChatSandboxState({
+        epicId: "epic",
+        chatId: "chat",
+        hostId: hostId,
+        ownerReachable: true,
+        hostCopy: "none",
+        arrival: null,
+      });
       renders(id);
       const view = resolveChatSandbox(live.state, {
         reachable: live.reachable,
