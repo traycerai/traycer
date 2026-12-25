@@ -157,15 +157,18 @@ describe("after a draft was saved in Traycer cloud", () => {
     function wire() {
       const sent: string[] = [];
       const answers: (() => void)[] = [];
+      const losses: (() => void)[] = [];
       const goOut = async (to: string): Promise<{ readonly ok: true }> => {
         const answer = Promise.withResolvers<{ readonly ok: true }>();
         sent.push(to);
         answers.push(() => answer.resolve({ ok: true }));
+        losses.push(() => answer.reject(new Error("connection lost")));
         return answer.promise;
       };
       return {
         sent,
         answer: (index: number) => answers[index](),
+        lose: (index: number) => losses[index](),
         cloud: {
           hostId: POOL_HOST_ID,
           client: putOnlyRequester((() =>
@@ -200,13 +203,11 @@ describe("after a draft was saved in Traycer cloud", () => {
       recordNegotiatedHostManifest(POOL_HOST_ID, { ...PUT_BLOB, ...READ_FILE });
     });
 
-    it("stops for the message's file and is sent again after it", async () => {
+    it("lets the message's file go at once, and is not sent again when it was out already", async () => {
       const { sent, answer, cloud: target, messageFile } = wire();
       const upload = await messageFile("message");
-      const saved = supplySavedDraftFiles(
-        draftNaming(await keepFile(64)),
-        target,
-      );
+      const hash = await keepFile(64);
+      const saved = supplySavedDraftFiles(draftNaming(hash), target);
       await vi.waitFor(() => expect(sent).toEqual(["cloud"]));
 
       const message = upload();
@@ -214,12 +215,59 @@ describe("after a draft was saved in Traycer cloud", () => {
       await vi.waitFor(() => expect(sent).toEqual(["cloud", "message"]));
       answer(1);
       expect(await message).toBe("stored");
+      answer(0);
+      await saved;
+      expect(fileSeenTo("user-1", POOL_HOST_ID, hash)).toBe(true);
+      expect(sent).toHaveLength(2);
+    });
+
+    it("is sent after the message's file when its request was lost meanwhile", async () => {
+      const { sent, answer, lose, cloud: target, messageFile } = wire();
+      const upload = await messageFile("message");
+      const saved = supplySavedDraftFiles(
+        draftNaming(await keepFile(64)),
+        target,
+      );
+      await vi.waitFor(() => expect(sent).toEqual(["cloud"]));
+      const message = upload();
+      await vi.waitFor(() => expect(sent).toEqual(["cloud", "message"]));
+
+      lose(0);
+      answer(1);
+      await message;
+
       await vi.waitFor(() =>
         expect(sent).toEqual(["cloud", "message", "cloud"]),
       );
       answer(2);
       await saved;
-      expect(sent).toHaveLength(3);
+    });
+
+    it("goes out after the message's file when it was still being read", async () => {
+      const { sent, answer, cloud: target, messageFile } = wire();
+      const upload = await messageFile("message");
+      const hash = await keepFile(64);
+      const read = Promise.withResolvers<undefined>();
+      const digest = crypto.subtle.digest.bind(crypto.subtle);
+      const reading = vi
+        .spyOn(crypto.subtle, "digest")
+        .mockImplementationOnce(async (algorithm, data) => {
+          await read.promise;
+          return digest(algorithm, data);
+        });
+      const saved = supplySavedDraftFiles(draftNaming(hash), target);
+      await vi.waitFor(() => expect(reading).toHaveBeenCalled());
+
+      const message = upload();
+      read.resolve(undefined);
+
+      await vi.waitFor(() => expect(sent).toEqual(["message"]));
+      answer(0);
+      await message;
+      await vi.waitFor(() => expect(sent).toEqual(["message", "cloud"]));
+      answer(1);
+      await saved;
+      expect(sent).toHaveLength(2);
     });
 
     it("lets each message's file that comes while it waits go first", async () => {

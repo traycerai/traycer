@@ -209,6 +209,7 @@ export function cancelFileAttachmentUpload(id: string): void {
 }
 
 interface QueuedUpload {
+  /** Settles when the next upload may start. */
   readonly start: () => Promise<unknown>;
   /** Stops an upload that gives way to every other; `null` for the others. */
   readonly stop: AbortController | null;
@@ -217,7 +218,8 @@ interface QueuedUpload {
 /**
  * ONE file on the wire at a time, across every composer in this renderer. A
  * 64 MiB file is about 85 MiB of base64; two at once on a phone is the
- * memory spike this exists to prevent.
+ * memory spike this exists to prevent. Only a stopped upload whose request is
+ * already out goes on beside the next: nothing can call that request back.
  */
 let runningUpload: QueuedUpload | null = null;
 const waitingUploads: QueuedUpload[] = [];
@@ -239,11 +241,14 @@ function queueUpload<T>(
   const start = (): Promise<unknown> => {
     const run = Promise.resolve().then(job);
     resolve(run);
-    return run.catch((error: unknown) => {
+    const settled = run.catch((error: unknown) => {
       appLogger.warn("[file-attachments] upload job failed", {
         error: describeLogError(error),
       });
     });
+    return stop === null
+      ? settled
+      : untilAborted(settled, stop.signal).catch(() => undefined);
   };
   const behind =
     stop === null ? waitingUploads.findIndex((next) => next.stop !== null) : -1;
@@ -262,7 +267,8 @@ function runSerially<T>(job: () => Promise<T>): Promise<T> {
 
 /**
  * Runs `job` while no other upload wants the queue. One that comes meanwhile
- * ends `job` through its signal, and `job` starts over after it.
+ * goes at once. `job` then starts over after it, unless its request was out
+ * already and is answered.
  */
 async function runGivingWay(
   job: (stopped: AbortSignal) => Promise<PutOutcome>,
@@ -581,8 +587,8 @@ export async function uploadMessageFile(input: {
     (await untilAborted(running, signal)) === "stored"
   )
     return "stored";
-  const upload = (current: AbortSignal): Promise<PutOutcome> =>
-    putFile({ put, target, read, identity: file, signal: current, press });
+  const upload = (beforeSend: AbortSignal): Promise<PutOutcome> =>
+    putFile({ put, target, read, identity: file, signal, beforeSend, press });
   const run = input.givesWay
     ? runGivingWay((stopped) =>
         upload(
@@ -602,20 +608,25 @@ async function putFile(input: {
   readonly read: () => Promise<ImageBytes>;
   readonly identity: MessageFile;
   readonly signal: AbortSignal;
+  /** `signal`, or one that can also end the upload before its request is out. */
+  readonly beforeSend: AbortSignal;
   readonly press: WritePress;
 }): Promise<PutOutcome> {
-  const { put, target, read, identity, signal, press } = input;
+  const { put, target, read, identity, signal, beforeSend, press } = input;
   try {
-    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
-    const bytes = await untilAborted(read(), signal);
-    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
+    if (!fileUploadIsCurrent(beforeSend, press)) return "cancelled";
+    const bytes = await untilAborted(read(), beforeSend);
+    if (!fileUploadIsCurrent(beforeSend, press)) return "cancelled";
     // Re-read, so a file whose bytes changed on disk since the pick is not
     // sent under the old digest; the host would refuse it anyway.
-    const hash = await untilAborted(sha256Hex(bytes), signal);
-    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
+    const hash = await untilAborted(sha256Hex(bytes), beforeSend);
+    if (!fileUploadIsCurrent(beforeSend, press)) return "cancelled";
     if (hash !== identity.hash) return "failed";
-    const bytesBase64 = await untilAborted(bytesToBase64Async(bytes), signal);
-    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
+    const bytesBase64 = await untilAborted(
+      bytesToBase64Async(bytes),
+      beforeSend,
+    );
+    if (!fileUploadIsCurrent(beforeSend, press)) return "cancelled";
     const response = await untilAborted(
       sendOnPress(press, "drafts.putBlob", null, () =>
         put({
@@ -635,7 +646,7 @@ async function putFile(input: {
     if (!fileUploadIsCurrent(signal, press)) return "cancelled";
     return response.ok ? "stored" : "failed";
   } catch (error: unknown) {
-    if (!fileUploadIsCurrent(signal, press)) return "cancelled";
+    if (!fileUploadIsCurrent(beforeSend, press)) return "cancelled";
     if (
       error instanceof HostMethodVersionUnsatisfiedError ||
       isDraftsCapabilityMissing(error) ||
@@ -713,6 +724,7 @@ function queueFileUpload(input: FileUpload): void {
       read: input.read,
       identity: attrs,
       signal,
+      beforeSend: signal,
       press,
     });
     const shut = stopWatching();
