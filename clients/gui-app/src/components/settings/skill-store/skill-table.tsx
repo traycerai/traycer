@@ -1,10 +1,8 @@
 import { useState, type ReactNode } from "react";
-import { flushSync } from "react-dom";
-import { ArrowDown, ArrowUp, ChevronRight } from "lucide-react";
+import { ArrowDown, ArrowUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { A_CHANGE_IS_WAITING } from "@/lib/skill-store/skill-store-words";
-import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { RowsNearScreen } from "./rows-near-screen";
 import { SkillColumnFilter } from "./skill-column-filter";
@@ -31,6 +29,7 @@ import {
 } from "./skill-table-model";
 import {
   TableBox,
+  TableGroupHeading,
   TableHeads,
   TableSpan,
   type TableColumns,
@@ -259,7 +258,7 @@ function ColumnHead(props: {
   );
 }
 
-/** A heading over the rows with one value. It stays in view over them, and folds them. */
+/** A heading over the rows with one value, which it folds. */
 function GroupHeading(props: {
   readonly group: RowGroup;
   readonly folded: boolean;
@@ -268,42 +267,27 @@ function GroupHeading(props: {
 }): ReactNode {
   const { value, rows, how } = props.group;
   return (
-    <TableSpan
+    <TableGroupHeading
       columns={COLUMNS}
       rowIndex={props.rowIndex}
-      className="sticky top-0 z-10 bg-background"
-    >
-      <button
-        type="button"
-        aria-expanded={!props.folded}
-        onClick={({ currentTarget }) => {
-          flushSync(props.onToggle);
-          // A long group folded from its middle ends above the view, and its
-          // heading with it.
-          currentTarget.scrollIntoView({ block: "nearest" });
-        }}
-        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
-      >
-        <ChevronRight
-          aria-hidden
-          className={cn(
-            "size-3.5 shrink-0 text-muted-foreground transition-transform",
-            !props.folded && "rotate-90",
-          )}
-        />
-        {value.mark === null ? null : <SkillValueMark mark={value.mark} />}
-        <span className="min-w-0 truncate font-medium">{value.label}</span>
-        {rows.some((row) => row.waiting.length > 0) ? (
-          <span className="flex shrink-0">
-            <SkillWaitingDot words={A_CHANGE_IS_WAITING} />
+      className=""
+      fold={{ folded: props.folded, onToggle: props.onToggle }}
+      mark={value.mark === null ? null : <SkillValueMark mark={value.mark} />}
+      label={value.label}
+      aside={
+        <>
+          {rows.some((row) => row.waiting.length > 0) ? (
+            <span className="flex shrink-0">
+              <SkillWaitingDot words={A_CHANGE_IS_WAITING} />
+            </span>
+          ) : null}
+          <span className="ms-auto flex shrink-0 gap-3 text-ui-xs text-muted-foreground">
+            {how === null ? null : <span>{how}</span>}
+            <span className="tabular-nums">{rows.length}</span>
           </span>
-        ) : null}
-        <span className="ms-auto flex shrink-0 gap-3 text-ui-xs text-muted-foreground">
-          {how === null ? null : <span>{how}</span>}
-          <span className="tabular-nums">{rows.length}</span>
-        </span>
-      </button>
-    </TableSpan>
+        </>
+      }
+    />
   );
 }
 

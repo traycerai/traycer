@@ -68,6 +68,12 @@ const CREATE_ANSWERS = {
     result: { roomInfo: null, task: null, initialTurnStarted: true },
     error: null,
   },
+  // The person cancels on the sending row while the task's create is out; the
+  // create is then accepted.
+  cancelledWhileCreating: {
+    result: { roomInfo: null, task: null, initialTurnStarted: true },
+    error: null,
+  },
   // The first press's handoff is refused after its record is published; the
   // second press is accepted.
   afterRefusedHand: {
@@ -122,6 +128,7 @@ const CREATE_COMPLETIONS = {
   accepted: "resolved",
   acceptedThenDriven: "resolved",
   acceptedThenCancelled: "resolved",
+  cancelledWhileCreating: "resolved",
   afterRefusedHand: "resolved",
   afterSupersededPress: "resolved",
   afterKeptRecord: "resolved",
@@ -136,6 +143,7 @@ const PRESSES = {
   accepted: { presses: 1, launches: 1 },
   acceptedThenDriven: { presses: 1, launches: 1 },
   acceptedThenCancelled: { presses: 1, launches: 1 },
+  cancelledWhileCreating: { presses: 1, launches: 1 },
   afterRefusedHand: { presses: 2, launches: 2 },
   afterSupersededPress: { presses: 2, launches: 1 },
   afterKeptRecord: { presses: 2, launches: 2 },
@@ -1312,6 +1320,7 @@ export const stagedSend = async (
       accepted: () => Promise.resolve(),
       acceptedThenDriven: () => Promise.resolve(),
       acceptedThenCancelled: () => Promise.resolve(),
+      cancelledWhileCreating: () => Promise.resolve(),
       afterRefusedHand: () => pressRefused("withdrawn"),
       afterKeptRecord: () => pressRefused("driver"),
       restingThenSent: () => pressRefused("resting"),
@@ -1383,6 +1392,38 @@ export const stagedSend = async (
     const frame = await readCreateFrame();
     const { epicId } =
       pendingStore.usePendingSandboxSendStore.getState().sends[pendingId];
+    const { toast } = await load(import("sonner"));
+    const failureToast = vi.spyOn(toast, "error");
+    testSpies.push(() => failureToast.mockRestore());
+    // Cancel, as the sending row's Cancel runs it: main takes the record back.
+    const cancelWhileCreating = async (): Promise<void> => {
+      const sendModule = await load(
+        import("@/lib/sandboxes/pending-sandbox-send"),
+      );
+      mark("cancel-while-creating");
+      expect(
+        await wait(
+          sendModule.returnMarkedPendingSandboxSend(
+            pendingId,
+            { ended: null },
+            () => true,
+          ),
+        ),
+      ).toBe(true);
+    };
+    await {
+      accepted: () => Promise.resolve(),
+      acceptedThenDriven: () => Promise.resolve(),
+      acceptedThenCancelled: () => Promise.resolve(),
+      cancelledWhileCreating: cancelWhileCreating,
+      afterRefusedHand: () => Promise.resolve(),
+      afterSupersededPress: () => Promise.resolve(),
+      afterKeptRecord: () => Promise.resolve(),
+      restingThenSent: () => Promise.resolve(),
+      restingThenDeleted: () => Promise.resolve(),
+      refused: () => Promise.resolve(),
+      unknownAbsent: () => Promise.resolve(),
+    }[outcome]();
     answerCreate(
       CREATE_ANSWERS[outcome],
       (answer) =>
@@ -1422,6 +1463,7 @@ export const stagedSend = async (
       accepted: () => Promise.resolve(),
       acceptedThenDriven: () => Promise.resolve(),
       acceptedThenCancelled: () => Promise.resolve(),
+      cancelledWhileCreating: () => Promise.resolve(),
       afterRefusedHand: () => Promise.resolve(),
       afterSupersededPress: () => Promise.resolve(),
       afterKeptRecord: () => Promise.resolve(),
@@ -1465,6 +1507,10 @@ export const stagedSend = async (
       accepted: expectAccepted,
       acceptedThenDriven: expectAccepted,
       acceptedThenCancelled: expectAccepted,
+      cancelledWhileCreating: async () => {
+        await expectReturned();
+        expect(failureToast).not.toHaveBeenCalled();
+      },
       afterRefusedHand: expectAccepted,
       afterSupersededPress: expectAccepted,
       afterKeptRecord: expectAccepted,
@@ -1646,6 +1692,7 @@ export const stagedSend = async (
       accepted: recoverRetiredSend,
       acceptedThenDriven: expectDrivenCreate,
       acceptedThenCancelled: expectCancelReturns,
+      cancelledWhileCreating: () => Promise.resolve(),
       afterRefusedHand: () => Promise.resolve(),
       afterSupersededPress: () => Promise.resolve(),
       afterKeptRecord: () => Promise.resolve(),

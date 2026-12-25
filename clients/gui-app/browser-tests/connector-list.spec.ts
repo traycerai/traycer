@@ -1353,9 +1353,9 @@ test("a bot picked for a connector leaves focus off the page body", async ({
   await expect(page.locator("body")).not.toBeFocused();
 });
 
-for (const [scene, id, count] of [
-  ["settled", "slack", "3 bots"],
-  ["openNow", "sentry", "1 bot"],
+for (const [scene, id, count, control] of [
+  ["settled", "slack", "3 bots", /^Release bot/],
+  ["openNow", "sentry", "1 bot", "Edit Incident triage"],
 ] as const) {
   test(`${id}'s open list of bots and its focus stay through a re-read`, async ({
     page,
@@ -1363,10 +1363,11 @@ for (const [scene, id, count] of [
     await open(page, scene);
     const toggle = buttonIn(page, id, count);
     await toggle.press("Enter");
-    const list = connector(page, id).getByRole("list").getByRole("button");
+    // By name: "38 open now" is read later and drawn ahead of "Edit".
+    const button = connector(page, id).getByRole("button", { name: control });
     await page.keyboard.press("Tab");
-    await list.first().focus();
-    await expect(list.first()).toBeFocused();
+    await button.focus();
+    await expect(button).toBeFocused();
 
     await hold(page, "bots usage.list");
     await page.evaluate(() => {
@@ -1375,11 +1376,11 @@ for (const [scene, id, count] of [
     await nextFrames(page, 4);
 
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect(list.first()).toBeFocused();
+    await expect(button).toBeFocused();
     await release(page);
     await nextFrames(page, 4);
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect(list.first()).toBeFocused();
+    await expect(button).toBeFocused();
   });
 }
 

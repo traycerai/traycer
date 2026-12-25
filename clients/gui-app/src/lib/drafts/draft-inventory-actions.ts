@@ -757,6 +757,8 @@ function publishRestoredDraft(
   async function publish(): Promise<void> {
     try {
       if (!ready()) return;
+      await place.admit();
+      if (!ready()) return;
       await putDraftBlobsForWrite(
         place.hostId,
         blobClientOnPress(press, place.client),
@@ -769,7 +771,7 @@ function publishRestoredDraft(
       // Blob upload yielded: a mounted session may now own this write.
       if (!ready()) return;
       const response = await sendOnPress(press, "drafts.upsert", null, () =>
-        upsertMirroredDraft(owner, write, signal),
+        upsertMirroredDraft(owner, write, signal, null),
       );
       if (ready()) apply(response.draft, accountOwner);
     } catch (error: unknown) {
@@ -973,8 +975,7 @@ function restoreNewChatDraft(
       runSettings: after.settings,
       workspace: newChatDocumentWorkspace(after),
       closed: false,
-      // New-chat drafts live on the epic's host and are never forked.
-      supersedes: null,
+      supersedes: after.supersedes ?? null,
     }),
     applyNewChatHostDocumentForOwner,
     () => {

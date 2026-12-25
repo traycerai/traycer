@@ -149,8 +149,8 @@ describe("botsSource", () => {
     const items = itemsOf(ctxFor(TASK_ID, null));
 
     expect(items.map((item) => item.botMark)).toEqual([
-      { chatId: "chat-bot-docs", appearance: SAVED_LOOK },
-      { chatId: "chat-bot-release", appearance: null },
+      { taskId: TASK_ID, chatId: "chat-bot-docs", appearance: SAVED_LOOK },
+      { taskId: TASK_ID, chatId: "chat-bot-release", appearance: null },
     ]);
   });
 
@@ -165,7 +165,7 @@ describe("botsSource", () => {
 
     expect(
       rowFor(itemsOf(ctxFor(TASK_ID, null)), "chat-bot-legacy").botMark,
-    ).toEqual({ chatId: "chat-bot-legacy", appearance: null });
+    ).toEqual({ taskId: TASK_ID, chatId: "chat-bot-legacy", appearance: null });
   });
 
   it("lists nothing when no task is open", () => {

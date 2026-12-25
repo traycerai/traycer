@@ -14,7 +14,12 @@
  * matches across a paragraph boundary.
  */
 import { findTextMatches } from "@traycer/protocol/common/find-text";
-import { RangeHighlighter } from "@/lib/find-engine/range-highlighter";
+import type { SearchablePage } from "@/components/epic-canvas/tile-find/page-find-adapter";
+import {
+  PAPER_HIGHLIGHT,
+  RangeHighlighter,
+} from "@/lib/find-engine/range-highlighter";
+import type { PageFindReport } from "@/lib/sandbox/page-find-prelude";
 
 /** Selector for the elements whose text is searched as one unit. */
 const BLOCK_SELECTOR = "p, td, th, li, h1, h2, h3, h4, h5, h6";
@@ -103,14 +108,14 @@ export class ShadowDocumentFindEngine {
   private readonly root: HTMLElement;
   private ranges: Range[] = [];
   private activeIndex = 0;
-  private readonly highlighter = new RangeHighlighter();
+  private readonly highlighter = new RangeHighlighter(PAPER_HIGHLIGHT);
 
   constructor(root: HTMLElement) {
     this.root = root;
   }
 
-  /** Re-scans the document for `query` (case-insensitive) and paints; returns the match count. */
-  search(query: string): number {
+  /** Re-scans the document for `query` and paints; returns the match count. */
+  search(query: string, matchCase: boolean): number {
     this.highlighter.clear();
     this.ranges = [];
     this.activeIndex = 0;
@@ -118,7 +123,7 @@ export class ShadowDocumentFindEngine {
 
     const { text, segments } = flattenText(this.root);
     if (segments.length === 0) return 0;
-    for (const match of findTextMatches(text, query, false)) {
+    for (const match of findTextMatches(text, query, matchCase)) {
       this.ranges.push(
         rangeFor(segments, match.offset, match.offset + match.length),
       );
@@ -162,4 +167,37 @@ export class ShadowDocumentFindEngine {
   private paint(): void {
     this.highlighter.paint(this.root, this.ranges, this.activeIndex);
   }
+}
+
+/** Has the engine answer the tile's find bar the way a served page does. */
+export function searchableShadowDocument(
+  engine: ShadowDocumentFindEngine,
+): SearchablePage {
+  let requestId = 0;
+  let report: ((position: PageFindReport) => void) | null = null;
+  return {
+    find: (command) => {
+      if (command.kind === "clear") {
+        engine.search("", false);
+        return;
+      }
+      if (command.kind === "search") {
+        requestId = command.requestId;
+        engine.search(command.query, command.matchCase);
+      } else if (command.direction === 1) {
+        engine.next();
+      } else {
+        engine.previous();
+      }
+      engine.scrollActiveIntoView();
+      const { current, total } = engine.result() ?? { current: 0, total: 0 };
+      report?.({ current, total, requestId, shownAt: null });
+    },
+    onFindReport: (listener) => {
+      report = listener;
+      return () => {
+        report = null;
+      };
+    },
+  };
 }

@@ -348,7 +348,7 @@ export function openBotListening(
   provider: ConnectorProviderId,
   opener: HTMLElement,
 ): void {
-  if (useBotSettingsDialogStore.getState().target !== null) return;
+  if (heldByAnother()) return;
   openBotView({
     taskId,
     botChatId,

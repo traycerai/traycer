@@ -14,6 +14,7 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import {
   coolAllEpics,
@@ -24,6 +25,7 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
   BotConnectorSettingsClientContext,
@@ -277,17 +279,17 @@ async function mountPage(role: "editor" | "viewer", initialPath: string) {
   );
 }
 
-/** Personal, where this computer's own status read fails. */
-async function mountPersonalPageWithUnreadComputer() {
+/** Personal, where this computer's own status is `status`. */
+async function mountPersonalPage(
+  status: () => Promise<EnvironmentStatusResponseV14>,
+) {
   return mountPageOver(
     personalPoolSource(),
     {
       ...handlers({ servers: () => [], hostServers: [] }),
       "environment.configuration.revision": () => ({ revision: "1" }),
       "environment.list": () => PERSONAL_ENVIRONMENTS,
-      "environment.status": () => {
-        throw new Error("status read failed");
-      },
+      "environment.status": status,
     },
     "/",
   );
@@ -502,6 +504,46 @@ describe("Webhook in Connectors", () => {
     );
     expect(opened.tabs).toHaveBeenCalledExactlyOnceWith({ epicId: TASK });
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  it("offers New bot only once this computer's status answers, and starts it here first", async () => {
+    openTask({ "Release bot": "host-a" });
+    const status = Promise.withResolvers<EnvironmentStatusResponseV14>();
+    const page = await mountPersonalPage(() => status.promise);
+    // A host that never offered its status counts as not moved to Personal.
+    negotiateMethods({
+      ...ALL_METHODS,
+      "environment.status": { major: 1, minor: 4 },
+    });
+    page.harness.cloudResponses.set(
+      "GET /api/v3/environments/env-personal/hosts",
+      (request) =>
+        hostsAnswer([{ hostId: "host-a", hostKind: "personal" }], request),
+    );
+    page.show();
+    await userEvent.click(await webhookTile());
+
+    const menu = await screen.findByRole("menu");
+    // The other computer's bot is there; only this computer is still unread.
+    await waitForOffer(() =>
+      expect(menuItemTexts()).toEqual(["Release bot", ""]),
+    );
+    expect(within(menu).getByTestId("muted-agent-spinner")).toBeTruthy();
+
+    await act(async () => {
+      status.resolve(environmentStatusFixture({}));
+      await status.promise;
+    });
+    await waitForOffer(() =>
+      expect(menuItemTexts()).toEqual(["Release bot", "New bot"]),
+    );
+    await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
+
+    expect(opened.newBot).toHaveBeenCalledExactlyOnceWith(
+      TASK,
+      "Add a webhook: ",
+      [WINDOW_HOST_ID, "host-a"],
+    );
   });
 
   it("offers no New bot without a computer in the directory, and No bots available with no bot either", async () => {
@@ -846,7 +888,9 @@ describe("Webhook in Connectors", () => {
     "says the hosts couldn't be loaded, and keeps the other bots, when this computer's status fails and the Personal list $list",
     async ({ listed }) => {
       openTask({ "Release bot": "host-a" });
-      const page = await mountPersonalPageWithUnreadComputer();
+      const page = await mountPersonalPage(() =>
+        Promise.reject(new Error("status read failed")),
+      );
       page.harness.cloudResponses.set(
         "GET /api/v3/environments/env-personal/hosts",
         (request) =>

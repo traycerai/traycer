@@ -168,7 +168,10 @@ export function EpicSurfaceSheets(props: {
           focus and reading order track what is on screen. Split panes each
           render an `EpicSurface`, so both follow the one global side. */}
       {sidebarSide === "right" ? null : sidebar}
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col md:overflow-clip md:bg-canvas">
+      <div
+        data-epic-content-pane
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col md:overflow-clip md:bg-canvas"
+      >
         {props.children}
       </div>
       {sidebarSide === "right" ? sidebar : null}

@@ -2,7 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
+import { useChatTileHostLabel } from "@/components/epic-canvas/renderers/use-chat-tile-host-label";
+import {
+  UNNAMED_HOST_LABEL,
+  type HostReachability,
+} from "@/hooks/agent/use-host-reachability";
+import { useChatOwnerAdmits } from "@/hooks/chats/use-chat-owner-admits";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-environment-list-on-focus";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import {
   authnAnswer,
   mountTeamPage,
@@ -328,5 +336,493 @@ describe("useEnvironmentListQuery - the account's teams", () => {
     expect(result.current.isFetching).toBe(false);
 
     expect(fixture.directoryReads()).toBe(2);
+  });
+});
+
+describe("useEnvironmentListQuery - error retry pause and recovery", () => {
+  function mountFailingListFixture() {
+    let reads = 0;
+    let allowed = false;
+    const bearerListeners = new Set<(bearerChanged: boolean) => void>();
+    const harness = mountTeamPage(poolSource("admin"), {});
+    const realProvider = harness.auth.getRequestContextProvider();
+    const originalOnBearerRotated =
+      realProvider.onBearerRotated.bind(realProvider);
+    realProvider.onBearerRotated = (
+      listener: (bearerChanged: boolean) => void,
+    ) => {
+      bearerListeners.add(listener);
+      const unsub = originalOnBearerRotated(listener);
+      return () => {
+        bearerListeners.delete(listener);
+        unsub();
+      };
+    };
+    harness.auth.currentAuthEra = () => ({
+      identity: viewer.current || null,
+      credentialGeneration: 1,
+    });
+    harness.auth.listEnvironments = () => {
+      reads += 1;
+      if (!allowed) return Promise.resolve({ kind: "unauthorized" as const });
+      return Promise.resolve({
+        kind: "ok" as const,
+        list: {
+          environments: [
+            {
+              environmentId: "env-mine",
+              ownerKind: "user" as const,
+              ownerId: "user-a",
+              roomId: "room-mine",
+              label: "Personal",
+            },
+          ],
+        },
+      });
+    };
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/me/settings-summary",
+      () =>
+        authnAnswer(200, {
+          version: 1,
+          summaries: [
+            {
+              environmentId: "env-mine",
+              effectiveRole: "owner",
+              hostCount: 1,
+              memberCount: null,
+            },
+          ],
+        }),
+    );
+    harness.queryClient.setDefaultOptions({
+      queries: { retry: false, staleTime: 60_000, gcTime: Infinity },
+      mutations: { retry: false },
+    });
+    const stopReask = subscribeSignInReadsReask({
+      auth: harness.auth,
+      queryClient: harness.queryClient,
+    });
+    return {
+      ...harness,
+      reads: () => reads,
+      allow: () => {
+        allowed = true;
+      },
+      deny: () => {
+        allowed = false;
+      },
+      moveSignIn: () => {
+        for (const listener of [...bearerListeners]) listener(true);
+      },
+      stopReask,
+    };
+  }
+
+  it("pauses mount retries for 30 s across 10 remounts and recovers when sign-in moves while open", async () => {
+    const fixture = mountFailingListFixture();
+    try {
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+
+      const first = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() => expect(first.result.current.isError).toBe(true));
+      const afterFirst = fixture.reads();
+      expect(afterFirst).toBe(1);
+
+      // 10 additional mounts within 30 s send zero extra reads.
+      for (let i = 0; i < 10; i += 1) {
+        const extra = renderHook(() => useEnvironmentListQuery(true), {
+          wrapper: fixture.Wrapper,
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        extra.unmount();
+      }
+      expect(fixture.reads()).toBe(afterFirst);
+
+      // When sign-in moves while mounted, the list recovers at once.
+      fixture.allow();
+      act(() => fixture.moveSignIn());
+      await waitFor(() =>
+        expect(first.result.current.data?.environments[0]?.environmentId).toBe(
+          "env-mine",
+        ),
+      );
+    } finally {
+      fixture.stopReask();
+    }
+  });
+
+  it("recovers immediately when sign-in moves while the list is closed and it reopens within 30 s", async () => {
+    const fixture = mountFailingListFixture();
+    try {
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+
+      const first = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() => expect(first.result.current.isError).toBe(true));
+      first.unmount();
+
+      fixture.allow();
+      act(() => fixture.moveSignIn());
+
+      const reopened = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() =>
+        expect(
+          reopened.result.current.data?.environments[0]?.environmentId,
+        ).toBe("env-mine"),
+      );
+    } finally {
+      fixture.stopReask();
+    }
+  });
+
+  it("recovers on manual Try again (refetch) and on window focus", async () => {
+    // 1. Manual refetch
+    {
+      const fixture = mountFailingListFixture();
+      try {
+        viewer.current = "user-a";
+        setSignedInViewer("user-a");
+
+        const mounted = renderHook(() => useEnvironmentListQuery(true), {
+          wrapper: fixture.Wrapper,
+        });
+        await waitFor(() => expect(mounted.result.current.isError).toBe(true));
+
+        fixture.allow();
+        await act(async () => {
+          await mounted.result.current.refetch();
+        });
+        await waitFor(() =>
+          expect(
+            mounted.result.current.data?.environments[0]?.environmentId,
+          ).toBe("env-mine"),
+        );
+      } finally {
+        fixture.stopReask();
+      }
+    }
+
+    // 2. Window focus re-read
+    {
+      const fixture = mountFailingListFixture();
+      try {
+        viewer.current = "user-a";
+        setSignedInViewer("user-a");
+
+        const mounted = renderHook(
+          () => {
+            useRereadEnvironmentListOnFocus(true);
+            return useEnvironmentListQuery(true);
+          },
+          { wrapper: fixture.Wrapper },
+        );
+        await waitFor(() => expect(mounted.result.current.isError).toBe(true));
+
+        fixture.allow();
+        act(() => {
+          window.dispatchEvent(new Event("focus"));
+        });
+        await waitFor(() =>
+          expect(
+            mounted.result.current.data?.environments[0]?.environmentId,
+          ).toBe("env-mine"),
+        );
+      } finally {
+        fixture.stopReask();
+      }
+    }
+  });
+
+  it("recovers on a later mount after 30 s when the server allows requests again without a sign-in move", async () => {
+    const nowSpy = vi.spyOn(Date, "now");
+    let now = 1_800_000_000_000;
+    nowSpy.mockImplementation(() => now);
+    const fixture = mountFailingListFixture();
+    try {
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+
+      const first = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() => expect(first.result.current.isError).toBe(true));
+      first.unmount();
+      expect(fixture.reads()).toBe(1);
+
+      // Before 30 s: remount does not retry.
+      fixture.allow();
+      now += 15_000;
+      const tooSoon = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(fixture.reads()).toBe(1);
+      tooSoon.unmount();
+
+      // Past 30 s: remount retries and recovers with no sign-in move.
+      now += 20_000;
+      const later = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() =>
+        expect(later.result.current.data?.environments[0]?.environmentId).toBe(
+          "env-mine",
+        ),
+      );
+      expect(fixture.reads()).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+      fixture.stopReask();
+    }
+  });
+
+  it("recovers within 30 s after sign-in moves even when a passive disabled reader stays mounted", async () => {
+    const fixture = mountFailingListFixture();
+    try {
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+
+      const passive = renderHook(() => useEnvironmentListQuery(false), {
+        wrapper: fixture.Wrapper,
+      });
+      const first = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() => expect(first.result.current.isError).toBe(true));
+      first.unmount();
+
+      fixture.allow();
+      act(() => fixture.moveSignIn());
+
+      const reopened = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() =>
+        expect(
+          reopened.result.current.data?.environments[0]?.environmentId,
+        ).toBe("env-mine"),
+      );
+      expect(passive.result.current.data?.environments[0]?.environmentId).toBe(
+        "env-mine",
+      );
+    } finally {
+      fixture.stopReask();
+    }
+  });
+
+  it("pauses mount retries for 30 s in personal mode across 10 remounts", async () => {
+    const fixture = mountFailingListFixture();
+    try {
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+
+      const first = renderHook(() => useEnvironmentListQuery("personal"), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() => expect(first.result.current.isError).toBe(true));
+      expect(fixture.reads()).toBe(1);
+
+      for (let i = 0; i < 10; i += 1) {
+        const extra = renderHook(() => useEnvironmentListQuery("personal"), {
+          wrapper: fixture.Wrapper,
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        extra.unmount();
+      }
+      expect(fixture.reads()).toBe(1);
+    } finally {
+      fixture.stopReask();
+    }
+  });
+
+  it("keeps enabled steady in useChatTileHostLabel across 10 reachability flaps after a failure", async () => {
+    const fixture = mountFailingListFixture();
+    try {
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+
+      const unreachable: HostReachability = {
+        status: "unreachable",
+        hostLabel: UNNAMED_HOST_LABEL,
+        unavailability: "offline",
+        basis: "directory",
+        hostKind: "unknown",
+      };
+      const reachable: HostReachability = {
+        status: "reachable",
+        hostLabel: "Laptop",
+        unavailability: null,
+        basis: "directory",
+        hostKind: "local",
+      };
+
+      const hook = renderHook(
+        ({ reachability }: { reachability: HostReachability }) =>
+          useChatTileHostLabel(reachability, "host-a"),
+        {
+          wrapper: fixture.Wrapper,
+          initialProps: { reachability: unreachable },
+        },
+      );
+      await waitFor(() => expect(fixture.reads()).toBe(1));
+      await waitFor(() =>
+        expect(
+          fixture.queryClient
+            .getQueryCache()
+            .findAll()
+            .some((q) => q.state.status === "error"),
+        ).toBe(true),
+      );
+
+      for (let i = 0; i < 10; i += 1) {
+        hook.rerender({ reachability: reachable });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        hook.rerender({ reachability: unreachable });
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(fixture.reads()).toBe(1);
+    } finally {
+      fixture.stopReask();
+    }
+  });
+
+  it("gives a team member the message box at once when a resting team chat is reopened within 30 s of a failed read", async () => {
+    const fixture = mountFailingListFixture();
+    let teamsAnswer = false;
+    fixture.auth.listEnvironments = () =>
+      Promise.resolve(
+        teamsAnswer
+          ? {
+              kind: "ok" as const,
+              list: {
+                environments: [
+                  {
+                    environmentId: "env-team-a",
+                    ownerKind: "organization" as const,
+                    ownerId: "team-a",
+                    roomId: "room-team-a",
+                    label: "Acme",
+                  },
+                ],
+              },
+            }
+          : { kind: "unauthorized" as const },
+      );
+    fixture.cloudResponses.set(
+      "GET /api/v3/environments/me/settings-summary",
+      () =>
+        authnAnswer(200, {
+          version: 1,
+          summaries: [
+            {
+              environmentId: "env-team-a",
+              effectiveRole: "editor",
+              hostCount: 1,
+              memberCount: null,
+            },
+          ],
+        }),
+    );
+    try {
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+      const openTile = () =>
+        renderHook(() => useChatOwnerAdmits("env-team-a", true), {
+          wrapper: fixture.Wrapper,
+        });
+
+      const first = openTile();
+      await waitFor(() =>
+        expect(
+          fixture.queryClient
+            .getQueryCache()
+            .findAll()
+            .some((q) => q.state.status === "error"),
+        ).toBe(true),
+      );
+      expect(first.result.current).toBe(false);
+      first.unmount();
+
+      teamsAnswer = true;
+      const reopened = openTile();
+      await waitFor(() => expect(reopened.result.current).toBe(true));
+    } finally {
+      fixture.stopReask();
+    }
+  });
+
+  it("pauses mount refetches for 30 s after a failed stale refetch while keeping cached data", async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const fixture = mountFailingListFixture();
+    try {
+      viewer.current = "user-a";
+      setSignedInViewer("user-a");
+      fixture.allow();
+
+      const first = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() =>
+        expect(first.result.current.data?.environments.length).toBe(1),
+      );
+      expect(fixture.reads()).toBe(1);
+      first.unmount();
+
+      // Advance past the 60 s staleTime so the next mount refetches and fails.
+      now += 61_000;
+      fixture.deny();
+      const staleFail = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() => expect(staleFail.result.current.isError).toBe(true));
+      expect(fixture.reads()).toBe(2);
+      expect(staleFail.result.current.data?.environments.length).toBe(1);
+      staleFail.unmount();
+
+      // Remounting within 30 s must not fire extra requests despite stale data.
+      now += 10_000;
+      for (let i = 0; i < 5; i += 1) {
+        const extra = renderHook(() => useEnvironmentListQuery(true), {
+          wrapper: fixture.Wrapper,
+        });
+        await act(async () => {
+          await Promise.resolve();
+        });
+        extra.unmount();
+      }
+      expect(fixture.reads()).toBe(2);
+
+      // Once 30 s pass and the server recovers, a later mount reads afresh.
+      now += 21_000;
+      fixture.allow();
+      const recovered = renderHook(() => useEnvironmentListQuery(true), {
+        wrapper: fixture.Wrapper,
+      });
+      await waitFor(() => expect(recovered.result.current.isError).toBe(false));
+      expect(fixture.reads()).toBe(3);
+      recovered.unmount();
+    } finally {
+      nowSpy.mockRestore();
+      fixture.stopReask();
+    }
   });
 });

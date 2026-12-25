@@ -22,6 +22,7 @@ import {
   openBotListening,
   openBotSettings,
   openBotTeamsList,
+  setBotSettingsAside,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
@@ -123,6 +124,20 @@ describe("opening a bot's listening", () => {
     expect(useBotSettingsDialogStore.getState().target?.listening).toBe(
       undefined,
     );
+  });
+
+  it("waits for a window that is aside, and keeps what it hears for the next window", () => {
+    openBotSettings(EPIC_ID, BOT_ID, null, null);
+    const opening = useBotSettingsDialogStore.getState().target?.opening;
+    if (opening === undefined) throw new Error("expected an open window");
+    setBotSettingsAside(opening, true);
+
+    openBotListening(EPIC_ID, "other-bot", "slack", document.body);
+
+    expect(useBotSettingsDialogStore.getState().waiting).toMatchObject({
+      botChatId: "other-bot",
+      listening: "slack",
+    });
   });
 });
 

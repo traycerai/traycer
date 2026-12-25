@@ -651,6 +651,7 @@ const SCOPE = {
   computerOutOfReach: false,
   hostVersion: null,
   client: null,
+  imageWaitsFor: null,
 };
 
 function Conversation(): ReactNode {

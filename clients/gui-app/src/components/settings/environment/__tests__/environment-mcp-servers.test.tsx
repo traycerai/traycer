@@ -340,6 +340,55 @@ describe("The MCP servers page", () => {
     ).toBeNull();
   });
 
+  it("keeps bots, open list and focus through a held re-read, then says a failure", async () => {
+    const client = new ChangingUsageClient();
+    const { harness } = mountLinearBots(client);
+    await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
+    const edit = screen.getByRole("button", { name: "Edit Linear bot" });
+    const list = edit.closest("section");
+    if (list === null) throw new Error("the connector list is not drawn");
+    await waitFor(() => expect(list.hasAttribute("data-settled")).toBe(true));
+    edit.focus();
+    const before = client.requests.length;
+    client.held = "env-a";
+    client.answer = "unreadable";
+    const seen: boolean[] = [];
+    const watch = new MutationObserver(() =>
+      seen.push(list.hasAttribute("data-settled")),
+    );
+    watch.observe(list, { attributes: true });
+    let done: Promise<void> = Promise.resolve();
+    try {
+      act(() => {
+        done = harness.queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(client.requests.length).toBe(before + 1));
+      await act(() => Promise.resolve());
+      expect(
+        screen
+          .getByRole("button", { name: "1 bot" })
+          .getAttribute("aria-expanded"),
+      ).toBe("true");
+      expect(screen.getByRole("button", { name: "Edit Linear bot" })).toBe(
+        edit,
+      );
+      expect(document.activeElement).toBe(edit);
+      expect(screen.queryByText("Unknown")).toBeNull();
+      client.gate.resolve();
+      await act(() => done);
+      expect(await screen.findByText("Unknown")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "1 bot" })).toBeNull();
+      await waitFor(() =>
+        expect(list.contains(document.activeElement)).toBe(true),
+      );
+      expect(seen).toContain(false);
+      expect(list.hasAttribute("data-settled")).toBe(true);
+    } finally {
+      client.gate.resolve();
+      watch.disconnect();
+    }
+  });
+
   it("shows none of one environment's bots after switching to another", async () => {
     const client = new ChangingUsageClient();
     client.held = "env-personal";
@@ -894,7 +943,9 @@ describe("The MCP servers page", () => {
       },
     ]);
     expect(standingOf(connectorNamed("github"))).toBe("github.invalid");
-    expect(offeredBy(connectorNamed("github"))).toContain("Turn off");
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed("github"))).toContain("Turn off"),
+    );
     expect(toast.error).not.toHaveBeenCalled();
   });
 

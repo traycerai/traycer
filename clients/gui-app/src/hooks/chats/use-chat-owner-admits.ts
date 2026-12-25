@@ -11,7 +11,9 @@ export function useChatOwnerAdmits(
   enabled: boolean,
 ): boolean {
   const viewer = useAuthStore((state) => state.profile?.userId ?? null);
-  const teams = useEnvironmentListQuery(enabled).data?.environments;
+  // The message box waits for this answer, so a reopened chat reads at once.
+  const teams = useEnvironmentListQuery(enabled ? "at-once" : false).data
+    ?.environments;
   if (viewer === null || ownerUserId === undefined) return false;
   return (
     ownerUserId === viewer ||
