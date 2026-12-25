@@ -108,15 +108,16 @@ function TelegramBotPicker(
     readonly children: ReactElement;
   },
 ): ReactNode {
-  const { telegram } = props;
+  const { held, telegram } = props;
   const [asked, setAsked] = useState(false);
-  const open = asked && !props.held;
+  if (asked && held) setAsked(false);
+  const open = asked && !held;
   const editable = useEditableBots(props.environmentId, open);
   return (
     <AddToBotPicker
       title={NAME}
       open={open}
-      onOpenChange={setAsked}
+      onOpenChange={(next) => setAsked(next && !held)}
       bots={botsToAdd(editable, telegram.read)}
       onPick={(bot) => {
         props.onPicked?.();
@@ -135,10 +136,11 @@ function botsToAdd(
   inTelegram: UseQueryResult<TelegramBotsResponse>,
 ): PickableBots {
   const taken = new Set(inTelegram.data?.taken.map(telegramBotKey));
+  const all = editable.data ?? [];
   const bots =
     inTelegram.data === undefined
       ? []
-      : (editable.data ?? []).filter((bot) => !taken.has(telegramBotKey(bot)));
+      : all.filter((bot) => !taken.has(telegramBotKey(bot)));
   if (bots.length > 0) return { kind: "ready", bots };
   const failed = [editable, inTelegram].filter(({ isError }) => isError);
   if (
@@ -148,7 +150,10 @@ function botsToAdd(
     failed.some(({ isFetching }) => isFetching)
   )
     return { kind: "loading" };
-  if (failed.length === 0) return { kind: "ready", bots };
+  if (failed.length === 0)
+    return all.length > 0
+      ? { kind: "ready", bots, empty: `All your bots are in ${NAME}.` }
+      : { kind: "ready", bots };
   return {
     kind: "failed",
     retry: () => {
@@ -170,24 +175,35 @@ function TelegramSetupRow(props: {
     canEdit: true,
   });
   const press = useTelegramCodePress(telegram);
-  const { standing, unread } = telegram;
-  const opened = useRef(!setup.picked);
-  const followed = useRef<TelegramStanding["kind"] | null>(null);
-  const follow = useEffectEvent((kind: TelegramStanding["kind"]): void => {
-    if (followed.current === kind) return;
-    followed.current = kind;
-    // A bot that was made already is finished, not made again.
-    const opens = !opened.current && telegram.canEdit && kind !== "unfinished";
-    opened.current = true;
-    if (kind === "connected") props.onConnected();
-    else if (opens) press.press(false);
-    else if (kind === "none") onOver();
-  });
+  const { isFetchedAfterMount, unread } = telegram;
+  const standing = isFetchedAfterMount ? telegram.standing : null;
+  const out = telegram.claiming || telegram.busy;
+  const opened = useRef(false);
+  const connected = useRef(false);
+  const follow = useEffectEvent(
+    (kind: TelegramStanding["kind"], stillOut: boolean): void => {
+      if (kind === "connected") {
+        if (!connected.current) {
+          connected.current = true;
+          props.onConnected();
+        }
+        return;
+      }
+      if (!opened.current) {
+        opened.current = true;
+        // A bot that was made already is finished, not made again.
+        if (telegram.canEdit && kind !== "unfinished") press.press(false);
+        else if (kind === "none" && !stillOut) onOver();
+        return;
+      }
+      if (kind === "none" && !stillOut) onOver();
+    },
+  );
   const kind = standing?.kind ?? null;
   useEffect(() => {
-    if (kind !== null) follow(kind);
-  }, [kind]);
-  const { line, tone } = setupLine(telegram, setup.botName);
+    if (kind !== null) follow(kind, out);
+  }, [kind, out]);
+  const { line, tone } = setupLine(standing, unread, setup.botName);
   return (
     <ConnectorRowHead
       name={NAME}
@@ -234,7 +250,8 @@ function TelegramSetupRow(props: {
 }
 
 function setupLine(
-  { standing, unread }: BotTelegram,
+  standing: TelegramStanding | null,
+  unread: BotTelegram["unread"],
   botName: string,
 ): { readonly line: string; readonly tone: ConnectorTone } {
   if (unread !== null)

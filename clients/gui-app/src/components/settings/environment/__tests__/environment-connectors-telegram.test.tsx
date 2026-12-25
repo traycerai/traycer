@@ -1,7 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
@@ -23,6 +23,7 @@ import { negotiateMethods } from "./mcp-skills-test-support";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
 import {
   CONNECTOR_SERVICES_PATH,
+  EMPTY_ACTION_SNAPSHOT,
   MCP_SERVERS_PATH,
 } from "./environment-connectors-support";
 import {
@@ -70,9 +71,30 @@ const WAITING: TelegramState = {
   startedByMe: true,
   startedByName: "Sam",
 };
+const OTHER: TelegramState = {
+  ...WAITING,
+  setupId: "0b6f7c1e-5b0e-4f0a-9d53-6a1f2c3d4e5f",
+  startedByMe: false,
+  startedByName: "Robin",
+};
+const UNFINISHED: TelegramState = {
+  kind: "unfinished",
+  setupId: TELEGRAM_SETUP_ID,
+  username: "triage_bot",
+};
 const SCAN = "Scan to create your Telegram bot";
+const INITIAL_WIDTH = window.innerWidth;
+
+afterEach(() => {
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    writable: true,
+    value: INITIAL_WIDTH,
+  });
+});
 
 interface TelegramServerState {
+  editableBots: readonly ConnectorEditableBot[];
   readonly states: Map<string, TelegramState>;
   /** Bots whose own read says this person may not change them. */
   readonly lockedChats: Set<string>;
@@ -84,6 +106,10 @@ interface TelegramServerState {
   listFailure: "not_found" | "unavailable" | null;
   /** Holds each `bots.telegram` answer until it settles. */
   listGate: Promise<void> | null;
+  cancelFails: boolean;
+  dismissFails: boolean;
+  claimGate: Promise<void> | null;
+  cancelGate: Promise<void> | null;
   readonly requests: BotConnectorSettingsRequest[];
 }
 
@@ -98,16 +124,25 @@ interface TelegramServer extends TelegramServerState {
 /** One Telegram state per bot, which every Telegram read and write goes by. */
 function telegramServer(): TelegramServer {
   const server: TelegramServerState = {
+    editableBots: BOTS,
     states: new Map(),
     lockedChats: new Set(),
     unreadableChats: new Set(),
     staleWaiting: [],
     listFailure: null,
     listGate: null,
+    cancelFails: false,
+    dismissFails: false,
+    claimGate: null,
+    cancelGate: null,
     requests: [],
   };
   const stateOf = (chatId: string): TelegramState =>
     server.states.get(chatId) ?? { kind: "none" };
+  const setupOf = (chatId: string): string => {
+    const state = stateOf(chatId);
+    return state.kind === "waiting" ? state.setupId : TELEGRAM_SETUP_ID;
+  };
   const list = (): BotConnectorSettingsResult => {
     if (server.listFailure !== null) return { kind: server.listFailure };
     const waiting = BOTS.filter(
@@ -127,7 +162,7 @@ function telegramServer(): TelegramServer {
           waiting: waiting.map((bot) => ({
             bot: keyOf(bot),
             botName: bot.title,
-            setupId: TELEGRAM_SETUP_ID,
+            setupId: setupOf(bot.botChatId),
           })),
           taken: connected.map(keyOf),
         },
@@ -139,7 +174,10 @@ function telegramServer(): TelegramServer {
   ): BotConnectorSettingsResult => {
     switch (request.op) {
       case "bots.list":
-        return { kind: "ok", answer: { op: request.op, bots: BOTS } };
+        return {
+          kind: "ok",
+          answer: { op: request.op, bots: [...server.editableBots] },
+        };
       case "telegram.get": {
         const chatId = request.bot.botChatId;
         if (server.unreadableChats.has(chatId)) return { kind: "unavailable" };
@@ -170,7 +208,14 @@ function telegramServer(): TelegramServer {
         };
       }
       case "telegram.cancel":
+        if (server.cancelFails) return { kind: "unavailable" };
+        server.states.delete(request.write.botChatId);
+        return {
+          kind: "ok",
+          answer: { op: request.op, state: { kind: "none" } },
+        };
       case "telegram.dismiss":
+        if (server.dismissFails) return { kind: "unavailable" };
         server.states.delete(request.write.botChatId);
         return {
           kind: "ok",
@@ -186,6 +231,15 @@ function telegramServer(): TelegramServer {
     subscribe: () => () => undefined,
     send: async (request) => {
       server.requests.push(request);
+      if (request.op === "telegram.claim") {
+        const made = answer(request);
+        await server.claimGate;
+        return made;
+      }
+      if (request.op === "telegram.cancel") {
+        await server.cancelGate;
+        return answer(request);
+      }
       if (request.op !== "bots.telegram") return answer(request);
       await server.listGate;
       return list();
@@ -224,8 +278,8 @@ function mountPage(server: TelegramServer, role: "editor" | "viewer"): Page {
   const defaults = harness.queryClient.getDefaultOptions();
   harness.queryClient.setDefaultOptions({
     ...defaults,
-    // A read that is tried again is tried at once.
-    queries: { ...defaults.queries, retryDelay: 0 },
+    // A read that is tried again is tried at once, while answers live 5 minutes as in the app.
+    queries: { ...defaults.queries, retryDelay: 0, gcTime: 5 * 60_000 },
   });
   render(
     <BotConnectorSettingsClientContext value={server.client}>
@@ -352,11 +406,11 @@ describe("Telegram in the list of connectors", () => {
     expect(server.sent("telegram.claim")).toHaveLength(1);
   });
 
-  it("counts its bots, and offers to add only the others", async () => {
+  it("counts its bots, offers only the others, and says when all or none can be added", async () => {
     const server = telegramServer();
     server.states.set(BUILD.botChatId, telegramConnected({}));
     server.states.set(RELEASE.botChatId, telegramConnected({}));
-    await openPage(server, "editor");
+    const page = await openPage(server, "editor");
 
     expect(telegramLine()).toBe("Connected · 2 bots");
     await userEvent.click(screen.getByRole("button", { name: "Add a bot" }));
@@ -364,6 +418,26 @@ describe("Telegram in the list of connectors", () => {
     const menu = screen.getByRole("menu", { name: "Telegram" });
     await within(menu).findByRole("menuitem", { name: /Docs bot/u });
     expect(within(menu).getAllByRole("menuitem")).toHaveLength(1);
+
+    await userEvent.keyboard("{Escape}");
+    server.states.set(DOCS.botChatId, telegramConnected({}));
+    await page.reread("telegram-bots");
+    await settled(page.harness);
+    await userEvent.click(screen.getByRole("button", { name: "Add a bot" }));
+    expect(
+      await within(screen.getByRole("menu", { name: "Telegram" })).findByText(
+        "All your bots are in Telegram.",
+      ),
+    ).toBeTruthy();
+
+    await userEvent.keyboard("{Escape}");
+    server.editableBots = [];
+    await userEvent.click(screen.getByRole("button", { name: "Add a bot" }));
+    expect(
+      await within(screen.getByRole("menu", { name: "Telegram" })).findByText(
+        "No bots you can edit.",
+      ),
+    ).toBeTruthy();
   });
 
   it.each([
@@ -406,29 +480,227 @@ describe("Telegram in the list of connectors", () => {
     },
   );
 
-  it("shows a bot already waiting, and drops one this person may not see", async () => {
+  it("ignores setups started elsewhere and keeps its count and Add a bot", async () => {
     const server = telegramServer();
-    server.states.set(BUILD.botChatId, WAITING);
+    server.states.set(BUILD.botChatId, OTHER);
     const page = await openPage(server, "editor");
 
-    expect(telegramLine()).toBe("Waiting for Telegram · Build bot");
-    expect(
-      await screen.findByRole("button", { name: "Having trouble?" }),
-    ).toBeTruthy();
-    await settled(page.harness);
-    expect(screen.queryByText(SCAN)).toBeNull();
-    expect(server.sent("telegram.claim")).toEqual([]);
+    expect(isTile(connectorNamed("Telegram"))).toBe(true);
+    expect(server.sent("telegram.get")).toEqual([]);
 
-    server.lockedChats.add(BUILD.botChatId);
-    server.states.delete(BUILD.botChatId);
-    server.staleWaiting = [BUILD];
-    await page.reread("telegram");
-
-    await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
+    server.states.set(RELEASE.botChatId, telegramConnected({}));
     await page.reread("telegram-bots");
     await settled(page.harness);
-    expect(isTile(connectorNamed("Telegram"))).toBe(true);
+
+    expect(telegramLine()).toBe("Connected · 1 bot");
+    expect(
+      within(connectorNamed("Telegram")).getByRole("button", {
+        name: "Add a bot",
+      }),
+    ).toBeTruthy();
+    expect(server.sent("telegram.get")).toEqual([]);
+  });
+
+  it("waits for a fresh read after this window cached none, instead of acting on the remembered answer", async () => {
+    const server = telegramServer();
+    server.lockedChats.add(BUILD.botChatId);
+    const page = await openPage(server, "editor");
+
+    // First pick reads none with canEdit: false, dropping the row and caching none for 5 minutes.
+    await pickFrom(telegramTile(), /Build bot/u);
+    await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
+    await settled(page.harness);
     expect(server.sent("telegram.claim")).toEqual([]);
+
+    // The bot becomes editable and unfinished elsewhere; picking it must not drop the row or claim.
+    server.lockedChats.clear();
+    server.states.set(BUILD.botChatId, UNFINISHED);
+    await pickFrom(telegramTile(), /Build bot/u);
+    expect(await screen.findByRole("button", { name: "Finish" })).toBeTruthy();
+    await settled(page.harness);
+    expect(server.sent("telegram.claim")).toEqual([]);
+
+    // Dismissing returns to none in cache; if it becomes unfinished again elsewhere, picking still shows Finish.
+    await userEvent.click(
+      within(connectorNamed("Telegram")).getByRole("button", {
+        name: "Dismiss",
+      }),
+    );
+    await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
+    server.states.set(BUILD.botChatId, UNFINISHED);
+    await pickFrom(telegramTile(), /Build bot/u);
+    expect(await screen.findByRole("button", { name: "Finish" })).toBeTruthy();
+    await settled(page.harness);
+    expect(server.sent("telegram.claim")).toEqual([]);
+  });
+
+  it("opens a code when a bot removed elsewhere is picked again", async () => {
+    const server = telegramServer();
+    const page = await openPage(server, "editor");
+    await pickFrom(telegramTile(), /Build bot/u);
+    await screen.findByText(SCAN);
+    server.states.set(BUILD.botChatId, telegramConnected({}));
+    await page.reread("telegram");
+    await waitFor(() => expect(telegramLine()).toBe("Connected · 1 bot"));
+
+    server.states.delete(BUILD.botChatId);
+    await page.reread("telegram-bots");
+    await settled(page.harness);
+    const claims = server.sent("telegram.claim").length;
+
+    await pickFrom(telegramTile(), /Build bot/u);
+    expect(await screen.findByText(SCAN)).toBeTruthy();
+    await settled(page.harness);
+    expect(server.sent("telegram.claim")).toHaveLength(claims + 1);
+  });
+
+  it("keeps the row to try again when Cancel fails, and waits until Cancel settles", async () => {
+    const server = telegramServer();
+    const page = await openPage(server, "editor");
+    await pickFrom(telegramTile(), /Build bot/u);
+    await screen.findByText(SCAN);
+
+    server.cancelFails = true;
+    await pressCancel();
+    await settled(page.harness);
+    await page.reread("telegram-bots");
+    await settled(page.harness);
+
+    expect(server.sent("telegram.cancel")).toHaveLength(1);
+    expect(telegramLine()).toBe("Waiting for Telegram · Build bot");
+
+    const gate = Promise.withResolvers<undefined>();
+    server.cancelFails = false;
+    server.cancelGate = gate.promise;
+    await pressCancel();
+    await waitFor(() => expect(server.sent("telegram.cancel")).toHaveLength(2));
+    expect(isTile(connectorNamed("Telegram"))).toBe(false);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
+  });
+
+  it("holds the row until a cancelled claim ends its setup, so the next pick keeps its new code", async () => {
+    const server = telegramServer();
+    const page = await openPage(server, "editor");
+    const gate = Promise.withResolvers<undefined>();
+    server.claimGate = gate.promise;
+
+    await pickFrom(telegramTile(), /Build bot/u);
+    await waitFor(() => expect(server.sent("telegram.claim")).toHaveLength(1));
+    await pressCancel();
+    expect(isTile(connectorNamed("Telegram"))).toBe(false);
+
+    server.claimGate = null;
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() => expect(server.sent("telegram.cancel")).toHaveLength(1));
+    await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
+
+    await pickFrom(telegramTile(), /Build bot/u);
+    expect(await screen.findByText(SCAN)).toBeTruthy();
+    await page.reread("telegram");
+    await settled(page.harness);
+    expect(screen.queryByText(SCAN)).not.toBeNull();
+  });
+
+  it("reads the Telegram list again when the person comes back to the window", async () => {
+    const server = telegramServer();
+    const page = await openPage(server, "editor");
+    const initialReads = server.sent("bots.telegram").length;
+    server.states.set(BUILD.botChatId, telegramConnected({}));
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await settled(page.harness);
+
+    expect(server.sent("bots.telegram").length).toBeGreaterThan(initialReads);
+    expect(telegramLine()).toBe("Connected · 1 bot");
+  });
+
+  it("ignores a press while the list is held, without opening the picker once released", async () => {
+    const server = telegramServer();
+    const page = mountPage(server, "editor");
+    page.harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          defaultSlackDisconnectedService(),
+          {
+            catalogueId: "hugging-face",
+            tools: { status: "disconnected", serverId: null },
+            events: null,
+            actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    }));
+    await searchDrawn(page.harness);
+    await settled(page.harness);
+
+    const hold = Promise.withResolvers<undefined>();
+    const reached = Promise.withResolvers<undefined>();
+    page.harness.cloudResponses.set(`POST ${MCP_SERVERS_PATH}`, async () => {
+      reached.resolve(undefined);
+      await hold.promise;
+      return { status: 503, text: "{}" };
+    });
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Connect Hugging Face" }),
+    );
+    await reached.promise;
+    await waitFor(() =>
+      expect(telegramTile().getAttribute("aria-disabled")).toBe("true"),
+    );
+
+    await userEvent.click(telegramTile());
+    expect(screen.queryByRole("menu", { name: "Telegram" })).toBeNull();
+
+    await act(async () => {
+      hold.resolve(undefined);
+      await hold.promise;
+    });
+    await waitFor(() =>
+      expect(telegramTile().getAttribute("aria-disabled")).toBeNull(),
+    );
+    await settled(page.harness);
+    expect(screen.queryByRole("menu", { name: "Telegram" })).toBeNull();
+    expect(server.sent("bots.list")).toEqual([]);
+  });
+
+  it("opens a sheet on a phone to pick a bot or show that all bots are in Telegram", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 390,
+    });
+    const server = telegramServer();
+    server.editableBots = [BUILD];
+    const page = await openPage(server, "editor");
+
+    await userEvent.click(telegramTile());
+    const sheet = await screen.findByRole("dialog", { name: "Telegram" });
+    await userEvent.click(
+      await within(sheet).findByRole("button", { name: /Build bot/u }),
+    );
+
+    expect(await screen.findByText(SCAN)).toBeTruthy();
+    server.states.set(BUILD.botChatId, telegramConnected({}));
+    await page.reread("telegram");
+    await waitFor(() => expect(telegramLine()).toBe("Connected · 1 bot"));
+
+    await userEvent.click(screen.getByRole("button", { name: "Add a bot" }));
+    const emptySheet = await screen.findByRole("dialog", { name: "Telegram" });
+    expect(
+      await within(emptySheet).findByText("All your bots are in Telegram."),
+    ).toBeTruthy();
   });
 
   async function pickUnreadable() {
@@ -465,13 +737,9 @@ describe("Telegram in the list of connectors", () => {
     expect(server.sent("telegram.claim")).toEqual([]);
   });
 
-  it("asks to finish a bot that was made already, and claims nothing", async () => {
+  it("asks to finish a bot that was made already, claims nothing, and keeps the row if Dismiss fails", async () => {
     const server = telegramServer();
-    server.states.set(BUILD.botChatId, {
-      kind: "unfinished",
-      setupId: TELEGRAM_SETUP_ID,
-      username: "triage_bot",
-    });
+    server.states.set(BUILD.botChatId, UNFINISHED);
     const page = await openPage(server, "editor");
 
     await pickFrom(telegramTile(), /Build bot/u);
@@ -480,6 +748,15 @@ describe("Telegram in the list of connectors", () => {
     await settled(page.harness);
     expect(server.sent("telegram.claim")).toEqual([]);
     expect(screen.queryByText(SCAN)).toBeNull();
+
+    server.dismissFails = true;
+    await userEvent.click(
+      within(connectorNamed("Telegram")).getByRole("button", {
+        name: "Dismiss",
+      }),
+    );
+    await settled(page.harness);
+    expect(await screen.findByRole("button", { name: "Finish" })).toBeTruthy();
   });
 
   it("is left out on a server that has no Telegram for bots", async () => {

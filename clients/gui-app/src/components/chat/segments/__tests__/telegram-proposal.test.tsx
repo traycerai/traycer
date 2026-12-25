@@ -392,6 +392,24 @@ describe("a bot's request to be added to Telegram", () => {
     },
   );
 
+  it("keeps the request open when dismissing a server setup fails", async () => {
+    const server = createServer({
+      telegram: telegramRead({ kind: "ran_out", setupId: TELEGRAM_SETUP_ID }),
+      telegramWriteFailure: { kind: "unavailable" },
+    });
+    const queryClient = renderCard(server, BOTS_OWN);
+    await screen.findByText("The code ran out.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.dismiss")).toHaveLength(1),
+    );
+    await settled(queryClient);
+    expect(await screen.findByText("The code ran out.")).toBeTruthy();
+    expect(dismissals).toEqual([]);
+  });
+
   it.each([
     [
       "Telegram allows no more bots",

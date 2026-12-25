@@ -5,6 +5,7 @@ import {
   useQueryClient,
   type QueryClient,
   type QueryFilters,
+  type QueryKey,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -405,14 +406,46 @@ function dismissalOf(
   return null;
 }
 
+/** Whether a read made since this hook mounted has answered for `stamp`. */
+function useFetchedAfterMount(args: {
+  readonly queryClient: QueryClient;
+  readonly queryKey: QueryKey;
+  readonly stamp: string;
+  readonly offered: boolean;
+  readonly read: UseQueryResult<TelegramChannelResponse>;
+}): boolean {
+  const { queryClient, queryKey, stamp, offered, read } = args;
+  const updates =
+    queryClient.getQueryState<TelegramChannelResponse>(queryKey)
+      ?.dataUpdateCount ?? 0;
+  const [mounted, setMounted] = useState(() => ({ stamp, updates }));
+  if (mounted.stamp !== stamp) setMounted({ stamp, updates });
+  return (
+    offered &&
+    (read.isFetchedAfterMount || read.dataUpdatedAt > 0) &&
+    mounted.stamp === stamp &&
+    updates > mounted.updates
+  );
+}
+
+/** A claim still out, with nothing on screen for it, keeps the presses off. */
+function isTelegramBusy(
+  holder: string | null,
+  claimsOut: number,
+  idle: boolean,
+): boolean {
+  return holder !== null || (claimsOut > 0 && idle);
+}
+
 /** The first read when it failed, and its Retry, which keeps its place. */
 function useUnreadTelegram(
   read: UseQueryResult<TelegramChannelResponse>,
   offered: boolean,
+  answered: boolean,
 ): BotTelegram["unread"] {
   const [retrying, setRetrying] = useState(false);
   const failed = read.isError && isBotConnectorOutage(read.error);
-  if (!offered || read.data !== undefined || !(retrying || failed)) return null;
+  if (!offered || answered || !(retrying || failed)) return null;
   return {
     fetching: retrying,
     retry: () => {
@@ -442,6 +475,8 @@ interface ClaimPress {
 export interface BotTelegram {
   /** Null until the first read answers, and where Telegram isn't offered. */
   readonly standing: TelegramStanding | null;
+  /** A read made since this hook mounted has answered. */
+  readonly isFetchedAfterMount: boolean;
   /** The first read failed; null while it hasn't, and for a refusal. */
   readonly unread: {
     readonly fetching: boolean;
@@ -471,6 +506,8 @@ export interface BotTelegram {
   readonly cancel: () => void;
   readonly finish: () => void;
   readonly dismiss: () => void;
+  /** `dismiss`, running `onDone` once the setup is dismissed. */
+  readonly dismissWith: (onDone: () => void) => void;
   readonly setEnabled: (enabled: boolean) => void;
   readonly enableGroups: () => void;
   readonly remove: () => void;
@@ -487,17 +524,26 @@ export function useBotTelegram(args: {
 }): BotTelegram {
   const { bot, offered } = args;
   const viewer = useBotConnectorViewer();
+  const queryKey = botConnectorQueryKeys.telegram(viewer, bot);
   // Another bot or viewer starts clean.
-  const stamp = hashAppQueryKey(botConnectorQueryKeys.telegram(viewer, bot));
+  const stamp = hashAppQueryKey(queryKey);
   const queryClient = useQueryClient();
   const slot = useWriteSlot<"finish" | "other">();
   const read = useBotTelegramQuery(bot, offered, slot.holder !== null);
+  const isFetchedAfterMount = useFetchedAfterMount({
+    queryClient,
+    queryKey,
+    stamp,
+    offered,
+    read,
+  });
   const claims = useTelegramClaimMutation(bot);
   const writes = useTelegramWriteMutation(bot);
   const [held, setHeld] = useState<{
     readonly stamp: string;
     readonly step: TelegramStep;
   } | null>(null);
+  const [claimsOut, setClaimsOut] = useState(0);
   const claiming = useRef<ClaimPress | null>(null);
   /** Settles once the write that is out has answered. */
   const out = useRef<Promise<void> | null>(null);
@@ -506,7 +552,7 @@ export function useBotTelegram(args: {
     readonly run: () => void;
   } | null>(null);
   const [removingQueued, setRemovingQueued] = useState<string | null>(null);
-  const unread = useUnreadTelegram(read, offered);
+  const unread = useUnreadTelegram(read, offered, isFetchedAfterMount);
 
   const answer = offered ? read.data : undefined;
   const canEdit = args.canEdit && answer?.canEdit === true;
@@ -588,6 +634,7 @@ export function useBotTelegram(args: {
       done: before?.done ?? null,
     };
     claiming.current = press;
+    setClaimsOut((count) => count + 1);
     if (meanwhile !== null) hold(meanwhile);
     return takeCode(press, overLimit)
       .catch((error: unknown) => {
@@ -597,6 +644,7 @@ export function useBotTelegram(args: {
         return null;
       })
       .finally(() => {
+        setClaimsOut((count) => count - 1);
         if (claiming.current === press) claiming.current = null;
         if (!mayWrite()) settle(null);
       });
@@ -609,8 +657,9 @@ export function useBotTelegram(args: {
     readonly failed: string;
     readonly request: TelegramWrite;
     readonly captured: PressedTelegramWrite | null;
+    readonly onDone: (() => void) | null;
   }): void => {
-    const { kind, next, failed, request, captured } = args;
+    const { kind, next, failed, request, captured, onDone } = args;
     // Remove was confirmed, and may have waited until the editor had closed.
     if (request.op !== "telegram.remove" && !mayWrite()) return;
     const pressed =
@@ -620,22 +669,28 @@ export function useBotTelegram(args: {
     const release = slot.take(kind);
     if (release === null) return;
     const scope = scopeOf(pressed);
-    const queryKey = botConnectorQueryKeys.telegram(scope, pressed.bot);
+    const pressedKey = botConnectorQueryKeys.telegram(scope, pressed.bot);
     const before =
-      pressed.queryClient.getQueryState<TelegramChannelResponse>(queryKey);
+      pressed.queryClient.getQueryState<TelegramChannelResponse>(pressedKey);
     settle(null);
-    void pressed.queryClient.cancelQueries({ queryKey, exact: true });
-    pressed.queryClient.setQueryData<TelegramChannelResponse>(queryKey, next);
+    void pressed.queryClient.cancelQueries({
+      queryKey: pressedKey,
+      exact: true,
+    });
+    pressed.queryClient.setQueryData<TelegramChannelResponse>(pressedKey, next);
     out.current = writes
       .mutateAsync({
         request,
         pressed: () => pressed,
         skipTelegramRefresh: () => queuedRemove.current !== null,
       })
+      .then(() => {
+        onDone?.();
+      })
       .catch((error: unknown) => {
         // As old as it was, so that the code it stood for still counts.
         pressed.queryClient.setQueryData<TelegramChannelResponse>(
-          queryKey,
+          pressedKey,
           before?.data,
           { updatedAt: before?.dataUpdatedAt },
         );
@@ -664,6 +719,7 @@ export function useBotTelegram(args: {
     request: TelegramWrite,
     failed: string,
     captured: PressedTelegramWrite | null,
+    onDone: (() => void) | null,
   ): void =>
     act({
       kind: "other",
@@ -671,16 +727,27 @@ export function useBotTelegram(args: {
       failed,
       request,
       captured,
+      onDone,
     });
+
+  const dismissSetup = (onDone: (() => void) | null): void => {
+    if (answer === undefined) return;
+    const request = dismissalOf(bot, answer.state, step);
+    if (request === null) {
+      hold(null);
+      onDone?.();
+    } else toNone(request, "Couldn’t dismiss. Try again.", null, onDone);
+  };
 
   return {
     standing,
+    isFetchedAfterMount,
     notices: answer?.notices ?? [],
     canEdit,
     unread,
     code,
     claiming: waitsFor?.kind === "claiming",
-    busy: slot.holder !== null,
+    busy: isTelegramBusy(slot.holder, claimsOut, step === null),
     finishing: slot.holder === "finish",
     removing: removingQueued === stamp,
     openCode: () =>
@@ -713,6 +780,7 @@ export function useBotTelegram(args: {
           { op: "telegram.cancel", write: { ...bot, setupId } },
           "Couldn’t cancel. Try again.",
           null,
+          null,
         );
     },
     finish: () => {
@@ -724,14 +792,11 @@ export function useBotTelegram(args: {
         failed: "Couldn’t connect. Try again.",
         request: { op: "telegram.finish", write: { ...bot, setupId } },
         captured: null,
+        onDone: null,
       });
     },
-    dismiss: () => {
-      if (answer === undefined) return;
-      const request = dismissalOf(bot, answer.state, step);
-      if (request === null) hold(null);
-      else toNone(request, "Couldn’t dismiss. Try again.", null);
-    },
+    dismiss: () => dismissSetup(null),
+    dismissWith: (onDone) => dismissSetup(onDone),
     setEnabled: (enabled) => {
       if (answer?.state.kind !== "connected") return;
       const { installKey } = answer.state;
@@ -744,6 +809,7 @@ export function useBotTelegram(args: {
           write: { ...bot, provider: "telegram", installKey, enabled },
         },
         captured: null,
+        onDone: null,
       });
     },
     enableGroups: () => {
@@ -763,6 +829,7 @@ export function useBotTelegram(args: {
           write: { ...bot, installKey },
         },
         captured: null,
+        onDone: null,
       });
     },
     remove: () => {
@@ -781,6 +848,7 @@ export function useBotTelegram(args: {
           { op: "telegram.remove", write: { ...pressed.bot, connectionId } },
           "Couldn’t remove Telegram. Try again.",
           pressed,
+          null,
         );
       if (out.current === null) send();
       else {
