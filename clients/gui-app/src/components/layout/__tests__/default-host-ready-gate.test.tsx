@@ -815,7 +815,7 @@ describe("<HostReadyGate />", () => {
       useStagedSandboxStore.setState({ bySurface: {} });
     });
 
-    it("mounts the app, and so the landing composer, while a sandbox is staged there", () => {
+    function stageLandingSandbox(): void {
       useStagedSandboxStore.getState().stage("landing:window-test", {
         kind: "new",
         configuration: { kind: "personal" },
@@ -831,9 +831,29 @@ describe("<HostReadyGate />", () => {
         name: "",
         wakeString: null,
       });
+    }
+
+    it("mounts the app, and so the landing composer, while a sandbox is staged there", () => {
+      stageLandingSandbox();
       renderGate({ kind: "mobile-no-host" }, PRESENTATION);
       expect(screen.getByRole("main")).toBeTruthy();
       expect(screen.queryByTestId("host-ready-gate")).toBeNull();
+    });
+
+    it("ends a running call as unreachable while a staged sandbox keeps the app mounted with no host", () => {
+      const end = vi.fn();
+      useVoiceSessionStore.setState({
+        phase: "live",
+        driver: { start: vi.fn(), end, setMuted: vi.fn() },
+      });
+      stageLandingSandbox();
+      const harness = renderGate({ kind: "ready" }, PRESENTATION);
+      expect(end).not.toHaveBeenCalled();
+
+      harness.setReadiness({ kind: "mobile-no-host" }, PRESENTATION);
+
+      expect(screen.getByRole("main")).toBeTruthy();
+      expect(end).toHaveBeenCalledExactlyOnceWith("unreachable");
     });
 
     it("mounts the app when the catalogue offers a shape to stage", () => {
