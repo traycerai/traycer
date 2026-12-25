@@ -1874,6 +1874,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
         // Consent belongs to the source chat's person, never to a copy's.
         fromCreator: undefined,
         textAuthor: undefined,
+        writer: undefined,
         deliveryId: payload.deliveryId,
         place:
           payload.place === undefined
@@ -1952,6 +1953,7 @@ function neutralPayload(
         occurredAt: undefined,
         fromCreator: undefined,
         textAuthor: undefined,
+        writer: undefined,
         deliveryId: undefined,
         place: undefined,
         note: undefined,
