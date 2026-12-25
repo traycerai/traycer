@@ -1,3 +1,4 @@
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTileFindStore } from "@/stores/tile-find";
 import type { TileFindActiveOwner } from "@/stores/tile-find/types";
 
@@ -32,8 +33,8 @@ export function getActiveTileOwner(): ActiveTileOwner | null {
 
 /**
  * Whether an Escape is for the views in that tile. The views in every pane of a
- * split task hear the key. It is for none of them while the reader is in a pane
- * with nothing open: the tiles are there and no overlay is, yet none is active.
+ * split task hear the key. No tile is active while the reader is in a pane with
+ * nothing open, or has no role in the task; then it is for the pane in use.
  */
 export function takesEscape(tileInstanceId: string | null): boolean {
   if (tileInstanceId === null) return true;
@@ -41,10 +42,10 @@ export function takesEscape(tileInstanceId: string | null): boolean {
     useTileFindStore.getState();
   if (activeOwner !== null)
     return activeOwner.tileInstanceId === tileInstanceId;
-  return (
-    ownerBlocker !== null ||
-    targetsByTileInstanceId[tileInstanceId] === undefined
-  );
+  const tile = targetsByTileInstanceId[tileInstanceId];
+  if (ownerBlocker !== null || tile === undefined) return true;
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tile.viewTabId];
+  return canvas?.activePaneId === tile.tileId;
 }
 
 /** Whether that tile is `tileInstanceId`, followed as another takes over. */

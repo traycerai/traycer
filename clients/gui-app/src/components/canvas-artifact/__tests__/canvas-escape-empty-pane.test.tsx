@@ -1,7 +1,8 @@
-// Escape while the reader is in a split's empty pane: no tile is active then,
-// and the canvas beside it must not take the key for its box or its pick. The
-// real TabGroupView says which pane is active, the real TileFindScope registers
-// the tile, and the real selection provider and comment box hear the key.
+// Whom Escape is for while no tile is active. In a split's empty pane, the
+// canvas beside it must not take the key for its box or its pick; for a person
+// with no role in the task, who never has an active tile, it is for the pane in
+// use. The real TabGroupView says which tile is active, the real TileFindScope
+// registers it, and the real selection provider and comment box hear the key.
 import {
   act,
   cleanup,
@@ -73,10 +74,11 @@ vi.mock("../canvas-comments", () => ({
   CanvasCommentIndex: () => null,
 }));
 // A tile is active only for a person with a role in the task.
+const person = vi.hoisted((): { role: "owner" | null } => ({ role: "owner" }));
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicArtifact: (id: string) => ({ id }),
-  useEpicPermissionRole: () => "owner",
+  useEpicPermissionRole: () => person.role,
 }));
 
 const EPIC_ID = "epic-escape";
@@ -207,25 +209,36 @@ afterEach(() => {
   useCanvasSelectionStore.getState().clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTileFindStore.getState().setOwnerBlocker(null);
+  person.role = "owner";
 });
 
 describe("Escape in a split with the canvas beside an empty pane", () => {
-  it("leaves the box and its words while the empty pane is in use, and is for the box again back on the canvas", () => {
-    renderSplit();
-    writeComment();
-    const confirm = answerDiscardQuestion(false);
-    moveTo("pane-empty");
-    expect(useTileFindStore.getState().activeOwner).toBeNull();
+  it.each([
+    { who: "with a role", role: "owner", activeTile: CANVAS.instanceId },
+    { who: "with no role", role: null, activeTile: undefined },
+  ] as const)(
+    "leaves the box and its words while the empty pane is in use, and is for the box again back on the canvas, for a person $who",
+    ({ role, activeTile }) => {
+      person.role = role;
+      renderSplit();
+      writeComment();
+      const confirm = answerDiscardQuestion(false);
+      expect(useTileFindStore.getState().activeOwner?.tileInstanceId).toBe(
+        activeTile,
+      );
+      moveTo("pane-empty");
+      expect(useTileFindStore.getState().activeOwner).toBeNull();
 
-    expect(escapeGoesOn()).toBe(true);
-    expect(confirm).not.toHaveBeenCalled();
-    expect(composerEditorAt(0).getText()).toBe("half a thought");
+      expect(escapeGoesOn()).toBe(true);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(composerEditorAt(0).getText()).toBe("half a thought");
 
-    moveTo("pane-canvas");
+      moveTo("pane-canvas");
 
-    expect(escapeGoesOn()).toBe(false);
-    expect(confirm).toHaveBeenCalledOnce();
-  });
+      expect(escapeGoesOn()).toBe(false);
+      expect(confirm).toHaveBeenCalledOnce();
+    },
+  );
 
   it("leaves an element picked on the canvas", () => {
     renderSplit();
