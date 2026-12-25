@@ -6,7 +6,9 @@ import {
   type TeamsPageState,
 } from "@/__tests__/browser/bot-teams-app-states";
 import {
+  teamsAppInTeams,
   teamsRow,
+  type OwnTeamsAppState,
   type TeamsRow,
   type TeamsRowInput,
   type TeamsRowStep,
@@ -30,6 +32,7 @@ function rowOf(
     failed: null,
     refusalSeen: false,
     noTeams: null,
+    everythingIn: [],
     ...input,
     ...over,
   });
@@ -454,4 +457,149 @@ describe("a bot's Teams row", () => {
       expect(rowOf(TEAMS_PAGE_STATES[name], { adding: false })).toBeNull();
     },
   );
+
+  it("tells whether the bot's Teams app is in Teams", () => {
+    const { app } = TEAMS_PAGE_STATES.on;
+    if (app.state !== "connected") throw new Error("not connected");
+    const [engineering, marketing] = app.teams;
+    const [{ teamId }] = TEAMS_PAGE_CHOICES.choices;
+    const addingWrite = {
+      op: "teams" as const,
+      installKey: INSTALL_KEY,
+      add: [teamId],
+      remove: [],
+    };
+    const removingWrite = {
+      op: "teams" as const,
+      installKey: INSTALL_KEY,
+      add: [],
+      remove: [teamId],
+    };
+
+    expect(teamsAppInTeams(undefined, [])).toBeNull();
+    for (const nonConnected of [
+      { state: "unavailable" as const },
+      { state: "not_connected" as const, askName: null },
+      TEAMS_PAGE_STATES.admin.app,
+      TEAMS_PAGE_STATES.approved.app,
+      TEAMS_PAGE_STATES.pick.app,
+      TEAMS_PAGE_STATES.adding.app,
+      TEAMS_PAGE_STATES.submitted.app,
+    ]) {
+      expect(teamsAppInTeams(nonConnected, [])).toBe(false);
+    }
+
+    expect(teamsAppInTeams({ ...app, access: "full", teams: [] }, [])).toBe(
+      false,
+    );
+    expect(teamsAppInTeams({ ...app, access: "each", teams: [] }, [])).toBe(
+      true,
+    );
+    expect(
+      teamsAppInTeams({ ...app, access: "each", teams: [] }, [removingWrite]),
+    ).toBe(true);
+    expect(
+      teamsAppInTeams(
+        { ...app, access: "each", teams: [], removedInTeams: true },
+        [],
+      ),
+    ).toBe(false);
+    expect(
+      teamsAppInTeams({ ...app, access: "each", teams: [] }, [addingWrite]),
+    ).toBe(false);
+
+    expect(
+      teamsAppInTeams(
+        {
+          ...app,
+          teams: app.teams.map((team) => ({ ...team, state: "adding" })),
+        },
+        [],
+      ),
+    ).toBe(false);
+    expect(teamsAppInTeams(TEAMS_PAGE_STATES["mentions-only"].app, [])).toBe(
+      true,
+    );
+    expect(
+      teamsAppInTeams(
+        {
+          ...app,
+          teams: [
+            { ...engineering, state: "adding" },
+            { ...marketing, state: "added", hearsAll: false },
+          ],
+        },
+        [],
+      ),
+    ).toBe(true);
+  });
+
+  describe("connected status line", () => {
+    const on = TEAMS_PAGE_STATES.on.app;
+    if (on.state !== "connected") throw new Error("not connected");
+    const [engineering, marketing, sales] = TEAMS_PAGE_CHOICES.choices;
+
+    it.each<readonly [string, OwnTeamsAppState, readonly string[], string]>([
+      [
+        "one channel at everything",
+        on,
+        ["Engineering › Alerts"],
+        "@Reviewer · everything in Engineering › Alerts",
+      ],
+      [
+        "several channels at everything",
+        on,
+        ["Engineering › Alerts", "Marketing › Launches"],
+        "@Reviewer · everything in 2 channels",
+      ],
+      [
+        "all active teams mentions only",
+        TEAMS_PAGE_STATES["mentions-only"].app,
+        [],
+        "@Reviewer · mentions only",
+      ],
+      [
+        "one of two active teams mentions only",
+        TEAMS_PAGE_STATES["mentions-only-one"].app,
+        [],
+        "@Reviewer · mentions only in Marketing",
+      ],
+      [
+        "two of three active teams mentions only",
+        {
+          ...on,
+          teams: [
+            { ...engineering, state: "added" as const, hearsAll: true },
+            { ...marketing, state: "added" as const, hearsAll: false },
+            { ...sales, state: "added" as const, hearsAll: false },
+          ],
+        },
+        [],
+        "@Reviewer · mentions only in 2 teams",
+      ],
+      [
+        "everything in a channel and partial mentions only",
+        TEAMS_PAGE_STATES["mentions-only-one"].app,
+        ["Engineering › Alerts"],
+        "@Reviewer · everything in Engineering › Alerts · mentions only in Marketing",
+      ],
+      [
+        "an adding team with hearsAll false beside an added team that hears all",
+        {
+          ...on,
+          teams: [
+            { ...engineering, state: "added" as const, hearsAll: true },
+            { ...marketing, state: "adding" as const, hearsAll: false },
+          ],
+        },
+        [],
+        "@Reviewer",
+      ],
+    ])("draws %s", (_case, app, everythingIn, line) => {
+      const row = rowOf(TEAMS_PAGE_STATES.on, { app, everythingIn });
+
+      expect(drawn(row)).toEqual({ ...QUIET, line, tone: "plain" });
+      expect(row?.inTeams).toEqual(app);
+    });
+  });
 });

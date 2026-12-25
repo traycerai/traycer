@@ -1,6 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { AddServices } from "@/components/task-bots/bot-channels/add-services";
+import type { ChannelRowMenu } from "@/components/task-bots/bot-channels/channel-row";
+import { BotListeningPanel } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
 import {
   ServiceRow,
   ServiceRowActions,
@@ -11,7 +18,13 @@ import type { TeamsRowControl } from "@/components/task-bots/bot-channels/use-te
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  BotConnectorSettingsClientContext,
+  type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -24,6 +37,7 @@ import {
 import {
   TEAMS_PAGE_CHOICES,
   TEAMS_PAGE_STATES,
+  type TeamsPageListening,
   type TeamsPageState,
 } from "./bot-teams-app-states";
 import { createPageQueryClient } from "./page-query-client";
@@ -55,8 +69,94 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {},
 });
 
-function useTeamsControl(): TeamsRowControl {
+const BOT_KEY: ConnectorBotKey = {
+  taskId: "bot-teams-app-epic",
+  botOwnerKey: "bot-teams-app-owner",
+  botChatId: "bot-teams-app-chat",
+};
+const SIGN_IN: BotConnectorSignIn = {
+  identity: "user-1",
+  session: 1,
+  credential: 0,
+};
+// The listening panel reads only for the person who is signed in.
+useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: SIGN_IN.identity, username: SIGN_IN.identity },
+});
+
+function answerFixtureConnector(
+  listening: TeamsPageListening | null,
+  request: BotConnectorSettingsRequest,
+  state: {
+    audience: TeamsPageListening["audience"];
+    people: TeamsPageListening["people"];
+  },
+): BotConnectorSettingsResult {
+  if (listening === null) return { kind: "not_found" };
+  switch (request.op) {
+    case "places.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          page: request.query.view === "set" ? listening.set : listening.all,
+        },
+      };
+    case "service-audience.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          audience: { audience: state.audience, updatedAt: null },
+        },
+      };
+    case "service-audience.update":
+      state.audience = request.write.audience;
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          audience: { audience: state.audience, updatedAt: null },
+        },
+      };
+    case "people.list":
+      return { kind: "ok", answer: { op: request.op, people: state.people } };
+    case "people.remove":
+      state.people = state.people.filter(
+        (person) => person.person !== request.query.person,
+      );
+      return { kind: "ok", answer: { op: request.op } };
+    default:
+      return { kind: "not_found" };
+  }
+}
+
+function createFixtureConnectorClient(
+  listening: TeamsPageListening | null,
+): BotConnectorSettingsClient {
+  const state = {
+    audience: listening?.audience ?? "anyone",
+    people: listening?.people ?? [],
+  };
+  return {
+    signIn: () => SIGN_IN,
+    subscribe: () => () => undefined,
+    send: (
+      request: BotConnectorSettingsRequest,
+    ): Promise<BotConnectorSettingsResult> =>
+      Promise.resolve(answerFixtureConnector(listening, request, state)),
+  };
+}
+
+const connectorClient = createFixtureConnectorClient(STATE.listening);
+
+function useTeamsControl(onOpenPanel: () => void): TeamsRowControl {
   const [panel, setPanel] = useState(STATE.panel);
+  const openPanel = (kind: typeof panel) => {
+    if (kind !== null) onOpenPanel();
+    setPanel(kind);
+  };
   const choices = useQuery(
     queryOptions({
       queryKey: ["bot-teams-app-choices"],
@@ -76,6 +176,7 @@ function useTeamsControl(): TeamsRowControl {
       failed: null,
       refusalSeen: false,
       noTeams: null,
+      everythingIn: [],
       ...STATE.input,
     }),
     connectedApp: STATE.app.state === "connected" ? STATE.app : null,
@@ -85,12 +186,12 @@ function useTeamsControl(): TeamsRowControl {
     unread: null,
     add: null,
     run: (step) => {
-      if (step.kind === "pick") setPanel("add");
+      if (step.kind === "pick") openPanel("add");
     },
     busy: false,
     pending,
     panel,
-    openPanel: setPanel,
+    openPanel,
     closePanel: () => setPanel(null),
     choices,
     appStays: STATE.app.state === "connected" && STATE.app.access === "each",
@@ -121,7 +222,24 @@ function OtherService(props: {
 }
 
 function Editor(props: { readonly title: ReactNode }): ReactNode {
-  const teams = useTeamsControl();
+  const [listeningOpen, setListeningOpen] = useState(
+    STATE.listening?.open ?? false,
+  );
+  const [listeningAnchor, setListeningAnchor] =
+    useState<HTMLButtonElement | null>(null);
+  const teams = useTeamsControl(() => setListeningOpen(false));
+  const listeningMenu: ChannelRowMenu | null =
+    STATE.listening === null
+      ? null
+      : {
+          expanded: listeningOpen,
+          disabled: false,
+          setAnchor: setListeningAnchor,
+          onPress: () => {
+            teams.closePanel();
+            setListeningOpen((open) => !open);
+          },
+        };
   return (
     <>
       {props.title}
@@ -145,7 +263,7 @@ function Editor(props: { readonly title: ReactNode }): ReactNode {
             <TeamsAppChannel
               teams={teams}
               botName={BOT.name}
-              menu={null}
+              menu={listeningMenu}
               canEdit={CAN_EDIT}
               removalsOnly={false}
               disabled={false}
@@ -153,6 +271,15 @@ function Editor(props: { readonly title: ReactNode }): ReactNode {
             <OtherService provider="github" />
             <OtherService provider="linear" />
           </AddServices>
+          {listeningOpen && STATE.listening !== null ? (
+            <BotListeningPanel
+              bot={BOT_KEY}
+              provider="teams"
+              anchor={listeningAnchor}
+              locked={!CAN_EDIT}
+              onClose={() => setListeningOpen(false)}
+            />
+          ) : null}
         </section>
       </Tabs>
     </>
@@ -167,25 +294,27 @@ export function BotTeamsAppPage(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <div className="h-dvh bg-canvas" />
-      {phone ? (
-        <Sheet open>
-          <SheetContent side="bottom" className="pb-safe-bottom">
-            <div className="flex min-h-0 flex-col gap-4 p-4">
-              <Editor title={<SheetTitle>{BOT.name}</SheetTitle>} />
-            </div>
-          </SheetContent>
-        </Sheet>
-      ) : (
-        <Dialog open>
-          <DialogContent
-            layout="padded"
-            className="overflow-visible sm:max-w-xl"
-          >
-            <Editor title={<DialogTitle>{BOT.name}</DialogTitle>} />
-          </DialogContent>
-        </Dialog>
-      )}
+      <BotConnectorSettingsClientContext value={connectorClient}>
+        <div className="h-dvh bg-canvas" />
+        {phone ? (
+          <Sheet open>
+            <SheetContent side="bottom" className="pb-safe-bottom">
+              <div className="flex min-h-0 flex-col gap-4 p-4">
+                <Editor title={<SheetTitle>{BOT.name}</SheetTitle>} />
+              </div>
+            </SheetContent>
+          </Sheet>
+        ) : (
+          <Dialog open>
+            <DialogContent
+              layout="padded"
+              className="overflow-visible sm:max-w-xl"
+            >
+              <Editor title={<DialogTitle>{BOT.name}</DialogTitle>} />
+            </DialogContent>
+          </Dialog>
+        )}
+      </BotConnectorSettingsClientContext>
     </FixtureProviders>
   );
 }

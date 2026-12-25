@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChannelRowMenu } from "@/components/task-bots/bot-channels/channel-row";
 import type { BotListeningPanelProps } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
+import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
 import {
   settleBotListening,
   useBotSettingsDialogStore,
@@ -29,6 +30,9 @@ export function useBotListening(args: {
 }): {
   readonly menu: ChannelRowMenu | null;
   readonly panel: BotListeningPanelProps | null;
+  /** Places where the bot hears everything, in the order the server gave them. */
+  readonly everythingIn: readonly string[];
+  readonly close: () => void;
 } {
   const { bot, provider, connected } = args;
   const requested = useBotSettingsDialogStore(
@@ -43,10 +47,14 @@ export function useBotListening(args: {
   const absent = connected === false || places.data === null;
   // A service the bot leaves and joins again does not bring the panel back.
   if (absent && open) setOpen(false);
+  const close = () => setOpen(false);
   // Until the first answer nobody knows whether there is a list to open. A
   // read that failed has one, with its Retry.
   if (absent || connected === null || !places.isFetched)
-    return { menu: null, panel: null };
+    return { menu: null, panel: null, everythingIn: [], close };
+  const everythingIn = (places.data?.places ?? [])
+    .filter((row) => row.level === "everything")
+    .map((row) => placeName(row.name, row.kind));
   return {
     menu: {
       expanded: open,
@@ -60,8 +68,10 @@ export function useBotListening(args: {
           provider,
           anchor,
           locked: args.locked,
-          onClose: () => setOpen(false),
+          onClose: close,
         }
       : null,
+    everythingIn,
+    close,
   };
 }

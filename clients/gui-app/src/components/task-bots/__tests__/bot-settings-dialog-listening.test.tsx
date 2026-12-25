@@ -5,6 +5,7 @@
 import { fireEvent, screen } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { TEAMS_PAGE_STATES } from "@/__tests__/browser/bot-teams-app-states";
 import {
   DISABLED_SLACK,
   createServer,
@@ -25,8 +26,6 @@ import {
 
 setupDialogChannelsHooks();
 
-const PANEL = "Listening in Slack";
-
 function listeningServer(): Server {
   return createServer({
     channels: [DISABLED_SLACK],
@@ -36,6 +35,7 @@ function listeningServer(): Server {
       name: "Triage Bot",
       openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
     },
+    teamsApp: TEAMS_PAGE_STATES.on.app,
     places: placesPage({}),
   });
 }
@@ -48,25 +48,42 @@ function showTab(name: string): void {
 }
 
 describe("opening a bot's listening", () => {
-  it("opens Channels with the panel, once", async () => {
-    const user = userEvent.setup();
-    mountDialog(listeningServer(), "user-1", false, () => {
-      openBotListening(EPIC_ID, BOT_ID, "slack", document.body);
-    });
-    await screen.findByRole("dialog", { name: PANEL });
-    expect(
-      screen
-        .getByRole("tab", { name: "Channels", hidden: true })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
+  it.each([
+    {
+      provider: "slack" as const,
+      panel: "Listening in Slack",
+      other: "Listening in Teams",
+      row: "Slack",
+    },
+    {
+      provider: "teams" as const,
+      panel: "Listening in Teams",
+      other: "Listening in Slack",
+      row: "Teams settings",
+    },
+  ])(
+    "opens Channels with $panel, once",
+    async ({ provider, panel, other, row }) => {
+      const user = userEvent.setup();
+      mountDialog(listeningServer(), "user-1", false, () => {
+        openBotListening(EPIC_ID, BOT_ID, provider, document.body);
+      });
+      await screen.findByRole("dialog", { name: panel });
+      expect(screen.queryByRole("dialog", { name: other })).toBeNull();
+      expect(
+        screen
+          .getByRole("tab", { name: "Channels", hidden: true })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
 
-    await user.click(screen.getByRole("button", { name: `Close ${PANEL}` }));
-    showTab("Profile");
-    showTab("Channels");
+      await user.click(screen.getByRole("button", { name: `Close ${panel}` }));
+      showTab("Profile");
+      showTab("Channels");
 
-    await screen.findByRole("button", { name: "Slack" });
-    expect(screen.queryByRole("dialog", { name: PANEL })).toBeNull();
-  });
+      await screen.findByRole("button", { name: row });
+      expect(screen.queryByRole("dialog", { name: panel })).toBeNull();
+    },
+  );
 
   it("does nothing while the bot's settings are already open", () => {
     mountDialog(listeningServer(), "user-1", false, () => {
