@@ -498,16 +498,18 @@ describe("botConnectorSettingsViaHttp routes", () => {
   });
 
   it("lists channels by the bot's key", async () => {
-    const { transport, sent } = transportAnswering(
-      json(200, { channels: [ENABLED_CHANNEL] }),
-    );
+    const answer = { channels: [ENABLED_CHANNEL], mayChange: false };
+    const { transport, sent } = transportAnswering(json(200, answer));
 
     const result = await call(transport, { op: "channels.list", bot: BOT });
 
     expect(result).toEqual({
       kind: "ok",
-      answer: { op: "channels.list", channels: [ENABLED_CHANNEL] },
+      answer: { op: "channels.list", ...answer },
     });
+    expect(sent[0]?.request.headers["x-traycer-host-capabilities"]).toBe(
+      "connector-channels-may-change",
+    );
     expect(sent[0]?.request.method).toBe("GET");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/channels");
     expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
@@ -772,7 +774,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
   it("sends the bearer and asks for JSON, with no proxy header for a null proxy token", async () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
-    await call(transport, { op: "channels.list", bot: BOT });
+    await call(transport, { op: "bindings.list", bot: BOT });
 
     expect(sent[0]?.request.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
@@ -784,7 +786,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
     await botConnectorSettingsViaHttp(BASE, BEARER, PROXY, transport, {
-      op: "channels.list",
+      op: "bindings.list",
       bot: BOT,
     });
 
@@ -798,7 +800,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
   it("hands the transport a live abort signal", async () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
-    await call(transport, { op: "channels.list", bot: BOT });
+    await call(transport, { op: "bindings.list", bot: BOT });
 
     expect(sent[0]?.request.signal.aborted).toBe(false);
   });

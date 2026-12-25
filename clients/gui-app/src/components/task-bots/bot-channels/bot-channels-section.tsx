@@ -558,19 +558,36 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   );
 }
 
+/**
+ * Whether the mentions read is turned down because it only answers for a bot
+ * with a computer, and to somebody who may change it. The channels read says
+ * whether this person may, so not found is no failure until it has.
+ */
+function mentionsRefused(
+  form: BotChannelsForm,
+  mentions: BotMentionsForm,
+  sandboxRemoved: boolean,
+): boolean {
+  if (mentions.refusal !== "not_found") return mentions.refusal !== null;
+  return sandboxRemoved || !form.canEdit || form.channels.isPending;
+}
+
 function MentionStatus({
   mentions,
+  refused,
   locked,
   sandboxRemoved,
 }: {
   mentions: BotMentionsForm;
+  /** The read's own answer for this person or bot, which no retry changes. */
+  refused: boolean;
   locked: boolean;
   sandboxRemoved: boolean;
 }) {
   return (
     <>
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {mentions.failed && !(sandboxRemoved && mentions.notFound) ? (
+      {mentions.failed && !refused ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
       {mentions.pending && mentions.services.length === 0 ? (
@@ -927,6 +944,7 @@ function ChannelList(
       {chatsRead ? null : <ChannelsReadStatus channels={form.channels} />}
       <MentionStatus
         mentions={mentions}
+        refused={mentionsRefused(form, mentions, sandboxRemoved)}
         locked={removeLocked}
         sandboxRemoved={sandboxRemoved}
       />

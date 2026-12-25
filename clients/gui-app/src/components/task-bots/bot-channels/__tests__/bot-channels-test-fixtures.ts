@@ -189,6 +189,8 @@ export function storedPicture(
 
 interface ServerState extends PlacesState {
   channels: BotChannel[];
+  /** Undefined is a server that doesn't say. */
+  mayChange: boolean | undefined;
   bindings: Array<
     ConnectorBindingWrite &
       Partial<Pick<ConnectorBindingDetails, "paused" | "origin">>
@@ -646,7 +648,11 @@ function answerRead(
       return (
         state.channelsFailure ?? {
           kind: "ok",
-          answer: { op: "channels.list", channels: state.channels },
+          answer: {
+            op: "channels.list",
+            channels: state.channels,
+            mayChange: state.mayChange,
+          },
         }
       );
     case "bindings.list":
@@ -1283,6 +1289,7 @@ export function createServer(init: Partial<ServerState>): Server {
     peopleFailure: null,
     personRemoveFailure: null,
     channelsFailure: null,
+    mayChange: undefined,
     channelUpdateFailure: null,
     bindingsFailure: null,
     bindingUpdateFailure: null,
@@ -1543,6 +1550,8 @@ export interface Mounted {
   readonly rerender: (options: HarnessOptions, server: Server) => void;
   /** Unmounts the dialog surface while a press is still in flight. */
   readonly unmount: () => void;
+  /** Mounts it again after `unmount`, with what the app has read since. */
+  readonly reopen: () => void;
 }
 
 /** Answers every picture request as a server without the picture routes does. */
@@ -1585,10 +1594,12 @@ function mountUnder(
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
-  const view = render(
-    createElement(HarnessTree, { queryClient, server, options, runnerHost }),
-    { wrapper },
-  );
+  const open = () =>
+    render(
+      createElement(HarnessTree, { queryClient, server, options, runnerHost }),
+      { wrapper },
+    );
+  const view = open();
   return {
     queryClient,
     runnerHost,
@@ -1604,6 +1615,7 @@ function mountUnder(
       );
     },
     unmount: () => view.unmount(),
+    reopen: () => void open(),
   };
 }
 

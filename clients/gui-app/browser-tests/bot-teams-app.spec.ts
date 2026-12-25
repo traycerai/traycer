@@ -1,12 +1,13 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, fixture } from "./support/fixtures.ts";
 
 // A bot's Teams row in Edit bot, in the states with the longest lines and the
 // most buttons, in the dialog and in the phone's sheet: nothing is drawn past
-// the row's edge, and its way out or its "⋯" stands at that edge. On a phone
-// the buttons with words stand under the line. The list of teams opens beside
-// the dialog and keeps the focus, and over the sheet on a phone.
+// the row's edge, and its way out or its "⋯" stands in line with the other
+// rows' "⋯". On a phone the buttons with words stand under the line. The list
+// of teams opens beside the dialog and keeps the focus, and over the sheet on
+// a phone.
 
 const PHONE = { width: 390, height: 844 };
 
@@ -15,30 +16,36 @@ const STATES: ReadonlyArray<{
   readonly line: string;
   readonly button: string;
   readonly last: string;
+  /** Beside its buttons in the dialog, not on a phone. */
+  readonly oneLine: boolean;
 }> = [
   {
     name: "admin",
     line: "Waiting for a Global admin",
     button: "Ask for less access",
     last: "Cancel",
+    oneLine: true,
   },
   {
     name: "cannot-add",
     line: "Sam Lee can't add apps to Teams.",
     button: "Copy request",
     last: "Dismiss",
+    oneLine: false,
   },
   {
     name: "removed",
     line: "Removed in Teams · comes back with no teams",
     button: "Add again",
     last: "Dismiss",
+    oneLine: false,
   },
   {
     name: "each-approved",
     line: "Approved · Teams can take hours to show it",
     button: "Add to a team",
     last: "More for Teams",
+    oneLine: false,
   },
 ];
 
@@ -46,7 +53,15 @@ async function open(page: Page, state: string): Promise<void> {
   await page.goto(`${fixture("bot-teams-app")}?theme=dark&state=${state}`);
 }
 
-for (const { name, line, button, last } of STATES)
+function linesOf(text: Locator): Promise<number> {
+  return text.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return new Set([...range.getClientRects()].map(({ top }) => top)).size;
+  });
+}
+
+for (const { name, line, button, last, oneLine } of STATES)
   for (const phone of [false, true])
     test(`${name} fits ${phone ? "a phone" : "the dialog"}`, async ({
       page,
@@ -56,18 +71,24 @@ for (const { name, line, button, last } of STATES)
       const channels = page.getByRole("region", { name: "Channels" });
       const status = channels.getByText(line, { exact: true });
       await expect(status).toBeVisible();
+      // The dialog grows as it opens.
+      await page.waitForFunction("document.getAnimations().length === 0");
       const list = await boxOf(channels);
       const text = await boxOf(status);
       const word = await boxOf(channels.getByRole("button", { name: button }));
       const end = await boxOf(
         channels.getByRole("button", { name: last, exact: true }),
       );
-      const right = list.x + list.width;
-      expect(word.x + word.width).toBeLessThanOrEqual(right);
-      expect(right - (end.x + end.width)).toBeGreaterThanOrEqual(0);
-      expect(right - (end.x + end.width)).toBeLessThanOrEqual(20);
+      const other = await boxOf(
+        channels.getByRole("button", { name: "More for GitHub" }),
+      );
+      expect(word.x + word.width).toBeLessThanOrEqual(list.x + list.width);
+      expect(end.x + end.width).toBeCloseTo(other.x + other.width, 0);
       if (phone) expect(word.y).toBeGreaterThanOrEqual(text.y + text.height);
-      else expect(word.y).toBeLessThan(text.y + text.height);
+      else {
+        expect(word.y).toBeLessThan(text.y + text.height);
+        if (oneLine) expect(await linesOf(status)).toBe(1);
+      }
     });
 
 test("the list of teams opens beside the dialog and takes the focus", async ({
