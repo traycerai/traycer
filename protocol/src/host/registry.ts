@@ -1206,6 +1206,7 @@ import {
   epicStatusSubscribeV12,
   epicStatusSubscribeV13,
   epicStatusSubscribeV14,
+  epicStatusSubscribeV15,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -17356,7 +17357,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // for older peers (`EPIC_STATUS_ARTIFACT_PAIR_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -17372,6 +17373,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         4: {
           contract: epicStatusSubscribeV14,
+        },
+        5: {
+          contract: epicStatusSubscribeV15,
         },
       },
     },
