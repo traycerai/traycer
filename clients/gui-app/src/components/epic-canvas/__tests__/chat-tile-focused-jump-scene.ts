@@ -322,6 +322,34 @@ export function emitPaged(
   });
 }
 
+/** The host answers one range asked of it. */
+export function answerRange(
+  stream: PagedStream,
+  chat: PagedChat,
+  request: ChatLoadRangeRequest,
+): void {
+  const rows = chat.skeleton.slice(request.fromOrdinal, request.toOrdinal + 1);
+  act(() => {
+    stream.callbacks.onRange({
+      kind: "range",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      range: {
+        requestId: request.requestId,
+        epoch: chat.epoch,
+        fromOrdinal: request.fromOrdinal,
+        rowIds: rows.map((row) => row.rowId),
+        messages: recordsOf(chat, rows),
+        events: [],
+        rowContext: {},
+        reachedStart: request.fromOrdinal === 0,
+        reachedEnd: request.toOrdinal >= chat.skeleton.length - 1,
+      },
+    });
+  });
+}
+
 /** The host answers every range asked of it, and any asked because of those. */
 export async function serveRanges(
   stream: PagedStream,
@@ -330,29 +358,7 @@ export async function serveRanges(
   for (;;) {
     const request = stream.rangeRequests.shift();
     if (request === undefined) return;
-    const rows = chat.skeleton.slice(
-      request.fromOrdinal,
-      request.toOrdinal + 1,
-    );
-    act(() => {
-      stream.callbacks.onRange({
-        kind: "range",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ARTIFACT.id,
-        range: {
-          requestId: request.requestId,
-          epoch: chat.epoch,
-          fromOrdinal: request.fromOrdinal,
-          rowIds: rows.map((row) => row.rowId),
-          messages: recordsOf(chat, rows),
-          events: [],
-          rowContext: {},
-          reachedStart: request.fromOrdinal === 0,
-          reachedEnd: request.toOrdinal >= chat.skeleton.length - 1,
-        },
-      });
-    });
+    answerRange(stream, chat, request);
     await settleLegendList();
   }
 }

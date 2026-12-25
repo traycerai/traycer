@@ -1,4 +1,6 @@
 /** The chat tile mounted on one queued message, for the `chat-tile-queue-edit-*` suites. */
+import type { ReactNode } from "react";
+import { PrewarmedChatSession } from "./prewarmed-chat-session";
 import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
 import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -65,6 +67,8 @@ import {
 } from "./test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { resetFocusedComposerControlsForTests } from "@/lib/commands/composer-controls-registry";
+import { PaneVisibleHost } from "./chat-tile-evicted-send-pane-visibility";
+import { resetEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 import {
   selectorCapture,
   submitCapture,
@@ -188,7 +192,7 @@ const SEED: EpicHarnessSeed = {
 
 function createChatHarness(): {
   readonly sent: ChatSubscribeClientFrame[];
-  /** The transcript ranges the tile's chat session asked its host for. */
+  /** The rows the chat asked its host for, which answers none by itself. */
   readonly rangeRequests: ChatLoadRangeRequest[];
   install(
     access: "owner" | "viewer",
@@ -520,6 +524,7 @@ export function emitPendingQuestion(question: string): void {
 }
 
 export function resetQueueEditTileTest(): void {
+  resetEvictedTilePaneVisible();
   // The person made the fixture chat in this window, so it is open before its
   // host states a kind; a suite about a chat's reasons forgets that.
   noteChatCreatedHere(CHAT_ARTIFACT.id);
@@ -575,7 +580,7 @@ export function cleanUpQueueEditTileTest(): void {
   epicHarness.teardown();
   __getOpenEpicRegistryForTests().disposeAll();
   resetFocusedComposerControlsForTests();
-  closeChangeHost();
+  closeChangeHost("tab-queue-edit-steer");
 }
 
 export function renderChatTile(): { rerender: () => void } {
@@ -592,7 +597,24 @@ export function renderChatTileWithSession(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
 ): { rerender: () => void } {
-  return renderChatTileIn(ownerUserId, session, null);
+  return renderChatTileIn(ownerUserId, session, null, null);
+}
+
+/**
+ * The tile of a chat the canvas remembers from before: the session opens with
+ * the task, ahead of the tile, which waits for the chat's row.
+ */
+export function renderChatTileOverPrewarm(): { rerender: () => void } {
+  return renderChatTileIn(
+    undefined,
+    null,
+    null,
+    <PrewarmedChatSession
+      epicId={EPIC_ID}
+      chatId={CHAT_ARTIFACT.id}
+      hostId={CHAT_ARTIFACT.hostId}
+    />,
+  );
 }
 
 /** The tile drawn as a new task's opening chat. */
@@ -602,13 +624,14 @@ export function renderChatTileOpening(
 ): {
   rerender: () => void;
 } {
-  return renderChatTileIn(undefined, session, opening);
+  return renderChatTileIn(undefined, session, opening, null);
 }
 
 function renderChatTileIn(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
   opening: OpeningBot | null,
+  prewarm: ReactNode,
 ): { rerender: () => void } {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -625,16 +648,18 @@ function renderChatTileIn(
   const tile = () => (
     <TabHostProvider hostId={CHAT_ARTIFACT.hostId}>
       <OpeningBotContext value={opening}>
-        <ChatTile
-          node={
-            ownerUserId === undefined
-              ? CHAT_ARTIFACT
-              : { ...CHAT_ARTIFACT, ownerUserId }
-          }
-          viewTabId="tab-queue-edit-steer"
-          tileId="pane-queue-edit-steer"
-          isActive
-        />
+        <PaneVisibleHost>
+          <ChatTile
+            node={
+              ownerUserId === undefined
+                ? CHAT_ARTIFACT
+                : { ...CHAT_ARTIFACT, ownerUserId }
+            }
+            viewTabId="tab-queue-edit-steer"
+            tileId="pane-queue-edit-steer"
+            isActive
+          />
+        </PaneVisibleHost>
       </OpeningBotContext>
     </TabHostProvider>
   );
@@ -645,6 +670,7 @@ function renderChatTileIn(
           <TooltipProvider>
             {session === null ? (
               <TestEpicSessionWrapper epicId={EPIC_ID}>
+                {prewarm}
                 {tile()}
                 <ChangeHostDialogMount tabId="tab-queue-edit-steer" />
               </TestEpicSessionWrapper>

@@ -3,6 +3,7 @@ import {
   mintHostCredentialResponseSchema,
   revokeAllSessionsResponseSchema,
   revokeUserSessionResponseSchema,
+  sandboxSessionRefusalSchema,
   stepUpChallengeResponseSchema,
   verifyStepUpResponseSchema,
   type ListUserSessionsResponse,
@@ -26,6 +27,8 @@ export type ListUserSessionsFetchResult =
 
 export type RevokeUserSessionFetchResult =
   | { readonly kind: "ok"; readonly response: RevokeUserSessionResponse }
+  /** The session is a sandbox's: stopping the one on this host ends it. */
+  | { readonly kind: "sandbox"; readonly hostId: string }
   | { readonly kind: "step-up-required" }
   | { readonly kind: "not-found" }
   | { readonly kind: "unauthorized" }
@@ -245,7 +248,7 @@ export async function listUserSessionsViaHttp(
 ): Promise<ListUserSessionsFetchResult> {
   const response = await fetchAuthn(
     authnBaseUrl,
-    "api/v3/user/sessions",
+    "api/v3/user/sessions?include=sandbox",
     bearerToken,
     {
       method: "GET",
@@ -287,6 +290,12 @@ export async function revokeUserSessionViaHttp(
   }
   if (response.status === 404) {
     return { kind: "not-found" };
+  }
+  if (response.status === 409) {
+    const refusal = await parseOk(response, sandboxSessionRefusalSchema);
+    return refusal === null
+      ? { kind: "network-error" }
+      : { kind: "sandbox", hostId: refusal.hostId };
   }
   return finalizeResult(response, revokeUserSessionResponseSchema);
 }

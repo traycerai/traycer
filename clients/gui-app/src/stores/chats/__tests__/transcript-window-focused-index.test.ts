@@ -115,6 +115,28 @@ describe("an index update that only changes a row's Focused class", () => {
     expect(after.skeleton[0]).toEqual(none(turnIds[0]));
   });
 
+  it("keeps the body of a message that joined the running turn when it is named and nothing of it changed", () => {
+    const rowIds = ["assistant:turn-1", "m-joined", "assistant:turn-1:part:1"];
+    const joined: RowSkeletonEntry = {
+      ...skeletonEntry("m-joined"),
+      role: "user",
+      focusedClass: "pending",
+    };
+    const window = focusedWindow(
+      [skeletonEntry(rowIds[0]), joined, skeletonEntry(rowIds[2])],
+      [{ ...span(0, rowIds), messages: [record("m-joined")] }],
+    );
+    const again = updated(window, [{ ordinal: 1, entry: joined }], "turn-1");
+    expect(again.staleSpans).toEqual([]);
+    expect(planTranscriptHydration(again, null, [1])).toBeNull();
+    const rewritten = { ...joined, bodyDigest: "d-rewritten" };
+    const moved = updated(window, [{ ordinal: 1, entry: rewritten }], "turn-1");
+    expect(planTranscriptHydration(moved, null, [1])).toEqual({
+      fromOrdinal: 1,
+      toOrdinal: 2,
+    });
+  });
+
   it("still asks again for a row whose body changed in the same frame", () => {
     // Rows of one time can share a turn's records, so each has its own.
     const entries = ids.map((id, ordinal) => ({

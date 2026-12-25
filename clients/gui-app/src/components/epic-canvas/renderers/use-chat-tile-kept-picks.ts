@@ -8,6 +8,7 @@ import {
 } from "@/lib/chats/settle-kept-picks";
 import {
   agentOf,
+  messageParked,
   readKeptPicks,
   sameAgent,
   useKeptPicks,
@@ -48,7 +49,10 @@ export function useChatTileKeptPicks(input: {
 }): ChatTileKeptPicks {
   const { own, keeps, autoLate, harnesses } = input;
   const { chat, kept } = useKeptPicks(input.chat);
-  const waitsForMessage = usePendingSandboxSendStore(
+  const waitsForParked = useKeptPicksStore(
+    () => kept !== null && messageParked(chat),
+  );
+  const waitsForSent = usePendingSandboxSendStore(
     ({ sends }) => kept !== null && messageOnItsWay(sends, chat, kept),
   );
   const picks = useMemo(() => {
@@ -91,7 +95,7 @@ export function useChatTileKeptPicks(input: {
     inBox: picks.inBox,
     forSend: picks.forSend,
     withoutPress: picks.withoutPress,
-    repick: keeps || waitsForMessage ? null : picks.agent,
+    repick: keeps || waitsForParked || waitsForSent ? null : picks.agent,
     agentModelUnresolved: picks.agentModelUnresolved,
   };
 }

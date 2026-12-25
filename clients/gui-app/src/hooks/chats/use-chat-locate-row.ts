@@ -9,7 +9,6 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useChatServingHostId } from "@/lib/chats/chat-serving-witness";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 /**
@@ -265,25 +264,20 @@ function locatedInFocused(
 function useChatLocateRequester(
   args: ChatLocateRowArgs,
 ): ChatLocateRowArgs["client"] {
-  const { chatId, client: chatHostClient, epicId } = args;
+  const chatHostClient = args.client;
   // Asked of the peer that serves this chat's transcript, the same one its
   // stream is open on: an ordinal is only meaningful in that peer's window.
-  const witnessedHostId = useChatServingHostId({
-    hostId: chatHostClient?.getActiveHostId() ?? "",
-    epicId,
-    chatId,
-  });
+  const chatHostId = chatHostClient?.getActiveHostId() ?? "";
   const servingHostId =
     args.poolStream === undefined
-      ? (args.servingHostId ?? witnessedHostId)
+      ? (args.servingHostId ?? chatHostId)
       : POOL_HOST_ID;
   return useMemo(
     () =>
-      chatHostClient === null ||
-      servingHostId === chatHostClient.getActiveHostId()
+      chatHostClient === null || servingHostId === chatHostId
         ? chatHostClient
         : chatHostClient.createRequesterForHostId(servingHostId),
-    [chatHostClient, servingHostId],
+    [chatHostClient, chatHostId, servingHostId],
   );
 }
 

@@ -3,6 +3,7 @@ import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-c
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { transcriptRowBodyDigests } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   focusedRowBodies,
   focusedTurnBody,
@@ -38,6 +39,7 @@ import {
 } from "@/components/courier/courier-answered-question";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
 import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
+import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import {
   courierLiftedSendCard,
   courierLineOpensRun,
@@ -86,7 +88,8 @@ export interface FocusedFixture {
   readonly declined: Readonly<Record<string, string>>;
   /**
    * Rows listed `drawn` that the app draws nothing of: a greeting turn's
-   * error, which the projection hides for what the turn before it was.
+   * error, which the projection hides for what the turn before it was, and a
+   * skill made and removed again in one turn.
    */
   readonly drawnButHidden: readonly string[];
   /** Where a converted chat's Focused view starts, or `null`. */
@@ -717,6 +720,148 @@ const artifacts = oneTurn(
   [],
 );
 
+/** A `change` call of the dashboard's tool, with `more` of its input. */
+function dashboardCall(
+  blockId: string,
+  at: number,
+  more: Readonly<Record<string, string>>,
+  extra: Raw,
+): Raw {
+  return call(blockId, at, {
+    toolName: "mcp__traycer_a2a__traycer_dashboard",
+    inputDetail: {
+      kind: "fields",
+      entries: Object.entries({ action: "change", ...more }).map(
+        ([key, value]) => ({ key, label: `The ${key}`, value }),
+      ),
+    },
+    ...extra,
+  });
+}
+
+const dashboardPreviews = fixtureOf(
+  "dashboard previews, and the dashboard's calls that show none",
+  [
+    opener(),
+    assistant(
+      "t-preview",
+      [
+        prose("text-1", 100),
+        dashboardCall(
+          "preview",
+          110,
+          { requestId: "request-1", edits: "PRIVATE edits" },
+          {},
+        ),
+      ],
+      115,
+    ),
+    assistant(
+      "t-none",
+      [
+        dashboardCall("no-request", 120, { edits: "PRIVATE edits" }, {}),
+        dashboardCall("null-request", 121, { requestId: "null" }, {}),
+        dashboardCall(
+          "refused",
+          122,
+          { requestId: "request-2" },
+          { error: "PRIVATE error" },
+        ),
+        dashboardCall(
+          "read",
+          123,
+          { action: "read", requestId: "request-2" },
+          {},
+        ),
+      ],
+      125,
+    ),
+    assistant(
+      "t-lifted",
+      [
+        subagentCard("card", 130),
+        dashboardCall(
+          "lifted-preview",
+          135,
+          { requestId: "request-3" },
+          { parentBlockId: "card" },
+        ),
+        sendToPerson("tell-1", 140, {}),
+      ],
+      145,
+    ),
+  ],
+  [
+    completed("t-preview", 116),
+    completed("t-none", 126),
+    completed("t-lifted", 146),
+  ],
+);
+
+/** The card the host writes for a skill an agent's tool changed. */
+function skillCard(
+  blockId: string,
+  at: number,
+  tool: "save" | "delete" | "reconcile",
+  stamp: Raw,
+): Raw {
+  return call(blockId, at, {
+    toolName: `traycer_${tool}_skill`,
+    skillChange: {
+      operation: tool === "delete" ? "delete" : "update",
+      environmentId: "environment-1",
+      skillId: "skill-notes",
+      version: `version-${blockId}`,
+      name: "notes",
+      waiting: false,
+      ...stamp,
+    },
+  });
+}
+
+const skillChanges = fixtureOf(
+  "skills changed, settled, and made and removed again",
+  [
+    opener(),
+    assistant(
+      "t-changed",
+      [
+        prose("text-1", 100),
+        skillCard("waits", 110, "save", { waiting: true }),
+        call("read-1", 111, {}),
+        skillCard("settled", 112, "reconcile", {}),
+        sendToPerson("tell-1", 115, {}),
+        subagentCard("card", 116),
+        {
+          ...skillCard("lifted", 117, "save", { skillId: "skill-drafts" }),
+          parentBlockId: "card",
+        },
+      ],
+      120,
+    ),
+    // Joins the line the turn before it ended on.
+    assistant(
+      "t-settled",
+      [skillCard("settled-alone", 130, "reconcile", { skillId: "skill-old" })],
+      135,
+    ),
+    personMessage("m-person-2", doc("And now"), 140),
+    assistant(
+      "t-made-and-removed",
+      [
+        skillCard("made", 150, "save", { operation: "create" }),
+        skillCard("removed", 151, "delete", {}),
+      ],
+      155,
+    ),
+  ],
+  [
+    completed("t-changed", 121),
+    completed("t-settled", 136),
+    completed("t-made-and-removed", 156),
+  ],
+);
+
 const liftedSend = oneTurn(
   "a send lifted out of a subagent's card",
   [
@@ -1106,6 +1251,8 @@ export const FOCUSED_FIXTURES: readonly FocusedFixture[] = [
   reactions,
   foldedEdits,
   artifacts,
+  dashboardPreviews,
+  { ...skillChanges, drawnButHidden: ["assistant:t-made-and-removed"] },
   liftedSend,
   liftedAfterSteer,
   requestAnswer,
@@ -1465,6 +1612,7 @@ function drawnSegment(row: ChatMessage, segment: MessageSegment): unknown {
     quote: courierSegmentQuote(segment),
     exchange: courierExchangeOf(segment),
     documents: courierDocumentsOf(segment),
+    skills: courierSkillChangesOf(segment),
     liftedFrom: courierLiftedSendCard(segment),
     opensRun: courierLineOpensRun(segment),
     // What a person's reaction to this bubble names.
@@ -1509,6 +1657,7 @@ function toolCard(segment: ToolSegment): unknown {
             title: segment.artifact.title,
           },
     skillChange: segment.skillChange,
+    dashboardRequestId: dashboardPreviewRequestId(segment),
     sandbox: segment.sandbox,
     sandboxSetupProposal: segment.sandboxSetupProposal,
     connectorProposal: segment.connectorProposal,

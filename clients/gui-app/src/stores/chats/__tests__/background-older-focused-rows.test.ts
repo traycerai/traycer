@@ -1,0 +1,498 @@
+import "../../../../__tests__/test-browser-apis";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import type { StoreApi } from "zustand";
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
+import { setMobileApp } from "@/lib/mobile-app";
+import { loadTranscriptInBackground } from "@/stores/chats/background-transcript";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import {
+  isOrdinalSeated,
+  type TranscriptIndex,
+} from "@/stores/chats/transcript-window";
+import {
+  idle,
+  installIdleQueue,
+  readAtTheNewest,
+  removeIdleQueue,
+  SCREEN_PX,
+} from "./background-transcript-fixtures";
+import {
+  createHarness,
+  streamAt,
+  viewsOf,
+  type FakeStream,
+  type Harness,
+} from "./chat-transcript-views-harness";
+import {
+  answerAsk,
+  answerLastAsk,
+  askAt,
+  chatOf,
+  chatWithLongTexts,
+  deliver,
+} from "./focused-exchange-chat-fixtures";
+import {
+  CHAT_ID,
+  EPIC_ID,
+  indexChanged,
+  OWNER_ID,
+  runningActiveTurn,
+  type HostTranscript,
+} from "./held-records-host-fixture";
+
+/** The order of a chat's background reads, told from what its streams ask. */
+
+const harnesses: Harness[] = [];
+const stops: (() => void)[] = [];
+
+beforeEach(installIdleQueue);
+afterEach(() => {
+  for (const stop of stops.splice(0)) stop();
+  for (const harness of harnesses.splice(0)) harness.handle.dispose();
+  removeIdleQueue();
+});
+
+function harnessIn(opensIn: TranscriptIndex): Harness {
+  const harness = createHarness(opensIn, true);
+  harnesses.push(harness);
+  return harness;
+}
+
+/** Lets `ms` pass, then the thread is idle. */
+function rest(ms: number): void {
+  vi.advanceTimersByTime(ms);
+  vi.advanceTimersByTime(0);
+  const due = [...idle.values()];
+  idle.clear();
+  for (const run of due) {
+    run({ didTimeout: false, timeRemaining: () => 50 });
+  }
+}
+
+/** The load behind the view `onScreen`. */
+function load(harness: Harness, onScreen: TranscriptIndex) {
+  const views = viewsOf(harness);
+  const under = loadTranscriptInBackground(
+    {
+      store: views.storeOf(onScreen),
+      transcripts: views,
+      exchangePeers: NO_EXCHANGE_PEERS,
+      readOpening: readAtTheNewest,
+    },
+    onScreen === "focused" ? "detailed" : "focused",
+    SCREEN_PX,
+  );
+  stops.push(under.stop);
+  return under;
+}
+
+/** Focused on screen with its newest rows from `tailFrom`, and its load. */
+function focusedOnScreen(transcript: HostTranscript, tailFrom: number) {
+  const harness = harnessIn("focused");
+  const stream = streamAt(harness.session, 0);
+  deliver(stream, "focused", transcript, tailFrom);
+  return { harness, stream, under: load(harness, "focused") };
+}
+
+/** Answers each page as it is asked, until no more are. */
+function answerPages(stream: FakeStream, transcript: HostTranscript): void {
+  for (let page = stream.ranges.length - 1; page < stream.ranges.length;) {
+    if (page > transcript.rows.length) throw new Error("pages never end");
+    answerAsk(stream, transcript, askAt(stream, page));
+    page += 1;
+    rest(0);
+  }
+}
+
+/** Each page ends where the one before it began. */
+function expectUpward(stream: FakeStream, tailFrom: number): void {
+  let above = tailFrom;
+  for (const ask of stream.ranges) {
+    expect(ask.toOrdinal).toBe(above - 1);
+    above = ask.fromOrdinal;
+  }
+}
+
+function loadedRows(
+  store: StoreApi<ChatSessionState>,
+  transcript: HostTranscript,
+): number[] {
+  return transcript.entries.flatMap((_entry, ordinal) =>
+    isOrdinalSeated(store.getState().transcriptWindow, ordinal)
+      ? [ordinal]
+      : [],
+  );
+}
+
+const rowsFrom = (from: number, to: number): number[] =>
+  Array.from({ length: to - from }, (_, at) => from + at);
+
+/** Its 180 older rows take three pages, and fit under the limit. */
+const pagedChat = () => chatWithLongTexts(200, () => 16_000);
+
+function send(store: StoreApi<ChatSessionState>): void {
+  const content = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
+  };
+  const sent = store.getState().sendMessage({
+    content,
+    sender: { type: "user", userId: OWNER_ID },
+    settings: {
+      ultracode: false,
+      harnessId: "codex",
+      model: "gpt-5-codex",
+      permissionMode: "supervised",
+      reasoningEffort: null,
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+    },
+    attachments: [],
+    deliveryPolicy: "auto",
+    restore: { content, browserAnnotations: [] },
+  });
+  if (sent === null) throw new Error("the send was refused");
+}
+
+describe("the older Focused rows behind the person", () => {
+  it("are read upward, every page, before Detailed is opened", () => {
+    const transcript = pagedChat();
+    const { harness, stream } = focusedOnScreen(transcript, 180);
+    rest(1_999);
+    expect(stream.ranges).toEqual([]);
+    expect(harness.beside.opened).toHaveLength(0);
+    rest(1);
+
+    let answered = 0;
+    while (answered < stream.ranges.length) {
+      expect(stream.ranges).toHaveLength(answered + 1);
+      expect(harness.beside.opened).toHaveLength(0);
+      answerLastAsk(stream, transcript);
+      answered += 1;
+      rest(0);
+    }
+    rest(0);
+
+    expect(answered).toBeGreaterThanOrEqual(3);
+    expectUpward(stream, 180);
+    expect(loadedRows(viewsOf(harness).storeOf("focused"), transcript)).toEqual(
+      rowsFrom(0, 200),
+    );
+    expect(harness.beside.opened).toHaveLength(1);
+  });
+
+  it.each(["a scroll", "a send"] as const)(
+    "go on above the page under way, 2 s after %s",
+    (by) => {
+      const transcript = pagedChat();
+      const { harness, stream, under } = focusedOnScreen(transcript, 180);
+      rest(2_000);
+      expect(stream.ranges).toHaveLength(1);
+      const page = askAt(stream, 0);
+
+      if (by === "a scroll") under.readerScrolled();
+      else send(viewsOf(harness).storeOf("focused"));
+      answerAsk(stream, transcript, page);
+      rest(1_999);
+      expect(stream.ranges).toHaveLength(1);
+      expect(
+        loadedRows(viewsOf(harness).storeOf("focused"), transcript),
+      ).toEqual(rowsFrom(page.fromOrdinal, 200));
+
+      rest(1);
+      expect(stream.ranges).toHaveLength(2);
+      answerPages(stream, transcript);
+      expect(stream.ranges.length).toBeGreaterThanOrEqual(3);
+      expectUpward(stream, 180);
+    },
+  );
+
+  it("ask twice for a page never answered, then open Detailed", () => {
+    const { harness, stream } = focusedOnScreen(pagedChat(), 180);
+    rest(2_000);
+    expect(stream.ranges).toHaveLength(1);
+
+    rest(30_000);
+    rest(0);
+    expect(stream.ranges).toHaveLength(2);
+    expect(harness.beside.opened).toHaveLength(0);
+
+    rest(29_999);
+    expect(harness.beside.opened).toHaveLength(0);
+    rest(1);
+    rest(0);
+    expect(harness.beside.opened).toHaveLength(1);
+    expect(stream.ranges).toHaveLength(2);
+  });
+
+  it("ask again at once for a page whose answer is refused as stale", () => {
+    const transcript = pagedChat();
+    const { stream } = focusedOnScreen(transcript, 180);
+    rest(2_000);
+    const page = askAt(stream, 0);
+
+    stream.callbacks.onIndexChanged(
+      indexChanged({
+        epoch: 1,
+        rowCount: 200,
+        indexRevision: 1,
+        changes: [
+          {
+            type: "updated",
+            entries: transcript.entries
+              .map((entry, ordinal) => ({
+                ordinal,
+                entry: { ...entry, bodyDigest: "edited" },
+              }))
+              .slice(page.fromOrdinal, page.toOrdinal + 1),
+          },
+        ],
+      }),
+    );
+    // The loader sees the update while the page is still out.
+    rest(0);
+    expect(stream.ranges).toHaveLength(1);
+    answerAsk(stream, transcript, page);
+    rest(0);
+
+    expect(stream.ranges).toHaveLength(2);
+    expect(askAt(stream, 1)).toMatchObject({
+      fromOrdinal: page.fromOrdinal,
+      toOrdinal: page.toOrdinal,
+    });
+  });
+
+  it("are read during a turn though Detailed has had its screen", () => {
+    const harness = harnessIn("focused");
+    const session = streamAt(harness.session, 0);
+    const transcript = pagedChat();
+    deliver(session, "focused", transcript, 180);
+    const views = viewsOf(harness);
+    views.openBehind("detailed");
+    deliver(
+      streamAt(harness.beside, 0),
+      "detailed",
+      chatOf(4, () => false),
+      0,
+    );
+    views.rest("detailed");
+    const turnIs = (running: boolean): void => {
+      session.callbacks.onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: running ? "running" : "idle",
+        activeTurn: running ? runningActiveTurn() : null,
+        turnInProgress: running,
+        sendWouldQueue: running,
+      });
+    };
+    turnIs(true);
+    // A row arrives without its body, so Detailed loses the screen it had.
+    streamAt(harness.beside, 0).callbacks.onIndexChanged(
+      indexChanged({
+        epoch: 1,
+        rowCount: 5,
+        indexRevision: 1,
+        changes: [
+          {
+            type: "appended",
+            entries: [chatOf(5, () => false).entries[4]],
+          },
+        ],
+      }),
+    );
+    expect(views.ready("detailed")).toBe(false);
+    const openBehind = vi.spyOn(views, "openBehind");
+
+    load(harness, "focused");
+    rest(2_000);
+    expect(session.ranges).toHaveLength(1);
+    answerPages(session, transcript);
+    rest(10_000);
+    expect(loadedRows(views.storeOf("focused"), transcript)).toEqual(
+      rowsFrom(0, 200),
+    );
+    expect(openBehind).not.toHaveBeenCalled();
+
+    turnIs(false);
+    rest(2_000);
+    rest(0);
+    expect(openBehind.mock.calls).toEqual([["detailed"]]);
+  });
+
+  it("let a jump's read go at once, and go on 2 s after it is answered", () => {
+    const transcript = pagedChat();
+    const { harness, stream } = focusedOnScreen(transcript, 180);
+    rest(2_000);
+    expect(stream.ranges).toHaveLength(1);
+    const page = askAt(stream, 0);
+    expect(page.fromOrdinal).toBeGreaterThan(2);
+
+    viewsOf(harness).storeOf("focused").getState().requestTranscriptOrdinal(2);
+    expect(stream.ranges).toHaveLength(2);
+    const jump = askAt(stream, 1);
+    expect(jump.fromOrdinal).toBeLessThanOrEqual(2);
+    expect(jump.toOrdinal).toBeGreaterThanOrEqual(2);
+
+    answerAsk(stream, transcript, page);
+    rest(10_000);
+    expect(stream.ranges).toHaveLength(2);
+
+    answerAsk(stream, transcript, jump);
+    rest(1_999);
+    expect(stream.ranges).toHaveLength(2);
+    rest(1);
+    expect(stream.ranges).toHaveLength(3);
+    expect(askAt(stream, 2).toOrdinal).toBe(page.fromOrdinal - 1);
+
+    answerPages(stream, transcript);
+    expect(loadedRows(viewsOf(harness).storeOf("focused"), transcript)).toEqual(
+      rowsFrom(0, 200),
+    );
+  });
+
+  it("are given up where the Focused stream is closed, and Detailed is opened", () => {
+    const harness = harnessIn("detailed");
+    deliver(
+      streamAt(harness.session, 0),
+      "detailed",
+      chatOf(4, () => false),
+      0,
+    );
+    const views = viewsOf(harness);
+    const end = views.openBehind("focused");
+    const stream = streamAt(harness.beside, 0);
+    deliver(stream, "focused", pagedChat(), 180);
+    end();
+    expect(stream.closed).toBe(true);
+    const openBehind = vi.spyOn(views, "openBehind");
+
+    load(harness, "focused");
+    rest(2_000);
+    rest(0);
+
+    expect(openBehind.mock.calls).toEqual([["detailed"]]);
+    expect(stream.ranges).toEqual([]);
+  });
+
+  it("are not asked for in a chat held whole, which goes on to Detailed", () => {
+    const { harness, stream } = focusedOnScreen(
+      chatOf(30, () => false),
+      0,
+    );
+    rest(2_000);
+    rest(0);
+
+    expect(stream.ranges).toEqual([]);
+    expect(harness.beside.opened).toHaveLength(1);
+  });
+
+  it.each([
+    ["the desktop app", false, 41],
+    ["the installed phone app", true, 10],
+  ])("stop at the limit of %s", (_case, phone, rows) => {
+    setMobileApp(phone);
+    onTestFinished(() => setMobileApp(false));
+    // A little over 100,000 bytes a row: 41 fit in 4 MiB and 10 in 1 MiB.
+    const transcript = chatWithLongTexts(80, () => 100_000);
+    const { harness, stream } = focusedOnScreen(transcript, 75);
+    rest(2_000);
+    answerPages(stream, transcript);
+    rest(0);
+
+    expect(loadedRows(viewsOf(harness).storeOf("focused"), transcript)).toEqual(
+      rowsFrom(80 - rows, 80),
+    );
+    expect(harness.beside.opened).toHaveLength(1);
+  });
+
+  it("are not read behind Detailed, and go on once Focused is back", () => {
+    const transcript = pagedChat();
+    const harness = harnessIn("detailed");
+    deliver(
+      streamAt(harness.session, 0),
+      "detailed",
+      chatOf(4, () => false),
+      0,
+    );
+    const views = viewsOf(harness);
+    views.open("focused");
+    const stream = streamAt(harness.beside, 0);
+    deliver(stream, "focused", transcript, 180);
+    const before = load(harness, "focused");
+    rest(2_000);
+    const page = askAt(stream, 0);
+
+    before.stop();
+    views.open("detailed");
+    const behind = load(harness, "detailed");
+    answerAsk(stream, transcript, page);
+    rest(10_000);
+    rest(10_000);
+    expect(stream.ranges).toHaveLength(1);
+
+    behind.stop();
+    views.open("focused");
+    load(harness, "focused");
+    rest(1_999);
+    expect(stream.ranges).toHaveLength(1);
+    rest(1);
+    expect(stream.ranges).toHaveLength(2);
+    answerPages(stream, transcript);
+    expectUpward(stream, 180);
+    expect(loadedRows(views.storeOf("focused"), transcript)).toEqual(
+      rowsFrom(0, 200),
+    );
+  });
+
+  it("wait out a scroll that comes between a page and the idle moment", () => {
+    const transcript = pagedChat();
+    const { stream, under } = focusedOnScreen(transcript, 180);
+    rest(2_000);
+    answerLastAsk(stream, transcript);
+
+    under.readerScrolled();
+    rest(1_999);
+    expect(stream.ranges).toHaveLength(1);
+    rest(1);
+    expect(stream.ranges).toHaveLength(2);
+  });
+
+  it("are asked for no more once stopped between a page and the idle moment", () => {
+    const transcript = pagedChat();
+    const { stream, under } = focusedOnScreen(transcript, 180);
+    rest(2_000);
+    answerLastAsk(stream, transcript);
+
+    under.stop();
+    rest(10_000);
+
+    expect(stream.ranges).toHaveLength(1);
+  });
+
+  it("are asked for no more once the load is stopped", () => {
+    const transcript = pagedChat();
+    const { harness, stream, under } = focusedOnScreen(transcript, 180);
+    rest(2_000);
+    expect(stream.ranges).toHaveLength(1);
+
+    under.stop();
+    answerLastAsk(stream, transcript);
+    rest(10_000);
+    rest(10_000);
+
+    expect(stream.ranges).toHaveLength(1);
+    expect(harness.beside.opened).toHaveLength(0);
+  });
+});

@@ -11,6 +11,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { type ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
+import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import {
   courierSegmentTime,
   projectCourierTranscript,
@@ -541,7 +542,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(declined).toEqual(DECLINED_TURNS);
   });
 
-  it("keeps stamped proposals and created sandboxes in the full and reduced Focused view", () => {
+  it("keeps stamped proposals, dashboard previews and created sandboxes in the full and reduced Focused view", () => {
     const triggerProposal = (dismissed: boolean) => ({
       catalogueId: "sentry",
       scopeKey: "project:checkout-web",
@@ -577,6 +578,10 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         { owner: "traycerai", repo: "PRIVATE-MIXED-SETUP-DETAIL" },
       ],
     };
+    const dashboardChange = (more: readonly RawBlock[]) => ({
+      kind: "fields",
+      entries: [{ key: "action", label: "Action", value: "change" }, ...more],
+    });
     const secretRequest = {
       requestId: "req-secret-setup",
       input: null,
@@ -632,6 +637,15 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         call("raw-sandbox", "CreateSandbox", { sandbox: null }),
         call("image", "image_generation", { sandbox }),
         call("raw-connector", "traycer_propose_connector", {}),
+        call("dashboard", "mcp__traycer_a2a__traycer_dashboard", {
+          inputDetail: dashboardChange([
+            { key: "requestId", label: "Request", value: "request-1" },
+            { key: "edits", label: "Edits", value: "PRIVATE-EDITS" },
+          ]),
+        }),
+        call("raw-dashboard", "mcp__traycer_a2a__traycer_dashboard", {
+          inputDetail: dashboardChange([]),
+        }),
       ];
     }
     const assistant = messageSchema.parse({
@@ -710,11 +724,13 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       "setup-top",
       "mixed-top",
       "sandbox-top",
+      "dashboard-top",
       "trigger-nested",
       "deferred-nested",
       "connector-nested",
       "setup-nested",
       "sandbox-nested",
+      "dashboard-nested",
     ];
     const view = renderHook(
       (props: RenderedMessagesInput) =>
@@ -767,7 +783,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       [],
       null,
     );
-    expect(BOTS_VIEW_RULE_VERSION).toBe(13);
+    expect(BOTS_VIEW_RULE_VERSION).toBe(14);
     expect(
       classes[
         descriptors.findIndex((descriptor) => descriptor.rowId === appRow.id)
@@ -794,11 +810,13 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         51,
         null,
         51,
+        51,
         57,
         57,
         57,
         null,
         null,
+        57,
       ]);
       for (const parentId of [null, "proposal-child"]) {
         const where = parentId === null ? "top" : "nested";
@@ -957,7 +975,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(turnModel.get(1)?.drawnIds).toEqual([]);
   });
 
-  it("keeps the card the host wrote for a changed skill, and one a subagent made lifted out of its card, in order in both the GUI and focusedRowClasses", () => {
+  it("keeps the card the host wrote for a changed skill, and one a subagent made lifted out of its card, in order in both the GUI's line and focusedRowClasses", () => {
     const stamp = (operation: "update" | "delete", skillId: string) => ({
       operation,
       environmentId: "env-1",
@@ -1055,10 +1073,12 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     unmount();
 
     const appRow = drawn.find((row) => row.role === "assistant");
-    expect(appRow?.segments.map((segment) => segment.id)).toEqual([
-      "skill-top",
-      "skill-nested",
-    ]);
+    // The app draws the two as one line, on the first card's segment.
+    expect(
+      appRow?.segments.map((segment) =>
+        courierSkillChangesOf(segment)?.map(({ skillId }) => skillId),
+      ),
+    ).toEqual([["notes", "drafts"]]);
 
     const descriptors = projectTranscriptRows({
       messages,

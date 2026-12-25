@@ -1,3 +1,4 @@
+import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectorProposalCard } from "@/components/chat/segments/connector-proposal-card";
@@ -15,6 +16,7 @@ function renderCard(props: {
 }) {
   return render(
     <ConnectorProposalCard
+      blockId="proposal-block"
       name="Slack"
       returnControls={null}
       waiting={false}
@@ -40,6 +42,7 @@ function renderTitled(props: {
 }) {
   return render(
     <ConnectorProposalCard
+      blockId="proposal-block"
       name="Slack"
       returnControls={null}
       waiting={false}
@@ -66,7 +69,9 @@ describe("ConnectorProposalCard", () => {
   ])("says %s in its title and on its button", (verb, reconnect) => {
     renderTitled({ reconnect, readOnly: false });
 
-    expect(screen.getByText(`${verb} Slack to Personal`)).toBeTruthy();
+    expect(
+      screen.getByText(markedLine(`${verb} Slack to Personal`)),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: verb })).toBeTruthy();
   });
 

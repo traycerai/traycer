@@ -408,16 +408,15 @@ describe("the transcript a move carries", () => {
     return getChatLiveMove("epic-1", "chat-1");
   }
 
-  it("is that of the view on screen, not the session's Focused window", () => {
+  /**
+   * A bot chat switched to Detailed, whose session holds loaded Focused rows
+   * and whose Detailed window `beside` is still to be answered.
+   */
+  function switchedToDetailed() {
     noteNewTaskBot(SOURCE_HOST_ID, "epic-1", "chat-1");
     setCourierDetailedView("chat-1", true);
     const session = createFixtureChatSession(source, []);
     const beside = createFixtureChatSession(source, []);
-    const detailedMessage = userMessage("detailed-row", 2);
-    const detailedWindow: TranscriptWindow = {
-      ...emptyTranscriptWindow(),
-      rowCount: 2,
-    };
     const owned = createChatTranscriptViews({
       session: session.store,
       opensIn: "focused",
@@ -427,6 +426,7 @@ describe("the transcript a move carries", () => {
         acceptMessage: () => undefined,
         closeStream: () => undefined,
         setVisible: () => undefined,
+        setReadsResting: () => undefined,
         dispose: beside.dispose,
       }),
       onOpenFailed: (cause) => {
@@ -437,23 +437,47 @@ describe("the transcript a move carries", () => {
       { ...source, scopeKey: "transcript-views-fixture" },
       () => ({ ...session, transcripts: owned.views }),
     );
+    const focusedWindow: TranscriptWindow = {
+      ...sessionWindow,
+      focused: { ruleVersion: 1 },
+    };
+    session.store.setState({
+      snapshotLoaded: true,
+      connectionStatus: "open",
+      messages: [sessionMessage],
+      transcriptWindow: focusedWindow,
+    });
+    owned.views.open("detailed");
+    return { owned, beside, focusedWindow };
+  }
+
+  it("is that of the view on screen, not the session's Focused window", () => {
+    const { owned, beside } = switchedToDetailed();
+    const detailedMessage = userMessage("detailed-row", 2);
+    const detailedWindow: TranscriptWindow = {
+      ...emptyTranscriptWindow(),
+      rowCount: 2,
+    };
     beside.store.setState({
       snapshotLoaded: true,
       messages: [detailedMessage],
       transcriptWindow: detailedWindow,
     });
-    session.store.setState({
-      snapshotLoaded: true,
-      connectionStatus: "open",
-      messages: [sessionMessage],
-      transcriptWindow: { ...sessionWindow, focused: { ruleVersion: 1 } },
-    });
-    owned.views.open("detailed");
 
     const move = pressAndReadMove();
 
     expect(move?.carriedMessages).toEqual([detailedMessage]);
     expect(move?.carriedTranscriptWindow).toBe(detailedWindow);
+    owned.dispose();
+  });
+
+  it("is the session's while the switched-to view is still loading behind it", () => {
+    const { owned, focusedWindow } = switchedToDetailed();
+
+    const move = pressAndReadMove();
+
+    expect(move?.carriedMessages).toEqual([sessionMessage]);
+    expect(move?.carriedTranscriptWindow).toBe(focusedWindow);
     owned.dispose();
   });
 

@@ -49,6 +49,7 @@ import {
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
 import { isInterviewBlockSettled } from "@traycer/protocol/host/agent/gui/interview-settlement";
+import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
   decodedLocalImageSource,
@@ -285,6 +286,11 @@ export interface FocusedIndexIdentity {
   readonly ruleVersion: number;
 }
 
+/** The agents whose messages the Focused view of a chat draws a line for. */
+export interface ExchangePeerIds {
+  readonly has: (agentId: string) => boolean;
+}
+
 export function transcriptIndexOf(
   window: Pick<TranscriptWindow, "focused">,
 ): TranscriptIndex {
@@ -298,6 +304,12 @@ export interface TranscriptWindow {
    * index of every row, which is also what a host without one serves.
    */
   readonly focused: FocusedIndexIdentity | null;
+  /**
+   * The task's bots and threads as the chat's tile last named them. The host
+   * that builds a Focused index does not know them, so it lists every row one
+   * of them could make drawn ({@link focusedIndexLeavesOut}).
+   */
+  readonly exchangePeers: ExchangePeerIds;
   readonly epoch: number;
   readonly rowCount: number;
   /**
@@ -715,9 +727,12 @@ export const EAGER_TAIL_ROW_COUNT = 20;
  */
 export const MAX_LIVE_EVENTS = 512;
 
+const NO_EXCHANGE_PEER_IDS: ExchangePeerIds = new Set<string>();
+
 export function emptyTranscriptWindow(): TranscriptWindow {
   return {
     focused: null,
+    exchangePeers: NO_EXCHANGE_PEER_IDS,
     epoch: 0,
     rowCount: 0,
     skeleton: [],
@@ -3602,6 +3617,7 @@ export function applyWindowedSnapshot(
       ? {
           ...emptyTranscriptWindow(),
           focused: window.focused,
+          exchangePeers: window.exchangePeers,
           // A settling turn is frozen into an unplaced live record before the
           // host assigns its durable row an ordinal. That stand-in is not tied
           // to the old coordinate space, so carry it across a rebase. This is
@@ -5692,17 +5708,114 @@ export function isRowLeftOut(
   );
 }
 
+/**
+ * Whether an entry of the Focused index draws nothing in this task as it is
+ * now. A row that left the view (`none`) never does. A row only messages
+ * between agents could draw (`exchange`) does when one of those agents is a
+ * bot or a thread of the task, which the host does not know.
+ */
+export function focusedIndexLeavesOut(
+  entry: RowSkeletonEntry,
+  exchangePeers: ExchangePeerIds,
+): boolean {
+  if (entry.focusedClass === "none") return true;
+  if (entry.focusedClass !== "exchange") return false;
+  return !(entry.focusedExchangeAgentIds ?? []).some((agentId) =>
+    exchangePeers.has(agentId),
+  );
+}
+
+/**
+ * Whether the row at `ordinal` takes no place in the Focused view, so that
+ * nothing loads it for its own sake and no count of rows includes it. Unlike a
+ * row that left the view ({@link isRowLeftOut}) it can come back, when an agent
+ * it names joins the task, so what the window holds of it is kept current. The
+ * row that ends a new bot's greeting turn draws nothing either, but decides how
+ * the rows after it are drawn, and so loads.
+ */
+export function takesNoPlace(
+  window: TranscriptWindow,
+  ordinal: number,
+): boolean {
+  if (window.focused === null) return false;
+  const entry = window.skeleton[ordinal];
+  return (
+    entry !== undefined &&
+    focusedIndexLeavesOut(entry, window.exchangePeers) &&
+    (entry.focusedClass === "none" ||
+      entry.rowId !== courierGreetingEndRowId(window))
+  );
+}
+
 /** One past the last row a window still has to show; `rowCount` in Detailed. */
 export function transcriptTailEnd(window: TranscriptWindow): number {
   let end = window.rowCount;
-  while (end > 0 && isRowLeftOut(window, end - 1)) end -= 1;
+  while (end > 0 && takesNoPlace(window, end - 1)) end -= 1;
   return end;
 }
 
 /**
- * An index frame without the rows it only classed. The host classes a row when
- * its part of the turn settles, and a person's message or a row served whole
- * keeps the body it had, so what this window holds of it is current.
+ * Whether the rows from `last + 1` to `newest` belong to the turn of the row at
+ * `last`, whose records one answer for any of them brings. A row the index does
+ * not name yet does while a turn is written: it follows the snapshot that
+ * counted it.
+ */
+export function rowsContinueTurn(
+  window: TranscriptWindow,
+  last: number,
+  newest: number,
+  turnIsWritten: boolean,
+): boolean {
+  if (last >= newest) return true;
+  const sharing = new Set(recordSharingOrdinals(window, [last]));
+  for (let at = last + 1; at <= newest; at += 1) {
+    if (sharing.has(at)) continue;
+    if (!turnIsWritten || window.skeleton[at] !== undefined) return false;
+  }
+  return true;
+}
+
+/** How many rows that take a place stand in `range`. */
+export function rowsTakingPlace(
+  window: TranscriptWindow,
+  range: OrdinalRange,
+): number {
+  let rows = 0;
+  for (let at = range.fromOrdinal; at < range.toOrdinal; at += 1)
+    if (!takesNoPlace(window, at)) rows += 1;
+  return rows;
+}
+
+/**
+ * Where the read of a page that ends at `toOrdinal` starts: over `rows` rows
+ * that take a place, and less than `maxBytes` unless one row is more.
+ */
+export function historyPageStart(
+  window: TranscriptWindow,
+  toOrdinal: number,
+  rows: number,
+  maxBytes: number,
+): number {
+  let fromOrdinal = toOrdinal;
+  let bytes = 0;
+  let wanted = rows;
+  while (fromOrdinal > 0 && wanted > 0) {
+    const nextBytes =
+      bytes + (window.skeleton[fromOrdinal - 1]?.byteLength ?? 0);
+    if (fromOrdinal < toOrdinal && nextBytes >= maxBytes) break;
+    fromOrdinal -= 1;
+    bytes = nextBytes;
+    if (!takesNoPlace(window, fromOrdinal)) wanted -= 1;
+    if (bytes >= maxBytes) break;
+  }
+  return fromOrdinal;
+}
+
+/**
+ * An index frame without the rows it only classed, or named with nothing of
+ * them changed. The host names every row of a part of the turn when it stores
+ * the part's copy, and again when it classes them. A person's message or a row
+ * served whole keeps the body it had, so what this window holds is current.
  */
 export function withoutClassedOnlyRows(
   before: TranscriptWindow,
@@ -5730,7 +5843,7 @@ function classedOnly(
     held !== undefined &&
     held.rowId === entry.rowId &&
     held.bodyDigest === entry.bodyDigest &&
-    held.focusedClass !== entry.focusedClass
+    (held.focusedClass !== entry.focusedClass || jsonValuesEqual(held, entry))
   );
 }
 
@@ -6443,6 +6556,7 @@ function voidedTranscriptWindow(
   return {
     ...emptyTranscriptWindow(),
     focused: window.focused,
+    exchangePeers: window.exchangePeers,
     epoch: input.epoch,
     rowCount: input.rowCount,
     indexRevision: input.indexRevision,
@@ -10381,6 +10495,7 @@ function staleRowDrawnIn(
 function allTranscriptHydrationGaps(
   window: TranscriptWindow,
   range: OrdinalRange,
+  skips: RowSkip,
 ): readonly OrdinalRange[] {
   const from = Math.max(0, range.fromOrdinal);
   const to = Math.min(window.rowCount, range.toOrdinal);
@@ -10398,23 +10513,27 @@ function allTranscriptHydrationGaps(
     if (cursor >= to) break;
   }
   if (cursor < to) gaps.push({ fromOrdinal: cursor, toOrdinal: to });
-  return window.focused === null ? gaps : gapsOfListedRows(window, gaps);
+  return window.focused === null ? gaps : gapsOfShownRows(window, gaps, skips);
 }
 
+/** Which rows of a Focused window a read passes over. */
+type RowSkip = (window: TranscriptWindow, ordinal: number) => boolean;
+
 /**
- * `gaps` from their first to their last row that is still shown. A row that
- * left the view between two others stays in the read around it: it costs no
- * bytes, and a turn whose parts it separates is then one read.
+ * `gaps` from their first to their last row that is shown. A row that is not,
+ * between two others, stays in the read around it: a turn whose parts such rows
+ * separate is then one read, and its answer one copy of the turn.
  */
-function gapsOfListedRows(
+function gapsOfShownRows(
   window: TranscriptWindow,
   gaps: readonly OrdinalRange[],
+  skips: RowSkip,
 ): readonly OrdinalRange[] {
   return gaps.flatMap((gap) => {
     let { fromOrdinal, toOrdinal } = gap;
-    while (fromOrdinal < toOrdinal && isRowLeftOut(window, fromOrdinal))
+    while (fromOrdinal < toOrdinal && skips(window, fromOrdinal))
       fromOrdinal += 1;
-    while (fromOrdinal < toOrdinal && isRowLeftOut(window, toOrdinal - 1))
+    while (fromOrdinal < toOrdinal && skips(window, toOrdinal - 1))
       toOrdinal -= 1;
     return fromOrdinal < toOrdinal ? [{ fromOrdinal, toOrdinal }] : [];
   });
@@ -10449,7 +10568,15 @@ export function transcriptHydrationGaps(
   window: TranscriptWindow,
   range: OrdinalRange,
 ): readonly OrdinalRange[] {
-  const gaps = allTranscriptHydrationGaps(window, range);
+  return availableHydrationGaps(window, range, takesNoPlace);
+}
+
+function availableHydrationGaps(
+  window: TranscriptWindow,
+  range: OrdinalRange,
+  skips: RowSkip,
+): readonly OrdinalRange[] {
+  const gaps = allTranscriptHydrationGaps(window, range, skips);
   if (
     window.unavailableRowIds.length === 0 &&
     window.unavailableRowOrdinals.length === 0
@@ -10484,16 +10611,19 @@ export function transcriptHydrationGaps(
  * `rowCount` is 0 and where the full transcript is materialized anyway.
  */
 export function unhydratedRowCount(window: TranscriptWindow): number {
-  return allTranscriptHydrationGaps(window, {
-    fromOrdinal: 0,
-    toOrdinal: window.rowCount,
-  }).reduce((total, gap) => {
-    let rows = gap.toOrdinal - gap.fromOrdinal;
-    if (window.focused !== null)
-      for (let at = gap.fromOrdinal; at < gap.toOrdinal; at += 1)
-        if (isRowLeftOut(window, at)) rows -= 1;
-    return total + rows;
-  }, 0);
+  const gaps = allTranscriptHydrationGaps(
+    window,
+    { fromOrdinal: 0, toOrdinal: window.rowCount },
+    takesNoPlace,
+  );
+  return gaps.reduce(
+    (total, gap) =>
+      total +
+      (window.focused === null
+        ? gap.toOrdinal - gap.fromOrdinal
+        : rowsTakingPlace(window, gap)),
+    0,
+  );
 }
 
 /**
@@ -10547,7 +10677,15 @@ export function planTranscriptHydration(
   if (pendingTail !== null) return pendingTail;
   if (!isTailHydrated(window)) {
     const tailGaps = transcriptHydrationGaps(window, {
-      fromOrdinal: Math.max(0, tailEnd - EAGER_TAIL_ROW_COUNT),
+      fromOrdinal:
+        window.focused === null
+          ? Math.max(0, tailEnd - EAGER_TAIL_ROW_COUNT)
+          : historyPageStart(
+              window,
+              tailEnd,
+              EAGER_TAIL_ROW_COUNT,
+              TRANSCRIPT_RANGE_MAX_BYTES,
+            ),
       toOrdinal: tailEnd,
     });
     // An incomplete final row is excluded from the gaps until the index
@@ -10648,7 +10786,7 @@ function firstFencedFollowRange(
     const rowId = window.passiveFollowBodyFences.get(ordinal);
     return (
       rowId !== undefined &&
-      !isRowLeftOut(window, ordinal) &&
+      !takesNoPlace(window, ordinal) &&
       window.skeleton[ordinal]?.rowId === rowId &&
       !window.unavailableRowOrdinals.includes(ordinal)
     );
@@ -10697,6 +10835,9 @@ function firstFencedFollowRange(
  * itself hydrated and is skipped by the same line that skips a row the window
  * already holds. A second bound here would be a restatement of that clamp -
  * correct today, and one more place to disagree with it later.
+ *
+ * A row that takes no place in the Focused view is planned all the same: a jump
+ * to it lands once its body is there.
  */
 function firstRequiredGap(
   window: TranscriptWindow,
@@ -10706,7 +10847,8 @@ function firstRequiredGap(
   for (const ordinal of required) {
     if (lowest !== null && ordinal >= lowest) continue;
     const range = { fromOrdinal: ordinal, toOrdinal: ordinal + 1 };
-    if (transcriptHydrationGaps(window, range).length === 0) continue;
+    if (availableHydrationGaps(window, range, isRowLeftOut).length === 0)
+      continue;
     lowest = ordinal;
   }
   return lowest === null

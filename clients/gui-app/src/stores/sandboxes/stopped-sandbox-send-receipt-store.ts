@@ -16,14 +16,17 @@ import {
   type PendingSandboxSend,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 
+type ReturnedToTask = Extract<
+  ReturnedPendingSandboxSend,
+  { readonly kind: "task" }
+>;
+
 type RestoredMessage =
   | (Extract<ReturnedPendingSandboxSend, { readonly kind: "chat" }> & {
       readonly draftId: null;
     })
   | Extract<ReturnedPendingSandboxSend, { readonly kind: "landing-draft" }>
-  | (Extract<ReturnedPendingSandboxSend, { readonly kind: "task" }> & {
-      readonly draftId: string | null;
-    });
+  | (ReturnedToTask & { readonly draftId: string | null });
 
 type ReceiptOutcome =
   | { readonly kind: "cancelled" }
@@ -59,12 +62,18 @@ interface ReceiptPick {
 interface ReceiptState {
   readonly receipts: Readonly<Record<string, StoppedSandboxSendReceipt>>;
   readonly strips: Readonly<Record<string, number>>;
+  /**
+   * The task each message went on to after its Start-page draft, by send: a
+   * return can write its receipt after the message has moved.
+   */
+  readonly movedToTask: Readonly<Record<string, ReturnedToTask>>;
 }
 
 // Receipts are window-local attention, never a second persisted pending send.
 export const useStoppedSandboxSendReceiptStore = create<ReceiptState>(() => ({
   receipts: {},
   strips: {},
+  movedToTask: {},
 }));
 
 export function stoppedReceiptStripKey(
@@ -147,32 +156,94 @@ export function recordRecoveredSandboxSend(
   recordReturnedSandboxSend(send, returned, { kind: "recovered" });
 }
 
+/**
+ * A returned message left its Start-page draft for its task's New bot draft:
+ * its receipt, written already or not, follows it.
+ */
+export function moveReturnedSendToTask(
+  sendId: string,
+  returned: ReturnedToTask,
+): void {
+  useStoppedSandboxSendReceiptStore.setState((state) => {
+    const movedToTask = { ...state.movedToTask, [sendId]: returned };
+    if (!Object.hasOwn(state.receipts, sendId)) return { movedToTask };
+    const receipt = state.receipts[sendId];
+    const restored = restoredMessage(receipt, returned);
+    if (restored === null) return { movedToTask };
+    return {
+      movedToTask,
+      receipts: {
+        ...state.receipts,
+        [sendId]: {
+          ...receipt,
+          returned: restored,
+          ...receiptSurroundings(receipt.epicId),
+        },
+      },
+    };
+  });
+}
+
+/** Where the message is, for its receipt; `null` when no draft holds it. */
+function restoredMessage(
+  send: { readonly userId: string | null; readonly epicId: string },
+  returned: ReturnedPendingSandboxSend,
+): RestoredMessage | null {
+  switch (returned.kind) {
+    case "task": {
+      const visibleId = newChatDraftSlotId(
+        send.userId,
+        send.epicId,
+        useNewConversationModalStore.getState().draftPatchesByEpicId[
+          send.epicId
+        ],
+      );
+      if (
+        typeof returned.draftId === "string" &&
+        returned.draftId !== visibleId
+      )
+        return null;
+      return { ...returned, draftId: returned.draftId ?? visibleId };
+    }
+    case "chat":
+      return { ...returned, draftId: null };
+    case "landing-draft":
+      return returned;
+    case "dispatching":
+    case "none":
+      return null;
+  }
+}
+
+/** What a later send or pick is told from, as it stands now. */
+function receiptSurroundings(
+  epicId: string,
+): Pick<StoppedSandboxSendReceipt, "existingSendIds" | "picks"> {
+  return {
+    existingSendIds: new Set(
+      Object.keys(usePendingSandboxSendStore.getState().sends),
+    ),
+    picks: stoppedReceiptPicks(
+      epicId,
+      useSurfaceHostSelectionStore.getState().selections,
+      useStagedSandboxStore.getState().bySurface,
+    ),
+  };
+}
+
 function recordReturnedSandboxSend(
   send: PendingSandboxSend,
   returned: ReturnedPendingSandboxSend,
   outcome: ReceiptOutcome,
 ): void {
-  if (
-    returned.kind !== "task" &&
-    returned.kind !== "landing-draft" &&
-    returned.kind !== "chat"
-  )
-    return;
-  let restored: RestoredMessage;
-  if (returned.kind === "task") {
-    const visibleId = newChatDraftSlotId(
-      send.userId,
-      send.epicId,
-      useNewConversationModalStore.getState().draftPatchesByEpicId[send.epicId],
-    );
-    if (typeof returned.draftId === "string" && returned.draftId !== visibleId)
-      return;
-    restored = { ...returned, draftId: returned.draftId ?? visibleId };
-  } else if (returned.kind === "chat") {
-    restored = { ...returned, draftId: null };
-  } else {
-    restored = returned;
-  }
+  const { movedToTask } = useStoppedSandboxSendReceiptStore.getState();
+  const restored = restoredMessage(
+    send,
+    returned.kind === "landing-draft" && Object.hasOwn(movedToTask, send.id)
+      ? movedToTask[send.id]
+      : returned,
+  );
+  if (restored === null) return;
   const receipt: StoppedSandboxSendReceipt = {
     ...outcome,
     id: send.id,
@@ -180,14 +251,7 @@ function recordReturnedSandboxSend(
     epicId: send.epicId,
     ...(send.request.kind === "message" ? { chatId: send.request.chatId } : {}),
     returned: restored,
-    existingSendIds: new Set(
-      Object.keys(usePendingSandboxSendStore.getState().sends),
-    ),
-    picks: stoppedReceiptPicks(
-      send.epicId,
-      useSurfaceHostSelectionStore.getState().selections,
-      useStagedSandboxStore.getState().bySurface,
-    ),
+    ...receiptSurroundings(send.epicId),
   };
   useStoppedSandboxSendReceiptStore.setState((state) => ({
     receipts: { ...state.receipts, [send.id]: receipt },

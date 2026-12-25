@@ -251,6 +251,7 @@ function drawingOf(models: ReadonlyMap<number, FocusedSliceModel>): string {
     Array.from(models, ([chunkIndex, model]) => [
       chunkIndex,
       model.focusedClass,
+      model.exchangeAgentIds,
       displayOrder(model),
     ]),
   );

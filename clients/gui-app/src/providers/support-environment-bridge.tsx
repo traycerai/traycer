@@ -1,5 +1,12 @@
 import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentSecretsRotationResponse } from "@traycer/protocol/host/environment-schemas";
 import { autoPolicyReadStateFor } from "@/components/settings/panels/auto-policy-document";
 import { useAutoPolicyQuery } from "@/hooks/auto-mode/use-auto-policy-query";
@@ -22,6 +29,7 @@ import {
 import {
   supportEnvironmentSection,
   type SupportEnvironmentPolicy,
+  type SupportEnvironmentReads,
   type SupportEnvironmentRotationRead,
 } from "@/lib/support-environment-section";
 
@@ -58,11 +66,6 @@ function SupportEnvironmentHost(props: { readonly hostId: string }): ReactNode {
     "environment.setup.attempts",
   );
   const policySupported = useHostMethodSupport(hostId, "autoPolicy.get");
-  const reachSupported = useHostMethodSupport(
-    hostId,
-    "environment.reachDiagnostics",
-  );
-  const epicId = useActiveEpicId();
   const status = useEnvironmentStatusQuery(hostId, {
     client,
     // The status declares a condition poll, which a reader takes unless it
@@ -90,13 +93,6 @@ function SupportEnvironmentHost(props: { readonly hostId: string }): ReactNode {
     enabled: secretsRead && own.resolved,
     poll: false,
   });
-  const reach = useHostQuery<HostRpcRegistry, "environment.reachDiagnostics">({
-    cacheKeyIdentity: undefined,
-    client,
-    method: "environment.reachDiagnostics",
-    params: { epicId },
-    options: { enabled: statusSupported === true && reachSupported === true },
-  });
   const [policy, setPolicy] = useState<SupportEnvironmentPolicy | null>(null);
   const [rotations, setRotations] = useState<
     ReadonlyMap<string, SupportEnvironmentRotationRead>
@@ -105,43 +101,33 @@ function SupportEnvironmentHost(props: { readonly hostId: string }): ReactNode {
   const secrets = list.data?.secrets ?? null;
   const statusData = status.data ?? null;
   const attemptsData = attempts.data?.attempts ?? null;
-  const reachData = reach.data ?? null;
-  useEffect(() => {
-    // Until this host has answered, nothing is known about it: a previous
-    // host's section never stands in for the selected one.
-    if (statusSupported !== true || statusData === null) {
-      setSupportEnvironmentSection(unavailableField());
-      return;
-    }
-    const section = supportEnvironmentSection({
+  const facts = useMemo(
+    () =>
+      statusSupported !== true || statusData === null
+        ? null
+        : {
+            hostId,
+            status: statusData,
+            setupAttempts: attemptsData,
+            policy,
+            rotations:
+              secrets === null
+                ? null
+                : secrets.flatMap((secret) => {
+                    const read = rotations.get(secret.secretId);
+                    return read === undefined ? [] : [read];
+                  }),
+          },
+    [
       hostId,
-      status: statusData,
-      setupAttempts: attemptsData,
+      statusSupported,
+      statusData,
+      attemptsData,
       policy,
-      rotations:
-        secrets === null
-          ? null
-          : secrets.flatMap((secret) => {
-              const read = rotations.get(secret.secretId);
-              return read === undefined ? [] : [read];
-            }),
-      reachDiagnostics: reachData,
-    });
-    // A host that stopped answering keeps its last answer, labelled as such.
-    setSupportEnvironmentSection(
-      status.isError ? staleField(section) : knownField(section),
-    );
-  }, [
-    hostId,
-    statusSupported,
-    statusData,
-    status.isError,
-    attemptsData,
-    policy,
-    secrets,
-    rotations,
-    reachData,
-  ]);
+      secrets,
+      rotations,
+    ],
+  );
 
   const onRotation = useCallback(
     (secretId: string, read: SupportEnvironmentRotationRead | null): void => {
@@ -161,6 +147,13 @@ function SupportEnvironmentHost(props: { readonly hostId: string }): ReactNode {
 
   return (
     <>
+      <SupportSectionWrite
+        hostId={hostId}
+        client={client}
+        statusSupported={statusSupported === true}
+        facts={facts}
+        stale={status.isError}
+      />
       {policySupported === true ? (
         <SupportPolicyRead onRead={setPolicy} />
       ) : null}
@@ -177,6 +170,50 @@ function SupportEnvironmentHost(props: { readonly hostId: string }): ReactNode {
           ))}
     </>
   );
+}
+
+/**
+ * Writes the section, with what the host says about reaching the shown task.
+ * Its own component because that one answer follows the shown task: a task
+ * switch draws this and none of the reads beside it.
+ */
+function SupportSectionWrite(props: {
+  readonly hostId: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly statusSupported: boolean;
+  /** `null` until this host has answered. */
+  readonly facts: Omit<SupportEnvironmentReads, "reachDiagnostics"> | null;
+  /** The host stopped answering; the facts are its last answer. */
+  readonly stale: boolean;
+}): null {
+  const { facts, stale } = props;
+  const epicId = useActiveEpicId();
+  const reachSupported = useHostMethodSupport(
+    props.hostId,
+    "environment.reachDiagnostics",
+  );
+  const reach = useHostQuery<HostRpcRegistry, "environment.reachDiagnostics">({
+    cacheKeyIdentity: undefined,
+    client: props.client,
+    method: "environment.reachDiagnostics",
+    params: { epicId },
+    options: { enabled: props.statusSupported && reachSupported === true },
+  });
+  const reachDiagnostics = reach.data ?? null;
+  useEffect(() => {
+    // Until this host has answered, nothing is known about it: a previous
+    // host's section never stands in for the selected one.
+    if (facts === null) {
+      setSupportEnvironmentSection(unavailableField());
+      return;
+    }
+    const section = supportEnvironmentSection({ ...facts, reachDiagnostics });
+    // A host that stopped answering keeps its last answer, labelled as such.
+    setSupportEnvironmentSection(
+      stale ? staleField(section) : knownField(section),
+    );
+  }, [facts, stale, reachDiagnostics]);
+  return null;
 }
 
 function sameRead(

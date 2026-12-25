@@ -9,6 +9,7 @@ import {
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
+  CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -21,6 +22,7 @@ export {
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
+  CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -119,6 +121,25 @@ function requireDeferredTriggers(
   }
 }
 
+/** Whether the negotiated line answers a secret request with `requestSecretSaved`. */
+export function chatSubscribeSupportsSecretSaved(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SECRET_SAVED_MINOR
+  );
+}
+
+function requireSecretSaved(negotiated: SchemaVersion | null): void {
+  if (!chatSubscribeSupportsSecretSaved(negotiated)) {
+    throw new Error(
+      `requestSecretSaved requires chat.subscribe@1.${CHAT_SUBSCRIBE_SECRET_SAVED_MINOR} or newer`,
+    );
+  }
+}
+
 export function projectChatActionAckForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -126,6 +147,7 @@ export function projectChatActionAckForVersion(
   if (frame.kind !== "actionAck") return frame;
   if (frame.action === "dismissWaitingTrigger")
     requireDeferredTriggers(frame.action, negotiated);
+  if (frame.action === "requestSecretSaved") requireSecretSaved(negotiated);
   const minor =
     negotiated !== null && negotiated.major === 1 ? negotiated.minor : null;
   let projected = frame;
@@ -1978,9 +2000,9 @@ export function rowSkeletonEntriesForLine(
 }
 
 /**
- * Below 1.70 an entry carries neither `focusedClass` nor
+ * Below 1.71 an entry carries neither `focusedClass` nor
  * `focusedExchangeAgentIds`. A host only stamps them on a subscription that
- * asked for a Focused index, which a line below 1.70 cannot, so this is the
+ * asked for a Focused index, which a line below 1.71 cannot, so this is the
  * guard and not the usual path.
  */
 function rowSkeletonEntriesWithoutFocused(
@@ -2216,6 +2238,7 @@ export function projectChatClientFrameForVersion(
   ) {
     requireDeferredTriggers(frame.kind, negotiated);
   }
+  if (frame.kind === "requestSecretSaved") requireSecretSaved(negotiated);
   if (
     frame.kind === "retryHistoryBackfill" &&
     !chatSubscribeSupportsHistoryFact(negotiated)
@@ -2541,7 +2564,7 @@ function projectToolCallStampsFrame(
   });
 }
 
-/** Below 1.70 a snapshot never says it is numbered in a Focused index. */
+/** Below 1.71 a snapshot never says it is numbered in a Focused index. */
 function projectFocusedIndexFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2583,6 +2606,21 @@ function projectCodexGoalFrame(
   return frame;
 }
 
+function projectEnvironmentSecretsFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    chatSubscribeSupportsSecretSaved(negotiated) ||
+    frame.kind !== "snapshot" ||
+    !isRecord(frame.snapshot) ||
+    !("environmentSecretsUsable" in frame.snapshot)
+  )
+    return frame;
+  const { environmentSecretsUsable: _usable, ...snapshot } = frame.snapshot;
+  return { ...frame, snapshot };
+}
+
 function projectHistoryFactFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2616,7 +2654,10 @@ export function projectChatServerFrameForVersion(
                       projectHeldRecordsFrame(
                         projectHistoryFactFrame(
                           projectCodexGoalFrame(
-                            projectFocusedIndexFrame(frame, negotiated),
+                            projectEnvironmentSecretsFrame(
+                              projectFocusedIndexFrame(frame, negotiated),
+                              negotiated,
+                            ),
                             negotiated,
                           ),
                           negotiated,

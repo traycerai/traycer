@@ -16,7 +16,10 @@ import {
   type HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import { LOOPBACK_SESSION_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
+import {
+  LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  PAGE_EGRESS_OPEN_METHOD,
+} from "@traycer/protocol/host/tunnel-stream";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import {
   hostTokenBearer,
@@ -94,6 +97,11 @@ export interface BrowserSessionsHostDirectory {
   peek(hostId: string): HostDirectoryEntry | null;
   /** A completed registry refresh may change a live stream's owner. */
   subscribe(listener: () => void): () => void;
+  /**
+   * Every machine the last completed registry read named, one whose key is
+   * blocked included; `null` before one. A new set for each read.
+   */
+  listedHostIds(): ReadonlySet<string> | null;
   /**
    * The address to dial RIGHT NOW, re-read on every (re)dial.
    *
@@ -187,6 +195,7 @@ export function createBrowserSessionsHostDirectory(
   deps: BrowserSessionsHostDirectoryDeps,
 ): BrowserSessionsHostDirectory {
   let cachedRemote = new Map<string, HostDirectoryEntry>();
+  let listed: ReadonlySet<string> | null = null;
   let inFlight: Promise<void> | null = null;
   let lastRefreshAt: number | null = null;
   let forced = false;
@@ -232,6 +241,7 @@ export function createBrowserSessionsHostDirectory(
       );
     }
     cachedRemote = next;
+    listed = new Set(result.response.hosts.map((host) => host.hostId));
     readsAdopted += 1;
     for (const listener of Array.from(listeners)) listener();
   };
@@ -300,6 +310,7 @@ export function createBrowserSessionsHostDirectory(
 
   return {
     peek: (hostId) => localEntryFor(hostId) ?? currentRemote(hostId),
+    listedHostIds: () => listed,
     subscribe: (listener) => {
       listeners.add(listener);
       stopKeyObservation ??= observeHostPqKeySignals((signal) => {
@@ -355,6 +366,7 @@ export function createBrowserSessionsHostDirectory(
       generation += 1;
       inFlight = null;
       cachedRemote = new Map();
+      listed = null;
       lastRefreshAt = null;
       forced = true;
     },
@@ -626,9 +638,8 @@ function acquirePersonalRemoteTransport(
 
 /**
  * Main's relay session to `target`, as the real tabs' tunnel network uses it,
- * or `null` for a computer main builds no session to: today a personal remote
- * computer only, the same allowlist as the jar stream (a sandbox's or team's
- * connection is `rt-4c`'s).
+ * or `null` for one main builds no session to: a team's, and this machine's own
+ * host.
  */
 export function openRemoteTunnelSession(
   target: HostDirectoryEntry,
@@ -636,9 +647,10 @@ export function openRemoteTunnelSession(
   deps: BrowserSessionsTransportDeps,
 ): TunnelSessionPort | null {
   if (hostDirectoryEntryNeedsUpdate(target, MINIMUM_HOST_VERSION)) return null;
-  const lane = jarTransportLane(target);
-  if (lane?.kind !== "personal-remote") return null;
-  const remote = acquirePersonalRemoteTransport(lane.entry, userId, deps, {
+  if (!allowsBrowserLoginSync(target) || !isRemoteHostDirectoryEntry(target)) {
+    return null;
+  }
+  const remote = acquirePersonalRemoteTransport(target, userId, deps, {
     kind: "desktop",
     compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
     appVersion: deps.appVersion,
@@ -652,8 +664,11 @@ export function openRemoteTunnelSession(
     isClosed: () => session.isClosed(),
     tunnelSupport: () =>
       session.getMethodSupport(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD),
+    egressSupport: () => session.getMethodSupport(PAGE_EGRESS_OPEN_METHOD),
     openTunnelStream: (request) =>
       session.subscribe(LOOPBACK_SESSION_TUNNEL_OPEN_METHOD, request),
+    openEgressStream: (request) =>
+      session.subscribe(PAGE_EGRESS_OPEN_METHOD, request),
     onReady: (listener) => session.subscribeHostAttached(listener),
     onSupportChange: (listener) => session.subscribeMethodSupport(listener),
     onClosed: (listener) =>

@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
-import {
-  focusedIndexLeavesOut,
-  withoutRowsLeftOut,
-} from "@/components/courier/courier-transcript-projection";
+import { withoutRowsLeftOut } from "@/components/courier/courier-transcript-projection";
 import {
   model,
   skeletonEntry,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
-import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import {
+  focusedIndexLeavesOut,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 
 const PEERS: ReadonlyMap<string, string> = new Map([["agent-1", "Other bot"]]);
 

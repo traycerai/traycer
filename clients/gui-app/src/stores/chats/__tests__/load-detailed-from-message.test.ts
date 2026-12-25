@@ -134,6 +134,10 @@ function detailedViews(serving: () => ViewportHarness) {
   const views: ChatTranscriptViews = {
     storeOf: () => serving().handle.store,
     open: () => undefined,
+    openBehind: () => () => undefined,
+    rest: () => undefined,
+    resting: () => false,
+    behind: () => false,
     ready: () => true,
     subscribe: (listener) => {
       listeners.add(listener);

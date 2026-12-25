@@ -4,7 +4,12 @@
  * travels by.
  */
 
-import type { SandboxSecretAccessConflict } from "@traycer/protocol/host/sandbox-secrets-human-routes";
+import type {
+  SandboxSecretAccessConflict,
+  SandboxSecretComputerRelease,
+  SandboxSecretComputers,
+} from "@traycer/protocol/host/sandbox-secrets-human-routes";
+import type { ComputerSecretMissingCode } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   formatSettingsDate,
   onSettingsDate,
@@ -14,9 +19,24 @@ import { plural } from "@/lib/task-move/task-move-dependencies";
 export const SECRETS_EMPTY_TEXT =
   "Values and logins your agents use on sandboxes.";
 
-/** A team's Secrets text, as its subtitle and as its empty state. */
-export function teamSecretsDescription(name: string): string {
-  return `Values and logins ${name}'s agents use, on its sandboxes without being seen.`;
+/** {@link SECRETS_EMPTY_TEXT}; `computers`: the server gives secrets to computers. */
+export function secretsEmptyText(computers: boolean): string {
+  return computers
+    ? "Values and logins your agents use on sandboxes and computers."
+    : SECRETS_EMPTY_TEXT;
+}
+
+/**
+ * A team's Secrets text, as its subtitle and as its empty state. `computers`:
+ * the server gives secrets to computers.
+ */
+export function teamSecretsDescription(
+  name: string,
+  computers: boolean,
+): string {
+  return computers
+    ? `Values and logins ${name}'s agents use on its sandboxes and computers.`
+    : `Values and logins ${name}'s agents use, on its sandboxes without being seen.`;
 }
 
 export const SECRETS_ADD_LABEL = "Add a secret";
@@ -65,6 +85,17 @@ export function secretRowDetail(input: {
 export const TEAM_SECRETS_LINE =
   "Team secrets are used on the team's sandboxes.";
 
+/** {@link TEAM_SECRETS_LINE}; `computers`: the server gives secrets to computers. */
+export function teamSecretsLine(computers: boolean): string {
+  return computers
+    ? "Team secrets are used on the team's sandboxes and computers."
+    : TEAM_SECRETS_LINE;
+}
+
+/** On the page once the server gives secrets to computers. */
+export const SECRETS_CURSOR_LINE =
+  "On a computer, a Cursor agent can use a secret only in commands it runs with Traycer's shell.";
+
 export const SECRET_REVOKED_LABEL = "Revoked";
 
 /**
@@ -75,6 +106,35 @@ export const SECRET_SCOPE_LINE =
   "This changes the copy stored here. If the same credential is stored anywhere else, that copy needs its own replacement.";
 
 /**
+ * Who a secret's value reaches, for its custody sentence: `computers` when the
+ * environment's computers get it, `computers_by_name` for one not saved yet,
+ * whose name can still keep it from them, `sandboxes` when they don't (also
+ * unless the server is known to give secrets to computers), `unknown` while the
+ * list hasn't said it of a saved one.
+ */
+export type SecretAudience =
+  | "computers"
+  | "computers_by_name"
+  | "sandboxes"
+  | "unknown";
+
+/** The names the server keeps from computers. */
+export const RESERVED_NAME_CLAUSE =
+  "changes how programs run or where they send requests";
+
+/** Ends a custody sentence of a secret computers get. */
+function readByLine(who: string, audience: SecretAudience): string {
+  return audience === "computers_by_name"
+    ? `${who} can read it, unless its name ${RESERVED_NAME_CLAUSE}.`
+    : `${who} can read it.`;
+}
+
+/** Whether a custody sentence says that computers get the secret. */
+export function reachesComputers(audience: SecretAudience): boolean {
+  return audience === "computers" || audience === "computers_by_name";
+}
+
+/**
  * On a secret's Add and Replace: where Personal's value is stored and who
  * uses it. An MCP token and a provider key each have their own sentence.
  */
@@ -82,12 +142,30 @@ export const SECRET_CUSTODY_SENTENCE =
   "Stored encrypted in Traycer's cloud. Sandboxes use it without seeing it.";
 
 /** No computer receives it. */
-export function teamCustodySentence(name: string): string {
+function teamCustodySentence(name: string): string {
   return `Stored encrypted in Traycer's cloud. ${name}'s sandboxes and connected services use it without seeing it; no computer receives the value.`;
 }
 
-export function secretCustodySentence(personal: boolean, name: string): string {
-  return personal ? SECRET_CUSTODY_SENTENCE : teamCustodySentence(name);
+function teamAudienceCustodySentence(
+  name: string,
+  audience: SecretAudience,
+): string {
+  const stored = `Stored encrypted in Traycer's cloud. ${name}'s sandboxes and connected services use it without seeing it.`;
+  if (reachesComputers(audience)) {
+    return `${stored} ${readByLine("Anyone who can run work on one of its computers", audience)}`;
+  }
+  return audience === "unknown" ? stored : teamCustodySentence(name);
+}
+
+export function secretCustodySentence(
+  personal: boolean,
+  name: string,
+  audience: SecretAudience,
+): string {
+  if (!personal) return teamAudienceCustodySentence(name, audience);
+  return reachesComputers(audience)
+    ? `${SECRET_CUSTODY_SENTENCE} ${readByLine("Programs on your computers", audience)}`
+    : SECRET_CUSTODY_SENTENCE;
 }
 
 export const SECRET_REPLACE_STALE =
@@ -99,12 +177,167 @@ export const SECRET_REPLACE_ANYWAY_LABEL = "Replace anyway";
 /** If a secret leaked: the order that closes it fastest. */
 export const SECRET_RECOVERY_TITLE = "If this secret leaked";
 
-export const SECRET_RECOVERY_STEPS: readonly string[] = [
+const SECRET_RECOVERY_STEPS: readonly string[] = [
   "Remove it first: every sandbox stops using the old value.",
   "Rotate the credential at the service it belongs to.",
   "Replace the value here.",
   "Grant it again.",
 ];
+
+const SECRET_RECOVERY_COMPUTERS_STEPS: readonly string[] = [
+  "Remove it first: sandboxes stop using the old value and computers stop getting it.",
+  ...SECRET_RECOVERY_STEPS.slice(1),
+];
+
+/** {@link SECRET_RECOVERY_TITLE}'s steps; `computers`: the environment's computers get this secret. */
+export function secretRecoverySteps(computers: boolean): readonly string[] {
+  return computers ? SECRET_RECOVERY_COMPUTERS_STEPS : SECRET_RECOVERY_STEPS;
+}
+
+/** A computer that received a value saved under a secret's name. */
+export type SecretComputerReceipt = NonNullable<
+  SandboxSecretComputers["receivedByComputers"]
+>[number];
+
+/**
+ * What the environment's computers get of one secret, as the list's
+ * `include=computers` read gives it: only while the server gives secrets to
+ * computers, and never for a kind with its own path, such as a provider key.
+ */
+export interface SecretComputersFields {
+  readonly release: SandboxSecretComputerRelease;
+  /**
+   * The computers that received a value of it; `null` for a person who can't
+   * change the secret, or an answer this build can't read.
+   */
+  readonly receivedBy: readonly SecretComputerReceipt[] | null;
+}
+
+/** "studio, build-box and 1 other": a computer without a name is counted. */
+function computerNames(computers: readonly SecretComputerReceipt[]): string {
+  const names = computers.flatMap(({ name }) => (name === null ? [] : [name]));
+  const unnamed = computers.length - names.length;
+  if (names.length === 0) return ".";
+  const parts =
+    unnamed === 0 ? names : [...names, plural(unnamed, "other", "others")];
+  const last = parts.slice(-1).join("");
+  const rest = parts.slice(0, -1).join(", ");
+  return rest === "" ? `: ${last}.` : `: ${rest} and ${last}.`;
+}
+
+function computersHave(count: number): string {
+  return plural(count, "computer has", "computers have");
+}
+
+/**
+ * The computers that received a secret's value, where a leak is handled:
+ * "2 computers have received this value: studio and build-box." One that got
+ * only an earlier value has its own line.
+ */
+export function secretReceivedLines(
+  receipts: readonly SecretComputerReceipt[],
+): readonly string[] {
+  const current = receipts.filter((receipt) => receipt.current);
+  const earlier = receipts.filter((receipt) => !receipt.current);
+  return [
+    ...(current.length === 0
+      ? []
+      : [
+          `${computersHave(current.length)} received this value${computerNames(current)}`,
+        ]),
+    ...(earlier.length === 0
+      ? []
+      : [
+          `${computersHave(earlier.length)} received only an earlier value${computerNames(earlier)}`,
+        ]),
+  ];
+}
+
+/**
+ * What Remove adds for a secret the environment's computers get, as removal
+ * can't reach what a program on a computer already has, and the computers that
+ * received it.
+ */
+export function secretRemoveComputersLines(
+  computers: SecretComputersFields | null,
+): readonly string[] {
+  if (computers === null) return [];
+  return [
+    ...(computers.release === "released"
+      ? [
+          "Computers stop getting it. A program already running may still have it, so also replace it at the service it belongs to.",
+        ]
+      : []),
+    ...secretReceivedLines(computers.receivedBy ?? []),
+  ];
+}
+
+/** {@link secretRemoveComputersLines} for the secrets removed at once. */
+export function secretsRemoveComputersLines(
+  secrets: readonly (SecretComputersFields | null)[],
+): readonly string[] {
+  const only = secrets.length === 1 ? secrets.at(0) : undefined;
+  if (only !== undefined) return secretRemoveComputersLines(only);
+  const received = new Map(
+    secrets
+      .flatMap((computers) => computers?.receivedBy ?? [])
+      .map((receipt) => [receipt.hostId, receipt]),
+  );
+  return [
+    ...(secrets.some((computers) => computers?.release === "released")
+      ? [
+          "Computers stop getting them. A program already running may still have one, so also replace each at the service it belongs to.",
+        ]
+      : []),
+    ...(received.size === 0
+      ? []
+      : [
+          `${computersHave(received.size)} received a value of at least one of these${computerNames([...received.values()])}`,
+        ]),
+  ];
+}
+
+/**
+ * Why the environment's computers don't get a secret, by the list's reason:
+ * "Sandboxes only: …"; `null` for one they get. A reason this build doesn't
+ * know (`withheld`) is stated without one.
+ */
+export function secretSandboxesOnlyLine(
+  release: SandboxSecretComputerRelease,
+): string | null {
+  switch (release) {
+    case "released":
+      return null;
+    case "login_in_parts":
+      return "Sandboxes only: a login saved in parts. Save it again as one address to use it on computers.";
+    case "not_a_variable":
+      return "Sandboxes only: this kind isn't one value a program can read.";
+    case "reserved_name":
+      return `Sandboxes only: this name ${RESERVED_NAME_CLAUSE}.`;
+    case "withheld":
+      return "Sandboxes only.";
+  }
+}
+
+const NOT_ON_COMPUTER_REASONS: Readonly<
+  Record<ComputerSecretMissingCode, string>
+> = {
+  too_large: "too long",
+  not_text: "not plain text",
+  unreadable: "couldn't be read",
+};
+
+/**
+ * On a computer's own list, for a secret it says it lacks; `code` is null for
+ * a reason this build doesn't know.
+ */
+export function secretNotOnComputerLine(
+  code: ComputerSecretMissingCode | null,
+): string {
+  return code === null
+    ? "Not on this computer."
+    : `Not on this computer: ${NOT_ON_COMPUTER_REASONS[code]}.`;
+}
 
 /**
  * Remove's confirmation: "Added by you on 24 Oct. Version 1." Each clause

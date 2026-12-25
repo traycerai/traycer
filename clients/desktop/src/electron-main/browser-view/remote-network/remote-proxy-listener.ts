@@ -13,10 +13,10 @@ import {
   type RemoteEgressMode,
 } from "./remote-destination";
 import type {
-  LoopbackTarget,
   RemoteTunnel,
   RemoteTunnelFailure,
   RemoteTunnelHandlers,
+  RemoteTunnelTarget,
 } from "./remote-host-link";
 
 const MAX_HEAD_BYTES = 64 * 1024;
@@ -69,9 +69,12 @@ export interface RemoteProxyListenerDeps {
   readonly mode: RemoteEgressMode;
   /** The partition's current credential, `null` once it has been invalidated. */
   readonly credential: () => ProxyCredential | null;
-  /** One connection to the home computer's loopback. */
+  /**
+   * One connection through the home computer: to its loopback, or, in
+   * `via-home` mode, to a site it opens.
+   */
   readonly connectHome: (
-    target: LoopbackTarget,
+    target: RemoteTunnelTarget,
     handlers: RemoteTunnelHandlers,
   ) => RemoteTunnel;
   /** Resolves a name for a destination dialled from the Mac (`direct` only). */
@@ -92,8 +95,8 @@ export interface RemoteProxyListenerDeps {
  *
  * Loopback goes to the home computer; see {@link classifyAuthority} for what
  * that covers and what is refused. Every other destination is dialled from
- * the Mac in `direct` mode and refused in `home-only` mode. Nothing listens on
- * another interface, and no service port of the home is forwarded onto the
+ * the Mac in `direct` mode and by the home in `via-home` mode. Nothing listens
+ * on another interface, and no service port of the home is forwarded onto the
  * Mac.
  */
 export class RemoteProxyListener {
@@ -248,13 +251,22 @@ export class RemoteProxyListener {
       this.toHome(
         socket,
         isConnect,
-        { port: destination.port, address: destination.address },
+        {
+          kind: "loopback",
+          port: destination.port,
+          address: destination.address,
+        },
         firstBytes,
       );
       return;
     }
-    if (this.deps.mode === "home-only") {
-      this.refusePolicy(socket, "no-direct-egress");
+    if (this.deps.mode === "via-home") {
+      this.toHome(
+        socket,
+        isConnect,
+        { kind: "egress", host: destination.host, port: destination.port },
+        firstBytes,
+      );
       return;
     }
     void this.direct(
@@ -291,7 +303,7 @@ export class RemoteProxyListener {
   private toHome(
     socket: Socket,
     isConnect: boolean,
-    target: LoopbackTarget,
+    target: RemoteTunnelTarget,
     firstBytes: Buffer,
   ): void {
     let opened = false;

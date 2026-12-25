@@ -14,6 +14,7 @@ import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { press } from "./environment-connectors-plain-row-support";
 import {
   declaredServer,
   negotiateMethodsOn,
@@ -111,12 +112,8 @@ describe("MCP servers on a build with a server pool", () => {
     );
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
-    await userEvent.click(
-      await screen.findByRole("switch", { name: "github" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Remove github" }),
-    );
+    await press("github", "Turn off");
+    await press("github", "Remove");
     await userEvent.click(
       within(await screen.findByRole("dialog")).getByRole("button", {
         name: "Remove server",

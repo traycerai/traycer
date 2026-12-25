@@ -10,6 +10,7 @@ import {
   installOldHistoryEnvironment,
   mount,
   scene,
+  sendTool,
   settle,
   shellOf,
   userRow,
@@ -359,4 +360,54 @@ describe("the row that ends a new bot's greeting turn", () => {
       expect(list.request(window)).toEqual({ fromOrdinal: 2, toOrdinal: 3 });
     },
   );
+});
+
+describe("sandboxes made on both sides of a row the list does not draw", () => {
+  /** A turn that only created one sandbox. */
+  function sandboxTurn(index: number, id: string): ChatMessage {
+    return {
+      ...send(index, `assistant:${id}`, "", false),
+      segments: [
+        {
+          ...sendTool(id, ""),
+          toolName: "traycer_sandbox_create",
+          agentMessageSend: null,
+          sandbox: {
+            sandboxId: id,
+            hostId: `host-${id}`,
+            name: id,
+            os: "linux",
+            cpus: 2,
+            memoryMb: 4096,
+          },
+        },
+      ],
+    };
+  }
+
+  it("draws one line, over an unloaded `none` row", async () => {
+    const prompt = userRow(0, "Get it done tonight", DAY);
+    const first = sandboxTurn(1, "sbx-first");
+    const between = send(2, "assistant:between", "Looking now.", false);
+    const second = sandboxTurn(3, "sbx-second");
+    const rows = [prompt, first, between, second];
+    const loaded = [prompt, first, second];
+    const window = focusedWindow(
+      rows,
+      loaded,
+      rows.map((row) =>
+        row === between
+          ? { ...entryFor(row), focusedClass: "none" }
+          : entryFor(row),
+      ),
+    );
+    await drawn(loaded, window);
+
+    const lines = screen.getAllByTestId("sandbox-group-card");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent).toContain("2 sandboxes");
+    expect(shellOf(first.id)?.contains(lines[0])).toBe(true);
+    expect(shellOf(second.id)).toBeNull();
+    expect(placeholders()).toEqual([]);
+  });
 });

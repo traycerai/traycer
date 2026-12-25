@@ -9,7 +9,8 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
-import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import { useChatPeer, type ChatPeerState } from "@/lib/chats/chat-peer-state";
+import { usePublishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { taskRefusesAccess } from "@/stores/epics/open-epic/task-access";
@@ -41,6 +42,7 @@ import { useAuthService, useHostClient } from "@/lib/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   hostRefusesEpicStore,
   readHostOlderThanDataRefusalVersion,
@@ -63,7 +65,7 @@ import {
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import { openOwnedDurableStreamClient } from "@/lib/host/owned-durable-stream-client";
-import { useOpenEpicId } from "@/lib/epic-selectors";
+import { useChatById, useOpenEpicId } from "@/lib/epic-selectors";
 import {
   isEpicParked,
   retryDeferredEpicParks,
@@ -80,6 +82,8 @@ import {
 import { CHAT_MOVE_FAILED } from "@/lib/chats/fatal-close-copy";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
+  accessRefusesSend,
+  connectionChatAccessVerdict,
   createChatSessionStore,
   type ChatSessionState,
   type ChatSessionStoreHandle,
@@ -131,9 +135,9 @@ import {
   useChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import {
-  useChatServingHostId,
-  useChatServingSettled,
-} from "@/lib/chats/chat-serving-witness";
+  noteChatOpenOnItsHost,
+  noteHostListRead,
+} from "@/lib/chats/chat-continuing-on-host";
 import { setMovedChatSessionHooks } from "@/lib/chats/chat-tab-ownership";
 import { createManagedDataByteBudget } from "@/stores/replica-memory/managed-data-byte-budget";
 import {
@@ -401,6 +405,8 @@ function rebindChatStoreWatches(): void {
       unsubscribe: () => undefined,
     };
     watch.unsubscribe = handle.store.subscribe(() => {
+      const chat = chatOpenFromItsHost(handle);
+      if (chat !== null) noteChatOpenOnItsHost(chat);
       retryDeferredEpicParks();
       if (refreshChatCapEligibility(handle, watch)) {
         managedDataByteBudget.noteEligibilityChange();
@@ -530,6 +536,29 @@ function releaseSetAsideChats(
   });
 }
 
+/** The chat of a session open from the chat's own host with its content. */
+function chatOpenFromItsHost(
+  handle: ChatSessionStoreHandle,
+): ChatServingKey | null {
+  const hostId = registry.hostIdForHandle(handle);
+  if (hostId === null || handle.servingHostId !== hostId) return null;
+  if (ownerStreamVerdict(handle.store.getState(), undefined) !== "snapshot")
+    return null;
+  return { epicId: handle.epicId, chatId: handle.chatId, hostId };
+}
+
+function noteTaskListRead(task: OpenEpicStoreHandle): void {
+  const hostId = getEpicSessionHandleHostId(task);
+  if (hostId === null) return;
+  const openNow = new Set<string>();
+  for (const handle of registry.listHandles()) {
+    if (handle.epicId !== task.epicId) continue;
+    const chat = chatOpenFromItsHost(handle);
+    if (chat?.hostId === hostId) openNow.add(chat.chatId);
+  }
+  noteHostListRead(hostId, task.epicId, openNow);
+}
+
 /** Each open task's store is watched while the task registry holds it. */
 const openTaskWatches = new Map<OpenEpicStoreHandle, () => void>();
 
@@ -578,15 +607,22 @@ getOpenEpicRegistry().subscribe(() => {
   }
   for (const handle of live) {
     if (openTaskWatches.has(handle)) continue;
-    openTaskWatches.set(
-      handle,
-      handle.store.subscribe((state, prior) => {
-        if (state.chatMigration.result !== prior.chatMigration.result)
-          releaseSetAsideChats(handle, state);
-        if (state.snapshotLoaded && !prior.snapshotLoaded)
-          retryRefusedChats(handle.epicId);
-      }),
-    );
+    const unwatchState = handle.store.subscribe((state, prior) => {
+      if (state.chatMigration.result !== prior.chatMigration.result)
+        releaseSetAsideChats(handle, state);
+      if (state.evictedChatIds !== prior.evictedChatIds)
+        noteTaskListRead(handle);
+      if (state.snapshotLoaded && !prior.snapshotLoaded)
+        retryRefusedChats(handle.epicId);
+    });
+    // A list that repeats itself changes no state, and is read anew all the same.
+    const unwatchList = handle.store
+      .getState()
+      .chatRecordListAnswerSequence.subscribe(() => noteTaskListRead(handle));
+    openTaskWatches.set(handle, () => {
+      unwatchState();
+      unwatchList();
+    });
     if (handle.store.getState().snapshotLoaded)
       retryRefusedChats(handle.epicId);
   }
@@ -637,6 +673,11 @@ export function useChatTileSessionBinding(
   const ownerUserId = tile.ownerUserId ?? member?.expected.ownerUserId;
   const backgroundRecovery =
     tile.ownerProbe === true || tile.poolRecoveryHandshake !== undefined;
+  const tileOverride = tileServingHostOverride(hostId, tile);
+  const readerOverride = useReaderServingHostOverride(
+    { epicId, chatId, hostId },
+    instanceId === undefined,
+  );
   const selection = useChatSessionHandleInContainer({
     epicId,
     chatId,
@@ -646,21 +687,35 @@ export function useChatTileSessionBinding(
     instanceId,
     ownerUserId,
     ownerPoolState: tile.ownerPoolState,
-    servingHostOverride: tileServingHostOverride(hostId, tile),
+    servingHostOverride: tileOverride ?? readerOverride,
     poolRecoveryHandshake: tile.poolRecoveryHandshake,
     backgroundRecovery,
     ownerProbe: tile.ownerProbe,
     ownerProbeReady: tile.ownerProbeReady,
     holdOwnerReturn: tile.holdOwnerReturn,
   });
-  const selected =
-    backgroundRecovery && ownerUserId !== undefined ? null : selection.binding;
+  useRecordTileSession(
+    epicId,
+    instanceId,
+    tile.recordedOnceShown === true ||
+      (backgroundRecovery && ownerUserId !== undefined)
+      ? null
+      : selection.binding,
+  );
+  return selection;
+}
+
+/** Records the session a tile has selected, for those who read it from outside. */
+export function useRecordTileSession(
+  epicId: string,
+  instanceId: string | undefined,
+  selected: AcquiredChatSessionBinding | null,
+): void {
   useLayoutEffect(() => {
     if (instanceId !== undefined && selected !== null) {
       recordTileSessionAddress(epicId, instanceId, selected);
     }
   }, [epicId, instanceId, selected]);
-  return selection;
 }
 
 /**
@@ -816,15 +871,41 @@ function tileServingHostOverride(
   return tile.poolRecoveryHandshake === undefined ? undefined : POOL_HOST_ID;
 }
 
+const NO_CHAT: ChatServingKey = { hostId: "", epicId: "", chatId: "" };
+
+/**
+ * A reader that is no chat tile (a diff, a child's request) has no owner key of
+ * its own: while the chat's host is away or has dropped the chat, it reads the
+ * copy in Traycer cloud, if there is one.
+ */
+function useReaderServingHostOverride(
+  chat: ChatServingKey,
+  reads: boolean,
+): string | undefined {
+  const { epicId, chatId, hostId } = chat;
+  const { state } = useChatPeer(reads ? chat : NO_CHAT);
+  const record = useChatById(reads ? chatId : null);
+  const publishedOwner = usePublishedChatOwner(epicId, {
+    chatId,
+    hostId,
+    userId: record?.hostId === hostId ? record.userId : null,
+  });
+  return (state === "offline" || state === "dropped") && publishedOwner !== null
+    ? POOL_HOST_ID
+    : undefined;
+}
+
 interface ChatTileSessionAcquisition {
   readonly enabled: boolean;
   readonly instanceId: string;
   readonly ownerUserId: string | undefined;
-  readonly ownerPoolState?: ChatOwnerPoolState;
+  readonly ownerPoolState?: ChatPeerState;
   readonly ownerProbe?: boolean;
   /** The actual ready lease while composition keeps the visible route held. */
   readonly ownerProbeReady?: boolean;
   readonly holdOwnerReturn?: boolean;
+  /** The tile shows the session later, and records it itself then. */
+  readonly recordedOnceShown?: boolean;
   readonly poolRecoveryHandshake?: PoolChatStreamHandshake;
 }
 
@@ -875,13 +956,13 @@ function useChatSessionHandleInContainer(
     {
       servingHostId: POOL_HOST_ID,
       hostEntry: poolEntry,
-      settled: true,
       expectedRestart: false,
     },
     runtime,
   );
   if (nextPhase !== phase) setPhase(nextPhase);
   const selected = usePool ? poolBinding : ownerBinding;
+  const reopenRefusedHost = useReopenRefusedHost(ownerHandle);
   const retryRefusedOwner = useOwnerProbeStoreRefusal({
     hostId,
     epicId: input.epicId,
@@ -907,6 +988,7 @@ function useChatSessionHandleInContainer(
   }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
     ...selected,
+    reopenRefusedHost,
     retryOwnerProbe:
       expectedOwner !== undefined &&
       (input.ownerProbe === true || (usePool && enabled))
@@ -1167,7 +1249,7 @@ type ChatRoutePhase = "initial" | "pool" | "owner";
 
 function ownerSessionInput(
   input: ChatSessionBindingInput,
-  owner: ChatOwnerPoolState,
+  owner: ChatPeerState,
   phase: ChatRoutePhase,
   heldOnPool: boolean,
 ): ChatSessionBindingInput {
@@ -1184,7 +1266,7 @@ function ownerSessionInput(
 }
 
 function selectChatSessionRoute(input: {
-  readonly owner: ChatOwnerPoolState;
+  readonly owner: ChatPeerState;
   readonly ownerVerdict: OwnerStreamVerdict;
   readonly phase: ChatRoutePhase;
   readonly heldOnPool: boolean;
@@ -1198,14 +1280,12 @@ function selectChatSessionRoute(input: {
   return { usePool: false, nextPhase: ownerProven ? "owner" : phase };
 }
 
-function holdsPoolView(
-  phase: ChatRoutePhase,
-  owner: ChatOwnerPoolState,
-): boolean {
+function holdsPoolView(phase: ChatRoutePhase, owner: ChatPeerState): boolean {
   return (
     owner !== "legacy" &&
     (phase === "pool" ||
       owner === "offline" ||
+      owner === "dropped" ||
       (phase === "initial" && owner === "connecting"))
   );
 }
@@ -1254,6 +1334,34 @@ export function useOwnerStreamVerdict(
 }
 
 /**
+ * Opens the chat on its host again, once the host has refused it, whether the
+ * tile shows the host's session or the copy in Traycer cloud; `null` while
+ * there is no refusal.
+ */
+function useReopenRefusedHost(
+  handle: ChatSessionStoreHandle | null,
+): (() => void) | null {
+  const refused = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) =>
+        handle === null ? () => undefined : handle.store.subscribe(listener),
+      [handle],
+    ),
+    () => handle !== null && hostRefusesChat(handle.store.getState()),
+  );
+  const reopen = useCallback(() => handle?.store.getState().retry(), [handle]);
+  return refused ? reopen : null;
+}
+
+function hostRefusesChat(state: ChatSessionState): boolean {
+  return (
+    state.fatalClose !== null ||
+    (state.connectionStatus === "open" &&
+      accessRefusesSend(connectionChatAccessVerdict(state)))
+  );
+}
+
+/**
  * {@link useChatSessionHandle} with the chat's CONTAINER named by the caller
  * instead of read from the open epic.
  *
@@ -1281,7 +1389,7 @@ export function useChatSessionHandleForContainer(
   );
 }
 
-interface AcquiredChatSessionBinding {
+export interface AcquiredChatSessionBinding {
   readonly handle: ChatSessionStoreHandle;
   readonly servingHostId: string;
   readonly scopeKey: string;
@@ -1298,6 +1406,8 @@ interface ChatSessionPeerBinding {
 }
 
 interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
+  /** {@link useReopenRefusedHost}. */
+  readonly reopenRefusedHost: (() => void) | null;
   readonly retryOwnerProbe: (() => void) | null;
 }
 
@@ -1312,21 +1422,19 @@ interface ChatSessionBindingInput {
   readonly backgroundRecovery?: boolean;
   readonly instanceId?: string | undefined;
   readonly ownerUserId?: string | undefined;
-  readonly ownerPoolState?: ChatOwnerPoolState | undefined;
+  readonly ownerPoolState?: ChatPeerState | undefined;
   readonly ownerProbe?: boolean | undefined;
   readonly ownerProbeReady?: boolean | undefined;
   readonly holdOwnerReturn?: boolean | undefined;
 }
 
 function canAcquireChatSession(args: {
-  readonly settled: boolean;
   readonly hostEntry: HostDirectoryEntry | null;
   readonly transportKey: string | null;
   readonly expectedRestart: boolean;
 }): boolean {
-  const { settled, hostEntry, transportKey, expectedRestart } = args;
+  const { hostEntry, transportKey, expectedRestart } = args;
   return (
-    settled &&
     (hostEntry === null ||
       !hostDirectoryEntryNeedsUpdate(hostEntry, MINIMUM_HOST_VERSION)) &&
     (transportKey !== null ||
@@ -1339,22 +1447,13 @@ function usePrimaryChatSessionBinding(
   input: ChatSessionBindingInput,
   runtime: ChatSessionRuntime,
 ): ChatSessionPeerBinding & { readonly hostVersion: string | null } {
-  const { epicId, chatId, hostId, servingHostOverride } = input;
-  // The peer that serves this chat's stream: its own host, or - for a team
-  // sandbox's chat at rest - the server pool (`useChatServingHostId`). The
-  // registry still files the session under the chat's own host, so every
-  // reader finds it wherever it is served from; the transport and the
-  // session's scope follow the serving peer, so a change of peer is a fresh
-  // subscribe on the other one.
-  const witnessingHostId = useChatServingHostId({
-    hostId,
-    epicId,
-    chatId,
-  });
-  const servingHostId = servingHostOverride ?? witnessingHostId;
-  // A team sandbox's chat waits for the server's first serving state, so a
-  // live chat is never first subscribed on the pool and then moved.
-  const servingSettled = useChatServingSettled({ hostId, epicId, chatId });
+  const { hostId, servingHostOverride } = input;
+  // The peer that serves this chat's stream: its own host, or the server pool
+  // where the reader says so. The registry still files the session under the
+  // chat's own host, so every reader finds it wherever it is served from; the
+  // transport and the session's scope follow the serving peer, so a change of
+  // peer is a fresh subscribe on the other one.
+  const servingHostId = servingHostOverride ?? hostId;
   const hostEntry = useHostDirectoryEntry(servingHostId);
   const lease = useHostLease(servingHostId);
   const binding = useChatSessionBinding(
@@ -1362,7 +1461,6 @@ function usePrimaryChatSessionBinding(
     {
       servingHostId,
       hostEntry,
-      settled: servingHostOverride !== undefined || servingSettled,
       expectedRestart: lease?.status === "restarting-expected",
     },
     runtime,
@@ -1473,14 +1571,13 @@ function useChatSessionBinding(
   peer: {
     readonly servingHostId: string;
     readonly hostEntry: HostDirectoryEntry | null;
-    readonly settled: boolean;
     readonly expectedRestart: boolean;
   },
   runtime: ChatSessionRuntime,
 ): ChatSessionPeerBinding {
   const { epicId, chatId, hostId, enabled, fatalCloseNotification } = input;
   const backgroundRecovery = input.backgroundRecovery === true;
-  const { servingHostId, hostEntry, settled, expectedRestart } = peer;
+  const { servingHostId, hostEntry, expectedRestart } = peer;
   const {
     authServiceRef,
     hostClientRef,
@@ -1536,7 +1633,6 @@ function useChatSessionBinding(
     ownerIdentityKey !== null &&
     !ownerlessOnPool &&
     canAcquireChatSession({
-      settled,
       hostEntry,
       transportKey,
       expectedRestart,
@@ -1710,6 +1806,8 @@ function useChatSessionBinding(
           result.client.deferredTriggerProtocolSupported(),
         requestsProtocolSupported: () =>
           result.client.requestsProtocolSupported(),
+        secretSavedProtocolSupported: () =>
+          result.client.secretSavedProtocolSupported(),
         queuePauseReasonProtocolSupported: () =>
           result.client.queuePauseReasonProtocolSupported(),
         managedCommandsOpenOnlyProtocolSupported: () =>
@@ -1728,10 +1826,37 @@ function useChatSessionBinding(
           result.client.focusedIndexProtocolSupported(),
       };
     };
-    const factory: ChatStreamClientFactory = (...stream) =>
-      openStream(stream, (ws) => {
+    const factory: ChatStreamClientFactory = (
+      factoryEpicId,
+      factoryChatId,
+      storeCallbacks,
+    ) => {
+      const callbacks: ChatStreamCallbacks = {
+        ...storeCallbacks,
+        onConnectionStatus: (status, reason, retryCause, continuity) => {
+          // Before the store hears of it, which would tell the person. A
+          // replaced stream reports only its own plain close, so it never ends
+          // the session of the one that replaced it.
+          if (
+            status === "closed" &&
+            reason?.kind === "fatalError" &&
+            activeHandle !== null &&
+            registry.endLeftSandboxSession(activeHandle, reason.details)
+          ) {
+            return;
+          }
+          storeCallbacks.onConnectionStatus(
+            status,
+            reason,
+            retryCause,
+            continuity,
+          );
+        },
+      };
+      return openStream([factoryEpicId, factoryChatId, callbacks], (ws) => {
         boundStreamClient = ws;
       });
+    };
     const windowFactory: ChatStreamClientFactory = (...stream) =>
       openStream(stream, (ws) => {
         windowStreamClient = ws;

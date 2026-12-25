@@ -396,15 +396,19 @@ export function useChatMove(args: {
       chatId,
       sourceHostId,
     );
-    // The rows on screen are carried: those of the view the chat is shown in.
+    // The rows on screen are carried: those of the view the chat is shown in,
+    // or the session's while that view is still loading behind them.
     const shown = transcriptIndexToOpen({
       epicId,
       chatId,
       hostId: sourceHostId,
     });
-    const sourceStore =
-      sourceHandle?.transcripts?.storeOf(shown) ?? sourceHandle?.store ?? null;
-    const sourceState = sourceStore?.getState() ?? null;
+    const shownState =
+      sourceHandle?.transcripts?.storeOf(shown).getState() ?? null;
+    const sourceState =
+      shownState?.snapshotLoaded === true
+        ? shownState
+        : (sourceHandle?.store.getState() ?? null);
     beginChatLiveMove({
       epicId,
       chatId,

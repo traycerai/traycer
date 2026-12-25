@@ -52,13 +52,13 @@ const STALE = {
 
 describe("configuration-secrets-broker environment wire", () => {
   it.each([404, 501])(
-    "reads capabilities as null on %i, asking only for include=enabled,bulk_remove",
+    "reads capabilities as null on %i, asking only for include=enabled,bulk_remove,computers",
     async (status) => {
       const fetchMock = respond(status, {});
       expect(await readSecretsCapabilities(cloud, "env-a")).toBeNull();
       const url = String(fetchMock.mock.calls[0]?.[0]);
       expect(url).toMatch(
-        /\/secrets\/capabilities\?include=enabled,bulk_remove$/,
+        /\/secrets\/capabilities\?include=enabled,bulk_remove,computers$/,
       );
     },
   );
@@ -88,14 +88,14 @@ describe("configuration-secrets-broker environment wire", () => {
     },
   );
 
-  it("requests capabilities with include=enabled,bulk_remove on a successful read too", async () => {
+  it("requests capabilities with include=enabled,bulk_remove,computers on a successful read too", async () => {
     const fetchMock = respond(200, {
       environmentSecretsWrite: false,
       networkPolicy: null,
     });
     await readSecretsCapabilities(cloud, "env-a");
     expect(String(fetchMock.mock.calls[0]?.[0])).toMatch(
-      /\/secrets\/capabilities\?include=enabled,bulk_remove$/,
+      /\/secrets\/capabilities\?include=enabled,bulk_remove,computers$/,
     );
   });
 

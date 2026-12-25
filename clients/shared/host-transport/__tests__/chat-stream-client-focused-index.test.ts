@@ -41,28 +41,28 @@ function openRequestAt(
   return params;
 }
 
-describe("ChatStreamClient Focused index ask (chat.subscribe@1.70)", () => {
-  it("carries the ask at 1.70", () => {
-    expect(openRequestAt({ major: 1, minor: 70 }, ASK)).toMatchObject({
+describe("ChatStreamClient Focused index ask (chat.subscribe@1.71)", () => {
+  it("carries the ask at 1.71", () => {
+    expect(openRequestAt({ major: 1, minor: 71 }, ASK)).toMatchObject({
       focused: ASK,
     });
   });
 
-  it("leaves it out below 1.70", () => {
-    expect(openRequestAt({ major: 1, minor: 69 }, ASK)).not.toHaveProperty(
+  it("leaves it out below 1.71", () => {
+    expect(openRequestAt({ major: 1, minor: 70 }, ASK)).not.toHaveProperty(
       "focused",
     );
   });
 
   it("leaves it out when the chat asks for the full index", () => {
-    expect(openRequestAt({ major: 1, minor: 70 }, null)).not.toHaveProperty(
+    expect(openRequestAt({ major: 1, minor: 71 }, null)).not.toHaveProperty(
       "focused",
     );
   });
 
   it.each([
-    [69, false],
-    [70, true],
+    [70, false],
+    [71, true],
   ])("says at 1.%i that the ask is supported: %s", (minor, supported) => {
     const session = new StubStreamSession({ major: 1, minor });
     const client = new ChatStreamClient({

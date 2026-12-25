@@ -9,13 +9,17 @@ import {
   noteNewTaskBot,
 } from "@/lib/bots-in-tasks/new-task-bot";
 import { transcriptIndexToOpen } from "@/lib/chats/transcript-index-to-open";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  setCourierDetailedView,
+  setDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const EPIC_ID = "epic-index-to-open";
 const HOST = "host-a";
 
 afterEach(() => {
+  setDefaultDetailedView(false);
   clearNewTaskBots();
   coolAllEpics();
 });
@@ -87,5 +91,37 @@ describe("transcriptIndexToOpen", () => {
     noteNewTaskBot(HOST, EPIC_ID, "first-bot");
 
     expect(indexFor("first-bot", [])).toBe("focused");
+  });
+
+  it("opens a chat Focused before the task's first list delivers its row", () => {
+    expect(indexFor("not-listed", [])).toBe("focused");
+  });
+
+  it("opens a chat Focused before its task is open", () => {
+    expect(
+      transcriptIndexToOpen({
+        epicId: "epic-not-open",
+        chatId: "not-listed",
+        hostId: HOST,
+      }),
+    ).toBe("focused");
+  });
+
+  it("opens an unlisted chat the person keeps in Detailed view Detailed", () => {
+    setCourierDetailedView("not-listed-kept", true);
+
+    expect(indexFor("not-listed-kept", [])).toBe("detailed");
+  });
+
+  it("opens an unlisted chat Detailed where that is this device's default", () => {
+    setDefaultDetailedView(true);
+
+    expect(indexFor("not-listed-default", [])).toBe("detailed");
+  });
+
+  it("opens a bot whose row states no history Detailed where that is the default", () => {
+    setDefaultDetailedView(true);
+
+    expect(indexFor("no-history", [bot("no-history", {})])).toBe("detailed");
   });
 });

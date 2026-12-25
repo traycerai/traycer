@@ -48,7 +48,6 @@ import {
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   ChatMessages,
-  COURIER_KEY_PREFIX,
   type ChatMessageScrollRequest,
   type ChatScrollRequestOutcome,
 } from "@/components/chat/chat-messages";
@@ -72,6 +71,7 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { pendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
+import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
   peekSavedChatTabState,
   saveChatTabState,
@@ -2591,15 +2591,16 @@ function WindowedFixtureBody(): ReactElement {
       // as durable storage hands it back (the fixture has no signed-in
       // account, so nothing reaches localStorage itself).
       seedSaved: (saved: SavedChatTabScrollState): void => {
-        // The bots view keeps its saved places under its own keys.
-        const prefix = INITIAL_VIEW === "bots" ? COURIER_KEY_PREFIX : "";
         saveChatTabState({
-          identity: {
-            tileInstanceId: prefix + instance.id,
-            epicId: EPIC_ID,
-            chatId: prefix + TASK_ID,
-            hostId: params.has("proofSession") ? HOST_ID : null,
-          },
+          identity: chatViewPersistenceIdentity(
+            {
+              tileInstanceId: instance.id,
+              epicId: EPIC_ID,
+              chatId: TASK_ID,
+              hostId: params.has("proofSession") ? HOST_ID : null,
+            },
+            INITIAL_VIEW === "bots",
+          ),
           ...saved,
         });
       },

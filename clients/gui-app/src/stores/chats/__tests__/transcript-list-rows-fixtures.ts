@@ -173,6 +173,7 @@ export function windowOf(input: {
     invalidated: input.invalidated,
     visibleOrdinals: null,
     focused: null,
+    exchangePeers: new Set<string>(),
     epochStartedAfter: 0,
     clock: 1,
   };

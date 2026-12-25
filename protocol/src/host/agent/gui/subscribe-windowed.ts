@@ -69,7 +69,7 @@ import {
 import {
   rowSkeletonEntrySchema,
   rowSkeletonEntrySchemaV153,
-  rowSkeletonEntrySchemaV170,
+  rowSkeletonEntrySchemaV171,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { transcriptRowContextSchema } from "@traycer/protocol/persistence/chat-transcript/row-context";
@@ -422,7 +422,7 @@ export const chatLocateRowRequestSchemaV10 = lazySchema(() =>
  * Focused view's own index.
  *
  * A client sends `focused` only for a window whose subscription came with
- * `snapshot.focusedIndex` (`chat.subscribe@1.70`), with that index's rule
+ * `snapshot.focusedIndex` (`chat.subscribe@1.71`), with that index's rule
  * version. The host finds the target over ALL rows exactly as it does without
  * the field - a `message` target is still the last row that renders the
  * record - and only then places that row in the Focused index. It never
@@ -1268,13 +1268,13 @@ export const chatSkeletonChunkSchemaV153 = lazySchema(() =>
     entries: z.array(rowSkeletonEntrySchemaV153),
   }),
 );
-/** The chunk `chat.subscribe@1.70` ships: entries that may carry `focusedClass`. */
-export const chatSkeletonChunkSchemaV170 = lazySchema(() =>
+/** The chunk `chat.subscribe@1.71` ships: entries that may carry `focusedClass`. */
+export const chatSkeletonChunkSchemaV171 = lazySchema(() =>
   chatSkeletonChunkSchema.extend({
-    entries: z.array(rowSkeletonEntrySchemaV170),
+    entries: z.array(rowSkeletonEntrySchemaV171),
   }),
 );
-export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV170>;
+export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV171>;
 
 /**
  * What changed about the index, as a DELTA.
@@ -1354,26 +1354,26 @@ export const chatIndexChangeSchemaV153 = lazySchema(() =>
     z.object({ type: z.literal("reindexed") }),
   ]),
 );
-/** The index change `chat.subscribe@1.70` ships: entries that may carry `focusedClass`. */
-export const chatIndexChangeSchemaV170 = lazySchema(() =>
+/** The index change `chat.subscribe@1.71` ships: entries that may carry `focusedClass`. */
+export const chatIndexChangeSchemaV171 = lazySchema(() =>
   z.discriminatedUnion("type", [
     z.object({
       type: z.literal("appended"),
-      entries: z.array(rowSkeletonEntrySchemaV170),
+      entries: z.array(rowSkeletonEntrySchemaV171),
     }),
     z.object({
       type: z.literal("updated"),
       entries: z.array(
         z.object({
           ordinal: z.number().int().nonnegative(),
-          entry: rowSkeletonEntrySchemaV170,
+          entry: rowSkeletonEntrySchemaV171,
         }),
       ),
     }),
     z.object({ type: z.literal("reindexed") }),
   ]),
 );
-export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV170>;
+export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV171>;
 
 /**
  * Held records, `chat.subscribe@1.60`: a `loadRange` names records the client

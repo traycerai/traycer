@@ -251,6 +251,14 @@ const BULK_QOS_STREAM_METHODS: ReadonlySet<string> = new Set([
   PAGE_EGRESS_OPEN_METHOD,
 ]);
 
+/** The frames of a stream or a request, beside those of the session itself. */
+const SENDERS_STEP_FRAMES: ReadonlySet<number> = new Set([
+  MuxFrameType.REQUEST,
+  MuxFrameType.SUBSCRIBE,
+  MuxFrameType.STREAM_FRAME,
+  MuxFrameType.CLOSE,
+]);
+
 function qosForStreamMethod(method: string): QosClassValue {
   return BULK_QOS_STREAM_METHODS.has(method)
     ? QosClass.BULK
@@ -4080,8 +4088,8 @@ export class RemoteSession<
   ): ActiveConnection {
     const scheduler = new PriorityScheduler({
       ...(this.dial.kind === "local" ? { localCarrier: true } : {}),
-      write: (frame, reportSent) =>
-        this.writeFrame(generation, frame, reportSent),
+      write: (frame, reportSent, reportWritten) =>
+        this.writeFrame(generation, frame, reportSent, reportWritten),
       onWriteError: () =>
         this.handleConnectionLost(
           generation,
@@ -8642,11 +8650,16 @@ export class RemoteSession<
     return () => counter.next++;
   }
 
-  /** Writes `frame`, reporting the bytes it hands the socket. */
+  /**
+   * Writes `frame`, reporting the bytes it hands the socket, and that the
+   * socket took them. A frame that ends a stream or the connection instead
+   * tells nobody inside the call that sent it.
+   */
   private async writeFrame(
     generation: number,
     frame: EncodeMuxFrameInput,
     reportSent: (bytes: number) => void,
+    reportWritten: () => void,
   ): Promise<void> {
     if (!this.isCurrent(generation)) {
       return;
@@ -8667,6 +8680,7 @@ export class RemoteSession<
       declaration !== null &&
       !this.stateDeclarationIsAuthorized(declaration)
     ) {
+      await Promise.resolve();
       this.refuseUnwritableStateDeclaration(
         generation,
         declaration,
@@ -8694,6 +8708,7 @@ export class RemoteSession<
           this.discardLocalControl(connection, frame);
           return;
         }
+        await Promise.resolve();
         this.dropUnwritableCredential(generation);
         return;
       }
@@ -8738,6 +8753,7 @@ export class RemoteSession<
         : undefined,
       null,
       declaration,
+      reportWritten,
     );
   }
 
@@ -8770,6 +8786,7 @@ export class RemoteSession<
         undefined,
         { exchange, replacesIndex: null },
         connection.stateDeclarationWrites.get(index) ?? null,
+        null,
       );
       return;
     }
@@ -8794,6 +8811,7 @@ export class RemoteSession<
       reportSent,
       undefined,
       { exchange, replacesIndex: rewritten ? index : null },
+      null,
       null,
     );
   }
@@ -9002,6 +9020,7 @@ export class RemoteSession<
     localSequence: { next: number } | undefined,
     resume: { exchange: ResumeExchange; replacesIndex: number | null } | null,
     declaration: GuardedStateDeclaration | null,
+    reportWritten: (() => void) | null,
   ): Promise<void> {
     const exchange = resume?.exchange ?? null;
     const replacesIndex = resume?.replacesIndex ?? null;
@@ -9015,14 +9034,17 @@ export class RemoteSession<
       this.isLegCurrent(connection, leg) &&
       !connection.channelRetired &&
       (exchange === null || connection.resumeExchange === exchange);
-    let sealed: Uint8Array;
-    try {
-      sealed = await connection.channel.encrypt(muxFrame);
-    } catch (cause) {
-      if (!current()) {
-        return;
+    const inSendersStep = this.writesInSendersStep(connection, muxFrame);
+    let sealed = muxFrame;
+    if (!inSendersStep) {
+      try {
+        sealed = await connection.channel.encrypt(muxFrame);
+      } catch (cause) {
+        if (!current()) {
+          return;
+        }
+        throw cause;
       }
-      throw cause;
     }
     if (!current()) {
       return;
@@ -9130,10 +9152,37 @@ export class RemoteSession<
       this.noteInboundCreditSent();
     }
     if (!connection.socket.sendData(sealed)) {
+      if (inSendersStep) {
+        // Losing the leg ends streams, and their listeners may not run inside
+        // the call that is still sending on one of them.
+        await Promise.resolve();
+        if (!current()) return;
+      }
       this.handleLegLost(generation, "write-failed", "host-transport-plane");
       return;
     }
     provision?.done(true);
+    reportWritten?.();
+  }
+
+  /**
+   * Whether `muxFrame` reaches the socket before its sender's call returns.
+   * Nothing is sealed on the way to this computer, and awaiting a seal that
+   * does nothing would put a person's message, or the question a chat opens
+   * with, behind every drawing the same key press has queued. Only for a frame
+   * of a stream or a request, on a connection that may still write: any other
+   * outcome ends or drains the connection, which must not happen inside the
+   * sender's call.
+   */
+  private writesInSendersStep(
+    connection: ActiveConnection,
+    muxFrame: Uint8Array,
+  ): boolean {
+    return (
+      this.dial.kind === "local" &&
+      SENDERS_STEP_FRAMES.has(muxFrame[1]) &&
+      this.localWriteGuards.get(connection)?.mayContinue() === true
+    );
   }
 
   private nextSeq(streamId: number): number {

@@ -54,9 +54,6 @@ export function ThreadPlacementDialog({
             stay with it. You can’t turn it back into a thread.
           </DialogDescription>
         </DialogHeader>
-        {mutation.isPending ? (
-          <p role="status">Waiting for active turns to finish…</p>
-        ) : null}
         {mutation.data?.updated === false && (
           <p role="alert">This thread could not become a bot.</p>
         )}

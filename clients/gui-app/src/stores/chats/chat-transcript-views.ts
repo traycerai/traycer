@@ -27,16 +27,41 @@ export interface ChatTranscriptViews {
   storeOf(index: TranscriptIndex): StoreApi<ChatSessionState>;
   /**
    * Starts the stream of a view that has no window of its own yet, or one that
-   * closed for good. Calling it again while the stream lives does nothing.
+   * closed for good. Calling it again while the stream lives does nothing. For
+   * a view the person asked for.
    */
   open(index: TranscriptIndex): void;
   /**
+   * The same for the view nobody asked for yet. Returns what ends that stream
+   * again: its answers on the way are dropped, and it stays ended until either
+   * of the two is called. It does nothing while that is the view the person
+   * last asked for.
+   */
+  openBehind(index: TranscriptIndex): () => void;
+  /**
+   * That view has the screen it opens on, so from here on it asks for no rows
+   * until `open` or `openBehind` is called for it. It follows the chat for as
+   * long as that takes no read. Its stream ends when a new row comes without
+   * its body, which in a long turn is the whole turn. It does nothing for the
+   * view the person last asked for, nor for the session's own window: the
+   * chat's queue and its run wait there for the newest row.
+   */
+  rest(index: TranscriptIndex): void;
+  /** Whether `rest` holds for that view, also once its stream has ended. */
+  resting(index: TranscriptIndex): boolean;
+  /**
    * Whether that view can be drawn: its snapshot is in and its newest row is
    * loaded, or the session's one window serves it because the host has no
-   * Focused index of this chat.
+   * Focused index of this chat. Never while it is `behind`.
    */
   ready(index: TranscriptIndex): boolean;
-  /** Runs when an answer of `storeOf` or `ready` changes. */
+  /**
+   * Whether that view's stream was ended behind the other view and its next
+   * snapshot is not in. It has missed what came since, so the rows it still
+   * holds say nothing about what it will show.
+   */
+  behind(index: TranscriptIndex): boolean;
+  /** Runs when an answer of `storeOf`, `ready` or `behind` changes. */
   subscribe(listener: () => void): () => void;
 }
 
@@ -46,6 +71,8 @@ export interface TranscriptWindowStore {
   readonly acceptMessage: ChatStreamCallbacks["onMessageAccepted"];
   /** Ends its stream and keeps its rows. */
   readonly closeStream: () => void;
+  /** Whether it asks for no rows, whatever its transcript lacks. */
+  readonly setReadsResting: (resting: boolean) => void;
   /** Whether any surface shows the chat, for how often its stream is folded. */
   readonly setVisible: (visible: boolean) => void;
   readonly dispose: () => void;
@@ -87,8 +114,11 @@ type TranscriptSlice = Pick<
   | "requestPassiveFollowBodyProof"
   | "completePassiveFollowBodyProof"
   | "holdTranscriptOrdinal"
+  | "holdTranscriptOrdinals"
   | "holdReaderTranscriptOrdinal"
   | "reportVisibleTranscriptRange"
+  | "readOlderFocusedRows"
+  | "transcriptReadsSettled"
 >;
 
 /** What belongs to a window, and so changes with the view on screen. */
@@ -111,8 +141,11 @@ function transcriptSliceOf(state: ChatSessionState): TranscriptSlice {
     requestPassiveFollowBodyProof: state.requestPassiveFollowBodyProof,
     completePassiveFollowBodyProof: state.completePassiveFollowBodyProof,
     holdTranscriptOrdinal: state.holdTranscriptOrdinal,
+    holdTranscriptOrdinals: state.holdTranscriptOrdinals,
     holdReaderTranscriptOrdinal: state.holdReaderTranscriptOrdinal,
     reportVisibleTranscriptRange: state.reportVisibleTranscriptRange,
+    readOlderFocusedRows: state.readOlderFocusedRows,
+    transcriptReadsSettled: state.transcriptReadsSettled,
   };
 }
 
@@ -138,8 +171,11 @@ function unopenedSliceOf(session: ChatSessionState): TranscriptSlice {
     requestPassiveFollowBodyProof: nothingToRelease,
     completePassiveFollowBodyProof: nothingToRelease,
     holdTranscriptOrdinal: () => nothingToRelease,
+    holdTranscriptOrdinals: () => nothingToRelease,
     holdReaderTranscriptOrdinal: () => nothingToRelease,
     reportVisibleTranscriptRange: nothingToRelease,
+    readOlderFocusedRows: () => "done",
+    transcriptReadsSettled: false,
   };
 }
 
@@ -217,6 +253,10 @@ function createTranscriptViewStore(
   };
 }
 
+function lacksNewestRow({ transcriptWindow }: ChatSessionState): boolean {
+  return transcriptWindow.invalidated || !isTailHydrated(transcriptWindow);
+}
+
 function drawable(state: ChatSessionState): boolean {
   return state.snapshotLoaded && isTailHydrated(state.transcriptWindow);
 }
@@ -248,6 +288,14 @@ export function createChatTranscriptViews(input: {
   let triedOn: number | null = null;
   // The same for a stream that closed for good beside a session that is open.
   let restartedOn: number | null = null;
+  // The view the person last asked for, which no background load may end.
+  let askedByPerson: TranscriptIndex | null = null;
+  // The window's stream after it was ended, to give way to the person or since
+  // the resting window would have had to read: "ended", then "returning" until
+  // a new snapshot has caught its rows up.
+  let gaveWay: "ended" | "returning" | null = null;
+  // Whether the window has the screen it opens on and asks for no more rows.
+  let windowRests = false;
   let visible = true;
   let disposed = false;
 
@@ -275,6 +323,8 @@ export function createChatTranscriptViews(input: {
     if (index === "focused" || sessionIndex() === "detailed") return session;
     return composed.detailed.store;
   };
+  const behind = (index: TranscriptIndex): boolean =>
+    opened?.index === index && gaveWay !== null;
   const ready = (index: TranscriptIndex): boolean => {
     // The full index serves Focused too, for good once no window can.
     if (
@@ -284,6 +334,7 @@ export function createChatTranscriptViews(input: {
     ) {
       return session.getState().snapshotLoaded && !focusedCanOpen();
     }
+    if (behind(index)) return false;
     return drawable(storeOf(index).getState());
   };
 
@@ -292,11 +343,15 @@ export function createChatTranscriptViews(input: {
     StoreApi<ChatSessionState>,
     boolean,
     boolean,
+    boolean,
+    boolean,
   ] => [
     storeOf("detailed"),
     storeOf("focused"),
     ready("detailed"),
     ready("focused"),
+    behind("detailed"),
+    behind("focused"),
   ];
   let told = answers();
   const tell = (): void => {
@@ -311,6 +366,8 @@ export function createChatTranscriptViews(input: {
     const closing = opened;
     opened = null;
     focusedServes = false;
+    gaveWay = null;
+    windowRests = false;
     closing?.unsubscribe();
     return closing?.window ?? null;
   };
@@ -364,7 +421,11 @@ export function createChatTranscriptViews(input: {
 
   /** Opens the window's stream again under the rows it holds. */
   const restartStream = (): void => {
-    if (opened === null || session.getState().connectionStatus !== "open") {
+    if (
+      opened === null ||
+      gaveWay === "ended" ||
+      session.getState().connectionStatus !== "open"
+    ) {
       return;
     }
     if (opened.window.store.getState().connectionStatus === "open") return;
@@ -390,8 +451,26 @@ export function createChatTranscriptViews(input: {
     });
   };
 
+  const setResting = (next: boolean): void => {
+    windowRests = next;
+    opened?.window.setReadsResting(next);
+  };
+
   function onWindowChange(state: ChatSessionState): void {
     if (disposed) return;
+    if (windowRests && gaveWay === null && lacksNewestRow(state)) {
+      gaveWay = "ended";
+      // After the store's own write, as its frame is still being folded.
+      queueMicrotask(() => {
+        if (gaveWay === "ended") opened?.window.closeStream();
+      });
+    }
+    if (
+      gaveWay === "returning" &&
+      state.transcriptBaselineEpoch === state.connectionEpoch
+    ) {
+      gaveWay = null;
+    }
     if (opened?.index === "focused" && !focusedServes && state.snapshotLoaded) {
       if (state.transcriptWindow.focused === null) {
         focusedRefused = true;
@@ -400,7 +479,7 @@ export function createChatTranscriptViews(input: {
         focusedServes = drawable(state);
       }
     }
-    if (windowStreamClosed()) restartClosedStream();
+    if (windowStreamClosed() && gaveWay !== "ended") restartClosedStream();
     publish();
   }
 
@@ -416,18 +495,43 @@ export function createChatTranscriptViews(input: {
     publish();
   });
 
+  const start = (index: TranscriptIndex): void => {
+    if (disposed) return;
+    asked.add(index);
+    if (opened === null) triedOn = null;
+    if (opened?.index === index) {
+      setResting(false);
+      if (gaveWay === "ended") gaveWay = "returning";
+      if (windowStreamClosed()) restartStream();
+    }
+    openMissingWindow();
+    publish();
+  };
+
   return {
     views: {
       storeOf,
       ready,
+      behind,
       open: (index) => {
-        if (disposed) return;
-        asked.add(index);
-        if (opened === null) triedOn = null;
-        if (opened?.index === index && windowStreamClosed()) restartStream();
-        openMissingWindow();
-        publish();
+        askedByPerson = index;
+        start(index);
       },
+      openBehind: (index) => {
+        start(index);
+        return () => {
+          if (disposed || askedByPerson === index) return;
+          if (opened === null) asked.delete(index);
+          if (opened?.index !== index) return;
+          gaveWay = "ended";
+          opened.window.closeStream();
+        };
+      },
+      rest: (index) => {
+        if (disposed || askedByPerson === index) return;
+        if (opened?.index === index) setResting(true);
+      },
+      resting: (index) => opened?.index === index && windowRests,
       subscribe: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
@@ -435,7 +539,9 @@ export function createChatTranscriptViews(input: {
     },
     acceptMessage: (frame) => {
       // Before its snapshot a window has nothing to seat a message beside, and
-      // the snapshot carries it.
+      // the snapshot carries it. The same goes for the next one of a window
+      // that gave way, whose rows end too early.
+      if (gaveWay !== null) return;
       if (opened?.window.store.getState().snapshotLoaded !== true) return;
       opened.window.acceptMessage(frame);
     },

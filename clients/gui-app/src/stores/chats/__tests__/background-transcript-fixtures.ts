@@ -1,9 +1,15 @@
 import { vi } from "vitest";
+import type { StoreApi } from "zustand";
+import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   createChatSessionStore,
+  type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
+import type { ChatTranscriptViews } from "@/stores/chats/chat-transcript-views";
+import type { ViewOpening } from "@/stores/chats/opening-screen";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
@@ -12,12 +18,43 @@ import {
   span,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import {
+  CHAT_ID,
+  EPIC_ID,
+  OWNER_ID,
+  snapshot,
+} from "@/stores/chats/__tests__/held-records-host-fixture";
 
 /** A chat with its two views, for the suites of the background load. */
+
+/** Such a chat with the host its view on screen is connected to. */
+export interface BackgroundRun extends BackgroundChat {
+  readonly host: {
+    readonly callbacks: ChatStreamCallbacks;
+    readonly sent: readonly ChatSubscribeClientFrame[];
+  };
+  readonly giveWay: () => void;
+}
+
+/** What a load reads of such a chat. */
+export interface BackgroundChat {
+  readonly screenStore: StoreApi<ChatSessionState>;
+  readonly transcripts: ChatTranscriptViews;
+}
 
 type Index = "detailed" | "focused";
 
 export const SCREEN_PX = 320;
+
+/** A view that opens at the newest row, with nothing folded. */
+export const AT_THE_NEWEST: ViewOpening = {
+  savedPlace: null,
+  oldHistory: null,
+};
+
+export function readAtTheNewest(): ViewOpening {
+  return AT_THE_NEWEST;
+}
 
 export const idle = new Map<number, IdleRequestCallback>();
 let idleIds = 0;
@@ -54,29 +91,46 @@ export function settle(): void {
   }
 }
 
-function chatStore(): ChatSessionStoreHandle {
+/** A chat on a connected host, which lets its owner act. */
+function chatStore() {
+  const sent: ChatSubscribeClientFrame[] = [];
+  let connected: ChatStreamCallbacks | null = null;
+  const read = (): ChatStreamCallbacks => {
+    if (connected === null) throw new Error("expected a subscription");
+    return connected;
+  };
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
-    epicId: "epic-1",
-    chatId: "chat-1",
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
     hostId: "host-A",
-    userId: null,
+    userId: OWNER_ID,
     onAuthError: null,
     onProviderAuthError: null,
     wakeTransport: null,
     streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-    streamClientFactory: () => ({
-      sendAction: () => undefined,
-      sameTurnSteeringProtocolSupported: () => true,
-      draftBlobBridgeSupported: () => true,
-      requestTranscriptRange: () => undefined,
-      requestResnapshot: () => undefined,
-      heldRecordsLine: () => null,
-      close: () => undefined,
-    }),
+    streamClientFactory: (_epicId, _chatId, callbacks) => {
+      connected = callbacks;
+      return {
+        sendAction: (frame) => {
+          sent.push(frame);
+        },
+        sameTurnSteeringProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => true,
+        requestTranscriptRange: () => undefined,
+        requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
+        close: () => undefined,
+      };
+    },
   });
   handles.push(handle);
-  return handle;
+  const callbacks = read();
+  callbacks.onConnectionStatus("open", null, null, null);
+  callbacks.onWindowedSnapshot(
+    snapshot({ rowCount: 0, tailFromOrdinal: 0, tailMessages: [] }),
+  );
+  return { store: handle.store, callbacks, sent };
 }
 
 /** A window of `rowCount` rows, holding the rows from `heldFrom` on. */
@@ -124,7 +178,8 @@ export function chat(input: {
   readonly index: Index;
   readonly behind: TranscriptWindow | "one-session";
 }) {
-  const screenStore = chatStore().store;
+  const host = chatStore();
+  const screenStore = host.store;
   const behindStore =
     input.behind === "one-session" ? screenStore : chatStore().store;
   const releases: (() => void)[] = [];
@@ -135,10 +190,10 @@ export function chat(input: {
       heldReadOrdinals: next(state.heldReadOrdinals),
     }));
   };
-  const hold = vi.fn((ordinal: number) => {
-    writeHeld((held) => [...held, ordinal]);
+  const hold = vi.fn((ordinals: readonly number[]) => {
+    writeHeld((held) => [...held, ...ordinals]);
     const release = vi.fn(() => {
-      writeHeld((held) => held.filter((at) => at !== ordinal));
+      writeHeld((held) => held.filter((at) => !ordinals.includes(at)));
     });
     releases.push(release);
     return release;
@@ -147,15 +202,32 @@ export function chat(input: {
     behindStore.setState({ transcriptWindow: input.behind });
   }
   screenStore.setState({ transcriptWindow: input.onScreen });
-  behindStore.setState({ holdTranscriptOrdinal: hold });
+  behindStore.setState({ holdTranscriptOrdinals: hold });
+  // Neither view waits for rows.
+  screenStore.setState({ transcriptReadsSettled: true });
+  behindStore.setState({ transcriptReadsSettled: true });
   const listeners = new Set<() => void>();
   let behindReady = false;
+  let behindRests = false;
+  let behindEnded = false;
   const open = vi.fn((_index: Index) => undefined);
+  const giveWay = vi.fn();
+  const openBehind = vi.fn((_index: Index) => {
+    behindRests = false;
+    behindEnded = false;
+    return giveWay;
+  });
   const transcripts = {
     storeOf: (index: Index) =>
       index === input.index ? behindStore : screenStore,
     open,
+    openBehind,
     ready: (index: Index) => index !== input.index || behindReady,
+    behind: (index: Index) => index === input.index && behindEnded,
+    rest: (index: Index) => {
+      if (index === input.index) behindRests = true;
+    },
+    resting: (index: Index) => index === input.index && behindRests,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => {
@@ -164,14 +236,24 @@ export function chat(input: {
     },
   };
   return {
+    host,
     screenStore,
     behindStore,
     transcripts,
     open,
+    openBehind,
+    giveWay,
     hold,
     releases,
     becomeReady: () => {
       behindReady = true;
+      for (const listener of listeners) listener();
+    },
+    rests: () => behindRests,
+    /** A row the resting view would have to read for ends its stream. */
+    fallBehind: () => {
+      behindReady = false;
+      behindEnded = true;
       for (const listener of listeners) listener();
     },
   };

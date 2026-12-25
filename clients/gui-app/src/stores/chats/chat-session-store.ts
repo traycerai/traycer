@@ -43,6 +43,7 @@ import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-sett
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { WaitingTriggers } from "./waiting-triggers";
+import { SavedSecrets } from "./saved-secrets";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   chatRecoveryDraftId,
@@ -209,6 +210,7 @@ import {
   hydratedRecords,
   holdsActiveTurnAssistantMessage,
   hydratedRowContext,
+  historyPageStart,
   isOrdinalSeated,
   isStaleSnapshotEpoch,
   isTailHydrated,
@@ -228,12 +230,16 @@ import {
   refreshSeatedRows,
   restreamBodyObservations,
   retireRows,
+  rowsContinueTurn,
+  rowsTakingPlace,
+  takesNoPlace,
   refreshDeferredTurn,
   skeletonOrdinalByRowId,
   streamWindowMessage,
   touchTranscriptRange,
   transcriptIndexOf,
   transcriptHydrationGaps,
+  transcriptTailEnd,
   turnsReachedBy,
   updateWindowMessage,
   withholdOvertakenUnavailableProof,
@@ -242,6 +248,7 @@ import {
   windowInIndex,
   withoutClassedOnlyRows,
   TRANSCRIPT_WINDOW_MAX_BYTES,
+  type ExchangePeerIds,
   type InterviewSeatAuthority,
   type SnapshotInterviewSeatAuthority,
   type OrdinalRange,
@@ -263,6 +270,10 @@ import {
   createRangeRecordCache,
   type RangeDeclaration,
 } from "@/stores/chats/range-record-cache";
+import {
+  missingFocusedRows,
+  olderFocusedPage,
+} from "@/stores/chats/older-focused-rows";
 import { validateRangeAnswer } from "@/stores/chats/range-answer-validation";
 import {
   createRetiredRangeReads,
@@ -398,7 +409,10 @@ import {
   collectAnnotationImageHashes,
   parseBrowserAnnotationRecords,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
-import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import {
+  registerContentRootSource,
+  registerExtraImageRootSource,
+} from "@/lib/composer/landing-image-budget";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { addWithFifoEviction } from "@/lib/bounded-set";
 import type { RuntimeApprovalDecision } from "@traycer/protocol/host/agent/gui/agent-runtime";
@@ -525,7 +539,12 @@ import {
   EVICTED_SEND_FAILED_MESSAGE,
   isEvictedChatRefusal,
 } from "@/lib/chats/evicted-chat-refusal";
-import { create, type StoreApi, type UseBoundStore } from "zustand";
+import {
+  create,
+  createStore,
+  type StoreApi,
+  type UseBoundStore,
+} from "zustand";
 
 import type {
   OpenChat,
@@ -585,6 +604,7 @@ export type ChatStreamClientHandle = Pick<
       | "ultracodeProtocolSupported"
       | "deferredTriggerProtocolSupported"
       | "requestsProtocolSupported"
+      | "secretSavedProtocolSupported"
       // Optional, and absent reads as `null`, for the same reason.
       | "queuePauseReasonProtocolSupported"
       | "managedCommandsOpenOnlyProtocolSupported"
@@ -812,6 +832,15 @@ export function connectionChatAccessVerdict(
   return state.accessVerdictEpoch === state.connectionEpoch
     ? state.accessVerdict
     : PENDING_CHAT_ACCESS_VERDICT;
+}
+
+/** Whether a verdict ends a send, instead of leaving it to wait. */
+export function accessRefusesSend(verdict: ChatAccessVerdict): boolean {
+  return (
+    verdict.kind === "refused" &&
+    verdict.code !== "read-only-pool" &&
+    verdict.code !== "updating"
+  );
 }
 
 /**
@@ -1803,6 +1832,9 @@ function countPreSnapshotRetry(
   };
 }
 
+/** What came of asking for a page: `"waiting"` sent nothing, and may later. */
+export type OlderFocusedRowsRead = "asked" | "waiting" | "done";
+
 export interface ChatSessionState {
   readonly sendWouldQueue?: boolean;
   readonly pendingTurn?: PendingTurn | null;
@@ -2757,6 +2789,8 @@ export interface ChatSessionState {
   completePassiveFollowBodyProof: (readerId: string) => void;
   /** See the implementation - holds a row hydrated for a surface that shows it. */
   holdTranscriptOrdinal: (ordinal: number) => () => void;
+  /** The same for a screen of rows, which are read together and let go together. */
+  holdTranscriptOrdinals: (ordinals: readonly number[]) => () => void;
   /** See the implementation - holds the scrolling reader's anchor row hydrated. */
   holdReaderTranscriptOrdinal: (ordinal: number) => () => void;
   /**
@@ -2806,6 +2840,29 @@ export interface ChatSessionState {
    * re-sent while the one in flight is unanswered.
    */
   reportVisibleTranscriptRange: (range: OrdinalRange | null) => void;
+  /**
+   * Asks for the next page of older rows of a Focused index ahead of the person,
+   * while the loaded rows take less than `limitBytes`. It sends nothing while
+   * another read is on its way, and no other read waits for its answer.
+   *
+   * `continues` says that the caller has asked for a page before. The next one
+   * is above that. A page that loaded none of its rows is asked for once more,
+   * and then the read is done, as it is once the app had to let loaded rows go:
+   * what does not come, or does not stay, would be asked for without end.
+   */
+  readOlderFocusedRows: (
+    limitBytes: number,
+    continues: boolean,
+  ) => OlderFocusedRowsRead;
+  /**
+   * Whether this transcript has all its reader waits for: the rows in view, the
+   * rows a jump, Find or an open question needs, and the page above the first
+   * view of a Focused index. The reads a running turn causes at the tail do not
+   * count, nor do the pages of {@link readOlderFocusedRows}. What loads behind
+   * the view on screen waits for this. Always `true` where the host serves no
+   * Focused index, as nothing loads behind then.
+   */
+  transcriptReadsSettled: boolean;
   sendMessage: (
     input: SendChatSessionMessageInput,
   ) => SentChatMessageAction | null;
@@ -3313,8 +3370,15 @@ interface StreamNotificationAttempt {
 
 export interface ChatSessionStoreHandle {
   readonly waitingTriggers?: WaitingTriggers;
+  readonly savedSecrets?: SavedSecrets;
   /** The windows of the chat's two views. Absent on a published copy. */
   readonly transcripts?: ChatTranscriptViews | undefined;
+  /**
+   * Names the task's bots and threads to the chat's windows: a Focused index
+   * lists rows that only a message from one of them would make drawn. Absent on
+   * a published copy, which has no such index.
+   */
+  readonly setExchangePeers?: (peers: ExchangePeerIds) => void;
   readonly epicId: string;
   readonly chatId: string;
   readonly servingHostId?: string;
@@ -4508,13 +4572,13 @@ registerExtraImageRootSource({
  * two answer different questions about the same records, and a reader of
  * either should not have to untangle which half it is looking at.
  */
-function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
-  const hashes: string[] = [];
+function pendingRestoreContents(): ReadonlyArray<JsonContent> {
+  const contents: JsonContent[] = [];
   for (const sessionStore of liveChatSessionStores) {
     const state = sessionStore.getState();
     for (const pending of Object.values(state.pendingActions)) {
       if (pending.restore !== null) {
-        hashes.push(...blobHashesFromContent(pending.restore.content));
+        contents.push(pending.restore.content);
       }
     }
     for (const message of state.pendingUserMessages) {
@@ -4524,21 +4588,19 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
       // Rooting a hash twice costs nothing; rooting one of them not at all
       // deletes bytes the other is still showing.
       if (message.restore !== null) {
-        hashes.push(...blobHashesFromContent(message.restore.content));
+        contents.push(message.restore.content);
       }
-      hashes.push(...blobHashesFromContent(message.content));
+      contents.push(message.content);
     }
     if (state.failedSendRestoration !== null) {
-      hashes.push(
-        ...blobHashesFromContent(state.failedSendRestoration.content),
-      );
+      contents.push(state.failedSendRestoration.content);
     }
     // Held across a cancel the host may still refuse, so the document has the
     // same custody gap as `failedSendRestoration`: the composer cleared on
     // dispatch and nothing else names these hashes until the ack lands.
     for (const entry of Object.values(state.pendingCancelRestorations)) {
       if (entry === undefined) continue;
-      hashes.push(...blobHashesFromContent(entry.restore.content));
+      contents.push(entry.restore.content);
     }
     // The same gap for an edited queued prompt: the composer cleared on
     // dispatch, and if the host refuses the edit this document is what comes
@@ -4546,8 +4608,8 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // returns and the one that went out.
     for (const entry of Object.values(state.queueEditRecords)) {
       if (entry === undefined) continue;
-      hashes.push(...blobHashesFromContent(entry.restore.content));
-      hashes.push(...blobHashesFromContent(entry.wireContent));
+      contents.push(entry.restore.content);
+      contents.push(entry.wireContent);
     }
     // A queued prompt is re-derived from THIS payload at drain time, so its
     // bytes have to outlive every slot above - and no other root names them,
@@ -4560,7 +4622,7 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // A drain releases host queue membership before it releases local bytes.
     for (const item of queueWithDrainingPrompts(state).items) {
       if (item.kind !== "prompt") continue;
-      hashes.push(...blobHashesFromContent(item.message.content));
+      contents.push(item.message.content);
     }
     // A recovery in flight owns bytes nothing else names: its action is
     // settled and gone from `pendingActions`, and a QUEUED send has no
@@ -4569,8 +4631,8 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // a document whose hashes resolve nowhere. BOTH documents: the wire one is
     // what the retry re-inlines, the restore one is what a hand-back returns.
     for (const recovery of Object.values(state.hashOnlyRecoveries)) {
-      hashes.push(...blobHashesFromContent(recovery.wireContent));
-      hashes.push(...blobHashesFromContent(recovery.restore.content));
+      contents.push(recovery.wireContent);
+      contents.push(recovery.restore.content);
     }
     // A LAST-COPY prompt is rooted by nothing else, for the same reason it
     // needed its own collector: the action is settled and gone, the echo is
@@ -4579,16 +4641,16 @@ function collectPendingRestoreContentImageHashes(): ReadonlyArray<string> {
     // hashes resolve nowhere - which reads to the user as the image being
     // dropped, not as the send having failed.
     for (const prompt of Object.values(state.lastCopyPrompts)) {
-      hashes.push(...blobHashesFromContent(prompt.content));
+      contents.push(prompt.content);
     }
   }
   // Anything a disposal is still CAPTURING. The session's own roots go with it
   // synchronously, but the handoff reads images asynchronously afterwards, so
   // for that window these hashes are named by nothing at all.
   for (const capture of handoffCaptureRoots.values()) {
-    hashes.push(...blobHashesFromContent(capture.content));
+    contents.push(capture.content);
   }
-  return hashes;
+  return contents;
 }
 
 /**
@@ -4609,9 +4671,7 @@ interface HandoffCaptureRoot {
 
 const handoffCaptureRoots = new Map<string, HandoffCaptureRoot>();
 
-registerExtraImageRootSource({
-  hashes: collectPendingRestoreContentImageHashes,
-});
+registerContentRootSource({ contents: pendingRestoreContents });
 
 /** Live sessions this window has built; see `sessionGeneration`. */
 let chatSessionsBuilt = 0;
@@ -4660,8 +4720,20 @@ export function createChatSessionStoreWithNotificationDependencies(
   options: ChatSessionStoreOptions,
   notificationDependencies: ChatSessionNotificationDependencies,
 ): ChatSessionStoreHandle {
-  return buildChatSessionStore(options, notificationDependencies, "session")
-    .handle;
+  const shared: ChatStoreShared = {
+    notificationDependencies,
+    exchangePeers: createStore(() => ({
+      peers: emptyTranscriptWindow().exchangePeers,
+    })),
+  };
+  return buildChatSessionStore(options, shared, "session").handle;
+}
+
+/** What the session of a chat and the window beside it have in common. */
+interface ChatStoreShared {
+  readonly notificationDependencies: ChatSessionNotificationDependencies;
+  /** The task's bots and threads, as the chat's tile last named them. */
+  readonly exchangePeers: StoreApi<{ readonly peers: ExchangePeerIds }>;
 }
 
 /**
@@ -4678,6 +4750,8 @@ interface BuiltChatSessionStore {
   readonly seatAcceptedMessage: ChatStreamCallbacks["onMessageAccepted"];
   /** Ends the stream and keeps the transcript, until a retry opens another. */
   readonly closeStream: () => void;
+  /** Whether it asks for no rows, whatever its transcript lacks. */
+  readonly setReadsResting: (resting: boolean) => void;
 }
 
 /** What a store may answer for, and the names it holds its memory under. */
@@ -4720,9 +4794,10 @@ function chatStoreStanding(
 
 function buildChatSessionStore(
   options: ChatSessionStoreOptions,
-  notificationDependencies: ChatSessionNotificationDependencies,
+  shared: ChatStoreShared,
   role: ChatStoreRole,
 ): BuiltChatSessionStore {
+  const { notificationDependencies, exchangePeers } = shared;
   const { servingHostId, namedOwner, ownerUserId, holderId, timesOpen } =
     chatStoreStanding(options, role);
   const refusalAddress = { hostId: servingHostId, epicId: options.epicId };
@@ -4894,6 +4969,35 @@ function buildChatSessionStore(
         ? streamClient
         : null,
   );
+  const savedSecrets = new SavedSecrets({
+    epicId: options.epicId,
+    chatId: options.chatId,
+    client: () =>
+      !disposed &&
+      store.getState().connectionStatus === "open" &&
+      streamClient?.secretSavedProtocolSupported?.() === true
+        ? streamClient
+        : null,
+    requestOpen: (requestId) =>
+      store
+        .getState()
+        .pendingRequests.some(
+          (request) => request.id === requestId && request.settlement === null,
+        ),
+    answeredByOther: (name) =>
+      store.setState((state) => ({
+        errorNotices: appendErrorNotice(
+          state.errorNotices,
+          {
+            code: "REQUEST_ALREADY_ANSWERED",
+            message: `${name} is saved. This request was already answered.`,
+            severity: "info",
+            clientActionId: null,
+          },
+          state.deliveredNoticeActionIds,
+        ),
+      })),
+  });
   // Assigned synchronously inside the `create()` initializer below, where the
   // delta buffer lives; read by the handle's surface-visibility rollup.
   let flushLease: StreamFlushLease | null = null;
@@ -5102,6 +5206,7 @@ function buildChatSessionStore(
   const bumpConnectionEpoch = (): void => {
     triggerMayAct = false;
     waitingTriggers.reset();
+    savedSecrets.paused(false);
     connectionEpoch += 1;
     // No answer crosses a connection.
     retiredReads.clear();
@@ -5117,6 +5222,7 @@ function buildChatSessionStore(
   const surfaceVisibility = new Map<string, boolean>();
   // The windows of the chat's two views, once this store is built.
   let transcripts: OwnedChatTranscriptViews | null = null;
+  let setReadsResting: (resting: boolean) => void = () => undefined;
   let seatAcceptedMessage: ChatStreamCallbacks["onMessageAccepted"] = () =>
     undefined;
 
@@ -5288,8 +5394,10 @@ function buildChatSessionStore(
     if (status === "open") {
       flushAttention(get);
       waitingTriggers.open(continuity === "continued");
+      if (continuity === "continued") savedSecrets.resumed();
     } else {
       attendingSent = null;
+      savedSecrets.paused(continuity === "held");
       if (continuity === "held") waitingTriggers.hold();
       else waitingTriggers.reset();
     }
@@ -8278,6 +8386,18 @@ function buildChatSessionStore(
     let visibleTranscriptRange: OrdinalRange | null = null;
     let suppressViewportReadAhead = false;
     let olderReadRows = 0;
+    // Whether the page above the first view of a Focused index is still to be
+    // read. A jump to the top finds it loaded only if no scroll had to ask.
+    let pageAheadOwed = true;
+    // The newest page read ahead of the person, the rows it was to load, how
+    // many pages in a row before it loaded none of theirs, and whether the app
+    // has let rows of this chat go since.
+    let olderPage: {
+      readonly request: HydrationRequest;
+      readonly missingRows: number;
+      readonly failures: number;
+      rowsEvicted: boolean;
+    } | null = null;
 
     /**
      * The summary re-stream this client is currently assembling.
@@ -9071,6 +9191,7 @@ function buildChatSessionStore(
         // Even an overtaken read occupies its slot until its reply arrives.
         // Reserve space for a jump and a tail read during a burst of writes.
         pending += 1;
+        if (id === olderPage?.request.requestId) continue;
         if (mark.viewportRead) {
           latestViewportSentAt =
             latestViewportSentAt === null
@@ -9176,7 +9297,7 @@ function buildChatSessionStore(
       gap: OrdinalRange,
       visible: OrdinalRange,
     ): OrdinalRange | null => {
-      const tailStart = transcript.rowCount - EAGER_TAIL_ROW_COUNT;
+      const tailStart = transcriptTailEnd(transcript) - EAGER_TAIL_ROW_COUNT;
       if (gap.toOrdinal !== visible.toOrdinal || gap.toOrdinal >= tailStart)
         return null;
       const run = transcriptHydrationGaps(transcript, {
@@ -9253,6 +9374,62 @@ function buildChatSessionStore(
         suppressViewportReadAhead = true;
     };
 
+    // A held screen is one read, however many messages it shows. A row that
+    // is held and asked for alone would bring its whole turn along each time.
+    const withHeldRowsBelow = (
+      state: ChatSessionState,
+      planned: OrdinalRange | null,
+    ): OrdinalRange | null => {
+      if (planned === null || planned.toOrdinal - planned.fromOrdinal !== 1)
+        return planned;
+      const { transcriptWindow: transcript, heldReadOrdinals } = state;
+      let toOrdinal = planned.fromOrdinal;
+      while (
+        heldReadOrdinals.includes(toOrdinal) ||
+        (toOrdinal > planned.fromOrdinal &&
+          toOrdinal < transcript.rowCount &&
+          takesNoPlace(transcript, toOrdinal))
+      )
+        toOrdinal += 1;
+      const run = transcriptHydrationGaps(transcript, {
+        fromOrdinal: planned.fromOrdinal,
+        toOrdinal,
+      }).at(0);
+      return run?.fromOrdinal === planned.fromOrdinal ? run : planned;
+    };
+
+    // The full index opened beside the session's opens on one screen, and one
+    // row of it can be a whole long turn. So where that screen is named, its
+    // first read is that and nothing above it. It waits for the index, which
+    // says which rows it is: an answer from before that is thrown away.
+    const opensOnOneScreen = (transcript: TranscriptWindow): boolean =>
+      role === "window" &&
+      transcript.focused === null &&
+      transcript.spans.length === 0 &&
+      transcript.staleSpans.length === 0;
+
+    const planFirstScreen = (state: ChatSessionState): OrdinalRange | null => {
+      const { transcriptWindow: transcript, heldReadOrdinals } = state;
+      const tailEnd = transcriptTailEnd(transcript);
+      if (!transcript.skeletonComplete || tailEnd === 0) return null;
+      const visible = visibleTranscriptRange;
+      if (visible === null && heldReadOrdinals.length === 0)
+        return planTranscriptHydration(transcript, null, []);
+      const shows = (ordinal: number): boolean =>
+        heldReadOrdinals.includes(ordinal) ||
+        (visible !== null &&
+          ordinal >= visible.fromOrdinal &&
+          ordinal < visible.toOrdinal);
+      let fromOrdinal = tailEnd - 1;
+      while (fromOrdinal > 0 && shows(fromOrdinal - 1)) fromOrdinal -= 1;
+      return (
+        transcriptHydrationGaps(transcript, {
+          fromOrdinal,
+          toOrdinal: tailEnd,
+        }).at(-1) ?? null
+      );
+    };
+
     const planOrdinaryHydration = (
       state: ChatSessionState,
       required: {
@@ -9271,7 +9448,7 @@ function buildChatSessionStore(
           : null;
       return (
         priority ??
-        planViewportRead(state, all) ??
+        withHeldRowsBelow(state, planViewportRead(state, all)) ??
         (viewportSettleTimer === null && state.readerHeldOrdinals.length > 0
           ? planTranscriptHydration(transcript, null, state.readerHeldOrdinals)
           : null)
@@ -9287,12 +9464,14 @@ function buildChatSessionStore(
     ): OrdinalRange | null => {
       const transcript = state.transcriptWindow;
       const { all } = required;
-      const planned = planOrdinaryHydration(state, required);
+      const planned = opensOnOneScreen(transcript)
+        ? planFirstScreen(state)
+        : planOrdinaryHydration(state, required);
       if (servedPrefix === null) return planned;
       if (
         servedPrefix.epoch !== transcript.epoch ||
         servedPrefix.rowCount !== transcript.rowCount ||
-        planned?.toOrdinal !== transcript.rowCount
+        planned?.toOrdinal !== transcriptTailEnd(transcript)
       ) {
         servedPrefix = null;
         return planned;
@@ -9320,6 +9499,8 @@ function buildChatSessionStore(
       viewportDemandAt = 0;
       clearUpcomingRead();
       olderReadRows = 0;
+      pageAheadOwed = true;
+      olderPage = null;
       suppressViewportReadAhead = false;
       clearInFlightHydration();
       pendingTail = null;
@@ -9526,7 +9707,7 @@ function buildChatSessionStore(
     ): boolean => {
       if (
         !transcript.skeletonComplete ||
-        range.toOrdinal >= transcript.rowCount ||
+        range.toOrdinal >= transcriptTailEnd(transcript) ||
         writingTurnId() !== null
       )
         return false;
@@ -9558,14 +9739,22 @@ function buildChatSessionStore(
       if (
         tail === null ||
         tail.epoch !== transcript.epoch ||
-        range.toOrdinal !== transcript.rowCount ||
-        tail.range.toOrdinal !== range.toOrdinal ||
+        range.toOrdinal !== transcriptTailEnd(transcript) ||
+        tail.range.toOrdinal > range.toOrdinal ||
+        !rowsContinueTurn(
+          transcript,
+          tail.range.toOrdinal - 1,
+          range.toOrdinal - 1,
+          writingTurnId() !== null,
+        ) ||
         tail.deadline <= now ||
         hydrationWaitWasSuperseded(tail)
       )
         return false;
       // The start may have moved as spans were seated or evicted. A live
-      // request through the same end still owns that tail until it answers.
+      // request through the same end still owns that tail until it answers,
+      // and so does one for a turn that has grown since: the rows it grew by
+      // are asked for together after that answer.
       if (tail !== inFlightHydrationRequest) awaitHydration(tail);
       return true;
     };
@@ -10236,24 +10425,39 @@ function buildChatSessionStore(
       }
     };
 
-    const olderHistoryBounds = (
-      transcript: TranscriptWindow,
-      toOrdinal: number,
-      rows: number,
-    ): OrdinalRange => {
-      const floor = Math.max(0, toOrdinal - rows);
-      let fromOrdinal = toOrdinal;
-      let bytes = 0;
-      while (fromOrdinal > floor) {
-        const nextBytes =
-          bytes + (transcript.skeleton[fromOrdinal - 1]?.byteLength ?? 0);
-        if (fromOrdinal < toOrdinal && nextBytes >= TRANSCRIPT_RANGE_MAX_BYTES)
-          break;
-        fromOrdinal -= 1;
-        bytes = nextBytes;
-        if (bytes >= TRANSCRIPT_RANGE_MAX_BYTES) break;
+    const owesPageAhead = (transcript: TranscriptWindow): boolean =>
+      pageAheadOwed && transcript.focused !== null;
+
+    const readsSettled = (): boolean => {
+      if (streamClient?.focusedIndexProtocolSupported?.() !== true) return true;
+      const transcript = get().transcriptWindow;
+      if (visibleTranscriptRange !== null && owesPageAhead(transcript))
+        return false;
+      const now = performance.now();
+      const tailEnd = transcriptTailEnd(transcript);
+      for (const [id, mark] of hydrationRequestMarks) {
+        const read = liveHydrationEntry(id, mark, now);
+        if (
+          read !== undefined &&
+          id !== olderPage?.request.requestId &&
+          read.passiveRead === undefined &&
+          read.range.toOrdinal !== tailEnd
+        )
+          return false;
       }
-      return { fromOrdinal, toOrdinal };
+      return true;
+    };
+
+    /** How many loaded rows above the view are too few to leave it at. */
+    const olderHistoryWatermark = (
+      transcript: TranscriptWindow,
+      rows: number,
+    ): number => {
+      // A jump to the top finds what stands there loaded only if it was read
+      // before the reader moved, and a Focused index is mostly that short.
+      if (transcript.focused !== null)
+        return Math.max(rows, EAGER_TAIL_ROW_COUNT);
+      return rows === EAGER_TAIL_ROW_COUNT ? EAGER_TAIL_ROW_COUNT / 2 : rows;
     };
 
     // The host can truncate at a byte boundary. Keep a speculative page
@@ -10261,35 +10465,125 @@ function buildChatSessionStore(
     const planOlderHistory = (
       transcript: TranscriptWindow,
     ): OrdinalRange | null => {
+      const rows =
+        olderReadRows === 0 && owesPageAhead(transcript)
+          ? EAGER_TAIL_ROW_COUNT
+          : olderReadRows;
       if (
-        olderReadRows === 0 ||
+        rows === 0 ||
         visibleTranscriptRange === null ||
         viewportSettleTimer !== null ||
         !transcript.skeletonComplete ||
         hasLiveHydrationRequests(performance.now())
       )
         return null;
-      const rows = olderReadRows;
       olderReadRows = 0;
+      pageAheadOwed = false;
       const start = visibleTranscriptRange.fromOrdinal;
       if (start <= 0 || start >= transcript.rowCount) return null;
-      const watermark =
-        rows === EAGER_TAIL_ROW_COUNT ? EAGER_TAIL_ROW_COUNT / 2 : rows;
+      const watermark = olderHistoryWatermark(transcript, rows);
       const trigger = transcriptHydrationGaps(transcript, {
-        fromOrdinal: Math.max(0, start - watermark - 1),
+        fromOrdinal: 0,
         toOrdinal: start,
       }).at(-1);
-      if (trigger === undefined || start - trigger.toOrdinal > watermark)
+      if (
+        trigger === undefined ||
+        rowsTakingPlace(transcript, {
+          fromOrdinal: trigger.toOrdinal,
+          toOrdinal: start,
+        }) > watermark
+      )
         return null;
       return (
-        transcriptHydrationGaps(
-          transcript,
-          olderHistoryBounds(transcript, trigger.toOrdinal, rows),
-        ).at(-1) ?? null
+        transcriptHydrationGaps(transcript, {
+          fromOrdinal: historyPageStart(
+            transcript,
+            trigger.toOrdinal,
+            rows,
+            TRANSCRIPT_RANGE_MAX_BYTES,
+          ),
+          toOrdinal: trigger.toOrdinal,
+        }).at(-1) ?? null
       );
     };
 
+    let readsResting = false;
+    setReadsResting = (resting) => {
+      if (readsResting === resting) return;
+      readsResting = resting;
+      if (!resting && windowedLine && !disposed) requestPlannedHydration();
+    };
+
+    const mayReadOlderRows = (transcript: TranscriptWindow): boolean =>
+      viewportSettleTimer === null &&
+      !transcript.invalidated &&
+      transcript.skeletonComplete &&
+      isTailHydrated(transcript) &&
+      !hasLiveHydrationRequests(performance.now());
+
+    const planOlderPage = (
+      transcript: TranscriptWindow,
+      limitBytes: number,
+      continues: boolean,
+    ): { readonly range: OrdinalRange; readonly failures: number } | null => {
+      const last = continues ? olderPage : null;
+      const failures =
+        last !== null &&
+        missingFocusedRows(transcript, last.request.range) >= last.missingRows
+          ? last.failures + 1
+          : 0;
+      if (failures > 1 || last?.rowsEvicted === true) return null;
+      const range = olderFocusedPage(
+        transcript,
+        last?.request.range.toOrdinal ?? transcriptTailEnd(transcript),
+        limitBytes,
+      );
+      return range === null ? null : { range, failures };
+    };
+
+    const readOlderFocusedRows = (
+      limitBytes: number,
+      continues: boolean,
+    ): OlderFocusedRowsRead => {
+      const client = streamClient;
+      if (disposed || !windowedLine || readsResting || client === null)
+        return "done";
+      const { transcriptWindow } = get();
+      if (!mayReadOlderRows(transcriptWindow)) return "waiting";
+      if (transcriptWindow.focused === null) return "done";
+      const page = planOlderPage(transcriptWindow, limitBytes, continues);
+      if (page === null) return "done";
+      const request: HydrationRequest = {
+        requestId: uuidv4(),
+        epoch: transcriptWindow.epoch,
+        range: page.range,
+        deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+        speculative: true,
+      };
+      olderPage = {
+        request,
+        missingRows: missingFocusedRows(transcriptWindow, page.range),
+        failures: page.failures,
+        rowsEvicted: false,
+      };
+      awaitHydration(request);
+      sendHydrationRequest(client, request, null, false);
+      return "asked";
+    };
+
+    // Whoever reads the older rows learns of a refused page only here.
+    const tellRefusedOlderPage = (requestId: string): void => {
+      if (requestId === olderPage?.request.requestId) set({});
+    };
+
     const requestPlannedHydration = (): void => {
+      if (!readsResting) sendPlannedHydration();
+      const transcriptReadsSettled = readsSettled();
+      if (get().transcriptReadsSettled !== transcriptReadsSettled)
+        set({ transcriptReadsSettled });
+    };
+
+    const sendPlannedHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
       // A reply or an elapsed pressure window can release the latest demand.
@@ -10324,7 +10618,7 @@ function buildChatSessionStore(
       clearUpcomingRead();
       const requestId = uuidv4();
       const now = performance.now();
-      const isTail = next.toOrdinal === transcriptWindow.rowCount;
+      const isTail = next.toOrdinal === transcriptTailEnd(transcriptWindow);
       const request: HydrationRequest = {
         requestId,
         epoch: transcriptWindow.epoch,
@@ -11408,7 +11702,7 @@ function buildChatSessionStore(
     const olderHistoryReadRows = (
       previous: OrdinalRange | null,
       next: OrdinalRange | null,
-      rowCount: number,
+      transcript: TranscriptWindow,
     ): number => {
       if (
         next === null ||
@@ -11422,7 +11716,8 @@ function buildChatSessionStore(
       // lower edge. Keep that first buffer small until both edges move,
       // and skip it while a turn is writing at the live tail.
       if (next.toOrdinal === previous.toOrdinal) {
-        return writingTurnId() !== null && next.toOrdinal >= rowCount
+        return writingTurnId() !== null &&
+          next.toOrdinal >= transcriptTailEnd(transcript)
           ? 0
           : EAGER_TAIL_ROW_COUNT;
       }
@@ -11430,7 +11725,10 @@ function buildChatSessionStore(
         MAX_HISTORY_READ_ROWS,
         Math.max(
           MIN_MOVING_HISTORY_READ_ROWS,
-          (previous.fromOrdinal - next.fromOrdinal) * HISTORY_READ_STEPS,
+          rowsTakingPlace(transcript, {
+            fromOrdinal: next.fromOrdinal,
+            toOrdinal: previous.fromOrdinal,
+          }) * HISTORY_READ_STEPS,
         ),
       );
     };
@@ -11462,7 +11760,7 @@ function buildChatSessionStore(
       olderReadRows = olderHistoryReadRows(
         visibleTranscriptRange,
         range,
-        transcript.rowCount,
+        transcript,
       );
       visibleTranscriptRange = range;
       // Off the windowed line the value is recorded (the line can be
@@ -11705,6 +12003,7 @@ function buildChatSessionStore(
           requiredHydrationOrdinalsOf(state).protectedOrdinals,
         );
         if (window !== state.transcriptWindow) {
+          if (olderPage !== null) olderPage.rowsEvicted = true;
           publishWindowedTranscript(window, null);
         }
         memory.chatWindows.settle(
@@ -12250,6 +12549,17 @@ function buildChatSessionStore(
       if (windowInIndex(held, focusedIndex) !== held) rangeRecordCache.clear();
     };
 
+    /** The held window as a snapshot of the index `focusedIndex` is to find it. */
+    const heldWindowIn = (
+      focusedIndex: ChatWindowedSnapshotFrame["snapshot"]["focusedIndex"],
+    ): TranscriptWindow => {
+      const window = windowInIndex(get().transcriptWindow, focusedIndex);
+      const { peers } = exchangePeers.getState();
+      return window.focused === null || window.exchangePeers === peers
+        ? window
+        : { ...window, exchangePeers: peers };
+    };
+
     const seatWindowedSnapshot = (
       before: TranscriptWindow,
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
@@ -12627,6 +12937,38 @@ function buildChatSessionStore(
     };
 
     /**
+     * Publishes a window whose index or peers say which rows take a place. That
+     * can move the tail's end up to a row already seated, which is all a held
+     * snapshot waits for.
+     */
+    const publishPlacedRows = (window: TranscriptWindow): void => {
+      const deferred = deferredWindowedSnapshot;
+      if (deferred === null || !isTailHydrated(window)) {
+        publishWindowedTranscript(window, null);
+        return;
+      }
+      applyOrDeferWindowedSnapshot(
+        deferred,
+        window,
+        deferredWindowedSnapshotProof,
+        { transcriptWindow: window },
+      );
+      commitChatWindowBudget(window);
+    };
+
+    const seatExchangePeers = (peers: ExchangePeerIds): void => {
+      const window = get().transcriptWindow;
+      // The index of every row says nothing of them, and a snapshot of the
+      // Focused one takes them as they are then.
+      if (disposed || window.focused === null) return;
+      publishPlacedRows({ ...window, exchangePeers: peers });
+      requestPlannedHydration();
+    };
+    const stopExchangePeers = exchangePeers.subscribe(({ peers }) => {
+      seatExchangePeers(peers);
+    });
+
+    /**
      * Runs wherever the index can become complete, so an answer seats the same
      * rows whether it lands before, during or after a rebuild.
      */
@@ -12675,6 +13017,36 @@ function buildChatSessionStore(
         // a denial here without sending another access change.
         setTriggerAccess(false);
       }
+    }
+
+    /** What the cards' controllers take from a snapshot the store holds. */
+    function noteCardSnapshot(
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+      epoch: number,
+      accepted: boolean,
+    ): void {
+      noteTriggerSnapshot(snapshot, epoch, accepted);
+      if (accepted) {
+        savedSecrets.snapshot(snapshot.environmentSecretsUsable ?? null);
+      }
+    }
+
+    /** Whether the ack was a card controller's, which reports it itself. */
+    function acknowledgedByCard(frame: ChatActionAckFrame): boolean {
+      if (frame.action === "dismissWaitingTrigger") {
+        waitingTriggers.acknowledge(
+          frame.clientActionId,
+          frame.status === "accepted",
+          frame.code,
+        );
+        return true;
+      }
+      if (!savedSecrets.acknowledge(frame)) return false;
+      // The host sends a refusal's words again, as a notice of its own.
+      if (frame.status === "rejected") {
+        suppressNoticeAfterDispatch(frame.clientActionId);
+      }
+      return true;
     }
 
     function noteTriggerCompletion(event: OpenRuntimeEvent): void {
@@ -14354,10 +14726,7 @@ function buildChatSessionStore(
           return;
         }
         const { focusedIndex } = frame.snapshot;
-        const heldEpoch = windowInIndex(
-          get().transcriptWindow,
-          focusedIndex,
-        ).epoch;
+        const heldEpoch = heldWindowIn(focusedIndex).epoch;
         if (
           isStaleSnapshotEpoch(
             heldEpoch,
@@ -14397,7 +14766,7 @@ function buildChatSessionStore(
         // transcript tail `seatWindowedSnapshot` will refuse.
         drainBufferedDeltasBeforeWindowedSnapshot(
           frame.snapshot,
-          windowInIndex(get().transcriptWindow, focusedIndex),
+          heldWindowIn(focusedIndex),
         );
         // Budgeted here as well as in `onRange`, because seating a tail is the
         // OTHER way this window grows: `insertSpan` has exactly two callers
@@ -14405,10 +14774,7 @@ function buildChatSessionStore(
         // unbudgeted means a reader who hydrated scrollback and then stopped
         // asking for ranges accumulates every completed turn's tail without
         // the budget ever running.
-        const windowBeforeSnapshot = windowInIndex(
-          get().transcriptWindow,
-          focusedIndex,
-        );
+        const windowBeforeSnapshot = heldWindowIn(focusedIndex);
         const seated = seatWindowedSnapshot(
           windowBeforeSnapshot,
           frame.snapshot,
@@ -14581,7 +14947,7 @@ function buildChatSessionStore(
           // would empty the panel on the next approval and leave it empty, with
           // the header still counting the files it can no longer list.
         });
-        noteTriggerSnapshot(
+        noteCardSnapshot(
           frame.snapshot,
           snapshotConnectionEpoch,
           snapshotAccepted,
@@ -14654,7 +15020,7 @@ function buildChatSessionStore(
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
         }
-        publishWindowedTranscript(window, null);
+        publishPlacedRows(window);
         if (window.skeletonComplete && !window.invalidated) {
           if (expectedPoolOwner === null)
             rememberSkeletonForResume(skeletonCacheKey, window);
@@ -14849,6 +15215,7 @@ function buildChatSessionStore(
               sendToAnswerMs,
             });
             requestPlannedHydration();
+            tellRefusedOlderPage(frame.range.requestId);
             return;
           }
           const beforeClock = get().transcriptWindow.clock;
@@ -15129,14 +15496,7 @@ function buildChatSessionStore(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        if (frame.action === "dismissWaitingTrigger") {
-          waitingTriggers.acknowledge(
-            frame.clientActionId,
-            frame.status === "accepted",
-            frame.code,
-          );
-          return;
-        }
+        if (acknowledgedByCard(frame)) return;
         noteSendAck(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame.status,
@@ -17197,6 +17557,8 @@ function buildChatSessionStore(
         if (disposed) return;
         applyVisibleTranscriptRange(range);
       },
+      readOlderFocusedRows,
+      transcriptReadsSettled: true,
 
       retryHistoryBackfill: () => {
         if (
@@ -17286,19 +17648,21 @@ function buildChatSessionStore(
        * viewport, so this is what fetches the row; held, not one-shot, so the
        * row stays while the surface shows it.
        */
-      holdTranscriptOrdinal: (ordinal: number) => {
-        set({ heldReadOrdinals: [...get().heldReadOrdinals, ordinal] });
+      holdTranscriptOrdinal: (ordinal: number) =>
+        get().holdTranscriptOrdinals([ordinal]),
+      holdTranscriptOrdinals: (ordinals: readonly number[]) => {
+        set({ heldReadOrdinals: [...get().heldReadOrdinals, ...ordinals] });
         requestPlannedHydration();
         let released = false;
         return () => {
           if (released || disposed) return;
           released = true;
-          const held = get().heldReadOrdinals;
-          const at = held.indexOf(ordinal);
-          if (at === -1) return;
-          set({
-            heldReadOrdinals: [...held.slice(0, at), ...held.slice(at + 1)],
-          });
+          const held = [...get().heldReadOrdinals];
+          for (const ordinal of ordinals) {
+            const at = held.indexOf(ordinal);
+            if (at !== -1) held.splice(at, 1);
+          }
+          set({ heldReadOrdinals: held });
           if (
             get().heldReadOrdinals.length > 0 ||
             get().readerHeldOrdinals.length > 0 ||
@@ -19231,6 +19595,7 @@ function buildChatSessionStore(
       },
       dispose: () => {
         if (disposed) return;
+        stopExchangePeers();
         stopDisplacedRecovery?.();
         stopResumedHandBackReview();
         if (resumedDraftDeadlineTimer !== null)
@@ -19276,6 +19641,7 @@ function buildChatSessionStore(
         unsubscribeSweptObserver();
         stickySweptByAction.clear();
         steersAwaitingAck.clear();
+        savedSecrets.dispose();
         disposed = true;
         liveChatSessionStores.delete(store);
         unsubscribeLiveCompletionAcknowledgements();
@@ -19466,11 +19832,15 @@ function buildChatSessionStore(
       options,
       store,
       () => streamClient?.focusedIndexProtocolSupported?.() === true,
-      notificationDependencies,
+      shared,
     );
   }
   const handle: ChatSessionStoreHandle = {
     transcripts: transcripts?.views,
+    setExchangePeers: (peers) => {
+      if (exchangePeers.getState().peers !== peers)
+        exchangePeers.setState({ peers });
+    },
     epicId: options.epicId,
     chatId: options.chatId,
     ...(options.servingHostId === undefined
@@ -19480,6 +19850,7 @@ function buildChatSessionStore(
     userId: options.userId,
     sessionGeneration: chatSessionsBuilt,
     waitingTriggers,
+    savedSecrets,
     ...(poolSessionId === null ? {} : { poolOwnerUserId: expectedPoolOwner }),
     retainLiveView,
     store,
@@ -19519,6 +19890,7 @@ function buildChatSessionStore(
   return {
     handle,
     seatAcceptedMessage,
+    setReadsResting: (resting) => setReadsResting(resting),
     closeStream: () => {
       closeStreamClient();
       store.setState({ connectionStatus: "closed" });
@@ -19531,7 +19903,7 @@ function openTranscriptViews(
   options: ChatSessionStoreOptions,
   session: StoreApi<ChatSessionState>,
   focusedIndexSupported: () => boolean,
-  notificationDependencies: ChatSessionNotificationDependencies,
+  shared: ChatStoreShared,
 ): OwnedChatTranscriptViews | null {
   const { transcriptViews } = options;
   if (transcriptViews === undefined) return null;
@@ -19540,12 +19912,7 @@ function openTranscriptViews(
     opensIn: transcriptViews.opensIn,
     focusedIndexSupported,
     openWindow: (index) =>
-      openTranscriptWindow(
-        options,
-        transcriptViews,
-        index,
-        notificationDependencies,
-      ),
+      openTranscriptWindow(options, transcriptViews, index, shared),
     onOpenFailed: (cause) => {
       appLogger.error(
         "Chat transcript window did not open",
@@ -19561,9 +19928,9 @@ function openTranscriptWindow(
   options: ChatSessionStoreOptions,
   transcriptViews: NonNullable<ChatSessionStoreOptions["transcriptViews"]>,
   index: TranscriptIndex,
-  notificationDependencies: ChatSessionNotificationDependencies,
+  shared: ChatStoreShared,
 ): TranscriptWindowStore {
-  const { handle, seatAcceptedMessage, closeStream } = buildChatSessionStore(
+  const built = buildChatSessionStore(
     {
       ...options,
       transcriptViews: { ...transcriptViews, opensIn: index },
@@ -19579,13 +19946,15 @@ function openTranscriptWindow(
       openedByAddress: false,
       backgroundRecovery: false,
     },
-    notificationDependencies,
+    shared,
     "window",
   );
+  const { handle } = built;
   return {
     store: handle.store,
-    acceptMessage: seatAcceptedMessage,
-    closeStream,
+    acceptMessage: built.seatAcceptedMessage,
+    closeStream: built.closeStream,
+    setReadsResting: built.setReadsResting,
     setVisible: (visible) => handle.setSurfaceVisibility("session", visible),
     dispose: handle.dispose,
   };

@@ -81,6 +81,7 @@ const harness = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
   clientHostIds: [] as Array<string | null>,
   owner: "" as string,
+  ownerLoading: false,
   openTile: vi.fn<(intent: TileOpenIntent) => null>(),
   toast: vi.fn(),
   toastFromHostError: vi.fn(),
@@ -173,7 +174,10 @@ vi.mock("@/lib/sandboxes/sandbox-wake", async (importOriginal) => ({
 vi.mock("@/components/epic-canvas/renderers/use-chat-clone-offer", async () => {
   const { useState } = await import("react");
   return {
-    useChatOfferOwner: () => harness.owner,
+    useChatOfferOwner: () => ({
+      ownerUserId: harness.owner,
+      isLoading: harness.ownerLoading,
+    }),
     useChatCloneOffer: () => {
       const [cloning, setCloning] = useState(false);
       return {
@@ -296,6 +300,7 @@ beforeEach(() => {
   ]);
   harness.failedHostIds = [];
   harness.owner = VIEWER_ID;
+  harness.ownerLoading = false;
   harness.clientHostIds.length = 0;
   harness.finishClone = null;
   for (const mock of [
@@ -463,6 +468,94 @@ describe("choosing a computer", () => {
     expect(screen.getByText(ELSEWHERE)).toBeTruthy();
     expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
     expect(noButton("Clone")).toBe(true);
+  });
+});
+
+describe("who can receive the chat", () => {
+  /** A computer of the person's own that the account puts in the team. */
+  function addComputerElsewhere(): void {
+    harness.directory.push(computer("host-elsewhere", "Work Mac"));
+    harness.bindings.set("host-elsewhere", {
+      ...personalBinding("host-elsewhere"),
+      environment: ENVIRONMENTS[1],
+    });
+  }
+
+  it.each([
+    { pickedHostId: null, opened: "on the list" },
+    {
+      pickedHostId: "host-elsewhere",
+      opened: "on a pick it cannot take",
+    },
+  ])(
+    "says it once when a computer of the person's own is left out, opened $opened",
+    ({ pickedHostId }) => {
+      addComputerElsewhere();
+      openDialog(pickedHostId);
+
+      expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+      expect(screen.queryByRole("option", { name: /Work Mac/ })).toBeNull();
+      expect(screen.getAllByText(ELSEWHERE)).toHaveLength(1);
+    },
+  );
+
+  it("says nothing of it over a list that leaves none of their computers out", () => {
+    openDialog(null);
+
+    expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+    expect(screen.queryByText(ELSEWHERE)).toBeNull();
+  });
+
+  it("names the team under the list of a team's chat", () => {
+    harness.owner = TEAM_ENVIRONMENT_ID;
+    harness.directory = [
+      teamComputer(SOURCE_HOST_ID, TEAM_ID),
+      teamComputer(TARGET_HOST_ID, TEAM_ID),
+      computer("host-mine", "My Mac"),
+    ];
+    openDialog(null);
+
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(
+      screen.getAllByText(
+        "Only a computer in the team can receive this agent.",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("offers nothing until the chat's owner is known, then that owner's computers", () => {
+    harness.ownerLoading = true;
+    harness.owner = "";
+    harness.directory.push(teamComputer("host-team", TEAM_ID));
+    const view = openDialog(null);
+
+    expect(screen.getByText("Looking for computers…")).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(noButton("Clone")).toBe(true);
+
+    harness.ownerLoading = false;
+    harness.owner = TEAM_ENVIRONMENT_ID;
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Opener pickedHostId={null} />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.queryByText("Looking for computers…")).toBeNull();
+    const [only, ...others] = screen.getAllByRole("option");
+    expect(others).toEqual([]);
+    expect(only.textContent).toContain(
+      harness.directory.find((entry) => entry.hostId === "host-team")?.label,
+    );
+  });
+
+  it("speaks of Personal, not the team, for another person's chat", () => {
+    harness.owner = "viewer-2";
+    openDialog(null);
+
+    expect(screen.getByText(ELSEWHERE)).toBeTruthy();
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(button("Clone")).toBeTruthy();
   });
 });
 

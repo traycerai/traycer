@@ -253,6 +253,24 @@ export function savedAnchorTurnWasSplit(
 }
 
 /**
+ * Whether `saved` is a free scroll that needs the row `rowId` to restore: the
+ * row it is anchored in, a slice of a turn split since, or another row that
+ * stood in view.
+ */
+export function savedPlaceNamesRow(
+  saved: SavedChatTabScrollState | null,
+  rowId: string,
+): boolean {
+  if (saved?.mode !== "free-scrolling") return false;
+  const keys = [rowId];
+  return (
+    savedChatTabAnchorRowKey(saved, keys) === rowId ||
+    savedAnchorTurnWasSplit(saved, keys) ||
+    saved.readerAnchorFallbacks?.some(({ key }) => key === rowId) === true
+  );
+}
+
+/**
  * A reading position saved inside a turn before a steer split it names a row
  * no list will draw again. The coordinate survives where its pieces do: the
  * turn's own key is now its first slice, which starts where the turn started;

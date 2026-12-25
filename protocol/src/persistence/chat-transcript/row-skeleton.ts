@@ -265,7 +265,7 @@ export const rowSkeletonEntrySchemaV153 = lazySchema(() =>
 
 /**
  * How Focused view treats a row, as an index entry says it on
- * `chat.subscribe@1.70`:
+ * `chat.subscribe@1.71`:
  *
  * - `drawn`, `full`, `decoration`: the row is listed and drawn.
  * - `pending`: listed; the app decides from the loaded row, as it does today
@@ -289,12 +289,12 @@ export type RowSkeletonFocusedClass =
   (typeof ROW_SKELETON_FOCUSED_CLASSES)[number];
 
 /**
- * The skeleton entry `chat.subscribe@1.70` ships: 1.53's, plus what Focused
+ * The skeleton entry `chat.subscribe@1.71` ships: 1.53's, plus what Focused
  * view needs to list a row without loading it. Both fields are absent on a
  * subscription that did not ask for a Focused index, and the host strips them
- * below 1.70 (`CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR`).
+ * below 1.71 (`CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR`).
  */
-export const rowSkeletonEntrySchemaV170 = lazySchema(() =>
+export const rowSkeletonEntrySchemaV171 = lazySchema(() =>
   rowSkeletonEntrySchemaV153.extend({
     focusedClass: z.enum(ROW_SKELETON_FOCUSED_CLASSES).optional(),
     /**
@@ -308,5 +308,5 @@ export const rowSkeletonEntrySchemaV170 = lazySchema(() =>
     focusedExchangeAgentIds: z.array(z.string().min(1)).optional(),
   }),
 );
-/** An entry as the builder makes it: the 1.70 shape, optional fields included. */
-export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchemaV170>;
+/** An entry as the builder makes it: the 1.71 shape, optional fields included. */
+export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchemaV171>;

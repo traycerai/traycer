@@ -423,7 +423,7 @@ export function hostTranscriptWithEvents(
 export const OLD_TURN_ROWS: OrdinalRange = { fromOrdinal: 11, toOrdinal: 18 };
 export const SAVED_ROW = 13;
 
-function runningActiveTurn(): NonNullable<
+export function runningActiveTurn(): NonNullable<
   Parameters<
     ChatStreamCallbacks["onWindowedSnapshot"]
   >[0]["snapshot"]["activeTurn"]
@@ -499,7 +499,7 @@ export function hostSkeleton(
 }
 
 /** The host's answer to `request`, sliced exactly as the host slices it. */
-function hostAnswer(
+export function hostAnswer(
   host: HostTranscript,
   request: ChatLoadRangeRequest,
   epoch: number,

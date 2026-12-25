@@ -22,8 +22,10 @@ import {
   viewsOf,
   focusedFrame,
   type FakeStream,
+  type Harness,
   type SnapshotFrame,
 } from "./chat-transcript-views-harness";
+import { chatOf, deliver, snapshotOf } from "./focused-exchange-chat-fixtures";
 import {
   CHAT_ID,
   EPIC_ID,
@@ -735,6 +737,131 @@ describe("transcript views: the life of the second stream", () => {
   });
 });
 
+describe("transcript views: a stream opened behind", () => {
+  function behindAFocusedChat() {
+    const harness = createHarness("focused", true);
+    answer(streamAt(harness.session, 0), focusedFrame(oneRow("mine", 1)));
+    return harness;
+  }
+
+  /** Detailed opened behind, its newest row loaded. */
+  function loadedBehind() {
+    const harness = behindAFocusedChat();
+    const views = viewsOf(harness);
+    const end = views.openBehind("detailed");
+    answer(streamAt(harness.beside, 0), oneRow("theirs", 1));
+    return { harness, views, end };
+  }
+
+  /** The snapshot a reopened Detailed stream sends: one row has come since. */
+  function caughtUp(): SnapshotFrame {
+    return snapshot({
+      rowCount: 2,
+      tailFromOrdinal: 0,
+      tailMessages: [userMessage("theirs", 1), userMessage("later", 2)],
+    });
+  }
+
+  it("ends the stream it opened, and only that one", () => {
+    const harness = behindAFocusedChat();
+    const end = viewsOf(harness).openBehind("detailed");
+    expect(harness.beside.opened).toHaveLength(1);
+    expect(streamAt(harness.beside, 0).closed).toBe(false);
+
+    end();
+    expect(streamAt(harness.beside, 0).closed).toBe(true);
+    expect(streamAt(harness.session, 0).closed).toBe(false);
+    harness.handle.dispose();
+  });
+
+  it("stays ended when the session's connection goes and comes back", async () => {
+    const { harness, end } = loadedBehind();
+    end();
+    const session = streamAt(harness.session, 0);
+    session.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    session.callbacks.onConnectionStatus("open", null, null, null);
+    session.callbacks.onWindowedSnapshot(focusedFrame(oneRow("mine", 2)));
+    // A restart would be a microtask queued by the close.
+    await Promise.resolve();
+    expect(harness.beside.opened).toHaveLength(1);
+    harness.handle.dispose();
+  });
+
+  it.each(["open", "openBehind"] as const)(
+    "opens a new stream for a later %s",
+    (ask) => {
+      const { harness, views, end } = loadedBehind();
+      end();
+      views[ask]("detailed");
+      expect(harness.beside.opened).toHaveLength(2);
+      expect(streamAt(harness.beside, 1).closed).toBe(false);
+      harness.handle.dispose();
+    },
+  );
+
+  it("does not end a stream the person has since asked for", () => {
+    const { harness, views, end } = loadedBehind();
+    views.open("detailed");
+    end();
+    expect(streamAt(harness.beside, 0).closed).toBe(false);
+    expect(views.ready("detailed")).toBe(true);
+    harness.handle.dispose();
+  });
+
+  it("opens no stream when ended before the session has loaded", () => {
+    const harness = createHarness("focused", true);
+    const session = streamAt(harness.session, 0);
+    connect(session);
+    viewsOf(harness).openBehind("detailed")();
+    session.callbacks.onWindowedSnapshot(focusedFrame(oneRow("mine", 1)));
+    expect(harness.beside.opened).toHaveLength(0);
+    harness.handle.dispose();
+  });
+
+  it("is not ready again until the reopened stream has sent a snapshot", () => {
+    const { harness, views, end } = loadedBehind();
+    expect(views.ready("detailed")).toBe(true);
+
+    end();
+    expect(views.ready("detailed")).toBe(false);
+    views.open("detailed");
+    expect(views.ready("detailed")).toBe(false);
+    connect(streamAt(harness.beside, 1));
+    expect(views.ready("detailed")).toBe(false);
+
+    streamAt(harness.beside, 1).callbacks.onWindowedSnapshot(caughtUp());
+    expect(views.ready("detailed")).toBe(true);
+    expect(messageIds(views.storeOf("detailed").getState())).toContain("later");
+    harness.handle.dispose();
+  });
+
+  it("has a message accepted while ended exactly once after the snapshot", () => {
+    const { harness, views, end } = loadedBehind();
+    end();
+    const accepted = userMessage("later", 2);
+    if (accepted.role !== "user") throw new Error("Expected a user message");
+    streamAt(harness.session, 0).callbacks.onMessageAccepted({
+      kind: "messageAccepted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      message: accepted,
+    });
+    expect(messageIds(views.storeOf("detailed").getState())).not.toContain(
+      "later",
+    );
+
+    views.open("detailed");
+    answer(streamAt(harness.beside, 1), caughtUp());
+    expect(
+      messageIds(views.storeOf("detailed").getState()).filter(
+        (id) => id === "later",
+      ),
+    ).toEqual(["later"]);
+    harness.handle.dispose();
+  });
+});
+
 function closeForGood(stream: FakeStream): void {
   stream.callbacks.onConnectionStatus(
     "closed",
@@ -812,5 +939,134 @@ describe("transcript views: text streaming into a change of index", () => {
 
     expect(liveText()).toContain("streaming and more");
     handle.dispose();
+  });
+});
+
+describe("transcript views: a view that rests", () => {
+  const before = chatOf(40, () => false);
+  const grown = chatOf(41, () => false);
+
+  /** The chat on screen in Focused, with Detailed loaded behind it. */
+  function loadedBehind(): Harness {
+    const harness = createHarness("focused", true);
+    deliver(streamAt(harness.session, 0), "focused", before, 30);
+    viewsOf(harness).openBehind("detailed");
+    deliver(streamAt(harness.beside, 0), "detailed", before, 30);
+    expect(viewsOf(harness).ready("detailed")).toBe(true);
+    return harness;
+  }
+
+  /**
+   * One more row reaches `stream`: the snapshot that counts it, with its body
+   * from `tailFromOrdinal` on, then the index frame that names it.
+   */
+  async function grow(
+    stream: FakeStream,
+    index: TranscriptIndex,
+    tailFromOrdinal: number,
+  ): Promise<void> {
+    // A revision, as a snapshot without one announces a rebuilt index.
+    const frame = snapshotOf(grown, tailFromOrdinal);
+    stream.callbacks.onWindowedSnapshot(
+      inIndex(index, {
+        ...frame,
+        snapshot: { ...frame.snapshot, indexRevision: 0 },
+      }),
+    );
+    stream.callbacks.onIndexChanged(
+      indexChanged({
+        epoch: 1,
+        rowCount: 41,
+        indexRevision: 1,
+        changes: [{ type: "appended", entries: [grown.entries[40]] }],
+      }),
+    );
+    // A stream is ended after the frame that asked for it has been folded.
+    await Promise.resolve();
+  }
+
+  it("ends its stream, and asks for nothing, when a new row comes without its body", async () => {
+    const harness = loadedBehind();
+    const views = viewsOf(harness);
+    const beside = streamAt(harness.beside, 0);
+
+    views.rest("detailed");
+    await grow(beside, "detailed", 41);
+
+    expect(beside.ranges).toEqual([]);
+    expect(beside.closed).toBe(true);
+    expect(views.behind("detailed")).toBe(true);
+    expect(views.ready("detailed")).toBe(false);
+    expect(views.resting("detailed")).toBe(true);
+    harness.handle.dispose();
+  });
+
+  it("follows the chat while a new row comes with its body", async () => {
+    const harness = loadedBehind();
+    const views = viewsOf(harness);
+    const beside = streamAt(harness.beside, 0);
+
+    views.rest("detailed");
+    await grow(beside, "detailed", 40);
+
+    expect(beside.ranges).toEqual([]);
+    expect(beside.closed).toBe(false);
+    expect(views.ready("detailed")).toBe(true);
+    expect(messageIds(views.storeOf("detailed").getState())).toContain("u-40");
+    harness.handle.dispose();
+  });
+
+  it("opens its stream again when asked for, and asks for the missing row once", async () => {
+    const harness = loadedBehind();
+    const views = viewsOf(harness);
+    views.rest("detailed");
+    await grow(streamAt(harness.beside, 0), "detailed", 41);
+
+    views.open("detailed");
+
+    expect(harness.beside.opened).toHaveLength(2);
+    expect(views.resting("detailed")).toBe(false);
+    const fresh = streamAt(harness.beside, 1);
+    answer(fresh, snapshotOf(grown, 41));
+    fresh.callbacks.onSkeletonChunk(
+      hostSkeleton(grown, 1, { fromOrdinal: 0, toOrdinal: 41 }),
+    );
+    expect(fresh.ranges).toEqual([
+      expect.objectContaining({ fromOrdinal: 40, toOrdinal: 40 }),
+    ]);
+    harness.handle.dispose();
+  });
+
+  it("does not rest the session's own window", async () => {
+    const harness = loadedBehind();
+    const views = viewsOf(harness);
+    const own = streamAt(harness.session, 0);
+
+    views.rest("focused");
+    await grow(own, "focused", 41);
+
+    expect(views.resting("focused")).toBe(false);
+    expect(own.ranges).toEqual([
+      expect.objectContaining({ fromOrdinal: 40, toOrdinal: 40 }),
+    ]);
+    expect(own.closed).toBe(false);
+    harness.handle.dispose();
+  });
+
+  it("does not rest the view the person last opened", async () => {
+    const harness = loadedBehind();
+    const views = viewsOf(harness);
+    const beside = streamAt(harness.beside, 0);
+    views.open("detailed");
+
+    views.rest("detailed");
+    await grow(beside, "detailed", 41);
+
+    expect(views.resting("detailed")).toBe(false);
+    expect(beside.ranges).toEqual([
+      expect.objectContaining({ fromOrdinal: 40, toOrdinal: 40 }),
+    ]);
+    expect(beside.closed).toBe(false);
+    harness.handle.dispose();
   });
 });

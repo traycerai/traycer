@@ -4,7 +4,6 @@ import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import {
   courierHidesUnloadedRow,
   courierRowsAdjacent,
-  focusedIndexLeavesOut,
   joinCourierLinesAcrossRows,
   projectCourierTranscript,
   withoutRowsLeftOut,
@@ -19,7 +18,10 @@ import {
   transcriptRowsForView,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
-import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import {
+  focusedIndexLeavesOut,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 /**

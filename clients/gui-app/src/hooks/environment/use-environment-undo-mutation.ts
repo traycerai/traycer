@@ -9,7 +9,7 @@ import {
   invalidateEnvironmentReads,
   onPressedSignIn,
   useCloudSavePress,
-  useEnvironmentHandOver,
+  useAwaitedEnvironmentHandOver,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
@@ -32,7 +32,7 @@ const UNDO_READS = [
 export function useEnvironmentUndoMutation() {
   const queryClient = useQueryClient();
   const press = useCloudSavePress();
-  const handOver = useEnvironmentHandOver();
+  const handOver = useAwaitedEnvironmentHandOver();
   const { environmentId } = usePersonalEnvironment(true);
   return usePressCapturedMutation<
     UndoOutcome,

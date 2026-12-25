@@ -61,8 +61,9 @@ export function laneHostId(): string {
   return host;
 }
 
-export function publishBot(
-  oldHistory: ChatOldHistory | undefined,
+/** The chat's record as its host lists it, at `revision`: a bot's, unless `fields` say otherwise. */
+export function publishChat(
+  fields: Partial<CompatibleChatRecordSummary>,
   revision: number,
 ): void {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
@@ -88,11 +89,30 @@ export function publishBot(
     pendingMove: false,
     ownerEpoch: 0,
     chatKind: "bot",
-    ...(oldHistory === undefined ? {} : { oldHistory }),
+    ...fields,
   };
   act(() => {
     handle.store.getState().applyChatRecords([record], null);
   });
+}
+
+export function publishBot(
+  oldHistory: ChatOldHistory | undefined,
+  revision: number,
+): void {
+  publishChatOfKind("bot", oldHistory, revision);
+}
+
+/** {@link publishBot} for a chat of `chatKind`. */
+export function publishChatOfKind(
+  chatKind: "bot" | "agent",
+  oldHistory: ChatOldHistory | undefined,
+  revision: number,
+): void {
+  publishChat(
+    { chatKind, ...(oldHistory === undefined ? {} : { oldHistory }) },
+    revision,
+  );
 }
 
 export const PLAIN = { newMessage: false, render: renderChatTile } as const;

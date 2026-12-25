@@ -87,6 +87,7 @@ const locateRequests: ChatLocateRowRequest[] = [];
 let locate: (request: ChatLocateRowRequest) => ChatLocateRowResponse;
 /** The session's subscription first, then the Detailed view's once opened. */
 const streams: PagedStream[] = [];
+const closedStreams = new Set<PagedStream>();
 
 function scriptedClient(): HostClient<HostRpcRegistry> {
   let requests = 0;
@@ -211,7 +212,9 @@ async function openDense(scene: Scene): Promise<Opened> {
       },
       requestResnapshot: () => undefined,
       heldRecordsLine: () => null,
-      close: () => undefined,
+      close: () => {
+        closedStreams.add(stream);
+      },
     };
     return client;
   });
@@ -271,6 +274,7 @@ beforeEach(() => {
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
   locateRequests.length = 0;
   streams.length = 0;
+  closedStreams.clear();
   locate = () => ({ found: false });
   tabHost.client = scriptedClient();
 });
@@ -561,5 +565,39 @@ describe("a jump in the Focused view over the Focused index", () => {
 
     expect(focusedOnScreen()).toBe(false);
     expectLandedOn(TARGET);
+  });
+});
+
+describe("the load of Detailed behind a Focused chat", () => {
+  /** A wheel up the list, to `top`. */
+  async function wheelTo(top: number): Promise<void> {
+    const scroller = screen.getByTestId("chat-messages-scroll");
+    await act(async () => {
+      fireEvent.wheel(scroller, { deltaY: -120 });
+      scroller.scrollTop = top;
+      fireEvent.scroll(scroller);
+      await advanceLegendListFrames(1);
+      fireEvent(scroller, new Event("scrollend"));
+    });
+    await settleLegendList();
+  }
+
+  it("ends its stream when the person wheels the list", async () => {
+    const { session } = await openDense({
+      ...allLoaded(personTurns()),
+      detailedAnswers: false,
+    });
+    // jsdom mounts rows once the list is scrolled, and the load waits for them.
+    await wheelTo(1_000);
+    // The two seconds a wheel puts the load off for.
+    await advanceLegendListTime(2_000);
+    const behind = streams.at(1);
+    if (behind === undefined) throw new Error("expected the Detailed stream");
+    expect(closedStreams.has(behind)).toBe(false);
+
+    await wheelTo(200);
+
+    expect(closedStreams.has(behind)).toBe(true);
+    expect(closedStreams.has(session)).toBe(false);
   });
 });
