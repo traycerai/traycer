@@ -3,9 +3,12 @@
 // nothing here throws, logs or answers with any part of the server's body.
 import { z } from "zod";
 import {
+  CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
   CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+  CONNECTOR_USAGE_COMPUTER_CAPABILITY,
   CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
   connectorUsageResponseSchema,
+  type ConnectorBotComputer,
   type ConnectorUsageResponse,
 } from "@traycer/protocol/environment/connector-bindings";
 import {
@@ -51,6 +54,8 @@ import {
   connectorBotListResponseReaderSchema,
   connectorCountsQuerySchema,
   connectorCountsResponseReaderSchema,
+  connectorReceivedQuerySchema,
+  connectorReceivedResponseReaderSchema,
   connectorStandingAnswerReaderSchema,
   connectorStandingListResponseReaderSchema,
   connectorStandingWriteSchema,
@@ -58,6 +63,7 @@ import {
   type ConnectorBindingDetails,
   type ConnectorBotKey,
   type ConnectorEditableBot,
+  type ConnectorReceivedResponse,
   type ConnectorScopeCounts,
   type ConnectorStandingRow,
   type BotChannel,
@@ -203,6 +209,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("counts.list"),
     query: connectorCountsQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("received.list"),
+    query: connectorReceivedQuerySchema,
   }),
   z.strictObject({
     op: z.literal("standing.list"),
@@ -352,6 +362,8 @@ export type BotConnectorSettingsAnswer =
       readonly bindings: ReadonlyArray<ConnectorBindingDetails>;
       readonly supportsPause: boolean;
       readonly proposalDecision?: ConnectorProposalDecision;
+      /** The bot's own, where the server says it. */
+      readonly computer?: ConnectorBotComputer | undefined;
     }
   | {
       readonly op: "bindings.allow";
@@ -384,6 +396,10 @@ export type BotConnectorSettingsAnswer =
       readonly op: "counts.list";
       /** One entry for each scope asked about, in the order asked. */
       readonly counts: ReadonlyArray<ConnectorScopeCounts>;
+    }
+  | {
+      readonly op: "received.list";
+      readonly page: ConnectorReceivedResponse;
     }
   | {
       readonly op: "standing.list";
@@ -668,6 +684,16 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
           ...(serviceIds === undefined ? {} : { serviceId: serviceIds }),
           ...(priorityIds === undefined ? {} : { priorityId: priorityIds }),
         },
+        body: null,
+      };
+    }
+    case "received.list": {
+      const { before, ...rest } = request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "received",
+        query: before === undefined ? rest : { ...rest, before },
         body: null,
       };
     }
@@ -1031,6 +1057,10 @@ function answerOf(
         ),
       };
     }
+    case "received.list": {
+      const parsed = connectorReceivedResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, page: parsed.data } : null;
+    }
     case "standing.list": {
       const parsed = connectorStandingListResponseReaderSchema.safeParse(body);
       return parsed.success
@@ -1376,6 +1406,13 @@ export async function botConnectorSettingsViaHttp(
     headers[CAPABILITIES_HEADER] = [
       CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
       CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
+      CONNECTOR_USAGE_COMPUTER_CAPABILITY,
+      CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
+    ].join(",");
+  if (checked.data.op === "bindings.list")
+    headers[CAPABILITIES_HEADER] = [
+      CONNECTOR_USAGE_COMPUTER_CAPABILITY,
+      CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
     ].join(",");
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };

@@ -2820,3 +2820,58 @@ describe("chat find projection: a person's reaction row", () => {
     expect(withReaction[0]?.units.length).toBeGreaterThan(0);
   });
 });
+
+describe("chat find projection of what came from a place outside", () => {
+  function unitTexts(message: ChatMessageModel): ReadonlyArray<string> {
+    return buildChatFindRows(
+      [message],
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    ).flatMap((row) => row.units.map((unit) => unit.text));
+  }
+
+  it("reads a note's writer and not its words", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(1, "user"),
+        externalMessage: {
+          sender: { displayName: "Priya Shah", provider: "slack" },
+          replyable: true,
+          late: false,
+          note: { kind: "deleted" },
+        },
+      }),
+    ).toEqual(["Priya Shah"]);
+  });
+
+  it("reads what a request to hear more asks for", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(2, "assistant"),
+        segments: [
+          {
+            ...sendTool("listen", ""),
+            agentMessageSend: null,
+            request: {
+              ...stampOf("listen-request", null, null),
+              listening: {
+                provider: "slack",
+                place: {
+                  id: "C-alerts",
+                  name: "#sentry-alerts",
+                  kind: "public",
+                },
+                thread: null,
+                threadTitle: null,
+                level: "everything",
+                posts: null,
+                receiver: null,
+              },
+            },
+          },
+        ],
+      }),
+    ).toEqual(["#sentry-alerts: Everything"]);
+  });
+});

@@ -59,6 +59,8 @@ export const externalMessagePlaceSchema = lazySchema(() =>
     shared: z.boolean(),
     thread: outsideIdSchema.nullable(),
     threadTitle,
+    /** The thread an answer goes to, when that is not `thread`. */
+    answerIn: outsideIdSchema.optional(),
     /**
      * The service's own id of the message. Null: a note about the place or the
      * thread.
@@ -122,7 +124,8 @@ export type ExternalMessageNote = z.infer<typeof externalMessageNoteSchema>;
  * An event a trigger brought: an issue, an alert. Title and facts are plain
  * text, never Markdown: whoever can raise an error in the customer's product
  * writes them. `batch` counts the events of one message that stands for
- * several; its times are epoch milliseconds.
+ * several; its times are epoch milliseconds. `waited`: it came in while the
+ * bot's computer was off, between these two times.
  */
 export const externalMessageEventSchema = lazySchema(() =>
   z.object({
@@ -141,6 +144,14 @@ export const externalMessageEventSchema = lazySchema(() =>
         lastAt: z.number(),
       })
       .nullable(),
+    waited: z
+      .object({
+        computer: outsideTextSchema,
+        offAt: z.number(),
+        onAt: z.number(),
+      })
+      .optional()
+      .catch(undefined),
   }),
 );
 export type ExternalMessageEvent = z.infer<typeof externalMessageEventSchema>;

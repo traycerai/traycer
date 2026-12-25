@@ -9,7 +9,7 @@ import type {
 
 /**
  * The one mark a bot's tab wears on its mascot: `failed`, else a question
- * (`reply`) or a permission or secret (`approval`) waiting on the person,
+ * (`reply`) or anything else (`approval`) waiting on the person,
  * else `working` while a reply is produced. `null` is no mark.
  */
 export type BotTabMark = "failed" | "reply" | "approval" | "working";
@@ -31,6 +31,10 @@ const NEEDS_YOU_MARK: Readonly<Record<NeedsYouReason, BotTabMark>> = {
   reply: "reply",
   approval: "approval",
   secret: "approval",
+  credits: "approval",
+  sign_in: "approval",
+  permissions: "approval",
+  removed: "approval",
 };
 
 /**

@@ -26,6 +26,10 @@ import {
   type SlackAppState,
 } from "@traycer/protocol/environment/connector-slack-app";
 import type {
+  ConnectorPlaceRow,
+  ConnectorPlacesResponse,
+} from "@traycer/protocol/environment/connector-places";
+import type {
   BotChannel,
   ConnectedBotChannel,
   ConnectorBindingDetails,
@@ -876,6 +880,12 @@ const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
  * `&settings-slack-app-name=<name>` is what a connected app is called.
  */
 const SETTINGS_SLACK_APP = PARAMS.get("settings-slack-app");
+/**
+ * `&settings-listening=<set|long|none>` answers what the bot hears in Slack:
+ * a channel with a worker and a thread, the same with long names, or nothing
+ * set. Without it the server has no such list.
+ */
+const SETTINGS_LISTENING = PARAMS.get("settings-listening");
 const SETTINGS_NAME_TAKEN = PARAMS.has("settings-name-taken");
 const SETTINGS_NAME_UPDATE_TAKEN = PARAMS.has("settings-name-update-taken");
 const SLACK_INSTALL_KEY = "11111111-1111-4111-8111-111111111111";
@@ -1000,6 +1010,124 @@ function slackAppOf(name: string | null): SlackAppState {
       state: "unavailable",
     }
   );
+}
+function placeRow(over: Partial<ConnectorPlaceRow>): ConnectorPlaceRow {
+  return {
+    place: "C1",
+    thread: null,
+    name: "#general",
+    kind: "public",
+    inPlace: null,
+    level: "mentions",
+    receiverChatId: null,
+    posts: null,
+    setBy: null,
+    updatedAt: null,
+    ...over,
+  };
+}
+function placesOf(view: "set" | "all"): ConnectorPlacesResponse {
+  const long = SETTINGS_LISTENING === "long";
+  const alerts = placeRow({
+    place: "C2",
+    name: long
+      ? "#production-sentry-alerts-for-the-payments-and-billing-services"
+      : "#sentry-alerts",
+    level: "everything",
+    receiverChatId: "bot-row-idle-worker",
+    posts: { count: long ? 1_214 : 214, more: false },
+    setBy: {
+      how: "set",
+      name: long ? "Maximiliana Featherstonehaugh-Cholmondeley" : "Mia Chen",
+    },
+    updatedAt: CONNECTOR_STAMP,
+  });
+  const deploy = placeRow({
+    place: "C3",
+    thread: "1.1",
+    name: long
+      ? "Deploy failed on main after the third retry and nobody knows why"
+      : "Deploy failed on main",
+    inPlace: long ? "#engineering-platform-and-infrastructure" : "#eng",
+    level: "replies",
+    receiverChatId: "bot-row-idle-thread",
+    setBy: { how: "asked", name: "Dana Reed" },
+    updatedAt: CONNECTOR_STAMP,
+  });
+  const none = SETTINGS_LISTENING === "none";
+  const set = {
+    places: none ? [] : [alerts],
+    threads: none ? [] : [deploy],
+    counts: none ? { places: 0, threads: 0 } : { places: 5, threads: 12 },
+    levels: {
+      place: ["mentions", "replies", "everything"],
+      thread: ["mentions", "replies"],
+    },
+    nextCursor: null,
+  } satisfies ConnectorPlacesResponse;
+  if (view === "set") return set;
+  return {
+    ...set,
+    places: [
+      alerts,
+      ...["#general", "#eng", "#incidents", "#releases"].map((name, index) =>
+        placeRow({ place: `C${String(index + 4)}`, name }),
+      ),
+    ],
+    threads: [
+      deploy,
+      ...Array.from({ length: 11 }, (_, index) =>
+        placeRow({
+          place: "C5",
+          thread: `2.${String(index)}`,
+          name: `Which release has fix ${String(index + 1)}?`,
+          inPlace: "#eng",
+          level: "replies",
+        }),
+      ),
+    ],
+  };
+}
+function connectorPlacesAnswer(
+  view: "set" | "all",
+): BotConnectorSettingsResult {
+  const page = SETTINGS_LISTENING === null ? null : placesOf(view);
+  return { kind: "ok", answer: { op: "places.list", page } };
+}
+/**
+ * Who can message in Slack. `settings-listening=refused`: to someone the server
+ * keeps it from.
+ */
+function connectorPeopleAnswer(
+  op: "service-audience.get" | "people.list",
+): BotConnectorSettingsResult {
+  if (SETTINGS_LISTENING === "refused") return { kind: "not_found" };
+  const long = SETTINGS_LISTENING === "long";
+  if (op === "service-audience.get")
+    return {
+      kind: "ok",
+      answer: {
+        op,
+        audience: { audience: long ? "approved" : "anyone", updatedAt: null },
+      },
+    };
+  return {
+    kind: "ok",
+    answer: {
+      op,
+      people: long
+        ? [
+            {
+              person: "U1",
+              displayName: "Maximiliana Featherstonehaugh-Cholmondeley",
+              username: "maximiliana.featherstonehaugh",
+              answer: "yes",
+              answeredAt: CONNECTOR_STAMP,
+            },
+          ]
+        : [],
+    },
+  };
 }
 const SLACK_CONNECTED: SlackConnectedChannel = {
   provider: "slack",
@@ -1251,6 +1379,41 @@ function connectorChannels(): BotChannel[] {
     : [SLACK_CONNECTED, TEAMS_DISABLED];
 }
 
+function connectorBindings(): ConnectorBindingDetails[] {
+  return SETTINGS_CHANNELS === null ? [] : slackBindings;
+}
+
+function connectorBindingAnswer(
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "bindings.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          bindings: connectorBindings(),
+          supportsPause: true,
+        },
+      };
+    case "bindings.create":
+    case "bindings.update": {
+      const stored: ConnectorBindingDetails = {
+        ...request.binding,
+        paused: false,
+        origin: "manual",
+      };
+      slackBindings = [
+        ...slackBindings.filter((binding) => binding.id !== stored.id),
+        stored,
+      ];
+      return { kind: "ok", answer: { op: request.op, binding: stored } };
+    }
+    default:
+      return { kind: "unavailable" };
+  }
+}
+
 /**
  * The bot's connector settings as the server answers them for a bot whose
  * Slack is not connected yet, on a server without the trigger descriptors
@@ -1268,28 +1431,6 @@ function connectorAnswer(
           channels: connectorChannels(),
         },
       };
-    case "bindings.list":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          bindings: SETTINGS_CHANNELS === null ? [] : slackBindings,
-          supportsPause: true,
-        },
-      };
-    case "bindings.create":
-    case "bindings.update": {
-      const stored: ConnectorBindingDetails = {
-        ...request.binding,
-        paused: false,
-        origin: "manual",
-      };
-      slackBindings = [
-        ...slackBindings.filter((binding) => binding.id !== stored.id),
-        stored,
-      ];
-      return { kind: "ok", answer: { op: request.op, binding: stored } };
-    }
     case "options.list":
       return {
         kind: "ok",
@@ -1308,6 +1449,11 @@ function connectorAnswer(
         kind: "ok",
         answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
       };
+    case "places.list":
+      return connectorPlacesAnswer(request.query.view);
+    case "service-audience.get":
+    case "people.list":
+      return connectorPeopleAnswer(request.op);
     case "descriptors.list":
       return connectorDescriptorAnswer(request);
     case "mentions.list":
@@ -1317,7 +1463,7 @@ function connectorAnswer(
     case "mention-name.update":
       return connectorMentionAnswer(request);
     default:
-      return { kind: "unavailable" };
+      return connectorBindingAnswer(request);
   }
 }
 
@@ -1409,6 +1555,9 @@ if (WITH_SETTINGS_DIALOG) {
           hostId: HOST_ID,
           userId: OWNER_ID,
           parentId: SETTINGS_THREAD_ID,
+          ...(SETTINGS_LISTENING === "long"
+            ? { title: "Payments and billing alerts, first look" }
+            : {}),
         }),
       },
     },

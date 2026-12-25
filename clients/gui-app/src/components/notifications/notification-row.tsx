@@ -801,9 +801,9 @@ function notificationRowGlyph(row: MergedNotificationRow): RowGlyph {
 
 /**
  * The dot a notification's chat mark wears, as the sidebar marks a task:
- * red for a failure (a stalled agent included), amber for a pending prompt
- * still waiting on the person, and none for anything else, a finished turn
- * or an answered prompt included.
+ * red for a failure (a stalled agent and a bot's post that still did not go
+ * out included), amber for a pending prompt still waiting on the person, and
+ * none for anything else, a finished turn or an answered prompt included.
  */
 function notificationMarkDotTone(
   row: MergedNotificationRow,
@@ -812,6 +812,7 @@ function notificationMarkDotTone(
     return "failed";
   }
   if (row.resolvedAt !== null || row.hostKind === null) return null;
+  if (row.botService?.cause === "post_failed") return "failed";
   return HOST_NOTIFICATION_PENDING_PROMPT_KINDS.includes(row.hostKind)
     ? "needs-you"
     : null;

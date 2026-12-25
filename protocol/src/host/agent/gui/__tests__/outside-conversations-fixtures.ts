@@ -56,6 +56,7 @@ export const EXTERNAL_MESSAGE = {
     shared: true,
     thread: "1700.1",
     threadTitle: "Checkout is down",
+    answerIn: "1700.1#note",
     message: "1700.2",
     asked: true,
     botsInARow: 2,
@@ -69,6 +70,7 @@ export const EXTERNAL_MESSAGE = {
     facts: ["12 users"],
     triggers: [{ bindingId: "binding-1", line: "New fatal issues" }],
     batch: { count: 3, firstAt: 1000, lastAt: 2000 },
+    waited: { computer: "Sam's Mac", offAt: 1000, onAt: 3000 },
   },
   ended: true,
 } as const;

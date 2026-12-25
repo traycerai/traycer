@@ -185,8 +185,9 @@ it.each([
     if (section === "Triggers") {
       await user.click(region.getByRole("button", { name: "Add by hand" }));
     }
+    // A service on Channels is a tile to add; a trigger's is a Connect button.
     const setup = await region.findByRole("button", {
-      name: `Connect ${service}`,
+      name: section === "Channels" ? `Add to ${service}` : `Connect ${service}`,
     });
     await user.click(setup);
     const visit = await screen.findByTestId("connector-settings-visit");
