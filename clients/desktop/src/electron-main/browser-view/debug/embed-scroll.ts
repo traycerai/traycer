@@ -260,6 +260,9 @@ export class EmbedScroll {
   private readonly watched = new Set<string>();
   /** The embedded page the gesture is in. */
   private sessionId: string | undefined;
+  /** The embedded pages around that one. */
+  private around: ReadonlySet<string> = new Set();
+  private hasAroundScrolled = false;
   /** How far the page has told of the gesture, in this order. */
   private told: "nothing" | "landed" | "taken" | "scrolling" = "nothing";
   /** How many fingers the page has told of. */
@@ -345,6 +348,7 @@ export class EmbedScroll {
   /** A gesture's first finger is on its way to `sessionId`, or the tab's page. */
   begin(sessionId: string | undefined, under: NodeUnderFinger | null): void {
     this.sessionId = sessionId;
+    this.hasAroundScrolled = false;
     this.told = "nothing";
     this.landed = 0;
     this.isPairTaken = false;
@@ -361,6 +365,12 @@ export class EmbedScroll {
     this.scrollDueBy = null;
     if (sessionId !== undefined && under !== null)
       void this.learnWays(sessionId, under, this.ways);
+  }
+
+  /** The gesture's page is embedded in these, and one of them can scroll. */
+  watchAround(sessionIds: ReadonlySet<string>): void {
+    this.around = sessionIds;
+    for (const sessionId of sessionIds) this.watch(sessionId);
   }
 
   /** Not waited for either: until it is known, a finger goes as it would. */
@@ -477,6 +487,13 @@ export class EmbedScroll {
     return this.told === "scrolling" && this.scrollDueBy === null;
   }
 
+  /** Whether a lone finger scrolls an embedded page around that one. */
+  isScrollingAround(): boolean {
+    return (
+      this.told === "taken" && this.hasAroundScrolled && this.fingers.size === 1
+    );
+  }
+
   /**
    * Whether it took two together, which it does only if the page, and every
    * one around it, leaves a pinch to the browser.
@@ -521,6 +538,13 @@ export class EmbedScroll {
         if (sessionId === this.sessionId) this.stamp = stamp;
       } else if (stamp !== this.stamp) return;
     }
+    // It can tell so before the finger's own page tells that it was taken.
+    if (
+      payload === "scroll" &&
+      this.told !== "nothing" &&
+      this.around.has(sessionId)
+    )
+      this.hasAroundScrolled = true;
     if (sessionId !== this.sessionId) return;
     if (payload === "landed" || payload === "joined") {
       this.landed += 1;
@@ -665,6 +689,7 @@ export class EmbedScroll {
       this.scrollDueBy = null;
     }
     const isScrolling = this.told === "scrolling";
+    const isAnyScrolling = isScrolling || this.isScrollingAround();
     const fingers = new Map(this.fingers);
     const told = points.map((point) => {
       const last = fingers.get(point.id);
@@ -678,7 +703,9 @@ export class EmbedScroll {
     if (seconds === null) return { points: told, seconds };
     const gap = this.clock === null ? 0 : seconds - this.clock.at;
     const toldSeconds =
-      this.clock === null || !isScrolling || Math.round(gap * 1000) >= REST_MS
+      this.clock === null ||
+      !isAnyScrolling ||
+      Math.round(gap * 1000) >= REST_MS
         ? seconds
         : this.clock.told + gap / density ** this.timePower;
     this.clock = { at: seconds, told: toldSeconds };

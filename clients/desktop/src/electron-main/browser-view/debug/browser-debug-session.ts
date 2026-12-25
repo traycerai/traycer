@@ -140,6 +140,12 @@ export interface BrowserDebugLease {
   release(): void;
 }
 
+/** `sessionId` is an embedded page's, or undefined for the tab's own. */
+type BindingCalledListener = (
+  params: Record<string, unknown>,
+  sessionId: string | undefined,
+) => void;
+
 /** `refusal` is read as the press is sent: a reason it gives drops the click. */
 type LongPressContextMenuDispatcher = (
   clientX: number,
@@ -200,9 +206,7 @@ export class BrowserDebugSession {
   private readonly zoomedDrag: DesktopZoomedDrag;
   private readonly unansweredInput: UnansweredInput;
   private contextMenuDispatcher: LongPressContextMenuDispatcher | null = null;
-  private readonly bindingCalledListeners = new Set<
-    (params: Record<string, unknown>) => void
-  >();
+  private readonly bindingCalledListeners = new Set<BindingCalledListener>();
   private readonly physicalRetireListeners = new Set<() => void>();
   private readonly mutationRetireListeners = new Set<() => void>();
   private readonly messageListener = (...args: unknown[]) => {
@@ -340,6 +344,9 @@ export class BrowserDebugSession {
       windowTouch: () => windowTouchOf(this.webContents),
       settleTouch: () => {
         void this.settleTouch();
+      },
+      enterEmbed: (sessionId) => {
+        this.touchGestures.installInEmbed(sessionId);
       },
     });
     this.touchZoom = new DesktopTouchZoom({
@@ -806,6 +813,8 @@ export class BrowserDebugSession {
     // What the tab's touch and layout were last asked for is put back later.
     this.touchRevision += 1;
     this.failCommandsInFlight();
+    // While the page can still be told.
+    this.touchGestures.dropHandleDrag();
     const letGo = this.touchFrames.letGo();
     if (letGo === null) {
       this.replaceAttachment();
@@ -1054,9 +1063,7 @@ export class BrowserDebugSession {
     if (this.isReady()) this.frameRoutes.syncFileChooserInterception();
   }
 
-  onBindingCalled(
-    listener: (params: Record<string, unknown>) => void,
-  ): () => void {
+  onBindingCalled(listener: BindingCalledListener): () => void {
     if (this.disposed) return () => undefined;
     this.bindingCalledListeners.add(listener);
     if (this.isAttached()) this.startListening();
@@ -2464,7 +2471,10 @@ export class BrowserDebugSession {
     if (this.viewportDensityPending?.override === override)
       return this.viewportDensityPending.promise;
     if (this.viewportDensityApplied === override) return Promise.resolve();
-    return this.sendViewportDensity(override);
+    return Promise.all([
+      this.sendViewportDensity(override),
+      this.undoFit(),
+    ]).then(() => undefined);
   }
 
   private sendViewportDensity(
@@ -2521,7 +2531,13 @@ export class BrowserDebugSession {
     ]);
     const scale = recordValue(metrics?.["cssVisualViewport"])?.["scale"];
     const ownScale = recordValue(tag?.["result"])?.["value"];
-    if (typeof scale !== "number" || typeof ownScale !== "number") return;
+    if (
+      typeof scale !== "number" ||
+      !Number.isFinite(scale) ||
+      typeof ownScale !== "number" ||
+      !Number.isFinite(ownScale)
+    )
+      return;
     if (scale > ownScale - 0.01) return;
     // The phone can have left while a busy page still owed its answers.
     if (this.viewportDensityOverride === null) return;
@@ -2788,7 +2804,7 @@ export class BrowserDebugSession {
       if (event.sessionId !== undefined)
         this.touchFrames.noteBindingCalled(event.sessionId, event.params);
       for (const listener of this.bindingCalledListeners) {
-        listener(event.params);
+        listener(event.params, event.sessionId);
       }
     }
   }
