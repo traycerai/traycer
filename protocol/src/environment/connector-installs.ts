@@ -67,6 +67,27 @@ const authorizationUrl = lazySchema(() =>
       }
     }),
 );
+
+/** POST makes the link a Linear admin opens, DELETE ends the wait for them. */
+export const linearAdminLinkBodySchema = connectorInstallStartBodySchema;
+export const linearAdminLinkResponseSchema = lazySchema(() =>
+  z.strictObject({
+    url: z.string().url().max(8_192),
+    expiresAt: z.string().datetime({ offset: true }),
+  }),
+);
+export const linearAdminLinkResponseReaderSchema = lazySchema(() =>
+  linearAdminLinkResponseSchema.strip(),
+);
+export type LinearAdminLinkResponse = z.infer<
+  typeof linearAdminLinkResponseSchema
+>;
+export const linearAdminLinkEndResponseSchema = lazySchema(() =>
+  z.strictObject({ status: z.literal("ended") }),
+);
+export const linearAdminLinkEndResponseReaderSchema = lazySchema(() =>
+  linearAdminLinkEndResponseSchema.strip(),
+);
 export const connectorInstallStartResponseSchema = lazySchema(() =>
   z.strictObject({
     url: authorizationUrl,
@@ -335,6 +356,13 @@ export const connectorInstallStatusSchema = lazySchema(() =>
   z.enum(["connected", "awaiting_approval", "disconnected"]),
 );
 
+/** `statusReason` of a Linear row: the first with `awaiting_approval`, the others with `connected`. */
+export const LINEAR_ADMIN_NEEDED = "linear_admin_needed";
+/** Personal: the person's own approval ended at Linear. */
+export const LINEAR_PERSON_ENDED = "linear_person_ended";
+/** The app reaches no Linear team yet. */
+export const LINEAR_NO_TEAMS = "linear_no_teams";
+
 /** Credential-free environment install, separate from the MCP server list. */
 export const connectorInstallSummarySchema = lazySchema(() =>
   z.strictObject({
@@ -465,6 +493,20 @@ const teamsAddUrl = lazySchema(() =>
     hasOrigin(value, "https://teams.microsoft.com"),
   ),
 );
+const linearAdminWaitSchema = lazySchema(() =>
+  z.strictObject({
+    expiresAt: z.string().datetime({ offset: true }),
+    /** Whether the person who reads the row asked for it. */
+    mine: z.boolean(),
+  }),
+);
+const linearRowSchema = lazySchema(() =>
+  z.strictObject({
+    workspaceUrlKey: z.string().min(1).nullable(),
+    /** A link for a Linear admin is out and not used yet. */
+    adminWait: linearAdminWaitSchema.nullable(),
+  }),
+);
 const connectorBaseSchema = lazySchema(() =>
   z.strictObject({
     catalogueId: z.string().min(1),
@@ -473,6 +515,8 @@ const connectorBaseSchema = lazySchema(() =>
     actionSnapshot: connectorServiceActionSnapshotSchema,
     /** Opens Microsoft Teams on adding the app to a team. Teams row only. */
     teamsAddUrl: teamsAddUrl.optional(),
+    /** Linear row only. */
+    linear: linearRowSchema.optional(),
   }),
 );
 function hasConsistentConnector(connector: {
@@ -834,6 +878,11 @@ const environmentConnectorSummaryReaderSchema = lazySchema(() =>
         events: eventsReaderSchema.nullable(),
         actionSnapshot: connectorServiceActionSnapshotReaderSchema,
         teamsAddUrl: teamsAddUrl.optional().catch(undefined),
+        linear: linearRowSchema
+          .strip()
+          .extend({ adminWait: linearAdminWaitSchema.strip().nullable() })
+          .optional()
+          .catch(undefined),
       })
       .refine(hasConsistentConnector),
     githubSummarySchema

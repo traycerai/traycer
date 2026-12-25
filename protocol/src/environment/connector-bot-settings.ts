@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { connectorServiceActionSnapshotSchema } from "./connector-installs";
 import { triggerInstallSnapshotSchema } from "./connector-trigger-descriptors";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
@@ -442,4 +443,66 @@ export const botTelegramClaimAnswerReaderSchema = lazySchema(() =>
   z.object({
     url: botTelegramClaimAnswerSchema.shape.url,
   }),
+);
+
+const unnamedBotSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("bot"),
+    bot: connectorBotKeySchema,
+    name: z.string().min(1).max(1_000),
+    /** False for the oldest bot: nobody chose, or the chosen one can't be called. */
+    stored: z.boolean(),
+    canChange: z.boolean(),
+  }),
+);
+const unnamedNobodySchema = lazySchema(() =>
+  z.strictObject({ kind: z.literal("nobody"), canChange: z.boolean() }),
+);
+const unnamedNoneSchema = lazySchema(() =>
+  z.strictObject({ kind: z.literal("none"), canChange: z.boolean() }),
+);
+/**
+ * GET /api/connector-bindings/unnamed-bot. `bot` is named also to a reader who
+ * can't open its task. `nobody`: two or more teams use the workspace. `none`:
+ * the environment has no bot, so there is nothing to choose.
+ */
+export const connectorUnnamedBotQuerySchema = lazySchema(() =>
+  z.strictObject({
+    environmentId: identifier,
+    provider: z.literal("linear"),
+  }),
+);
+export const connectorUnnamedBotResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    unnamedBotSchema,
+    unnamedNobodySchema,
+    unnamedNoneSchema,
+  ]),
+);
+export const connectorUnnamedBotResponseReaderSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    unnamedBotSchema.strip().extend({ bot: connectorBotKeySchema.strip() }),
+    unnamedNobodySchema.strip(),
+    unnamedNoneSchema.strip(),
+  ]),
+);
+export type ConnectorUnnamedBotResponse = z.infer<
+  typeof connectorUnnamedBotResponseSchema
+>;
+
+/** PUT /api/v3/environments/:environmentId/connectors/linear/unnamed-bot, at authn. */
+export const connectorUnnamedBotBodySchema = lazySchema(() =>
+  z.strictObject({
+    bot: connectorBotKeySchema,
+    actionSnapshot: connectorServiceActionSnapshotSchema,
+  }),
+);
+export type ConnectorUnnamedBotBody = z.infer<
+  typeof connectorUnnamedBotBodySchema
+>;
+export const connectorUnnamedBotSavedSchema = lazySchema(() =>
+  z.strictObject({ status: z.literal("saved") }),
+);
+export const connectorUnnamedBotSavedReaderSchema = lazySchema(() =>
+  connectorUnnamedBotSavedSchema.strip(),
 );

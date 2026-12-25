@@ -98,6 +98,7 @@ const triggerReader = lazySchema(() =>
           key: readerIdentifier,
           type: z.string(),
           required: z.boolean(),
+          filled: z.literal(true).optional().catch(undefined),
         }),
       )
       .max(64),
@@ -118,7 +119,12 @@ function knownTrigger(trigger: TriggerRead): KnownTrigger | null {
       (known) => known === parameter.type,
     );
     if (type === undefined) return null;
-    parameters.push({ key: parameter.key, type, required: parameter.required });
+    parameters.push({
+      key: parameter.key,
+      type,
+      required: parameter.required,
+      ...(parameter.filled && { filled: true }),
+    });
   }
   return {
     kind: trigger.kind,
