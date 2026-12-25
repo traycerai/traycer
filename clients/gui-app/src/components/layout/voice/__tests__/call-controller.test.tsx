@@ -10,6 +10,9 @@ import {
   assistantRow,
   botSays,
   chat,
+  onBothLists,
+  serveList,
+  dial,
   dialLive,
   disconnect,
   driver,
@@ -44,6 +47,7 @@ import {
   toPerson,
   track,
   untilQuiet,
+  runRealEngine,
   voiceSays,
   world,
   type ChatRow,
@@ -56,6 +60,7 @@ import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-
 import { installChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
+  CALL_UNREAD_REPLY_LINE,
   CALL_HOLD_DELAY_MS,
   CALL_HOLD_LINE,
   callFailureLine,
@@ -67,6 +72,7 @@ import {
 } from "@/lib/voice/scheduler";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
+import { fakeGptLivePeer } from "@/lib/voice/__tests__/gpt-live-peer-fixture";
 
 const UNREACHABLE = callUnreachableLine(BOT_NAME);
 const FAILURE = callFailureLine(BOT_NAME);
@@ -105,7 +111,9 @@ function turnFails(
 beforeEach(setUpCall);
 afterEach(tearDownCall);
 
-describe("one call in one chat", () => {
+onBothLists("one call in one chat ($list)", ({ focused }) => {
+  beforeEach(() => serveList(focused));
+
   it("sends one utterance, closed by a named acknowledgement, as one message in the person's name", async () => {
     await dialLive(CALL);
 
@@ -286,7 +294,9 @@ describe("one call in one chat", () => {
   });
 });
 
-describe("a send the chat cannot take", () => {
+onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
+  beforeEach(() => serveList(focused));
+
   async function refusedByHost(): Promise<void> {
     await dialLive(CALL);
     await say("deploy it");
@@ -357,6 +367,34 @@ describe("a send the chat cannot take", () => {
     expect(phase()).toBe("live");
   });
 
+  it.each([
+    { heard: "to its end", hear: () => voiceSays(UNREACHABLE) },
+    {
+      heard: "in part, until the person spoke",
+      hear: () => {
+        voiceSays("CI bot can't be reached");
+        speak("oh");
+      },
+    },
+  ])(
+    "ends unreachable, on the one session, when the connection is lost with the line heard $heard",
+    async ({ hear }) => {
+      await refusedByHost();
+      expect(await spoken()).toEqual([UNREACHABLE]);
+      hear();
+      // The voice has not been quiet yet: the call still waits on the line.
+      expect(phase()).toBe("live");
+
+      act(() => events().onClosed("connection"));
+      await settle();
+
+      expect(phase()).toBe("idle");
+      expect(useVoiceSessionStore.getState().endReason).toBe("unreachable");
+      expect(world().mint).toHaveBeenCalledTimes(1);
+      expect(engines).toHaveLength(1);
+    },
+  );
+
   it("ends unreachable when the line can never be confirmed said", async () => {
     await refusedByHost();
 
@@ -367,7 +405,9 @@ describe("a send the chat cannot take", () => {
   });
 });
 
-describe("ending the call", () => {
+onBothLists("ending the call ($list)", ({ focused }) => {
+  beforeEach(() => serveList(focused));
+
   it("leaves a running turn running and speaks nothing it says later", async () => {
     await dialLive(CALL);
     const server = chat(CALL.chatId);
@@ -414,7 +454,9 @@ describe("ending the call", () => {
   });
 });
 
-describe("holding the floor while the bot's turn runs", () => {
+onBothLists("holding the floor during a turn ($list)", ({ focused }) => {
+  beforeEach(() => serveList(focused));
+
   async function askedAndRunning(): Promise<ChatServer> {
     await dialLive(CALL);
     await say("run the tests");
@@ -485,7 +527,7 @@ describe("holding the floor while the bot's turn runs", () => {
     ]);
   });
 
-  it("says the failure line for a reply refused on every attempt", async () => {
+  it("says the unread line for a reply refused on every attempt", async () => {
     const server = await askedAndRunning();
     botSays(server, "refused", "Green across the board");
     await untilQuiet();
@@ -499,7 +541,49 @@ describe("holding the floor while the bot's turn runs", () => {
         { length: MAX_DELIVERY_ATTEMPTS },
         () => "Green across the board",
       ),
-      FAILURE,
+      CALL_UNREAD_REPLY_LINE,
+    ]);
+  });
+
+  it("says nothing more for a reply the voice reads in other words on every attempt", async () => {
+    const server = await askedAndRunning();
+    botSays(server, "figure", "100");
+    endTurn(server, "turn-1", sentMessages(server)[0].messageId, "completed");
+    await untilQuiet();
+
+    for (let attempt = 0; attempt < MAX_DELIVERY_ATTEMPTS; attempt += 1) {
+      voiceSays("One hundred.");
+      await advance(CONFIRM_WINDOW_MS);
+    }
+
+    const attempts = Array.from({ length: MAX_DELIVERY_ATTEMPTS }, () => "100");
+    expect(appendedTexts()).toEqual(attempts);
+    expect(phase()).toBe("live");
+
+    botSays(server, "next", "Green");
+    await untilQuiet();
+
+    expect(appendedTexts()).toEqual([...attempts, "Green"]);
+  });
+
+  it("says the unread line once for a reply the voice never says anything for", async () => {
+    const server = await askedAndRunning();
+    botSays(server, "silent", "Green across the board");
+    endTurn(server, "turn-1", sentMessages(server)[0].messageId, "completed");
+    await untilQuiet();
+
+    for (let attempt = 0; attempt < MAX_DELIVERY_ATTEMPTS; attempt += 1) {
+      await advance(CONFIRM_WINDOW_MS);
+    }
+    voiceSays(CALL_UNREAD_REPLY_LINE);
+    await advance(CONFIRM_WINDOW_MS * MAX_DELIVERY_ATTEMPTS);
+
+    expect(appendedTexts()).toEqual([
+      ...Array.from(
+        { length: MAX_DELIVERY_ATTEMPTS },
+        () => "Green across the board",
+      ),
+      CALL_UNREAD_REPLY_LINE,
     ]);
   });
 
@@ -603,6 +687,36 @@ describe("the call's controls and lifetime", () => {
     expect(sentTexts(chat(OTHER_CALL.chatId))).toEqual(["for the second bot"]);
     expect(useVoiceSessionStore.getState().focus).toEqual(OTHER_CALL);
   });
+
+  it.each([
+    {
+      how: "the vendor closes",
+      close: (push: (event: Record<string, unknown>) => void) =>
+        act(() => push({ type: "session.closed" })),
+    },
+    { how: "End is pressed", close: () => act(() => driver().end("ended")) },
+  ])(
+    "stops the microphone and is over when $how while the answer is still being installed",
+    async ({ close }) => {
+      const { peer, push } = fakeGptLivePeer();
+      const reached = Promise.withResolvers<void>();
+      peer.setRemoteDescription.mockImplementation(() => {
+        reached.resolve();
+        return Promise.withResolvers<void>().promise;
+      });
+      runRealEngine(peer);
+      await dial(CALL);
+      await reached.promise;
+      act(() => push({ type: "session.started" }));
+      expect(phase()).toBe("connecting");
+
+      close(push);
+      await settle();
+
+      expect(track.stop).toHaveBeenCalled();
+      expect(phase()).toBe("idle");
+    },
+  );
 
   it("carries the conversation across a replaced engine", async () => {
     await dialLive(CALL);

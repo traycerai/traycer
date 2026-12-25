@@ -14,10 +14,9 @@ import type {
 import { decideSteerSettings } from "@/lib/chats/decide-steer-settings";
 import { resolveSubmitDeliveryPolicy } from "@/lib/chats/resolve-steer-submit";
 import { NO_FILES, sendableContent } from "@/lib/composer/message-files";
-import {
-  isChatRunInProgress,
-  type ChatSessionState,
-  type SendChatSessionMessageInput,
+import type {
+  ChatSessionState,
+  SendChatSessionMessageInput,
 } from "@/stores/chats/chat-session-store";
 import { isTailHydrated } from "@/stores/chats/transcript-window";
 
@@ -273,23 +272,27 @@ export function createCallConversation(
   };
 
   /**
-   * Settles what a turn had taken that ended while the chat was not connected
-   * and that no event told of: whether one did. The Focused view's rows leave
-   * out a turn that drew nothing. What runs in its place answers next; with
-   * nothing running it is over with no reply.
+   * Settles what was said against what a new connection shows: whether a turn
+   * that had taken some of it ended with no reply and no event to tell of it.
+   * The Focused view's rows leave out a turn that drew nothing. A turn that
+   * runs now answers next, and work left in the background is no turn; with
+   * none running, whatever stands in the conversation is over, so no later
+   * turn is held to it. One that the call never saw a turn take ends in
+   * silence.
    */
   const followMissedEnds = (
-    { activeTurn, runStatus }: ChatSessionState,
+    state: ChatSessionState,
     rows: ReadonlyArray<Row>,
   ): boolean => {
+    const turnRuns = state.turnInProgress ?? state.activeTurn !== null;
     let ended = false;
     for (const [said, turnId] of unanswered) {
-      if (turnId === null || turnId === activeTurn?.turnId) continue;
-      if (activeTurn !== null || isChatRunInProgress(runStatus)) {
+      if (turnId !== null && turnId === state.activeTurn?.turnId) continue;
+      if (turnRuns) {
         unanswered.set(said, null);
       } else if (rows.some(({ id }) => id === said)) {
         unanswered.delete(said);
-        ended = true;
+        ended = ended || turnId !== null;
       }
     }
     return ended;

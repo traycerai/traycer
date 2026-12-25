@@ -18,8 +18,9 @@ export function boxRect(target: Locator): Promise<Rect> {
 /**
  * What a finger can press to reach the element: its box joined with its
  * `::before` and `::after` boxes where they are absolutely positioned hit
- * areas. A pseudo's rectangle is read from its computed offsets, size and
- * transform, relative to the element's padding box, its containing block.
+ * areas. A pseudo's rectangle is read from its computed offsets, size,
+ * `transform` and `translate` (Tailwind's `translate-*` utilities set the
+ * latter), relative to the element's padding box, its containing block.
  */
 export function hitAreaOf(target: Locator): Promise<Rect> {
   return target.evaluate((node) => {
@@ -38,8 +39,25 @@ export function hitAreaOf(target: Locator): Promise<Rect> {
       const matrix = new DOMMatrix(
         style.transform === "none" ? undefined : style.transform,
       );
-      const x = box.left + borderLeft + parseFloat(style.left) + matrix.m41;
-      const y = box.top + borderTop + parseFloat(style.top) + matrix.m42;
+      // A computed `translate` keeps its percentages, which are of the box.
+      const [moveX = "0px", moveY = "0px"] =
+        style.translate === "none" ? [] : style.translate.split(" ");
+      const shift = (move: string, size: string): number =>
+        move.endsWith("%")
+          ? (parseFloat(move) / 100) * parseFloat(size)
+          : parseFloat(move);
+      const x =
+        box.left +
+        borderLeft +
+        parseFloat(style.left) +
+        matrix.m41 +
+        shift(moveX, style.width);
+      const y =
+        box.top +
+        borderTop +
+        parseFloat(style.top) +
+        matrix.m42 +
+        shift(moveY, style.height);
       left = Math.min(left, x);
       top = Math.min(top, y);
       right = Math.max(right, x + parseFloat(style.width));

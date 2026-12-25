@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   VoiceEngineError,
   type VoiceEngine,
@@ -8,43 +8,15 @@ import {
 import {
   SESSION_STARTED_TIMEOUT_MS,
   createGptLiveEngine,
-  type GptLiveDataChannel,
-  type GptLivePeer,
 } from "../gpt-live-engine";
-
-interface FakeChannel extends GptLiveDataChannel {
-  readyState: RTCDataChannelState;
-  send: Mock<(data: string) => void>;
-}
-
-interface FakePeer extends GptLivePeer {
-  connectionState: RTCPeerConnectionState;
-  setRemoteDescription: Mock<() => Promise<void>>;
-  close: Mock<() => void>;
-}
+import {
+  fakeGptLivePeer,
+  type FakeChannel,
+  type FakePeer,
+} from "./gpt-live-peer-fixture";
 
 function setup() {
-  const channel: FakeChannel = {
-    readyState: "open",
-    send: vi.fn<(data: string) => void>(),
-    onmessage: null,
-    onclose: null,
-  };
-  const peer: FakePeer = {
-    iceGatheringState: "complete",
-    connectionState: "connected",
-    localDescription: { sdp: "local-offer" },
-    ontrack: null,
-    onconnectionstatechange: null,
-    createDataChannel: () => channel,
-    addTrack: () => undefined,
-    createOffer: () => Promise.resolve({ type: "offer", sdp: "raw-offer" }),
-    setLocalDescription: () => Promise.resolve(),
-    setRemoteDescription: vi.fn<() => Promise<void>>(() => Promise.resolve()),
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-    close: vi.fn<() => void>(),
-  };
+  const { channel, peer, push, answered, iceListeners } = fakeGptLivePeer();
   const events = {
     onInputTranscriptDelta:
       vi.fn<VoiceEngineEvents["onInputTranscriptDelta"]>(),
@@ -61,11 +33,6 @@ function setup() {
   const exchangeSdp = vi.fn<(offer: string) => Promise<string>>(() =>
     Promise.resolve("the-answer"),
   );
-  const push = (event: Record<string, unknown>): void => {
-    channel.onmessage?.(
-      new MessageEvent("message", { data: JSON.stringify(event) }),
-    );
-  };
   const connect = async (): Promise<void> => {
     const connecting = engine.connect({
       micTrack: { kind: "audio" } as MediaStreamTrack,
@@ -73,14 +40,21 @@ function setup() {
       onRemoteAudio: () => undefined,
       events,
     });
-    // Let the offer exchange reach the wait for `session.started`.
-    await vi.waitFor(() => {
-      expect(peer.setRemoteDescription).toHaveBeenCalled();
-    });
+    await answered;
     push({ type: "session.started" });
     await connecting;
   };
-  return { engine, channel, peer, events, exchangeSdp, push, connect };
+  return {
+    engine,
+    channel,
+    peer,
+    events,
+    exchangeSdp,
+    push,
+    connect,
+    answered,
+    iceListeners,
+  };
 }
 
 describe("createGptLiveEngine", () => {
@@ -224,6 +198,7 @@ interface Setup {
   readonly channel: FakeChannel;
   readonly peer: FakePeer;
   readonly exchangeSdp: (offer: string) => Promise<string>;
+  readonly iceListeners: Set<() => void>;
 }
 
 /** Lets every already-settled promise continuation run. */
@@ -281,7 +256,7 @@ describe("createGptLiveEngine lifecycle", () => {
     vi.useFakeTimers();
     const t = setup();
     const connecting = t.engine.connect(connectInput(t.events, t.exchangeSdp));
-    await flush();
+    await t.answered;
     t.push({ type: "session.started" });
     await connecting;
     const order: string[] = [];
@@ -306,13 +281,10 @@ describe("createGptLiveEngine lifecycle", () => {
         () => "resolved",
         (error: unknown) => error,
       );
-    await flush();
-    expect(t.peer.setRemoteDescription).toHaveBeenCalled();
+    await t.answered;
 
     const closing = t.engine.close();
     t.push({ type: "session.started" });
-    // A session that had started would have resolved `connect` by now.
-    await flush();
     t.push({ type: "session.closed" });
     await closing;
 
@@ -413,6 +385,164 @@ describe("createGptLiveEngine lifecycle", () => {
     },
   );
 
+  it.each([
+    { who: "the app", reason: "app" },
+    { who: "the vendor", reason: "vendor" },
+  ])(
+    "rejects connect at once when $who closes a session that started while the answer is still being installed",
+    async ({ reason }) => {
+      vi.useFakeTimers();
+      const t = setup();
+      const reached = Promise.withResolvers<void>();
+      const installing = Promise.withResolvers<void>();
+      t.peer.setRemoteDescription.mockImplementation(() => {
+        reached.resolve();
+        return installing.promise;
+      });
+      const outcome = t.engine
+        .connect(connectInput(t.events, t.exchangeSdp))
+        .then(
+          () => "resolved",
+          (error: unknown) => error,
+        );
+      await reached.promise;
+      t.push({ type: "session.started" });
+
+      const closing = reason === "app" ? t.engine.close() : null;
+      if (closing === null) t.push({ type: "session.closed" });
+      // With the clock held, only the close itself can end `connect`.
+      expect(await outcome).toBeInstanceOf(VoiceEngineError);
+      if (closing !== null) {
+        expect(t.events.onClosed).not.toHaveBeenCalled();
+        t.push({ type: "session.closed" });
+        await closing;
+      }
+
+      expect(t.events.onClosed.mock.calls).toEqual([[reason]]);
+    },
+  );
+
+  it.each([
+    {
+      step: "createOffer",
+      hold: (t: Setup, reached: () => void) => {
+        t.peer.createOffer = () => {
+          reached();
+          return Promise.withResolvers<RTCSessionDescriptionInit>().promise;
+        };
+        return t.exchangeSdp;
+      },
+    },
+    {
+      step: "setLocalDescription",
+      hold: (t: Setup, reached: () => void) => {
+        t.peer.setLocalDescription = () => {
+          reached();
+          return Promise.withResolvers<void>().promise;
+        };
+        return t.exchangeSdp;
+      },
+    },
+    {
+      step: "ICE gathering",
+      hold: (t: Setup, reached: () => void) => {
+        t.peer.iceGatheringState = "gathering";
+        t.peer.addEventListener = (_type, listener) => {
+          t.iceListeners.add(listener);
+          reached();
+        };
+        return t.exchangeSdp;
+      },
+    },
+    {
+      step: "exchangeSdp",
+      hold: (_t: Setup, reached: () => void) => () => {
+        reached();
+        return Promise.withResolvers<string>().promise;
+      },
+    },
+    {
+      step: "the wait for session.started",
+      hold: (t: Setup, reached: () => void) => {
+        t.peer.setRemoteDescription.mockImplementation(() => {
+          reached();
+          return Promise.resolve();
+        });
+        return t.exchangeSdp;
+      },
+    },
+  ])(
+    "rejects connect at once when the app closes during $step, leaving only the wait for the vendor's confirmation",
+    async ({ hold }) => {
+      vi.useFakeTimers();
+      const t = setup();
+      const reached = Promise.withResolvers<void>();
+      const exchange = hold(t, () => reached.resolve());
+      const outcome = t.engine.connect(connectInput(t.events, exchange)).then(
+        () => "resolved",
+        (error: unknown) => error,
+      );
+      await reached.promise;
+      // The engine says nothing as it starts to wait for `session.started`.
+      await flush();
+
+      const closing = t.engine.close();
+
+      expect(vi.getTimerCount()).toBe(1);
+      expect(t.iceListeners.size).toBe(0);
+      expect(await outcome).toBeInstanceOf(VoiceEngineError);
+      expect(t.events.onClosed).not.toHaveBeenCalled();
+      t.push({ type: "session.closed" });
+      await closing;
+      expect(t.events.onClosed.mock.calls).toEqual([["app"]]);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("leaves none of its handlers on the peer or the channel once closed", async () => {
+    const t = setup();
+    await t.connect();
+
+    const closing = t.engine.close();
+    t.push({ type: "session.closed" });
+    await closing;
+
+    expect([
+      t.peer.ontrack,
+      t.peer.onconnectionstatechange,
+      t.channel.onmessage,
+      t.channel.onclose,
+    ]).toEqual([null, null, null, null]);
+  });
+
+  it("reports app, not failed, when a step fails while the app's close is pending", async () => {
+    const t = setup();
+    const reached = Promise.withResolvers<void>();
+    const exchanging = Promise.withResolvers<string>();
+    const outcome = t.engine
+      .connect(
+        connectInput(t.events, () => {
+          reached.resolve();
+          return exchanging.promise;
+        }),
+      )
+      .then(
+        () => "resolved",
+        (error: unknown) => error,
+      );
+    await reached.promise;
+
+    // Failing first, the step's own error is what ends `connect`.
+    exchanging.reject(new Error("402"));
+    const closing = t.engine.close();
+
+    expect(await outcome).toMatchObject({ message: "402" });
+    expect(t.events.onClosed).not.toHaveBeenCalled();
+    t.push({ type: "session.closed" });
+    await closing;
+    expect(t.events.onClosed.mock.calls).toEqual([["app"]]);
+  });
+
   it("rejects connect and reports failed when session.started never arrives", async () => {
     vi.useFakeTimers();
     const t = setup();
@@ -422,8 +552,7 @@ describe("createGptLiveEngine lifecycle", () => {
         () => "resolved",
         (error: unknown) => error,
       );
-    await flush();
-    expect(t.peer.setRemoteDescription).toHaveBeenCalled();
+    await t.answered;
 
     await vi.advanceTimersByTimeAsync(SESSION_STARTED_TIMEOUT_MS - 1);
     expect(t.events.onClosed).not.toHaveBeenCalled();

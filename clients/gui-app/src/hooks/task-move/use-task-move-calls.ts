@@ -36,6 +36,9 @@ import {
 /** How often an open move dialog reads the move again. */
 const TASK_MOVE_POLL_MS = 2_000;
 
+/** How often a window whose computer does not serve the task asks again. */
+const TASK_MOVE_ASK_MS = 60_000;
+
 const UNAVAILABLE = "The move could not be read";
 
 /**
@@ -82,14 +85,20 @@ function useTaskMoveSession(): {
   };
 }
 
+function moveStaleTime(poll: boolean | "while-moving" | "each-minute"): number {
+  if (poll === true) return 0;
+  return poll === "each-minute" ? TASK_MOVE_ASK_MS : 30_000;
+}
+
 /**
  * The task's newest move. `poll` reads it every 2 seconds, for a surface that
  * shows the move while it is on screen; `"while-moving"` only while the move
- * freezes the task. Nothing polls once the window is hidden.
+ * freezes the task; `"each-minute"` does that too, and otherwise asks once a
+ * minute at most. Nothing polls once the window is hidden.
  */
 export function useTaskMoveQuery(
   taskId: string | null,
-  poll: boolean | "while-moving",
+  poll: boolean | "while-moving" | "each-minute",
 ): UseQueryResult<TaskMoveRead> {
   const session = useTaskMoveSession();
   return useQuery(
@@ -100,14 +109,17 @@ export function useTaskMoveQuery(
       meta: signInReadMeta(session.viewerId, null),
       enabled: session.ready && taskId !== null && taskId.length > 0,
       retry: false,
-      staleTime: poll === true ? 0 : 30_000,
-      refetchInterval: (query) =>
-        poll === true ||
-        (poll === "while-moving" &&
-          query.state.data?.kind === "move" &&
-          taskMoveFreezes(query.state.data.move))
-          ? TASK_MOVE_POLL_MS
-          : false,
+      staleTime: moveStaleTime(poll),
+      refetchInterval: (query) => {
+        if (
+          poll === true ||
+          (poll !== false &&
+            query.state.data?.kind === "move" &&
+            taskMoveFreezes(query.state.data.move))
+        )
+          return TASK_MOVE_POLL_MS;
+        return poll === "each-minute" ? TASK_MOVE_ASK_MS : false;
+      },
       refetchIntervalInBackground: false,
       queryFn: async () => {
         if (taskId === null) throw new Error(UNAVAILABLE);

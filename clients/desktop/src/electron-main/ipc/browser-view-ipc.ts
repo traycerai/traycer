@@ -183,6 +183,7 @@ import {
   openRemoteTunnelSession,
   type BrowserSessionsTransportDeps,
 } from "../browser-sessions/browser-sessions-transport";
+import { mainSignInBearer } from "../browser-sessions/main-sign-in-bearer";
 import type {
   BrowserViewNativeTabCapability,
   LoginImportResult,
@@ -1190,20 +1191,14 @@ export function registerBrowserViewIpc(
     listRegisteredHosts: fetchRegisteredHostsUnpinned,
     now: () => Date.now(),
   });
+  const signInBearer = mainSignInBearer(jarPlanePrincipal);
   const transportDepsFor = (hostId: string): BrowserSessionsTransportDeps => ({
     authnBaseUrl: () => bridge.options.authnBaseUrl,
     endpoint: () => browserSessionsDirectory.endpoint(hostId),
     liveRow: () => browserSessionsDirectory.peek(hostId),
     confirmRow: (stillWaiting, ended) =>
       browserSessionsDirectory.confirmRows(stillWaiting, ended),
-    bearer: () => {
-      const principal = jarPlanePrincipal();
-      if (principal === null) return null;
-      return {
-        getBearerToken: () => principal.token,
-        identity: { userId: principal.userId },
-      };
-    },
+    bearer: signInBearer,
     cloudAuthorized: () => jarPlanePrincipal() !== null,
     appVersion: app.getVersion(),
     hostTokens: bridge.hostTokens,
