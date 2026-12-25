@@ -399,7 +399,12 @@ describe("Connected catalogue rows", () => {
       expect(isTile(connectorNamed(entry.name))).toBe(false);
       await press(entry.name, actions[actions.length - 1]);
       const first = within(await screen.findByRole("dialog"));
-      expect(first.getByText(`Disconnect ${entry.name}?`)).toBeTruthy();
+      // Linear's question names the team.
+      const asks =
+        id === "linear"
+          ? "Disconnect Linear for Acme?"
+          : `Disconnect ${entry.name}?`;
+      expect(first.getByText(asks)).toBeTruthy();
       fireEvent.click(first.getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await settled(harness);

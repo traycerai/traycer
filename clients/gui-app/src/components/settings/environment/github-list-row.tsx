@@ -493,6 +493,7 @@ function HandAddedLine(props: {
               server={server}
               displayName={server.name}
               disconnects
+              linear={false}
               bots={null}
               pending={removing}
               returnFocusTo={opener}

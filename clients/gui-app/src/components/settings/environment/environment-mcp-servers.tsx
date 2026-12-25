@@ -115,6 +115,7 @@ import {
   catalogueLabel,
   connectorDisplayName,
   connectorListings,
+  endsOwnLinear,
   githubServerRows,
   listedConnectorModel,
   offeredServices,
@@ -542,6 +543,8 @@ interface ServiceDisconnect {
   /** The tools server whose pasted credential the question also speaks of. */
   readonly server: ConfigurationConnectorServer | null;
   readonly name: string;
+  /** It is the environment's own Linear, which asks in its own words. */
+  readonly linear: boolean;
   /** The bots it stops. Null where the read couldn't tell. */
   readonly bots: readonly ConnectorUsageBot[] | null;
   /** The button pressed, where focus returns. Null: the press had none. */
@@ -737,6 +740,7 @@ function DisconnectServiceDialog(props: {
         server={disconnect.server}
         displayName={disconnect.name}
         disconnects
+        linear={disconnect.linear}
         bots={disconnect.bots}
         pending={false}
         returnFocusTo={disconnect.opener}
@@ -746,10 +750,9 @@ function DisconnectServiceDialog(props: {
     );
   const { bots } = disconnect;
   // Linear's question says its bots' names in its own line.
-  const linear =
-    disconnect.ends.catalogueId === "linear"
-      ? linearDisconnectQuestion(personal ? null : name, bots)
-      : null;
+  const linear = disconnect.linear
+    ? linearDisconnectQuestion(personal ? null : name, bots)
+    : null;
   return (
     <ConfirmDestructiveDialog
       open
@@ -1181,16 +1184,15 @@ function EnvironmentMcpServers({
           .catch(() => setIssue({ kind: "refused", line: DISCONNECT_FAILED }))
           .finally(release);
       };
-      // No sign-in brings back a token someone pasted. Linear's question
-      // has its own words either way.
+      // No sign-in brings back a token someone pasted.
       const pasted =
-        catalogueId !== "linear" &&
         server !== undefined &&
         (server.authType !== "OAUTH" || server.ownCredential);
       setDisconnect({
         ends: { catalogueId, serverId: toolsId ?? null },
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
+        linear: endsOwnLinear(catalogueId, withOwnRow(server)),
         bots: botsStopping(service, usage),
         opener,
         send,
@@ -1204,6 +1206,7 @@ function EnvironmentMcpServers({
       ends: { catalogueId: service.catalogueId, serverId: toolsServerId },
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
+      linear: endsOwnLinear(service.catalogueId, withOwnRow(tools)),
       bots: null,
       opener,
       send: () => {
@@ -1338,6 +1341,7 @@ function EnvironmentMcpServers({
         ends: { catalogueId: null, serverId: server.serverId },
         server: null,
         name: connectorDisplayName(server),
+        linear: false,
         bots: null,
         opener,
         send: () => {

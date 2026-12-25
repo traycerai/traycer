@@ -18,6 +18,8 @@ import {
   type LinearBot,
   type Viewer,
 } from "./environment-connectors-linear-support";
+import { declaredServer } from "./mcp-skills-test-support";
+import { SELECTED_TOOLS_SERVER_ID } from "./environment-connectors-support";
 import { pastedTokenServer } from "./environment-connectors-plain-row-fixtures";
 import { settled } from "./environment-connectors-plain-row-support";
 import { connectorNamed, isTile } from "./connector-list-test-support";
@@ -212,6 +214,185 @@ describe("Linear's Disconnect question", () => {
       await settled(mounted.harness);
       expect(authnWritesSince(mounted.harness, mounted.start)).toMatchObject([
         { method: "POST", path },
+      ]);
+    },
+  );
+});
+
+const SECRET_ID = "77777777-7777-4777-8777-777777777777";
+const SERVER_PREFIX = `MCP_${SELECTED_TOOLS_SERVER_ID.replace(/-/g, "").toUpperCase()}_`;
+const KEPT_LINE = "Its secret, Linear token, stays on Secrets.";
+
+interface PastedSecret {
+  /** Whether it was made with the server, and so goes with it. */
+  readonly owned: boolean;
+  /** Whether the bots' part of Linear is connected beside the tools. */
+  readonly bots: "connected" | "disconnected";
+}
+
+/** The catalogue's Linear, its pasted key a secret whose read a test answers. */
+async function askWithSecret(viewer: Viewer, { owned, bots }: PastedSecret) {
+  const mounted = prepareLinearPage(viewer, {
+    state: { ...LINEAR_CONNECTED, status: bots },
+    bots: SEVERAL,
+    unnamed: { kind: "none", canChange: true },
+  });
+  const { environmentPath, harness } = mounted;
+  const name = owned ? `${SERVER_PREFIX}TOKEN` : "Linear token";
+  const kind = owned ? "mcp_credential" : "secret";
+  const pasted = pastedTokenServer(
+    declaredServer({
+      ...linearDeclaration(),
+      credential: {
+        kind: "secret",
+        secretId: SECRET_ID,
+        secretName: name,
+        owned,
+      },
+    }),
+  );
+  let removed = false;
+  harness.cloudResponses.set(`GET ${environmentPath}/mcp-servers`, () => ({
+    status: 200,
+    text: JSON.stringify({
+      servers: removed
+        ? []
+        : [
+            {
+              ...pasted,
+              credentials: {
+                ...pasted.credentials,
+                pat: { present: true, secretId: SECRET_ID },
+              },
+            },
+          ],
+    }),
+  }));
+  const secretRead = Promise.withResolvers<void>();
+  harness.cloudResponses.set(`GET ${environmentPath}/secrets`, async () => {
+    await secretRead.promise;
+    return {
+      status: 200,
+      text: JSON.stringify({
+        secrets: [{ id: SECRET_ID, name, kind, hosts: [] }],
+      }),
+    };
+  });
+  const serverPath = `${environmentPath}/mcp-servers/${SELECTED_TOOLS_SERVER_ID}`;
+  const disconnectPath = `${environmentPath}/connector-services/linear/disconnect`;
+  harness.cloudResponses.set(`DELETE ${serverPath}`, () => {
+    removed = true;
+    return { status: 200, text: JSON.stringify({ deleted: true }) };
+  });
+  harness.cloudResponses.set(`POST ${disconnectPath}`, () => ({
+    status: 200,
+    text: JSON.stringify({ status: "disconnected" }),
+  }));
+  render(mounted.page, { wrapper: harness.Wrapper });
+  await screen.findByRole("button", { name: "More for Linear" });
+  await settled(harness);
+  const start = harness.cloudRequests.length;
+  fireEvent.keyDown(screen.getByRole("button", { name: "More for Linear" }), {
+    key: "Enter",
+  });
+  fireEvent.click(
+    screen.getByRole("menuitem", {
+      name: viewer === "personal" ? "Disconnect" : "Disconnect for Acme",
+    }),
+  );
+  const question = within(
+    await screen.findByRole("dialog", {
+      name:
+        viewer === "personal"
+          ? "Disconnect Linear?"
+          : "Disconnect Linear for Acme?",
+    }),
+  );
+  return {
+    ...mounted,
+    start,
+    question,
+    serverPath,
+    disconnectPath,
+    answerSecret: () => secretRead.resolve(),
+  };
+}
+
+const ASKERS = [
+  {
+    viewer: "personal",
+    reach:
+      "Reviewer, Release notes and your other agents stop working with Linear.",
+  },
+  {
+    viewer: "team",
+    reach:
+      "Reviewer, Release notes and the team’s other agents stop working with Linear.",
+  },
+] as const;
+
+describe("Linear's Disconnect question over a secret", () => {
+  it.each(
+    ASKERS.flatMap((asker) => [
+      {
+        ...asker,
+        secret: "picked",
+        owned: false,
+        line: KEPT_LINE,
+        bots: "connected" as const,
+        removes: false,
+      },
+      {
+        ...asker,
+        secret: "made with the server",
+        owned: true,
+        line: null,
+        bots: "connected" as const,
+        removes: false,
+      },
+      {
+        ...asker,
+        secret: "picked, the bots' part off",
+        owned: false,
+        line: KEPT_LINE,
+        // Bots that are already off aren't named.
+        reach:
+          asker.viewer === "personal"
+            ? "Your agents stop working with Linear."
+            : "The team’s agents stop working with Linear.",
+        bots: "disconnected" as const,
+        removes: true,
+      },
+    ]),
+  )(
+    "$viewer, a secret $secret: waits for its read, then sends one request",
+    async ({ viewer, reach, owned, bots, line, removes }) => {
+      const mounted = await askWithSecret(viewer, { owned, bots });
+      const confirm = mounted.question.getByRole("button", {
+        name: "Disconnect",
+      });
+      expect(confirm).toHaveProperty("disabled", true);
+      fireEvent.click(confirm);
+      expect(authnWritesSince(mounted.harness, mounted.start)).toEqual([]);
+
+      mounted.answerSecret();
+
+      await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
+      expect(mounted.question.getByText(reach)).toBeTruthy();
+      expect(mounted.question.queryByRole("list")).toBeNull();
+      expect(
+        mounted.question
+          .queryAllByText(/secret/iu)
+          .map((element) => element.textContent),
+      ).toEqual(line === null ? [] : [line]);
+
+      fireEvent.click(confirm);
+
+      await settled(mounted.harness);
+      expect(authnWritesSince(mounted.harness, mounted.start)).toMatchObject([
+        removes
+          ? { method: "DELETE", path: mounted.serverPath }
+          : { method: "POST", path: mounted.disconnectPath },
       ]);
     },
   );
