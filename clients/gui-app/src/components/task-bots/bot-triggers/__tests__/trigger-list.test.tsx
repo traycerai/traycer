@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -46,6 +47,8 @@ import {
   BASE,
   BOT,
   BOT_HOST,
+  GITHUB,
+  GITHUB_ROW,
   LINEAR,
   LINEAR_DISCONNECTED,
   MAIN_ONLY,
@@ -53,6 +56,7 @@ import {
   SECOND,
   SENTRY,
   SENTRY_PROJECT_DESCRIPTOR,
+  bindingsKey,
   botComputer,
   controlDisabled,
   createServer,
@@ -398,6 +402,36 @@ describe("Trigger list remove and undo", () => {
       expect(queryClient.isFetching()).toBe(0);
     });
     expect(rowSummaries()).toEqual(inOrder);
+  });
+
+  it("keeps the triggers of a service together when one is added after Undo", async () => {
+    const { server } = createRestorableServer([MAIN_ONLY, SECOND, GITHUB_ROW]);
+    const user = userEvent.setup();
+    const queryClient = mountSection(server, {
+      ...BASE,
+      services: [LINEAR, GITHUB],
+    });
+
+    await user.click(await screen.findByTestId("bot-trigger-remove-g1"));
+    await user.click(
+      await screen.findByRole("button", { name: /^Undo: GitHub/ }),
+    );
+    await screen.findByTestId("bot-trigger-remove-g1");
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    server.state.bindings = [...server.state.bindings, THIRD];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+
+    await screen.findByText("Repo Three · Push");
+    expect(rowSummaries()).toEqual([
+      "Repo One · Push [By hand]",
+      "Repo Two · Push [By hand]",
+      "Repo Three · Push [By hand]",
+      "Repo One · Push [By hand]",
+    ]);
   });
 
   it("shows Couldn't save on that row and leaves it active when Remove is refused", async () => {

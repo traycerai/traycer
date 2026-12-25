@@ -79,6 +79,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
   const { triggers, change } = useListedTriggers(
     bot,
     eventBindings(services, controller.bindings),
+    controller.bindingsSettled,
   );
   const listening = useListeningTriggers(bot, "slack");
   const empty = triggers.length === 0 && listening.none;

@@ -142,6 +142,8 @@ export type BotTriggersController = {
   /** Whether a service lost its approval, as advertised or as it last answered. */
   readonly accessEnded: (service: BotTriggerServiceAdvertisement) => boolean;
   readonly bindings: readonly ConnectorBindingDetails[];
+  /** Whether `bindings` is what the server last answered, with no read due. */
+  readonly bindingsSettled: boolean;
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
   readonly saving: boolean;
   readonly webhookPending: boolean;
@@ -391,6 +393,7 @@ export function useBotTriggers(input: {
     accessEnded: (service) =>
       servicesForWrites([service], closed).some(({ connected }) => !connected),
     bindings: read.owned,
+    bindingsSettled: settled,
     newDrafts: read.phase === "ready" ? draft.newDrafts : {},
     saving,
     webhookPending,
