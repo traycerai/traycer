@@ -843,6 +843,7 @@ const HOST_KIND_GLYPHS: Record<
   "interview.requested": NEUTRAL_BELL,
   "feedback.drafted": NEUTRAL_BELL,
   "request.opened": NEUTRAL_BELL,
+  "bot.service": NEUTRAL_BELL,
   "workspace.operation.failed": FAILED_CHAT,
   // Only reachable for an `info` row: the severity branches above already
   // claim every `done`/`failure`/`needs_action` host-operation row, and the
@@ -888,6 +889,8 @@ const HOST_KIND_GLYPHS: Record<
   "setup.image.failed": FAILED_CHAT,
   // Waits for the reader to save it, as an invitation waits for an answer.
   "setup.proposal.sent": { icon: Package, colorClassName: INVITE_COLOR },
+  "bot.told": NEUTRAL_BELL,
+  "connector.approved": { icon: CheckCircle2, colorClassName: SUCCESS_COLOR },
   // Drawn only for a service this build has no mark for.
   "connector.request.ended": NEUTRAL_BELL,
   // Never rendered: the merged rows drop the kind.

@@ -27,5 +27,6 @@ export const NOTIFICATION_CATEGORY_BY_HOST_KIND: Readonly<
   "task.move.requested": "collaboration",
   "task.move.ended": "collaboration",
   "setup.proposal.sent": "collaboration",
+  "connector.approved": "collaboration",
   "connector.request.ended": "collaboration",
 };

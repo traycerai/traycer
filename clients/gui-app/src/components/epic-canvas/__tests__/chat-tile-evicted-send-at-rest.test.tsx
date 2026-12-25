@@ -9,11 +9,7 @@ import {
 } from "vitest";
 import { act, screen, waitFor } from "@testing-library/react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
-import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
@@ -32,11 +28,13 @@ import {
   TEAM_CREATOR_CHAT_SOURCE,
   answerHydrate,
   clickSend,
+  cloudChatSummary,
   draftOf,
   hydrates,
   mountOnThePool,
   openStream,
   pendingRows,
+  publishTeamChatArm,
   putInComposer,
   resetEvictedSendFixture,
   sendFramesOf,
@@ -160,62 +158,11 @@ vi.mock("@/hooks/chats/use-chat-hydrate-mutation", async (importActual) => {
   };
 });
 
-function cloudChatSummary(input: {
-  readonly taskId: string;
-  readonly chatId: string;
-  readonly ownerUserId: string;
-  readonly ownerHostId: string;
-  readonly creatorUserId: string | null | undefined;
-}): CloudChatSummary {
-  const summary = {
-    identity: {
-      taskId: input.taskId,
-      chatId: input.chatId,
-      ownerUserId: input.ownerUserId,
-    },
-    ownerHostId: input.ownerHostId,
-    createdAt: 1,
-    visibility:
-      input.ownerUserId === SAVED_CREATOR_USER_ID
-        ? ("private" as const)
-        : ("task" as const),
-    title: CHAT_ARTIFACT.name,
-    isTitleEditedByUser: false,
-    parentChatId: null,
-    isArchived: false,
-    runSettingsSummary: null,
-    metadataUpdatedAt: 1,
-    headSha256: null,
-    publishedAt: null,
-    throughRecordSeq: null,
-    isOwnedByViewer: input.ownerUserId === SAVED_CREATOR_USER_ID,
-  } satisfies Omit<CloudChatSummary, "creatorUserId">;
-  return input.creatorUserId === undefined
-    ? summary
-    : { ...summary, creatorUserId: input.creatorUserId };
-}
-
 const ADMITTED_PERSONAL_OWNER_ACCESS = {
   role: "owner",
   ownerUserId: SAVED_CREATOR_USER_ID,
   canAct: true,
 } as const satisfies ChatAccessFixture;
-
-function publishTeamChatArm(): PoolArmClient {
-  const client = new PoolArmClient();
-  publishEnvironmentArmScope(
-    {
-      poolHostId: poolEntry.hostId,
-      client,
-      viewerId: SAVED_CREATOR_USER_ID,
-      environmentIds: [TEAM_ENVIRONMENT_OWNER_ID],
-      environmentIdByTeamId: new Map([["team-1", TEAM_ENVIRONMENT_OWNER_ID]]),
-      supported: new Set(["environment.chats.subscribe"]),
-    },
-    false,
-  );
-  return client;
-}
 
 async function waitForCloudChatList(mounted: Mounted): Promise<void> {
   const expected = cloudChatListTestState.data;

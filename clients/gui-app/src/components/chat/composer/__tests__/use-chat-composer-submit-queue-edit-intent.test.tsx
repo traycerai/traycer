@@ -175,6 +175,7 @@ function mountSubmit(
         queueEditTargetId: props.queueEditTargetId,
         // The gate is off in this fixture: it predates the gate and asserts the
         // inline behaviour, which is what `false` preserves exactly.
+        supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => false,
       }),
     { initialProps },
@@ -392,6 +393,7 @@ describe("steering a queue edit that changes settings", () => {
         onSideChat: null,
         targetHostId: null,
         queueEditTargetId: input.queueEditTargetId,
+        supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => false,
         getQueuedSteerRestartConfirmationSupported: () =>
           input.hostConfirmsRestarts,

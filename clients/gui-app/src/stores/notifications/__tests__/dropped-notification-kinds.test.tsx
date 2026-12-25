@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
-import type { HostNotificationsCloudFeedRowV115 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV116 } from "@traycer/protocol/host/notifications/contracts";
 import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
@@ -52,8 +52,8 @@ const APPLY_FAILED_PAYLOAD = {
 const PRESENTATION = { epicTitle: "Epic", chatTitle: "Chat" } as const;
 
 function cloudRow(
-  entry: HostNotificationsCloudFeedRowV115["entry"],
-): HostNotificationsCloudFeedRowV115 {
+  entry: HostNotificationsCloudFeedRowV116["entry"],
+): HostNotificationsCloudFeedRowV116 {
   return {
     entryId: entry.id,
     originHostId: "host-cloud",

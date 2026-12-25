@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  hostNotificationCloudEntrySchemaV214,
   hostNotificationCloudEntrySchemaV215,
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
+  hostNotificationCloudEntrySchemaV216,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV115,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV116,
   visibleHostNotificationKinds,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { hostNotificationConnectorRequestEndedPayloadSchema } from "@traycer/protocol/host/notifications/payloads";
@@ -65,14 +65,14 @@ describe("connector.request.ended", () => {
   ])("says %s in team %j", (outcome, teamName, title, body) => {
     expect(
       formatHostNotificationPresentation(
-        hostNotificationCloudEntrySchemaV215.parse(
+        hostNotificationCloudEntrySchemaV216.parse(
           entry({ ...ENDED, outcome, teamName }),
         ),
       ),
     ).toEqual({ title, body });
   });
 
-  it("rides cloudFeed @1.15 only, and the frozen @1.14 schemas refuse it", () => {
+  it("rides cloudFeed @1.16 only, and the frozen @1.15 schemas refuse it", () => {
     const frame = {
       kind: "snapshot",
       hasBinaryPayload: false,
@@ -90,24 +90,24 @@ describe("connector.request.ended", () => {
       summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
     };
     expect(
-      hostNotificationsCloudFeedSubscribeServerFrameSchemaV115.safeParse(frame)
+      hostNotificationsCloudFeedSubscribeServerFrameSchemaV116.safeParse(frame)
         .success,
     ).toBe(true);
     expect(
-      hostNotificationsCloudFeedSubscribeServerFrameSchemaV114.safeParse(frame)
+      hostNotificationsCloudFeedSubscribeServerFrameSchemaV115.safeParse(frame)
         .success,
     ).toBe(false);
     expect(
-      hostNotificationCloudEntrySchemaV214.safeParse(entry(ENDED)).success,
+      hostNotificationCloudEntrySchemaV215.safeParse(entry(ENDED)).success,
     ).toBe(false);
     const surface = {
       method: "host.notifications.cloudFeed.subscribe",
     } as const;
     expect(
-      visibleHostNotificationKinds(surface, { major: 1, minor: 14 }),
+      visibleHostNotificationKinds(surface, { major: 1, minor: 15 }),
     ).not.toContain("connector.request.ended");
     expect(
-      visibleHostNotificationKinds(surface, { major: 1, minor: 15 }),
+      visibleHostNotificationKinds(surface, { major: 1, minor: 16 }),
     ).toContain("connector.request.ended");
   });
 });

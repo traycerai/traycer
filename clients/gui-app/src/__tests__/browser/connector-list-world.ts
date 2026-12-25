@@ -1,7 +1,10 @@
 import { z } from "zod";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
-import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
+import type {
+  GithubConnectorAccount,
+  GithubSignIn,
+} from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
 import type {
   EnvironmentTransportAnswer,
@@ -12,6 +15,7 @@ import { jsonEnvironmentAnswer } from "../../../__tests__/create-fake-runner-hos
 export const ENVIRONMENT_ID = "env-a";
 export const HOST_ID = "connector-list-host";
 const ENVIRONMENT_PATH = `/api/v3/environments/${ENVIRONMENT_ID}/`;
+const GITHUB_ROUTE = "connector-installs/github/";
 const GENERATION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PHASE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb";
 const HOUR = 3_600_000;
@@ -50,7 +54,7 @@ interface CustomServer {
   on: boolean;
 }
 
-/** What an attempt's request is answered with: a result, a refusal, or nothing yet. */
+/** What a request is answered with: a result, a refusal, or nothing yet. */
 export type AttemptAnswer =
   | {
       readonly kind: "result";
@@ -63,6 +67,25 @@ export type AttemptAnswer =
       readonly reason: string | null;
     }
   | { readonly kind: "none" };
+
+function unanswered(
+  answer: Exclude<AttemptAnswer, { kind: "result" }> | undefined,
+): EnvironmentTransportAnswer | Promise<EnvironmentTransportAnswer> {
+  if (answer?.kind !== "refusal") return new Promise(() => undefined);
+  return {
+    status: answer.status,
+    text: JSON.stringify({
+      statusCode: answer.status,
+      error: "refused",
+      code: answer.code,
+      ...(answer.reason !== null && { reason: answer.reason }),
+    }),
+  };
+}
+
+function githubKey(login: string | null): string {
+  return `github-${login ?? "account"}`;
+}
 
 function numbered(prefix: string, index: number): string {
   return `${prefix}-0000-4000-8000-${String(index).padStart(12, "0")}`;
@@ -104,7 +127,9 @@ export class ConnectorListWorld {
   private readonly attempts = new Map<string, string>();
   private readonly ended = new Map<string, Readonly<Record<string, unknown>>>();
   private phase = 1;
-  accounts: GithubConnectorAccount[] = [];
+  accounts: readonly GithubConnectorAccount[] = [];
+  /** The viewer's own GitHub user. Null for a server that doesn't tell it. */
+  signIn: GithubSignIn | null = null;
   countsBots = true;
   /** Whether one browser trip can collect a service's two approvals. */
   oneTrip = true;
@@ -148,7 +173,11 @@ export class ConnectorListWorld {
     this.customs.push(server);
   }
 
-  /** Answers every later request of this kind, until told otherwise. */
+  /**
+   * Answers every later request of this kind, until told otherwise. A step of
+   * an attempt goes by its own name, GitHub's requests by what follows
+   * `connector-installs/github/`.
+   */
   answer(operation: string, answer: AttemptAnswer): void {
     this.answers.set(operation, answer);
   }
@@ -204,8 +233,15 @@ export class ConnectorListWorld {
     const route = pathname.slice(ENVIRONMENT_PATH.length);
     if (route.startsWith("connector-returns/"))
       return this.respondToReturn(route.split("/").slice(1), request);
+    if (request.method !== "GET")
+      this.requests.push(`${request.method} ${route}`);
+    if (route.startsWith(GITHUB_ROUTE)) {
+      const answer = this.answers.get(route.slice(GITHUB_ROUTE.length));
+      return answer?.kind === "result"
+        ? jsonEnvironmentAnswer(answer.result)
+        : unanswered(answer);
+    }
     if (request.method === "GET") return this.read(route);
-    this.requests.push(`${request.method} ${route}`);
     if (route === "mcp-servers") return this.saveServer(request.body);
     if (route === "items/mcp_server")
       return jsonEnvironmentAnswer({
@@ -260,6 +296,7 @@ export class ConnectorListWorld {
             ...this.customs.map((server, index) =>
               this.customServer(server, index),
             ),
+            ...this.accounts.flatMap((account) => this.githubServer(account)),
           ],
         });
       case "items":
@@ -274,6 +311,11 @@ export class ConnectorListWorld {
               server.on
                 ? [this.item(server.name, numbered("44444444", index + 1))]
                 : [],
+            ),
+            ...this.accounts.flatMap(({ accountLogin, toolsServerId }) =>
+              toolsServerId === null
+                ? []
+                : [this.item(githubKey(accountLogin), toolsServerId)],
             ),
           ],
         });
@@ -334,7 +376,8 @@ export class ConnectorListWorld {
       actionSnapshot: { tools: null, install: null },
       github: {
         selectionVersion: "5".repeat(64),
-        personLinked: false,
+        personLinked: this.signIn?.status === "linked",
+        ...(this.signIn !== null && { signIn: this.signIn }),
         accounts,
       },
     };
@@ -441,6 +484,34 @@ export class ConnectorListWorld {
     };
   }
 
+  /** The tools of an account that has them, as Connect saves them. */
+  private githubServer(account: GithubConnectorAccount) {
+    const { accountLogin, toolsServerId } = account;
+    if (toolsServerId === null) return [];
+    const server = {
+      name: githubKey(accountLogin),
+      url: "https://api.githubcopilot.com/mcp/",
+      command: null,
+      args: [],
+      authType: "PAT" as const,
+      signedIn: true,
+      on: true,
+    };
+    return [
+      {
+        ...this.customServer(server, 0),
+        id: toolsServerId,
+        managedGithub: {
+          linkId: account.linkId,
+          ownershipGeneration: account.ownershipGeneration,
+          revision: account.revision,
+          nativeKey: server.name,
+          accountLogin: accountLogin ?? "github",
+        },
+      },
+    ];
+  }
+
   private item(key: string, serverId: string) {
     return {
       kind: "mcp_server",
@@ -478,17 +549,8 @@ export class ConnectorListWorld {
       });
     }
     const answer = this.answers.get(operation);
-    if (answer?.kind === "none") return new Promise(() => undefined);
-    if (answer?.kind === "refusal")
-      return {
-        status: answer.status,
-        text: JSON.stringify({
-          statusCode: answer.status,
-          error: "refused",
-          code: answer.code,
-          ...(answer.reason !== null && { reason: answer.reason }),
-        }),
-      };
+    if (answer !== undefined && answer.kind !== "result")
+      return unanswered(answer);
     if (operation === "relaunch") this.phase += 1;
     return jsonEnvironmentAnswer({
       attemptId,

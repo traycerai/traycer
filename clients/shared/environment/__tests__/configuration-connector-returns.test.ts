@@ -483,10 +483,11 @@ describe("connector return recovery requests", () => {
         { cloudId: "cloud", name: "Site", url: "https://site.atlassian.net" },
       ],
     };
-    const githubChoice = {
-      kind: "choose-github",
-      candidates: [],
-      allowAnother: true,
+    const githubSwitch = {
+      kind: "github-switch",
+      from: "octocat",
+      to: "hubot",
+      loss: { accounts: [], partial: [], requests: [], recognition: true },
     };
     const noStamps = { tools: null, install: null };
     const negativeCases = [
@@ -504,7 +505,12 @@ describe("connector return recovery requests", () => {
         result: { kind: "preview", workspaceLabel: "Team" },
       },
       { provider: "linear", operation: "status", result: site },
-      { provider: "linear", operation: "status", result: githubChoice },
+      {
+        provider: "linear",
+        operation: "status",
+        result: { kind: "github-accounts" },
+      },
+      { provider: "linear", operation: "status", result: githubSwitch },
       { provider: "linear", operation: "status", result: { kind: "linked" } },
       {
         provider: "github",
@@ -914,7 +920,7 @@ describe("GitHub connector return requests", () => {
     await chooseConnectorReturn(cloud, githubTarget, {
       verifier: PROOF,
       phaseId: PHASE_ID,
-      choice: { kind: "github-another" },
+      choice: { kind: "github-switch" },
     });
     await relaunchConnectorReturn(cloud, githubTarget, {
       verifier: PROOF,
@@ -932,8 +938,14 @@ describe("GitHub connector return requests", () => {
     ]);
     expect(headerByOperation).toEqual([
       ["capabilities", undefined],
-      ["prepare", `github-connect,${CONNECTOR_RETRY_LINK_CAPABILITY}`],
-      ["start", `github-connect,${CONNECTOR_RETRY_LINK_CAPABILITY}`],
+      [
+        "prepare",
+        `github-connect,github-account-list,${CONNECTOR_RETRY_LINK_CAPABILITY}`,
+      ],
+      [
+        "start",
+        `github-connect,github-account-list,${CONNECTOR_RETRY_LINK_CAPABILITY}`,
+      ],
       ["status", undefined],
       ["cancel", undefined],
       ["redeem", undefined],
@@ -1099,43 +1111,35 @@ describe("GitHub connector return requests", () => {
     expect(requests).toHaveLength(2);
   });
 
-  it("accepts a choose-github answer only for GitHub and keeps the picker's own fields", async () => {
-    const choice = {
-      kind: "choose-github",
-      candidates: [
-        {
-          installationId: "42",
-          accountLogin: "traycerai",
-          accountType: "Organization",
-          token: "private",
-        },
-      ],
-      allowAnother: true,
-      future: true,
+  it("reads a GitHub user's account list and switch question, dropping what it doesn't know", async () => {
+    const loss = {
+      accounts: ["octo-org"],
+      partial: [{ accountLogin: "octocat", lost: 1, total: 3 }],
+      requests: [],
+      recognition: true,
     };
-    const github = fakeCloud(() => envelope(choice, PHASE_ID));
-    const answer = await redeemConnectorReturn(github.cloud, githubTarget, {
-      verifier: PROOF,
-      proof: { kind: "receipt", receipt: PROOF },
-    });
-    expect(answer.result).toEqual({
-      kind: "choose-github",
-      candidates: [
+    for (const [result, read] of [
+      [{ kind: "github-accounts", future: true }, { kind: "github-accounts" }],
+      [
         {
-          installationId: "42",
-          accountLogin: "traycerai",
-          accountType: "Organization",
+          kind: "github-switch",
+          from: "octocat",
+          to: "hubot",
+          loss: {
+            ...loss,
+            partial: [{ ...loss.partial[0], token: "private" }],
+          },
         },
+        { kind: "github-switch", from: "octocat", to: "hubot", loss },
       ],
-      allowAnother: true,
-    });
-    const linear = fakeCloud(() => envelope(choice, PHASE_ID));
-    await expect(
-      redeemConnectorReturn(linear.cloud, target, {
+    ] as const) {
+      const { cloud } = fakeCloud(() => envelope(result, PHASE_ID));
+      const answer = await redeemConnectorReturn(cloud, githubTarget, {
         verifier: PROOF,
         proof: { kind: "receipt", receipt: PROOF },
-      }),
-    ).rejects.toMatchObject({ kind: "unavailable" });
+      });
+      expect(answer.result).toEqual(read);
+    }
   });
 
   it("allows only a GitHub choice on a GitHub attempt, never a Jira one", async () => {
@@ -1156,7 +1160,7 @@ describe("GitHub connector return requests", () => {
         {
           verifier: PROOF,
           phaseId: PHASE_ID,
-          choice: { kind: "github", installationId: "42" },
+          choice: { kind: "github-switch" },
         },
       ),
     ).rejects.toMatchObject({ kind: "invalid" });

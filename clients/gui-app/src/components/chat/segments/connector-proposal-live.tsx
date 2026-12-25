@@ -714,7 +714,9 @@ function LiveCard(
     return {
       continuation: renderedRead,
       row,
-      githubConnected: setGithub,
+      githubConnected: (choice) => {
+        if (lifetime()) setGithub(choice);
+      },
       connect,
       current: () => renderedRead.accessCurrent() && lifetime(),
       lifetime,

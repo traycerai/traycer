@@ -11,7 +11,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
-import type { HostNotificationsCloudFeedRowV115 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV116 } from "@traycer/protocol/host/notifications/contracts";
 import { NotificationFocusBridge } from "@/components/layout/bridges/notification-focus-bridge";
 import { NotificationsPopover } from "@/components/notifications/notifications-popover";
 import { Toaster } from "@/components/ui/sonner";
@@ -91,7 +91,7 @@ const CONFIGURATIONS: readonly Configuration[] = [
   },
 ];
 
-function endedRow(teamName: string | null): HostNotificationsCloudFeedRowV115 {
+function endedRow(teamName: string | null): HostNotificationsCloudFeedRowV116 {
   return {
     entryId: ENTRY_ID,
     originHostId: "00000000-0000-0000-0000-000000000000",

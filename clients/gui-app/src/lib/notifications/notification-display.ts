@@ -36,8 +36,8 @@ import {
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type {
   HostNotificationChatSender,
-  HostNotificationCloudEntryV215,
-  HostNotificationsCloudFeedRowV115,
+  HostNotificationCloudEntryV216,
+  HostNotificationsCloudFeedRowV116,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   acceptedNotificationEntity,
@@ -141,13 +141,13 @@ export function resetNotificationFeedDisplayReceiptsForTests(): void {
 }
 
 export function isResolvedRequestOpenedEntry(
-  entry: HostNotificationCloudEntryV215,
+  entry: HostNotificationCloudEntryV216,
 ): boolean {
   return entry.kind === "request.opened" && entry.resolvedAt !== null;
 }
 
 export function requestOpenedIdOfEntry(
-  entry: HostNotificationCloudEntryV215,
+  entry: HostNotificationCloudEntryV216,
 ): string | null {
   if (entry.kind !== "request.opened") return null;
   const sourceRef = nonEmptyId(entry.sourceRef);
@@ -277,7 +277,7 @@ function requestIdentityFromRow(
 }
 
 function requestIdentityFromHostEntry(
-  entry: HostNotificationCloudEntryV215,
+  entry: HostNotificationCloudEntryV216,
   originHostId: string | null,
 ): RequestNotificationIdentity | null {
   if (entry.kind !== "request.opened") return null;
@@ -289,7 +289,7 @@ function requestIdentityFromHostEntry(
 }
 
 function requestIdentityFromCloudRow(
-  row: HostNotificationsCloudFeedRowV115,
+  row: HostNotificationsCloudFeedRowV116,
 ): RequestNotificationIdentity | null {
   if (row.entry.kind !== "request.opened") return null;
   // Use the unique occurrence id (`row.entryId`), never `row.coalesceKey`
@@ -452,7 +452,7 @@ function singleRelayedRequestOpenedIdentity(
 function feedOccurrenceKey(
   originHostId: string | null,
   coalesceKey: string,
-  entry: HostNotificationCloudEntryV215,
+  entry: HostNotificationCloudEntryV216,
 ): string {
   const payload =
     entry.kind === "agent.stopped" && entry.outcome !== "errored"
@@ -999,7 +999,7 @@ function activationRoute(
 
 /** Keep host batching while sharing occurrence receipts with cloud arrivals. */
 export async function displayHostChannelEmission(
-  entries: ReadonlyArray<HostNotificationCloudEntryV215>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV216>,
   target: NotificationDisplayTarget,
   originHostId: string | null,
 ): Promise<void> {
@@ -1008,7 +1008,7 @@ export async function displayHostChannelEmission(
   const rows: MergedNotificationRow[] = [];
   const kept: {
     readonly key: string;
-    readonly entry: HostNotificationCloudEntryV215;
+    readonly entry: HostNotificationCloudEntryV216;
     readonly requestIdentity: RequestNotificationIdentity | null;
   }[] = [];
   for (const entry of entries) {
@@ -1079,7 +1079,7 @@ function settledAsRefused(
 
 /** Cloud copies use the origin's semantic key, never their replica row id. */
 export async function displayCloudSnapshotArrivals(
-  entries: ReadonlyArray<HostNotificationsCloudFeedRowV115>,
+  entries: ReadonlyArray<HostNotificationsCloudFeedRowV116>,
   target: NotificationDisplayTarget,
 ): Promise<void> {
   const focused = readFocusedHostNotificationPresence();
@@ -1157,7 +1157,7 @@ function feedOccurrenceDisplay({
   readonly userId: string | null;
   readonly originHostId: string | null;
   readonly feedSource: "host" | "cloud";
-  readonly entry: HostNotificationCloudEntryV215;
+  readonly entry: HostNotificationCloudEntryV216;
 }): NotificationFeedOccurrence {
   const content = buildNotificationToastContent([row]);
   return {

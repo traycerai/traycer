@@ -1,4 +1,4 @@
-import type { HostNotificationsCloudFeedRowV115 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV116 } from "@traycer/protocol/host/notifications/contracts";
 import { rowFromCloudFeedRow } from "@/stores/notifications/merged-notifications";
 
 interface SetupOriginChat {
@@ -12,7 +12,7 @@ interface SetupOriginChat {
 export function setupImageFailedFeedRow(
   origin: SetupOriginChat | null,
   epicTitle: string | null,
-): HostNotificationsCloudFeedRowV115 {
+): HostNotificationsCloudFeedRowV116 {
   return {
     entryId: "setup-failed-1",
     originHostId: "00000000-0000-0000-0000-000000000000",

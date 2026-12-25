@@ -2,9 +2,7 @@ import { useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
-import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -18,29 +16,16 @@ import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import type { McpListData } from "@/hooks/providers/native-response-map";
 import { useProvidersMcpList } from "@/hooks/providers/use-providers-mcp-list-query";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
-import { useWriteSlot } from "@/hooks/use-write-slot";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
-import {
-  providerDisplayName,
-  providerIdToGuiHarnessId,
-} from "@/lib/provider-ordering";
-import {
-  useCanEditConfigurationNow,
-  useConfigurationSource,
-} from "./configuration-source";
+import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
+import { useConfigurationSource } from "./configuration-source";
 import {
   configurationWriteIssue,
   type ConfigurationWriteIssue,
 } from "./configuration-write-issue";
-import { connectorDisplayName } from "./connector-list-model";
 import { ConnectorLine } from "./connector-list-row";
-import {
-  mcpItemValue,
-  providersUsing,
-  type McpToolToggles,
-} from "./mcp-servers-model";
-import { TeamReadFailed } from "./team-read-failed";
+import { mcpItemValue, providersUsing } from "./mcp-servers-model";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 
 type ToolListQuery = UseQueryResult<McpListData, HostRpcError>;
@@ -535,184 +520,4 @@ function togglesFromDraft(
     }
   }
   return toggles;
-}
-
-/**
- * A GitHub account's tools, a switch per agent and per tool, each saved at
- * once. The only fields it edits are `toolToggles` and `offFor`.
- */
-export function GithubToolsPanel(props: {
-  readonly server: ConfigurationConnectorServer;
-  readonly providers: readonly ProviderId[];
-  readonly canEdit: boolean;
-  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
-  readonly onClose: () => void;
-}): ReactNode {
-  const { server, providers, onIssue } = props;
-  const source = useConfigurationSource();
-  const { putItem } = useConfigurationMcpServerMutations();
-  const slot = useWriteSlot<string>();
-  const mayEdit = useCanEditConfigurationNow();
-  const { item, managedGithub } = server;
-  if (!item || !managedGithub) return null;
-  const canEdit = props.canEdit && slot.holder === null;
-  const disabledProviders = new Set(item.offFor);
-  const save = (
-    control: string,
-    toggles: McpToolToggles,
-    offFor: readonly string[],
-  ) => {
-    if (!canEdit || !mayEdit() || source.kind !== "pool") return;
-    const release = slot.take(control);
-    if (!release) return;
-    void putItem
-      .mutateAsync({
-        environmentId: source.environmentId,
-        kind: "mcp_server",
-        key: item.key,
-        os: null,
-        value: mcpItemValue(server, toggles, offFor),
-        revision: item.revision,
-        from: null,
-      })
-      .then((result) => {
-        if (mayEdit()) onIssue(configurationWriteIssue(result));
-      })
-      .catch(() => undefined)
-      .finally(release);
-  };
-  return (
-    <ToolsPanelFrame count={null} actions={null} onClose={props.onClose}>
-      {providers.map((providerId) => {
-        const harness = providerIdToGuiHarnessId(providerId);
-        const enabled = !disabledProviders.has(harness);
-        const label = providerDisplayName(providerId);
-        return (
-          <div key={providerId} className="flex flex-col gap-2">
-            <div className="flex items-center justify-between text-ui-xs">
-              <span className="inline-flex items-center gap-1">
-                {label}
-                {slot.holder === providerId ? <MutedAgentSpinner /> : null}
-              </span>
-              <Switch
-                checked={enabled}
-                aria-label={GITHUB_ACCOUNT_COPY.toolsSwitch(
-                  managedGithub.accountLogin,
-                  label,
-                )}
-                disabled={!canEdit}
-                onCheckedChange={(next) => {
-                  if (next === enabled) return;
-                  save(
-                    providerId,
-                    item.toolToggles,
-                    next
-                      ? item.offFor.filter((id) => id !== harness)
-                      : [...item.offFor, harness],
-                  );
-                }}
-              />
-            </div>
-            {enabled ? (
-              <TeamViewingHostBinding unavailable={null}>
-                <McpServerTools
-                  server={server}
-                  providerId={providerId}
-                  pending={slot.holder}
-                  saveToggles={save}
-                  canEdit={canEdit}
-                />
-              </TeamViewingHostBinding>
-            ) : null}
-          </div>
-        );
-      })}
-    </ToolsPanelFrame>
-  );
-}
-
-/**
- * One provider's tools of a server, each with its switch, as the viewing host
- * reports them. A tool's switch writes the server's item.
- */
-function McpServerTools(props: {
-  readonly server: EnvironmentMcpServer;
-  readonly providerId: ProviderId;
-  readonly canEdit: boolean;
-  readonly pending: string | null;
-  readonly saveToggles: (
-    control: string,
-    toggles: McpToolToggles,
-    offFor: readonly string[],
-  ) => void;
-}): ReactNode {
-  const source = useConfigurationSource();
-  const item = props.server.item;
-  const hostId = useAddressableHostId();
-  const listEnabled = item !== null && props.providerId !== "antigravity";
-  const list = useProvidersMcpList({
-    providerId: props.providerId,
-    scope: "global",
-    workspaceRoot: null,
-    enabled: listEnabled,
-    pollWhilePending: false,
-  });
-  if (item === null) return null;
-  const harness = providerIdToGuiHarnessId(props.providerId);
-  const reported = list.data?.servers.find((row) => row.name === item.key);
-  const tools = reported?.tools ?? [];
-  const label = providerDisplayName(props.providerId);
-  return (
-    <div className="flex flex-col gap-2">
-      {listEnabled && list.isPending ? <MutedAgentSpinner /> : null}
-      {/* The tools are the host's read, not the page's: say where it is. */}
-      {list.isError && !list.isFetching ? (
-        <TeamReadFailed
-          message={`Couldn't read ${label}'s tools for this server.`}
-          onRetry={() => retryToolRead(list, hostId)}
-        />
-      ) : null}
-      {list.data !== undefined && reported === undefined ? (
-        <p role="status" className="text-ui-xs text-muted-foreground">
-          {`${label} hasn't listed this server's tools yet.`}
-        </p>
-      ) : null}
-      {tools.map((tool) => {
-        const control = `${props.providerId}:${tool.name}`;
-        const enabled = item.toolToggles[harness]?.[tool.name] ?? tool.enabled;
-        return (
-          <div
-            key={tool.name}
-            className="flex items-center justify-between gap-3"
-          >
-            <span className="min-w-0 wrap-anywhere text-ui-sm">
-              {tool.name}
-              {props.pending === control ? <MutedAgentSpinner /> : null}
-            </span>
-            <Switch
-              aria-label={`${connectorDisplayName(props.server)} ${label} ${tool.name}`}
-              checked={enabled}
-              disabled={!props.canEdit}
-              onCheckedChange={(next) => {
-                if (
-                  source.kind !== "pool" ||
-                  !props.canEdit ||
-                  next === enabled
-                )
-                  return;
-                const toggles = {
-                  ...item.toolToggles,
-                  [harness]: {
-                    ...item.toolToggles[harness],
-                    [tool.name]: next,
-                  },
-                };
-                props.saveToggles(control, toggles, item.offFor);
-              }}
-            />
-          </div>
-        );
-      })}
-    </div>
-  );
 }

@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import {
+  chatServiceAnswerReaderSchema,
+  chatServicesOf,
+  chatServicesResponseReaderSchema,
+  type ChatService,
+} from "@traycer/protocol/environment/connector-chat-services";
+
+const SERVICE: ChatService = {
+  provider: "slack",
+  account: "Acme",
+  reconnect: false,
+  whoCanConnect: null,
+  organisationWide: false,
+  waiting: {
+    for: "workspace",
+    turnedDown: false,
+    finishUrl: "https://slack.com/finish",
+  },
+  permissions: null,
+  pausedSince: null,
+  removed: false,
+  requestText: "Please approve Traycer.",
+  channels: 2,
+  threads: 1,
+  everything: ["#eng"],
+};
+
+const BOT = { botOwnerKey: "owner-1", botChatId: "chat-1" };
+
+describe("reading a bot's chat services", () => {
+  it("drops the fields it does not know", () => {
+    const answer = {
+      later: 1,
+      bots: [
+        {
+          ...BOT,
+          later: 1,
+          services: [
+            {
+              ...SERVICE,
+              later: 1,
+              waiting: { ...SERVICE.waiting, later: 1 },
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(chatServicesResponseReaderSchema.parse(answer)).toEqual({
+      bots: [{ ...BOT, services: [SERVICE] }],
+    });
+  });
+
+  it("leaves out a service it cannot read, and keeps the bot and its others", () => {
+    const unreadable = { ...SERVICE, permissions: "expired" };
+    const other = { ...BOT, botChatId: "chat-2" };
+
+    expect(
+      chatServicesResponseReaderSchema.parse({
+        bots: [
+          { ...BOT, services: [unreadable, SERVICE] },
+          { ...other, services: [unreadable] },
+        ],
+      }),
+    ).toEqual({
+      bots: [
+        { ...BOT, services: [SERVICE] },
+        { ...other, services: [] },
+      ],
+    });
+  });
+
+  it("keeps a service that hears everything in a place without a name", () => {
+    const services = [{ ...SERVICE, everything: [""] }];
+
+    expect(
+      chatServicesResponseReaderSchema.parse({ bots: [{ ...BOT, services }] }),
+    ).toEqual({ bots: [{ ...BOT, services }] });
+  });
+
+  it("reads a name that is no string as no name, and keeps the others", () => {
+    const [bot] = chatServicesResponseReaderSchema.parse({
+      bots: [{ ...BOT, services: [{ ...SERVICE, everything: [7, "#eng"] }] }],
+    }).bots;
+
+    expect(bot.services).toEqual([{ ...SERVICE, everything: ["", "#eng"] }]);
+  });
+
+  it("refuses a finishUrl that is not https", () => {
+    const answer = {
+      service: {
+        ...SERVICE,
+        waiting: {
+          ...SERVICE.waiting,
+          finishUrl: "http://slack.com/finish",
+        },
+      },
+      openUrl: null,
+    };
+
+    expect(chatServiceAnswerReaderSchema.safeParse(answer).success).toBe(false);
+  });
+});
+
+describe("chatServicesOf", () => {
+  const bots = [
+    { ...BOT, services: [SERVICE] },
+    {
+      ...BOT,
+      botOwnerKey: "owner-2",
+      services: [{ ...SERVICE, account: "Globex" }],
+    },
+  ];
+
+  it("tells two bots with one chat id apart by their owner", () => {
+    expect(
+      chatServicesOf(bots, {
+        ...BOT,
+        taskId: "task-1",
+        botOwnerKey: "owner-2",
+      }),
+    ).toEqual(bots[1].services);
+  });
+
+  it("gives no service for a bot the answer does not name", () => {
+    expect(
+      chatServicesOf(bots, { ...BOT, taskId: "task-1", botChatId: "chat-9" }),
+    ).toEqual([]);
+  });
+});

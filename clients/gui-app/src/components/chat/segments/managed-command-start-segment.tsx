@@ -24,6 +24,7 @@ import {
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { LiveElapsed } from "./segment-elapsed";
 import { SegmentCard, SegmentCardHeaderActionCell } from "./segment-card";
+import { ManagedCommandName } from "./managed-command-name";
 import { ManagedCommandPanel } from "./managed-command-panel";
 import { useManagedCommandOpen } from "./use-managed-command-open";
 import { SegmentRow } from "./segment-row";
@@ -261,9 +262,11 @@ export function ManagedCommandStartSegment(
           on a card about what the agent ran, and the output window's details
           popover carries the effective cwd for anyone who needs it. The block
           still stamps it, so a later restart card can say "cwd changed". */}
-      <span className="min-w-0 flex-1 truncate text-ui-sm text-foreground/85">
-        {managedCommandTitle({ description, monitoring })}
-      </span>
+      <ManagedCommandName
+        title={managedCommandTitle({ description, monitoring })}
+        description={description}
+        findUnitId={props.headerFindUnitId}
+      />
       <ManagedCommandHostPill
         shellHostId={shellHostId}
         chatHostId={chatHostId}
@@ -322,7 +325,7 @@ export function ManagedCommandStartSegment(
         tone="default"
         stickyHeader
         expandable={command !== null}
-        headerFindUnitId={props.headerFindUnitId}
+        headerFindUnitId={null}
         bodyFindUnitId={null}
         className={undefined}
         footer={null}
@@ -346,7 +349,7 @@ export function ManagedCommandStartSegment(
       headerPosition="normal"
       bodyOverflow="hidden"
       expandable={command !== null}
-      headerFindUnitId={props.headerFindUnitId}
+      headerFindUnitId={null}
       bodyFindUnitId={null}
       className={undefined}
     />

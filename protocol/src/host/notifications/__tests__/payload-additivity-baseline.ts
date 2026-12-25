@@ -1139,6 +1139,31 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
       "requestKind",
     ],
   },
+  bot_service: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "bot_service" },
+      epicId: { type: "string", minLength: 1 },
+      chatId: { type: "string", minLength: 1 },
+      chatTitle: { type: "string" },
+      taskTitle: { type: "string" },
+      service: { type: "string", minLength: 1 },
+      cause: { type: "string", enum: ["credits", "sign_in"] },
+      account: { anyOf: [{ type: "string" }, { type: "null" }] },
+      providerId: { type: "string" },
+      profileId: { type: "string" },
+    },
+    required: [
+      "kind",
+      "epicId",
+      "chatId",
+      "chatTitle",
+      "taskTitle",
+      "service",
+      "cause",
+      "account",
+    ],
+  },
   readonly_access_retired: {
     type: "anyOf",
     variants: [
@@ -1528,6 +1553,31 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
       "actorName",
       "repositories",
     ],
+  },
+  bot_told: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "bot_told" },
+      epicId: { type: "string", minLength: 1 },
+      chatId: { type: "string", minLength: 1 },
+      messageId: { type: "string", minLength: 1 },
+      blockId: { type: "string", minLength: 1 },
+      title: { type: "string", minLength: 1 },
+      message: { type: "string", minLength: 1 },
+      sender: {},
+    },
+    required: ["kind", "epicId", "chatId", "messageId", "title", "message"],
+  },
+  connector_approved: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "connector_approved" },
+      environmentId: { type: "string", minLength: 1 },
+      catalogueId: { type: "string", minLength: 1 },
+      title: { type: "string", minLength: 1 },
+      message: { type: "string", minLength: 1 },
+    },
+    required: ["kind", "environmentId", "catalogueId", "title", "message"],
   },
   connector_request_ended: {
     type: "object",
