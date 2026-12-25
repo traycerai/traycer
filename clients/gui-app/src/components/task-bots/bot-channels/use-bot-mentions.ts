@@ -308,7 +308,6 @@ export function useBotMentions(
     unread,
     pending,
     live,
-    // Someone who can't edit the bot is always answered not found.
   } = useMentionReads(bot, canEdit);
   const editable = canEdit && viewer.ready && !failed && !pending;
   const ready = useLiveFlag(editable);

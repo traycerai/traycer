@@ -786,6 +786,21 @@ describe("<ArchiveBotDialog /> with no window", () => {
     expectNoWindow();
   });
 
+  it("toasts that a Telegram bot stays in Telegram, once archived", async () => {
+    const { onArchived } = mountArchive(
+      createRulesServer(TELEGRAM_IN_USE),
+      [],
+      pressedAt(Date.now()),
+    );
+    expect(
+      await screen.findByText(
+        "@release_notes_bot stays in your Telegram until you delete it there.",
+      ),
+    ).not.toBeNull();
+    expect(onArchived).toHaveBeenCalledTimes(1);
+    expectNoWindow();
+  });
+
   it("toasts why an archive failed and closes, removing nothing", async () => {
     refused = new Set([BOT_ID]);
     const { server, onArchived, onOpenChange } = mountArchive(

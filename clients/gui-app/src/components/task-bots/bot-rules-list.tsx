@@ -9,7 +9,7 @@ import { RemovedItemWords } from "@/components/task-bots/removed-item-words";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import type { BotRulesListChoice } from "@/hooks/bot-connectors/use-bot-rules-list-choice";
-import { countOf } from "@/lib/task-bots/bot-rules-copy";
+import { countOf, staysInTelegram } from "@/lib/task-bots/bot-rules-copy";
 
 /** The threads and workers that go with the bot; nothing where it has none. */
 export function BotGroupLine(props: {
@@ -49,13 +49,11 @@ export function BotRulesList(props: {
       <span className="font-medium">Removed for good</span>
       <RemovedGroup bot={bot} title="Channels" items={channels} />
       <RemovedGroup bot={bot} title="Triggers" items={triggers} />
-      {rules.map(({ stays }) =>
-        stays === undefined ? null : (
-          <p key={stays} className="wrap-anywhere text-muted-foreground">
-            {`@${stays} stays in your Telegram until you delete it there.`}
-          </p>
-        ),
-      )}
+      {staysInTelegram(rules).map((line) => (
+        <p key={line} className="wrap-anywhere text-muted-foreground">
+          {line}
+        </p>
+      ))}
     </div>
   );
 }
