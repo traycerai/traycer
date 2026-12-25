@@ -3324,6 +3324,29 @@ describe("a tab's modal canvas", () => {
     expect(requireCanvas(tabId)).toBe(canvas);
   });
 
+  it("has its terminal renamed without replacing the tabs' canvases", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-modal-rename", "Modal");
+    store.openTileInTab(tabId, SPEC_A);
+    openInModal(tabId, {
+      id: "terminal-modal",
+      instanceId: "inst-terminal-modal",
+      type: "terminal",
+      name: "shell",
+      hostId: TEST_HOST_ID,
+      titleSource: "default",
+      cwd: "/repo",
+    });
+    const canvases = useEpicCanvasStore.getState().canvasByTabId;
+
+    useEpicCanvasStore
+      .getState()
+      .updateTerminalNameSnapshots(TEST_HOST_ID, "terminal-modal", "build");
+
+    expect(shownInModal(tabId).tile.name).toBe("build");
+    expect(useEpicCanvasStore.getState().canvasByTabId).toBe(canvases);
+  });
+
   it.each([
     [
       "discardTabState",

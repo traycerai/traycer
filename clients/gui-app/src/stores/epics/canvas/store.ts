@@ -1701,6 +1701,46 @@ function updateTabTiles(
   return onCanvas === state ? inModal : { ...onCanvas, ...inModal };
 }
 
+/** `updater` applied to every tile of every tab, in their modals too. */
+function updateEveryTabTiles(
+  state: EpicCanvasStore,
+  updater: (canvas: EpicCanvasState) => EpicCanvasState,
+): Pick<EpicCanvasStore, "canvasByTabId" | "modalCanvasByTabId"> {
+  const inModals = updateCanvases(state.modalCanvasByTabId, updater);
+  const emptied = Object.keys(inModals).filter(
+    (tabId) => tileModalView(inModals[tabId]) === null,
+  );
+  return {
+    canvasByTabId: updateCanvases(state.canvasByTabId, updater),
+    modalCanvasByTabId: withoutCanvasByTabIds(inModals, new Set(emptied)),
+  };
+}
+
+/** `canvases` with `updater` applied to each, or itself when none changed. */
+function updateCanvases(
+  canvases: EpicCanvasStore["canvasByTabId"],
+  updater: (canvas: EpicCanvasState) => EpicCanvasState,
+): EpicCanvasStore["canvasByTabId"] {
+  const entries = Object.entries(canvases).map(
+    ([tabId, canvas]) =>
+      [tabId, canvas === undefined ? canvas : updater(canvas)] as const,
+  );
+  return entries.every(([tabId, canvas]) => canvas === canvases[tabId])
+    ? canvases
+    : Object.fromEntries(entries);
+}
+
+/** Whether `canvases` are the ones `state` holds already. */
+function holdsCanvases(
+  state: EpicCanvasStore,
+  canvases: Pick<EpicCanvasStore, "canvasByTabId" | "modalCanvasByTabId">,
+): boolean {
+  return (
+    canvases.canvasByTabId === state.canvasByTabId &&
+    canvases.modalCanvasByTabId === state.modalCanvasByTabId
+  );
+}
+
 /** Whether `paneId` is the pane of the tab's modal, not one of its canvas. */
 function isModalPane(
   state: EpicCanvasStore,
@@ -3297,26 +3337,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         rebindPendingBrowserTile: (requestId, opened) => {
           let rebound = false;
           set((state) => {
-            const rebind = (
-              canvases: EpicCanvasStore["canvasByTabId"],
-            ): EpicCanvasStore["canvasByTabId"] => {
-              const nextCanvases = { ...canvases };
-              for (const [tabId, canvas] of Object.entries(canvases)) {
-                if (canvas === undefined) continue;
-                const next = rebindPendingBrowserTile(
-                  canvas,
-                  requestId,
-                  opened,
-                );
-                if (next === canvas) continue;
-                nextCanvases[tabId] = next;
-                rebound = true;
-              }
-              return nextCanvases;
-            };
-            const canvasByTabId = rebind(state.canvasByTabId);
-            const modalCanvasByTabId = rebind(state.modalCanvasByTabId);
-            return rebound ? { canvasByTabId, modalCanvasByTabId } : state;
+            const canvases = updateEveryTabTiles(state, (canvas) =>
+              rebindPendingBrowserTile(canvas, requestId, opened),
+            );
+            rebound = !holdsCanvases(state, canvases);
+            return rebound ? canvases : state;
           });
           return rebound;
         },
@@ -4166,45 +4191,19 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const trimmed = name.trim();
           if (trimmed.length === 0) return;
           set((state) => {
-            const entries = Object.entries(state.canvasByTabId).map(
-              ([tabId, canvas]) =>
-                [
-                  tabId,
-                  canvas === undefined
-                    ? canvas
-                    : renameTerminalTiles(canvas, hostId, sessionId, trimmed),
-                ] as const,
+            const canvases = updateEveryTabTiles(state, (canvas) =>
+              renameTerminalTiles(canvas, hostId, sessionId, trimmed),
             );
-            if (
-              entries.every(
-                ([tabId, canvas]) => canvas === state.canvasByTabId[tabId],
-              )
-            ) {
-              return state;
-            }
-            return { canvasByTabId: Object.fromEntries(entries) };
+            return holdsCanvases(state, canvases) ? state : canvases;
           });
         },
 
         adoptHostTerminalProjection: (hostId, terminal) => {
           set((state) => {
-            const entries = Object.entries(state.canvasByTabId).map(
-              ([tabId, canvas]) =>
-                [
-                  tabId,
-                  canvas === undefined
-                    ? canvas
-                    : adoptHostTerminalProjection(canvas, hostId, terminal),
-                ] as const,
+            const canvases = updateEveryTabTiles(state, (canvas) =>
+              adoptHostTerminalProjection(canvas, hostId, terminal),
             );
-            if (
-              entries.every(
-                ([tabId, canvas]) => canvas === state.canvasByTabId[tabId],
-              )
-            ) {
-              return state;
-            }
-            return { canvasByTabId: Object.fromEntries(entries) };
+            return holdsCanvases(state, canvases) ? state : canvases;
           });
         },
 
@@ -4217,14 +4216,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               tile.id === terminalId,
           );
           set((state) => {
-            const entries = Object.entries(state.canvasByTabId).map(
-              ([tabId, canvas]) =>
-                [
-                  tabId,
-                  canvas === undefined
-                    ? canvas
-                    : removeTerminalTiles(canvas, hostId, terminalId),
-                ] as const,
+            const canvases = updateEveryTabTiles(state, (canvas) =>
+              removeTerminalTiles(canvas, hostId, terminalId),
             );
             const closedTilePayloadsByTabId = withoutDeletedTerminalPayloads(
               state.closedTilePayloadsByTabId,
@@ -4237,14 +4230,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                 hostId,
                 terminalId,
               );
-            const canvasesUnchanged = entries.every(
-              ([tabId, canvas]) => canvas === state.canvasByTabId[tabId],
-            );
-            const canvasByTabId = canvasesUnchanged
-              ? state.canvasByTabId
-              : Object.fromEntries(entries);
             if (
-              canvasesUnchanged &&
+              holdsCanvases(state, canvases) &&
               closedTilePayloadsByTabId === state.closedTilePayloadsByTabId &&
               pendingCreateTerminalIdentities ===
                 state.pendingCreateTerminalIdentities
@@ -4252,7 +4239,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               return state;
             }
             return {
-              canvasByTabId,
+              ...canvases,
               closedTilePayloadsByTabId,
               pendingCreateTerminalIdentities,
             };
