@@ -32,7 +32,7 @@ export type SandboxMovingState =
  * - `resting` - suspended, stopped or frozen. `configuration` is `null` until
  *   the team configuration it bills under resolves.
  * - `moving` - between two states, or destroyed before the task records the
- *   end.
+ *   end. `configuration` as in `resting`.
  * - `pending` - a sandbox the task or the directory names, its state not
  *   known here.
  */
@@ -43,6 +43,7 @@ export type ChatSandboxState =
       readonly kind: "moving";
       readonly sandbox: SandboxSummary;
       readonly state: SandboxMovingState;
+      readonly configuration: StageConfiguration | null;
     }
   | { readonly kind: "failed"; readonly sandbox: SandboxSummary }
   | { readonly kind: "released"; readonly sandbox: SandboxSummary }
@@ -68,10 +69,24 @@ export type RestingChatSandbox = Extract<
   { readonly kind: "resting" }
 > & { readonly configuration: StageConfiguration };
 
+/** A sandbox being started, or on its way to rest: nobody sends until it ends. */
+export interface WaitingChatSandbox {
+  readonly kind: "waiting";
+  readonly sandbox: SandboxSummary;
+  readonly configuration: StageConfiguration;
+  /** `settled`: it is going to rest, and runs on when that fails. */
+  readonly until: "awake" | "settled";
+}
+
+/** The sandbox a chat's message box stands over: its sends go by it. */
+export type ChatBoxSandbox = RestingChatSandbox | WaitingChatSandbox;
+
 type UnreachableChatSandbox = Extract<
   ChatSandboxState,
   { readonly kind: "unreachable" }
 >;
+
+type MovingChatSandbox = Extract<ChatSandboxState, { readonly kind: "moving" }>;
 
 /**
  * A sandbox chat's one line. `slot` takes the composer's place for every
@@ -89,18 +104,23 @@ export type ChatSandboxLine =
   | {
       readonly place: "footer";
       readonly text: string;
-      readonly state: RestingChatSandbox | UnreachableChatSandbox;
+      readonly state:
+        | RestingChatSandbox
+        | UnreachableChatSandbox
+        | MovingChatSandbox;
       readonly allowsPoolActions: boolean;
     };
 
 /**
  * What the composer does: its surface's own path, the slot line (nobody
- * sends), or a wake of the resting sandbox on the next message.
+ * sends), a wake of the resting sandbox on the next message, or the whole box
+ * with Send off while the sandbox is on its way.
  */
 export type ChatSandboxComposer =
   | { readonly kind: "ordinary" }
   | { readonly kind: "line" }
-  | { readonly kind: "wake"; readonly sandbox: RestingChatSandbox };
+  | { readonly kind: "wake"; readonly sandbox: RestingChatSandbox }
+  | { readonly kind: "waiting"; readonly sandbox: WaitingChatSandbox };
 
 export interface ChatSandboxView {
   /** `null`: not a sandbox state to say; the surface keeps its own path. */
@@ -114,6 +134,8 @@ export interface ChatSandboxViewer {
   readonly reachable: boolean;
   readonly ownedByViewer: boolean;
   readonly environmentOwned: boolean;
+  /** Whether this app asked the resting sandbox to start and has no answer yet. */
+  readonly startAsked: boolean;
 }
 
 const ORDINARY: ChatSandboxView = {
@@ -139,7 +161,7 @@ export function resolveChatSandbox(
         ? ORDINARY
         : slotLine(state, unknownSandboxLine(state.name));
     case "moving":
-      return slotLine(state, movingSandboxLine(state));
+      return movingView(state, viewer);
     case "failed":
       return slotLine(state, sandboxFailedChatLine(state.sandbox));
     case "released":
@@ -206,7 +228,6 @@ function restingView(
   const { configuration } = state;
   if (configuration === null) return slotLine(state, text);
   const known: RestingChatSandbox = { ...state, configuration };
-  const wakes = viewer.ownedByViewer || viewer.environmentOwned;
   return {
     line: {
       place: "footer",
@@ -214,13 +235,105 @@ function restingView(
       state: known,
       allowsPoolActions: sandboxStateAllowsPoolActions(state.sandbox.state),
     },
-    composer: wakes ? { kind: "wake", sandbox: known } : { kind: "ordinary" },
+    composer: restingComposer(known, viewer),
   };
 }
 
-/** The sandbox the next message wakes, or `undefined`. */
-export function wakeOf(view: ChatSandboxView): RestingChatSandbox | undefined {
-  return view.composer.kind === "wake" ? view.composer.sandbox : undefined;
+function restingComposer(
+  known: RestingChatSandbox,
+  viewer: ChatSandboxViewer,
+): ChatSandboxComposer {
+  if (!mayWake(viewer)) return { kind: "ordinary" };
+  const { sandbox, configuration } = known;
+  return viewer.startAsked && !sandbox.frozen
+    ? {
+        kind: "waiting",
+        sandbox: { kind: "waiting", sandbox, configuration, until: "awake" },
+      }
+    : { kind: "wake", sandbox: known };
+}
+
+/** The box stays for whoever may wake the sandbox, under a payer known here. */
+function movingView(
+  state: MovingChatSandbox,
+  viewer: ChatSandboxViewer,
+): ChatSandboxView {
+  const text = movingSandboxLine(state);
+  const { sandbox, configuration } = state;
+  const until = waitsUntil(state.state);
+  if (until === null || configuration === null || !mayWake(viewer))
+    return slotLine(state, text);
+  return {
+    line: { place: "footer", text, state, allowsPoolActions: false },
+    composer: {
+      kind: "waiting",
+      sandbox: { kind: "waiting", sandbox, configuration, until },
+    },
+  };
+}
+
+function waitsUntil(
+  state: SandboxMovingState,
+): WaitingChatSandbox["until"] | null {
+  switch (state) {
+    case "resuming":
+    case "starting":
+      return "awake";
+    case "suspending":
+    case "stopping":
+      return "settled";
+    case "creating":
+    case "destroying":
+    case "destroyed":
+      return null;
+  }
+}
+
+function mayWake(viewer: ChatSandboxViewer): boolean {
+  return viewer.ownedByViewer || viewer.environmentOwned;
+}
+
+/** The sandbox the message box stands over, or `undefined`. */
+export function boxSandboxOf(
+  view: ChatSandboxView,
+): ChatBoxSandbox | undefined {
+  const { composer } = view;
+  return composer.kind === "wake" || composer.kind === "waiting"
+    ? composer.sandbox
+    : undefined;
+}
+
+/** Whether the footer line stands for the message box as well, which then hides. */
+export function footerReplacesBox(view: ChatSandboxView): boolean {
+  const { line, composer } = view;
+  return (
+    line?.place === "footer" &&
+    !line.allowsPoolActions &&
+    composer.kind !== "waiting"
+  );
+}
+
+/** The message held for a chat: none, one starting its sandbox, or one at rest. */
+export type HeldChatMessage = "none" | "starting" | "waiting";
+
+/** Why nobody sends from the box over this sandbox now, or `null`. */
+export function sandboxSendRefusal(
+  box: ChatBoxSandbox | undefined,
+  held: HeldChatMessage,
+): string | null {
+  if (box === undefined) return null;
+  if (box.kind === "waiting") return waitingSendRefusal(box);
+  return held === "none"
+    ? null
+    : "Your last message is still waiting. See its line in the chat.";
+}
+
+function waitingSendRefusal(waiting: WaitingChatSandbox): string {
+  const { sandbox, until } = waiting;
+  if (until === "awake")
+    return `You can send once ${sandbox.displayName} is awake.`;
+  const word = sandbox.state === "stopping" ? "stopping" : "suspending";
+  return `${sandbox.displayName} is ${word}. You can send again in a moment.`;
 }
 
 /** A sandbox whose state this device cannot tell yet. */
@@ -229,9 +342,7 @@ function unknownSandboxLine(name: string): string {
 }
 
 /** A moving sandbox's line, as its row and setup line say it. */
-function movingSandboxLine(
-  state: Extract<ChatSandboxState, { readonly kind: "moving" }>,
-): string {
+function movingSandboxLine(state: MovingChatSandbox): string {
   if (sandboxCapacityWait(state.sandbox) !== null)
     return `${state.sandbox.displayName} · ${WAITING_FOR_CAPACITY}`;
   return `${hostSandboxStateWord(state.state)} ${state.sandbox.displayName} · pending`;

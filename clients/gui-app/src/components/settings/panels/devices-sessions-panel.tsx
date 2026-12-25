@@ -2,11 +2,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import type { ReactNode } from "react";
 import { useCallback, useMemo, useRef, useState } from "react";
-import type {
-  RevokeUserSessionResponse,
-  UserSessionListItem,
-} from "@traycer/protocol/auth/devices-sessions";
+import type { UserSessionListItem } from "@traycer/protocol/auth/devices-sessions";
 import {
+  Box,
   Clock,
   Globe,
   HelpCircle,
@@ -25,6 +23,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  type RevokedUserSession,
   type RevokeUserSessionInput,
   useAuthRevokeUserSession,
 } from "@/hooks/auth/use-revoke-user-session-mutation";
@@ -46,6 +45,10 @@ import {
 import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
 import { useHostBinding } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
+import {
+  isSandboxSession,
+  warnSandboxesStillRunning,
+} from "@/lib/sandboxes/stop-session-sandboxes";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
 import { cn } from "@/lib/utils";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -55,7 +58,7 @@ interface SessionMutation {
   readonly isPending: boolean;
   readonly mutateAsync: (
     input: RevokeUserSessionInput,
-  ) => Promise<RevokeUserSessionResponse>;
+  ) => Promise<RevokedUserSession>;
 }
 
 function sessionClientLabel(session: UserSessionListItem): string {
@@ -72,6 +75,8 @@ function sessionClientLabel(session: UserSessionListItem): string {
       return "Mobile app";
     case "host":
       return "Host";
+    case "sandbox":
+      return "Sandbox";
     default:
       return "Unknown client";
   }
@@ -166,6 +171,8 @@ function sessionIcon(session: UserSessionListItem): ReactNode {
       return <TabletSmartphone className={className} aria-hidden />;
     case "host":
       return <Server className={className} aria-hidden />;
+    case "sandbox":
+      return <Box className={className} aria-hidden />;
     default:
       return <HelpCircle className={className} aria-hidden />;
   }
@@ -195,6 +202,9 @@ export function DevicesSessionsPanel() {
     () => sortSessions(query.data?.sessions ?? []),
     [query.data?.sessions],
   );
+  // An unread list may hold one, and the sign-out reads it afresh.
+  const mayStopSandboxes =
+    query.data === undefined || sessions.some(isSandboxSession);
   const loading = query.isPending && query.fetchStatus !== "idle";
   const actionBusy =
     activeSessionFamilyId !== null ||
@@ -296,21 +306,23 @@ export function DevicesSessionsPanel() {
     }
     setActionError(null);
     const revocation = binding.auth.prepareSessionRevocation(null);
-    try {
+    const revokeAll = async () => {
       await requestStepUpCredential("global-revoke");
-      try {
-        await revokeAllSessions.mutateAsync(revocation.isCurrent);
-      } catch (error) {
-        if (!isStepUpRequiredError(error)) {
-          throw error;
-        }
-        await requestStepUpCredential("global-revoke");
-        await revokeAllSessions.mutateAsync(revocation.isCurrent);
-      }
+      return revokeAllSessions.mutateAsync(revocation.isCurrent);
+    };
+    try {
+      const { sandboxesStillRunning } = await revokeAll().catch(
+        (error: unknown) => {
+          if (!isStepUpRequiredError(error)) throw error;
+          return revokeAll();
+        },
+      );
       revocation.confirmRevoked();
       await useSignOutConfirmStore
         .getState()
         .signOut(queryClient, revocation.finishSignOut);
+      // The account's toasts go with it, so only one shown now stays.
+      warnSandboxesStillRunning(sandboxesStillRunning);
     } catch (error) {
       setActionError(actionErrorFromStepUpError(error));
     }
@@ -334,8 +346,8 @@ export function DevicesSessionsPanel() {
             <div className="min-w-0 space-y-1">
               <h2 className="text-ui font-medium">Signed-in sessions</h2>
               <p className="wrap-anywhere text-ui-xs text-muted-foreground">
-                Browser, desktop, CLI, extension, and host access for this
-                account.
+                Browser, desktop, CLI, extension, host, and sandbox access for
+                this account.
               </p>
             </div>
             <Button
@@ -372,6 +384,7 @@ export function DevicesSessionsPanel() {
       <StepUpChallengeDialog
         request={stepUpPrompt}
         hasSavedEmail={hasSavedEmail}
+        mayStopSandboxes={mayStopSandboxes}
         onVerified={handleStepUpVerified}
         onCancel={handleStepUpCanceled}
         onSignInAgain={handleSignInAgain}

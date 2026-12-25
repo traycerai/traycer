@@ -893,6 +893,16 @@
   initial-value: 1;
 }
 
+/* How much of a chat's foot the message box covers, on the list's scroller
+   (chat-timeline.tsx). It changes with each line the box grows by; inherited,
+   it would restyle every element of the chat. What stands inside the list and
+   needs it reads `TranscriptEndInsetContext`. */
+@property --transcript-end-inset {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* Animated per element that wears the glow; the bridge's arcs inherit it. */
 @property --join-glow {
   syntax: "<number>";

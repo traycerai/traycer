@@ -1776,10 +1776,11 @@ describe("linux restart without a reachable user manager", () => {
 
     await restartSequence(runner, false);
 
-    // The probe now fronts each of the two legs; the signal ladder and the
-    // single `restart` job between them are untouched.
+    // The probe fronts each of the two legs, and the stop leg reads whether
+    // the unit is loaded and which run it is in before it signals.
     expect(calls.map(verbOf)).toEqual([
       "show --property=Version --value",
+      "show",
       "show",
       "kill",
       "kill",

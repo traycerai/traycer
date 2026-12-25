@@ -51,6 +51,7 @@ declare global {
         kind: "picture" | "comparison" | "pair",
       ) => void;
       readonly deliverLateContent: () => void;
+      readonly remeasure: () => void;
       readonly chooseLook: (theme: "light" | "dark", textSize: number) => void;
       readonly paint: (name: ThreadName) => {
         readonly opacity: number;

@@ -451,6 +451,8 @@ export interface LiveCanvasView {
   readonly commenting: boolean;
   readonly order: readonly string[];
   readonly drawn: CanvasDrawnItems;
+  /** The page each drawn item is on, by the item's id. */
+  readonly notePages: ReadonlyMap<string, string>;
 }
 
 export interface LiveBoards {
@@ -496,8 +498,15 @@ export interface LiveBoards {
   ) => void;
   /** Whether the computer refuses to serve a page mounted from now on. */
   readonly refuseMounts: (refused: boolean) => void;
-  /** A comment on a spot of a canvas page: picked, written and sent. */
-  readonly commentOnSpot: (page: string, text: string) => Promise<void>;
+  /**
+   * A comment on a spot of a canvas page, or on the item drawn there: picked,
+   * written and sent.
+   */
+  readonly commentOnSpot: (
+    page: string,
+    text: string,
+    on: { readonly noteId: string; readonly quote: string } | null,
+  ) => Promise<void>;
   /** Closes this tile. */
   readonly close: () => void;
   /** Opens the closed tile again; its pages load until `serve`. */
@@ -740,7 +749,6 @@ async function openSurfaces(
         setCommenting: () => undefined,
         sourceForBoard: (path) => files.source(path, heads.get(path) ?? ""),
         revealBoard: () => true,
-        notePages: new Map(),
         placedNotesOn: () => new Map(),
         revealCanvasPin: () => true,
         clearNodeSelection: () => undefined,
@@ -754,6 +762,7 @@ async function openSurfaces(
       commenting,
       order: paths,
       drawn: { pages: [""], boards: paths },
+      notePages: new Map(),
     });
   };
   for (const tile of tiles) setCommenting(tile, true);
@@ -805,7 +814,10 @@ async function openSurfaces(
         asked = served.answer();
       }
       await settle();
-      if (waiting.hasAttribute("title")) pages.set(pageKey(tile, path), loaded);
+      if (!waiting.hasAttribute("title")) return;
+      // The page it replaced covers it until then.
+      served.painted();
+      pages.set(pageKey(tile, path), loaded);
     };
     return {
       pointAt,
@@ -836,13 +848,13 @@ async function openSurfaces(
       refuseMounts: (refused) => {
         mountsRefused = refused;
       },
-      commentOnSpot: async (spotPage, text) => {
+      commentOnSpot: async (spotPage, text, on) => {
         act(() => {
           eventsOf(tile).onPaneComment?.({
             screen: { x: 300, y: 200 },
             canvas: { x: 40, y: 12 },
             page: spotPage,
-            on: null,
+            on,
           });
         });
         await until(() => expect(screen.getByRole("dialog")).toBeDefined());

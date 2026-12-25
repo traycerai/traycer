@@ -502,21 +502,6 @@ function savedDraftSelection(
     : null;
 }
 
-/** The one-open rule runs before tab hydration can focus a late startup row. */
-export function desktopStartupDraftToKeepOpen(
-  snapshot: DesktopPerWindowSnapshot,
-): string | null {
-  if (
-    landingRouteState !== "waiting" ||
-    snapshot.landingRoutePending === true ||
-    snapshot.landingAdmissionId === undefined ||
-    snapshot.landingAdmissionId !== appliedLandingAdmission ||
-    hasStartupNavigationIntent()
-  )
-    return null;
-  return savedDraftSelection(snapshot)?.id ?? null;
-}
-
 function hydrateDesktopTabsWithSelection(
   snapshot: DesktopPerWindowSnapshot,
   compatible: boolean,

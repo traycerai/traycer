@@ -120,6 +120,9 @@ export function findNeighbor(
   return best === null ? null : best.id;
 }
 
+/** A kept-mounted top-level surface that is not shown (`TopLevelTabHost`). */
+const HIDDEN_SURFACE_SELECTOR = '[data-surface-ref][data-visible="false"]';
+
 /**
  * Read the current tab-group layout from the DOM. Panes are rendered
  * with `data-group-id` by `tab-group-view.tsx`; we query globally
@@ -133,6 +136,10 @@ export function findNeighbor(
  * win the `findNeighbor` search and make `setActivePane` silently no-op.
  * Handles therefore carry `data-resize-group-id` instead
  * (see `resize-handle.tsx`) and are excluded.
+ *
+ * The panes of a hidden task are left out: they stay mounted without a box, in
+ * the window's corner, and would be the neighbour of every pane that has none
+ * to its left or above. A split shows two tasks, and focus moves between them.
  */
 export function readTileRects(root: ParentNode): Array<TileRect> {
   const nodes = root.querySelectorAll<HTMLElement>("[data-group-id]");
@@ -140,6 +147,7 @@ export function readTileRects(root: ParentNode): Array<TileRect> {
   nodes.forEach((node) => {
     const id = node.getAttribute("data-group-id");
     if (id === null || id.length === 0) return;
+    if (node.closest(HIDDEN_SURFACE_SELECTOR) !== null) return;
     const r = node.getBoundingClientRect();
     const next = {
       id,
