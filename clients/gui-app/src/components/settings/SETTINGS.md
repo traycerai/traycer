@@ -5124,7 +5124,13 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       even if the independent `autoJudge.set` line cannot save an effort and
       hides the footer. Below the `get` effort line it makes no effort claim.
       The rail commits only a provider that can run here. One that cannot
-      shows its sign-in or install steps and saves nothing.
+      shows its sign-in or install steps and saves nothing. A provider the
+      host never judges on (`canJudge: false` on its `agent.gui.listHarnesses`
+      row) is not listed at all: no rail entry, no models in a search
+      (`listsHarness` on the picker's `embedding`, `harnessCanJudge`). A judge
+      already stored on it keeps its face and gets the amber
+      `unsupported-harness` line, and as a last pick it reads "Can't judge
+      here" and opens the picker.
       - **Its effort footer is the judge's Effort control** (`withReasoning`
         on while the host's negotiated `autoJudge.set` is `1.3` or later,
         `autoJudgeSetStoresReasoningEffort`, AND the seed is the pick on
@@ -5239,10 +5245,10 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       none. `last` can run when `judgeWarningCause` over it, with
       `blocked: null`, finds nothing. Two findings that check cannot make
       before a save, and the save's echo corrects both in one round trip with
-      its amber line: the host's own `unsupported-harness` verdict, which the
-      host computes only for the stored selection; and a model the machine
-      no longer offers, known only once that provider's models load, which
-      the card does not wait on before it can be clicked.
+      its amber line: the `unsupported-harness` verdict of a host too old to
+      send `canJudge`, computed only for the stored selection; and a model the
+      machine no longer offers, known only once that provider's models load,
+      which the card does not wait on before it can be clicked.
       - A host that cannot store a selection (`autoJudge.set` unsupported,
         said in one line) shows its row's face at full opacity, inert, with
         the picker disabled.
