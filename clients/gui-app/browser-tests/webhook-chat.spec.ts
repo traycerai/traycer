@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { expectAnswersHoldPlaces } from "./support/held-answers.ts";
 
 declare global {
   interface Window {
@@ -357,3 +358,21 @@ test.describe("a webhook in the chat's own message list", () => {
     ).toBeVisible();
   });
 });
+
+for (const width of [390, 1152]) {
+  for (const right of ["may", "may_not"] as const) {
+    test(`at ${String(width)} px the answers keep their places once the person ${right === "may" ? "may" : "may not"} add`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await open(page, `c-ask&held=mentions.list&right=${right}`);
+      await expectAnswersHoldPlaces({
+        page,
+        card: page.getByRole("region", { name: /Alerts/ }),
+        op: "mentions.list",
+        adding: ["Allow", "Always allow"],
+        mayAdd: right === "may",
+      });
+    });
+  }
+}

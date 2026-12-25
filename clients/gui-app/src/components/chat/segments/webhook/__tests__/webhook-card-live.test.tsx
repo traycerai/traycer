@@ -597,7 +597,7 @@ describe("a webhook's card for someone without the connector right", () => {
     },
   );
 
-  it("offers no answer until the right is read", async () => {
+  it("has every answer in place, the adding ones disabled, until the right is read", async () => {
     mount({ right: "unread" });
     await waitFor(() =>
       expect(calls.some((c) => "op" in c && c.op === "mentions.list")).toBe(
@@ -605,7 +605,8 @@ describe("a webhook's card for someone without the connector right", () => {
       ),
     );
 
-    expect(maybeButton("Allow")).toBeNull();
-    expect(maybeButton("Not now")).toBeNull();
+    for (const name of ["Always allow", "Allow"])
+      expect(button(name).hasAttribute("disabled")).toBe(true);
+    expect(button("Not now").hasAttribute("disabled")).toBe(false);
   });
 });

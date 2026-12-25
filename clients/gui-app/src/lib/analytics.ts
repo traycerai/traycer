@@ -437,6 +437,8 @@ export type AnalyticsSetting =
   | "startPageWallpaperCurated"
   | "startPageWallpaperTint"
   | "steerOnModEnterEnabled"
+  | "askBeforeArchivingBot"
+  | "askBeforeDeletingBot"
   | "askBeforeEndingTurn"
   | "storageArchivedChats"
   | "storageChats"
@@ -1589,6 +1591,8 @@ const ANALYTICS_SETTINGS = new Set<string>(
     startPageWallpaperCurated: true,
     startPageWallpaperTint: true,
     steerOnModEnterEnabled: true,
+    askBeforeArchivingBot: true,
+    askBeforeDeletingBot: true,
     askBeforeEndingTurn: true,
     storageArchivedChats: true,
     storageChats: true,

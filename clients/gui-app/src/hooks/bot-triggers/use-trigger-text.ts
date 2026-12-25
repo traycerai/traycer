@@ -19,7 +19,10 @@ import {
   useBotTriggerScopeOptions,
   useNextPages,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
-import { choicesAtPlace } from "@/hooks/bot-triggers/use-listed-choices";
+import {
+  choiceLabel,
+  choicesAtPlace,
+} from "@/hooks/bot-triggers/use-listed-choices";
 
 /** What a trigger listens to, in words, with the names its service gives. */
 export function useTriggerText(input: {
@@ -78,8 +81,12 @@ export function useTriggerText(input: {
             listed?.label ?? binding.scopeName ?? "",
             `1 ${scopeLabels(placeKind(descriptor)).name.toLowerCase()}`,
           ),
-      listedName: (entry) =>
-        stored.find((choice) => choice.stored === entry)?.label ?? null,
+      listedName: (entry) => {
+        const choice = stored.find((item) => item.stored === entry);
+        if (filter === null || choice === undefined) return null;
+        const { label, option } = choice;
+        return label ?? (option === null ? null : choiceLabel(filter, option));
+      },
     }),
     gone: stored.some((choice) => choice.gone) ? (filter?.gone ?? null) : null,
   };

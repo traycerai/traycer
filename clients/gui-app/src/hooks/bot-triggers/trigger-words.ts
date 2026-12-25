@@ -1,4 +1,7 @@
-import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  ConnectorBindingSchema,
+  ConnectorProviderId,
+} from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   isFilledParameter,
@@ -8,6 +11,7 @@ import {
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   triggerServiceForm,
+  knownChoice,
   type FixedChoices,
   type ListedChoices,
 } from "@/hooks/bot-triggers/trigger-form-services";
@@ -56,7 +60,7 @@ export function triggerLines(input: {
   readonly binding: Pick<ConnectorBindingDetails, "provider" | "triggers">;
   readonly descriptor: ConnectorBindingSchema;
   readonly place: string;
-  /** The name of an entry of the filter the service lists. */
+  /** The name of an entry of the filter the service lists, where it is read. */
   readonly listedName: (entry: string) => string | null;
 }): readonly string[] {
   const { binding, descriptor, place } = input;
@@ -66,19 +70,14 @@ export function triggerLines(input: {
       ({ kind }) => kind === trigger.kind,
     );
     if (definition?.addressesBot === true) continue;
-    const filter = saidParameters(definition?.parameters ?? [], trigger)
-      .map(({ key }) =>
-        filterWords(
-          binding.provider,
-          key,
-          Object.hasOwn(trigger.parameters, key)
-            ? trigger.parameters[key]
-            : undefined,
-          input.listedName,
-        ),
-      )
-      .filter((words) => words !== null)
-      .join(" · ");
+    const filter = filterLines({
+      provider: binding.provider,
+      keys: saidParameters(definition?.parameters ?? [], trigger).map(
+        ({ key }) => key,
+      ),
+      parameters: trigger.parameters,
+      listedName: input.listedName,
+    }).join(" · ");
     const label = shownLabel(definition?.label ?? "", trigger.kind);
     events.set(filter, [...(events.get(filter) ?? []), label]);
   }
@@ -113,12 +112,51 @@ function saidParameters(
     : filled;
 }
 
+/**
+ * The filters of a rule a bot proposed, in the words {@link triggerLines} has
+ * for them once it is a trigger. Its service can't be asked for names here.
+ */
+export function proposedFilterWords(
+  provider: ConnectorProviderId | null,
+  { kind, parameters }: TriggerDraft,
+): readonly string[] {
+  const offered = Object.entries(triggerServiceForm(provider).choices).flatMap(
+    ([key, { events }]) => (events.includes(kind) ? [key] : []),
+  );
+  return filterLines({
+    provider,
+    keys: [...new Set([...offered, ...Object.keys(parameters)])],
+    parameters,
+    listedName: () => null,
+  });
+}
+
+/** Each filter of a rule in its own words, those that filter nothing left out. */
+function filterLines(input: {
+  readonly provider: ConnectorProviderId | null;
+  readonly keys: readonly string[];
+  readonly parameters: TriggerDraft["parameters"];
+  readonly listedName: (entry: string) => string | null;
+}): readonly string[] {
+  const { provider, keys, parameters, listedName } = input;
+  return keys
+    .map((key) =>
+      filterWords(
+        provider,
+        key,
+        Object.hasOwn(parameters, key) ? parameters[key] : undefined,
+        listedName,
+      ),
+    )
+    .filter((words) => words !== null);
+}
+
 function joined(parts: readonly string[]): string {
   return parts.filter((part) => part !== "").join(" · ");
 }
 
 function filterWords(
-  provider: ConnectorBindingDetails["provider"],
+  provider: ConnectorProviderId | null,
   key: string,
   value: ParameterValue | undefined,
   listedName: (entry: string) => string | null,
@@ -136,7 +174,10 @@ function filterWords(
   return words === "" ? null : `${label}: ${words}`;
 }
 
-function fixedWords(choice: FixedChoices, stored: readonly string[]): string {
+function fixedWords(choice: FixedChoices, entries: readonly string[]): string {
+  const stored = [
+    ...new Set(entries.map((entry) => knownChoice(choice, entry))),
+  ];
   if (
     stored.length === 0 ||
     choice.items.every(({ value }) => stored.includes(value))
@@ -154,13 +195,22 @@ function listedWords(
   choice: ListedChoices,
   stored: readonly string[],
   listedName: (entry: string) => string | null,
-): string | null {
+): string {
   if (stored.length === 0) return choice.any;
-  const names = stored.map(listedName).filter((name) => name !== null);
-  return names.length === 0 ? null : names.join(", ");
+  return stored
+    .map((entry) => listedName(entry) ?? storedName(choice, entry))
+    .join(", ");
 }
 
+/** What to call a listed entry whose name the service has not given. */
+function storedName(choice: ListedChoices, entry: string): string {
+  const { key, label } = choice.read(entry);
+  return shownLabel(label ?? "", key === null ? entry : choice.unnamed(key));
+}
+
+/** A filter's entries. A bot can propose a single one as plain text. */
 function entriesOf(value: ParameterValue | undefined): readonly string[] {
+  if (typeof value === "string") return value === "" ? [] : [value];
   return Array.isArray(value)
     ? value.filter((entry) => typeof entry === "string")
     : [];

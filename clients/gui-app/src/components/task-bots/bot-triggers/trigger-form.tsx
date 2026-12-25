@@ -131,7 +131,11 @@ export function TriggerForm(props: {
       <div className="flex flex-wrap items-center justify-end gap-2">
         {controller.saveFailed ? (
           <FailedLine
-            text="Couldn't save"
+            text={
+              controller.saveDuplicate
+                ? "This bot already has a trigger for this."
+                : "Couldn't save"
+            }
             className={phone ? "basis-full" : "mr-auto"}
           />
         ) : null}
