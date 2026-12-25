@@ -268,8 +268,11 @@ const usageInstall = lazySchema(() => {
         .optional(),
       /** Whether this reader may change the bot. */
       canEdit: z.boolean().optional(),
-      /** The computer it runs on. Absent when that couldn't be read. */
-      computer: connectorBotComputerSchema.optional(),
+      /**
+       * The computer it runs on. Absent when that couldn't be read. One this
+       * build cannot read counts as absent, like `appearance`.
+       */
+      computer: connectorBotComputerSchema.optional().catch(undefined),
     });
   return z.discriminatedUnion("complete", [
     z
