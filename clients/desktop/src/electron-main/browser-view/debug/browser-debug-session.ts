@@ -39,6 +39,7 @@ import {
   DesktopTouchFrames,
   mapTouchPointsForDispatch,
   UNUSED_TOUCH_ID,
+  wheelScaleOf,
   type DesktopTouchInput,
   type DesktopTouchPlan,
   type DesktopTouchPoint,
@@ -2565,7 +2566,7 @@ class StalePointerSessionError extends Error {
   }
 }
 
-/** Scales wheel deltas by `guestScale` without mutating `params`. */
+/** Scales wheel deltas for a page drawn at `guestScale` without mutating `params`. */
 function scaleWheelParams(
   command: Extract<
     BrowserCdpCommand,
@@ -2574,12 +2575,10 @@ function scaleWheelParams(
   params: Record<string, unknown>,
   guestScale: number,
 ): Record<string, unknown> {
-  if (!Number.isFinite(guestScale) || guestScale <= 0 || guestScale === 1) {
-    return params;
-  }
+  const scale = wheelScaleOf(guestScale);
   const scaled = { ...params };
-  if (command.deltaX !== null) scaled.deltaX = command.deltaX * guestScale;
-  if (command.deltaY !== null) scaled.deltaY = command.deltaY * guestScale;
+  if (command.deltaX !== null) scaled.deltaX = command.deltaX * scale;
+  if (command.deltaY !== null) scaled.deltaY = command.deltaY * scale;
   return scaled;
 }
 
