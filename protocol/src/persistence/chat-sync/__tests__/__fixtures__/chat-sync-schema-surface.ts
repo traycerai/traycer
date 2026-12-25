@@ -2956,7 +2956,14 @@ export const chatSyncSchemaSurfaceBaseline = {
                                             "maxLength": 1000
                                           },
                                           "offAt": {
-                                            "type": "number"
+                                            "anyOf": [
+                                              {
+                                                "type": "number"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
                                           },
                                           "onAt": {
                                             "type": "number"
