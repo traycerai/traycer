@@ -5874,7 +5874,11 @@ function useChatTileSessionViewModel(
     handle.store,
     useShallow(selectUserMessageIds),
   );
-  useRetiredSentDraft(openingChat, userMessageIds);
+  useRetiredSentDraft(
+    openingChat,
+    userMessageIds,
+    state.fatalClose !== null && !refusalUnsettled,
+  );
   const transcriptEmpty = useStore(handle.store, selectTranscriptEmpty);
   // An added bot whose own live session loads empty never showed the fixed
   // greeting it was recorded with, in either view: none is drawn above the

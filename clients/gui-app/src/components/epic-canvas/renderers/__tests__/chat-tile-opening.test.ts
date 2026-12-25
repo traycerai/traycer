@@ -1,5 +1,5 @@
-import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
@@ -9,6 +9,8 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import { resetUndeliveredSendsForTests } from "@/lib/persist/undelivered-sends-port";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import {
+  markSentDraftDelivered,
+  openSentDraft,
   registerInitialChatHandoff,
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
@@ -27,6 +29,7 @@ import {
   queueOpeningFollowUp,
   useChatTileOpening,
   useOpeningWorktreeIntent,
+  useRetiredSentDraft,
   waitsForOpeningSend,
   type ChatTileOpening,
   type OpeningChat,
@@ -802,6 +805,51 @@ describe("waitsForOpeningSend", () => {
       ),
     ).toBe(false);
   });
+});
+
+describe("useRetiredSentDraft", () => {
+  const DRAFT_ID = "chat-draft:sent";
+  const MESSAGE_ID = "message-1";
+
+  beforeEach(() => {
+    useInitialChatHandoffStore.getState().resetForTests();
+    openSentDraft({
+      draftId: DRAFT_ID,
+      userId: "user-1",
+      hostId: CHAT.hostId,
+      epicId: CHAT.epicId,
+      chatId: CHAT.chatId,
+      messageId: MESSAGE_ID,
+      clientActionId: "action-1",
+      content: doc("Fix the build"),
+      settings: SETTINGS,
+      worktreeIntent: null,
+      createdAt: 1,
+    });
+  });
+
+  // A hook left mounted would end the next case's opening.
+  afterEach(cleanup);
+
+  function opening(): boolean {
+    return useInitialChatHandoffStore.getState().sentDrafts.has(DRAFT_ID);
+  }
+
+  it.each<[string, string, ReadonlyArray<string>, boolean]>([
+    ["ends", "has the message", [MESSAGE_ID], false],
+    ["ends", "failed to open", [], true],
+    ["keeps", "is still opening", [], false],
+  ])(
+    "%s a delivered message's opening when its chat %s",
+    (outcome, _name, userMessageIds, failed) => {
+      renderHook(() => useRetiredSentDraft(CHAT, userMessageIds, failed));
+      expect(opening()).toBe(true);
+
+      act(() => markSentDraftDelivered(DRAFT_ID));
+
+      expect(opening()).toBe(outcome === "keeps");
+    },
+  );
 });
 
 describe("useOpeningWorktreeIntent", () => {

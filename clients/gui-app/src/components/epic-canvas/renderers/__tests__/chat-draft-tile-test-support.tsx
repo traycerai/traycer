@@ -7,7 +7,7 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -237,6 +237,23 @@ export interface MountedTileRig {
 }
 
 export let locks: FakeWebLocks | null = null;
+
+/**
+ * Presses Send and then a key, which shows a message that left inside the
+ * press as sent. `noSendRuns` is false from here until the send has settled.
+ */
+export function pressSend(): void {
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  fireEvent.keyDown(window);
+}
+
+/** Whether no send of a draft runs. An open New bot tab keeps its right to send. */
+export function noSendRuns(): boolean {
+  return (locks?.heldNames() ?? []).every((name) =>
+    name.endsWith(":send-right"),
+  );
+}
+
 let mountedRig: MountedTileRig | null = null;
 
 export async function mountDraftTileRig(
