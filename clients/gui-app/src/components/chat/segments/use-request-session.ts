@@ -139,6 +139,45 @@ type ExternalMessage = Extract<
   { readonly kind: "external" }
 >;
 
+/**
+ * The message a waiting approval of the running turn answers, for the card
+ * that holds the turn: it has no stamp of its own. The message the turn
+ * started on, while the turn has been given no other, as the host marks what a
+ * turn writes. `null` for a call of any other turn.
+ */
+export function useRunningTurnMessage(approvalId: string): string | null {
+  const store = useCardSession();
+  return useStore(store, (state) => runningTurnMessageOf(state, approvalId));
+}
+
+function runningTurnMessageOf(
+  state: CardSessionSlice,
+  approvalId: string,
+): string | null {
+  const started = state.activeTurn?.userMessageId ?? null;
+  if (started === null) return null;
+  const at = state.messages.findLastIndex(
+    (message) => message.role === "user" && message.messageId === started,
+  );
+  if (at === -1) return null;
+  const since = state.messages.slice(at + 1);
+  if (since.some((message) => message.role === "user")) return null;
+  const blocks = [
+    ...since.flatMap((message) =>
+      message.role === "assistant" ? message.blocks : [],
+    ),
+    ...(state.liveAssistantMessage?.blocks ?? []),
+  ];
+  // A file edit's blocks are numbered under its approval's id.
+  return blocks.some(
+    ({ blockId }) =>
+      blockId === approvalId ||
+      blockId.startsWith(`${approvalId}:file-change:`),
+  )
+    ? started
+    : null;
+}
+
 /** What somebody wrote to the bot in a place outside. */
 export interface OutsideAsk {
   readonly sender: ExternalMessage["sender"];
@@ -248,6 +287,8 @@ type CardSessionSlice = Pick<
   | "refusedInterruptRequestIds"
   | "messages"
   | "worktreeBinding"
+  | "activeTurn"
+  | "liveAssistantMessage"
 >;
 const noSessionSlice = create<CardSessionSlice>()(() => ({
   pendingRequests: [],
@@ -265,6 +306,8 @@ const noSessionSlice = create<CardSessionSlice>()(() => ({
   refusedInterruptRequestIds: [],
   messages: [],
   worktreeBinding: null,
+  activeTurn: null,
+  liveAssistantMessage: null,
 }));
 
 /**
