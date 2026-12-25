@@ -34,7 +34,10 @@ import {
 } from "vitest";
 import { create } from "zustand";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import {
+  connectorServiceConnection,
+  type EnvironmentConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
@@ -393,15 +396,20 @@ async function openBot(
     channels: [slack],
     bindings: stored.bindings,
     descriptors: stored.descriptors,
-    optionsClosed: ["S1"],
+    optionsClosed: [],
     options: [],
     webhooks: webhookServer(stored.webhooks),
     ...(page.offersSlack ? { slackApp: { state: "none", refusal: null } } : {}),
   });
-  // A removal the server can undo, as it answers for a stored trigger.
+  // Sentry's places can be read once it is connected. Any other answer closes
+  // the new trigger's form again. A removal is one the server can undo.
   const send = server.client.send.bind(server.client);
   vi.spyOn(server.client, "send").mockImplementation(
     async (request, origin) => {
+      server.state.optionsClosed =
+        connectorServiceConnection(sentryRows.now) === "connected"
+          ? []
+          : ["S1"];
       if (request.op === "bindings.remove" && page.failingRemoval !== null) {
         await page.failingRemoval;
         return { kind: "unavailable" };
@@ -976,6 +984,11 @@ describe("Connect for Sentry in a bot's window", () => {
     browserReturns(bot, "connected");
 
     await waitFor(() => expect(windowShown()).toBe(true));
+    // The new trigger's form stands in for the list until it is closed.
+    const form = await screen.findByRole("group", {
+      name: "New Sentry trigger",
+    });
+    await bot.user.click(within(form).getByRole("button", { name: "Cancel" }));
     expect(await screen.findByRole("button", { name: /^Undo: / })).toBeTruthy();
   });
 
