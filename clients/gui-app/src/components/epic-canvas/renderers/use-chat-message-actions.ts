@@ -73,9 +73,18 @@ import {
 } from "@/lib/composer/image-atoms";
 import { withHeldComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import {
+  messageFiles,
+  NO_FILES,
+  sendableOrTold,
+  suppliedOrTold,
+  type SuppliedFiles,
+} from "@/lib/composer/message-files";
+import type { ChatFilesSupply } from "@/hooks/composer/use-supply-message-files";
 import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import {
   confirmedDraftBlobHashes,
@@ -259,11 +268,13 @@ const CLONE_CARRYING_DRAFT: ForkDialogOpening = {
 /**
  * The parent a fork of this chat is created under. A thread's is its bot,
  * never the chat it was started from; until the tile knows the bot of a chat
- * its host says is a thread, the fork waits (`awaiting-bot`).
+ * its host says is a thread, the fork waits (`awaiting-bot`). A worker in the
+ * assistant task is not forked (`none`): its fork would be a second bot there.
  */
 export type ChatForkParent =
   | { readonly kind: "known"; readonly parentId: string | null }
-  | { readonly kind: "awaiting-bot" };
+  | { readonly kind: "awaiting-bot" }
+  | { readonly kind: "none" };
 
 export interface ChatMessageActionsInput {
   readonly dispatchUi: (action: ChatTileUiAction) => void;
@@ -369,6 +380,7 @@ export interface ChatMessageActionsInput {
    * a module here.
    */
   readonly getDraftBlobBridgeSupported: () => boolean;
+  readonly supplyFiles: ChatFilesSupply;
 }
 
 export interface ChatMessageActionsResult {
@@ -413,6 +425,12 @@ export interface ChatMessageActionsResult {
     readonly artifactCount: number | null;
     readonly queuedCount: number;
   };
+}
+
+/** The bytes an edit's preparation settled for it. */
+interface SuppliedEditBytes {
+  readonly imageBase64ByHash: ReadonlyMap<string, string>;
+  readonly files: SuppliedFiles;
 }
 
 /**
@@ -602,7 +620,7 @@ function useChatForkActions(
       }
       // Every fork entry point lands here, so none can send a thread's origin
       // as its parent while the bot is unknown.
-      if (forkParent.kind === "awaiting-bot") return;
+      if (forkParent.kind !== "known") return;
       const workspaceSeed =
         mode === "ab-worktree"
           ? buildAbForkWorkspaceSeed(seedInput)
@@ -726,6 +744,7 @@ export function useChatMessageActions(
     setForkTarget,
     worktreeBinding,
     getDraftBlobBridgeSupported,
+    supplyFiles,
     messageInput,
     revertOnEditOpen,
   } = input;
@@ -939,7 +958,7 @@ export function useChatMessageActions(
   const submitPreparedEdit = useCallback(
     (
       edit: LiveInlineEdit,
-      draftImageBase64ByHash: ReadonlyMap<string, string>,
+      supplied: SuppliedEditBytes,
       revertFileChanges: boolean,
       revertArtifacts: boolean,
     ) => {
@@ -961,17 +980,22 @@ export function useChatMessageActions(
       const sender = userMessageSenderForProfile(profile);
       if (sender === null) return;
       const committed = committedInlineEditRef.current;
-      const sent = chatActions.editUserMessage({
-        targetMessageId: edit.targetMessageId,
-        content: withCourierReplyTarget(
+      const content = sendableOrTold(
+        withCourierReplyTarget(
           committed?.sessionId === edit.sessionId
             ? committed.originalMessage.structuredContent
             : null,
           buildSubmittedChatJSONContent(
-            inlineHashOnlyImageBytes(edit.content, draftImageBase64ByHash),
+            inlineHashOnlyImageBytes(edit.content, supplied.imageBase64ByHash),
             slashCatalog,
           ),
         ),
+        supplied.files,
+      );
+      if (content === null) return;
+      const sent = chatActions.editUserMessage({
+        targetMessageId: edit.targetMessageId,
+        content,
         sender,
         settings: editSettings,
         revertFileChanges,
@@ -1163,10 +1187,11 @@ export function useChatMessageActions(
       // message keeps `targetMessageId` and is a different edit entirely - the
       // user did not press send on it.
       const sessionId = live.sessionId;
-      if (pending.length === 0) {
+      const hasFiles = messageFiles(live.content).length > 0;
+      if (pending.length === 0 && !hasFiles) {
         submitPreparedEdit(
           live,
-          NO_DRAFT_IMAGE_BYTES,
+          { imageBase64ByHash: NO_DRAFT_IMAGE_BYTES, files: NO_FILES },
           revertFileChanges,
           revertArtifacts,
         );
@@ -1230,6 +1255,14 @@ export function useChatMessageActions(
               currentDraftBlobOwnerId(),
             );
           }
+          // A file may have been removed from the edit during the upload.
+          const edited = currentLiveInlineEdit();
+          if (edited === null || edited.sessionId !== sessionId) return;
+          const files =
+            messageFiles(edited.content).length > 0
+              ? suppliedOrTold(await supplyFiles(edited.content, press), "edit")
+              : NO_FILES;
+          if (files === null) return;
           await prepareDraftImageInlining({
             // Post-upload, so a digest the host just acked is never read for
             // bytes. Empty is the ordinary outcome of a successful upload, and
@@ -1273,7 +1306,7 @@ export function useChatMessageActions(
               if (writePressEnded(press)) return;
               submitPreparedEditRef.current(
                 current,
-                base64ByHash,
+                { imageBase64ByHash: base64ByHash, files },
                 revertFileChanges,
                 revertArtifacts,
               );
@@ -1311,6 +1344,7 @@ export function useChatMessageActions(
       takeWritePress,
       dispatchUi,
       getDraftBlobBridgeSupported,
+      supplyFiles,
       submitPreparedEdit,
       tabHostClient,
       tabHostId,
@@ -1399,17 +1433,20 @@ export function useChatMessageActions(
         if (!canAct) return null;
         return {
           type: "assistant",
-          fork: {
-            enabled: forkParent.kind === "known",
-            pending: forkParent.kind === "awaiting-bot",
-            onFork: (mode, interviewBlockId) =>
-              forkAtAssistantMessage(
-                assistantMessageId,
-                mode,
-                interviewBlockId,
-                FORK_ON_SOURCE_HOST,
-              ),
-          },
+          fork:
+            forkParent.kind === "none"
+              ? null
+              : {
+                  enabled: forkParent.kind === "known",
+                  pending: forkParent.kind === "awaiting-bot",
+                  onFork: (mode, interviewBlockId) =>
+                    forkAtAssistantMessage(
+                      assistantMessageId,
+                      mode,
+                      interviewBlockId,
+                      FORK_ON_SOURCE_HOST,
+                    ),
+                },
           interviewDeliveryRetry,
         };
       }
@@ -1542,13 +1579,14 @@ export function useChatMessageActions(
 
   const revertOnEditArtifactCount = revertPromptArtifactCount(revertScope);
 
-  useEffect(
-    () =>
-      registerChatCloneOpener(node.id, () => {
-        forkAtAssistantMessage(null, "plain", null, CLONE_CARRYING_DRAFT);
-      }),
-    [forkAtAssistantMessage, node.id],
-  );
+  // A clone on another host is another bot, which the assistant task never gets.
+  const assistantTask = useIsAssistantTask(currentEpicId);
+  useEffect(() => {
+    if (assistantTask) return;
+    return registerChatCloneOpener(node.id, () => {
+      forkAtAssistantMessage(null, "plain", null, CLONE_CARRYING_DRAFT);
+    });
+  }, [assistantTask, forkAtAssistantMessage, node.id]);
 
   return {
     messageActionsFor,

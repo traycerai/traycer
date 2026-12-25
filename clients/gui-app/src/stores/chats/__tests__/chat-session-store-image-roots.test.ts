@@ -23,6 +23,7 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const EPIC_ID = "epic-roots";
 const CHAT_ID = "chat-roots";
@@ -158,7 +159,7 @@ describe("chat session store restore-content image roots", () => {
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());
     const action = harness.handle.store.getState().sendMessage({
-      content: IMAGE_CONTENT,
+      content: sendable(IMAGE_CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: buildAttachmentsFromJSONContent(IMAGE_CONTENT),
@@ -177,7 +178,7 @@ describe("chat session store restore-content image roots", () => {
     harness = createHarness();
     emitOwnerSnapshot(harness.callbacks());
     const action = harness.handle.store.getState().sendMessage({
-      content: IMAGE_CONTENT,
+      content: sendable(IMAGE_CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: buildAttachmentsFromJSONContent(IMAGE_CONTENT),

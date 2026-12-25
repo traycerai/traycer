@@ -50,9 +50,22 @@ import {
   type ParkedEvictedSend,
 } from "@/hooks/chats/use-evicted-chat-send";
 import { useChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import { EVICTED_SEND_FAILED_MESSAGE } from "@/lib/chats/evicted-chat-refusal";
+import {
+  disposeAllChatSessions,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
+import {
+  accessRefusesSend,
+  connectionChatAccessVerdict,
+  createChatSessionStore,
+} from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 const CHAT = {
   hostId: mockLocalHostEntry.hostId,
@@ -121,6 +134,7 @@ function submission(
 ): ChatComposerSubmitInput {
   return {
     content,
+    files: NO_FILES,
     contentText: "fix the login bug",
     attachments: [],
     settings: PICKED_SETTINGS,
@@ -222,6 +236,7 @@ function mount(initial: Props): {
         epicId: CHAT.epicId,
         chatId: CHAT.chatId,
         hostId: CHAT.hostId,
+        hostRefuses: false,
         ...props,
       }),
     { wrapper: page.Wrapper, initialProps: initial },
@@ -296,6 +311,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   toast.dismiss();
+  disposeAllChatSessions();
   resetNegotiatedManifests();
   __resetComposerContentImageRootsForTests();
 });
@@ -599,5 +615,74 @@ describe("useEvictedChatSend", () => {
     act(() => send.result.current.refuse());
 
     expect(send.result.current.parks).toBe(true);
+  });
+
+  it("hands the parked send back at once when reopening the refused host session throws after hydration", async () => {
+    let attempts = 0;
+    const handle = getChatSessionRegistry().acquire(
+      {
+        epicId: CHAT.epicId,
+        chatId: CHAT.chatId,
+        hostId: CHAT.hostId,
+        scopeKey: "scope",
+      },
+      (epicId, chatId) =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId: CHAT.hostId,
+          servingHostId: CHAT.hostId,
+          epicId,
+          chatId,
+          userId: SENDER.userId,
+          streamClientFactory: () => {
+            attempts += 1;
+            if (attempts > 1) throw new Error("no transport");
+            return {
+              sendAction: () => undefined,
+              close: () => undefined,
+              sameTurnSteeringProtocolSupported: () => true,
+              draftBlobBridgeSupported: () => true,
+              requestTranscriptRange: () => undefined,
+              requestResnapshot: () => undefined,
+              heldRecordsLine: () => null,
+            };
+          },
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+        }),
+    );
+    handle.store.setState((state) => ({
+      connectionStatus: "open",
+      fatalClose: null,
+      access: { role: "viewer", ownerUserId: "other-user", canAct: false },
+      accessVerdict: { kind: "refused", code: "not-owner" },
+      accessVerdictEpoch: state.connectionEpoch,
+    }));
+    expect(
+      accessRefusesSend(connectionChatAccessVerdict(handle.store.getState())),
+    ).toBe(true);
+
+    const { send, hold } = mount({ served: true, held: false });
+    park(send, INPUT);
+    await vi.waitFor(() => expect(hydrates).toHaveLength(1));
+    expect(send.result.current.parked).toHaveLength(1);
+
+    act(() => {
+      answer(0, (d) => d.resolve({ outcome: "hydrated" }));
+    });
+    await vi.waitFor(() => expect(send.result.current.parked).toEqual([]));
+
+    expect(attempts).toBe(2);
+    expect(send.result.current.ready).toBe(false);
+    expect(hold.result.current).toBe(false);
+    expect(draftOf(CHAT.chatId)?.content).toEqual(INPUT.content);
+    expect(draftOf(CHAT.chatId)?.browserAnnotations).toEqual([ANNOTATION]);
+    expect(imageRootHeld()).toBe(false);
+    expect(await screen.findByText(EVICTED_SEND_FAILED_MESSAGE)).toBeTruthy();
+    expect(
+      toast.getToasts().map((shown) => ("type" in shown ? shown.type : null)),
+    ).toContain("warning");
   });
 });

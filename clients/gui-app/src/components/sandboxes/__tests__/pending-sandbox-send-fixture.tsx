@@ -11,7 +11,6 @@ import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
-import type { DraftsPutBlobResponseV12 } from "@traycer/protocol/host/drafts/schemas";
 import {
   sandboxSettingsEvidence,
   sandboxSettingsFailed,
@@ -146,6 +145,7 @@ import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sa
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   composerSurfaceKey,
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -534,6 +534,8 @@ const mocks = vi.hoisted(() => ({
     request: PutFileBlobVariables["request"];
   }>,
   rejectFilePut: false,
+  /** The files `drafts.findFiles` says the sandbox lacks. */
+  lackedFiles: [] as string[],
   readSetupLog:
     vi.fn<
       (
@@ -649,7 +651,7 @@ const clients = vi.hoisted(
         readonly requestWithOptions: (
           method: string,
           params: { readonly sha256: string },
-        ) => Promise<DraftsPutBlobResponseV12>;
+        ) => Promise<unknown>;
       }
     >(),
 );
@@ -688,9 +690,18 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
         null,
       requestWithOptions: (
         method: string,
-        params: { readonly sha256: string } | PutFileBlobVariables["request"],
+        params:
+          | { readonly sha256: string }
+          | { readonly epicId: string | null }
+          | PutFileBlobVariables["request"],
       ) => {
+        if (!("sha256" in params)) {
+          mocks.wire.push(method);
+          return Promise.resolve({ missing: mocks.lackedFiles, unread: [] });
+        }
         mocks.wire.push(`${method}:${params.sha256}`);
+        if (method === "drafts.readFile")
+          return Promise.resolve({ ok: false, reason: "missing" } as const);
         if ("kind" in params) {
           mocks.filePuts.push({ hostId, request: params });
           if (mocks.rejectFilePut)
@@ -1045,6 +1056,8 @@ const hostBinding = vi.hoisted(() => {
     directory: {
       refresh: () => Promise.resolve(),
       findById: (hostId: string) => mocks.findById(hostId),
+      getLocalHostId: () => null,
+      onChange: () => ({ dispose: () => undefined }),
     },
     get hostClient() {
       return mocks.hostClient;
@@ -2116,6 +2129,7 @@ beforeEach(() => {
   mocks.hostAnswers.clear();
   mocks.createChatCalls.length = 0;
   chatSettingsWrite.mutateAsync.mockClear();
+  mocks.lackedFiles = [];
   mocks.createChatError = null;
   mocks.createChatDeferred = null;
   mocks.createChatGate = null;
@@ -2218,7 +2232,7 @@ beforeEach(() => {
   useSurfaceHostSelectionStore.getState().resetForTests();
   useSurfaceHostSelectionStore.setState({
     selections: {
-      [newConversationSurfaceKey("epic-1")]: TASK_PIN_HOST,
+      [newBotSurfaceKey("epic-1")]: TASK_PIN_HOST,
       [composerSurfaceKey(browserTabId())]: START_PAGE_PIN_HOST,
     },
   });

@@ -46,6 +46,7 @@ import {
 } from "@/lib/chats/delivery-restore-ack-persistence";
 import { deliveryRestoreAckKey, persistKey } from "@/lib/persist";
 import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const EPIC_ID = "epic-delivery-lifecycle";
 const CHAT_ID = "chat-delivery-lifecycle";
@@ -280,7 +281,7 @@ function sendPrompt(harness: Harness): {
   readonly messageId: string;
 } {
   const action = harness.handle.store.getState().sendMessage({
-    content: CONTENT,
+    content: sendable(CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],

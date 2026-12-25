@@ -51,6 +51,14 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { draftsFindFilesRequestSchema } from "@traycer/protocol/host/drafts/schemas";
+import { keptFile } from "@/lib/composer/__tests__/draft-file-sweep";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 
 const HOST_ID = "host-lifecycle";
 const CHAT_ID = "chat-1";
@@ -72,10 +80,27 @@ interface HostLog {
   deleteFailures: number;
 }
 
+/** The computer's answer to a file's upload, and whether one was asked for. */
+let fileUpload: {
+  readonly asked: PromiseWithResolvers<void>;
+  readonly answer: PromiseWithResolvers<{ ok: true }>;
+};
+
 function mountSession(log: HostLog) {
   return acquireDraftMirrorSession({
     hostId: HOST_ID,
     client: withDraftTestRequestMethods({
+      requestWithOptions: (method: string, params: unknown) => {
+        if (method === "drafts.findFiles") {
+          const { files } = draftsFindFilesRequestSchema.parse(params);
+          return Promise.resolve({
+            missing: files.map(({ sha256 }) => sha256),
+            unread: [],
+          });
+        }
+        fileUpload.asked.resolve();
+        return fileUpload.answer.promise;
+      },
       request: (method: string, params: unknown) => {
         if (method === "drafts.list") {
           return Promise.resolve({
@@ -123,6 +148,10 @@ function mountSession(log: HostLog) {
 }
 
 beforeEach(() => {
+  fileUpload = {
+    asked: Promise.withResolvers<void>(),
+    answer: Promise.withResolvers<{ ok: true }>(),
+  };
   // Landing retirement receipts are kept per account, so start each case clean.
   window.localStorage.clear();
   useAuthStore.setState({
@@ -1706,3 +1735,45 @@ function readDraftId(): string {
   if (draftId === null) throw new Error("missing composer draft id");
   return draftId;
 }
+
+describe("a saved draft's files", () => {
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+  });
+
+  it("do not hold up the save of what is typed while they upload", async () => {
+    installFreshIndexedDb();
+    installHostDirectoryRows([sandboxHostEntry(HOST_ID, null)]);
+    const file = await keptFile();
+    file.end();
+    const log: HostLog = {
+      upserts: [],
+      deletes: [],
+      rows: [],
+      deleteFailures: 0,
+    };
+    const session = mountSession(log);
+    bindComposerDraftHost(ADDRESS, HOST_ID);
+    const store = useComposerDraftStore.getState();
+    const attached = file.content.content ?? [];
+    store.setSnapshot(
+      ADDRESS,
+      { type: "doc", content: attached },
+      { from: 1, to: 1 },
+    );
+    const draftId = readDraftId();
+    await session.flush([draftId]);
+    await fileUpload.asked.promise;
+
+    store.setSnapshot(
+      ADDRESS,
+      { type: "doc", content: [...attached, ...typed("more").content] },
+      { from: 1, to: 1 },
+    );
+    await session.flush([draftId]);
+
+    expect(log.upserts).toHaveLength(2);
+    fileUpload.answer.resolve({ ok: true });
+    await fileUpload.answer.promise;
+  });
+});

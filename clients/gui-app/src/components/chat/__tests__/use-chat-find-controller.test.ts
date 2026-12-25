@@ -177,12 +177,14 @@ describe("useChatFindController - chain-open on reveal", () => {
     readonly getSubagentViewRoot: () => HTMLElement | null;
     /** What the list draws; `null` is the whole transcript. */
     readonly drawn: ReadonlyArray<ChatMessageModel> | null;
+    readonly visible: boolean;
   }
 
   const TRANSCRIPT_SCOPE: ControllerScope = {
     openSubagentId: null,
     getSubagentViewRoot: () => null,
     drawn: null,
+    visible: true,
   };
 
   function renderController(
@@ -293,6 +295,7 @@ describe("useChatFindController - chain-open on reveal", () => {
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
           getTopVisibleMessageId: () => null,
+          visible: props.scope.visible,
           getFirstRowKey: () => null,
           revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
           openFoldOverRow: () => undefined,
@@ -362,6 +365,25 @@ describe("useChatFindController - chain-open on reveal", () => {
         .getState()
         .forcedKeyIds.has(serializeChatCollapsibleKey(expectedKey)),
     ).toBe(true);
+  });
+
+  it("does not scroll for a search made while the chat is off screen", () => {
+    const { getAdapter } = renderController(
+      makeTranscriptWithSubagentBodyNeedle(),
+      { ...TRANSCRIPT_SCOPE, visible: false },
+    );
+
+    act(() => {
+      void getAdapter().search({
+        requestId: 1,
+        query: UNIQUE_NEEDLE,
+        matchCase: false,
+      });
+    });
+    flushFrames();
+
+    expect(getAdapter().getSnapshot()).toMatchObject({ current: 0, total: 1 });
+    expect(scrollToLocation).not.toHaveBeenCalled();
   });
 
   it("only counts the bar's search when the view is remounted, until the reader steps", () => {
@@ -596,9 +618,9 @@ describe("useChatFindController - chain-open on reveal", () => {
     it("counts only the card's matches and reveals without scrolling the timeline", () => {
       const root = viewRoot();
       const { getAdapter } = renderController(transcriptWithCard(), {
+        ...TRANSCRIPT_SCOPE,
         openSubagentId: CARD_ID,
         getSubagentViewRoot: () => root,
-        drawn: null,
       });
       const adapter = getAdapter();
 
@@ -621,6 +643,7 @@ describe("useChatFindController - chain-open on reveal", () => {
       const root = viewRoot();
       const transcript = transcriptWithCard();
       const { getAdapter } = renderController(transcript, {
+        ...TRANSCRIPT_SCOPE,
         openSubagentId: CARD_ID,
         getSubagentViewRoot: () => root,
         drawn: transcript.slice(0, 1),
@@ -645,7 +668,7 @@ describe("useChatFindController - chain-open on reveal", () => {
       const getSubagentViewRoot = (): HTMLElement => root;
       const { getAdapter, rerenderScope } = renderController(
         transcriptWithCard(),
-        { openSubagentId: null, getSubagentViewRoot, drawn: null },
+        { ...TRANSCRIPT_SCOPE, openSubagentId: null, getSubagentViewRoot },
       );
       const adapter = getAdapter();
 
@@ -660,18 +683,18 @@ describe("useChatFindController - chain-open on reveal", () => {
 
       act(() =>
         rerenderScope({
+          ...TRANSCRIPT_SCOPE,
           openSubagentId: CARD_ID,
           getSubagentViewRoot,
-          drawn: null,
         }),
       );
       expect(getAdapter().getSnapshot().total).toBe(1);
 
       act(() =>
         rerenderScope({
+          ...TRANSCRIPT_SCOPE,
           openSubagentId: null,
           getSubagentViewRoot,
-          drawn: null,
         }),
       );
       expect(getAdapter().getSnapshot().total).toBe(2);
@@ -812,6 +835,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
           getTopVisibleMessageId: () => null,
+          visible: true,
           getFirstRowKey: () => sliceOptions?.thread?.firstRowKey ?? null,
           revealRowInSlice:
             sliceOptions?.revealRowInSlice ?? NOTHING_OUTSIDE_THE_LIST,
