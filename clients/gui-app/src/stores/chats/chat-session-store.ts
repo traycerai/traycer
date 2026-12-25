@@ -240,6 +240,7 @@ import {
   updatedPositionalBodyOrdinals,
   withholdUnavailableProofForTurn,
   windowInIndex,
+  withoutClassedOnlyRows,
   TRANSCRIPT_WINDOW_MAX_BYTES,
   type InterviewSeatAuthority,
   type SnapshotInterviewSeatAuthority,
@@ -14732,7 +14733,11 @@ function buildChatSessionStore(
         const rewritten =
           bodyInvalidatingOrdinals(frame.changes) === "all"
             ? null
-            : classifyRewrittenRows(window, frame.changes, activeTurnId);
+            : classifyRewrittenRows(
+                window,
+                withoutClassedOnlyRows(beforeFold, frame.changes),
+                activeTurnId,
+              );
         if (window !== beforeFold)
           supersedeRewrittenRows(frame.epoch, rewritten, window);
         if (

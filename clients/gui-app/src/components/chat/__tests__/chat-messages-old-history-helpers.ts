@@ -273,6 +273,7 @@ export function scene(
     getMessageActions: null,
     tileFind: null,
     onVisibleOrdinalRangeChange: noViewportReport,
+    onRowsDrawn: null,
   };
 }
 

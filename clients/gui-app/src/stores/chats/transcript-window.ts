@@ -4493,7 +4493,7 @@ function notePositionalIndexUpdates(
   const fences = new Map(window.passiveFollowBodyFences);
   for (const ordinal of ordinals) {
     const entry = window.skeleton[ordinal];
-    if (entry === undefined) continue;
+    if (entry === undefined || isRowLeftOut(window, ordinal)) continue;
     updates.set(ordinal, entry);
     // The chunk override can end in this same fold. The body check survives
     // it until settlement verifies the serve or a qualifying range repairs it.
@@ -4531,7 +4531,8 @@ export function hasIndexedTurnBodyFence(
   for (const [ordinal, rowId] of window.passiveFollowBodyFences) {
     if (
       assistantRowTurnKey(rowId) === turnId &&
-      window.skeleton[ordinal]?.rowId === rowId
+      window.skeleton[ordinal]?.rowId === rowId &&
+      !isRowLeftOut(window, ordinal)
     )
       return true;
   }
@@ -5677,6 +5678,63 @@ function spanContradictsSkeleton(
 }
 
 /**
+ * Whether the row at `ordinal` left the Focused view when its part of a turn
+ * settled. The Focused index keeps such a row, so that no ordinal moves, but it
+ * draws nothing and has no body to load: whatever asks what is still missing
+ * passes over it.
+ */
+export function isRowLeftOut(
+  window: TranscriptWindow,
+  ordinal: number,
+): boolean {
+  return (
+    window.focused !== null && window.skeleton[ordinal]?.focusedClass === "none"
+  );
+}
+
+/** One past the last row a window still has to show; `rowCount` in Detailed. */
+export function transcriptTailEnd(window: TranscriptWindow): number {
+  let end = window.rowCount;
+  while (end > 0 && isRowLeftOut(window, end - 1)) end -= 1;
+  return end;
+}
+
+/**
+ * An index frame without the rows it only classed. The host classes a row when
+ * its part of the turn settles, and a person's message or a row served whole
+ * keeps the body it had, so what this window holds of it is current.
+ */
+export function withoutClassedOnlyRows(
+  before: TranscriptWindow,
+  changes: readonly ChatIndexChange[],
+): readonly ChatIndexChange[] {
+  if (before.focused === null) return changes;
+  return changes.map((change) =>
+    change.type === "updated"
+      ? {
+          ...change,
+          entries: change.entries.filter(
+            ({ ordinal, entry }) =>
+              !classedOnly(before.skeleton[ordinal], entry),
+          ),
+        }
+      : change,
+  );
+}
+
+function classedOnly(
+  held: RowSkeletonEntry | undefined,
+  entry: RowSkeletonEntry,
+): boolean {
+  return (
+    held !== undefined &&
+    held.rowId === entry.rowId &&
+    held.bodyDigest === entry.bodyDigest &&
+    held.focusedClass !== entry.focusedClass
+  );
+}
+
+/**
  * The ordinals whose BODIES a delta invalidates, or `"all"`.
  *
  * Exported because two readers have to reach the same answer and a second copy
@@ -5732,7 +5790,8 @@ const STEER_ROW_ID_PREFIX = queueSteerRowId("");
  *
  * Judged per row, because one frame routinely names all three. Reads the
  * window the frame was already folded into, so a row the frame itself appended
- * can place its neighbour.
+ * can place its neighbour. A row that left the Focused view is in none of them:
+ * nothing draws its body, so nothing has to be read again ({@link isRowLeftOut}).
  */
 export interface RewrittenRows {
   readonly echoed: readonly number[];
@@ -5751,6 +5810,7 @@ export function classifyRewrittenRows(
   for (const change of changes) {
     if (change.type !== "updated") continue;
     for (const { ordinal, entry } of change.entries) {
+      if (isRowLeftOut(window, ordinal)) continue;
       if (activeTurnId === null) other.push(ordinal);
       else if (assistantRowTurnKey(entry.rowId) === activeTurnId)
         echoed.push(ordinal);
@@ -6778,7 +6838,10 @@ export function applyIndexChange(
       ? reconcileSpansWithSkeleton(fenced, appendBase, appendCursor, undefined)
       : fenced;
   return finishIndexedBodySeats(
-    reconcileUpdatedBodies(reconciled, input),
+    reconcileUpdatedBodies(reconciled, {
+      changes: withoutClassedOnlyRows(window, input.changes),
+      activeTurnId: input.activeTurnId,
+    }),
     namesNewRow || !window.skeletonComplete,
   );
 }
@@ -6816,7 +6879,10 @@ function reconcileUpdatedBodies(
     activeTurnId === null || echoed.length === 0
       ? window
       : withholdUnavailableProofForTurn(window, activeTurnId);
-  const retired = retireRows(written, joined);
+  const retired = retireRows(written, [
+    ...joined,
+    ...settledRowsLeftOut(window, input.changes, activeTurnId),
+  ]);
   if (other.length === 0) return retired;
   const affected = recordSharingOrdinals(retired, other);
   if (retired.skeletonComplete)
@@ -6826,6 +6892,30 @@ function reconcileUpdatedBodies(
   const shares = partialRewriteMatcher(retired, other);
   const held = retired.spans.filter(shares).map((span) => span.fromOrdinal);
   return dropSpansForUpdatedOrdinals(retired, [...affected, ...held]);
+}
+
+/**
+ * The rows a frame takes out of the Focused view whose turn no longer runs.
+ * Their bodies can go, each alone. A running turn's record is still written to,
+ * so its rows keep their seat until the turn ends.
+ */
+function settledRowsLeftOut(
+  window: TranscriptWindow,
+  changes: readonly ChatIndexChange[],
+  activeTurnId: string | null,
+): readonly number[] {
+  if (window.focused === null) return [];
+  return changes.flatMap((change) =>
+    change.type === "updated"
+      ? change.entries.flatMap(({ ordinal, entry }) =>
+          isRowLeftOut(window, ordinal) &&
+          (activeTurnId === null ||
+            assistantRowTurnKey(entry.rowId) !== activeTurnId)
+            ? [ordinal]
+            : [],
+        )
+      : [],
+  );
 }
 
 /** Whether a current body is seated at this ordinal. */
@@ -9805,11 +9895,8 @@ export function userRowPresence(window: TranscriptWindow): WindowRowPresence {
  * blocking on one would strand a brand-new chat forever.
  */
 export function isTailHydrated(window: TranscriptWindow): boolean {
-  if (window.rowCount === 0) return true;
-  const last = window.rowCount - 1;
-  return window.spans.some(
-    (span) => span.fromOrdinal <= last && spanEnd(span) > last,
-  );
+  const last = transcriptTailEnd(window) - 1;
+  return last < 0 || isOrdinalSeated(window, last);
 }
 
 /**
@@ -10306,7 +10393,51 @@ function allTranscriptHydrationGaps(
     if (cursor >= to) break;
   }
   if (cursor < to) gaps.push({ fromOrdinal: cursor, toOrdinal: to });
-  return gaps;
+  return window.focused === null ? gaps : gapsOfListedRows(window, gaps);
+}
+
+/**
+ * `gaps` from their first to their last row that is still shown. A row that
+ * left the view between two others stays in the read around it: it costs no
+ * bytes, and a turn whose parts it separates is then one read.
+ */
+function gapsOfListedRows(
+  window: TranscriptWindow,
+  gaps: readonly OrdinalRange[],
+): readonly OrdinalRange[] {
+  return gaps.flatMap((gap) => {
+    let { fromOrdinal, toOrdinal } = gap;
+    while (fromOrdinal < toOrdinal && isRowLeftOut(window, fromOrdinal))
+      fromOrdinal += 1;
+    while (fromOrdinal < toOrdinal && isRowLeftOut(window, toOrdinal - 1))
+      toOrdinal -= 1;
+    return fromOrdinal < toOrdinal ? [{ fromOrdinal, toOrdinal }] : [];
+  });
+}
+
+/** `gaps` cut at every ordinal `skips` names. */
+function gapsAround(
+  gaps: readonly OrdinalRange[],
+  skips: (ordinal: number) => boolean,
+): readonly OrdinalRange[] {
+  const kept: OrdinalRange[] = [];
+  for (const gap of gaps) {
+    let runStart: number | null = null;
+    for (let ordinal = gap.fromOrdinal; ordinal < gap.toOrdinal; ordinal += 1) {
+      if (skips(ordinal)) {
+        if (runStart !== null) {
+          kept.push({ fromOrdinal: runStart, toOrdinal: ordinal });
+          runStart = null;
+        }
+        continue;
+      }
+      runStart ??= ordinal;
+    }
+    if (runStart !== null) {
+      kept.push({ fromOrdinal: runStart, toOrdinal: gap.toOrdinal });
+    }
+  }
+  return kept;
 }
 
 export function transcriptHydrationGaps(
@@ -10322,28 +10453,13 @@ export function transcriptHydrationGaps(
   }
   const unavailable = new Set(window.unavailableRowIds);
   const unavailableOrdinals = new Set(window.unavailableRowOrdinals);
-  const retryable: OrdinalRange[] = [];
-  for (const gap of gaps) {
-    let runStart: number | null = null;
-    for (let ordinal = gap.fromOrdinal; ordinal < gap.toOrdinal; ordinal += 1) {
-      const rowId = window.skeleton[ordinal]?.rowId;
-      if (
-        unavailableOrdinals.has(ordinal) ||
-        (rowId !== undefined && unavailable.has(rowId))
-      ) {
-        if (runStart !== null) {
-          retryable.push({ fromOrdinal: runStart, toOrdinal: ordinal });
-          runStart = null;
-        }
-        continue;
-      }
-      runStart ??= ordinal;
-    }
-    if (runStart !== null) {
-      retryable.push({ fromOrdinal: runStart, toOrdinal: gap.toOrdinal });
-    }
-  }
-  return retryable;
+  return gapsAround(gaps, (ordinal) => {
+    const rowId = window.skeleton[ordinal]?.rowId;
+    return (
+      unavailableOrdinals.has(ordinal) ||
+      (rowId !== undefined && unavailable.has(rowId))
+    );
+  });
 }
 
 /**
@@ -10366,7 +10482,13 @@ export function unhydratedRowCount(window: TranscriptWindow): number {
   return allTranscriptHydrationGaps(window, {
     fromOrdinal: 0,
     toOrdinal: window.rowCount,
-  }).reduce((total, gap) => total + (gap.toOrdinal - gap.fromOrdinal), 0);
+  }).reduce((total, gap) => {
+    let rows = gap.toOrdinal - gap.fromOrdinal;
+    if (window.focused !== null)
+      for (let at = gap.fromOrdinal; at < gap.toOrdinal; at += 1)
+        if (isRowLeftOut(window, at)) rows -= 1;
+    return total + rows;
+  }, 0);
 }
 
 /**
@@ -10411,22 +10533,23 @@ export function planTranscriptHydration(
   required: readonly number[],
 ): OrdinalRange | null {
   if (window.invalidated) return null;
-  if (window.rowCount === 0) return null;
+  const tailEnd = transcriptTailEnd(window);
+  if (tailEnd === 0) return null;
   const pendingTail = firstUnresolvedSetupRange(window, {
-    fromOrdinal: window.rowCount - 1,
-    toOrdinal: window.rowCount,
+    fromOrdinal: tailEnd - 1,
+    toOrdinal: tailEnd,
   });
   if (pendingTail !== null) return pendingTail;
   if (!isTailHydrated(window)) {
     const tailGaps = transcriptHydrationGaps(window, {
-      fromOrdinal: Math.max(0, window.rowCount - EAGER_TAIL_ROW_COUNT),
-      toOrdinal: window.rowCount,
+      fromOrdinal: Math.max(0, tailEnd - EAGER_TAIL_ROW_COUNT),
+      toOrdinal: tailEnd,
     });
     // An incomplete final row is excluded from the gaps until the index
     // changes. Fetching earlier gaps cannot end that wait and can loop if
     // the budget keeps evicting them. Only fetch those on actual demand.
     const lastTailGap = tailGaps.at(-1);
-    if (lastTailGap?.toOrdinal === window.rowCount) return lastTailGap;
+    if (lastTailGap?.toOrdinal === tailEnd) return lastTailGap;
   }
   const requiredGap = firstRequiredGap(window, required);
   if (requiredGap !== null) return requiredGap;
@@ -10460,7 +10583,8 @@ function firstUnresolvedSetupRange(
       if (
         id.startsWith("setup-card:") &&
         span.pendingSetupServesByOrdinal.has(ordinal) &&
-        !unavailable?.has(ordinal)
+        !unavailable?.has(ordinal) &&
+        !isRowLeftOut(window, ordinal)
       ) {
         return { fromOrdinal: ordinal, toOrdinal: ordinal + 1 };
       }
@@ -10514,11 +10638,12 @@ function firstFencedFollowRange(
   covered: OrdinalRange,
 ): OrdinalRange | null {
   if (window.passiveFollowBodyFences.size === 0) return null;
-  const tail = window.rowCount - 1;
+  const tail = transcriptTailEnd(window) - 1;
   const needsServe = (ordinal: number): boolean => {
     const rowId = window.passiveFollowBodyFences.get(ordinal);
     return (
       rowId !== undefined &&
+      !isRowLeftOut(window, ordinal) &&
       window.skeleton[ordinal]?.rowId === rowId &&
       !window.unavailableRowOrdinals.includes(ordinal)
     );

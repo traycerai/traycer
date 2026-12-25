@@ -71,6 +71,7 @@ import { ChatHistoryIssueNotice } from "./chat-history-issue-notice";
 import {
   useChatViewPending,
   useCourierChatSkin,
+  useCourierViewSwitchOffered,
   useIsCourierChat,
   useDrawnOldHistory,
   courierHasMessages,
@@ -422,6 +423,7 @@ import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows"
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { useBackgroundTranscript } from "@/hooks/chats/use-background-transcript";
 import { useEpicChatStarter } from "@/hooks/chats/use-epic-chat-starter";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
@@ -2901,6 +2903,24 @@ function useMoveToPickedHost(input: {
   );
 }
 
+/** Keeps the view of a bot's chat that is not on screen ready for the switch. */
+function useOtherViewInBackground(input: {
+  readonly handle: ChatSessionStoreHandle;
+  readonly transcriptSession: StoreApi<ChatSessionState>;
+  readonly courierSkin: boolean;
+  readonly loaded: boolean;
+  readonly surfaceVisible: boolean;
+}): () => void {
+  const switchOffered = useCourierViewSwitchOffered(input.handle.chatId);
+  const other = input.courierSkin ? "detailed" : "focused";
+  return useBackgroundTranscript({
+    store: input.transcriptSession,
+    transcripts: input.handle.transcripts,
+    other: switchOffered ? other : null,
+    shown: input.loaded && input.surfaceVisible,
+  });
+}
+
 function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   const {
     blockId: composerHighlightBlockId,
@@ -2941,6 +2961,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     () => ({ store: transcriptSession }),
     [transcriptSession],
   );
+  const onRowsDrawn = useOtherViewInBackground({
+    handle: viewHandle,
+    transcriptSession,
+    courierSkin,
+    loaded: view.transcriptLoaded,
+    surfaceVisible: view.surfaceVisible,
+  });
   const onVisibleOrdinalRangeChange = useCallback(
     (range: OrdinalRange | null): void => {
       transcriptSession.getState().reportVisibleTranscriptRange(range);
@@ -3805,6 +3832,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                                       holdTranscriptOrdinal={
                                         holdTranscriptOrdinal
                                       }
+                                      onRowsDrawn={onRowsDrawn}
                                       transcriptJumpPending={
                                         transcriptJump !== undefined
                                       }
@@ -7891,6 +7919,8 @@ export interface ChatSessionMessagesSurfaceProps {
    *  See `ChatMessagesProps.transcriptWindow`. */
   readonly transcriptWindow: TranscriptWindow | null;
   readonly holdTranscriptOrdinal?: ChatSessionState["holdTranscriptOrdinal"];
+  /** See `ChatMessagesProps.onRowsDrawn`. */
+  readonly onRowsDrawn?: () => void;
   readonly transcriptJumpPending?: boolean;
   /** Viewport-driven hydration report; see `ChatMessagesProps`. */
   readonly onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
@@ -7995,6 +8025,7 @@ export function ChatSessionMessagesSurface(
         messages={props.messages}
         transcriptWindow={props.transcriptWindow}
         holdTranscriptOrdinal={props.holdTranscriptOrdinal}
+        onRowsDrawn={props.onRowsDrawn}
         transcriptJumpPending={props.transcriptJumpPending}
         onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
         onFindReadOrdinalChange={props.onFindReadOrdinalChange}

@@ -61,6 +61,8 @@ export interface SceneProps {
   readonly tileFind: TileFindContextValue | null;
   /** The viewport report the list makes, as the tile hands it to the session store. */
   readonly onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
+  /** Told when the list has drawn its rows, or has none; `null` asks nothing. */
+  readonly onRowsDrawn: (() => void) | null;
 }
 
 function noMessageActions(): null {
@@ -102,6 +104,7 @@ function Scene(props: SceneProps): ReactElement {
                 messages={props.messages}
                 transcriptWindow={props.transcriptWindow}
                 onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
+                onRowsDrawn={props.onRowsDrawn ?? undefined}
                 onFindReadOrdinalChange={() => undefined}
                 baselineEpoch={0}
                 hydrationSequence={0}

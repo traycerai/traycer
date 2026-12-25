@@ -10,6 +10,7 @@ import {
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
+  isRowLeftOut,
   skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -266,15 +267,18 @@ function courierDayStarts(
  * name yet takes its place from its block. A live row neither names is drawn
  * after every row they do, so it follows one of those rows when every row
  * after that one is loaded; nothing is known to be next to anything after it.
+ * A row the Focused index leaves out draws nothing, loaded or not, so it keeps
+ * no two rows apart.
  * Asked only for rows that could join, so the loaded rows are listed once, at
  * the first question.
  */
 export function courierRowsAdjacent(
   messages: readonly ChatMessage[],
   transcriptWindow: TranscriptWindow | null,
+  exchangePeers: CourierExchangePeers,
 ): (earlier: ChatMessage, later: ChatMessage) => boolean {
   if (transcriptWindow === null) return () => true;
-  const { skeleton, spans, rowCount } = transcriptWindow;
+  const { focused, skeleton, spans, rowCount } = transcriptWindow;
   let loaded: ReadonlySet<string> | null = null;
   let blocks: LoadedBlockRows | null = null;
   const blockRows = (): LoadedBlockRows => (blocks ??= loadedBlockRows(spans));
@@ -289,8 +293,14 @@ export function courierRowsAdjacent(
     if (to === from + 1) return true;
     loaded ??= new Set(messages.map((message) => message.id));
     for (let ordinal = from + 1; ordinal < to; ordinal += 1) {
-      const rowId =
-        skeleton[ordinal]?.rowId ?? blockRows().rowIdByOrdinal.get(ordinal);
+      const entry = skeleton[ordinal];
+      if (
+        focused !== null &&
+        entry !== undefined &&
+        focusedIndexLeavesOut(entry, exchangePeers)
+      )
+        continue;
+      const rowId = entry?.rowId ?? blockRows().rowIdByOrdinal.get(ordinal);
       if (rowId === undefined || !loaded.has(rowId)) return false;
     }
     return true;
@@ -606,6 +616,40 @@ export function courierHidesUnloadedRow(
     requestIdOfAnswerMessage(entry.rowId) === null &&
     !isBotGreetingMessageId(entry.rowId)
   );
+}
+
+/**
+ * Whether an entry of the Focused index draws nothing in this task as it is
+ * now. A row that left the view (`none`) never does. A row only messages
+ * between agents could draw (`exchange`) does when one of those agents is a
+ * bot or a thread of the task, which the host does not know.
+ */
+export function focusedIndexLeavesOut(
+  entry: RowSkeletonEntry,
+  exchangePeers: CourierExchangePeers,
+): boolean {
+  if (entry.focusedClass === "none") return true;
+  if (entry.focusedClass !== "exchange") return false;
+  return !(entry.focusedExchangeAgentIds ?? []).some((agentId) =>
+    exchangePeers.has(agentId),
+  );
+}
+
+/**
+ * `rows` without the ones that left the Focused view while this window held
+ * them, loaded or live. A window keeps the body a row had when it left.
+ */
+export function withoutRowsLeftOut(
+  rows: ReadonlyArray<ChatMessage>,
+  window: TranscriptWindow | null,
+): ReadonlyArray<ChatMessage> {
+  if (window === null || window.focused === null) return rows;
+  const ordinals = skeletonOrdinalByRowId(window.skeleton);
+  const leftOut = (row: ChatMessage): boolean => {
+    const ordinal = ordinals.get(row.id);
+    return ordinal !== undefined && isRowLeftOut(window, ordinal);
+  };
+  return rows.some(leftOut) ? rows.filter((row) => !leftOut(row)) : rows;
 }
 
 /** What a row's projection reads beyond the row itself. */

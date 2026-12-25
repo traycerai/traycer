@@ -81,6 +81,7 @@ import {
 import {
   planTranscriptHydration,
   skeletonOrdinalByRowId,
+  transcriptTailEnd,
   unhydratedRowCount,
 } from "@/stores/chats/transcript-window";
 import {
@@ -306,8 +307,10 @@ import { useCourierExchangePeers } from "@/components/courier/use-courier-exchan
 import {
   courierHidesUnloadedRow,
   courierRowsAdjacent,
+  focusedIndexLeavesOut,
   joinCourierLinesAcrossRows,
   projectCourierTranscript,
+  withoutRowsLeftOut,
 } from "@/components/courier/courier-transcript-projection";
 import {
   createCourierOmittedRowMemory,
@@ -391,6 +394,8 @@ interface ChatMessagesProps {
    * rows own no ordinals) asks for its next page by.
    */
   onListStartVisibleChange?: (startVisible: boolean) => void;
+  /** The list has its first row on the page, or this view has none to draw. */
+  onRowsDrawn?: () => void;
   /** Keep the saved row required while the phone shows recent messages. */
   holdTranscriptOrdinal?: ChatSessionState["holdTranscriptOrdinal"];
   /** A jump addressed to this tile can still be waiting for its own row. */
@@ -568,6 +573,7 @@ function useBotTailStart(
   drawnEnd: number | null,
 ): { readonly tailStart: number; readonly fetchStart: number } {
   const rowCount = transcript?.rowCount ?? 0;
+  const tailEnd = transcript === null ? 0 : transcriptTailEnd(transcript);
   const gap = useMemo(
     () =>
       transcript !== null && populated
@@ -575,7 +581,7 @@ function useBotTailStart(
         : null,
     [transcript, populated],
   );
-  const start = gap?.toOrdinal === rowCount ? gap.fromOrdinal : rowCount;
+  const start = gap?.toOrdinal === tailEnd ? gap.fromOrdinal : rowCount;
   // The list belongs to the mounted chat. A replacement index can keep
   // the previous rows on screen while loading a new tail, even across
   // epochs. Reserve their space up to the length of the new transcript.
@@ -739,14 +745,22 @@ function courierRowView({
     transcript !== null &&
     (transcript.invalidated ||
       ordinal >= fetchStart ||
-      ordinal === transcript.rowCount - 1);
+      ordinal === transcriptTailEnd(transcript) - 1);
+  // The index alone decides such a row, and one that left the view has no body
+  // to wait for, so neither a saved place nor the greeting keeps its space.
+  const leftOutOfIndex = (entry: RowSkeletonEntry): boolean =>
+    transcript !== null &&
+    transcript.focused !== null &&
+    focusedIndexLeavesOut(entry, exchangePeers);
   const hidesIndexedRow = (entry: RowSkeletonEntry): boolean =>
-    canHide(entry) &&
-    (courierHidesUnloadedRow(entry) || rememberedOmitted(entry));
+    leftOutOfIndex(entry) ||
+    (canHide(entry) &&
+      (courierHidesUnloadedRow(entry) || rememberedOmitted(entry)));
   return {
     withheldRowIds,
     hidesIndexedRow,
     hidesUnloadedRow: (entry, ordinal) => {
+      if (entry !== null && leftOutOfIndex(entry)) return true;
       if (!canHide(entry)) return false;
       if (
         ordinal >= tailStart &&
@@ -3349,6 +3363,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     nextStepActions,
     onFindReadOrdinalChange,
     holdTranscriptOrdinal,
+    onRowsDrawn,
     transcriptJumpPending,
     onVisibleOrdinalRangeChange,
     onListStartVisibleChange,
@@ -3474,11 +3489,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const shown = withoutHiddenRequestAnswers(viewMessages, requestAnswers);
     return courierSkin
       ? joinCourierLinesAcrossRows(
-          shown,
-          courierRowsAdjacent(messages, transcriptWindow),
+          withoutRowsLeftOut(shown, transcriptWindow),
+          courierRowsAdjacent(messages, transcriptWindow, exchangePeers),
         )
       : shown;
-  }, [courierSkin, messages, requestAnswers, transcriptWindow, viewMessages]);
+  }, [
+    courierSkin,
+    exchangePeers,
+    messages,
+    requestAnswers,
+    transcriptWindow,
+    viewMessages,
+  ]);
   const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );
@@ -9124,12 +9146,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const onChatTimelineRowMount = useCallback(
     (messageId: string, row: HTMLElement | null): void => {
-      if (row) firstRowMount.current?.(row);
+      if (row) {
+        firstRowMount.current?.(row);
+        onRowsDrawn?.();
+      }
       scheduleChatFindMountedHighlightSync();
       blockReveal.onRowMount(messageId);
     },
-    [blockReveal, scheduleChatFindMountedHighlightSync],
+    [blockReveal, onRowsDrawn, scheduleChatFindMountedHighlightSync],
   );
+  useEffect(() => {
+    if (empty) onRowsDrawn?.();
+  }, [empty, onRowsDrawn]);
 
   const placeholderPaintLog = useMemo(
     () => ({
