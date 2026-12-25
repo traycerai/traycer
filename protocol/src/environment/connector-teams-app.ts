@@ -99,6 +99,8 @@ const noneSchema = lazySchema(() =>
     state: z.literal("none"),
     access: teamsAccessSchema,
     refusal: teamsAppRefusalSchema.nullable(),
+    /** The organization of `custom_apps_off`, the person of `account_cannot_add`. */
+    refusalName: teamsName.nullable(),
     request: teamsRequestSchema.nullable(),
   }),
 );

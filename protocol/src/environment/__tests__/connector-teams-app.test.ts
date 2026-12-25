@@ -50,6 +50,20 @@ describe("a bot's own Teams app", () => {
       );
     },
   );
+
+  it("names who or what a refusal is about", () => {
+    const teamsApp = {
+      state: "none",
+      access: "full",
+      refusal: "custom_apps_off",
+      refusalName: "Acme",
+      request: { ask: "custom_apps", link: request.link },
+    };
+    expect(teamsAppResponseSchema.parse({ teamsApp })).toEqual({ teamsApp });
+    expect(teamsAppResponseReaderSchema.parse({ teamsApp })).toEqual({
+      teamsApp,
+    });
+  });
 });
 
 it("reads an environment's connection that a later server extends", () => {
