@@ -19,7 +19,7 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
  *
  * So a tile comparing `boundWindowId` against this value is comparing the same
  * string main handed out, not two ids that merely describe the same window.
- * The whole-bridge guard in `windows-bridge-provider` is deliberately NOT
+ * The whole-bridge guard in `windows-bridge` is deliberately NOT
  * reused: it requires every bridge method to be present, so a preload built
  * before some unrelated method existed would resolve `null` here and silently
  * cost the tile a branch it has the fact for.

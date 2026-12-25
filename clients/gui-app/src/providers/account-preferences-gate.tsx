@@ -10,7 +10,10 @@ import {
   subscribeAccountPreferences,
 } from "@/lib/persist/preference-storage";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
-import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
+import {
+  accountPreferenceEdgePrepared,
+  takeAccountPreferenceEdge,
+} from "@/providers/account-preference-edge";
 
 /** The longest a launch waits for the account's records before it shows the app. */
 export const ACCOUNT_LAUNCH_WAIT_MS = 2_000;
@@ -52,29 +55,29 @@ export function AccountPreferencesGate(
     };
   }, [launchAccount]);
 
-  useEffect(
-    () =>
-      startAccountPreferenceEdge({
-        onLaterEdge: () => {
-          setLaunchAccount(null);
-        },
-      }),
-    [],
+  // The records can be installed before the edge has put the stores on them.
+  const [storesFollow, setStoresFollow] = useState(
+    accountPreferenceEdgePrepared,
   );
+  useEffect(() => {
+    const stop = takeAccountPreferenceEdge({
+      onLaterEdge: () => {
+        setLaunchAccount(null);
+      },
+    });
+    setStoresFollow(true);
+    return stop;
+  }, []);
 
   const installed = useSyncExternalStore(
     subscribeAccountPreferences,
     installedAccountPreferences,
   );
-  if (launchAccount !== null && installed === launchAccount) {
+  if (launchAccount !== null && storesFollow && installed === launchAccount) {
     setLaunchAccount(null);
   }
   // Local Storage serves every bucket at once: only the desktop waits.
-  if (
-    launchAccount !== null &&
-    accountPreferencesServedByMainProcess() &&
-    installed !== launchAccount
-  ) {
+  if (launchAccount !== null && accountPreferencesServedByMainProcess()) {
     return null;
   }
   return <>{props.children}</>;

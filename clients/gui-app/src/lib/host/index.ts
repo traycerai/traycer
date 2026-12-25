@@ -10,6 +10,7 @@ export {
   type HostCompatibility,
 } from "@/lib/host/compatibility-state";
 export {
+  prepareHostRuntime,
   HostRuntimeContext,
   HostRuntimeProvider,
   useAuthService,

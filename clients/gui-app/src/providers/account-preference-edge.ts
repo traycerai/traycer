@@ -217,6 +217,23 @@ function rebindAccount(
 }
 
 /**
+ * Puts the stores on the account the desktop's first script bound before they
+ * existed, once the auth store names an account; answers whether it has. On
+ * the same account no rebinding would move them.
+ */
+function followEarlyBinding(
+  state: AuthState,
+  early: AccountPreferenceTarget,
+): boolean {
+  const projection = projectAccount(state);
+  if (projection.kind === "held") return false;
+  if (projection.target?.accountId === early.accountId) {
+    for (const store of ACCOUNT_STORES) store.retarget(projection.target);
+  }
+  return true;
+}
+
+/**
  * The one edge that binds the per-account stores to the account the auth
  * store holds. It runs inside each auth store update, so every projection is
  * seen, however React batches the renders: A to B to A is three edges, each
@@ -245,7 +262,11 @@ export function startAccountPreferenceEdge(input: {
     });
   };
   let started = false;
+  let early = accountPreferencesServedByMainProcess()
+    ? boundAccountPreferences()
+    : null;
   const hear = (state: AuthState): void => {
+    if (early !== null && followEarlyBinding(state, early)) early = null;
     rebindAccount(state, boundAccountPreferences(), started, input.onLaterEdge);
   };
   const stopInstall = subscribeAccountPreferences(() => {
@@ -277,6 +298,36 @@ export function startAccountPreferenceEdge(input: {
     stopInstall();
     stopRecord();
   };
+}
+
+interface PreparedEdge {
+  onLaterEdge: () => void;
+  readonly stop: () => void;
+}
+
+/** The edge started before the first drawing, until the gate takes it. */
+let preparedEdge: PreparedEdge | null = null;
+
+export function accountPreferenceEdgePrepared(): boolean {
+  return preparedEdge !== null;
+}
+
+export function prepareAccountPreferenceEdge(): void {
+  const edge = { onLaterEdge: (): void => undefined };
+  const stop = startAccountPreferenceEdge({
+    onLaterEdge: () => edge.onLaterEdge(),
+  });
+  preparedEdge = Object.assign(edge, { stop });
+}
+
+export function takeAccountPreferenceEdge(input: {
+  readonly onLaterEdge: () => void;
+}): () => void {
+  if (preparedEdge === null) return startAccountPreferenceEdge(input);
+  const edge = preparedEdge;
+  preparedEdge = null;
+  edge.onLaterEdge = input.onLaterEdge;
+  return edge.stop;
 }
 
 function discardRetiredLocalBuckets(

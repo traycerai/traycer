@@ -112,7 +112,7 @@ interface PersistedSnapshot {
  * adopted.
  */
 export async function readProvisionalSessionSnapshot(
-  storage: ISecureStorage,
+  storage: Pick<ISecureStorage, "get">,
   expectedUserId: string,
 ): Promise<AuthenticatedUser | null> {
   let raw: string | null;

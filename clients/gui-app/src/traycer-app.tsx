@@ -80,7 +80,8 @@ import { WindowsBridgeAuthSessionBridge } from "@/providers/windows-bridge-auth-
 import { WindowsBridgeProvider } from "@/providers/windows-bridge-provider";
 import { AppTelemetryBridge } from "@/providers/app-telemetry-bridge";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
-import { createAppRouter, type AppRouter } from "@/router";
+import type { AppRouter } from "@/router";
+import { routerFor } from "@/prepare-traycer-app";
 import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
 import {
   SelectedRestoredChatDraftContext,
@@ -194,7 +195,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
   useEffect(installCaretRest, []);
   const desktopWindowId = readDesktopWindowId(props.runnerHost);
   const router = useMemo(
-    () => createAppRouter(props.initialRoute ?? null, desktopWindowId),
+    () => routerFor(props.initialRoute ?? null, desktopWindowId),
     [desktopWindowId, props.initialRoute],
   );
   // Both escape hatches DECLARE themselves as user intent in history state.

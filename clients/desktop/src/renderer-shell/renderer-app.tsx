@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   TraycerApp,
+  prepareTraycerApp,
   hostRpcRegistry,
   initializeWindowLineage,
   installTitleBarOverlayThemeSync,
@@ -28,7 +29,7 @@ declare global {
  * The app itself, loaded by `main.tsx` once this window's preferences are
  * open: every persisted store it imports reads them at module load.
  */
-export function bootstrap(): void {
+export async function bootstrap(): Promise<void> {
   const bridge = window.runnerHost;
   if (bridge === undefined || bridge === null) {
     throw new Error(
@@ -83,6 +84,24 @@ export function bootstrap(): void {
     throw new Error("#root element not found in index.html");
   }
 
+  // Draw at once unless everything is here: the wait is one turn of the loop.
+  // What fails here fails again in the drawn app, which shows it.
+  const start = prepareTraycerApp({
+    runnerHost: host,
+    registry: hostRpcRegistry,
+    initialRoute: bridge.initialRoute,
+  });
+  const tabsHere = await Promise.race([
+    start.tabs.then(
+      () => true,
+      () => false,
+    ),
+    nextTurn().then(() => false),
+  ]);
+  if (tabsHere) await start.loadPage().catch(() => undefined);
+  performance.mark(tabsHere ? "startup:all-here" : "startup:some-missing");
+  start.draw();
+  performance.mark("startup:first-drawing");
   createRoot(container, {
     onUncaughtError: (error) => {
       menu.setWindowReloadDialogAvailable?.(false);
@@ -98,4 +117,15 @@ export function bootstrap(): void {
       />
     </StrictMode>,
   );
+}
+
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
 }

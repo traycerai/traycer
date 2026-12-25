@@ -11,9 +11,7 @@ vi.mock("@traycer-clients/gui-app/preferences", () => ({
   installDesktopUndeliveredSends: () => undefined,
   installDesktopLandingSends: () => undefined,
   importLegacyLocalStorage: () => {
-    asked.questions.push(
-      `asked with ${String(fetched().length)} files on their way`,
-    );
+    askedOne();
     return asked.answers.promise;
   },
   openDesktopPreferences: () => asked.answers.promise,
@@ -22,6 +20,19 @@ vi.mock("../restore-runner-host-errors", () => ({
   logUnhandledRunnerHostRejection: () => undefined,
   restoreRunnerHostErrors: (bridge: object) => bridge,
 }));
+
+vi.mock("../ask-early", () => ({
+  askEarly: (bridge: object) => {
+    askedOne();
+    return { served: bridge, holdAccount: () => undefined };
+  },
+}));
+
+function askedOne(): void {
+  asked.questions.push(
+    `asked with ${String(fetched().length)} files on their way`,
+  );
+}
 
 function fetched(): readonly string[] {
   return [...document.head.querySelectorAll("link")].map((link) =>
@@ -41,11 +52,14 @@ afterEach(() => {
   Reflect.deleteProperty(window, "runnerHostTransport");
 });
 
-it("fetches the page's start files while main answers the first question", async () => {
+it("fetches the page's start files while main answers the first questions", async () => {
   expect(fetched()).toEqual([]);
 
   await import("../main");
 
-  expect(asked.questions).toEqual(["asked with 0 files on their way"]);
+  expect(asked.questions).toEqual([
+    "asked with 0 files on their way",
+    "asked with 0 files on their way",
+  ]);
   expect(fetched()).toEqual(["./a.js", "./a.css"]);
 });

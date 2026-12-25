@@ -7,8 +7,12 @@ export {
   importLegacyLocalStorage,
   type LegacyImportBridge,
 } from "@/lib/persist/desktop-draft-import";
+export { readProvisionalSessionSnapshot } from "@/lib/auth/provisional-session-snapshot";
 export {
+  bindAccountPreferences,
+  installedAccountPreferences,
   openDesktopPreferences,
+  subscribeAccountPreferences,
   type DesktopPreferenceBridge,
 } from "@/lib/persist/preference-storage";
 export {

@@ -59,6 +59,7 @@ const runtime = createHostRuntime<HostRpcRegistry>(
   openPoolSessionIfNeeded,
 );
 
+export const prepareHostRuntime = runtime.prepare;
 export const HostRuntimeProvider = runtime.HostRuntimeProvider;
 export const HostRuntimeContext = runtime.HostRuntimeContext;
 

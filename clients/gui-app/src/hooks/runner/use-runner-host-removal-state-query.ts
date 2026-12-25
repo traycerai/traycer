@@ -14,7 +14,7 @@ export interface UseRunnerHostRemovalStateQueryOptions {
   readonly enabled: boolean;
 }
 
-function hostRemovalStateQueryOptions(
+export function hostRemovalStateQueryOptions(
   management: IHostManagement | null,
   enabled: boolean,
 ) {

@@ -974,6 +974,10 @@ async function boot(
   main: FakeMain,
   signedIn: { readonly userId: string; readonly email: string } | null,
 ): Promise<Session> {
+  return loadApp(main, await openWindow(main), signedIn);
+}
+
+async function openWindow(main: FakeMain): Promise<StoreSession["storage"]> {
   const storage = await import("@/lib/persist/preference-storage");
   const opening = storage.openDesktopPreferences(main);
   if (!main.rejectOpen) {
@@ -984,6 +988,15 @@ async function boot(
   } else {
     await opening;
   }
+  return storage;
+}
+
+/** The app's own code: its stores, the identity the window shows, the gate. */
+async function loadApp(
+  main: FakeMain,
+  storage: StoreSession["storage"],
+  signedIn: { readonly userId: string; readonly email: string } | null,
+): Promise<Session> {
   const [auth, composer, harness, worktree, surface, github, bridges] =
     await Promise.all([
       import("@/stores/auth/auth-store"),
@@ -1066,6 +1079,31 @@ async function start(): Promise<Session> {
  */
 async function startAtLaunch(userId: string, email: string): Promise<Session> {
   return boot(new FakeMain(), { userId, email });
+}
+
+/** A window whose first script has Alice's records in before the app loads. */
+async function openBoundToAlice(
+  main: FakeMain,
+): Promise<StoreSession["storage"]> {
+  main.seed(ALICE_ID, RUN_KEY, runRecord("model-of-alice"));
+  const storage = await openWindow(main);
+  main.admit(ALICE_ID);
+  storage.bindAccountPreferences({
+    accountId: ALICE_ID,
+    legacyEmail: ALICE_EMAIL,
+  });
+  await microtasks();
+  main.releaseLoad(0);
+  await microtasks();
+  expect(storage.installedAccountPreferences()).toBe(ALICE_ID);
+  return storage;
+}
+
+/** Whether each commit under the gate had Alice's model. */
+function commitsWithAlice(): readonly boolean[] {
+  return commitViews.map((view) =>
+    serialized(view.composer).includes("model-of-alice"),
+  );
 }
 
 /**
@@ -1575,6 +1613,98 @@ describe("account preferences on the desktop", () => {
     commitViews.splice(0);
     vi.restoreAllMocks();
     for (const main of durableMains.splice(0)) await main.close();
+  });
+
+  it("a window bound before the app loads draws the account's choice first, and saves the next one", async () => {
+    const main = new FakeMain();
+    const storage = await openBoundToAlice(main);
+    recordCommits = true;
+
+    const session = await loadApp(main, storage, {
+      userId: ALICE_ID,
+      email: ALICE_EMAIL,
+    });
+
+    expect(markerShown()).toBe(true);
+    expect(commitsWithAlice()[0]).toBe(true);
+    expect(modelOf(session)).toBe("model-of-alice");
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, SETTINGS, 2);
+    expect(callsFor(main.setItemCalls, ALICE_ID)).toEqual([
+      { accountId: ALICE_ID, key: RUN_KEY },
+    ]);
+  });
+
+  it("a window bound to Alice before the app loads shows Bob nothing of hers", async () => {
+    const main = new FakeMain();
+    const storage = await openBoundToAlice(main);
+    recordCommits = true;
+
+    const session = await loadApp(main, storage, {
+      userId: BOB_ID,
+      email: BOB_EMAIL,
+    });
+    expect(storage.installedAccountPreferences()).toBeNull();
+    main.admit(BOB_ID);
+    await flush();
+    await act(async () => {
+      main.releaseLoad(1);
+      await microtasks();
+    });
+
+    expect(storage.installedAccountPreferences()).toBe(BOB_ID);
+    expect(modelOf(session)).toBeNull();
+    expect(commitsWithAlice()).not.toEqual([]);
+    expect(commitsWithAlice()).not.toContain(true);
+  });
+
+  it("a window bound to Alice before the app loads shows nothing of hers once she signed out elsewhere", async () => {
+    vi.useFakeTimers();
+    const main = new FakeMain();
+    const storage = await openBoundToAlice(main);
+    main.admit(null);
+    await microtasks();
+    recordCommits = true;
+
+    const session = await loadApp(main, storage, {
+      userId: ALICE_ID,
+      email: ALICE_EMAIL,
+    });
+    expect(markerShown()).toBe(false);
+    await advance(FALLBACK_WAIT_MS);
+
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBeNull();
+    expect(commitsWithAlice()).not.toContain(true);
+  });
+
+  it("a window bound to Alice before the app loads shows nothing of hers when it starts signed out", async () => {
+    const main = new FakeMain();
+    const storage = await openBoundToAlice(main);
+    recordCommits = true;
+
+    const session = await loadApp(main, storage, null);
+
+    expect(markerShown()).toBe(true);
+    expect(modelOf(session)).toBeNull();
+    expect(commitsWithAlice()).not.toContain(true);
+  });
+
+  it("a window bound to Alice before the app loads has her choice, and saves the next one, when her sign-in comes later", async () => {
+    const main = new FakeMain();
+    const storage = await openBoundToAlice(main);
+    const session = await loadApp(main, storage, null);
+
+    act(() => signIn(session, ALICE_ID, ALICE_EMAIL));
+
+    expect(modelOf(session)).toBe("model-of-alice");
+    session.composer.useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(HOST_ID, SETTINGS, 2);
+    expect(callsFor(main.setItemCalls, ALICE_ID)).toEqual([
+      { accountId: ALICE_ID, key: RUN_KEY },
+    ]);
   });
 
   it("waits for the requested number of held account loads", async () => {

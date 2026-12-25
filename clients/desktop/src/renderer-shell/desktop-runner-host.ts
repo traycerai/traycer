@@ -249,6 +249,8 @@ import type {
 import type {
   DesktopAuthSessionSetResult,
   DesktopAuthSessionSnapshot,
+  DesktopLocalAuthSessionExpected,
+  DesktopLocalAuthSessionRestoreResult,
   DesktopRuntimePlatform,
   DesktopTopLevelMenuId,
   MenuCommandPayload,
@@ -989,6 +991,10 @@ export interface DesktopWindowsBridge {
     };
   };
   authSession: {
+    /** See `registerLocalAuthSessionRestore` in main. */
+    restoreLocal(
+      expected: DesktopLocalAuthSessionExpected,
+    ): Promise<DesktopLocalAuthSessionRestoreResult>;
     get(): Promise<DesktopAuthSessionSnapshot>;
     set(
       snapshot: DesktopAuthSessionSnapshot,

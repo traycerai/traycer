@@ -84,15 +84,18 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
         log.warn("[runner-ipc] perWindowState.update from unknown window", {});
         return;
       }
+      const changes = parsePerWindowStatePatch(patch);
       const release = suppressEcho(windowId, source === "projection");
+      let waiting = true;
       try {
-        return await answerUnwritten(
-          bridge.perWindowState.update(
-            windowId,
-            parsePerWindowStatePatch(patch),
-          ),
-        );
+        const written = bridge.perWindowState.update(windowId, changes);
+        // A window asks with an empty write whether its tabs can be saved,
+        // and shows none before the answer.
+        if (Object.keys(changes).length === 0)
+          bridge.perWindowState.requestWrite(() => waiting);
+        return await answerUnwritten(written);
       } finally {
+        waiting = false;
         release();
       }
     },
