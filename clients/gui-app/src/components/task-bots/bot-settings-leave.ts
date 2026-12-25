@@ -13,7 +13,7 @@ export const ShowBotTaskContext = createContext((): void => undefined);
  * and drops `then` with a Cancel.
  */
 export const LeaveBotSettingsContext = createContext(
-  (then: () => void): void => {
+  (then: () => void, _opener: HTMLElement | null): void => {
     closeBotSettings();
     then();
   },

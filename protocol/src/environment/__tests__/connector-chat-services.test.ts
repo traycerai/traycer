@@ -55,6 +55,14 @@ describe("reading a bot's chat services", () => {
     });
   });
 
+  it("keeps what the admins approved for the bot", () => {
+    const services = [{ ...SERVICE, waiting: null, approved: "bot" }];
+
+    expect(
+      chatServicesResponseReaderSchema.parse({ bots: [{ ...BOT, services }] }),
+    ).toEqual({ bots: [{ ...BOT, services }] });
+  });
+
   it("leaves out a service it cannot read, and keeps the bot and its others", () => {
     const unreadable = { ...SERVICE, permissions: "expired" };
     const other = { ...BOT, botChatId: "chat-2" };

@@ -5,7 +5,11 @@ import {
   type ConnectorInstallSummary,
   type EnvironmentConnectorSummary,
 } from "../connector-installs";
-import { connectorUsageBots, webhookUsageBots } from "../connector-usage";
+import {
+  connectorUsageBots,
+  teamsUsage,
+  webhookUsageBots,
+} from "../connector-usage";
 
 const ENVIRONMENT_ID = "env_01J0000000000000000000000A";
 const INSTALL_KEY = "slack-install";
@@ -271,6 +275,52 @@ describe("connector usage projection", () => {
     ).toBeNull();
   });
 
+  const other = { ...BOT, botChatId: "chat-b", title: "Other bot" };
+  const sharedRow = (installKey: string, bots: (typeof BOT)[]) => ({
+    provider: "teams",
+    installKey,
+    ownershipGeneration: OWNERSHIP_GENERATION,
+    complete: true,
+    total: bots.length,
+    bots,
+  });
+
+  it.each([
+    [
+      "gives each bot of the own apps and a shared app once",
+      { complete: true, total: 1, bots: [BOT] },
+      [BOT, other],
+    ],
+    [
+      "stays unknown while the own apps' row is incomplete",
+      { complete: false, total: null, bots: [] },
+      null,
+    ],
+  ])(
+    "for Teams under an install no row names, %s",
+    (_label, ownApps, expected) => {
+      const answer = usage([
+        { provider: "teams", installKey: "own-apps", ...ownApps },
+        sharedRow("shared-install", [BOT, other]),
+      ]);
+
+      expect(connectorUsageBots(service("teams", "connected"), answer)).toEqual(
+        expected,
+      );
+    },
+  );
+
+  it("gives a shared Teams app only its current install's bots where no bot has its own app", () => {
+    const answer = usage([
+      sharedRow(INSTALL_KEY, [BOT]),
+      sharedRow("old-install", [other]),
+    ]);
+
+    expect(connectorUsageBots(service("teams", "connected"), answer)).toEqual([
+      BOT,
+    ]);
+  });
+
   const sentryRow = (ownershipGeneration: string) => ({
     provider: "sentry",
     installKey: INSTALL_KEY,
@@ -332,6 +382,57 @@ describe("connector usage projection", () => {
     expect(connectorUsageBots(service("slack", "connected"), answer)).toEqual(
       [],
     );
+  });
+
+  it("accepts optional more on complete rows without counting it in total, and rejects more on incomplete rows", () => {
+    const completeRow = {
+      provider: "teams",
+      installKey: "own-apps",
+      complete: true,
+      bots: [BOT],
+      total: 1,
+      more: 3,
+    };
+    expect(usage([completeRow]).installs).toEqual([completeRow]);
+    expect(
+      connectorUsageResponseSchema.safeParse({
+        environmentId: ENVIRONMENT_ID,
+        installs: [{ ...completeRow, total: 4 }],
+      }).success,
+    ).toBe(false);
+
+    const incompleteRow = {
+      provider: "teams",
+      installKey: "own-apps",
+      complete: false,
+      bots: [],
+      total: null,
+    };
+    expect(usage([incompleteRow]).installs).toEqual([incompleteRow]);
+    expect(
+      connectorUsageResponseSchema.safeParse({
+        environmentId: ENVIRONMENT_ID,
+        installs: [{ ...incompleteRow, more: 1 }],
+      }).success,
+    ).toBe(false);
+
+    expect(teamsUsage(usage([completeRow]))).toEqual({
+      bots: [BOT],
+      more: 3,
+    });
+    expect(
+      teamsUsage(
+        usage([
+          {
+            provider: "teams",
+            installKey: "own-apps",
+            complete: true,
+            bots: [BOT],
+            total: 1,
+          },
+        ]),
+      ),
+    ).toEqual({ bots: [BOT], more: null });
   });
 });
 

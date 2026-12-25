@@ -4,7 +4,7 @@ import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { useState } from "react";
-import { isBotConnectorNotFound } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { botConnectorRefusal } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotGitlabQuery,
   useBotGitlabWrites,
@@ -131,7 +131,7 @@ export function useGitlabChannel(args: {
     view: gitlabView({
       offered,
       answer: data,
-      notFound: isBotConnectorNotFound(query.error),
+      notFound: botConnectorRefusal(query.error) === "not_found",
       failed: query.isError,
       adding: writes.holder === "add",
       attempt: connect.attempt,

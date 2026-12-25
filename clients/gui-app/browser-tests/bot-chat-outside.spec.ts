@@ -2,9 +2,9 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A bot's conversation with people in Slack, in dark, at 1280 and 390 wide:
-// nothing runs past the column, and on a phone an open request card's buttons
-// are at least 44px tall.
+// A bot's conversation with people in Slack or Teams, in dark, at 1280 and 390
+// wide: nothing runs past the column, and on a phone an open request card's
+// buttons are at least 44px tall.
 //
 // Pictures, saved with each test's output path, named after the query:
 // <view>-<width>.png, <view>-long-<width>.png for long names, and
@@ -52,6 +52,15 @@ const PICTURES: ReadonlyArray<Picture> = [
   shown("ask-dismissed", "Dismissed"),
   shown("lines", "Removed in Slack · comes back with no channels"),
   shown("lines-permissions", "Needs new permissions in Slack"),
+  shown("lines-teams-removed", "Removed in Teams · comes back with no teams"),
+  shown("lines-teams-pick", "Approved for Teams · not in a team yet"),
+  shown("lines-teams-approved", "Sign in to choose teams"),
+  shown("lines-teams-declined", "Request turned down"),
+  shown(
+    "lines-teams-each-approved",
+    "Approved · Teams can take hours to show it",
+  ),
+  shown("lines-teams-submitted-refused", "A Teams admin turned this down."),
   shown("raise", "Needs you"),
   { view: "raise", long: true, press: null, ready: "Needs you" },
 ];

@@ -1,0 +1,225 @@
+import type { ReactNode } from "react";
+import { ArrowUpRight } from "lucide-react";
+import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import {
+  AttemptWaysOn,
+  ReturnCodeEntry,
+} from "@/components/settings/environment/connector-attempt";
+import {
+  attemptCancel,
+  attemptPhase,
+  attemptStatus,
+} from "@/components/settings/environment/connector-attempt-status";
+import { attemptFailure } from "@/components/settings/environment/connector-list-model";
+import {
+  returnActions,
+  returnNotice,
+  type ReturnView,
+} from "@/components/settings/environment/connector-return-broker";
+import type { ServiceRowStatus } from "./service-row";
+import type { TeamsRow } from "./teams-row";
+import { CopyRequestButton, RowButton } from "./teams-row-buttons";
+import { CONNECT_FAILED_LINE, TEAMS_ROW_COPY as COPY } from "./teams-row-copy";
+import type { CodeEntry } from "./use-slack-row";
+import type { TeamsRowControl } from "./use-teams-row";
+
+const TEAMS = "Teams";
+const CONNECTOR = { catalogueId: "teams", name: TEAMS, environment: null };
+/** What the app says of a failure it has no words for. */
+const UNKNOWN_FAILURE = attemptFailure({ failure: null }, CONNECTOR).line;
+
+/** What ✕ on a row ends or puts away. */
+export interface TeamsRowEnd {
+  readonly label: "Cancel" | "Dismiss";
+  readonly disabled: boolean;
+  /** Tells whether it went through. */
+  readonly run: () => Promise<boolean>;
+}
+
+/** What a bot's Teams row says and offers, wherever it is drawn. */
+export interface TeamsRowParts {
+  readonly status: ServiceRowStatus;
+  readonly buttons: ReactNode;
+  readonly end: TeamsRowEnd | null;
+  readonly below: ReactNode;
+}
+
+/**
+ * The browser trip that connects Teams, for the bot it is for. `leads`: a
+ * button may stand out as the next step.
+ */
+export function tripParts(
+  teams: TeamsRowControl,
+  view: ReturnView,
+  code: CodeEntry,
+  leads: boolean,
+): TeamsRowParts {
+  const phase = attemptPhase(view);
+  if (phase === "failed") {
+    const failure = attemptFailure(view, CONNECTOR);
+    return {
+      status: {
+        text:
+          failure.line === UNKNOWN_FAILURE ? CONNECT_FAILED_LINE : failure.line,
+        tone: "failed",
+      },
+      buttons: (
+        <>
+          {failure.message === null ? null : (
+            <CopyRequestButton
+              text={failure.message}
+              label={CONNECTOR_LIST_COPY.copyMessage}
+            />
+          )}
+          {failure.retry ? (
+            <RowButton
+              primary={leads}
+              disabled={false}
+              onClick={returnActions(view).again}
+            >
+              {COPY.tryAgain}
+            </RowButton>
+          ) : null}
+        </>
+      ),
+      end: {
+        label: "Dismiss",
+        disabled: false,
+        run: () => {
+          teams.dismissTrip();
+          return Promise.resolve(true);
+        },
+      },
+      below: null,
+    };
+  }
+  const { line, tone } = attemptStatus(
+    view,
+    phase,
+    TEAMS,
+    CONNECTOR_LIST_COPY.waiting(TEAMS),
+  );
+  const status: ServiceRowStatus = {
+    text: line,
+    tone: tone === "failed" ? "failed" : "waiting",
+  };
+  const cancel = attemptCancel(view);
+  const end: TeamsRowEnd | null =
+    cancel === null
+      ? null
+      : {
+          label: CONNECTOR_LIST_COPY.cancel,
+          disabled: cancel === "waits",
+          run: returnActions(view).cancelAndWait,
+        };
+  if (code.view !== null)
+    return {
+      status,
+      buttons: null,
+      end,
+      below: (
+        <ReturnCodeEntry
+          view={view}
+          look="row"
+          name={TEAMS}
+          onBack={code.close}
+        />
+      ),
+    };
+  const notice = returnNotice(view);
+  return {
+    status,
+    buttons: (
+      <AttemptWaysOn
+        view={view}
+        look="row"
+        onEnterCode={code.open}
+        onCopyRequest={teams.copyTripRequest}
+        onCancel={returnActions(view).cancel}
+      />
+    ),
+    end,
+    below: notice && (
+      <p role="alert" className="text-ui-xs text-destructive">
+        {notice}
+      </p>
+    ),
+  };
+}
+
+/** A bot that is in Teams, or on its way there. */
+export function standingParts(args: {
+  readonly teams: TeamsRowControl;
+  readonly row: TeamsRow;
+  /** Null where the row has no "Open in Teams". */
+  readonly openUrl: string | null;
+  readonly disabled: boolean;
+  /** A button may stand out as the next step. */
+  readonly leads: boolean;
+}): TeamsRowParts {
+  const { teams, row, openUrl, disabled } = args;
+  const { action, detail, end, request } = row;
+  return {
+    status: {
+      text: row.line,
+      tone: row.tone,
+      ...(detail === null ? {} : { detail }),
+    },
+    buttons: (
+      <>
+        {request === null ? null : (
+          <CopyRequestButton
+            text={request}
+            label={CONNECTOR_LIST_COPY.copyRequest}
+          />
+        )}
+        {action === null ? null : (
+          <RowButton
+            primary={args.leads ? action.primary : false}
+            disabled={disabled || teams.busy}
+            onClick={() => void teams.run(action.step)}
+          >
+            {action.label}
+            {action.step.kind === "open" ? <ArrowUpRight aria-hidden /> : null}
+          </RowButton>
+        )}
+        {openUrl === null ? null : (
+          <RowButton
+            primary={false}
+            disabled={false}
+            onClick={() => void teams.run({ kind: "open", url: openUrl })}
+          >
+            {COPY.openInTeams}
+            <ArrowUpRight aria-hidden />
+          </RowButton>
+        )}
+      </>
+    ),
+    end:
+      end === null
+        ? null
+        : {
+            label: end.label,
+            disabled:
+              disabled || (end.step.kind === "cancel-connection" && teams.busy),
+            run: () => teams.run(end.step),
+          },
+    below: null,
+  };
+}
+
+/** Nothing is known of the bot in Teams, because the first read failed. */
+export function unreadParts(
+  unread: NonNullable<TeamsRowControl["unread"]>,
+): TeamsRowParts {
+  return {
+    status: { text: COPY.loadFailed, tone: "failed" },
+    buttons: (
+      <RowButton primary={false} disabled={false} onClick={unread.retry}>
+        {COPY.retry}
+      </RowButton>
+    ),
+    end: null,
+    below: null,
+  };
+}

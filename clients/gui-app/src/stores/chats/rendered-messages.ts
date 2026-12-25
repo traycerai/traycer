@@ -2,6 +2,7 @@ import {
   codexRetryVisibility,
   codexRetryTitle,
 } from "@traycer/protocol/host/agent/gui/retry-feedback";
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
 import { useMemo, useState } from "react";
 import {
@@ -104,7 +105,6 @@ import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
 } from "@/lib/chat/transient-live-assistant-message-id";
-import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { externalSenderName } from "@/components/chat/external-sender-label";
 import type {
   AssistantTurnMeta,

@@ -1,8 +1,6 @@
 import type { ReactNode } from "react";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import { ReturnCodeEntry } from "@/components/settings/environment/connector-attempt";
-import { CopyRequestButton } from "@/components/task-bots/bot-channels/copy-request-button";
-import { ServiceStatusLine } from "@/components/task-bots/bot-channels/service-row";
 import {
   needsConnection,
   needsPermissions,
@@ -14,7 +12,6 @@ import {
 } from "@/components/task-bots/bot-channels/slack-row";
 import { botDraftStamp } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import {
-  slackIn,
   useCodeEntry,
   useSlackRow,
   type SlackRow,
@@ -22,30 +19,25 @@ import {
 import { openBotTab } from "@/components/task-bots/bot-settings-dialog-store";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendBotPicture } from "@/hooks/bot-connectors/bot-picture-upload";
-import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
-import { useBotChatServicesQuery } from "@/hooks/bot-connectors/use-bot-chat-services";
+import {
+  useBotChannelsQuery,
+  useMayChangeBotChannels,
+} from "@/hooks/bot-connectors/use-bot-channels-query";
 import {
   useBotSlackApp,
   useSlackAppArrivalRefresh,
 } from "@/hooks/bot-connectors/use-bot-slack-app";
-import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
-import { cn } from "@/lib/utils";
-import type {
-  ServiceRequestReaderProps,
-  ServiceRowProps,
-} from "./service-row-view";
+import type { ServiceRowProps, ServiceRowView } from "./service-row-view";
+import { StandingStatus } from "./standing-status";
 
 /** A bot's Slack row, the one of its Channels, in the bot's chat. */
-export function SlackRowInChat({
-  bot,
-  canEdit,
-  locked,
-  look,
-  children,
-}: ServiceRowProps): ReactNode {
+export function SlackRowInChat(props: ServiceRowProps): ReactNode {
+  const { bot, locked, look, children } = props;
   const { key, name, saved } = bot;
   const viewer = useBotConnectorViewer();
   const channels = useBotChannelsQuery(key, false);
+  const mayChange = useMayChangeBotChannels(key);
+  const canEdit = props.canEdit && mayChange;
   const slackApp = useBotSlackApp({
     bot: key,
     botName: name,
@@ -79,7 +71,7 @@ export function SlackRowInChat({
     return children({
       added,
       standing: null,
-      add: locked ? null : addAction,
+      add: locked || !slack.canAdd ? null : addAction,
       leave: null,
     });
   }
@@ -89,47 +81,8 @@ export function SlackRowInChat({
       <SlackStanding slack={slack} state={state} locked={locked} look={look} />
     ),
     add: null,
-    leave:
-      state.leave === null
-        ? null
-        : {
-            label: state.leave,
-            disabled:
-              slack.busy ||
-              !slack.canLeave ||
-              state.attempt?.cancelling === true,
-            run: slack.leaveAll,
-          },
+    leave: leaveOf(slack, state),
   });
-}
-
-/** Who can connect Slack, and the request to copy, for somebody who can't change the bot. */
-export function SlackRequestReader({
-  bot,
-  children,
-}: ServiceRequestReaderProps): ReactNode {
-  const phone = useBotEditorSheet();
-  const service = slackIn(useBotChatServicesQuery(bot, true).data);
-  const state = service === null ? null : connectedByOthers(service);
-  return children(
-    service === null || state === null ? null : (
-      <>
-        <ServiceStatusLine
-          id={undefined}
-          status={state.status}
-          className="flex-auto"
-        />
-        {state.buttons.map(({ press, next }) => (
-          <CopyRequestButton
-            key={press}
-            text={service.requestText ?? ""}
-            next={next}
-            size={phone ? "touch" : "sm"}
-          />
-        ))}
-      </>
-    ),
-  );
 }
 
 /** How the row stands where somebody else has to connect Slack. */
@@ -147,6 +100,18 @@ function stateInChat(
   return service.canEdit === false
     ? needsConnection(service)
     : connectedByOthers(service);
+}
+
+function leaveOf(
+  slack: SlackRow,
+  { leave, attempt }: SlackRowState,
+): ServiceRowView["leave"] {
+  if (leave === null) return null;
+  return {
+    label: leave,
+    disabled: slack.busy || !slack.canLeave || attempt?.cancelling === true,
+    run: slack.leaveAll,
+  };
 }
 
 /** Nothing is under way: the row only waits for its first answer. */
@@ -177,8 +142,7 @@ function SlackStanding(props: {
   readonly look: ServiceRowProps["look"];
 }): ReactNode {
   const { slack } = props;
-  const line = props.look === "line";
-  const state = line ? asLine(props.state) : props.state;
+  const state = props.look === "line" ? asLine(props.state) : props.state;
   const code = useCodeEntry(state.attempt);
   if (code.view !== null)
     return (
@@ -193,15 +157,7 @@ function SlackStanding(props: {
     );
   return (
     <>
-      <ServiceStatusLine
-        id={undefined}
-        status={state.status}
-        className={cn(
-          "flex-auto",
-          line && "text-ui-sm",
-          line && state.status.tone === "plain" && "text-foreground",
-        )}
-      />
+      <StandingStatus status={state.status} look={props.look} />
       <SlackRowButtons slack={slack} state={state} locked={props.locked} />
       <SlackWaysOn slack={slack} state={state} onEnterCode={code.open} />
     </>
