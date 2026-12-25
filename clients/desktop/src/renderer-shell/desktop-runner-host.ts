@@ -985,6 +985,9 @@ export interface DesktopWindowsBridge {
     update(
       patch: PerWindowStatePatch,
     ): Promise<PerWindowStateUpdateAcknowledgement | void>;
+    project(
+      patch: PerWindowStatePatch,
+    ): Promise<PerWindowStateUpdateAcknowledgement | void>;
     clear(): Promise<void>;
     onChange(handler: (snapshot: PerWindowSnapshot) => void): {
       dispose: () => void;

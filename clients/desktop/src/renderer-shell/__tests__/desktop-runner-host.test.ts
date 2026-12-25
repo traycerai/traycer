@@ -720,6 +720,7 @@ function buildFakeBridge(
         }),
         capabilities: async () => ({ schemaVersion: 1, features: [] }),
         update: async () => undefined,
+        project: async () => undefined,
         clear: async () => undefined,
         onChange: (_handler) => ({ dispose: () => undefined }),
       },

@@ -244,6 +244,10 @@ export function askEarly(bridge: DesktopPreloadBridge): {
           forgetTabs();
           return perWindowState.update(patch);
         },
+        project: (patch) => {
+          forgetTabs();
+          return perWindowState.project(patch);
+        },
         clear: () => {
           forgetTabs();
           return perWindowState.clear();

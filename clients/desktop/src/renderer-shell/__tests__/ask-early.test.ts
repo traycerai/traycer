@@ -156,9 +156,14 @@ describe("a window of an account it has seen before", () => {
     expect(answer?.capabilities).toEqual(main.windows.capabilities());
   });
 
-  it.each([{ first: "the page's first script" }, { first: "the app" }])(
-    "reads its own write back, which main does not announce to it, when $first asked for the tabs first",
-    async ({ first }) => {
+  it.each([
+    { first: "the page's first script", write: "update" as const },
+    { first: "the app", write: "update" as const },
+    { first: "the page's first script", write: "project" as const },
+    { first: "the app", write: "project" as const },
+  ])(
+    "reads its own $write back, which main does not announce to it, when $first asked for the tabs first",
+    async ({ first, write }) => {
       const { page, bridge, served, holdAccount } = await startPage("window-a");
       if (first === "the app") await appQuestions(served);
       holdAccount();
@@ -166,7 +171,7 @@ describe("a window of an account it has seen before", () => {
       if (first !== "the app") await appQuestions(served);
       const { landingAdmissionId } = await bridge.windows.perWindowState.get();
       const { perWindowState } = served.windows;
-      const written = await perWindowState.update({
+      const written = await perWindowState[write]({
         ...(landingAdmissionId === undefined ? {} : { landingAdmissionId }),
         epicTabs: [savedTab, movedTab],
       });
