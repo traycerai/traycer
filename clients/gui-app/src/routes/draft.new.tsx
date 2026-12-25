@@ -6,5 +6,7 @@ export const Route = createFileRoute("/draft/new")({
   beforeLoad: ({ context }) => {
     requireSignedIn(context);
   },
+  // The tabs draw this page: see `defaultPendingMs` in `router.tsx`.
+  codeSplitGroupings: [],
   component: DraftNewRoute,
 });

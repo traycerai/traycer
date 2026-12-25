@@ -854,6 +854,7 @@ describe("GeneralSettingsPanel", () => {
         soundtrackRecordingOffered: false,
         soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       };
       expect(isAgentFeedbackRowAvailable(context)).toBe(false);
       const { container } = render(panelTree());
@@ -880,6 +881,7 @@ describe("GeneralSettingsPanel", () => {
         soundtrackRecordingOffered: false,
         soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       };
       expect(isAgentFeedbackRowAvailable(context)).toBe(true);
       const { container } = render(panelTree());
@@ -898,6 +900,7 @@ describe("GeneralSettingsPanel", () => {
         soundtrackRecordingOffered: false,
         soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       };
       expect(isVoiceInputRowAvailable(context)).toBe(false);
       expect(isPreventSleepRowAvailable(context)).toBe(false);
@@ -925,6 +928,7 @@ describe("GeneralSettingsPanel", () => {
         soundtrackRecordingOffered: false,
         soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       };
       expect(isVoiceInputRowAvailable(context)).toBe(true);
       const { container } = render(

@@ -134,11 +134,13 @@ describe("durable skeleton resume", () => {
     expect(shouldLoadDurableSkeletonForResume(KEY)).toBe(true);
     // Loading an offer does not publish it into any transcript window.
     await hydrateSkeletonForResume(KEY);
-    expect(readSkeletonForResume(KEY)?.readEntries()).toEqual(skeleton);
+    expect(readSkeletonForResume(KEY, "detailed")?.readEntries()).toEqual(
+      skeleton,
+    );
   });
 
   it("partitions by account and erases the durable presence on identity reset", async () => {
-    const storageKey = skeletonResumeStorageKey(KEY);
+    const storageKey = skeletonResumeStorageKey(KEY, "detailed");
     await saveDurableSkeleton(storageKey, {
       claim: { derivation: 1, blockSize: 256, blockDigests: ["digest"] },
       entriesJson: "[]",
@@ -146,7 +148,7 @@ describe("durable skeleton resume", () => {
     expect(hasDurableSkeletonHint(storageKey)).toBe(true);
     expect(
       hasDurableSkeletonHint(
-        skeletonResumeStorageKey({ ...KEY, userId: "user-2" }),
+        skeletonResumeStorageKey({ ...KEY, userId: "user-2" }, "detailed"),
       ),
     ).toBe(false);
     await clearAllSkeletonsForResume();
@@ -155,9 +157,9 @@ describe("durable skeleton resume", () => {
   });
 
   it("fences an in-flight account write during identity teardown and preserves the next account", async () => {
-    const accountAKey = skeletonResumeStorageKey(KEY);
+    const accountAKey = skeletonResumeStorageKey(KEY, "detailed");
     const accountB = { ...KEY, userId: "user-2" };
-    const accountBKey = skeletonResumeStorageKey(accountB);
+    const accountBKey = skeletonResumeStorageKey(accountB, "detailed");
     const accountAEntries = entries();
     let teardown: Promise<void> | null = null;
     const originalGetAllCandidate: unknown = Object.getOwnPropertyDescriptor(
@@ -188,7 +190,7 @@ describe("durable skeleton resume", () => {
         skeletonComplete: true,
         skeletonStreamCoveredThrough: accountAEntries.length,
       });
-      expect(readSkeletonForResume(KEY)?.readEntries()).toEqual(
+      expect(readSkeletonForResume(KEY, "detailed")?.readEntries()).toEqual(
         accountAEntries,
       );
 
@@ -202,7 +204,7 @@ describe("durable skeleton resume", () => {
     }
     await drainDurableSkeletonWritesForTests();
 
-    expect(readSkeletonForResume(KEY)).toBeNull();
+    expect(readSkeletonForResume(KEY, "detailed")).toBeNull();
     expect(hasDurableSkeletonHint(accountAKey)).toBe(false);
     expect(hintedDurableSkeletonKeysForUser(KEY.userId)).toEqual([]);
 
@@ -242,9 +244,9 @@ describe("durable skeleton resume", () => {
   });
 
   it("fences an in-flight stale hydration at identity teardown", async () => {
-    const accountAKey = skeletonResumeStorageKey(KEY);
+    const accountAKey = skeletonResumeStorageKey(KEY, "detailed");
     const accountB = { ...KEY, userId: "user-2" };
-    const accountBKey = skeletonResumeStorageKey(accountB);
+    const accountBKey = skeletonResumeStorageKey(accountB, "detailed");
     const accountAEntries = entries();
     const accountAOffer = buildSkeletonResumeOffer(
       accountAEntries,
@@ -295,7 +297,7 @@ describe("durable skeleton resume", () => {
     }
     await drainDurableSkeletonWritesForTests();
 
-    expect(readSkeletonForResume(KEY)).toBeNull();
+    expect(readSkeletonForResume(KEY, "detailed")).toBeNull();
     expect(hasDurableSkeletonHint(accountAKey)).toBe(false);
     expect(hintedDurableSkeletonKeysForUser(KEY.userId)).toEqual([]);
     const accountAPhysical = await physicalSkeletonFor(accountAKey);
@@ -330,10 +332,13 @@ describe("durable skeleton resume", () => {
   });
 
   it("prewarms only durable skeleton hints for the signed-in account", async () => {
-    const otherAccountKey = skeletonResumeStorageKey({
-      ...KEY,
-      userId: "user-2",
-    });
+    const otherAccountKey = skeletonResumeStorageKey(
+      {
+        ...KEY,
+        userId: "user-2",
+      },
+      "detailed",
+    );
     const skeleton = entries();
     const offer = buildSkeletonResumeOffer(skeleton, skeleton.length);
     if (offer === null) throw new Error("Expected one complete block");
@@ -341,7 +346,10 @@ describe("durable skeleton resume", () => {
       claim: offer.claim,
       entriesJson: JSON.stringify(offer.entries),
     };
-    await saveDurableSkeleton(skeletonResumeStorageKey(KEY), durable);
+    await saveDurableSkeleton(
+      skeletonResumeStorageKey(KEY, "detailed"),
+      durable,
+    );
     await saveDurableSkeleton(otherAccountKey, durable);
     dropMemorySkeletonsForTests();
 
@@ -349,9 +357,13 @@ describe("durable skeleton resume", () => {
     primeDurableSkeletonsForResume(KEY.userId);
 
     await vi.waitFor(() => {
-      expect(readSkeletonForResume(KEY)?.readEntries()).toEqual(entries());
+      expect(readSkeletonForResume(KEY, "detailed")?.readEntries()).toEqual(
+        entries(),
+      );
     });
-    expect(readSkeletonForResume({ ...KEY, userId: "user-2" })).toBeNull();
+    expect(
+      readSkeletonForResume({ ...KEY, userId: "user-2" }, "detailed"),
+    ).toBeNull();
   });
 
   it("rejects schema-valid cached rows that disagree with the claimed digests", async () => {
@@ -360,17 +372,17 @@ describe("durable skeleton resume", () => {
     if (offer === null) throw new Error("Expected one complete block");
     const first = skeleton[0];
     skeleton[0] = { ...first, preview: "tampered" };
-    const storageKey = skeletonResumeStorageKey(KEY);
+    const storageKey = skeletonResumeStorageKey(KEY, "detailed");
     await saveDurableSkeleton(storageKey, {
       claim: offer.claim,
       entriesJson: JSON.stringify(skeleton),
     });
     await hydrateSkeletonForResume(KEY);
 
-    expect(() => readSkeletonForResume(KEY)?.readEntries()).toThrow(
+    expect(() => readSkeletonForResume(KEY, "detailed")?.readEntries()).toThrow(
       "Skeleton resume cache entry is invalid.",
     );
-    expect(readSkeletonForResume(KEY)).toBeNull();
+    expect(readSkeletonForResume(KEY, "detailed")).toBeNull();
     await drainDurableSkeletonWritesForTests();
     expect(hasDurableSkeletonHint(storageKey)).toBe(false);
   });
@@ -378,7 +390,10 @@ describe("durable skeleton resume", () => {
   it("bounds the durable store to eight chats, evicting the oldest", async () => {
     for (let index = 0; index < 9; index += 1) {
       await saveDurableSkeleton(
-        skeletonResumeStorageKey({ ...KEY, chatId: `chat-${index}` }),
+        skeletonResumeStorageKey(
+          { ...KEY, chatId: `chat-${index}` },
+          "detailed",
+        ),
         {
           claim: { derivation: 1, blockSize: 256, blockDigests: ["digest"] },
           entriesJson: "[]",
@@ -387,13 +402,122 @@ describe("durable skeleton resume", () => {
     }
     expect(
       hasDurableSkeletonHint(
-        skeletonResumeStorageKey({ ...KEY, chatId: "chat-0" }),
+        skeletonResumeStorageKey({ ...KEY, chatId: "chat-0" }, "detailed"),
       ),
     ).toBe(false);
     expect(
       hasDurableSkeletonHint(
-        skeletonResumeStorageKey({ ...KEY, chatId: "chat-8" }),
+        skeletonResumeStorageKey({ ...KEY, chatId: "chat-8" }, "detailed"),
       ),
     ).toBe(true);
+  });
+});
+
+/** A complete window's rows, under the index it counts in. */
+function rememberIndex(
+  key: typeof KEY,
+  rows: readonly RowSkeletonEntry[],
+  focused: { readonly ruleVersion: number } | null,
+): void {
+  rememberSkeletonForResume(key, {
+    ...emptyTranscriptWindow(),
+    focused,
+    skeleton: rows,
+    rowCount: rows.length,
+    skeletonComplete: true,
+    skeletonStreamCoveredThrough: rows.length,
+  });
+}
+
+/** A renderer restart: what is read after it came from disk. */
+async function reloadFromDisk(key: typeof KEY): Promise<void> {
+  await drainDurableSkeletonWritesForTests();
+  dropMemorySkeletonsForTests();
+  await hydrateSkeletonForResume(key);
+}
+
+describe("a chat's two saved indexes on disk", () => {
+  const FOCUSED = { ruleVersion: 1 };
+  const listed = (): RowSkeletonEntry[] =>
+    entries().map((entry) => ({
+      ...entry,
+      rowId: `listed-${entry.rowId}`,
+      bodyDigest: `listed-${entry.bodyDigest}`,
+    }));
+
+  it("loads both back with their own rows", async () => {
+    rememberIndex(KEY, entries(), null);
+    rememberIndex(KEY, listed(), FOCUSED);
+    await reloadFromDisk(KEY);
+
+    expect(readSkeletonForResume(KEY, "detailed")?.readEntries()).toEqual(
+      entries(),
+    );
+    expect(readSkeletonForResume(KEY, "focused")?.readEntries()).toEqual(
+      listed(),
+    );
+  });
+
+  it("forgets only the Focused one when its window is under one block", async () => {
+    rememberIndex(KEY, entries(), null);
+    rememberIndex(KEY, listed(), FOCUSED);
+    rememberIndex(KEY, listed().slice(1), FOCUSED);
+    await reloadFromDisk(KEY);
+
+    expect(
+      hasDurableSkeletonHint(skeletonResumeStorageKey(KEY, "focused")),
+    ).toBe(false);
+    expect(readSkeletonForResume(KEY, "detailed")?.readEntries()).toEqual(
+      entries(),
+    );
+  });
+
+  it("keeps both indexes of a full set of eight chats", async () => {
+    const chats = Array.from({ length: 8 }, (_, index) => ({
+      ...KEY,
+      chatId: `chat-${index}`,
+    }));
+    for (const chat of chats) {
+      rememberIndex(chat, entries(), null);
+      rememberIndex(chat, listed(), FOCUSED);
+    }
+    await drainDurableSkeletonWritesForTests();
+    dropMemorySkeletonsForTests();
+
+    for (const chat of chats) {
+      await hydrateSkeletonForResume(chat);
+      expect(readSkeletonForResume(chat, "detailed")?.readEntries()).toEqual(
+        entries(),
+      );
+      expect(readSkeletonForResume(chat, "focused")?.readEntries()).toEqual(
+        listed(),
+      );
+    }
+  });
+
+  it("reads an entry saved under the chat alone as the index of every row", async () => {
+    const offer = buildSkeletonResumeOffer(entries(), entries().length);
+    if (offer === null) throw new Error("Expected one complete block");
+    // The key as it was written before a chat had two indexes.
+    await saveDurableSkeleton(
+      JSON.stringify([KEY.userId, KEY.hostId, KEY.epicId, KEY.chatId]),
+      { claim: offer.claim, entriesJson: JSON.stringify(offer.entries) },
+    );
+    await reloadFromDisk(KEY);
+
+    expect(readSkeletonForResume(KEY, "detailed")?.readEntries()).toEqual(
+      entries(),
+    );
+  });
+
+  it("names a chat with two saved indexes once", async () => {
+    rememberIndex(KEY, entries(), null);
+    rememberIndex(KEY, listed(), FOCUSED);
+    await drainDurableSkeletonWritesForTests();
+
+    expect(
+      hasDurableSkeletonHint(skeletonResumeStorageKey(KEY, "focused")),
+    ).toBe(true);
+    expect(hintedDurableSkeletonKeysForUser(KEY.userId)).toEqual([KEY]);
   });
 });

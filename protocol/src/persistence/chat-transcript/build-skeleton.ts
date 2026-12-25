@@ -254,7 +254,7 @@ function rowRole(source: TranscriptRowSource): RowSkeletonEntry["role"] {
  * is a body change, and folding it to "nothing" would make the row's before and
  * after fingerprint identically.
  */
-interface RowBodyFingerprint {
+export interface TranscriptRowBody {
   readonly byteLength: number;
   readonly bodyDigest: string;
 }
@@ -524,7 +524,7 @@ function rowBodyFingerprint(
   lookup: TranscriptRecordLookup<OpenMessage, OpenChatEvent>,
   blocksById: ReadonlyMap<string, OpenContentBlock>,
   memo: RecordFingerprintMemo | null,
-): RowBodyFingerprint {
+): TranscriptRowBody {
   const digest = startRowBodyFingerprint(context, memo);
   let byteLength = 0;
   const absorbContribution = (value: string): void =>
@@ -693,14 +693,26 @@ export function transcriptRowBodyDigests(
   rows: readonly TranscriptRowDescriptor[],
   records: TranscriptBodyRecords,
 ): ReadonlyMap<string, string> {
+  return new Map(
+    Array.from(transcriptRowBodies(rows, records), ([rowId, body]) => [
+      rowId,
+      body.bodyDigest,
+    ]),
+  );
+}
+
+/** Each row's fingerprint and size over `records`, by row id. */
+export function transcriptRowBodies(
+  rows: readonly TranscriptRowDescriptor[],
+  records: TranscriptBodyRecords,
+): ReadonlyMap<string, TranscriptRowBody> {
   const memo = new RecordFingerprintMemo();
   const lookup = buildTranscriptRecordLookup(records.messages, records.events);
   const blocks = blocksByIdFrom(records.messages);
   return new Map(
     rows.map((row) => [
       row.rowId,
-      rowBodyFingerprint(row.source, row.context, lookup, blocks, memo)
-        .bodyDigest,
+      rowBodyFingerprint(row.source, row.context, lookup, blocks, memo),
     ]),
   );
 }

@@ -14,15 +14,21 @@ import {
   SURFACE_AREAS,
 } from "@/components/layout-editor/inspector/layout-areas";
 import {
+  AppFrameSideStrip,
+  AppFrameTopBar,
+} from "@/components/layout-editor/inspector/app-frame-chrome";
+import {
   LayoutAllSettings,
   LayoutAreaLevel,
 } from "@/components/layout-editor/inspector/layout-form";
 import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
+import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 
 /**
  * The two-level editor model itself (L-06/08/09): `LayoutAllSettings` is the
@@ -77,6 +83,7 @@ beforeEach(() => {
     ...DEFAULT_LAYOUT_SNAPSHOT,
   });
   useLayoutEditorStore.getState().endSession();
+  useSettingsStore.setState({ tracyEnabled: false });
 });
 
 afterEach(() => {
@@ -396,4 +403,68 @@ describe("layoutAreaChanged (L-91)", () => {
     });
     expect(layoutAreaChanged("presets", useLayoutStore.getState())).toBe(true);
   });
+});
+
+describe("Tracy's layout choices follow the Tracy switch", () => {
+  function switchTracy(on: boolean): void {
+    act(() => {
+      useSettingsStore.getState().setTracyEnabled(on);
+    });
+  }
+
+  it("has a Tracy row in the Top bar area only while Tracy is on", () => {
+    useLayoutEditorStore.getState().openArea("topBar", null);
+    render(<Harness />);
+    const tracyRow = () =>
+      document.querySelector('[data-sortable-id="tracyTab"]');
+
+    expect(tracyRow()).toBeNull();
+    switchTracy(true);
+    expect(tracyRow()).not.toBeNull();
+  });
+
+  it("finds Tracy only while Tracy is on", () => {
+    render(<Harness />);
+    fireEvent.change(filterInput(), { target: { value: "tracy" } });
+    const result = () =>
+      document.querySelector('[data-layout-find-result="tracyTab"]');
+
+    expect(result()).toBeNull();
+    switchTracy(true);
+    expect(result()).not.toBeNull();
+  });
+
+  const VALUES = effectiveLayoutValues(
+    DEFAULT_LAYOUT_SNAPSHOT.basePreset,
+    DEFAULT_LAYOUT_SNAPSHOT.overrides,
+  );
+
+  it.each([
+    {
+      preview: "side strip",
+      element: (
+        <AppFrameSideStrip
+          values={VALUES}
+          arrangement={DEFAULT_ARRANGEMENT}
+          edge="left"
+          collapsed={false}
+        />
+      ),
+    },
+    {
+      preview: "top bar",
+      element: (
+        <AppFrameTopBar values={VALUES} arrangement={DEFAULT_ARRANGEMENT} />
+      ),
+    },
+  ])(
+    "draws Tracy in the $preview preview only while Tracy is on",
+    ({ element }) => {
+      const { container } = render(element);
+
+      expect(container.textContent).not.toContain("Tracy");
+      switchTracy(true);
+      expect(container.textContent).toContain("Tracy");
+    },
+  );
 });

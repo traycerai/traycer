@@ -22,8 +22,8 @@ export interface ChatSearchResultTarget {
  * that host, and, when the result has a message id, parks a `message` jump in
  * `useChatTranscriptJumpStore` keyed by `(hostId, chatId)`. The chat tile
  * consumes it, and when the row is cold - an assistant record, whose rows are
- * turn-keyed - asks the host where it is through `useChatLocateRow` with the
- * same `message` locator, then centers the row.
+ * turn-keyed - asks the host where it is through `useChatLocateRowAnswer` with
+ * the same `message` locator, then centers the row.
  *
  * `target.hostId` is the host that answered the search and
  * `context.effectiveHostId` the host the window addresses; a caller may pass

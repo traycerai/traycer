@@ -30,8 +30,8 @@ import {
   writesTo,
   type MarkedRow,
 } from "./marked-pending-send-harness";
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 
 /** Every create the host saw for this row's chat, in order. */
 function createsOf(row: MarkedRow) {
@@ -120,17 +120,29 @@ describe("a marked row and a legacy row in one window", () => {
 });
 
 describe("an accepted create whose receipt main did not record", () => {
-  it.each(["held", "uncertain"] as const)(
-    "records the claim uncertain on a %s receipt, then settles with one repeat create after Retry",
-    async (answer) => {
+  it.each([
+    // Held is asked for again after each of the four waits.
+    { answer: "held" as const, asks: 5 },
+    { answer: "uncertain" as const, asks: 1 },
+  ])(
+    "records the claim uncertain on a $answer receipt, then settles with one repeat create after Retry",
+    async ({ answer, asks }) => {
       const row = await seedMarkedClaim("sending", false);
-      main.script("record-driver-receipt", answer, false);
+      for (let ask = 0; ask < asks; ask += 1)
+        main.script("record-driver-receipt", answer, false);
       answerHost(SANDBOX_HOST, CODEX_READY);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       mount();
 
+      await main.whenAsked("record-driver-receipt", 1);
+      await act(() => vi.advanceTimersByTimeAsync(100 + 400 + 1_500 + 5_000));
+      vi.useRealTimers();
       const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
       await Promise.all(markedRuns());
-      expect(syncCount("record-driver-receipt")).toBe(1);
+      expect(syncCount("record-driver-receipt")).toBe(asks);
       expect(syncCount("uncertain-driver")).toBe(1);
       expect(pendingDispatchInFlight(row.id)).toBe(false);
       expect(createsOf(row)).toHaveLength(1);
@@ -155,7 +167,7 @@ describe("an accepted create whose receipt main did not record", () => {
       expect(requestId).not.toBeNull();
       expect(servedPending(row)?.retryHandledId).toBe(requestId);
       expect(syncCount("retry-driver")).toBe(1);
-      expect(syncCount("record-driver-receipt")).toBe(2);
+      expect(syncCount("record-driver-receipt")).toBe(asks + 1);
       expect(
         subsequencePrefix(syncKinds(), [
           "uncertain-driver",

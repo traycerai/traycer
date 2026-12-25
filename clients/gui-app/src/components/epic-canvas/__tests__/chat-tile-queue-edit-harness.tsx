@@ -1,4 +1,6 @@
 /** The chat tile mounted on one queued message, for the `chat-tile-queue-edit-*` suites. */
+import type { ReactNode } from "react";
+import { PrewarmedChatSession } from "./prewarmed-chat-session";
 import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
 import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -607,7 +609,24 @@ export function renderChatTileWithSession(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
 ): { rerender: () => void } {
-  return renderChatTileIn(ownerUserId, session, null);
+  return renderChatTileIn(ownerUserId, session, null, null);
+}
+
+/**
+ * The tile of a chat the canvas remembers from before: the session opens with
+ * the task, ahead of the tile, which waits for the chat's row.
+ */
+export function renderChatTileOverPrewarm(): { rerender: () => void } {
+  return renderChatTileIn(
+    undefined,
+    null,
+    null,
+    <PrewarmedChatSession
+      epicId={EPIC_ID}
+      chatId={CHAT_ARTIFACT.id}
+      hostId={CHAT_ARTIFACT.hostId}
+    />,
+  );
 }
 
 /** The tile drawn as a new task's opening chat. */
@@ -617,13 +636,14 @@ export function renderChatTileOpening(
 ): {
   rerender: () => void;
 } {
-  return renderChatTileIn(undefined, session, opening);
+  return renderChatTileIn(undefined, session, opening, null);
 }
 
 function renderChatTileIn(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
   opening: OpeningBot | null,
+  prewarm: ReactNode,
 ): { rerender: () => void } {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -662,6 +682,7 @@ function renderChatTileIn(
           <TooltipProvider>
             {session === null ? (
               <TestEpicSessionWrapper epicId={EPIC_ID}>
+                {prewarm}
                 {tile()}
                 <ChangeHostDialogMount tabId="tab-queue-edit-steer" />
               </TestEpicSessionWrapper>

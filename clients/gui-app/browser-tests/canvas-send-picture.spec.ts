@@ -56,6 +56,15 @@ const commentBox = (page: Page) =>
 const boardFrame = (page: Page, board: string) =>
   page.locator(`iframe[title="${board}"]`);
 
+/** The outlines a board shows: under the pointer, and on the selected element. */
+const outlines = (page: Page, board: string) =>
+  page
+    .locator(`.react-flow__node[data-id="board:boards/${board}.html"]`)
+    .locator("[data-canvas-selection-outline]");
+
+const selected = (page: Page, board: string) =>
+  outlines(page, board).and(page.locator(".ring-1"));
+
 async function open(page: Page): Promise<void> {
   // The window capture the fixture's bridge asks for: the real pixels.
   await page.exposeFunction("__photograph", async (rect: Box) =>
@@ -296,32 +305,41 @@ test("says its element is out of view, and points away from the lookalike it res
   expect(apart(arrow ?? Number.NaN, toCopy)).toBeGreaterThan(90);
 });
 
-test("a kept draft sends its own element without a picture, not the one now outlined", async ({
+test("after a declined press on a lookalike, a kept draft still sends its own element, without a picture", async ({
   page,
 }) => {
   await open(page);
   await commentOnElement(page);
   await panBy(page, TO_LOOKALIKE, 0);
+  // A board's page answers a press once it answers the pointer, which the
+  // outline under the pointer shows.
+  await expect(async () => {
+    const element = await elementOnScreen(page, "lookalike");
+    await page.mouse.move(element.x + element.width / 2, element.y + 1);
+    await page.mouse.move(
+      element.x + element.width / 2,
+      element.y + element.height / 2,
+    );
+    await expect(outlines(page, "lookalike")).toBeVisible({ timeout: 1000 });
+  }).toPass();
   // "Discard this comment draft?", declined.
   let asked = 0;
   page.on("dialog", (dialog) => {
     asked += 1;
     void dialog.dismiss();
   });
-  await expect(async () => {
-    await pressElement(page, "lookalike");
-    await expect(
-      page
-        .locator('.react-flow__node[data-id="board:boards/lookalike.html"]')
-        .locator("[data-canvas-selection-outline].ring-1"),
-    ).toBeVisible({ timeout: 1000 });
-  }).toPass();
-  await expect.poll(() => asked).toBeGreaterThan(0);
+
+  await pressElement(page, "lookalike");
+
+  await expect.poll(() => asked).toBe(1);
+  await expect(selected(page, "first")).toHaveCount(1);
+  await expect(selected(page, "lookalike")).toHaveCount(0);
   await expect(commentBox(page).getByRole("textbox")).toHaveText(COMMENT);
 
   await send(page);
 
   await expectSentWithoutPicture(page);
+  expect(asked).toBe(1);
 });
 
 test("on a raised canvas, the picture ends inside the panel's round corner", async ({

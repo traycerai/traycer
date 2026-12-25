@@ -79,7 +79,7 @@ interface NotificationFeedWindowProps {
   readonly onActivate: (row: MergedNotificationRow) => void;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
   /** Draws a row that is not a notification, by the feed id its section gave it. */
-  readonly drawOther: (feedId: string) => ReactNode;
+  readonly drawOther: ((feedId: string) => ReactNode) | undefined;
 }
 
 function initialNotificationFeedViewportPx(): number {
@@ -707,7 +707,7 @@ function renderFeedWindowItem(input: {
   readonly onActivate: (row: MergedNotificationRow) => void;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
   readonly onExitComplete: (key: string) => void;
-  readonly drawOther: (feedId: string) => ReactNode;
+  readonly drawOther: ((feedId: string) => ReactNode) | undefined;
 }): ReactNode {
   const { item, index, measure } = input;
   if (item === undefined) return null;
@@ -730,7 +730,7 @@ function renderFeedWindowItem(input: {
         posInSet={input.positionByFeedId.get(item.feedId) ?? 0}
         setSize={input.setSize}
       >
-        {input.drawOther(item.feedId)}
+        {input.drawOther?.(item.feedId) ?? null}
       </NotificationFeedOtherSlot>
     );
   }
@@ -764,7 +764,7 @@ function buildWindowedFeedRows(input: {
   readonly onActivate: (row: MergedNotificationRow) => void;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
   readonly onExitComplete: (key: string) => void;
-  readonly drawOther: (feedId: string) => ReactNode;
+  readonly drawOther: ((feedId: string) => ReactNode) | undefined;
 }): ReactNode[] {
   const rows: ReactNode[] = [];
   let cursorPx = 0;
