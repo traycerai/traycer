@@ -203,6 +203,70 @@ it("puts a refused new bot's message, settings and folder in the box at once and
   expect(o.box()).toMatchObject(sent);
 });
 
+it.each([
+  {
+    aside: "folders set aside",
+    otherFolder: "/work/other",
+    keptWorkspace: { folders: ["/work/other"] },
+  },
+  {
+    aside: "an empty workspace set aside",
+    otherFolder: null,
+    keptWorkspace: null,
+  },
+])(
+  "keeps workspace null when a refused message with folders returns into a draft with $aside",
+  async ({ otherFolder, keptWorkspace }) => {
+    const o = await sentNewBot();
+    const { useNewConversationModalStore } =
+      await import("@/stores/epics/new-conversation-modal-store");
+    const { emptyLandingDraftWorkspaceSnapshot } =
+      await import("@/stores/home/landing-draft-store");
+    const drafts = useNewConversationModalStore.getState();
+    if (otherFolder !== null) {
+      drafts.addResolvedFolders(
+        address.epicId,
+        emptyLandingDraftWorkspaceSnapshot(),
+        [
+          {
+            path: otherFolder,
+            name: "other",
+            repoIdentifier: null,
+            hostId: target.hostId,
+          },
+        ],
+      );
+    } else {
+      drafts.setSettings(address.epicId, {
+        ...PICKED_SETTINGS,
+        model: "picked-after-send",
+      });
+    }
+    drafts.keepWorkspaceAside(address.epicId);
+    await o.main.flush();
+    const expectKept = () => {
+      expect(o.box()?.workspace).toBeNull();
+      if (keptWorkspace === null) expect(o.box()?.keptWorkspace).toBeNull();
+      else expect(o.box()?.keptWorkspace).toMatchObject(keptWorkspace);
+    };
+    expectKept();
+
+    o.notices.hold();
+    o.refuse();
+
+    expect(o.box()?.content).toEqual(MESSAGE_CONTENT);
+    expectKept();
+
+    await o.main.flush();
+    expect(o.notices.count()).toBeGreaterThan(0);
+    o.notices.release();
+    await o.main.flush();
+
+    expect(o.box()?.content).toEqual(MESSAGE_CONTENT);
+    expectKept();
+  },
+);
+
 it("keeps the folder, the message and what is typed before main's copy of the box arrives", async () => {
   const o = await sentNewBot();
   o.notices.hold();

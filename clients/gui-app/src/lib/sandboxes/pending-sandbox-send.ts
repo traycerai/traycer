@@ -3739,12 +3739,7 @@ async function installPhoneReturn(
         content: send.restoreContent ?? send.content,
         settings: send.settings,
         picked: current,
-        destination: placementPickedSince(
-          newConversationSurfaceKey(epicId),
-          send.createdAt,
-        )
-          ? null
-          : destination,
+        destination: placePickedSince(send, current) ? null : destination,
         captures: records.length ? { userId, records } : undefined,
       }),
     );
@@ -4121,9 +4116,13 @@ function restorePendingModal(
     browserAnnotations: request.browserAnnotations ?? [],
     workspace: null,
   };
-  if (back.outcome === "slot")
+  if (back.outcome === "slot") {
     showReturnedNewBotMessage(message, destination, back.draftId);
-  else addReturnedChoices(message, destination);
+    return;
+  }
+  const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
+  const own = draftPatchesByEpicId[send.epicId];
+  addReturnedChoices(message, destination, own);
 }
 
 /** A message that goes back into its task's New bot box, as it was sent. */
@@ -4154,13 +4153,13 @@ export function showReturnedNewBotMessage(
   modal.setContent(epicId, content);
   if (userId !== null && browserAnnotations.length > 0)
     setNewConversationAnnotations(epicId, userId, browserAnnotations);
-  addReturnedChoices(message, destination);
+  addReturnedChoices(message, destination, own);
   if (draftId === undefined) return;
   onceMainPutBack(epicId, draftId, own, (replaced) => {
     // What was typed here since is on its way back from main, with the choices.
     // An edit of this copy, which does not have it yet, would take its place.
     if (!jsonValuesEqual(replaced?.content, content)) return;
-    addReturnedChoices(message, destination);
+    addReturnedChoices(message, destination, own);
     recordNewChatAuthoredEdit(epicId);
   });
 }
@@ -4169,15 +4168,18 @@ export function showReturnedNewBotMessage(
 function addReturnedChoices(
   message: ReturnedNewBotMessage,
   destination: ReturnedSandbox | null,
+  own: NewConversationModalDraftPatch | undefined,
 ): void {
-  addMessageChoices(message, destination);
+  addMessageChoices(message, destination, own);
   const { epicId, draftDeliveries, workspace } = message;
   const keeper = draftDeliveries?.[0]?.target.hostId ?? null;
   const { draftPatchesByEpicId, setNewChatOwnerHostId, setWorkspace } =
     useNewConversationModalStore.getState();
+  const draft = draftPatchesByEpicId[epicId];
   if (
     workspace !== null &&
-    (draftPatchesByEpicId[epicId]?.workspace ?? null) === null
+    (draft?.workspace ?? null) === null &&
+    draft?.keptWorkspace === undefined
   )
     setWorkspace(epicId, workspace);
   if (
@@ -4189,19 +4191,39 @@ function addReturnedChoices(
 
 /**
  * Gives the New bot draft a returned message's settings and sandbox, each only
- * where the person has not picked another in that box since the Send.
+ * where the person has not picked another in that box since the Send. `own` is
+ * what the box held before the message.
  */
 export function addMessageChoices(
   message: Pick<PendingSandboxSend, "epicId" | "createdAt" | "settings">,
   destination: ReturnedSandbox | null,
+  own: NewConversationModalDraftPatch | undefined,
 ): void {
-  const { epicId, createdAt, settings } = message;
+  const { epicId, settings } = message;
   const modal = useNewConversationModalStore.getState();
   if ((modal.draftPatchesByEpicId[epicId]?.settings ?? null) === null)
     modal.setSettings(epicId, settings);
   modal.clearSelection(epicId);
-  if (!placementPickedSince(newConversationSurfaceKey(epicId), createdAt))
+  if (!placePickedSince(message, own))
     modal.setReturnedSandbox(epicId, destination);
+}
+
+/**
+ * Whether the person chose where the task's next bot goes since the message
+ * was sent. Only the box's own draft tells of a pick made in another window or
+ * before a reload.
+ */
+function placePickedSince(
+  message: Pick<PendingSandboxSend, "epicId" | "createdAt">,
+  own: NewConversationModalDraftPatch | undefined,
+): boolean {
+  return (
+    own?.placedHost?.chosenBy === "person" ||
+    placementPickedSince(
+      newConversationSurfaceKey(message.epicId),
+      message.createdAt,
+    )
+  );
 }
 
 /**

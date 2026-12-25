@@ -262,6 +262,12 @@ describe("putting a taken message back into a New bot box", () => {
       kept: { workspace: null, keptWorkspace: setAside },
     },
     {
+      keeps: "empty folders set aside, and not the message's folders",
+      picked: { workspace: null, keptWorkspace: null },
+      sent: { workspace: sentChoices.workspace },
+      kept: { workspace: null, keptWorkspace: null },
+    },
+    {
       keeps: "the message's folders, set aside or not, when none was picked",
       picked: { settings: pickedChoices.settings, workspace: null },
       sent: { workspace: sentChoices.workspace, keptWorkspace: setAside },
