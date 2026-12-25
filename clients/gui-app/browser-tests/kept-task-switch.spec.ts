@@ -49,10 +49,7 @@ const HELD_PX = 1;
 const RESTYLED_BY_THE_CARET = 60;
 /** What the pointer's own row draws for it: the capsule, its keys, the outline. */
 const RESTYLED_BY_THE_POINTER = 60;
-/**
- * A fade restyles its elements again in every frame. With fades on, a count of
- * restyled elements says how many frames the machine painted.
- */
+/** Reduced motion leaves the colours of an outline fading. */
 const NO_FADES = "*, *::before, *::after { transition: none !important; }";
 
 interface Task {
@@ -627,6 +624,9 @@ test("a switch between two tasks made on the Start Page restyles next to nothing
 
 test("the pointer coming onto a long answer or leaving it, and a switch under it, restyle next to nothing in the chats", async () => {
   const onBubble = await placeOnBubble();
+  // A fade, or the bar of a message on its way, restyles its elements again in
+  // every frame, and the count would say how many the machine painted.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const noFades = await page.addStyleTag({ content: NO_FADES });
   for (const task of [second, first]) {
     await show(task);
@@ -648,6 +648,7 @@ test("the pointer coming onto a long answer or leaving it, and a switch under it
   expect(toSecond).toBeLessThan(most);
   expect(toFirst).toBeLessThan(most);
   await noFades.evaluate((style) => style.parentNode?.removeChild(style));
+  await page.emulateMedia({ reducedMotion: null });
 });
 
 test("a task shown again has a bubble's actions ready where the pointer is, and no others, in every painted frame", async () => {
