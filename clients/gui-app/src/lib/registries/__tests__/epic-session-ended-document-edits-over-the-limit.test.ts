@@ -247,10 +247,15 @@ async function arriveInSeveralWrites(
   expect(train.saved.length).toBeGreaterThan(1);
   expect(train).toMatchObject(ONE_AT_A_TIME_IN_ORDER);
   expect(await see(world)).toMatchObject(ALL_SAVED);
-  // What the writes place of the ended document is stated with the last of them.
-  const stated = world.rig.poolWriteStatements();
-  expect(stated.at(-1)).toBe(true);
-  expect(stated.slice(0, -1)).not.toContain(true);
+  // Each write states how far the train has placed the ended document by its
+  // end: a document rebuilt from any of them shows that much as placed.
+  const stated = world.rig
+    .writeStatements()
+    .pool.map(({ placed }) => Math.max(0, ...Object.values(placed ?? {})));
+  expect(stated[0]).toBeGreaterThan(0);
+  expect(
+    stated.slice(1).filter((clocks, before) => clocks <= stated[before]),
+  ).toEqual([]);
 }
 
 describe("edits held over the limit, and the document rebuilt after it ended", () => {
@@ -448,6 +453,17 @@ describe("a computer with an older copy takes over after the first write of the 
     expect((await journalKeys()).length).toBe(0);
     // The ended document and the one the pool rebuilt for it.
     expect(Object.keys(toComputer.at(-1)?.placed ?? {})).toHaveLength(2);
+    // Each write states how far the train has come by its end: the pool's one
+    // write too, and the computer's first less than its last.
+    const reach = (placed: Readonly<Record<string, number>> | null) =>
+      Object.values(placed ?? {});
+    expect(reach(world.rig.writeStatements().pool[0].placed)).toHaveLength(1);
+    expect(toComputer.map(({ placed }) => reach(placed).length)).toEqual(
+      toComputer.map(() => 2),
+    );
+    expect(Math.max(...reach(toComputer[0].placed))).toBeLessThan(
+      Math.min(...reach(toComputer.at(-1)?.placed ?? null)),
+    );
   }, 120_000);
 });
 

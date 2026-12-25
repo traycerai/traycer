@@ -1069,10 +1069,16 @@ export class OwedBodyWork {
     {
       records,
       attempt,
-    }: { records: SessionRecords; attempt: BodyCarryAttempt | undefined },
+      holds,
+    }: {
+      records: SessionRecords;
+      attempt: BodyCarryAttempt | undefined;
+      /** The target's copy to state for, where that is not all of `doc`. */
+      holds?: Y.Snapshot;
+    },
   ): PlacedSessions {
     return this.own.readPlaced(
-      { docGuid, holds: Y.snapshot(doc), records },
+      { docGuid, holds: holds ?? Y.snapshot(doc), records },
       attempt?.reserved() ?? [],
     );
   }

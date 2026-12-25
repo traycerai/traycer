@@ -167,7 +167,11 @@ import {
 } from "./runtime/worker/artifact-body-lease-bridge";
 import type { RuntimeTimer } from "@traycer-clients/shared/replica-runtime";
 import { createRendererRuntimeEnvironment } from "./runtime/runtime-environment";
-import { ARTIFACT_BODY_LEASE_POLICY } from "./runtime/artifact-body-tier";
+import {
+  ARTIFACT_BODY_LEASE_POLICY,
+  ROOM_JOINED_WRITE_LIMIT_BYTES,
+  joinedWrite,
+} from "./runtime/artifact-body-tier";
 import { createHotBodyBudgetAdapter } from "./runtime/worker/hot-body-budget-adapter";
 import { createMainThreadBodyDocStore } from "./runtime/worker/main-thread-body-docs";
 import {
@@ -4269,7 +4273,12 @@ export function createOpenEpicStore(
                     ? {}
                     : { parts: carried.parts }),
                   admission: "commit",
-                  ...(placed === undefined ? {} : { placed }),
+                  ...(placed === undefined
+                    ? {}
+                    : {
+                        placed,
+                        ...statePlacedThrough(at.publishedSeq, carried),
+                      }),
                 } as const;
                 const fallback = (
                   editor: PreparedBodyEditorInstall,
@@ -5948,7 +5957,12 @@ export function createOpenEpicStore(
             update: staged.update,
             ...(staged.parts === undefined ? {} : { parts: staged.parts }),
             seedSnapshot: staged.seedSnapshot,
-            ...(placing === undefined ? {} : { placed: placing }),
+            ...(placing === undefined
+              ? {}
+              : {
+                  placed: placing,
+                  ...statePlacedThrough(seed?.publishedSeq, staged),
+                }),
           };
           return {
             settlement:
@@ -6238,6 +6252,38 @@ export function createOpenEpicStore(
       lateRecords.set(docGuid, { records, changes });
       return true;
     }
+  }
+
+  /**
+   * What each write of a carry too large for one states, but the last, whose
+   * statement is the carry's own. The body's queue joins the parts into
+   * writes under its limit; each of those states what the parts up to its
+   * end place.
+   */
+  function statePlacedThrough(
+    onPublishedSeq: number | undefined,
+    { update, parts, readPlacedThrough }: StagedBodyCarries,
+  ): Pick<RuntimeWorkerCallRequest<"body/accept-carry">, "placedThrough"> {
+    if (
+      update === null ||
+      update.byteLength <= ROOM_JOINED_WRITE_LIMIT_BYTES ||
+      parts === undefined ||
+      readPlacedThrough === undefined
+    )
+      return {};
+    const placedThrough: NonNullable<
+      RuntimeWorkerCallRequest<"body/accept-carry">["placedThrough"]
+    >[number][] = [];
+    let next = joinedWrite(parts, 0).count;
+    while (next < parts.length) {
+      const part = next - 1;
+      const placed = statePlacing(onPublishedSeq, () =>
+        readPlacedThrough(part),
+      );
+      if (placed !== undefined) placedThrough.push({ part, placed });
+      next += joinedWrite(parts, next).count;
+    }
+    return placedThrough.length === 0 ? {} : { placedThrough };
   }
 
   /**

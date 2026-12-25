@@ -3169,6 +3169,139 @@ describe("edits of an earlier document placed again", () => {
     expect(writes().map(({ placed }) => placed)).not.toContainEqual(later);
   });
 
+  /**
+   * After the first placing has arrived: three more edits carried as parts,
+   * each too large to share a write with another. With `stated`, the carry
+   * says what its first part, and its first two, place.
+   */
+  async function partsTooLargeForOneWrite(stated: boolean) {
+    const placing = placeAgain(PLACED);
+    const { tier, server, writer, attachment, covered, writes } = placing;
+    const arrives = (update: Uint8Array) => {
+      Y.applyUpdate(server, update);
+      tier.applyCoverage(
+        ROOM,
+        encodeDocStateVectorBase64(server),
+        DOC_GUID,
+        undefined,
+      );
+    };
+    arrives(writes()[0].update);
+    expect(await covered).toBe(true);
+
+    const text = writer.getText("body");
+    const parts = ["x", "y", "z"].map((letter) => {
+      const before = Y.encodeStateVector(writer);
+      text.insert(text.length, letter.repeat(600 * 1024));
+      return Y.encodeStateAsUpdate(writer, before);
+    });
+    const whole = { ...PLACED, placedId: "placing-whole" };
+    const through = [0, 1].map((part) => ({
+      part,
+      placed: { ...PLACED, placedId: `placing-through-${String(part)}` },
+    }));
+    const carry = () =>
+      tier.acceptExternalCarry(
+        {
+          artifactId: ROOM,
+          docGuid: DOC_GUID,
+          binding: "earlier-binding",
+          target: { docGuid: DOC_GUID, attachment, hold: "held-editor" },
+          generation: 1,
+          seedSnapshot: Y.encodeSnapshot(Y.snapshot(server)),
+          update: Y.mergeUpdates(parts),
+          parts,
+          placed: whole,
+          ...(stated ? { placedThrough: through } : {}),
+        },
+        () => tier.statedAttachment(ROOM) === attachment,
+      );
+    /** What the writes after the first placing stated, each arriving in turn. */
+    const statedInTurn = (from: number) => {
+      const stated: (ArtifactPlacing | null)[] = [];
+      for (let write = from; write < writes().length; write += 1) {
+        stated.push(writes()[write].placed);
+        arrives(writes()[write].update);
+      }
+      return stated;
+    };
+    return {
+      ...placing,
+      carry,
+      arrives,
+      statedInTurn,
+      whole,
+      first: through[0].placed,
+      firstTwo: through[1].placed,
+    };
+  }
+
+  it("carried in parts too large for one write: each write states what has gone by its end, the last the whole carry", async () => {
+    const { carry, statedInTurn, whole, first, firstTwo } =
+      await partsTooLargeForOneWrite(true);
+    const carried = carry();
+    expect(statedInTurn(1)).toEqual([first, firstTwo, whole]);
+    expect(await carried).toBe(true);
+  });
+
+  it("carried in parts too large for one write, the carry not saying what its leading parts place: only the last write states", async () => {
+    const { carry, statedInTurn, whole } =
+      await partsTooLargeForOneWrite(false);
+    const carried = carry();
+    expect(statedInTurn(1)).toEqual([null, null, whole]);
+    expect(await carried).toBe(true);
+  });
+
+  it("carried in parts too large for one write, the first write not sent: it goes later with the same statement, and the others with theirs", async () => {
+    const {
+      tier,
+      transport,
+      sent,
+      carry,
+      statedInTurn,
+      whole,
+      first,
+      firstTwo,
+    } = await partsTooLargeForOneWrite(true);
+    transport.answer = () => ({ kind: "queued", reason: "body-not-seeded" });
+    const carried = carry();
+    expect(sent.at(-1)).toMatchObject({ kind: "room-update", placed: first });
+    expect(statedInTurn(1)).toEqual([]);
+
+    transport.answer = () => ({ kind: "sent" });
+    tier.flushPending(ROOM);
+    expect(statedInTurn(1)).toEqual([first, firstTwo, whole]);
+    expect(await carried).toBe(true);
+  });
+
+  it("carried in parts too large for one write, the connection lost on the second: what is left goes as the one write made on return, with the whole carry's statement", async () => {
+    const {
+      tier,
+      seed,
+      carry,
+      writes,
+      arrives,
+      statedInTurn,
+      whole,
+      first,
+      firstTwo,
+    } = await partsTooLargeForOneWrite(true);
+    const carried = carry();
+    arrives(writes()[1].update);
+    expect(writes().map(({ placed }) => placed)).toEqual([
+      PLACED,
+      first,
+      firstTwo,
+    ]);
+    // The second write never arrived.
+    tier.abandonPendingReceipt(ROOM);
+    seed();
+    tier.flushPending(ROOM);
+    expect(statedInTurn(3)).toEqual([whole]);
+    tier.dispose();
+    await carried;
+  });
+
   it("start over when the server refuses the batch in flight, and only then", async () => {
     const { tier, refusedPlacings, covered, server } = placeAgain(PLACED);
     tier.startOverAfterRefusal(ROOM, DOC_GUID, "another placing");

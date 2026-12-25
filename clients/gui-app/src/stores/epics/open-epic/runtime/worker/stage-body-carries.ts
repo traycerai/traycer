@@ -56,6 +56,8 @@ export interface StagedBodyCarryBatch<Placement> {
   readonly lastPartOf?: (carry: Placement) => number | undefined;
   /** What can be stated of the earlier documents with this batch. */
   readonly readPlaced?: () => PlacedSessions;
+  /** The same, of what the parts up to and including `part` place. */
+  readonly readPlacedThrough?: (part: number) => PlacedSessions;
 }
 
 interface CarryCandidate {
@@ -199,16 +201,30 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
         : {}),
       placedCarries: [...this.arrivedCarries, ...this.placedCarries],
       unplacedCarries: [...this.unplacedCarries],
-      readPlaced: () => {
-        const { candidate, attempt, records } = this.target;
-        return [...this.works].flatMap((work) =>
-          work.readPlaced(candidate, candidate.guid, {
-            records: records ?? NO_SESSION_RECORDS,
-            attempt,
-          }),
+      readPlaced: () => this.readPlaced(undefined),
+      readPlacedThrough: (part) => {
+        const holds = heldWith(
+          Y.decodeSnapshot(this.seedSnapshot),
+          parts.slice(0, part + 1),
         );
+        return holds === null ? [] : this.readPlaced(holds);
       },
     };
+  }
+
+  /**
+   * What can be stated of the earlier documents for the target as it stands
+   * with `holds`, or with everything this batch placed.
+   */
+  private readPlaced(holds: Y.Snapshot | undefined): PlacedSessions {
+    const { candidate, attempt, records } = this.target;
+    return [...this.works].flatMap((work) =>
+      work.readPlaced(candidate, candidate.guid, {
+        records: records ?? NO_SESSION_RECORDS,
+        attempt,
+        ...(holds === undefined ? {} : { holds }),
+      }),
+    );
   }
 
   private notePlaced(carry: Placement): void {
@@ -445,6 +461,32 @@ export class BodyCarryBatch<Placement extends BodyCarryPlacement> {
     if (!seeking) return { last, phase: "closed" };
     return { last, phase: this.accounted.wrote ? "translated" : "seeking" };
   }
+}
+
+/**
+ * `seed` with `parts` in it. Null when a part does not continue what stands
+ * before it: what the parts hold by themselves cannot be said then.
+ */
+function heldWith(
+  seed: Y.Snapshot,
+  parts: readonly Uint8Array[],
+): Y.Snapshot | null {
+  const clocks = new Map(seed.sv);
+  const deleted = [seed.ds];
+  const added: { client: number; clock: number; end: number }[] = [];
+  for (const part of parts) {
+    const { structs, deletes } = readBodyBatchProof(part);
+    deleted.push(deletes);
+    for (const [client, ranges] of structs)
+      for (const { clock, end } of ranges) added.push({ client, clock, end });
+  }
+  added.sort((left, right) => left.clock - right.clock);
+  for (const { client, clock, end } of added) {
+    const held = clocks.get(client) ?? 0;
+    if (clock > held) return null;
+    if (end > held) clocks.set(client, end);
+  }
+  return Y.createSnapshot(Y.mergeDeleteSets(deleted), clocks);
 }
 
 /** `batch`: place the carries after those it holds, on its candidate. */

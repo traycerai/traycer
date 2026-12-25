@@ -1375,6 +1375,14 @@ export interface RuntimeWorkerCallMap {
       readonly seedSnapshot: Uint8Array;
       /** What `update` places of earlier documents, when that can be said. */
       readonly placed?: ArtifactPlacing;
+      /**
+       * What the parts up to and including `part` place of earlier documents:
+       * stated with a write that ends there while later parts still wait.
+       */
+      readonly placedThrough?: readonly {
+        readonly part: number;
+        readonly placed: ArtifactPlacing;
+      }[];
     } & (
       | { readonly admission?: undefined; readonly attemptId?: undefined }
       | {
