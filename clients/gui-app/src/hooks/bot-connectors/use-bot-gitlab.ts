@@ -177,12 +177,14 @@ async function runGitlabWrite(
       await refreshBotConnectorReads(client, bindings);
     else void refreshConnectorUsage(client);
   } catch (error: unknown) {
+    if (isNameRefusal(error)) throw error;
     // Any other failure can have landed all the same: the reads decide.
-    if (!isNameRefusal(error))
-      await Promise.all([
-        refreshBotConnectorReads(client, { queryKey }),
-        refreshBotConnectorReads(client, bindings),
-      ]);
+    await Promise.all([
+      refreshBotConnectorReads(client, { queryKey }),
+      refreshBotConnectorReads(client, bindings),
+    ]);
+    const read = client.getQueryData<GitlabBotResponse>(queryKey);
+    if (write.op === "remove" && read?.bot === null) return;
     throw error;
   }
 }

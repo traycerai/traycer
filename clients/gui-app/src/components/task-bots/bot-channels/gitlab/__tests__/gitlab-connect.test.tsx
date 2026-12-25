@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import {
@@ -21,6 +22,7 @@ import {
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
 import {
   BOT,
+  connectRequests,
   createServer,
   type Server,
   EDITABLE,
@@ -30,11 +32,14 @@ import {
 import { setupBotChannelsHooks } from "../../__tests__/bot-channels-support";
 import { GITLAB_EVENTS } from "./gitlab-test-support";
 
-// The bot's computer says which environment it is in; no computer runs here.
+/** Whether the bot's computer has said which environment it is in. */
+const computer = vi.hoisted(() => ({ placed: true }));
+
+// No computer runs here, so what it says is each test's to choose.
 vi.mock("@/hooks/environment/use-host-own-environment", () => ({
   useHostOwnEnvironment: () => ({
-    environmentId: "env-a",
-    resolved: true,
+    environmentId: computer.placed ? "env-a" : null,
+    resolved: computer.placed,
     failed: false,
     local: false,
     retry: () => {},
@@ -42,6 +47,10 @@ vi.mock("@/hooks/environment/use-host-own-environment", () => ({
 }));
 
 setupBotChannelsHooks();
+
+beforeEach(() => {
+  computer.placed = true;
+});
 
 const OTHER_BOT: ConnectorBotKey = {
   taskId: "task-1",
@@ -122,11 +131,16 @@ async function setup({ startsForBot, role }: Setup) {
 
   /** Opens one bot's settings; answers how to close them. */
   function open(bot: ConnectorBotKey) {
+    return openOn(bot, EDITABLE.hostId);
+  }
+
+  /** The same for a bot whose computer is `hostId`. */
+  function openOn(bot: ConnectorBotKey, hostId: string) {
     const view = render(
       <HarnessTree
         queryClient={harness.queryClient}
         server={bots}
-        options={{ ...EDITABLE, bot }}
+        options={{ ...EDITABLE, bot, hostId }}
         runnerHost={harness.runnerHost}
       />,
       { wrapper: harness.Wrapper },
@@ -141,7 +155,7 @@ async function setup({ startsForBot, role }: Setup) {
     act(() => runtime.receive({ attemptId, receipt: "A".repeat(43) }));
   }
 
-  return { harness, bots, wire, runtime, open, approve };
+  return { harness, bots, wire, runtime, open, openOn, approve };
 }
 
 async function pressAdd(user: UserEvent): Promise<void> {
@@ -251,12 +265,45 @@ describe("connecting GitLab from a bot's settings", () => {
     expect(runtime.opened).toHaveLength(1);
   });
 
-  it("offers a disabled tile to somebody who may not change connectors", async () => {
-    const { harness, open } = await setup({
+  it("opens Connectors for somebody who may not change connectors", async () => {
+    const { wire, runtime, open } = await setup({
       startsForBot: true,
       role: "viewer",
     });
+    const user = userEvent.setup();
     open(BOT);
+
+    await pressAdd(user);
+
+    expect(connectRequests).toEqual(["gitlab"]);
+    expect(wire.prepares()).toEqual([]);
+    expect(runtime.opened).toEqual([]);
+  });
+
+  // The harness's directory does not list the computer of `EDITABLE`.
+  it("opens Connectors for a bot whose computer can't be reached", async () => {
+    computer.placed = false;
+    const { wire, runtime, open } = await setup({
+      startsForBot: true,
+      role: "editor",
+    });
+    const user = userEvent.setup();
+    open(BOT);
+
+    await pressAdd(user);
+
+    expect(connectRequests).toEqual(["gitlab"]);
+    expect(wire.prepares()).toEqual([]);
+    expect(runtime.opened).toEqual([]);
+  });
+
+  it("holds the tile while a computer that can be reached says where it is", async () => {
+    computer.placed = false;
+    const { harness, openOn } = await setup({
+      startsForBot: true,
+      role: "editor",
+    });
+    openOn(BOT, mockLocalHostEntry.hostId);
 
     const tile = await screen.findByRole("button", { name: "Add to GitLab" });
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));

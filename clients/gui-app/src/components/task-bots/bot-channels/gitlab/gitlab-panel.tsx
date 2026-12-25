@@ -45,7 +45,6 @@ interface GitlabPanelProps {
   readonly name: string;
   readonly triggers: GitlabTriggers;
   readonly anchor: HTMLElement | null;
-  readonly onConnectors: () => void;
   readonly onClose: () => void;
 }
 
@@ -79,12 +78,12 @@ export function GitlabPanel(props: GitlabPanelProps): ReactNode {
 }
 
 /** A value's button, tall enough for a finger in the phone's sheet. */
-function usePanelButtonSize(): "default" | "xs" {
-  return useBotEditorSheet() ? "default" : "xs";
+function usePanelButtonSize(): "default-touch" | "xs" {
+  return useBotEditorSheet() ? "default-touch" : "xs";
 }
 
 function PanelRows(props: GitlabPanelProps): ReactNode {
-  const { channel, connection, bot, name, triggers, onConnectors } = props;
+  const { channel, connection, bot, name, triggers } = props;
   const { writes, editable } = channel;
   const locked = !editable || writes.holder !== null;
   const save = (write: GitlabWrite): void => {
@@ -124,7 +123,7 @@ function PanelRows(props: GitlabPanelProps): ReactNode {
                     type="button"
                     variant="plain-link"
                     size="inline-xs"
-                    onClick={onConnectors}
+                    onClick={channel.openConnectors}
                   >
                     {PROJECT_OFF_NOTE}
                   </Button>

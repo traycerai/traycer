@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
@@ -16,7 +16,12 @@ import {
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { setupBotChannelsHooks } from "../../__tests__/bot-channels-support";
-import { GITLAB_EVENTS, onGitlab, rowLine } from "./gitlab-test-support";
+import {
+  GITLAB_EVENTS,
+  onGitlab,
+  openRowMenu,
+  rowLine,
+} from "./gitlab-test-support";
 
 setupBotChannelsHooks();
 
@@ -114,6 +119,37 @@ describe("adding a bot to GitLab", () => {
 
     await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
     expect(adds(gitlab)).toEqual([ADD_WRITE]);
+  });
+
+  it("says nothing failed once a bot whose add lost its answer is removed", async () => {
+    const gate = Promise.withResolvers<void>();
+    const gitlab = server(NOT_ON_GITLAB);
+    gitlab.state.gitlabWriteGate = gate.promise;
+    const user = userEvent.setup();
+    mount(gitlab, EDITABLE);
+    await user.click(await tile());
+    await waitFor(() => expect(adds(gitlab)).toHaveLength(1));
+    // The add lands, and its answer is lost.
+    gitlab.state.gitlab = onGitlab(gitlabBot({}));
+    gitlab.state.gitlabWriteFailure = { kind: "unavailable" };
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await screen.findByRole("button", { name: "GitLab settings" });
+    gitlab.state.gitlabWriteGate = null;
+    gitlab.state.gitlabWriteFailure = null;
+
+    const menu = await openRowMenu(user);
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Remove from GitLab" }),
+    );
+    const remove = await screen.findByRole("button", { name: "Remove" });
+    await waitFor(() => expect(remove).toHaveProperty("disabled", false));
+    await user.click(remove);
+
+    expect(await tile()).toBeTruthy();
+    expect(screen.queryByText("Couldn't add to GitLab")).toBeNull();
   });
 
   it.each<[string, AddFailure, string]>([

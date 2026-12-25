@@ -146,11 +146,15 @@ function keptNames({ names }: GitlabBot): string | null {
     : `Its ${names.length} names stay on GitLab, so old answers keep them.`;
 }
 
-/** What Remove ends, and what stays on GitLab. */
-export function gitlabRemovalLine(bot: GitlabBot, triggers: number): string {
-  return [endedTriggers(triggers), keptNames(bot)]
-    .filter((part) => part !== null)
-    .join(" ");
+/** What Remove ends, and what stays on GitLab. Null when it is neither. */
+export function gitlabRemovalLine(
+  bot: GitlabBot,
+  triggers: number,
+): string | null {
+  const parts = [endedTriggers(triggers), keptNames(bot)].filter(
+    (part) => part !== null,
+  );
+  return parts.length === 0 ? null : parts.join(" ");
 }
 
 /** A project's name, from the scope key a trigger is stored under. */

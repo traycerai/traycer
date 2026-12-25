@@ -22,6 +22,7 @@ import {
 } from "@/components/settings/environment/connector-return-broker";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import type { BotGitlabWrites } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
 import { BOT_CHANNELS_COPY } from "../bot-channels-copy";
@@ -43,7 +44,7 @@ import {
 import { GitlabNameDialog } from "./gitlab-name-dialog";
 import { GitlabPanel } from "./gitlab-panel";
 import type { GitlabChannel } from "./use-gitlab-channel";
-import { useGitlabTriggers } from "./use-gitlab-triggers";
+import { useGitlabTriggers, type GitlabTriggers } from "./use-gitlab-triggers";
 
 const GITLAB = "GitLab";
 
@@ -51,8 +52,6 @@ export interface GitlabRowProps {
   readonly channel: GitlabChannel;
   /** The bot's name in Traycer. */
   readonly name: string;
-  /** Opens GitLab's projects in Connectors. */
-  readonly onConnectors: () => void;
 }
 
 /** GitLab's row in a bot's Channels, or null while it has none. */
@@ -285,7 +284,7 @@ function BotRow(
           channel={channel}
           bot={bot}
           name={props.name}
-          triggers={triggers.rows.length}
+          triggers={triggers}
         />
       </ServiceRow>
       {open ? (
@@ -296,7 +295,6 @@ function BotRow(
           name={props.name}
           triggers={triggers}
           anchor={anchor}
-          onConnectors={props.onConnectors}
           onClose={() => setOpen(false)}
         />
       ) : null}
@@ -308,7 +306,7 @@ function BotMenu(props: {
   readonly channel: GitlabChannel;
   readonly bot: GitlabBot;
   readonly name: string;
-  readonly triggers: number;
+  readonly triggers: GitlabTriggers;
 }): ReactNode {
   const { channel, bot } = props;
   const { writes, editable, removable } = channel;
@@ -375,25 +373,73 @@ function BotMenu(props: {
           onClose={() => setAsked(null)}
         />
       ) : null}
-      <ConfirmDestructiveDialog
+      <RemoveQuestion
         open={asked === "remove" && removable}
+        writes={writes}
+        bot={bot}
+        name={props.name}
+        triggers={props.triggers}
         returnFocusTo={opener}
-        onOpenChange={(open) => {
-          if (!open) setAsked(null);
-        }}
-        title={`Remove ${props.name} from GitLab?`}
-        description={gitlabRemovalLine(bot, props.triggers)}
-        cascadeSummary={null}
-        blockedReason={null}
-        actionLabel="Remove"
-        isPending={writes.holder === "remove"}
-        onConfirm={() =>
-          void writes.write({ op: "remove" }).then((failure) => {
-            setAsked(null);
-            if (failure !== null) toast.error("Couldn't remove");
-          })
-        }
+        onClose={() => setAsked(null)}
       />
     </>
+  );
+}
+
+function removalLine(bot: GitlabBot, triggers: GitlabTriggers): string | null {
+  switch (triggers.read) {
+    case "done":
+      return gitlabRemovalLine(bot, triggers.rows.length);
+    case "reading":
+      return null;
+    case "failed":
+      return "Couldn't load Triggers.";
+  }
+}
+
+/** Remove stops the bot's triggers, so it waits until they can be named. */
+function RemoveQuestion(props: {
+  readonly open: boolean;
+  readonly writes: BotGitlabWrites;
+  readonly bot: GitlabBot;
+  readonly name: string;
+  readonly triggers: GitlabTriggers;
+  readonly returnFocusTo: HTMLElement | null;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { writes, triggers, onClose } = props;
+  return (
+    <ConfirmDestructiveDialog
+      open={props.open}
+      returnFocusTo={props.returnFocusTo}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={`Remove ${props.name} from GitLab?`}
+      description={removalLine(props.bot, triggers)}
+      cascadeSummary={null}
+      blockedReason={triggers.read === "done" ? null : ""}
+      actionLabel="Remove"
+      isPending={writes.holder === "remove"}
+      onConfirm={() =>
+        void writes.write({ op: "remove" }).then((failure) => {
+          onClose();
+          if (failure !== null) toast.error("Couldn't remove");
+        })
+      }
+    >
+      {triggers.read === "failed" ? (
+        <div className="px-5 pb-5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={triggers.retryRead}
+          >
+            {BOT_CHANNELS_COPY.retry}
+          </Button>
+        </div>
+      ) : null}
+    </ConfirmDestructiveDialog>
   );
 }

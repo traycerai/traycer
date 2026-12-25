@@ -19,11 +19,14 @@ export interface GitlabChannel {
   /** Removing outlives the bot's sandbox, which locks everything else. */
   readonly removable: boolean;
   /**
-   * Puts the bot on GitLab, through a Connect where there is no connection.
-   * Null while this person can't, or it isn't known yet.
+   * Puts the bot on GitLab. Where there is no connection it connects first, in
+   * Connectors when this person can't from here. Null while nothing here may
+   * change, or it isn't known yet how to add the bot.
    */
   readonly add: (() => void) | null;
   readonly dismissRefusal: () => void;
+  /** Opens GitLab's projects in Connectors. */
+  readonly openConnectors: () => void;
   /** The connection's environment by name, once it is known. */
   readonly environment: string | null;
   readonly reading: boolean;
@@ -37,8 +40,10 @@ export function useGitlabChannel(args: {
   readonly hostId: string;
   readonly removable: boolean;
   readonly sandboxRemoved: boolean;
+  /** Opens GitLab in Connectors, and calls back once it is connected. */
+  readonly openConnectors: (connected: () => void) => void;
 }): GitlabChannel {
-  const { bot, removable } = args;
+  const { bot, removable, openConnectors } = args;
   const editable = removable && !args.sandboxRemoved;
   const descriptors = useBotTriggerDescriptorsQuery(bot, true);
   const offered =
@@ -47,11 +52,16 @@ export function useGitlabChannel(args: {
     ) === true;
   const query = useBotGitlabQuery(bot, offered);
   const { data } = query;
+  const retryRead = (): void => void query.refetch();
   const writes = useBotGitlabWrites(bot, removable);
   const unconnected =
     data !== undefined &&
     (data.connection === null || data.connection.state === "ended");
+  /** Why the last press put the bot nowhere. */
   const [refusal, setRefusal] = useState<string | null>(null);
+  // A bot in the answer settles that press: once removed, it is offered anew.
+  if (refusal !== null && data !== undefined && data.bot !== null)
+    setRefusal(null);
   const settle = (added: Promise<BotConnectorSettingsFailure | null>): void => {
     void added.then((failure) => {
       if (failure === null) return;
@@ -62,14 +72,16 @@ export function useGitlabChannel(args: {
       );
     });
   };
+  const connected = (): void => settle(writes.addConnected());
   const connect = useGitlabConnect({
     bot,
     hostId: args.hostId,
     enabled: offered && unconnected && editable,
-    connected: () => settle(writes.addConnected()),
+    connected,
+    refused: setRefusal,
   });
   const press = unconnected
-    ? connect.press
+    ? (connect.press ?? (() => openConnectors(connected)))
     : () => settle(writes.write({ op: "add" }));
   return {
     bot,
@@ -80,24 +92,22 @@ export function useGitlabChannel(args: {
       failed: query.isError,
       adding: writes.holder === "add",
       attempt: connect.attempt,
-      refusal: connect.refusal ?? refusal,
+      refusal,
     }),
     writes,
     editable,
     removable,
     add:
-      editable && data !== undefined && press !== null
+      editable && data !== undefined && !(unconnected && connect.reading)
         ? () => {
             setRefusal(null);
             press();
           }
         : null,
-    dismissRefusal: () => {
-      setRefusal(null);
-      connect.dismissRefusal();
-    },
+    dismissRefusal: () => setRefusal(null),
+    openConnectors: () => openConnectors(retryRead),
     environment: connect.environment,
     reading: query.isFetching,
-    retryRead: () => void query.refetch(),
+    retryRead,
   };
 }

@@ -478,6 +478,8 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     hostId: props.hostId,
     removable: !removeLocked,
     sandboxRemoved,
+    openConnectors: (connected) =>
+      props.onConnect("gitlab", connected, undefined),
   });
   useRenamedBotMentionsQuery(
     form.bot,
@@ -587,15 +589,7 @@ function gitlabRows(
     {
       provider: "gitlab",
       chats: false,
-      row: (
-        <GitlabRow
-          channel={gitlab}
-          name={props.profile ?? ""}
-          onConnectors={() =>
-            props.onConnect("gitlab", gitlab.retryRead, undefined)
-          }
-        />
-      ),
+      row: <GitlabRow channel={gitlab} name={props.profile ?? ""} />,
     },
   ];
 }

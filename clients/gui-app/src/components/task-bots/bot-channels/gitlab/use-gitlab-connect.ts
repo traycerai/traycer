@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { useUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import {
@@ -19,6 +19,7 @@ import {
 } from "@/hooks/environment/use-connector-services";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
+import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 
 const GITLAB = "gitlab";
@@ -26,12 +27,46 @@ const GITLAB = "gitlab";
 export interface GitlabConnect {
   /** The attempt this bot was pressed for, open or failed. */
   readonly attempt: ReturnView | null;
-  /** Why the last press opened nothing. */
-  readonly refusal: string | null;
-  readonly dismissRefusal: () => void;
-  /** Null while this person can't connect GitLab, or it isn't known yet. */
+  /** Null while this person can't connect GitLab from here. */
   readonly press: (() => void) | null;
+  /** Whether they can is still being read. */
+  readonly reading: boolean;
   readonly environment: string | null;
+}
+
+interface ConnectPlace {
+  readonly environmentId: string | null;
+  readonly environment: string | null;
+  readonly mayConnect: boolean;
+  readonly reading: boolean;
+}
+
+/** The environment of a bot's own computer, and what this person may do there. */
+function useConnectPlace(hostId: string, enabled: boolean): ConnectPlace {
+  const client = useHostClientForHostId(hostId);
+  const placement = useHostOwnEnvironment(client, hostId, enabled);
+  const { environmentId } = placement;
+  const environments = useEnvironmentListQuery(
+    enabled && environmentId !== null,
+  );
+  const descriptor = environments.data?.environments.find(
+    (entry) => entry.environmentId === environmentId,
+  );
+  const computers = useConnectableHostIds();
+  // A computer that can't be reached never says where it is.
+  const placing =
+    !placement.resolved &&
+    !placement.failed &&
+    (!computers.resolved || computers.hostIds.includes(hostId));
+  return {
+    environmentId,
+    environment: descriptor?.label ?? null,
+    mayConnect:
+      enabled &&
+      descriptor !== undefined &&
+      mayChangeConfiguration(configurationRoleOf(descriptor)),
+    reading: placing || (environmentId !== null && environments.isPending),
+  };
 }
 
 /** Connects GitLab from a bot's own row, without leaving its settings. */
@@ -42,33 +77,25 @@ export function useGitlabConnect(args: {
   /** GitLab isn't connected yet, and this person may edit the bot. */
   readonly enabled: boolean;
   readonly connected: () => void;
+  /** Why a press opened nothing. */
+  readonly refused: (line: string) => void;
 }): GitlabConnect {
-  const { bot, hostId, enabled, connected } = args;
-  const client = useHostClientForHostId(hostId);
-  const placement = useHostOwnEnvironment(client, hostId, enabled);
-  const { environmentId } = placement;
-  const environments = useEnvironmentListQuery(
-    enabled && environmentId !== null,
-  );
-  const descriptor = environments.data?.environments.find(
-    (entry) => entry.environmentId === environmentId,
-  );
-  const mayConnect =
-    enabled &&
-    descriptor !== undefined &&
-    mayChangeConfiguration(configurationRoleOf(descriptor));
+  const { bot, hostId, enabled, connected, refused } = args;
+  const place = useConnectPlace(hostId, enabled);
+  const { environmentId, mayConnect } = place;
   const services = useConnectorServices(mayConnect ? environmentId : null);
   const rendered = useRenderedConnectorServicesRead(services.answer);
   const row = services.data?.connectors.find(
     (connector) => connector.catalogueId === GITLAB,
   );
   const connect = useUnifiedConnectorConnect();
+  const reading =
+    place.reading || (mayConnect && rendered === null && !services.isError);
   const view = useConnectorReturn(environmentId, GITLAB, null);
   const attempt =
     view !== null && view.bots.some((pressed) => sameConnectorBot(pressed, bot))
       ? view
       : null;
-  const [refusal, setRefusal] = useState<string | null>(null);
   const shown = useLiveFlag(true);
   const allowed = useLiveFlag(mayConnect);
   const pressed = useRef(false);
@@ -76,19 +103,16 @@ export function useGitlabConnect(args: {
   useLayoutEffect(() => {
     if (attempt !== null) pressed.current = false;
   }, [attempt]);
-  const ready =
-    mayConnect && connect !== null && (rendered !== null || services.isError);
+  const ready = mayConnect && connect !== null && !reading;
   return {
     attempt,
-    refusal,
-    dismissRefusal: () => setRefusal(null),
-    environment: descriptor?.label ?? null,
+    environment: place.environment,
+    reading,
     press: ready
       ? () => {
           if (pressed.current) return;
-          setRefusal(null);
           if (rendered === null || row === undefined) {
-            setRefusal(CONNECT_FAILED);
+            refused(CONNECT_FAILED);
             void services.refetch();
             return;
           }
@@ -109,11 +133,11 @@ export function useGitlabConnect(args: {
               forBots: [{ bot, connected }],
               // A failed attempt stays on the row with a line of its own.
               refused: (code, failed) => {
-                if (failed === null) setRefusal(connectRefusalLine(code));
+                if (failed === null) refused(connectRefusalLine(code));
               },
             }),
           )
-            .catch(() => setRefusal(CONNECT_FAILED))
+            .catch(() => refused(CONNECT_FAILED))
             .finally(() => {
               pressed.current = false;
             });

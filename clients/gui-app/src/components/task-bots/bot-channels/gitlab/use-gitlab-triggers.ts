@@ -24,6 +24,9 @@ export interface GitlabTrigger extends Pick<
 
 export interface GitlabTriggers {
   readonly rows: readonly GitlabTrigger[];
+  /** Whether `rows` are the bot's: unread, there are none to show. */
+  readonly read: "done" | "reading" | "failed";
+  readonly retryRead: () => void;
   readonly supportsPause: boolean;
 }
 
@@ -32,7 +35,7 @@ export function useGitlabTriggers(
   bot: ConnectorBotKey,
   connection: GitlabConnection | null,
 ): GitlabTriggers {
-  const { data } = useBotConnectorBindings(bot);
+  const { data, isError, isFetching, refetch } = useBotConnectorBindings(bot);
   const descriptors = useBotTriggerDescriptorsQuery(bot, true);
   const events =
     descriptors.data?.providers.find(({ provider }) => provider === "gitlab")
@@ -53,5 +56,11 @@ export function useGitlabTriggers(
           unnamedPlace("gitlab", scopeKey));
     return [{ id, paused, updatedAt, label: labels.join(", "), place }];
   });
-  return { rows, supportsPause: data?.supportsPause === true };
+  const unread = isError && !isFetching ? "failed" : "reading";
+  return {
+    rows,
+    read: data === undefined ? unread : "done",
+    retryRead: () => void refetch(),
+    supportsPause: data?.supportsPause === true,
+  };
 }

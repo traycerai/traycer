@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import {
   BOT,
   createServer,
   EDITABLE,
+  GITLAB_CONNECTION,
   GITLAB_NAME,
   gitlabBot,
   inputNamed,
@@ -154,6 +155,34 @@ const SEVERAL_NAMES = ["web", "api", "docs"].map((path, index) => ({
 const ONE_STAYS =
   "@reviewer-acme stays in acme on GitLab, so old answers keep its name.";
 
+/** A bot on GitLab with two triggers. */
+function triggeredServer(): Server {
+  return createServer({
+    channels: [],
+    descriptors: [GITLAB_EVENTS],
+    gitlab: onGitlab(BOT_ON_GITLAB),
+    bindings: ["b1", "b2"].map((id) =>
+      gitlabTrigger(id, "project:42", "merge_request.opened", false),
+    ),
+  });
+}
+
+async function askToRemove(user: UserEvent): Promise<HTMLElement> {
+  const menu = await openRowMenu(user);
+  await user.click(
+    within(menu).getByRole("menuitem", { name: "Remove from GitLab" }),
+  );
+  return screen.findByRole("dialog", {
+    name: "Remove Triage Bot from GitLab?",
+  });
+}
+
+function removeButton(dialog: HTMLElement): HTMLElement {
+  return within(dialog).getByRole("button", { name: "Remove" });
+}
+
+const TWO_TRIGGERS_STOP = `Its 2 triggers stop. ${ONE_STAYS}`;
+
 describe("Remove from GitLab", () => {
   it.each([
     { bot: "no trigger", names: [GITLAB_NAME], triggers: 0, says: ONE_STAYS },
@@ -249,5 +278,75 @@ describe("Remove from GitLab", () => {
     expect(
       screen.getByRole("button", { name: "GitLab settings" }),
     ).toBeTruthy();
+  });
+
+  it("waits for the bot's triggers to be read before it can be pressed", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = triggeredServer();
+    server.state.bindingsGate = gate.promise;
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    const dialog = await askToRemove(user);
+    expect(removeButton(dialog)).toHaveProperty("disabled", true);
+    expect(dialog.textContent).toBe(
+      "Remove Triage Bot from GitLab?CancelRemove",
+    );
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+
+    expect(await within(dialog).findByText(TWO_TRIGGERS_STOP)).toBeTruthy();
+    expect(removeButton(dialog)).toHaveProperty("disabled", false);
+  });
+
+  it("removes nothing while the triggers couldn't be read, and reads them again on Retry", async () => {
+    const server = triggeredServer();
+    server.state.bindingsFailure = { kind: "unavailable" };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    const dialog = await askToRemove(user);
+    expect(
+      await within(dialog).findByText("Couldn't load Triggers."),
+    ).toBeTruthy();
+    expect(removeButton(dialog)).toHaveProperty("disabled", true);
+    await user.click(removeButton(dialog));
+    expect(opsOf(server, "gitlab.remove")).toEqual([]);
+
+    server.state.bindingsFailure = null;
+    await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+    expect(await within(dialog).findByText(TWO_TRIGGERS_STOP)).toBeTruthy();
+    expect(removeButton(dialog)).toHaveProperty("disabled", false);
+  });
+
+  it("says nothing failed when a removal lands and its answer is lost", async () => {
+    const failed = vi.spyOn(toast, "error").mockClear();
+    const gate = Promise.withResolvers<void>();
+    const server = namedServer();
+    server.state.gitlabWriteGate = gate.promise;
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+    const dialog = await askToRemove(user);
+    await waitFor(() =>
+      expect(removeButton(dialog)).toHaveProperty("disabled", false),
+    );
+    await user.click(removeButton(dialog));
+    await waitFor(() => expect(opsOf(server, "gitlab.remove")).toHaveLength(1));
+
+    server.state.gitlab = { connection: GITLAB_CONNECTION, bot: null };
+    server.state.gitlabWriteFailure = { kind: "unavailable" };
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+
+    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
+    expect(
+      await screen.findByRole("button", { name: "Add to GitLab" }),
+    ).toBeTruthy();
+    expect(failed).not.toHaveBeenCalled();
   });
 });

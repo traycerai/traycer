@@ -96,7 +96,7 @@ export function GitlabNameDialog(props: {
               <p
                 id={refusalId}
                 role="alert"
-                className="text-ui-xs text-warning-foreground"
+                className="text-ui-sm text-muted-foreground"
               >
                 {refusal}
               </p>
@@ -106,6 +106,7 @@ export function GitlabNameDialog(props: {
             <Button
               type="button"
               variant="outline"
+              size="default-touch"
               disabled={saving}
               onClick={onClose}
             >
@@ -113,6 +114,7 @@ export function GitlabNameDialog(props: {
             </Button>
             <Button
               type="submit"
+              size="default-touch"
               disabled={base === "" || writes.holder !== null}
             >
               Save
