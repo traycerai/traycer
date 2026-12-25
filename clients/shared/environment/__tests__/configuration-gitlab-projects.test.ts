@@ -123,6 +123,34 @@ describe("saving the GitLab projects", () => {
     },
   );
 
+  it("carries the list somebody else left, without what it does not know", async () => {
+    const changed = {
+      code: "revision_conflict",
+      choices: {
+        handle: "newer-handle",
+        all: false,
+        more: false,
+        projects: [{ id: "42", name: "acme/web", selected: true }],
+        groups: [{ id: "7", name: "acme/payments", count: 2, selected: false }],
+      },
+      changed: ["42"],
+      changedGroups: ["7"],
+    };
+    const { cloud } = cloudAnswering(409, { ...changed, extra: 1 });
+
+    await expect(
+      saveGitlabProjects(cloud, "team-a", SAVE),
+    ).rejects.toHaveProperty("changed", changed);
+  });
+
+  it("carries no list from a server that answers only the code", async () => {
+    const { cloud } = cloudAnswering(409, { code: "revision_conflict" });
+
+    await expect(
+      saveGitlabProjects(cloud, "team-a", SAVE),
+    ).rejects.toHaveProperty("changed", null);
+  });
+
   it("throws a conflict it does not know as a plain failure", async () => {
     const { cloud } = cloudAnswering(409, { code: "another_conflict" });
 
@@ -207,37 +235,6 @@ describe("searching the GitLab projects a list leaves out", () => {
 
     await expect(search).rejects.toBeInstanceOf(EnvironmentCloudError);
     expect(request.signal?.aborted).toBe(true);
-  });
-});
-
-describe("a save over somebody else's change", () => {
-  const choices = {
-    handle: "later-handle",
-    all: false,
-    more: false,
-    projects: [{ id: "42", name: "acme/web", selected: true }],
-  };
-  const changed = {
-    code: "revision_conflict",
-    choices,
-    changed: ["42"],
-    changedGroups: [],
-  };
-
-  it.each([
-    { title: "a server that sends the list", body: changed, carried: changed },
-    {
-      title: "an older server",
-      body: { code: "revision_conflict" },
-      carried: null,
-    },
-  ])("carries what $title says changed", async ({ body, carried }) => {
-    const { cloud } = cloudAnswering(409, body);
-
-    const save = saveGitlabProjects(cloud, "team-a", SAVE);
-
-    await expect(save).rejects.toBeInstanceOf(GitlabProjectsRefusal);
-    await expect(save).rejects.toHaveProperty("changed", carried);
   });
 });
 
@@ -336,5 +333,13 @@ describe("the caller's own GitLab link", () => {
     expect(requests.map(({ method, url }) => ({ method, url }))).toEqual([
       { method: "DELETE", url: `${GITLAB_URL}/link` },
     ]);
+  });
+
+  it("throws when the server didn't remove it", async () => {
+    const { cloud } = cloudAnswering(500, { code: "server_error" });
+
+    await expect(removeGitlabLink(cloud, "team-a")).rejects.toBeInstanceOf(
+      EnvironmentCloudError,
+    );
   });
 });

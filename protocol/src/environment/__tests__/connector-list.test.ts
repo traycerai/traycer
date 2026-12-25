@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   CONNECTOR_LIST_COPY,
+  connectedWithBots,
   connectorAddress,
   connectorFailureLine,
+  connectorTileParts,
+  gitlabAccountsStay,
   shownCommandLine,
   type ConnectorFailure,
   type ConnectorFailureLine,
@@ -560,5 +563,69 @@ describe("connectorAddress", () => {
 
   it("is empty for a server with no address", () => {
     expect(http(null)).toBe("");
+  });
+});
+
+describe("connectedWithBots", () => {
+  it.each([
+    ["sam-acme", 0, "Connected · sam-acme"],
+    ["sam-acme", 1, "Connected · sam-acme · 1 bot"],
+    ["sam-acme", 3, "Connected · sam-acme · 3 bots"],
+    [null, 3, "Connected · 3 bots"],
+  ])("reads for %s with %i bots", (account, bots, line) => {
+    expect(connectedWithBots(account, bots)).toBe(line);
+  });
+});
+
+describe("gitlabAccountsStay", () => {
+  it.each([
+    {
+      title: "one bot",
+      bots: 1,
+      groups: ["acme"],
+      line: "Its account stays in acme on GitLab, so old answers keep its name.",
+    },
+    {
+      title: "bots in two root groups",
+      bots: 3,
+      groups: ["acme", "beta"],
+      line: "Their accounts stay in acme and beta on GitLab, so old answers keep their names.",
+    },
+    {
+      title: "bots in more than two root groups",
+      bots: 3,
+      groups: ["acme", "beta", "gamma"],
+      line: "Their accounts stay on GitLab, so old answers keep their names.",
+    },
+    {
+      title: "an unknown number of bots",
+      bots: null,
+      groups: ["acme"],
+      line: "Their accounts stay in acme on GitLab, so old answers keep their names.",
+    },
+  ])("says what stays of $title", ({ bots, groups, line }) => {
+    expect(gitlabAccountsStay(bots, groups)).toBe(line);
+  });
+
+  it.each([
+    { title: "there is no bot", bots: 0, groups: ["acme"] },
+    { title: "no group holds an account", bots: 3, groups: [] },
+  ])("says nothing where $title", ({ bots, groups }) => {
+    expect(gitlabAccountsStay(bots, groups)).toBeNull();
+  });
+});
+
+describe("connectorTileParts", () => {
+  it("says which GitLab connects", () => {
+    expect(connectorTileParts("gitlab", "GitLab")).toEqual({
+      name: "GitLab",
+      detail: "gitlab.com",
+    });
+  });
+
+  it("splits any other connector's name", () => {
+    expect(
+      connectorTileParts("atlassian", "Atlassian (Jira, Confluence)"),
+    ).toEqual({ name: "Atlassian", detail: "Jira, Confluence" });
   });
 });

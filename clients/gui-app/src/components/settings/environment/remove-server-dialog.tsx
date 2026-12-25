@@ -42,6 +42,8 @@ export function RemoveServerDialog(props: {
   readonly displayName: string;
   /** Whether the press that opened it was a catalogue service's Disconnect. */
   readonly disconnects: boolean;
+  /** What stays at the service, said after what stops. */
+  readonly stays: string | null;
   readonly pending: boolean;
   /** The button pressed, where its caller knows it. */
   readonly returnFocusTo: HTMLElement | null;
@@ -63,11 +65,14 @@ export function RemoveServerDialog(props: {
           ? disconnectTitle(props.displayName)
           : removeTitle(props.displayName)
       }
-      description={(props.disconnects ? disconnectReach : removeReach)(
-        personal,
-        name,
-        props.displayName,
-      )}
+      description={[
+        (props.disconnects ? disconnectReach : removeReach)(
+          personal,
+          name,
+          props.displayName,
+        ),
+        ...(props.stays === null ? [] : [props.stays]),
+      ].join(" ")}
       cascadeSummary={null}
       actionLabel={props.disconnects ? "Disconnect" : REMOVE_SERVER_LABEL}
       isPending={props.pending}

@@ -98,8 +98,8 @@ export const CONNECTOR_LIST_COPY = {
   disconnect: "Disconnect",
   disconnectFor: (environment: string) => `Disconnect for ${environment}`,
   remove: "Remove",
-  /** `account` is the person's own on the service. */
-  unlink: (account: string) => `Unlink ${account}`,
+  /** `whose` is the person's own account there, or the service's name. */
+  unlink: (whose: string) => `Unlink ${whose}`,
   unlinkTitle: (name: string) => `Unlink ${name}?`,
   unlinkEffect: (name: string) =>
     `Bots in this environment will no longer recognize you on ${name}.`,
