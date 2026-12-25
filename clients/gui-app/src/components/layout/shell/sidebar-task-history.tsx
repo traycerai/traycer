@@ -32,6 +32,7 @@ import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-ne
 import {
   stripTaskRowId,
   useStripTaskGroup,
+  type StripTaskGroup,
 } from "@/components/layout/tabs/side-strip/strip-task-group";
 import type { TaskFailures } from "@/components/layout/tabs/side-strip/task-failures";
 import type { NeedsYouReading } from "@/components/layout/tabs/side-strip/task-needs-you-counts";
@@ -861,13 +862,31 @@ function useOpenTaskTabs(): ReadonlyMap<string, TaskTab> {
 
 type TaskTab = Extract<HeaderTab, { readonly kind: "epic" }>;
 
-/** An open task's live agents, nested under its row as the strip nests them. */
+/**
+ * An open task's live agents, nested under its row as the strip nests them.
+ * The task on screen lists them all. Any other lists only those waiting on
+ * the person, whatever was expanded elsewhere: a row here has no chevron to
+ * fold it again.
+ */
 function OpenTaskAgents(props: {
   readonly tab: TaskTab;
   readonly active: boolean;
 }): ReactNode {
-  const group = useStripTaskGroup(props.tab, props.active, null);
-  return <StripAgentGroup group={group} caption={null} />;
+  const { active } = props;
+  const group = useStripTaskGroup(props.tab, active, null);
+  const shown = useMemo((): StripTaskGroup | null => {
+    if (group === null || active) return group;
+    const waiting = group.rows.filter((row) => row.agent.status === "waiting");
+    return {
+      ...group,
+      rows: waiting,
+      // What "Show N more" holds back is waiting too only past a full page of
+      // waiting rows.
+      more: waiting.length === group.rows.length ? group.more : 0,
+      disclosure: null,
+    };
+  }, [group, active]);
+  return <StripAgentGroup group={shown} caption={null} />;
 }
 
 /**

@@ -13,8 +13,10 @@ const PHONE = PHONES[0];
 async function openNavDrawer(
   page: Page,
   theme: "dark" | "light",
+  installedApp: boolean,
 ): Promise<{ readonly drawer: Locator; readonly rows: Locator }> {
-  await page.goto(`${fixture("phone-drawer")}?history=1&theme=${theme}`);
+  const app = installedApp ? "app=1&" : "";
+  await page.goto(`${fixture("phone-drawer")}?${app}history=1&theme=${theme}`);
   await page.waitForFunction("window.__phoneDrawerProbe?.ready === true");
   const drawer = page.getByTestId("mobile-nav-drawer");
   await expect(drawer).toBeVisible();
@@ -32,7 +34,7 @@ test.use({
 test("lists History's first page only (3 pinned, Recent 1..9, Older 1..8) with no open-tab rows", async ({
   page,
 }, testInfo) => {
-  const { drawer, rows } = await openNavDrawer(page, "dark");
+  const { drawer, rows } = await openNavDrawer(page, "dark", false);
 
   await testInfo.attach("phone-drawer-history-dark", {
     body: await page.screenshot({ fullPage: true }),
@@ -204,7 +206,7 @@ test.describe("by touch", () => {
   test("tapping Recent 7 closes the drawer and makes that task the active tab", async ({
     page,
   }, testInfo) => {
-    const { drawer, rows } = await openNavDrawer(page, "light");
+    const { drawer, rows } = await openNavDrawer(page, "light", false);
 
     await testInfo.attach("phone-drawer-history-light", {
       body: await page.screenshot({ fullPage: true }),
@@ -271,7 +273,7 @@ test.describe("the installed app's sidebar list", () => {
   });
 
   test("the filter surface covers the whole screen", async ({ page }) => {
-    await openNavDrawer(page, "light");
+    await openNavDrawer(page, "light", true);
     await page.getByTestId("sidebar-task-history-filter").tap();
 
     const filters = page.getByTestId("sidebar-task-history-filters");

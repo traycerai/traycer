@@ -926,7 +926,7 @@ function openEpicTabs(names: ReadonlyArray<string>): ReadonlyArray<TabRef> {
 /** The task history's row for the task open in tab `tabId`. */
 function historyRowOfTab(tabId: string): HTMLElement {
   const row = screen
-    .getAllByTestId("mobile-nav-task-row")
+    .getAllByRole("button")
     .find((node) => node.id === stripTaskRowId(tabId));
   if (row === undefined) throw new Error(`no history row for ${tabId}`);
   return row;
@@ -1338,7 +1338,8 @@ describe("<SideTabStrip />", () => {
 
       expect(
         screen
-          .getAllByTestId("mobile-nav-task-row")
+          .getAllByRole("button")
+          .filter((node) => node.dataset.testid === "mobile-nav-task-row")
           .map((row) => row.textContent),
       ).toEqual([
         expect.stringContaining("Alpha"),
@@ -2637,6 +2638,29 @@ describe("<SideTabStrip />", () => {
         const rest = screen.getByTestId("strip-agent-group");
         expect(within(rest).queryByTestId("strip-agent-show-more")).toBeNull();
         expect(within(rest).getAllByRole("button")).toHaveLength(7);
+      });
+
+      it("nests only the waiting agents of a task that is not in front, even one the person expanded elsewhere", async () => {
+        openEpicTabs(["Alpha", "Beta"]);
+        warmEpic("e-beta", [
+          chatProjection("b-run", { title: "Runs", updatedAt: 1 }),
+          chatProjection("b-wait", { title: "Waits", updatedAt: 2 }),
+        ]);
+        __setAgentActivityStateForTests(
+          { "e-beta": { working: ["b-run"], turn: ["b-run"] } },
+          "local",
+          "connected",
+        );
+        indicatorState.value = {
+          epics: {},
+          chats: { "b-wait": { ...NO_FLAGS, pendingApproval: true } },
+        };
+        useStripDisclosureStore.setState({ expanded: { "e-beta": true } });
+        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+
+        const group = screen.getByTestId("strip-agent-group");
+        expect(agentIds(group)).toEqual(["strip-agent-b-wait"]);
+        expect(within(group).queryByTestId("strip-agent-show-more")).toBeNull();
       });
 
       it("opens an agent's chat in its task's canvas, activating the task first when it is not in front", async () => {
