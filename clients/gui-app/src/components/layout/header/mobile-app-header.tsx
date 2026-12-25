@@ -5,7 +5,6 @@ import { useShallow } from "zustand/react/shallow";
 import { Button } from "@/components/ui/button";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
 import { SETTINGS_SECTIONS } from "@/lib/settings-sections";
-import { HistoryButton } from "@/components/layout/header/history-button";
 import { MobileSidebarButton } from "@/components/layout/header/mobile-sidebar-button";
 import { MobileHeaderControls } from "@/components/layout/header/mobile-header-controls";
 import { RateLimitIconButton } from "@/components/layout/header/rate-limit-icon";
@@ -15,6 +14,7 @@ import { MobileEpicHeaderTitle } from "@/components/epic-canvas/mobile/epic-mobi
 import { MobileArtifactSyncControl } from "@/components/layout/header/mobile-artifact-sync-control";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
+import { useStatusColumn } from "@/lib/layout/status-column";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { useRegionShown, useStatusBarVisible } from "@/lib/layout-overrides";
@@ -30,8 +30,8 @@ import { useTaskCreatePending } from "@/stores/home/pending-task";
 
 /**
  * The phone app header. Replaces the desktop tab strip + control cluster with a
- * leading trio (the button that brings the sidebar or the menu, the bell and
- * History), the current surface title, and a right slot the focused surface
+ * leading pair (the button that brings the sidebar or the menu, and the
+ * bell), the current surface title, and a right slot the focused surface
  * fills with its own actions. Rendered only below md (see `AppHeader`), so
  * desktop is untouched. The sidebar's and the menu's own top rows draw the same
  * trio in the same places, so while the sidebar is open beside the content the
@@ -42,6 +42,7 @@ import { useTaskCreatePending } from "@/stores/home/pending-task";
  */
 export function MobileAppHeader(): ReactNode {
   const setNavOpen = useMobileNavStore((state) => state.setOpen);
+  const statusColumn = useStatusColumn();
   const stripForm = useMobileStripForm();
   // Resolved, not read from a cell: the presented surface's registered actions,
   // derived from the same tab layout the title comes from. See
@@ -117,20 +118,23 @@ export function MobileAppHeader(): ReactNode {
             </>
           ) : (
             <>
-              <Button
-                type="button"
-                variant="muted"
-                size="icon-touch"
-                aria-label="Open menu"
-                data-testid="mobile-nav-trigger"
-                onClick={() => setNavOpen(true)}
-              >
-                <PanelLeft className="size-4" />
-              </Button>
+              {/* The closed Duo's top left corner is hard to press, so there
+                  the edge swipe alone opens the menu. */}
+              {statusColumn ? null : (
+                <Button
+                  type="button"
+                  variant="muted"
+                  size="icon-touch"
+                  aria-label="Open menu"
+                  data-testid="mobile-nav-trigger"
+                  onClick={() => setNavOpen(true)}
+                >
+                  <PanelLeft className="size-4" />
+                </Button>
+              )}
               <MobileNotificationsButton />
             </>
           )}
-          <HistoryButton />
         </div>
       )}
       <MobileHeaderTitleSlot

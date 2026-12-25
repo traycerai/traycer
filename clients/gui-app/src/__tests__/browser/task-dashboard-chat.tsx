@@ -20,7 +20,7 @@ export function PreviewingBotChat(props: {
   const { at, chatId, epicId, hostId } = props;
   const drillIn = useSubagentDrillIn(true);
   const messages = useMemo(
-    () => dashboardPreviewConversation("request-1", at),
+    () => dashboardPreviewConversation({ requestId: "request-1" }, at),
     [at],
   );
   return (

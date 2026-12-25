@@ -31,14 +31,14 @@ import { SandboxSetupWorking } from "./sandbox-setup-version-card";
 const repositoryTones = {
   Waiting: "warning",
   Removing: "quiet",
-  Included: "success",
   Adding: "quiet",
   "Build failed": "destructive",
 } as const;
 
 interface RepositoryRow {
   readonly repository: SandboxSetupRepository;
-  readonly state: keyof typeof repositoryTones;
+  /** Null for a repository in the image, which the row does not say. */
+  readonly state: keyof typeof repositoryTones | null;
   /** The build that failed, on the first platform whose setup did not build. */
   readonly failedBuild: SandboxSetupBuild | undefined;
   /** Some platform's approved setup still has it. */
@@ -87,7 +87,7 @@ function repositoryRows(
       "Waiting",
       undefined,
     );
-  for (const { approved } of versions) place(approved, "Included", undefined);
+  for (const { approved } of versions) place(approved, null, undefined);
   for (const { removed } of versions) place(removed, "Removing", undefined);
   for (const { added } of versions) place(added, "Adding", undefined);
   // Reversed, so the first platform that failed is the one a row opens.
@@ -137,7 +137,12 @@ export function SandboxSetupRepositories(props: {
         ) : null}
       </div>
       {rows.length === 0 ? null : (
-        <SandboxSetupRowList columns={null}>
+        <p className="text-ui-sm text-muted-foreground">
+          New sandboxes come with the tools these need.
+        </p>
+      )}
+      {rows.length === 0 ? null : (
+        <SandboxSetupRowList>
           {rows.map(([key, row]) => (
             <li
               key={key}
@@ -158,11 +163,15 @@ export function SandboxSetupRepositories(props: {
                   row.state === "Build failed" && "text-destructive",
                 )}
               >
-                <SandboxSetupDot
-                  tone={repositoryTones[row.state]}
-                  label={null}
-                />
-                {row.state}
+                {row.state === null ? null : (
+                  <>
+                    <SandboxSetupDot
+                      tone={repositoryTones[row.state]}
+                      label={null}
+                    />
+                    {row.state}
+                  </>
+                )}
               </span>
               {canEdit ? (
                 <RepositoryActions

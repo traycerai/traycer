@@ -227,6 +227,11 @@ function focusInput(): HTMLInputElement {
   return input;
 }
 
+/** What Android would offer to copy: the field's marked text. */
+function markedText(input: HTMLInputElement): string {
+  return input.value.slice(input.selectionStart ?? 0, input.selectionEnd ?? 0);
+}
+
 afterEach(() => {
   activeUnmounts.forEach((unmount) => {
     unmount();
@@ -827,6 +832,30 @@ describe("useDragToDismissKeyboard", () => {
     expect(document.activeElement).not.toBe(input);
   });
 
+  it("has no text marked by the time a tap outside takes the focus", () => {
+    setMobileApp(true);
+    const input = focusInput();
+    input.value = "Release plan";
+    input.select();
+    // Read at the blur itself: a mark cleared any later leaves the Copy bar up.
+    const markedAtBlur = vi.fn<(text: string) => void>();
+    input.addEventListener("blur", () => {
+      markedAtBlur(markedText(input));
+    });
+    mountKeyboardDismiss();
+    const outside = document.createElement("div");
+    document.body.appendChild(outside);
+
+    dispatchTouch("touchstart", {
+      touches: [{ clientX: 100, clientY: 100 }],
+      target: outside,
+      timeStamp: 0,
+    });
+    dispatchTouchEnd("touchend", 10);
+
+    expect(markedAtBlur).toHaveBeenCalledExactlyOnceWith("");
+  });
+
   it("does not blur on a tap inside the focused field", () => {
     setMobileApp(true);
     const input = focusInput();
@@ -1012,9 +1041,11 @@ describe("useDragToDismissKeyboard", () => {
     expect(document.activeElement).not.toBe(input);
   });
 
-  it("does not blur on a gentle scroll under the velocity threshold", () => {
+  it("does not blur, or unmark the text, on a gentle scroll under the velocity threshold", () => {
     setMobileApp(true);
     const input = focusInput();
+    input.value = "Release plan";
+    input.select();
     mountKeyboardDismiss();
     const scroller = document.createElement("div");
     scroller.style.overflowY = "auto";
@@ -1042,6 +1073,7 @@ describe("useDragToDismissKeyboard", () => {
     dispatchTouchEnd("touchend", 1050);
 
     expect(document.activeElement).toBe(input);
+    expect(markedText(input)).toBe("Release plan");
   });
 
   it("does not blur on two fast scroll events with no live touch sequence", () => {

@@ -20,14 +20,12 @@ import {
 } from "@/lib/sandbox/overlay-owner";
 import { NEEDS_NEW_PICK } from "@/components/canvas-artifact/artboard-edit-refusals";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
-import { useShortKeyboardViewport } from "@/hooks/ui/use-keyboard-focus-layout";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { appLogger } from "@/lib/logger";
 import { cn } from "@/lib/utils";
 import type { CommentAnchor } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   useContext,
-  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -67,6 +65,7 @@ import {
   AnchoredDraftSendToChatSlot,
   type AnchoredDraftSendToChatSurface,
 } from "./anchored-draft-send-to-chat";
+import { DraftTargetLine } from "./draft-target-line";
 import { useNewCommentBoxPlace } from "./new-comment-box-place";
 
 export interface AnchoredDraftTidInsertion {
@@ -153,17 +152,6 @@ function DraftFailureLine(props: { readonly failure: DraftFailure }) {
   );
 }
 
-/** What the comment is on, which a short viewport has no line to spare for. */
-function DraftTargetLine(props: { readonly label: string }) {
-  const shortOfHeight = useShortKeyboardViewport();
-  if (shortOfHeight) return null;
-  return (
-    <p className="mb-2 truncate text-ui-xs text-muted-foreground">
-      {props.label}
-    </p>
-  );
-}
-
 function isFrameCommentPending(
   draft: AnchoredCommentDraft | null,
   createPending: boolean,
@@ -178,7 +166,8 @@ export function AnchoredDraftPopover(
     readonly artifactId: string;
     readonly hostClient: HostClient<HostRpcRegistry> | null;
     readonly onCreated: (threadId: string) => void;
-    readonly onClosed: () => void;
+    /** `yielded` when the box closed for an opener, not by the reader's hand. */
+    readonly onClosed: (yielded: boolean) => void;
     readonly anchorElement?: HTMLElement;
     /** Brings what the draft is on into view, where no `anchorElement` can. */
     readonly keepInView?: (draft: AnchoredCommentDraft) => void;
@@ -227,7 +216,7 @@ export function AnchoredDraftPopover(
     edit.isPending,
   );
   const savingComment = pending && !sendingToChat;
-  const dismiss = useCallback((): boolean => {
+  const close = (yielded: boolean): boolean => {
     if (draft === null || pending) return false;
     if (
       composer.current?.isDirty() &&
@@ -239,9 +228,10 @@ export function AnchoredDraftPopover(
       return false;
     }
     useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
-    onClosed();
+    onClosed(yielded);
     return true;
-  }, [draft, epicId, onClosed, pending]);
+  };
+  const dismiss = (): boolean => close(false);
   const keyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented) return;
     event.preventDefault();
@@ -320,7 +310,7 @@ export function AnchoredDraftPopover(
     onCreated,
   });
   useOpenDraftBox(epicId, draft, {
-    dismiss,
+    dismiss: () => close(true),
     focus: () => composer.current?.focus(),
   });
   // The composer below is the only copy of what the reader typed, so a
@@ -502,7 +492,7 @@ export function AnchoredDraftPopover(
     }
     clearDraft(epicId, target.draftId);
     box.onPosted(saved.threadId);
-    onClosed();
+    onClosed(false);
     return true;
   };
   const submit = async (content: JsonContent): Promise<void> => {
@@ -580,7 +570,7 @@ export function AnchoredDraftPopover(
         });
         useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
         box.onPosted(result.threadId);
-        onClosed();
+        onClosed(false);
       })
       .catch((error: unknown) => {
         if (outcomeUnknown) return;
@@ -687,7 +677,7 @@ export function AnchoredDraftPopover(
               useAnchoredDraftStore
                 .getState()
                 .clearDraft(epicId, draft.draftId);
-              onClosed();
+              onClosed(false);
             }}
             onFailure={(text) => setFailure({ draftId: draft.draftId, text })}
           />

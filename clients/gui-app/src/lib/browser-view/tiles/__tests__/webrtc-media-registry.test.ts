@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BrowserVideoPlaneFailureReason } from "@traycer/protocol/host/browser/contracts";
+import {
+  BROWSER_SCREENCAST_STUN_URL,
+  type BrowserVideoPlaneFailureReason,
+} from "@traycer/protocol/host/browser/contracts";
 import { VIEWER_CONTROL_PLANE_DEADLINES } from "@/lib/browser-view/sessions/control-plane-deadlines";
 import {
   acquireBrowserMediaEntry,
@@ -16,9 +19,17 @@ import {
 
 const GRACE_MS = 1_000;
 
+const TURN_SERVER: MediaIceServer = {
+  urls: ["turn:turn.example.com:3478?transport=udp"],
+  username: "turn-user-fixture",
+  credential: "turn-credential-fixture",
+};
+
 interface FakePeer extends MediaPeer {
   readonly handlers: MediaPeerHandlers;
   readonly offers: string[];
+  /** The servers each `answerOffer` was given. */
+  readonly renewed: (readonly MediaIceServer[] | null)[];
   readonly remoteCandidates: WebrtcIceCandidate[];
   readonly iceServers: readonly MediaIceServer[];
   closeCount: number;
@@ -37,11 +48,13 @@ function peerHarness(): PeerHarness {
       const peer: FakePeer = {
         handlers,
         offers: [],
+        renewed: [],
         remoteCandidates: [],
         iceServers,
         closeCount: 0,
-        answerOffer: (sdp) => {
+        answerOffer: (sdp, renewedServers) => {
           peer.offers.push(sdp);
+          peer.renewed.push(renewedServers);
           // Real gathering completing before the answer settles is one of
           // the two A12 flush triggers; the harness models that as the
           // common case so pre-existing assertions can read `port.answers`
@@ -789,11 +802,13 @@ describe("webrtc media registry", () => {
           const peer: FakePeer = {
             handlers,
             offers: [],
+            renewed: [],
             remoteCandidates: [],
             iceServers,
             closeCount: 0,
-            answerOffer: (sdp) => {
+            answerOffer: (sdp, renewedServers) => {
               peer.offers.push(sdp);
+              peer.renewed.push(renewedServers);
               return Promise.resolve(`answer-for:${sdp}`);
             },
             addRemoteCandidate: (candidate) => {
@@ -1112,6 +1127,39 @@ describe("webrtc media registry", () => {
       await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
     });
 
+    it("hands a re-offer's servers to the connection, and none with the first offer", async () => {
+      const key = nextKey();
+      const harness = peerHarness();
+      const held = acquireBrowserMediaEntry({
+        key,
+        createPeer: harness.createPeer,
+      });
+      const renewed: MediaIceServer = {
+        ...TURN_SERVER,
+        username: "turn-user-renewed",
+      };
+
+      held.entry.acceptOffer({
+        negotiationId: 5,
+        sdp: "first-offer",
+        port: recordingPort(),
+        iceServers: [TURN_SERVER],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      held.entry.acceptOffer({
+        negotiationId: 5,
+        sdp: "restart-offer",
+        port: recordingPort(),
+        iceServers: [renewed],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(harness.peers[0]?.renewed).toEqual([null, [renewed]]);
+
+      held.release();
+      await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+    });
+
     it("defers a decoded frame that lands before the restart's answer ships", async () => {
       const key = nextKey();
       const harness = peerHarness();
@@ -1341,12 +1389,6 @@ describe("webrtc media registry", () => {
   });
 
   describe("delivered ICE servers", () => {
-    const TURN_SERVER: MediaIceServer = {
-      urls: ["turn:turn.example.com:3478?transport=udp"],
-      username: "turn-user-fixture",
-      credential: "turn-credential-fixture",
-    };
-
     it("hands the delivered set to the peer factory verbatim", async () => {
       const key = nextKey();
       const harness = peerHarness();
@@ -1442,6 +1484,14 @@ class FakeConnection {
   statsReport: RTCStatsReport = new Map();
   ontrack: ((event: FakeTrackEvent) => void) | null = null;
 
+  /** What each `setConfiguration` was given. */
+  readonly configurations: RTCConfiguration[] = [];
+
+  setConfiguration(configuration: RTCConfiguration): void {
+    this.calls.push("setConfiguration");
+    this.configurations.push(configuration);
+  }
+
   setRemoteDescription(): Promise<void> {
     this.calls.push("setRemoteDescription");
     return Promise.resolve();
@@ -1525,7 +1575,7 @@ describe("createBrowserMediaPeer.answerOffer codec-order pin (minor 8)", () => {
     const connection = stubPeerConnection();
 
     const peer = createBrowserMediaPeer(NOOP_HANDLERS, []);
-    await peer.answerOffer("a=rtpmap:96 H264/90000\r\n");
+    await peer.answerOffer("a=rtpmap:96 H264/90000\r\n", null);
 
     // `getTransceivers` is `preferH264IfCapable`'s only observable call on
     // this fake (it finds no video transceiver to touch and returns) - its
@@ -1538,6 +1588,36 @@ describe("createBrowserMediaPeer.answerOffer codec-order pin (minor 8)", () => {
       "setLocalDescription",
     ]);
   });
+});
+
+describe("createBrowserMediaPeer.answerOffer renewed ICE servers", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { what: "a relay", renewed: [TURN_SERVER], set: [TURN_SERVER] },
+    {
+      what: "an empty set",
+      renewed: [],
+      set: [{ urls: BROWSER_SCREENCAST_STUN_URL }],
+    },
+  ])(
+    "sets $what on the connection before it takes the offer",
+    async ({ renewed, set }) => {
+      vi.stubGlobal("RTCRtpReceiver", { getCapabilities: () => null });
+      const connection = stubPeerConnection();
+      const peer = createBrowserMediaPeer(NOOP_HANDLERS, []);
+
+      await peer.answerOffer("offer-sdp", renewed);
+
+      expect(connection.configurations).toEqual([{ iceServers: set }]);
+      expect(connection.calls.slice(0, 2)).toEqual([
+        "setConfiguration",
+        "setRemoteDescription",
+      ]);
+    },
+  );
 });
 
 describe("createBrowserMediaPeer connectionState 'failed' grace (blocker 2)", () => {
@@ -1777,7 +1857,7 @@ describe("createBrowserMediaPeer H.264 preference (A4/F6, answerer-side only)", 
     const connection = stubPeerConnection();
     connection.transceivers = input.transceivers;
     const peer = createBrowserMediaPeer(NOOP_HANDLERS, []);
-    await peer.answerOffer(input.offerSdp);
+    await peer.answerOffer(input.offerSdp, null);
   }
 
   it("orders H.264 first when this engine and the offer both support it", async () => {

@@ -61,7 +61,7 @@ let queryClient: QueryClient;
 
 /** The bot's chat, as people see it by default or in its Detailed view. */
 function renderConversation(
-  requestId: string,
+  input: Readonly<Record<string, string>>,
   view: "default" | "detailed",
 ): void {
   warmEpic(EPIC_ID, [
@@ -82,7 +82,7 @@ function renderConversation(
         client={queryClient}
         handle={handle}
         scene={{
-          ...scene(null, dashboardPreviewConversation(requestId, 5_000)),
+          ...scene(null, dashboardPreviewConversation(input, 5_000)),
           hostId: DASHBOARD_HOST_ID,
           courierSkin: view === "default",
         }}
@@ -118,7 +118,7 @@ afterEach(() => {
 
 describe("a dashboard preview in a bot's conversation", () => {
   it("waits on the person as a request, and closes to a line once it is kept", async () => {
-    renderConversation("request-1", "default");
+    renderConversation({ requestId: "request-1" }, "default");
     await settle();
     const card = await screen.findByRole("region", {
       name: "Dashboard request",
@@ -143,7 +143,7 @@ describe("a dashboard preview in a bot's conversation", () => {
   });
 
   it("offers Keep in the Detailed view too", async () => {
-    renderConversation("request-1", "detailed");
+    renderConversation({ requestId: "request-1" }, "detailed");
     await settle();
 
     expect(await screen.findByRole("button", { name: "Keep" })).toBeDefined();
@@ -151,10 +151,57 @@ describe("a dashboard preview in a bot's conversation", () => {
 
   it("draws nothing for a change that answers no request", async () => {
     // What an input of `null` is stored as.
-    renderConversation("null", "default");
+    renderConversation({ requestId: "null" }, "default");
     await settle();
 
     await screen.findByText("The new layout is ready to look at.");
+    expect(screen.queryByRole("region", { name: /dashboard/i })).toBeNull();
+  });
+
+  it.each(["default", "detailed"] as const)(
+    "waits in the %s view for a change asked for in the chat, and Keep saves it",
+    async (view) => {
+      host.answer("discard", "request-1");
+      const requestId = host.previewAskedInChat(
+        { agentId: BOT, operationId: "hide-tokens" },
+        HIDE_TOKENS,
+      );
+      renderConversation({ preview: "true", operationId: "hide-tokens" }, view);
+      await settle();
+      await screen.findByText("Preview of Usage is ready");
+
+      fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Keep" })).toBeNull(),
+      );
+      expect(host.request(requestId).state).toBe("kept");
+    },
+  );
+
+  it("draws nothing for such a change from a computer that does not say which call made a preview", async () => {
+    host = createDashboardChangesHost({
+      tabs: BUILT_IN_TABS,
+      overrides: {
+        "host.factory.dashboard.get": () => ({
+          ...host.dashboard(),
+          previewCalls: null,
+        }),
+      },
+    });
+    mocks.host = host;
+    host.previewAskedInChat(
+      { agentId: BOT, operationId: "hide-tokens" },
+      HIDE_TOKENS,
+    );
+    renderConversation(
+      { preview: "true", operationId: "hide-tokens" },
+      "default",
+    );
+    await settle();
+
+    await screen.findByText("The new layout is ready to look at.");
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole("region", { name: /dashboard/i })).toBeNull();
   });
 });

@@ -4,7 +4,9 @@ import { boxOf, centreOf, nextFrames } from "./support/fixtures.ts";
 import {
   PHONE,
   SIDEWAYS,
+  boxOnScreen,
   canvasBoard,
+  centreOfBox,
   dragFinger,
   openFittedCanvas,
   pinchOpen,
@@ -22,6 +24,7 @@ test.use({
 });
 
 const UPDATE_BOARD = "1 · Update is ready (today)";
+const PHONE_BOARD = "3 · On the phone";
 
 function canvasRow(page: Page) {
   return page.getByRole("toolbar", { name: "Canvas controls" });
@@ -102,14 +105,26 @@ test("a tap that closes a list over the canvas does not also open the board unde
   await expect(boardRow(page)).toContainText(UPDATE_BOARD);
 });
 
-test("the phone's Back leaves full view", async ({ page }) => {
+test("the phone's Back answers an open comment, then leaves full view", async ({
+  page,
+}) => {
   await openFittedCanvas(page);
   await canvasBoard(page, "phone").tap();
-  await expect(boardRow(page)).toBeVisible();
+  await boardRow(page).getByRole("button", { name: "Comments" }).tap();
+  const on = centreOfBox(
+    await boxOnScreen(page, PHONE_BOARD, '[data-tid="button"]'),
+  );
+  await page.touchscreen.tap(on.x, on.y);
+  const comment = page.getByRole("dialog", { name: "New comment" });
+  await expect(comment).toBeVisible();
 
   expect(await pressBack(page)).toBe(true);
-  await expect(boardRow(page)).toHaveCount(0);
+  await expect(comment).toHaveCount(0);
+  await expect(boardRow(page)).toContainText(PHONE_BOARD);
+
+  expect(await pressBack(page)).toBe(true);
   await expect(canvasRow(page)).toBeVisible();
+  await expect(boardRow(page)).toHaveCount(0);
 });
 
 test("full view takes a phone's whole screen, held either way", async ({

@@ -340,7 +340,7 @@ function EpicCanvasNodeDragOverlay(props: {
   if (isChatOpeningTileRef(props.node)) {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
-        <BotMascot chatId={props.node.id} appearance={null} />
+        <BotMascot chatId={props.node.id} appearance={null} taskId={null} />
         <span className="min-w-0 truncate font-medium">{props.node.name}</span>
       </m.div>
     );
