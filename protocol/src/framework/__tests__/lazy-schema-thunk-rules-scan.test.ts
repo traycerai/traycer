@@ -136,6 +136,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "parse-runs-callbacks waitingBotReaderSchema.safeParse (protocol/src/environment/connector-chat-services.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.object of plain fields, one with a constant catch, with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
     "parse-runs-callbacks rowReaderSchema.safeParse (protocol/src/environment/connector-places.ts)",
     {
       count: 1,
@@ -145,6 +153,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
   ],
   [
     "parse-runs-callbacks listeningLevelSchema.safeParse (protocol/src/environment/connector-places.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.enum with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks countNameSchema.safeParse (protocol/src/environment/connector-bot-settings.ts)",
     {
       count: 1,
       reason:

@@ -54,7 +54,7 @@ export function attemptStatus(
       // Linear's row waits in the same words for each of its two pages.
       const line =
         view.second && view.catalogueId !== "linear"
-          ? COPY.oneMoreApproval(view.workspace)
+          ? COPY.oneMoreApproval(view.approvedPlace ?? view.workspace)
           : waiting;
       const copied = view.state.kind === "waiting" && view.state.copied;
       return {

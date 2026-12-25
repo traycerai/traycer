@@ -10,7 +10,6 @@ import {
 } from "@/hooks/environment/use-linear-connector-writes";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useCanEditConfigurationNow } from "./configuration-source";
-import { UsageBotMascot } from "./connector-bots";
 import type { ConnectorListing } from "./connector-list-model";
 import {
   ConnectorMenu,
@@ -18,6 +17,7 @@ import {
   type ConnectorMenuSetting,
 } from "./connector-list-row";
 import type { ConnectorListPage } from "./connector-settled-row";
+import { UsageBotMascot } from "./usage-bot-mascot";
 
 /** The setting ahead of what ends the connection. */
 function withSetting(

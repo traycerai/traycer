@@ -88,6 +88,17 @@ function mountHandAddedOAuth() {
   return harness;
 }
 
+/** `usage` where more bots use each install than this person may see. */
+function withMoreBots(usage: ConnectorUsageResponse): ConnectorUsageResponse {
+  return {
+    ...usage,
+    installs: usage.installs.map((install) => ({
+      ...install,
+      moreBots: true,
+    })),
+  };
+}
+
 const ASKED_PRESSES = [
   {
     disconnect: "an events-only service",
@@ -383,6 +394,12 @@ describe("Disconnect asks before it sends", () => {
       lists: 1,
     },
     { read: "no bot", usage: usageOf("discord", []), says: "", lists: 0 },
+    {
+      read: "bots this person may not see",
+      usage: withMoreBots(usageOf("discord", [BUILD_BOT])),
+      says: "Bots in Acme stop working with Discord.",
+      lists: 0,
+    },
     {
       read: "a failed read",
       usage: null,

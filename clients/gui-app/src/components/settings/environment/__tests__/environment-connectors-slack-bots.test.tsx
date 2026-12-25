@@ -47,7 +47,6 @@ import {
   lineOf,
   slackSays,
   button,
-  itemNames,
   leavePage,
 } from "./environment-connectors-slack-page-support";
 
@@ -109,19 +108,27 @@ beforeEach(() => {
 
 afterEach(leavePage);
 
-describe("how many bots use a connector", () => {
-  it("opens a menu naming each bot and its task, where the task has a known name", async () => {
+/** Presses a row's "3 bots" and returns what it opened, one text for each bot. */
+async function openBots(name: string, count: string): Promise<HTMLElement[]> {
+  await userEvent.click(
+    await within(connectorNamed(name)).findByRole("button", { name: count }),
+  );
+  return within(within(connectorNamed(name)).getByRole("list")).getAllByRole(
+    "listitem",
+  );
+}
+
+describe("the bots that use Slack", () => {
+  it("opens them under the row, each with its task where that has a known name", async () => {
     const server = new SlackServer();
     server.slackBots = [REVIEWER, TRIAGE, HELPER];
     await mountPage(server, CONNECTED);
-    await slackSays("Connected · Acme · 3 bots");
 
-    await userEvent.click(
-      within(slack()).getByRole("button", { name: "3 bots" }),
-    );
+    const listed = await openBots("Slack", "3 bots");
 
+    expect(lineOf(slack())).toBe("Connected · Acme");
     await waitFor(() =>
-      expect(itemNames()).toEqual([
+      expect(listed.map((bot) => bot.textContent)).toEqual([
         "ReviewerRelease",
         "TriageSupport queue",
         "Helper",
@@ -129,76 +136,74 @@ describe("how many bots use a connector", () => {
     );
   });
 
-  it("says 1 bot for one", async () => {
+  it("opens and closes by the same button as another connector's", async () => {
     const server = new SlackServer();
     server.slackBots = [REVIEWER];
+    server.linearBots = [TRIAGE];
     await mountPage(server, CONNECTED);
 
-    await slackSays("Connected · Acme · 1 bot");
-    expect(button(slack(), "1 bot")).not.toBeNull();
+    for (const name of ["Slack", "Linear"]) {
+      await openBots(name, "1 bot");
+      const count = within(connectorNamed(name)).getByRole("button", {
+        name: "1 bot",
+      });
+      expect(count.getAttribute("aria-expanded")).toBe("true");
+      await userEvent.click(count);
+      expect(count.getAttribute("aria-expanded")).toBe("false");
+      expect(within(connectorNamed(name)).queryByRole("list")).toBeNull();
+    }
   });
 
-  it.each([
-    ["Slack", "Slack", [REVIEWER], []],
-    ["a mention service", "Linear", [], [TRIAGE]],
-  ])(
-    "leaves Settings for the pressed bot's chat in its task, from %s",
-    async (_case, name, inSlack, inLinear) => {
-      const server = new SlackServer();
-      server.slackBots = inSlack;
-      server.linearBots = inLinear;
-      const { closeSettings } = await mountPage(server, CONNECTED);
-      const bot = [...inSlack, ...inLinear][0];
+  it("leaves Settings for the pressed bot's chat in its task", async () => {
+    const server = new SlackServer();
+    server.slackBots = [REVIEWER];
+    const { closeSettings } = await mountPage(server, CONNECTED);
 
-      await userEvent.click(
-        await within(connectorNamed(name)).findByRole("button", {
-          name: "1 bot",
-        }),
-      );
-      await userEvent.click(screen.getByRole("menuitem"));
+    const [bot] = await openBots("Slack", "1 bot");
+    await userEvent.click(within(bot).getByRole("button"));
 
-      expect(closeSettings).toHaveBeenCalledOnce();
-      expect(navigation.intents).toHaveLength(1);
-      expect(navigation.intents[0]).toMatchObject({
-        epicId: bot.taskId,
-        focus: { focusArtifactId: bot.botChatId },
-      });
-      expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    },
-  );
+    expect(closeSettings).toHaveBeenCalledOnce();
+    expect(navigation.intents).toHaveLength(1);
+    expect(navigation.intents[0]).toMatchObject({
+      epicId: REVIEWER.taskId,
+      focus: { focusArtifactId: REVIEWER.botChatId },
+    });
+    expect(useBotSettingsDialogStore.getState().pendingUsage).toBeNull();
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+  });
 
-  it("is only text for a viewer, with no menu and nothing to add", async () => {
+  it("lists them for a viewer, with nothing to change or add", async () => {
     const server = new SlackServer();
     server.slackBots = [REVIEWER, TRIAGE, HELPER];
     openTask("editor", [openTaskBot("chat-new", "Newcomer", {})]);
     await mountPage(server, { ...CONNECTED, role: "viewer" });
 
-    await slackSays("Connected · Acme · 3 bots");
-    expect(button(slack(), "3 bots")).toBeNull();
+    expect(await openBots("Slack", "3 bots")).toHaveLength(3);
     expect(button(slack(), "More for Slack")).toBeNull();
     expect(button(slack(), ADD)).toBeNull();
   });
 
-  it("says the bots are unknown when they can't be read", async () => {
+  it("says they are unknown when they can't be read", async () => {
     const server = new SlackServer();
     server.slackBots = null;
     openTask("editor", [openTaskBot("chat-new", "Newcomer", {})]);
     await mountPage(server, CONNECTED);
 
-    await slackSays("Connected · Acme · Bots unknown");
+    expect(await within(slack()).findByText("Unknown")).not.toBeNull();
     expect(
       within(slack()).queryByRole("button", { name: /bots?/iu }),
     ).toBeNull();
     expect(menuOf(slack())).toEqual(["Disconnect for Acme"]);
   });
 
-  it("says Slack has none yet and offers to add one, there alone", async () => {
+  it("offers to add one where Slack has none, and says it alone of another connector", async () => {
     openTask("editor", [openTaskBot("chat-new", "Newcomer", {})]);
     await mountPage(new SlackServer(), CONNECTED);
 
-    await slackSays("Connected · Acme · No bots yet");
-    expect(button(slack(), ADD)).not.toBeNull();
+    expect(
+      await within(slack()).findByRole("button", { name: ADD }),
+    ).not.toBeNull();
+    expect(lineOf(slack())).toBe("Connected · Acme");
     expect(lineOf(connectorNamed("Linear"))).toBe(
       "Connected · Guild · No bots yet",
     );
@@ -295,7 +300,7 @@ describe("Disconnect", () => {
     const server = new SlackServer();
     server.slackBots = null;
     await mountPage(server, CONNECTED);
-    await slackSays("Connected · Acme · Bots unknown");
+    await within(slack()).findByText("Unknown");
 
     const text = await question("Slack", "Disconnect for Acme");
 

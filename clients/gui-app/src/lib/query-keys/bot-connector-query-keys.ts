@@ -8,6 +8,20 @@ export interface BotConnectorOptionsScope {
   readonly scopeKind: string;
 }
 
+/** What a counts read asks: one number for some scopes of one install. */
+export interface BotConnectorCountsScope {
+  readonly provider: string;
+  readonly installKey: string;
+  readonly scopeKeys: readonly string[];
+  readonly want: string;
+  readonly levels?: readonly string[] | undefined;
+}
+
+function compareText(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
+}
+
 /**
  * Whose reads a key holds: the client they went through (a session's client
  * is one class instance, which `hashAppQueryKey` keys by identity) and the
@@ -59,6 +73,16 @@ export const botConnectorQueryKeys = {
    */
   unnamedBot: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId, UNNAMED_BOT] as const,
+  /** The bots of an environment this person may change. */
+  editableBots: (
+    scope: BotConnectorReadScope,
+    environmentId: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "editable-bots",
+    ...scopeParts(scope),
+    environmentId,
+  ],
   proposal: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -91,6 +115,23 @@ export const botConnectorQueryKeys = {
     options.provider,
     options.installKey,
     options.scopeKind,
+  ],
+  counts: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    asked: BotConnectorCountsScope,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "counts",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    asked.provider,
+    asked.installKey,
+    asked.want,
+    asked.scopeKeys,
+    asked.levels === undefined || asked.levels.length === 0
+      ? null
+      : [...new Set(asked.levels)].sort(compareText),
   ],
   mentions: (
     scope: BotConnectorReadScope,
@@ -213,6 +254,15 @@ export const botConnectorQueryKeys = {
     ...botParts(bot),
     provider,
   ],
+  standing: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "standing",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   descriptors: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -331,6 +381,12 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
     ] as const,
   updateChannel: channelWrites,
+  /** Every press on the bot's triggers. One adds the ids it changes. */
+  changeTriggers: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.changeTriggers",
+      hashAppQueryKey(botConnectorQueryKeys.bindings(scope, bot)),
+    ] as const,
   editMentionName: () => ["bot-connector-settings.editMentionName"] as const,
   checkMentionName: () => ["bot-connector-settings.checkMentionName"] as const,
   claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
@@ -368,6 +424,11 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.removePerson",
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
+    ] as const,
+  standingWrites: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.standing",
+      hashAppQueryKey(botConnectorQueryKeys.standing(scope, bot)),
     ] as const,
   writeWebhooks: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [

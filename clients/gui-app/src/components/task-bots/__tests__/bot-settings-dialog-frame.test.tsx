@@ -360,7 +360,7 @@ describe("closing the window with something unsaved", () => {
   async function holdTriggerChange(server: Server): Promise<UserEvent> {
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "triggers");
-    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await user.click(await screen.findByRole("button", { name: /^Edit / }));
     fireEvent.change(triggerInput("bot-trigger-param-g1-push-branch"), {
       target: { value: "release" },
     });
@@ -407,9 +407,7 @@ describe("closing the window with something unsaved", () => {
 
     await waitFor(() => expect(question()).toBeNull());
     expect(selected("Triggers")).toBe(true);
-    expect(
-      screen.getByText("Couldn't save Triggers. Save again to retry."),
-    ).not.toBeNull();
+    expect(screen.getByText("Couldn't save")).not.toBeNull();
     expect(open()).toBe(true);
   });
 
@@ -536,7 +534,12 @@ describe("the tab the window opens on", () => {
   it("is the one asked for", async () => {
     const server = createServer({ channels: [DISABLED_SLACK] });
     openWindowWith(server, OWNER_ID, () =>
-      openBotTriggers(EPIC_ID, KEY.botChatId, document.createElement("button")),
+      openBotTriggers(
+        EPIC_ID,
+        KEY.botChatId,
+        document.createElement("button"),
+        null,
+      ),
     );
     await readsAnswered(server);
 
@@ -698,9 +701,9 @@ describe("X while a write is being sent", () => {
       },
     },
     {
-      name: "Add on Triggers",
+      name: "Save on Triggers",
       failsOn: "Triggers",
-      line: "Couldn't save Triggers. Add again to retry.",
+      line: "Couldn't save",
       send: async (fails) => {
         const gate = deferred();
         const server = createServer({
@@ -714,9 +717,9 @@ describe("X while a write is being sent", () => {
         const user = userEvent.setup();
         openDialogAtTab(server, OWNER_ID, false, "triggers");
         const form = await openService("GitHub (acme-org)");
-        const scope = await within(form).findByRole("combobox", {
-          name: "Scope",
-        });
+        const scope = await within(form).findByTestId(
+          "bot-trigger-scope-github",
+        );
         await waitFor(() => expect(scope.textContent).toBe("Repo One"));
         await user.click(within(form).getByRole("checkbox", { name: "Push" }));
         fireEvent.change(
@@ -725,7 +728,7 @@ describe("X while a write is being sent", () => {
             target: { value: "release" },
           },
         );
-        await user.click(within(form).getByRole("button", { name: "Add" }));
+        await user.click(within(form).getByRole("button", { name: /^Save/ }));
         await waitFor(() =>
           expect(opsOf(server, "bindings.create")).toHaveLength(1),
         );
@@ -758,7 +761,7 @@ describe("X while a write is being sent", () => {
     },
   );
 
-  it("asks about a paused trigger once a Profile Save lands, and Save there sends the pause", async () => {
+  it("sends a pause at the press, so X after it only waits for the Profile Save", async () => {
     const gate = deferred();
     host.appearanceGate = gate.promise;
     const server = createServer({
@@ -770,8 +773,12 @@ describe("X while a write is being sent", () => {
     });
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "triggers");
-    await user.click(await screen.findByRole("button", { name: "Edit" }));
-    await user.click(screen.getByRole("switch", { name: /^Pause / }));
+    await user.click(
+      await screen.findByRole("switch", { name: /^GitHub \(acme-org\), / }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "bindings.state")).toHaveLength(1),
+    );
     await user.click(tab("Profile"));
     await pickOtherColour(user);
     await user.click(saveButton());
@@ -779,11 +786,9 @@ describe("X while a write is being sent", () => {
     await pressX(user);
     expect(question()).toBeNull();
     gate.resolve();
-    const asked = await screen.findByRole("dialog", { name: QUESTION });
-    expect(opsOf(server, "bindings.state")).toEqual([]);
-    await user.click(within(asked).getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(open()).toBe(false));
+    expect(question()).toBeNull();
     expect(opsOf(server, "bindings.state")).toHaveLength(1);
   });
 });

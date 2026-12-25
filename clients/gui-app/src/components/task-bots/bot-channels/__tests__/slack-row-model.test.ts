@@ -41,6 +41,7 @@ const ATTEMPT: ReturnView = {
   copyLimit: false,
   line: null,
   workspace: null,
+  approvedPlace: null,
 };
 
 function failedAttempt(code: string): ReturnView {

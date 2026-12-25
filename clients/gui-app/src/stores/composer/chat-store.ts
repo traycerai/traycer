@@ -476,6 +476,9 @@ export interface ApprovalSegment {
   // as the permission card where it sits. Absent for every other prompt and
   // from an older host.
   readonly request?: ChatRequestStamp;
+  // How the change this prompt asked about ended (`chat.subscribe@1.71`).
+  // Absent until it has, for every other prompt and from an older host.
+  readonly connectorLine?: ConnectorLine;
 }
 
 export interface PlanSegmentModel {

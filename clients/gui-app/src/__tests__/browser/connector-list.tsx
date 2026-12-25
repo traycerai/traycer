@@ -1,11 +1,13 @@
 import { createRoot } from "react-dom/client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { SentryWaitingReason } from "@traycer/protocol/environment/connector-installs";
 import type {
   ConnectorAttemptRecord,
   ConnectorReturnDelivery,
   ConnectorReturnStore,
 } from "@traycer-clients/shared/platform/connector-return";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
@@ -26,7 +28,8 @@ import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The real Connectors page and the real connect flow over fake server
- * answers. `?scene=` picks what is connected, `?role=viewer` who looks.
+ * answers. `?scene=` picks what is connected, `?role=viewer` who looks, and
+ * `?asked=teammate` that somebody else asked Sentry's admin.
  */
 interface ConnectorListProbe {
   readonly answer: (operation: string, answer: AttemptAnswer) => void;
@@ -74,6 +77,36 @@ const ACME_FILES = {
   args: ["-y", "@acme/files-mcp"],
   authType: "NO_AUTH",
 } as const;
+
+/** Sentry waits for Acme's admin. The link ends `hours` from now. */
+function askAdmin(reason: SentryWaitingReason, hours: number): void {
+  world.connect("slack", "Acme", 1);
+  world.askSentryAdmin(reason, "Acme", {
+    yours: query.get("asked") !== "teammate",
+    endsInMs: hours * 3_600_000,
+  });
+}
+
+/** Three services with bots that say what they listen to. */
+function listening(lastEvent: ConnectorUsageBot["lastEvent"]): void {
+  world.connect("sentry", "Acme", 1);
+  world.connect("slack", "Acme", 2);
+  world.accounts = [githubAccount(1, "acme", {})];
+  world.setBots("github", 1);
+  world.firstBotName = "Incident triage";
+  world.connectedBy = "Sam Rivera";
+  world.editable = [["Incident triage", "On-call"]];
+  world.botDetails = {
+    canEdit: !viewer,
+    lastEvent,
+    triggers: [
+      {
+        bindingId: "binding-1",
+        line: "All projects · Issue created · All levels",
+      },
+    ],
+  };
+}
 
 /** What is connected, by the name the page's address gives. */
 const SCENES: Readonly<Record<string, () => void>> = {
@@ -133,6 +166,24 @@ const SCENES: Readonly<Record<string, () => void>> = {
       githubAccount(5, "acme-infra", { repositorySelection: "all" }),
     ];
   },
+  noBots: () => {
+    world.connect("sentry", "Acme", 0);
+    world.connect("slack", "Acme", 0);
+    world.accounts = [githubAccount(1, "acme", {})];
+    world.setBots("github", 0);
+    world.editable = [
+      ["Incident triage", "On-call"],
+      ["Code review", "Checkout"],
+      ["Release notes", "Releases"],
+    ];
+  },
+  openNow: () => listening(null),
+  lastEvent: () =>
+    listening({
+      at: new Date(new Date().setHours(14, 20, 0, 0)).toISOString(),
+      chatId: "chat-0",
+      deliveryId: "delivery-1",
+    }),
   manyBots: () => {
     world.connect("discord", "Acme", 30);
     world.firstBotName =
@@ -143,6 +194,17 @@ const SCENES: Readonly<Record<string, () => void>> = {
   },
   twoTrips: () => {
     world.oneTrip = false;
+  },
+  sentryAsked: () => askAdmin("sentry_admin_requested", 24),
+  sentryLinkEnded: () => askAdmin("sentry_admin_link_ended", -1),
+  sentryApproved: () => askAdmin("sentry_admin_approved", 0),
+  sentryLost: () => {
+    world.connect("slack", "Acme", 1);
+    world.loseSentry("Acme", 1);
+  },
+  sentryApprovalEnded: () => {
+    world.connect("slack", "Acme", 1);
+    world.endSentryApproval("Acme", 1);
   },
   unreadBots: () => {
     world.connect("slack", "Acme", 3);
@@ -171,12 +233,7 @@ const base = new ConnectorPageRunner({
     availability: "available",
   },
   onRequest: (request) => world.respond(request),
-  answerBots: () =>
-    Promise.resolve(
-      world.countsBots
-        ? { kind: "ok", answer: { op: "usage.list", usage: world.usage() } }
-        : { kind: "unavailable" },
-    ),
+  answerBots: (request) => Promise.resolve(world.respondToBots(request)),
 });
 
 const saved = new Map<string, ConnectorAttemptRecord>();

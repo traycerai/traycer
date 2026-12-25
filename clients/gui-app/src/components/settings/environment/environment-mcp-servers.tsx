@@ -9,6 +9,10 @@ import {
   type GithubChoice,
 } from "@/hooks/environment/use-github-connect";
 import { GithubAccountsStatus, GithubVisitRow } from "./github-connector-row";
+import {
+  CANCEL_APPROVAL_FAILED,
+  useCancelConnectorApproval,
+} from "@/hooks/environment/use-cancel-connector-approval";
 import { useSlackServiceQuery } from "@/hooks/environment/use-slack-service-query";
 import {
   useConnectorUsageQuery,
@@ -106,10 +110,16 @@ import {
   useConfigurationIsPersonal,
   useConfigurationSource,
 } from "./configuration-source";
+import { BotOverSettings } from "./bot-over-settings";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { StoppingBots } from "./connector-bots";
 import { ConnectorList, ConnectorListControls } from "./connector-list";
+import { NewBotWindowHost } from "./new-bot-window";
+import {
+  connectorApprovalWait,
+  type ConnectorApprovalWait,
+} from "./connector-approval";
 import {
   botsStopping,
   attemptFailure,
@@ -133,6 +143,7 @@ import {
   type ListedConnectorModel,
   type RenderedConnectorRows,
 } from "./connector-list-model";
+import { subscribeConnectorReveal } from "@/stores/settings/connectors-page-store";
 import { CONNECT_FAILED, connectRefusalLine } from "./connector-refusal";
 import type { ConnectorRowPage } from "./connector-settled-row";
 import {
@@ -177,6 +188,8 @@ function goesOnElsewhere(
   service: EnvironmentConnectorSummary,
   readAt: number,
 ): boolean {
+  const wait = connectorApprovalWait(service);
+  if (wait !== null) return wait.phase !== "approved";
   if ("github" in service)
     return service.github.accounts.some(
       (account) => githubAccountStart(account)?.kind === "open",
@@ -193,14 +206,14 @@ export function EnvironmentMcpServersPage(props: {
   const services = useConnectorServices(
     source.kind === "pool" ? source.environmentId : null,
   );
-  // An owner lifts a suspension on GitHub, and an admin adds the app or its
-  // teams in Linear, so those rows change behind this page. A Connect view
-  // doesn't reread: its Connect is out of reach during a read.
-  const rereads = services.data?.connectors.some((row) =>
+  // An owner lifts a suspension on GitHub, and an admin approves in the
+  // service or adds its teams there, so the row changes behind this page.
+  // A Connect view doesn't reread: its Connect is out of reach during a read.
+  const changesElsewhere = services.data?.connectors.some((row) =>
     goesOnElsewhere(row, services.readAt),
   );
   useRereadOnReturn(
-    props.visit === undefined && rereads === true,
+    props.visit === undefined && changesElsewhere === true,
     services.refetch,
   );
   if (props.visit?.catalogueId === "github") {
@@ -216,12 +229,22 @@ export function EnvironmentMcpServersPage(props: {
       />
     );
   }
-  return (
+  const page = (
     <EnvironmentMcpServers
       key={`${configurationKey}:${services.viewKey}`}
       services={services}
       visit={props.visit}
     />
+  );
+  if (props.visit !== undefined) return page;
+  return (
+    <>
+      <NewBotWindowHost>{page}</NewBotWindowHost>
+      {/* Beside the list, which is drawn anew when the sign-in is renewed: what
+          the person has typed in a bot's window must outlive that. A page the
+          window opens itself is a visit. */}
+      <BotOverSettings />
+    </>
   );
 }
 
@@ -456,19 +479,20 @@ function changingConnectors(
     readonly isPending: boolean;
     readonly variables: ConnectorAction | undefined;
   },
-  direct: {
+  endings: ReadonlyArray<{
     readonly isPending: boolean;
     readonly variables: { readonly catalogueId: string } | undefined;
-  },
+  }>,
 ): {
   readonly writing: boolean;
   readonly disconnectingKey: string | null;
   readonly addingKey: string | null;
 } {
-  if (direct.isPending)
+  const ending = endings.find(({ isPending }) => isPending);
+  if (ending !== undefined)
     return {
       writing: true,
-      disconnectingKey: direct.variables?.catalogueId ?? null,
+      disconnectingKey: ending.variables?.catalogueId ?? null,
       addingKey: null,
     };
   const running = action.isPending ? action.variables : undefined;
@@ -729,17 +753,14 @@ function disconnectName(
 }
 
 /**
- * The bots a question may count and list. None for Slack without words of its
- * own (`reach`): its row then doesn't know every bot.
+ * The bots a question may count and list. Slack's row names its own in the
+ * question's line, and without one not all of them are known.
  */
 function botsToName(
   service: EnvironmentConnectorSummary,
   usage: ConnectorUsageRead,
-  reach: string | null,
 ): readonly ConnectorUsageBot[] | null {
-  return service.catalogueId === "slack" && reach === null
-    ? null
-    : botsStopping(service, usage);
+  return service.catalogueId === "slack" ? null : botsStopping(service, usage);
 }
 
 function DisconnectServiceDialog(props: {
@@ -768,7 +789,7 @@ function DisconnectServiceDialog(props: {
       />
     );
   const { bots } = disconnect;
-  // Linear's and Slack's questions say their bots' names in their own line.
+  // Linear's question says its bots' names in its own line.
   const linear = disconnect.linear
     ? linearDisconnectQuestion(personal ? null : name, bots)
     : null;
@@ -789,9 +810,7 @@ function DisconnectServiceDialog(props: {
       returnFocusTo={disconnect.opener}
       onConfirm={confirm}
     >
-      {linear === null && disconnect.reach === null && bots?.length ? (
-        <StoppingBots bots={bots} />
-      ) : null}
+      {linear === null && bots?.length ? <StoppingBots bots={bots} /> : null}
     </ConfirmDestructiveDialog>
   );
 }
@@ -862,6 +881,7 @@ function EnvironmentMcpServers({
     useState<ExistingTokenConnector | null>(null);
   const disconnectSlot = useWriteSlot<"disconnect">();
   const [search, setSearch] = useState("");
+  useEffect(() => subscribeConnectorReveal(() => setSearch("")), []);
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const [connectRefusal, setConnectRefusal] =
     useState<SavedConnectRefusal | null>(null);
@@ -878,12 +898,13 @@ function EnvironmentMcpServers({
     rememberConnectRefusal(connectRefusalLine(reason), origin),
   );
   const direct = useDirectConnectorDisconnect();
+  const cancelApproval = useCancelConnectorApproval();
   const openLink = useOpenLink();
   const [findingCreatedServer, setFindingCreatedServer] = useState(false);
-  const { writing, disconnectingKey, addingKey } = changingConnectors(
-    action,
+  const { writing, disconnectingKey, addingKey } = changingConnectors(action, [
     direct,
-  );
+    cancelApproval,
+  ]);
   const actionsHeld = writing || findingCreatedServer;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const latestPress = useRef(0);
@@ -1216,7 +1237,7 @@ function EnvironmentMcpServers({
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
         linear: endsOwnLinear(catalogueId, withOwnRow(server)),
-        bots: botsToName(service, usage, reach),
+        bots: botsToName(service, usage),
         reach,
         opener,
         send,
@@ -1544,6 +1565,22 @@ function EnvironmentMcpServers({
     ): void => {
       if (environmentId !== null)
         disconnectService(service, environmentId, opener, reach);
+    },
+    onCancelApproval: (
+      catalogueId: string,
+      { cancel }: ConnectorApprovalWait,
+    ): void => {
+      if (environmentId === null) return;
+      const release = disconnectSlot.take("disconnect");
+      if (release === null) return;
+      startPress();
+      void cancelApproval
+        .mutateAsync({ environmentId, catalogueId, cancel })
+        .then(() => setIssue(null))
+        .catch(() =>
+          setIssue({ kind: "refused", line: CANCEL_APPROVAL_FAILED }),
+        )
+        .finally(release);
     },
     onEdit: (
       server: ConfigurationConnectorServer,
