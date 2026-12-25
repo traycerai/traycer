@@ -7055,8 +7055,10 @@ function useChatTileSessionViewModel(
           : supplyChatFiles(content, takeWritePress()).then((outcome) => {
               // A closed tile gave the message back to the composer meanwhile.
               if (!evictedSend.holds(send)) return false;
-              const files = suppliedOrTold(outcome, "message");
-              return files !== null && deliver(files);
+              if (outcome.kind === "supplied") return deliver(outcome.files);
+              if (outcome.kind !== "ended")
+                evictedSend.returnForFiles(send, outcome);
+              return false;
             });
       if (typeof accepted === "boolean") {
         evictedSend.settle(send, accepted);

@@ -16,6 +16,11 @@ import {
   holdComposerContentImageRoots,
   releaseComposerContentImageRoots,
 } from "@/lib/composer/composer-content-image-roots";
+import {
+  messageFilesReturnReason,
+  showMessageFilesRefusal,
+  type MessageFilesRefusal,
+} from "@/lib/composer/message-files";
 import { reportableWarningToast } from "@/lib/reportable-error-toast";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import {
@@ -66,6 +71,14 @@ export interface EvictedChatSend {
   readonly holds: (send: ParkedEvictedSend) => boolean;
   /** How a taken message went: one that was not accepted comes back. */
   readonly settle: (send: ParkedEvictedSend, accepted: boolean) => void;
+  /**
+   * A taken message whose files its computer did not get comes back with the
+   * reason, and the messages behind it come back too, so none overtakes it.
+   */
+  readonly returnForFiles: (
+    send: ParkedEvictedSend,
+    refusal: MessageFilesRefusal,
+  ) => void;
   /** Returns all unsent messages, including one taken for folder consent. */
   readonly handBackParked: () => void;
   /** The host refused a message on its ack instead of the request. */
@@ -134,7 +147,11 @@ function imageRootsHolder(send: ParkedEvictedSend): string {
  * wins, and the message is stated in a toast that quotes it, the rule a failed
  * send's restoration follows. Answers whether the composer took it.
  */
-function handBack(address: ChatDraftAddress, send: ParkedEvictedSend): boolean {
+function handBack(
+  address: ChatDraftAddress,
+  send: ParkedEvictedSend,
+  reason: string,
+): boolean {
   if (!send.onOriginSignIn()) {
     releaseComposerContentImageRoots(imageRootsHolder(send));
     return false;
@@ -150,7 +167,7 @@ function handBack(address: ChatDraftAddress, send: ParkedEvictedSend): boolean {
       displacedRestorationNotice(
         send.row.clientActionId,
         restore.content,
-        EVICTED_SEND_FAILED_MESSAGE,
+        reason,
         false,
       ),
       false,
@@ -163,7 +180,7 @@ function handBack(address: ChatDraftAddress, send: ParkedEvictedSend): boolean {
 
 /** {@link handBack}, for a failure nothing else has told the person about. */
 function failSend(address: ChatDraftAddress, send: ParkedEvictedSend): void {
-  if (!handBack(address, send)) return;
+  if (!handBack(address, send, EVICTED_SEND_FAILED_MESSAGE)) return;
   reportableWarningToast(
     EVICTED_SEND_FAILED_MESSAGE,
     undefined,
@@ -301,7 +318,8 @@ export function useEvictedChatSend(input: {
             }
             replaceParked([]);
             toastFromHostError(error, EVICTED_SEND_FAILED_MESSAGE);
-            for (const failed of sends) handBack({ epicId, chatId }, failed);
+            for (const failed of sends)
+              handBack({ epicId, chatId }, failed, EVICTED_SEND_FAILED_MESSAGE);
             if (isEvictedChatRefusal(error.code)) refuse();
           },
         },
@@ -349,6 +367,20 @@ export function useEvictedChatSend(input: {
     [chatId, epicId, replaceParked, retireEndedOrigins],
   );
 
+  const returnForFiles = useCallback(
+    (send: ParkedEvictedSend, refusal: MessageFilesRefusal): void => {
+      retireEndedOrigins();
+      if (!takenRef.current.delete(send)) return;
+      const behind = parkedRef.current.filter((waiting) => waiting !== send);
+      replaceParked([]);
+      const address = { epicId, chatId };
+      if (handBack(address, send, messageFilesReturnReason(refusal)))
+        showMessageFilesRefusal(refusal, "message");
+      for (const waiting of behind) failSend(address, waiting);
+    },
+    [chatId, epicId, replaceParked, retireEndedOrigins],
+  );
+
   const handBackParked = useCallback((): void => {
     const sends = parkedRef.current;
     if (sends.length === 0) return;
@@ -390,6 +422,7 @@ export function useEvictedChatSend(input: {
       take,
       holds,
       settle,
+      returnForFiles,
       handBackParked,
       refuse,
     }),
@@ -402,6 +435,7 @@ export function useEvictedChatSend(input: {
       take,
       holds,
       settle,
+      returnForFiles,
       handBackParked,
       refuse,
     ],
