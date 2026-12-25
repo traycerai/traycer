@@ -718,6 +718,44 @@ describe("a question's cleared answers in the cloud", () => {
     });
   });
 
+  it("keeps another device's newer answers after a save conflict and listing before clearing", async () => {
+    const { session, draftId } = await answerAndSave();
+    cloud.put(QUESTION.document(draftId, 2, "answered elsewhere"));
+    let saves = 0;
+    cloud.handlers.save = (request) => {
+      saves += 1;
+      if (saves === 1) return cloud.serve.save(request);
+      throw draftRpcError("RPC_ERROR", "drafts.saveForHost");
+    };
+    QUESTION.type(COMPUTER, "unsaved local edit");
+    await settle();
+    expect(QUESTION.held()).toMatchObject({ hostRevision: 2 });
+
+    const listedHeld: Array<readonly { draftId: string; revision: number }[]> =
+      [];
+    cloud.handlers.list = (request) => {
+      listedHeld.push(request.held);
+      return cloud.serve.list(request);
+    };
+    await session.refresh();
+    cloud.handlers.list = cloud.serve.list;
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await session.refresh();
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the newer answers were removed");
+    expect(stored.revision).toBe(2);
+    expect(QUESTION.textOf(stored)).toBe("answered elsewhere");
+    expect(QUESTION.held()).toMatchObject({
+      text: "answered elsewhere",
+      hostRevision: 2,
+    });
+    expect(listedHeld).toEqual([[{ draftId, revision: 1 }]]);
+  });
+
   it("deletes at the stored revision when cleared before the first cloud listing finishes", async () => {
     const { draftId } = await answerAndSave();
     releaseDraftMirrorSession(COMPUTER);

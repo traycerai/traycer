@@ -1402,12 +1402,15 @@ export class DraftMirrorSession {
       const held = this.sink
         .heldDraftsForHost(this.hostId)
         .slice(0, DRAFTS_LIST_NAMED_IDS_MAX)
-        .map((draft) => ({
-          draftId: draft.draftId,
-          revision: sameDraftNumbering(draft, this.numbering)
-            ? draft.hostRevision
-            : 0,
-        }));
+        .map((draft) => {
+          let revision = 0;
+          if (sameDraftNumbering(draft, this.numbering)) {
+            revision = this.rebasedDraftIds.has(draft.draftId)
+              ? (this.installedRevisions.get(draft.draftId) ?? 0)
+              : draft.hostRevision;
+          }
+          return { draftId: draft.draftId, revision };
+        });
       const listed = await this.rpc.listCloud(held);
       if (!stillCurrent()) return;
       if (listed === null) throw new Error("No pool to list cloud drafts from");
@@ -1473,7 +1476,9 @@ export class DraftMirrorSession {
 
   /** A draft the cloud holds as this device does, listed without its content. */
   private holdUnchangedRow(draftId: string, revision: number): void {
-    this.rememberInstalledRevision(draftId, revision);
+    if (!this.rebasedDraftIds.has(draftId)) {
+      this.rememberInstalledRevision(draftId, revision);
+    }
     if (this.revisionOfHeld(draftId) > revision) return;
     const held = this.held.get(draftId);
     if (held?.kind === "row" && held.revision === revision) return;
@@ -2462,11 +2467,6 @@ export class DraftMirrorSession {
     if (queued.length === 0) return true;
     const landed = await Promise.all(queued.map((row) => row.landed));
     if (stillCurrent()) {
-      queued.forEach(({ document }, index) => {
-        if (landed[index]) {
-          this.rememberInstalledRevision(document.draftId, document.revision);
-        }
-      });
       const allowed =
         listing.allowedSyncs?.(
           queued.flatMap(({ document }, i) =>
@@ -2478,8 +2478,9 @@ export class DraftMirrorSession {
           const sync = landed[index]
             ? this.incomingSync(document, allowed)
             : null;
+          if (sync === null) return [];
+          this.rememberInstalledRevision(document.draftId, document.revision);
           if (
-            sync &&
             this.listedStoreId &&
             document.kind === "chat-composer" &&
             document.origin === "own" &&
@@ -2505,7 +2506,7 @@ export class DraftMirrorSession {
               };
             }
           }
-          return sync === null ? [] : [sync];
+          return [sync];
         }),
       );
     }
