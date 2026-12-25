@@ -208,6 +208,7 @@ describe("<OpeningBehaviorPanel /> search targets", () => {
         soundtrackRecordingOffered: false,
         soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       },
       container,
     );
