@@ -542,9 +542,10 @@ function messageNoteCopy(note: ExternalMessageNote): ExternalMessageNote {
       };
       return copy;
     }
-    case "paused": {
-      const copy: NoteOf<"paused"> = {
-        kind: "paused",
+    case "paused":
+    case "missed": {
+      const copy: NoteOf<typeof note.kind> = {
+        kind: note.kind,
         from: note.from,
         to: note.to,
       };

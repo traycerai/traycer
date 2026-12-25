@@ -99,6 +99,11 @@ export function externalNoteSentence(
         who: null,
         words: `${connectorProviderLabel(external.sender.provider)} paused messages from ${courierClockLabel(note.from)} to ${courierClockLabel(note.to)}. Mentions in between may be missing.`,
       };
+    case "missed":
+      return {
+        who: null,
+        words: `I lost ${connectorProviderLabel(external.sender.provider)} from ${courierClockLabel(note.from)} to ${courierClockLabel(note.to)}. I’m answering what I missed now.`,
+      };
     case "given_back":
       return {
         who: null,
