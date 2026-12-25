@@ -19,7 +19,7 @@ import {
   type SlackPageTrip,
 } from "@/hooks/bot-connectors/use-slack-page";
 import { useOpenLink } from "@/lib/links/open-link";
-import { useRunnerHost } from "@/providers/use-runner-host";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   needsConnection,
   slackRowState,
@@ -106,19 +106,19 @@ function useAway({ refetch }: Pick<UseQueryResult, "refetch">): {
   readonly leave: () => void;
 } {
   const [away, setAway] = useState(false);
-  const runnerHost = useRunnerHost();
+  const runnerHost = useRunnerHostOrNull();
   useEffect(() => {
     if (!away) return;
     const back = (): void => {
       void refetch({ cancelRefetch: false }).then(() => setAway(false));
     };
     window.addEventListener("focus", back);
-    const resumed = runnerHost.onSystemResumed((event) => {
+    const resumed = runnerHost?.onSystemResumed((event) => {
       if (!event.screenLocked) back();
     });
     return () => {
       window.removeEventListener("focus", back);
-      resumed.dispose();
+      resumed?.dispose();
     };
   }, [away, refetch, runnerHost]);
   return { away, leave: () => setAway(true) };
