@@ -298,6 +298,19 @@ export function noteDimensions(note: CanvasNote): {
     height: Math.max(12, note.h ?? (note.type === "title" ? 64 : 160)),
   };
 }
+
+export function notePosition(note: CanvasNote): CanvasPoint {
+  return {
+    x: Math.min(note.x ?? 0, note.x2 ?? note.x ?? 0),
+    y: Math.min(note.y ?? 0, note.y2 ?? note.y ?? 0),
+  };
+}
+
+export function noteFrame(note: CanvasNote): CanvasBoardFrame {
+  const { width, height } = noteDimensions(note);
+  return { ...notePosition(note), w: width, h: height };
+}
+
 /**
  * A mark that is ink alone: an outline, a line or a pen stroke. Only its ink
  * takes the pointer, so what it is drawn around stays in reach.

@@ -7,9 +7,9 @@
  * transcript does not paint; each is read and dropped, never advertised.
  *
  * The harness (renderFind, transcriptOf, userSpec, assistantRecord, fakeFind,
- * hostFixture, mountRow, installMockHighlights, installFrameQueue/flushFrames,
- * EXCLUSION_TAIL) is adapted from `chat-find-index-backed.test.tsx`; see that
- * file's header for its description.
+ * hostFixture, mountRow, installMockHighlights, installFrameQueue/flushFrames)
+ * is adapted from `chat-find-index-backed.test.tsx`; see that file's header for
+ * its description.
  */
 import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -96,15 +96,13 @@ const TILE_INSTANCE_ID = "find-index-confirm-tile";
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const EMPTY_PROMOTED: ReadonlySet<string> = new Set<string>();
-const EXCLUSION_TAIL =
-  "older reasoning, subagent and tool output are not searched.";
 
 // ---------------------------------------------------------------------------
 // The caveat copy (`chatFindIndexCoverageMessage`,
 // `CHAT_FIND_INDEX_CHECKING_MESSAGE`), spelled out so a copy change is seen.
-const CAVEAT_MAY_MATCH_ONE = `1 older message may match; ${EXCLUSION_TAIL}`;
+const CAVEAT_MAY_MATCH_ONE = `1 older message may match.`;
 const CAVEAT_MAY_MATCH_MANY = (count: number): string =>
-  `${count} older messages may match; ${EXCLUSION_TAIL}`;
+  `${count} older messages may match.`;
 const CAVEAT_CHECKING = "Checking an older message…";
 
 // ---------------------------------------------------------------------------

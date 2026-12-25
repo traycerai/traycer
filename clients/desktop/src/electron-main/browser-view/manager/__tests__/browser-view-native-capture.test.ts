@@ -410,6 +410,74 @@ describe("BrowserViewNativeCapture window drawing", () => {
 
     expect(h.windowHolds).toEqual([]);
   });
+
+  it("gives the debug session a drawn hold when touch gestures are enabled that holds and releases that tab's drawing", async () => {
+    const h = setup();
+    h.contents.debugger.responses.set("Page.getLayoutMetrics", {
+      cssVisualViewport: {
+        pageX: 0,
+        pageY: 0,
+        offsetX: 0,
+        offsetY: 0,
+        scale: 1,
+        clientWidth: 800,
+        clientHeight: 600,
+      },
+      cssContentSize: { width: 800, height: 600 },
+    });
+    const source = h.capture.createSource(h.entry);
+    assert(source.enableTouchGestures);
+    source.enableTouchGestures({
+      pageScale: () => undefined,
+      tapSettled: () => undefined,
+      touchGesture: () => undefined,
+      touchGlide: () => undefined,
+    });
+    const session = h.debugSessions.ensure(h.entry);
+    const lease = session.acquire();
+    await lease.ready();
+    h.contents.debugger.deferResponse("Input.dispatchTouchEvent", undefined);
+    void session.dispatch(
+      { kind: "root" },
+      {
+        kind: "cdpDispatchTouchEvent",
+        type: "touchStart",
+        touchPoints: [{ x: 40, y: 40, id: 1 }],
+        modifiers: null,
+        timestamp: null,
+        frameDocument: null,
+      },
+    );
+    await h.contents.debugger.until(() =>
+      h.contents.debugger.commands.some(
+        (command) => command.method === "Input.dispatchTouchEvent",
+      ),
+    );
+    expect(h.windowHolds).toEqual([]);
+
+    const onFirstDetach = (): void => {
+      h.contents.debugger.off("detach", onFirstDetach);
+      h.contents.debugger.rejectResponse(
+        "Input.dispatchTouchEvent",
+        undefined,
+        new Error("target closed while handling command"),
+      );
+      h.contents.debugger.deferResponse("Input.dispatchTouchEvent", undefined);
+    };
+    h.contents.debugger.on("detach", onFirstDetach);
+    lease.release();
+    await h.contents.debugger.until(() => h.windowHolds.length === 1);
+    expect(h.windowHolds).toEqual([h.entry]);
+
+    h.contents.debugger.resolveResponse(
+      "Input.dispatchTouchEvent",
+      undefined,
+      {},
+    );
+    await h.contents.debugger.until(() => !h.contents.debugger.isAttached());
+    expect(h.windowHolds).toEqual([]);
+    source.stop();
+  });
 });
 
 describe("BrowserViewNativeCapture navigations", () => {

@@ -844,6 +844,7 @@ import {
   draftsDeleteForHostV10,
   draftsListForHostV10,
   draftsSaveForHostV10,
+  draftsSubscribeChangesV10,
 } from "@traycer/protocol/host/drafts/for-host";
 import {
   chatLocateRowV10,
@@ -1290,6 +1291,8 @@ import {
   browserScreencastV29,
   browserScreencastV210,
   browserScreencastV211,
+  browserScreencastV212,
+  browserScreencastV213,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   BROWSER_SESSIONS_STREAM_DEFINITION,
@@ -17474,7 +17477,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 11,
+      latestMinor: 13,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17502,6 +17505,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         9: { contract: browserScreencastV29 },
         10: { contract: browserScreencastV210 },
         11: { contract: browserScreencastV211 },
+        12: { contract: browserScreencastV212 },
+        13: { contract: browserScreencastV213 },
       },
     },
   },
@@ -18058,6 +18063,12 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
           contract: draftsSubscribeV11,
         },
       },
+    },
+  },
+  "drafts.subscribeChanges": {
+    1: {
+      latestMinor: 0,
+      versions: { 0: { contract: draftsSubscribeChangesV10 } },
     },
   },
 } as const;

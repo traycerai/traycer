@@ -69,6 +69,7 @@ function historyResult(
     data,
     isPending: false,
     isFetching: false,
+    isSearching: false,
     error: null,
     hostId: "host-1",
     sort: "recent",

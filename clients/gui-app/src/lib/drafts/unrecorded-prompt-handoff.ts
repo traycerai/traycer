@@ -147,6 +147,8 @@ const DROPPED_IMAGE_CLAUSE: Readonly<Record<DroppedImageCause, string>> = {
 export interface PromptHandoffRecovery {
   readonly draftId: string;
   readonly settings: ChatRunSettings | null;
+  /** No account was chosen for the prompt: its draft follows the default. */
+  readonly accountFollowsDefault?: true;
   readonly displacedRecovery?: {
     readonly scope: DisplacedDraftRecovery["scope"];
     readonly actionId: string;
@@ -572,6 +574,7 @@ function installHandoffDraft(args: {
       useComposerRunSettingsStore
         .getState()
         .getGlobalRunSettings(readComposerHostIdSnapshot(null)),
+    accountFollowsDefault: args.recovery?.accountFollowsDefault,
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: true,
     returnedSandbox: args.returnedSandbox,

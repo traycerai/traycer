@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { use, useCallback, useMemo, useState } from "react";
 import type { Viewport } from "@xyflow/react";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
@@ -13,6 +13,8 @@ import {
 } from "./canvas-model";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { useSilenceTileFind } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
+import { CanvasCommentedSpotContext } from "./canvas-commented-spot-context";
 import { useCanvasBoardMounts } from "./use-canvas-board-mounts";
 import type { CanvasFullscreenSizing } from "./canvas-fullscreen";
 import { useCanvasFullscreenSurface } from "./use-canvas-fullscreen-surface";
@@ -22,6 +24,29 @@ function currentFullscreen(
   path: string | null,
 ): string | null {
   return path !== null && Object.hasOwn(boards, path) ? path : null;
+}
+
+interface StageSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * The size a board in full view is fitted to. While a phone's keyboard or a
+ * comment box takes height from the stage it is the size from before, so the
+ * board stays as large as it was and scrolls, instead of shrinking under what
+ * is being typed.
+ */
+function useFullViewFitSize(size: StageSize): StageSize {
+  const keyboardOpen = useNativeKeyboardOpen();
+  const commenting = use(CanvasCommentedSpotContext) !== null;
+  const [fitted, setFitted] = useState(size);
+  const held =
+    (keyboardOpen || commenting) &&
+    size.width === fitted.width &&
+    size.height < fitted.height;
+  if (!held && fitted !== size) setFitted(size);
+  return held ? fitted : size;
 }
 
 export function useCanvasPresentation({
@@ -137,16 +162,17 @@ export function useCanvasPresentation({
     activeFullscreen === null
       ? null
       : boardFrame(snapshot.boards[activeFullscreen]);
+  const fitSize = useFullViewFitSize(size);
   const fullscreenZoom =
     fullscreenFrame === null
       ? 1
       : Math.max(
           0.01,
           sizing === "fill"
-            ? size.width / fullscreenFrame.w
+            ? fitSize.width / fullscreenFrame.w
             : Math.min(
-                size.width / fullscreenFrame.w,
-                size.height / fullscreenFrame.h,
+                fitSize.width / fullscreenFrame.w,
+                fitSize.height / fullscreenFrame.h,
               ),
         );
   const fullscreenHeight =

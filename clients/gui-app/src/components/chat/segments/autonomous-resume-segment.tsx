@@ -16,6 +16,7 @@ import type {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ManagedCommandTranscriptDoor } from "@/components/managed-commands/managed-command-transcript-door";
 import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed-command-monitor-icon";
+import { chatFindGoalUnitId } from "@/components/chat/chat-find";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { managedCommandNoun } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
@@ -102,6 +103,7 @@ export function AutonomousResumeSegment(props: AutonomousResumeSegmentProps) {
             <GoalTurnDivider
               key={triggerKey(trigger)}
               objective={trigger.codexGoal.objective}
+              findUnitId={chatFindGoalUnitId(trigger.blockId)}
               ending={ending}
               folded={folded}
             />
@@ -239,6 +241,7 @@ function ResumeCompletionCard(props: {
  */
 function GoalTurnDivider(props: {
   readonly objective: string;
+  readonly findUnitId: string;
   readonly ending: BackgroundEventCardEnding | null;
   readonly folded: ReadonlyArray<FoldedBackgroundEvent>;
 }) {
@@ -263,7 +266,10 @@ function GoalTurnDivider(props: {
             sideOffset={undefined}
             align={undefined}
           >
-            <span className="min-w-0 flex-1 truncate text-ui-sm text-muted-foreground">
+            <span
+              data-chat-find-unit={props.findUnitId}
+              className="min-w-0 flex-1 truncate text-ui-sm text-muted-foreground"
+            >
               {collapseToSingleLine(props.objective)}
             </span>
           </TooltipWrapper>
