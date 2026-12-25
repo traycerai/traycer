@@ -54,6 +54,7 @@ import {
   acceptExhaustedPersistedRestoreFallback,
   chatTimelineRowKeyForBlock,
   createLandingRowLookup,
+  drawnChatBlock,
   CHAT_ARROW_SCROLL_STEP_PX,
   CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
   chatTimelineLocationForMessage,
@@ -6714,14 +6715,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
    */
   const landScrollRequestRow = useCallback(
     (request: PendingScrollRequestLanding): boolean => {
-      const { blockId, requestId } = request;
-      // A row whose sandboxes an earlier row's line took in may not be drawn
-      // itself.
-      const messageId = rowDrawing(
-        movedSandboxesRef.current,
+      const { requestId } = request;
+      const { messageId, blockId } = drawnChatBlock(
         renderedMessagesRef.current,
-        request.messageId,
-        blockId,
+        {
+          // A row whose sandboxes an earlier row's line took in may not be
+          // drawn itself.
+          messageId: rowDrawing(
+            movedSandboxesRef.current,
+            renderedMessagesRef.current,
+            request.messageId,
+            request.blockId,
+          ),
+          blockId: request.blockId,
+        },
       );
       const list = chatTimelineRef.current;
       const lookup = createLandingRowLookup(messageId, blockId, splitLongTurns);
@@ -8905,6 +8912,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [],
   );
 
+  const getFirstRowKey = useCallback(
+    (): string | null => chatRowsRef.current.at(0)?.key ?? null,
+    [],
+  );
   const drawnReplyQuote = useDrawnReplyQuoteReader();
   const isBotConversationRow = useCallback(
     (message: ChatMessageModel): boolean =>
@@ -8947,6 +8958,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     requestIndexJump: requestFindIndexJump,
     requestIndexRead: setFindIndexRead,
     rowIndexByKeyRef,
+    getFirstRowKey,
     revealRowInSlice,
     openFoldOverRow,
     getScroller,
@@ -9325,9 +9337,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     releaseForExplicitNavigation();
     pendingScrollRequestLandingRef.current = landing;
     setScrolledActiveUserMessageIdIfChanged(messageId);
-    if (ringsAtIssue(request, landing.glide && motionEnabledRef.current))
-      showNavigationHighlight(landing.messageId, landing.blockId);
-    else clearNavigationHighlight();
+    if (ringsAtIssue(request, landing.glide && motionEnabledRef.current)) {
+      const drawn = drawnChatBlock(renderedMessagesRef.current, landing);
+      showNavigationHighlight(drawn.messageId, drawn.blockId);
+    } else clearNavigationHighlight();
     // Deliberately NOT the animated `navigateToMessage` path: the landing
     // effect right below issues `landScrollRequestRow` in this same commit,
     // and keeps retrying while the row key is not rendered yet.

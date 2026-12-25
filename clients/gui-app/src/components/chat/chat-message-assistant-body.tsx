@@ -1,3 +1,4 @@
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import {
   buildChatActivityTimeline,
@@ -15,6 +16,7 @@ import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
+import { DashboardPreviewRequest } from "./segments/dashboard-preview-card";
 import { DeferredTriggerProposal } from "./segments/deferred-trigger-proposal";
 import { TriggerProposalLive } from "./segments/trigger-proposal-live";
 import { ConnectorProposalLive } from "./segments/connector-proposal-live";
@@ -739,7 +741,11 @@ function courierRequestItem(
         quotedBlockId={segment.id}
         text={request.subject}
       >
-        <ProposalRequestShell request={request} askedAt={segment.startedAt} />
+        <ProposalRequestShell
+          blockId={segment.id}
+          request={request}
+          askedAt={segment.startedAt}
+        />
       </CourierRequestBubble>
     );
     if (segment.deferredTriggerProposal !== undefined) {
@@ -773,6 +779,16 @@ function courierRequestItem(
           environmentResolver={undefined}
           connect={undefined}
           dismiss={undefined}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+    const previewed = dashboardPreviewRequestId(segment);
+    if (previewed !== null) {
+      return (
+        <DashboardPreviewRequest
+          key={itemKey}
+          requestId={previewed}
           renderRequest={renderRequest}
         />
       );
@@ -2170,6 +2186,7 @@ export function AssistantSegment({
           managedCommand={segment.managedCommand}
           agentMessageReceipt={segment.agentMessageReceipt}
           agentMessageDelivery={segment.agentMessageDelivery}
+          status={segment.status}
           isStreaming={segment.isStreaming || isBackgroundRunning}
           endState={isBackgroundRunning ? null : segment.endState}
           stopped={segment.stopped}

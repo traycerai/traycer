@@ -130,7 +130,10 @@ export function useAccountProfileSetEnabledForClient(
       const computer = hostLabelAtSentenceStart(
         hostNameFromLabel(hostLabel, hostId),
       );
-      toast.warning(`Saved. ${computer} hasn't picked up the change yet.`);
+      // One read may have answered for several switches.
+      toast.warning(`Saved. ${computer} hasn't picked up the change yet.`, {
+        id: `save-not-picked-up:${hostId}`,
+      });
     },
     onError: (error) =>
       toastFromHostError(error, "Couldn't update profile availability."),

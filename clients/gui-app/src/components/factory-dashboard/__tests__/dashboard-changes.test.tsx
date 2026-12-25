@@ -1,0 +1,278 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { DASHBOARD_EPIC_ID } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
+import {
+  BUILT_IN_TABS,
+  DASHBOARD_METHODS,
+} from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
+import {
+  continueInChat,
+  openWork,
+  resetWork,
+  sentRequest,
+} from "@/components/factory-dashboard/__tests__/dashboard-work-page";
+import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
+import { queuedMessage } from "@/lib/factory-dashboard/__tests__/queued-message-fixture";
+import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+
+afterEach(resetWork);
+
+it("a request in the queue of an agent that does nothing reads as waiting until its message leaves", async () => {
+  const chat = holdChatSession({
+    epicId: DASHBOARD_EPIC_ID,
+    chatId: "agent-boot",
+    connectionStatus: "open",
+    pendingApprovals: [],
+  });
+  await openWork(DASHBOARD_METHODS, async (host) => {
+    const requestId = await sentRequest(host, { kind: "tab", tabId: "work" });
+    chat.store.setState((state) => ({
+      queue: {
+        ...state.queue,
+        items: [queuedMessage(contentWithRequests([requestId]))],
+      },
+    }));
+  });
+  expect(
+    await screen.findByText(/^Your request waits in the queue of/),
+  ).toBeDefined();
+
+  act(() =>
+    chat.store.setState((state) => ({ queue: { ...state.queue, items: [] } })),
+  );
+
+  expect(screen.queryByText(/^Your request waits in the queue of/)).toBeNull();
+  expect(screen.getByText(/is working on your change$/)).toBeDefined();
+});
+
+describe("what the form sends", () => {
+  it("starts from nothing, as it shows, once the tab to copy is removed", async () => {
+    const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+    await page.user.click(screen.getByRole("button", { name: "New tab" }));
+    await page.user.click(screen.getByTestId("dashboard-start-from"));
+    await page.user.click(
+      await screen.findByRole("menuitemradio", { name: "Copy of Usage" }),
+    );
+    task.personEdits([{ op: "removeTab", tabId: "usage" }]);
+    await page.agentChanges((current) => current);
+    await waitFor(() =>
+      expect(screen.getByTestId("dashboard-start-from").textContent).toBe(
+        "Start from: Empty",
+      ),
+    );
+
+    await page.user.type(
+      screen.getByRole("textbox", { name: "What the new tab should show" }),
+      "Reviews",
+    );
+    await page.user.click(
+      screen.getByRole("button", { name: "Continue in chat" }),
+    );
+
+    await waitFor(() =>
+      expect(task.dashboard().requests.at(-1)?.about).toEqual({
+        kind: "newTab",
+        copyOf: null,
+      }),
+    );
+  });
+
+  it("takes no more words while the request is made, and keeps the focus", async () => {
+    const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+    await page.user.click(
+      screen.getByRole("button", { name: "Change dashboard" }),
+    );
+    const field = screen.getByRole("textbox", { name: "What should change" });
+    await page.user.type(field, "Count reviews");
+    const release = task.holdWrites();
+    await page.user.keyboard("{Control>}{Enter}{/Control}");
+
+    await page.user.keyboard(" apart");
+
+    expect(field).toHaveProperty("value", "Count reviews");
+    expect(document.activeElement).toBe(field);
+    release();
+    await waitFor(() =>
+      expect(screen.queryByTestId("dashboard-change-form")).toBeNull(),
+    );
+  });
+
+  it("stays about the same chart while the request is made", async () => {
+    const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+    await page.user.click(
+      screen.getByRole("button", { name: "Change dashboard" }),
+    );
+    await page.user.click(
+      screen.getByRole("button", { name: "Change Deliveries per day by kind" }),
+    );
+    await page.user.type(
+      screen.getByRole("textbox", { name: "What should change" }),
+      "Count reviews",
+    );
+    task.holdWrites();
+    await page.user.keyboard("{Control>}{Enter}{/Control}");
+
+    await page.user.click(
+      screen.getByRole("button", { name: "Change the whole tab instead" }),
+    );
+    await page.user.click(
+      screen.getByRole("button", { name: "Change Revised" }),
+    );
+
+    expect(
+      within(screen.getByTestId("dashboard-change-form")).getByText(
+        "Deliveries per day by kind",
+      ),
+    ).toBeDefined();
+  });
+
+  it("offers no other agent or start while the request is made, and can be cancelled", async () => {
+    const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+    await page.user.click(screen.getByRole("button", { name: "New tab" }));
+    await page.user.type(
+      screen.getByRole("textbox", { name: "What the new tab should show" }),
+      "Reviews",
+    );
+    const release = task.holdWrites();
+    await page.user.keyboard("{Control>}{Enter}{/Control}");
+
+    for (const picker of ["dashboard-ask-agent", "dashboard-start-from"]) {
+      await page.user.click(screen.getByTestId(picker));
+      expect(screen.queryByRole("menu")).toBeNull();
+    }
+
+    await page.user.click(screen.getByRole("button", { name: "Cancel" }));
+    release();
+    await waitFor(() =>
+      expect(task.request("request-1").state).toBe("cancelled"),
+    );
+  });
+});
+
+describe("a computer from before requests", () => {
+  it("puts what should change about Work into the agent's chat as words", async () => {
+    const { page, task } = await openWork("released", () => undefined);
+    expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
+    await page.user.click(
+      screen.getByRole("button", { name: "Change dashboard" }),
+    );
+    await page.user.click(
+      screen.getByRole("button", { name: "Change Deliveries per day by kind" }),
+    );
+
+    await continueInChat(page, "Count reviews apart");
+
+    const drafts = Object.values(useComposerDraftStore.getState().drafts);
+    expect(drafts.map((draft) => draft?.content.content)).toEqual([
+      [
+        {
+          type: "blockquote",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                {
+                  type: "text",
+                  text: "Task dashboard · Deliveries per day by kind (widget ID: firstDeliveries) · 7 days",
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Count reviews apart" }],
+        },
+      ],
+    ]);
+    expect(task.writes()).toEqual([]);
+  });
+
+  it("asks for no change to another tab, and keeps the words for Work", async () => {
+    const { page } = await openWork("released", () => undefined);
+    await page.user.click(
+      screen.getByRole("button", { name: "Change dashboard" }),
+    );
+    await page.user.type(
+      screen.getByRole("textbox", { name: "What should change" }),
+      "Count reviews apart",
+    );
+
+    await page.user.click(screen.getByRole("tab", { name: "Overview" }));
+
+    expect(
+      screen.queryByRole("button", { name: "Change dashboard" }),
+    ).toBeNull();
+    expect(screen.queryByTestId("dashboard-change-form")).toBeNull();
+    await page.user.click(screen.getByRole("tab", { name: "Work" }));
+    expect(
+      screen.getByRole("textbox", { name: "What should change" }),
+    ).toHaveProperty("value", "Count reviews apart");
+  });
+
+  it("closes on the first Escape while another tab hides the form", async () => {
+    const { page } = await openWork("released", () => undefined);
+    await page.user.click(
+      screen.getByRole("button", { name: "Change dashboard" }),
+    );
+    await page.user.click(screen.getByRole("tab", { name: "Overview" }));
+
+    await page.user.keyboard("{Escape}");
+
+    expect(page.onOpenChange.mock.calls).toEqual([[false]]);
+  });
+});
+
+describe("a layout copied here from another task", () => {
+  it("is announced as that, with one Undo, and never as an agent's work", async () => {
+    const revised = BUILT_IN_TABS.flatMap((tab) => tab.effective).find(
+      (widget) => widget.widgetId === "revised",
+    );
+    if (revised === undefined) throw new Error("Work has no such chart");
+    const { page, task } = await openWork(DASHBOARD_METHODS, (host) =>
+      host.layoutCopied(
+        [
+          {
+            op: "putWidget",
+            tabId: "work",
+            widget: { ...revised, title: "Sent back" },
+          },
+          { op: "removeTab", tabId: "usage" },
+        ],
+        [
+          {
+            action: "changed",
+            tabId: "work",
+            tabTitle: "Work",
+            widgetId: "revised",
+            widgetTitle: "Sent back",
+          },
+          {
+            action: "removed",
+            tabId: "usage",
+            tabTitle: "Usage",
+            widgetId: null,
+            widgetTitle: null,
+          },
+        ],
+      ),
+    );
+    const notice = await screen.findByTestId("dashboard-change-notice");
+    expect(within(notice).getByRole("paragraph").textContent).toBe(
+      "A layout was copied here from another task.",
+    );
+    await page.user.click(
+      screen.getByRole("button", { name: "Menu of Sent back" }),
+    );
+    expect(
+      screen.getByText("Changed with a copied layout, Dec 21"),
+    ).toBeDefined();
+    await page.user.keyboard("{Escape}");
+
+    await page.user.click(within(notice).getByRole("button", { name: "Undo" }));
+
+    expect(await screen.findByRole("tab", { name: "Usage" })).toBeDefined();
+    expect(task.writes()).toEqual(["undo"]);
+  });
+});

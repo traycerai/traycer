@@ -30,7 +30,6 @@ import {
   DRAFT_LIST_OPTIONS,
   RELEASED_DRAFT_UPSERT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   DesktopStateTestAuthSession,
@@ -60,6 +59,7 @@ import {
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 const harness = createMirroredDraftDeliveryHarness();
 
@@ -864,11 +864,7 @@ function registerResumedOpenings(
       ).toBe(true);
       await main.flush();
       if (surface === "modal") {
-        expect(
-          JSON.parse(
-            await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-          ),
-        ).toMatchObject({
+        expect(JSON.parse(savedLandingSends(main.directory))).toMatchObject({
           body: {
             chatSends: [{ drafts: [{ draftId: hostDraftId, target }] }],
           },
@@ -1171,12 +1167,7 @@ function registerResumedOpenings(
               { draftId: hostDraftId, deleteTarget: target },
             ]);
             expect(
-              JSON.parse(
-                await readFile(
-                  join(restarted.directory, "landing-sends.json"),
-                  "utf8",
-                ),
-              ),
+              JSON.parse(savedLandingSends(restarted.directory)),
             ).toMatchObject({ body: { chatSends: [] } });
           });
           await confirmModalDraftDelete(
@@ -1374,11 +1365,7 @@ function registerResumedQueueEdits(
         intent,
       );
       await main.flush();
-      expect(
-        JSON.parse(
-          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-        ),
-      ).toMatchObject({
+      expect(JSON.parse(savedLandingSends(main.directory))).toMatchObject({
         body: { chatSends: [{ drafts: [{ draftId, target }] }] },
       });
       await ledger.close();
@@ -1578,12 +1565,7 @@ function registerResumedQueueEdits(
       expect(reader.session.sent).toEqual([]);
       if (outcome === "previous prompt") {
         expect(
-          JSON.parse(
-            await readFile(
-              join(restarted.directory, "landing-sends.json"),
-              "utf8",
-            ),
-          ),
+          JSON.parse(savedLandingSends(restarted.directory)),
         ).toMatchObject({ body: { chatSends: [] } });
         const opened = await openRenderer(
           restarted,

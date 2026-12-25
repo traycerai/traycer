@@ -73,7 +73,9 @@ export async function captureUsageExportImageBlob(
   const { region, heading, subheading } = params;
   const background = resolveOpaqueBackgroundColor(region);
   const wrapper = document.createElement("div");
-  wrapper.className = "usage-chart-root @container flex flex-col gap-5";
+  // Nothing in an image can be pressed, so nothing in it is drawn as a link.
+  wrapper.className =
+    "usage-chart-root @container flex flex-col gap-5 [&_button]:no-underline";
   wrapper.style.position = "fixed";
   wrapper.style.left = "-100000px";
   wrapper.style.top = "0";

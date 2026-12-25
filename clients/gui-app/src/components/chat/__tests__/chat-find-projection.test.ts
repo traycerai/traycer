@@ -1,7 +1,5 @@
-import {
-  drawnMarkdownText,
-  PLAIN_FIND_RENDERING,
-} from "@/components/chat/__tests__/chat-find-rendering-fixture";
+import { dashboardPreviewConversation } from "@/components/chat/__tests__/dashboard-preview-conversation";
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { answerRow } from "@/components/chat/__tests__/request-answer-fixtures";
 import {
   questionInput,
@@ -55,6 +53,8 @@ import { makeMessage } from "./chat-message-fixtures";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { markCourierExchange } from "@/components/courier/courier-bot-exchanges";
+import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import {
@@ -65,8 +65,8 @@ import {
 
 const TILE_INSTANCE_ID = "chat-find-test-tile";
 const SUBAGENT_READING = {
+  ...PLAIN_FIND_RENDERING,
   tileInstanceId: TILE_INSTANCE_ID,
-  markdownText: drawnMarkdownText,
 };
 
 describe("chat find projection of a drawn reply quote", () => {
@@ -354,7 +354,7 @@ describe("chat find projection", () => {
     expect(rowSearchText(row)).toContain("Which region?");
   });
 
-  it("projects nothing for a line in a bot's conversation", () => {
+  it("projects the names on a line in a bot's conversation", () => {
     const sent = markCourierExchange(sendTool("sent", "Check the build"), {
       direction: "sent",
       peers: ["thread-1"],
@@ -383,10 +383,56 @@ describe("chat find projection", () => {
       [assistant, received],
       TILE_INSTANCE_ID,
       new Set(),
-      { ...PLAIN_FIND_RENDERING, isBotConversationRow: () => true },
+      {
+        ...PLAIN_FIND_RENDERING,
+        isBotConversationRow: () => true,
+        courierNames: {
+          ...PLAIN_FIND_RENDERING.courierNames,
+          ofChat: () => "Release helper",
+        },
+      },
     );
 
-    expect(rows.flatMap((row) => row.units)).toEqual([]);
+    expect(
+      rows.flatMap((row) => row.units).map((unit) => [unit.unitId, unit.text]),
+    ).toEqual([
+      [courierLineFindUnitId("sent"), "Release helper"],
+      [courierLineFindUnitId(received.id), "Release helper"],
+    ]);
+  });
+
+  it("projects what a skills line not drawn yet will say, and the skills it only counts", () => {
+    const messages = projectCourierTranscript({
+      messages: [
+        {
+          ...makeMessage(1, "assistant"),
+          segments: ["notes", "drafts"].map((skillId) => ({
+            ...sendTool(skillId, ""),
+            agentMessageSend: null,
+            skillChange: {
+              operation: "update",
+              environmentId: "env-1",
+              skillId,
+              version: `${skillId}-v2`,
+              name: skillId,
+              waiting: false,
+            },
+          })),
+        },
+      ],
+      judgingApprovalIds: new Set(),
+      exchangePeers: new Map(),
+    });
+
+    const text = rowSearchText(
+      buildChatFindRows(messages, TILE_INSTANCE_ID, new Set(), {
+        ...PLAIN_FIND_RENDERING,
+        isBotConversationRow: () => true,
+      })[0],
+    );
+
+    for (const words of ["Updated", "2 skills", "notes", "drafts"])
+      expect(text).toContain(words);
   });
 
   it("projects every rendered interview field under the card's owning chain", () => {
@@ -770,6 +816,23 @@ describe("chat find projection", () => {
     };
     expect(indexedText(stamped)).not.toContain("sandbox_setup_propose");
     expect(indexedText(stamped)).not.toContain("Propose the setup script");
+  });
+
+  it("counts no hit in a dashboard preview, whose card is read live", () => {
+    const [, turn] = dashboardPreviewConversation("request-1", 0);
+    const indexedText = (segments: ChatMessageModel["segments"]): string =>
+      buildChatFindRows(
+        [{ ...turn, segments }],
+        TILE_INSTANCE_ID,
+        new Set(),
+        PLAIN_FIND_RENDERING,
+      )
+        .map((row) => rowSearchText(row))
+        .join("\n");
+
+    expect(indexedText(turn.segments)).toBe(
+      indexedText(turn.segments.filter((segment) => segment.id !== "call-1")),
+    );
   });
 
   it("does not index completed reasoning body text hidden behind the collapsed summary", () => {
@@ -1723,6 +1786,66 @@ describe("chat find projection", () => {
         },
         words: "rm -rf build",
         cardId: chatFindSegmentUnitId("shell-gate-unchecked:child"),
+      },
+      {
+        kind: "a permission request",
+        child: {
+          id: "child-edit",
+          kind: "file_change",
+          filePath: "src/app.ts",
+          operation: "edit",
+          diffSource: "snapshot",
+          beforeHash: null,
+          afterHash: null,
+          additions: 1,
+          deletions: 0,
+          sourceBlockIds: ["child-edit"],
+          reason: "snapshot",
+          isStreaming: false,
+          endState: null,
+          parentId: CARD_ID,
+          request: {
+            stamp: stampOf("permission-in-card", null, settlement({})),
+            paths: ["src/app.ts"],
+          },
+        },
+        words: "src/app.ts",
+        cardId: "permission-in-card",
+      },
+      {
+        kind: "a proposed connector",
+        child: {
+          ...sendTool("child-connector", ""),
+          agentMessageSend: null,
+          connectorProposal: {
+            catalogueId: "slack",
+            reason: "to post updates",
+            dismissed: false,
+          },
+          parentId: CARD_ID,
+        },
+        words: "Slack",
+        cardId: "child-connector",
+      },
+      {
+        kind: "a proposed trigger",
+        child: {
+          ...sendTool("child-trigger", ""),
+          agentMessageSend: null,
+          triggerProposal: {
+            catalogueId: "sentry",
+            scopeKey: "acme/web",
+            scopeLabel: "Acme web",
+            eventKind: "issue.created",
+            filters: {},
+            reason: "watch the errors",
+            installSnapshot: { state: "disconnected" },
+            dismissed: false,
+          },
+          parentId: CARD_ID,
+        },
+        words: "Acme web",
+        cardId: "child-trigger",
       },
     ])(
       "opens the card and then $kind inside it for a match there",

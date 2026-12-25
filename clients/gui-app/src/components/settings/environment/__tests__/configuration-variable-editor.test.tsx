@@ -43,6 +43,7 @@ import {
   configurationItem,
   mountTeamPage,
   poolSource,
+  requireTeamEnvironmentAuthnBinding,
   resetTeamPageHarness,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
@@ -54,10 +55,37 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
+// Off unless a case needs a computer to hand its save to.
+const servingComputer = vi.hoisted(() => ({ serves: false }));
+vi.mock("@/lib/host", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/host")>();
+  return {
+    ...original,
+    useHostBinding: () =>
+      servingComputer.serves
+        ? requireTeamEnvironmentAuthnBinding()
+        : original.useHostBinding(),
+  };
+});
+vi.mock("@/hooks/host/use-effective-host-id", async (importOriginal) => {
+  const { mockLocalHostEntry } =
+    await import("@traycer-clients/shared/host-client/mock/mock-host-directory");
+  const original =
+    await importOriginal<typeof import("@/hooks/host/use-effective-host-id")>();
+  return {
+    ...original,
+    useEffectiveHostId: () => {
+      const hostId = original.useEffectiveHostId();
+      return servingComputer.serves ? mockLocalHostEntry.hostId : hostId;
+    },
+  };
+});
+
 afterEach(() => {
   cleanup();
   restorePhoneViewport();
   resetTeamPageHarness();
+  servingComputer.serves = false;
 });
 
 function VariableEditor(): ReactNode {
@@ -250,6 +278,53 @@ describe("Variables and shells service variables", () => {
         },
       ]);
     });
+  });
+
+  it("unlocks the page while the computer has not read the save", async () => {
+    servingComputer.serves = true;
+    const rows = (nodeEnv: string, nodeEnvRevision: number) =>
+      [
+        { key: "NODE_ENV", value: nodeEnv, revision: nodeEnvRevision },
+        { key: "PAGER", value: "less", revision: 2 },
+      ].map(({ key, value, revision }) =>
+        configurationItem({
+          kind: "variable",
+          key,
+          os: "any",
+          value: { value },
+          revision,
+        }),
+      );
+    let items = rows("development", 6);
+    const harness = renderEditor(poolSource("editor"), {
+      "environment.configuration.items": () => ({ items }),
+      "environment.configuration.items.put": () => {
+        items = rows("production", 7);
+        return { outcome: "saved", revision: 7 };
+      },
+      "environment.readNow": () => new Promise(() => undefined),
+    });
+    const input = (key: string) =>
+      screen.findByRole("textbox", { name: `Value for ${key}` });
+
+    const nodeEnv = await input("NODE_ENV");
+    await userEvent.clear(nodeEnv);
+    await userEvent.type(nodeEnv, "production");
+    fireEvent.blur(nodeEnv);
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.readNow")).toHaveLength(1),
+    );
+    const pager = await input("PAGER");
+    await waitFor(() => expect(pager).toHaveProperty("disabled", false));
+    await userEvent.clear(pager);
+    await userEvent.type(pager, "cat");
+    fireEvent.blur(pager);
+
+    await waitFor(() =>
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(2),
+    );
   });
 
   it("adds an unset for a name inherited from the host", async () => {
