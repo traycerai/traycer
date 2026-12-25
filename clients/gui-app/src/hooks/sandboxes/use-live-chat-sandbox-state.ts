@@ -114,13 +114,11 @@ export function useLiveChatSandboxState(
   },
 ): { readonly state: ChatSandboxState; readonly reachable: boolean } {
   const { hostCopy, arrival } = input;
-  const { state, reachable, reading } = useOwnerSandboxState(input);
+  const { state, reachable, reading, doubted } = useOwnerSandboxState(input);
   // The host's copy was on screen when its sandbox began to go: until the list
   // has answered, nothing says yet that it is asleep.
   const leavesHost =
-    useOnScreenUntilRead(isHostCopy(hostCopy), reading) &&
-    reading &&
-    !reachable;
+    useOnScreenUntilRead(isHostCopy(hostCopy), reading) && reading && doubted;
   const connecting = useConnectingState(input.hostId, state, {
     late: !leavesHost && arrival === "late",
   });
@@ -133,13 +131,17 @@ export function useLiveChatSandboxState(
 
 /**
  * The state follows the owner's stream, not the pool's reachability. A stream
- * loss or serving change refreshes the shared lists once.
+ * loss or serving change refreshes the shared lists once. That the server calls
+ * the chat at rest says nothing else of its sandbox: a running one may have
+ * dropped the chat.
  */
 function useOwnerSandboxState(input: LiveChatOwner): {
   readonly state: ChatSandboxState;
   readonly reachable: boolean;
   /** Whether that refresh is under way. */
   readonly reading: boolean;
+  /** Whether something speaks against a sandbox that the list calls awake. */
+  readonly doubted: boolean;
 } {
   const { epicId, chatId, hostId, ownerReachable } = input;
   const row = useSandboxRow("hostId", hostId, true);
@@ -149,10 +151,11 @@ function useOwnerSandboxState(input: LiveChatOwner): {
     serving !== null &&
     (serving.state !== "live" || serving.ownerHostId !== hostId);
   // A pool transcript reconnect does not mean the sandbox changed state.
-  const disconnected =
-    !atRest &&
-    (!ownerReachable || (stream.hasContent && stream.status !== "open"));
-  const reachable = !atRest && !disconnected;
+  const reachable =
+    ownerReachable &&
+    (atRest || !stream.hasContent || stream.status === "open");
+  const disconnected = !atRest && !reachable;
+  const doubted = atRest || !reachable;
   const state = useChatSandboxState(epicId, hostId, reachable);
   const known =
     state.kind === "none" ? row !== undefined : state.kind !== "destroyed";
@@ -174,14 +177,15 @@ function useOwnerSandboxState(input: LiveChatOwner): {
     atRest,
   );
 
-  if (state.kind === "unreachable" && (atRest || reading)) {
+  if (state.kind === "unreachable" && reading) {
     return {
       state: { kind: "pending", name: state.sandbox.displayName },
       reachable: false,
       reading,
+      doubted,
     };
   }
-  return { state, reachable, reading };
+  return { state, reachable, reading, doubted };
 }
 
 function isHostCopy(hostCopy: HostCopyOnScreen): boolean {

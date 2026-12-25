@@ -36,6 +36,7 @@ const SECRETS = [
   LIVE,
   TEST,
   SPLIT.join(""),
+  ...SPLIT,
 ];
 
 const A = "https://tools.acme.example/mcp";

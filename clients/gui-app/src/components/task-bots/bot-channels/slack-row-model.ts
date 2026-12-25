@@ -1,3 +1,4 @@
+import { placeName } from "./listening/listening-names";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type {
   SlackAppRefusal,
@@ -156,7 +157,7 @@ function refused(
 
 function everythingIn(names: readonly string[]): string {
   if (names.length === 0) return "";
-  return ` · everything in ${names.length === 1 ? names[0] : `${names.length} channels`}`;
+  return ` · everything in ${names.length === 1 ? placeName(names[0], null) : `${names.length} channels`}`;
 }
 
 function inSlack(
@@ -360,6 +361,8 @@ export function slackRemovalLine(service: ChatService | null): string {
   const leaves = `It leaves ${channels} ${channels === 1 ? "channel" : "channels"}`;
   if (everything.length === 0) return `${leaves}. ${again}`;
   const watched =
-    everything.length === 1 ? everything[0] : `${everything.length} of them`;
+    everything.length === 1
+      ? placeName(everything[0], null)
+      : `${everything.length} of them`;
   return `${leaves} and stops watching ${watched}. ${again}`;
 }

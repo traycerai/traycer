@@ -343,13 +343,6 @@ export function saveTriggersButton(): HTMLButtonElement {
   );
 }
 
-/** No "Add" or "Save" that is drawn can be pressed. */
-export function nothingCanBeSent(): boolean {
-  return screen
-    .queryAllByRole("button", { name: /^(Add|Save)$/ })
-    .every((button) => buttonOf(button).disabled);
-}
-
 export function setupDialogChannelsHooks(): void {
   beforeEach(() => {
     dialogState.queryClient = new QueryClient({

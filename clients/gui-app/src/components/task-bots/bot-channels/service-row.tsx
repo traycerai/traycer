@@ -146,7 +146,8 @@ export function ServiceRow(props: {
           </span>
         )}
       </span>
-      <div className="relative col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3">
+      {/* Only the controls are above the row's button, not the gaps between. */}
+      <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3 [&_:is(a,button)]:relative">
         {props.children}
       </div>
       <div className="relative col-span-2 col-start-2 mt-1.5 min-w-0 empty:hidden">

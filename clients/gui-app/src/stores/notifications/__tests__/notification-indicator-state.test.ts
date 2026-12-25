@@ -276,6 +276,56 @@ describe("cloud notification indicator derivation", () => {
     return Object.fromEntries(rows.map((entry) => [entry.entryId, entry]));
   }
 
+  it.each([
+    { state: "an open", resolvedAt: null, lit: true },
+    { state: "a resolved", resolvedAt: 2, lit: false },
+  ])(
+    "sets pendingApproval for $state bot.service row: $lit",
+    ({ resolvedAt, lit }) => {
+      const row: HostNotificationsCloudFeedRowV115 = {
+        entryId: "bot-service-1",
+        originHostId: "host-b",
+        coalesceKey: "bot.service:chat-1",
+        entry: {
+          id: "bot-service-1",
+          updatedAt: 1,
+          readAt: 1,
+          kind: "bot.service",
+          sourceRef: null,
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt,
+          epicId: "epic-1",
+          chatId: "chat-1",
+          payload: {
+            kind: "bot_service",
+            epicId: "epic-1",
+            chatId: "chat-1",
+            chatTitle: "Chat",
+            taskTitle: "Epic",
+            service: "slack",
+            cause: "credits",
+            account: null,
+          },
+        },
+        presentation: { epicTitle: null, chatTitle: null },
+      };
+
+      const result = selectCloudNotificationIndicators(
+        { [row.entryId]: row },
+        ["epic-1"],
+        ["chat-1"],
+      );
+
+      expect(
+        Object.values(result.epics).some((state) => state.pendingApproval),
+      ).toBe(lit);
+      expect(
+        Object.values(result.chats).some((state) => state.pendingApproval),
+      ).toBe(lit);
+    },
+  );
+
   it("lights the question glyph for an agent's question request and approval for its permission request", () => {
     const opened = (
       chatId: string,

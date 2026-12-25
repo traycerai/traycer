@@ -18,7 +18,6 @@ import {
 } from "react";
 
 interface ReasoningSegmentProps {
-  findUnitId: string | null;
   markdown: string;
   isStreaming: boolean;
   durationMs: number | null;
@@ -29,9 +28,9 @@ interface ReasoningSegmentProps {
    * two scroll positions to reconcile. Set by the live activity window.
    *
    * Everything else is unchanged: the header row, the "Thinking" /
-   * "Thought for Xs" label, the collapse on completion, the find anchor. The
-   * window is a viewport onto exactly the rows the expanded group shows, not a
-   * different rendering of them.
+   * "Thought for Xs" label, the collapse on completion. The window is a
+   * viewport onto exactly the rows the expanded group shows, not a different
+   * rendering of them.
    */
   bodyBoundedByParent: boolean;
   /**
@@ -206,14 +205,12 @@ function useReasoningExpanded(
 }
 
 export function ReasoningSegment(props: ReasoningSegmentProps) {
-  const { findUnitId, markdown, isStreaming, durationMs, bodyBoundedByParent } =
-    props;
+  const { markdown, isStreaming, durationMs, bodyBoundedByParent } = props;
   const { headerless, initiallyExpanded } = props;
   // `expanded` shows the full trace. Not expanded means the streaming tail
   // preview while thinking, or the collapsed "Thought for Xs" line once done.
   const [expanded, setExpanded] = useReasoningExpanded(initiallyExpanded);
   // The block's own name for a right-click on it and for the editor's canvas.
-  // Per mount rather than per find unit: a headerless block has no unit.
   const regionInstanceId = useId();
   const { ref: regionRef } = useLayoutRegion({
     regionId: "thinking",
@@ -434,7 +431,6 @@ export function ReasoningSegment(props: ReasoningSegmentProps) {
     <div ref={regionRef} className="text-ui-sm text-muted-foreground">
       {headerless && !headerActionable ? null : (
         <ReasoningHeader
-          findUnitId={findUnitId}
           label={label}
           isStreaming={isStreaming}
           expanded={expanded}
@@ -452,7 +448,6 @@ export function ReasoningSegment(props: ReasoningSegmentProps) {
 }
 
 interface ReasoningHeaderProps {
-  readonly findUnitId: string | null;
   readonly label: string;
   readonly isStreaming: boolean;
   readonly expanded: boolean;
@@ -490,19 +485,12 @@ function hiddenHeaderActionLabel(
 }
 
 function ReasoningHeader(props: ReasoningHeaderProps) {
-  const { findUnitId, label, isStreaming, expanded, controlsId } = props;
+  const { label, isStreaming, expanded, controlsId } = props;
   const { visuallyHidden, promotes } = props;
   return (
     <button
       type="button"
       data-activity-row-trigger=""
-      // A visually hidden header is not a find anchor: the projection already
-      // skips the unit for it (`hidesSoleReasoningHeader`, shared), and a match
-      // painted onto an `sr-only` element would highlight nothing. Its text is
-      // in the index once, on the group summary that repeats it.
-      data-find-include={visuallyHidden ? undefined : "true"}
-      data-find-skip={visuallyHidden ? "" : undefined}
-      data-chat-find-unit={findUnitId ?? undefined}
       onClick={props.onToggle}
       onFocus={props.onFocus}
       onBlur={props.onBlur}

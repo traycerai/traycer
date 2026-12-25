@@ -15,6 +15,7 @@ import {
   interviewCopy,
   neutralToolCallCopy,
   noticeCopy,
+  outsideAnswerCopy,
   openApprovalCopy,
   personRecordCopy,
   steerSenderCopy,
@@ -380,6 +381,9 @@ function partCopy(
       // the turn's settled notice is on the same row.
       return anchorErrorCopy(block, model.routingSettledNoticeId !== null);
     case "text":
+      if (block.providerNotice === null && block.answersEvent !== undefined) {
+        return outsideAnswerCopy(block);
+      }
       // The settled routing card wins over the unchecked-command line.
       return (
         noticeCopy(

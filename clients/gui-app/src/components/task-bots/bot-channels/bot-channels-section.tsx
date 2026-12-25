@@ -28,6 +28,8 @@ import {
   slackHandleFieldHints,
   type SlackChannelSelection,
 } from "@/components/task-bots/bot-channels/slack-channel-model";
+import { BotListeningPanel } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
+import { useBotListening } from "@/components/task-bots/bot-channels/listening/use-bot-listening";
 import {
   inChatService,
   type BotChannelsForm,
@@ -634,6 +636,19 @@ function ChannelList(
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => form.setPanel(next));
   }
+  const slackState = form.slackApp.query.data?.state;
+  const listening = useBotListening({
+    bot: form.bot,
+    provider: "slack",
+    connected: slackState === undefined ? null : slackState === "connected",
+    disabled: props.disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
   function chatMenu(provider: BotChannelProvider): ChannelRowMenu {
     const expanded = panel === provider;
     return {
@@ -768,7 +783,7 @@ function ChannelList(
           slack={slack}
           state={slack.state}
           locked={removeLocked}
-          menu={null}
+          menu={listening.menu}
         />
       ),
     };
@@ -817,6 +832,9 @@ function ChannelList(
           title={<ChannelTitle provider={mentions.active.provider} />}
         />
       ) : null}
+      {listening.panel === null ? null : (
+        <BotListeningPanel {...listening.panel} />
+      )}
       {active === undefined ? null : (
         <ChannelSheet
           key={active.provider}

@@ -1,3 +1,4 @@
+import { nothingCanBeSent } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import {
   deferred,
   triggerInput,
@@ -6,7 +7,6 @@ import {
   STORED,
   dialogState,
   openDialogAtTab,
-  nothingCanBeSent,
   saveTriggersButton,
   setupDialogChannelsHooks,
   writesSettled,

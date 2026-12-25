@@ -71,6 +71,22 @@ describe("reading a bot's chat services", () => {
     });
   });
 
+  it("keeps a service that hears everything in a place without a name", () => {
+    const services = [{ ...SERVICE, everything: [""] }];
+
+    expect(
+      chatServicesResponseReaderSchema.parse({ bots: [{ ...BOT, services }] }),
+    ).toEqual({ bots: [{ ...BOT, services }] });
+  });
+
+  it("reads a name that is no string as no name, and keeps the others", () => {
+    const [bot] = chatServicesResponseReaderSchema.parse({
+      bots: [{ ...BOT, services: [{ ...SERVICE, everything: [7, "#eng"] }] }],
+    }).bots;
+
+    expect(bot.services).toEqual([{ ...SERVICE, everything: ["", "#eng"] }]);
+  });
+
   it("refuses a finishUrl that is not https", () => {
     const answer = {
       service: {

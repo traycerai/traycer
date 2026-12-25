@@ -14,6 +14,7 @@ import {
   type Ref,
 } from "react";
 import { useMutation } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
@@ -23,6 +24,7 @@ import {
   useBotVisibility,
   type BotVisibility,
 } from "@/components/task-bots/use-bot-privacy-control";
+import { LeaveBotSettingsContext } from "@/components/task-bots/bot-settings-leave";
 import { useChatSharingValue } from "@/components/epic-canvas/sidebar/chat-row-actions";
 import { isProjectOff } from "./bot-channels/mention-model";
 import {
@@ -1094,7 +1096,8 @@ function useSendBetweenPresses(ready: boolean, send: () => void): void {
   }, [ready]);
   useEffect(() => {
     let timer: number | undefined;
-    const press = (): void => {
+    const press = (event: MouseEvent): void => {
+      if (event.button !== 0) return;
       window.clearTimeout(timer);
       pressed.current = true;
     };
@@ -1108,10 +1111,14 @@ function useSendBetweenPresses(ready: boolean, send: () => void): void {
     };
     const listeners = new AbortController();
     const options = { capture: true, signal: listeners.signal };
-    for (const type of ["pointerdown", "mousedown"])
+    for (const type of ["pointerdown", "mousedown"] as const)
       window.addEventListener(type, press, options);
     for (const type of ["pointerup", "pointercancel", "mouseup", "click"])
       window.addEventListener(type, release, options);
+    // A system menu or another window can take the release for itself.
+    window.addEventListener("contextmenu", release, options);
+    // Not captured: a press blurs the field it leaves, which is no release.
+    window.addEventListener("blur", release, { signal: listeners.signal });
     return () => {
       listeners.abort();
       window.clearTimeout(timer);
@@ -1190,9 +1197,16 @@ interface Closing {
   readonly leaving: boolean;
   /** Where that write failed. */
   readonly failed: WindowTab | null;
+  /** What the person left for. It runs once the window has closed. */
+  readonly then: (() => void) | null;
 }
 
-const NOT_CLOSING: Closing = { asking: false, leaving: false, failed: null };
+const NOT_CLOSING: Closing = {
+  asking: false,
+  leaving: false,
+  failed: null,
+  then: null,
+};
 
 /**
  * Closing the window. It waits for a write under way, stays on the tab where
@@ -1215,25 +1229,37 @@ function useWindowClosing(input: {
     showTab(tab);
   };
   if (written && failed !== null) stay(failed);
-  else if (written && held) setClosing({ ...NOT_CLOSING, asking: true });
+  else if (written && held)
+    setClosing({ ...NOT_CLOSING, asking: true, then: closing.then });
   const landed = written && failed === null && !held;
-  const close = useEffectEvent(input.close);
+  const leave = (then: (() => void) | null): void => {
+    input.close();
+    then?.();
+  };
+  const leaveAfterWrite = useEffectEvent(() => leave(closing.then));
   useEffect(() => {
-    if (landed) close();
+    if (landed) leaveAfterWrite();
   }, [landed]);
   return {
     asking: closing.asking,
     stay,
-    request: (): void => {
+    request: (then: (() => void) | null): void => {
       // A second press does not wait for a slow answer.
       if (writing && !closing.leaving)
-        setClosing({ ...NOT_CLOSING, leaving: true });
-      else if (held) setClosing({ ...NOT_CLOSING, asking: true });
-      else input.close();
+        setClosing({ ...NOT_CLOSING, leaving: true, then });
+      else if (held) setClosing({ ...NOT_CLOSING, asking: true, then });
+      else leave(then);
     },
+    /** Leaves what is held behind. */
+    discard: (): void => leave(closing.then),
     /** Keeps the question open over the write that starts now. */
     leaveOnceWritten: (): void =>
-      setClosing({ asking: true, leaving: true, failed: null }),
+      setClosing((current) => ({
+        ...current,
+        asking: true,
+        leaving: true,
+        failed: null,
+      })),
     onFailed: (tab: WindowTab): void =>
       setClosing((current) =>
         current.leaving ? { ...current, failed: tab } : current,
@@ -1529,6 +1555,10 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     busy,
     take: slot.take,
     onFailed: (failed) => {
+      if (!settingsOpen(epicId, chat.id, props.opening)) {
+        toast.error(couldNotSave(failed));
+        return;
+      }
       // These two open their menu again, which draws on Channels.
       if (failed.includes(MENTION_NAME_FIELD) || failed.includes(HANDLE_FIELD))
         setTab("channels");
@@ -1572,7 +1602,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   const nameWanted = useRef(false);
   const requestClose = (): void => {
     if (connectors?.mentions.active) connectors.mentions.leave(() => {});
-    else closing.request();
+    else closing.request(null);
   };
   const saveAndClose = (): void => {
     // An unfinished trigger cannot be sent: its form says what it needs.
@@ -1662,7 +1692,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           saveDisabled={saveDisabled}
           saving={saving}
           onCancel={closing.cancel}
-          onDiscard={() => closeSettingsOf(epicId, chat.id, props.opening)}
+          onDiscard={closing.discard}
           onSave={saveAndClose}
         />
       ) : null}
@@ -1674,7 +1704,11 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       sheet={sheet}
       opener={props.opener}
       anchor={props.anchor}
-      form={form}
+      form={
+        <LeaveBotSettingsContext value={closing.request}>
+          {form}
+        </LeaveBotSettingsContext>
+      }
       onClose={requestClose}
     />
   );
@@ -1789,7 +1823,26 @@ function channelsFailure(
   const fields = failed.filter(
     (field) => field !== HANDLE_FIELD || slackRefusal === null,
   );
-  return fields.length === 0 ? null : `Couldn't save ${fields.join(", ")}.`;
+  return fields.length === 0 ? null : couldNotSave(fields);
+}
+
+function couldNotSave(fields: ReadonlyArray<string>): string {
+  return `Couldn't save ${fields.join(", ")}.`;
+}
+
+/** Whether this opening of the dialog is still the one on screen. */
+function settingsOpen(
+  taskId: string,
+  botChatId: string,
+  opening: number,
+): boolean {
+  const target = useBotSettingsDialogStore.getState().target;
+  return (
+    target !== null &&
+    target.taskId === taskId &&
+    target.botChatId === botChatId &&
+    target.opening === opening
+  );
 }
 
 /** A completed write may close only the dialog opening that sent it. */
@@ -1798,15 +1851,7 @@ function closeSettingsOf(
   botChatId: string,
   opening: number,
 ): void {
-  const target = useBotSettingsDialogStore.getState().target;
-  if (
-    target === null ||
-    target.taskId !== taskId ||
-    target.botChatId !== botChatId ||
-    target.opening !== opening
-  )
-    return;
-  closeBotSettings();
+  if (settingsOpen(taskId, botChatId, opening)) closeBotSettings();
 }
 
 /** The rename's entry among a Save's fields. */

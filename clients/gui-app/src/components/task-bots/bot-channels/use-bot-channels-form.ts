@@ -898,6 +898,8 @@ async function settleHandleRenameReadback(args: {
   const key = channelsKey(context);
   const { queryClient } = context;
   await refreshRead(context, key);
+  // A closed window has no reader left, and a refresh skips a read without one.
+  await queryClient.refetchQueries({ queryKey: key, type: "inactive" });
   const readback = connectedSlackRead(queryClient, key);
   if (handleRenameMatchesRead(queryClient, key, installKey, handle)) {
     context.update((current) => ({
