@@ -210,6 +210,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useRemoteSessionPollReadiness: () => false,
+  isListedHostOffline: () => false,
   useHostReachability: (hostId: string) => {
     return { status: "reachable" as const, hostLabel: hostId };
   },

@@ -52,10 +52,16 @@ export interface PublishedCloudChatHistoryInfo {
   readonly chatKind?: ChatKind | undefined;
   readonly threadOf?: string | undefined;
   readonly oldHistory?: ChatOldHistory | undefined;
+  /** The full transcript was on screen before the cloud stated any of this. */
+  readonly drawnBefore?: boolean | undefined;
   readonly restartRead?: (() => void) | undefined;
 }
 
-/** Cloud copy metadata provided by `ChatTileSessionView` for published copies. */
+/**
+ * What the cloud states of the chat `ChatTileSessionView` draws, for a
+ * published copy and for a colleague's or a team's live chat with no record in
+ * the task.
+ */
 export const PublishedCloudChatHistoryContext =
   createContext<PublishedCloudChatHistoryInfo | null>(null);
 

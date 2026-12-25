@@ -359,9 +359,10 @@ export function useHistorySelection(
     () => interruptSelectAll,
     [interruptSelectAll, localContextMatchKey],
   );
-  // A fetch that starts for the same request (a refetch of the first page,
-  // the search contexts or PR activity) can change what the walk is
-  // collecting, so it cancels the walk. The one exemption is the run where
+  // A fetch the person is waiting for (their own refresh, the search contexts
+  // or PR activity) can change what the walk is collecting, so it cancels the
+  // walk. The list's own re-read does not count as one: the walk collects the
+  // pages as they stand when it ends. The one exemption is the run where
   // the sort itself just changed: a re-sort keeps the matching set, and any
   // fetch it starts is for the re-sorted request.
   const sortRef = useRef(sort);

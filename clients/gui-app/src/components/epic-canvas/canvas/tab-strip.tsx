@@ -1775,7 +1775,7 @@ function renderFixedTabIcon(
       return <ChatDraftMark draftId={tab.id} />;
     case "chat-opening":
       // The mark its chat's own tab will wear.
-      return <BotMascot chatId={tab.id} appearance={null} />;
+      return <BotMascot chatId={tab.id} appearance={null} taskId={null} />;
     case "blank":
       return <FilePlus className="size-3.5 shrink-0 text-muted-foreground" />;
     case "managed-command-output":

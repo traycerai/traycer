@@ -136,7 +136,9 @@ function seedSharedEntry(rows: readonly SharedRow[]): void {
       adoptLandingDraft(row.id, OWNER_HOST_ID);
       const saved = rowOf(row.id);
       if (saved === undefined) throw new Error(`${row.id} was not created`);
-      landingDraftRememberSynced(row.id, 1, saved.generation, OWNER_HOST_ID);
+      landingDraftRememberSynced(row.id, 1, saved.generation, {
+        ownerHostId: OWNER_HOST_ID,
+      });
     }
     if (row.closed === true) store.closeDraft(row.id);
   }
