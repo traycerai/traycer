@@ -482,6 +482,38 @@ describe("what a bot received from PagerDuty", () => {
     ]);
   });
 
+  it("says of missed incidents how many are still open, and of one alone what it was", async () => {
+    const several = { title: "2 incidents", level: null, place: null };
+    const { list } = await openReceived({
+      "": {
+        received: [
+          event({ deliveryId: "delivery-1", missed: { count: 1, open: 1 } }),
+          event({
+            ...several,
+            deliveryId: "delivery-2",
+            missed: { count: 2, open: 1 },
+          }),
+          event({
+            ...several,
+            deliveryId: "delivery-3",
+            missed: { count: 2, open: 0 },
+          }),
+        ],
+        next: null,
+      },
+    });
+
+    expect(
+      within(list)
+        .getAllByText(/^Missed/u)
+        .map((line) => line.textContent),
+    ).toEqual([
+      "Missed · High · checkout-api",
+      "Missed · 1 still open",
+      "Missed · all resolved",
+    ]);
+  });
+
   it("keeps paging when cleared incidents leave an empty page with a next cursor", async () => {
     const clearedPages = {
       "": { received: [], next: "cursor-cleared" },

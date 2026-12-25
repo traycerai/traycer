@@ -121,6 +121,53 @@ export const externalMessageNoteSchema = lazySchema(() =>
 export type ExternalMessageNote = z.infer<typeof externalMessageNoteSchema>;
 
 /**
+ * Something that already happened in a service: an incident of the last days.
+ * The title is plain text somebody outside wrote. `at` is epoch milliseconds;
+ * `level` is in words, "High".
+ */
+export const pastEventSchema = lazySchema(() =>
+  z.object({
+    id: outsideIdSchema,
+    title: outsideTextSchema,
+    at: z.number(),
+    level: outsideTextSchema.nullable(),
+    place: outsideTextSchema.nullable(),
+    url: httpsUrl,
+  }),
+);
+export type PastEvent = z.infer<typeof pastEventSchema>;
+
+/**
+ * An event that came in while the bot's computer was off. `resolvedAt` is null
+ * while it still needs someone.
+ */
+export const waitedEventSchema = lazySchema(() =>
+  pastEventSchema
+    .omit({ level: true })
+    .extend({ resolvedAt: z.number().nullable() }),
+);
+export type WaitedEvent = z.infer<typeof waitedEventSchema>;
+
+/** The most incidents one message lists; the service holds the rest. */
+export const LISTED_INCIDENTS_MAX = 100;
+
+/**
+ * One incident of a message that stands for several. `state` is how it stood
+ * when the bot was told; its `at` is when it was resolved, null where the
+ * service didn't say or it is still open.
+ */
+export const listedIncidentSchema = lazySchema(() =>
+  pastEventSchema.extend({
+    /** What people call it, "#4211". */
+    reference: outsideTextSchema.nullable(),
+    /** "P1". */
+    priority: outsideTextSchema.nullable(),
+    state: z.object({ resolved: z.boolean(), at: z.number().nullable() }),
+  }),
+);
+export type ListedIncident = z.infer<typeof listedIncidentSchema>;
+
+/**
  * An event a trigger brought: an issue, an alert. Title and facts are plain
  * text, never Markdown: whoever can raise an error in the customer's product
  * writes them. `batch` counts the events of one message that stands for
@@ -128,7 +175,8 @@ export type ExternalMessageNote = z.infer<typeof externalMessageNoteSchema>;
  * bot's computer was off, between these two times. `offAt` is null where nobody
  * knows since when. `state`: what the service has told since without a message
  * of its own, an incident resolved or reopened, at the service's own time.
- * Absent: nothing.
+ * Absent: nothing. `incidents`: those a message with a `batch` stands for, the
+ * ones still open first. Absent where only the message's text names them.
  */
 export const externalMessageEventSchema = lazySchema(() =>
   z.object({
@@ -157,6 +205,12 @@ export const externalMessageEventSchema = lazySchema(() =>
       .catch(undefined),
     state: z
       .object({ resolved: z.boolean(), at: z.number() })
+      .optional()
+      .catch(undefined),
+    incidents: z
+      .array(listedIncidentSchema)
+      .min(1)
+      .max(LISTED_INCIDENTS_MAX)
       .optional()
       .catch(undefined),
   }),
@@ -213,34 +267,6 @@ export const connectorReceiverSchema = lazySchema(() =>
   z.object({ chatId: outsideIdSchema, name: outsideName }),
 );
 export type ConnectorReceiver = z.infer<typeof connectorReceiverSchema>;
-
-/**
- * Something that already happened in a service: an incident of the last days.
- * The title is plain text somebody outside wrote. `at` is epoch milliseconds;
- * `level` is in words, "High".
- */
-export const pastEventSchema = lazySchema(() =>
-  z.object({
-    id: outsideIdSchema,
-    title: outsideTextSchema,
-    at: z.number(),
-    level: outsideTextSchema.nullable(),
-    place: outsideTextSchema.nullable(),
-    url: httpsUrl,
-  }),
-);
-export type PastEvent = z.infer<typeof pastEventSchema>;
-
-/**
- * An event that came in while the bot's computer was off. `resolvedAt` is null
- * while it still needs someone.
- */
-export const waitedEventSchema = lazySchema(() =>
-  pastEventSchema
-    .omit({ level: true })
-    .extend({ resolvedAt: z.number().nullable() }),
-);
-export type WaitedEvent = z.infer<typeof waitedEventSchema>;
 
 /** A past event a person has their bot try (`triedEventOf`). */
 export const triedEventSchema = lazySchema(() =>

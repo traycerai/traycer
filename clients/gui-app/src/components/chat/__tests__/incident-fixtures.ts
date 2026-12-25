@@ -1,3 +1,4 @@
+import type { ListedIncident } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ExternalEvent } from "@/components/chat/external-sender-label";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
@@ -30,6 +31,60 @@ export function incidentMessage(
       late: false,
       occurredAt: at,
       event,
+    },
+  };
+}
+
+/** "Incident 28" of payments, that began at `at` and was resolved then, or is open. */
+export function listedIncident(
+  number: number,
+  at: number,
+  resolvedAt: number | null,
+): ListedIncident {
+  return {
+    id: `Q${String(number)}`,
+    title: `Incident ${String(number)}`,
+    at,
+    level: "High",
+    place: "payments",
+    url: `https://acme.pagerduty.com/incidents/Q${String(number)}`,
+    reference: `#${String(number)}`,
+    priority: null,
+    state: { resolved: resolvedAt !== null, at: resolvedAt },
+  };
+}
+
+/** What the bot reads of the incidents below, and nobody else. */
+export const MISSED_TEXT =
+  "Stands for incidents that could not reach you earlier.";
+
+/** The message a computer sends at `at` for `count` incidents it couldn't tell in time. */
+export function missedMessage(
+  index: number,
+  at: number,
+  incidents: ReadonlyArray<ListedIncident>,
+  count: number,
+): ChatMessage {
+  const times = incidents.map((incident) => incident.at);
+  return {
+    ...incidentMessage(index, at, {
+      title: `${String(count)} incidents`,
+      url: null,
+      reference: null,
+      facts: [],
+      triggers: [],
+      batch: {
+        count,
+        firstAt: Math.min(...times),
+        lastAt: Math.max(...times),
+      },
+      incidents: [...incidents],
+    }),
+    structuredContent: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: MISSED_TEXT }] },
+      ],
     },
   };
 }

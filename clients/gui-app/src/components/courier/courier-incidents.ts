@@ -8,6 +8,10 @@ import {
   userMessageShownSentAt,
   type ExternalEvent,
 } from "@/components/chat/external-sender-label";
+import {
+  moreIncidents,
+  SHOWN_INCIDENTS,
+} from "@/components/chat/incident-words";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { courierLocalDay } from "@/components/courier/courier-transcript-projection";
 import { hasRenderableMessageTime } from "@/lib/relative-time";
@@ -42,8 +46,6 @@ export interface IncidentNews {
   readonly resolved: boolean;
 }
 
-/** How many incidents the card names. One more than these makes it one card. */
-const SHOWN_INCIDENTS = 3;
 /** A longer pause than this between two incidents starts a new card. */
 const LONGEST_PAUSE_MS = 10 * 60 * 1000;
 /** How a computer words `incident.triggered` and `incident.resolved`. */
@@ -70,6 +72,16 @@ export function incidentNewsOf(row: ChatMessage): ReadonlyArray<IncidentNews> {
   const card = courierIncidentsOf(row);
   if (card !== null) return card.news;
   if (row.externalMessage?.sender.provider !== "pagerduty") return [];
+  const missed = row.externalMessage.event?.incidents;
+  if (missed !== undefined) {
+    // As they stood when the bot was told, not when they began.
+    const told = row.sentAt ?? row.createdAt;
+    return missed.map(({ id, url, reference, state }) => ({
+      incident: url ?? reference ?? id,
+      at: state.at ?? told,
+      resolved: state.resolved,
+    }));
+  }
   const at = userMessageShownSentAt(row);
   const event = drawnExternalEvent(row);
   if (event === null) return [{ incident: row.id, at, resolved: false }];
@@ -161,7 +173,10 @@ function rowOf(run: ReadonlyArray<ChatMessage>): ChatMessage {
   const row = { ...first, segments: [...first.segments] };
   cards.set(row, {
     shown: run.slice(0, SHOWN_INCIDENTS).flatMap(incidentOf),
-    more: moreLine(run.slice(SHOWN_INCIDENTS)),
+    more: moreIncidents(
+      run.slice(SHOWN_INCIDENTS).map(userMessageShownSentAt),
+      0,
+    ),
     service: oneServiceOf(run),
     messageIds: new Set(run.map((message) => message.id)),
     news: run.flatMap(incidentNewsOf),
@@ -197,13 +212,4 @@ function incidentOf(row: ChatMessage): CourierIncident[] {
       url: event.url,
     },
   ];
-}
-
-function moreLine(rest: ReadonlyArray<ChatMessage>): string {
-  const times = rest.map(userMessageShownSentAt);
-  const first = courierClockLabel(Math.min(...times));
-  const last = courierClockLabel(Math.max(...times));
-  const noun = rest.length === 1 ? "incident" : "incidents";
-  const span = first === last ? first : `${first} to ${last}`;
-  return `${String(rest.length)} more ${noun}, ${span}`;
 }

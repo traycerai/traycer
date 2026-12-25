@@ -72,6 +72,19 @@ export const EXTERNAL_MESSAGE = {
     batch: { count: 3, firstAt: 1000, lastAt: 2000 },
     waited: { computer: "Sam's Mac", offAt: 1000, onAt: 3000 },
     state: { resolved: true, at: 4000 },
+    incidents: [
+      {
+        id: "Q1T2OYMG6HVB6I",
+        title: "Payments webhook retries",
+        at: 1000,
+        level: "High",
+        place: "payments",
+        url: "https://acme.pagerduty.com/incidents/Q1T2OYMG6HVB6I",
+        reference: "#4211",
+        priority: "P1",
+        state: { resolved: true, at: 4000 },
+      },
+    ],
   },
   ended: true,
 } as const;
