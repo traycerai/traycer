@@ -740,10 +740,6 @@ export class RemoteNetworks {
     return this.sessions.has(candidate);
   }
 
-  isViaHomeSession(candidate: object): boolean {
-    return this.viaHomeSessions.has(candidate);
-  }
-
   mayBeSignedByHome(candidate: object, certificatePem: string): boolean {
     return (
       this.viaHomeSessions.get(candidate)?.mayHaveSigned(certificatePem) ??
@@ -1567,11 +1563,6 @@ export function remotePartitionProxyReady(
 
 export function isRemotePartitionSession(candidate: object): boolean {
   return active?.isRemoteSession(candidate) ?? false;
-}
-
-/** Whether every connection of this partition must leave from its home. */
-export function isViaHomePartitionSession(candidate: object): boolean {
-  return active?.isViaHomeSession(candidate) ?? false;
 }
 
 /**

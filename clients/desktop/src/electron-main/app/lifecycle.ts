@@ -57,10 +57,6 @@ export function trimUnusedChromiumFeatures(): void {
       ...BACKGROUND_TIMER_THROTTLES,
     ].join(","),
   );
-  // A page's `dns-prefetch` hints are looked up by this computer even in a
-  // partition that goes through a proxy, where the machine's own network has to
-  // carry every name. Chromium has no setting for one partition.
-  app.commandLine.appendSwitch("blink-settings", "dnsPrefetchingEnabled=false");
   // Cap Chromium's HTTP/code disk cache. Without a cap it grows to a
   // percentage of free disk; this app serves its bundle from a single
   // `app://` origin, so 256 MB is generous and bounds the footprint.

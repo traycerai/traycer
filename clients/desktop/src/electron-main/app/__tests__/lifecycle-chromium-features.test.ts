@@ -41,15 +41,4 @@ describe("trimUnusedChromiumFeatures", () => {
       ]),
     );
   });
-
-  it("turns off DNS prefetching, which would look up a proxied page's names on this computer", () => {
-    trimUnusedChromiumFeatures();
-
-    // A second `blink-settings` would replace the first.
-    expect(
-      commandLine.appendSwitch.mock.calls.filter(
-        ([name]) => name === "blink-settings",
-      ),
-    ).toEqual([["blink-settings", "dnsPrefetchingEnabled=false"]]);
-  });
 });
