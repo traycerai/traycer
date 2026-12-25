@@ -1,5 +1,5 @@
 import { useState, type ReactElement, type ReactNode } from "react";
-import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -180,7 +180,7 @@ const liveHostClientSpine = new HostClient<HostRpcRegistry>({
       },
       "host.usage.sandboxSummary": (request) => {
         sandboxSummaryCallCount.current += 1;
-        return taskSandboxUsageAnswer(request, {
+        return sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [],

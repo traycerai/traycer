@@ -7909,8 +7909,10 @@ level`, `Host log level` and the host's log tails described the selected host.
     alone.
     - **Models** is everything the bullets below describe.
     - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) leads with
-      "Sandbox charges", then lists the sandboxes of the account's one
-      `host.usage.sandboxSummary` read, largest charge first, ten at a time.
+      "Sandbox charges", which covers every sandbox charged in the period,
+      then lists them largest charge first. The list is read ten at a time
+      from `host.usage.sandboxSummary` (`useSandboxUsagePages`, which a task's
+      list uses too), and "Show more" reads the next page.
       A row's name selects that sandbox and draws its `ResourceCharts` under
       the list, with `HistoricalSandboxDetails` for a destroyed one. The
       owner-wide `host.usage.sandboxResources` read is kept for its roster,
