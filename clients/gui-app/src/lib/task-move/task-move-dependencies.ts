@@ -118,6 +118,8 @@ export interface TaskMoveSetupModel {
   readonly hasRows: boolean;
   /** Some row is not settled: anything but a link that keeps running. */
   readonly hasGaps: boolean;
+  /** Something the bots use has no row yet: the destination is still being read. */
+  readonly checking: boolean;
   readonly summaryLine: string | null;
   readonly slackWarningLine: string | null;
   readonly alreadyConfiguredSummary: string | null;
@@ -842,6 +844,9 @@ export function buildPreMoveSetup(input: {
     alreadyConfigured,
     hasRows: needsSetup || bindings.length > 0,
     hasGaps: needsSetup || !bindings.every(keepsRunning),
+    checking:
+      secretBotsByKey.size + mcpEntries.length >
+      secrets.length + mcpServers.length + alreadyConfigured.length,
     summaryLine,
     slackWarningLine,
     alreadyConfiguredSummary,

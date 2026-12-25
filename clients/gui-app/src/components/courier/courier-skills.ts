@@ -40,10 +40,19 @@ export function joinedSkillChanges(
 ): readonly CourierSkillChange[] | null {
   if (changes[0].environmentId !== more[0].environmentId) return null;
   const joined = [...changes, ...more];
-  return joined.filter(
-    ({ skillId }) =>
-      !madeAndRemoved(joined.filter((change) => change.skillId === skillId)),
+  // Only a removal that joins can leave a skill nobody saw. Every join builds
+  // the run again, so a long one must not look through all of it per skill.
+  const unseen = new Set(
+    more
+      .filter(({ operation }) => operation === "delete")
+      .map(({ skillId }) => skillId)
+      .filter((skillId) =>
+        madeAndRemoved(joined.filter((change) => change.skillId === skillId)),
+      ),
   );
+  return unseen.size === 0
+    ? joined
+    : joined.filter(({ skillId }) => !unseen.has(skillId));
 }
 
 function madeAndRemoved(ofSkill: readonly CourierSkillChange[]): boolean {

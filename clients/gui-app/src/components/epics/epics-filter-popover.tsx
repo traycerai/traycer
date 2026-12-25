@@ -2,13 +2,13 @@ import { FilterSection, FilterOption } from "./history-filter-section";
 import { OrganizationHistoryFilters } from "@/components/organization/organization-history-controls";
 import type { ReactNode } from "react";
 import { Layers, User, Users } from "lucide-react";
-import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { MatchModeToggle } from "@/components/home/toolbar/match-mode-toggle";
+import type { ListedTaskKind } from "@/lib/epics/listed-task-kind";
 import type {
   HistoryMatchMode,
   HistoryOwnershipScope,
@@ -76,7 +76,7 @@ const OWNERSHIP_OPTIONS: ReadonlyArray<{
 ];
 
 const TASK_KIND_OPTIONS: ReadonlyArray<{
-  readonly value: TaskKind;
+  readonly value: ListedTaskKind;
   readonly label: string;
 }> = [
   { value: "task", label: "Task" },

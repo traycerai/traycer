@@ -60,7 +60,6 @@ import {
   runSettingsFromDraftEcho,
 } from "@/lib/drafts/draft-write-codec";
 import { dropLeftMarkedSendsForDraft } from "@/lib/sandboxes/pending-sandbox-send";
-import { returnedSandboxFor } from "@/lib/sandboxes/returned-sandbox";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import {
   openEpicTabIntent,
@@ -78,14 +77,15 @@ import {
   useComposerDraftStore,
   type DraftState,
 } from "@/stores/composer/composer-draft-store";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   applyNewChatHostDelete,
   applyNewChatHostDocumentForOwner,
   findNewChatByDraftId,
+  newChatDocumentWorkspace,
   recordNewChatAuthoredEdit,
+  restoreNewChatFolders,
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
@@ -270,20 +270,14 @@ export function openNewChatDraftRow(
     openEpicTabIntent({ epicId: row.epicId, focus: undefined }),
     undefined,
   );
-  // A message given back on a sandbox opens unnamed, as its give-back does:
-  // the composer then stages that sandbox again, so Send goes there. Only
-  // for the account it was returned under: another's is never restored.
-  const returned = returnedSandboxFor(
-    useNewConversationModalStore.getState().draftPatchesByEpicId[row.epicId]
-      ?.returnedSandbox ?? null,
-    useAuthStore.getState().contextMetadata?.userId ?? null,
-  );
   useNewConversationModalOpenStore.getState().open({
     epicId: row.epicId,
     tabId,
     placement: null,
     parentId: null,
-    hostId: returned === null ? row.ownerHostId : null,
+    // `ownerHostId` keeps the draft's copy, which says nothing about where its
+    // bot goes: the draft's own host answers that, or the task's default.
+    hostId: null,
   });
   return true;
 }
@@ -454,6 +448,10 @@ function restoreLandingDraft(
     returnedSandbox: draft.returnedSandbox,
     // Undo restores the draft as it was, the machine it was opened for too.
     namedHostId: draft.namedHostId,
+    ...(draft.ruleHostId === undefined ? {} : { ruleHostId: draft.ruleHostId }),
+    ...(draft.keptWorkspace === undefined
+      ? {}
+      : { keptWorkspace: draft.keptWorkspace }),
     // And its marker: a New task comes back as one, so it stays on this
     // device.
     ...(draft.intro === undefined ? {} : { intro: draft.intro }),
@@ -560,15 +558,16 @@ function poolDraftMirrorHasPublishedContent(
   }
   if (!("settings" in mirror)) return true;
   const { workspace, portable } = row.poolDraft;
+  const held = newChatDocumentWorkspace(mirror);
   return (
     sameNullableChatRunSettings(
       mirror.settings,
       runSettingsFromDraftEcho(portable.runSettings, mirror.settings),
     ) &&
-    (mirror.workspace === workspace ||
-      (mirror.workspace !== null &&
+    (held === workspace ||
+      (held !== null &&
         workspace !== null &&
-        sameLandingDraftWorkspace(mirror.workspace, workspace)))
+        sameLandingDraftWorkspace(held, workspace)))
   );
 }
 
@@ -930,11 +929,7 @@ export function deleteNewChatDraftRow(
 /**
  * Put a deleted new-agent draft back. `setContent` mints a fresh identity (the
  * old entry is gone, receipts and all), and the remaining setters compare
- * before writing, so each one either restores its field or is a no-op. The
- * workspace goes back through `addResolvedFolders` with NO folders: merging
- * nothing onto the snapshot yields the snapshot, and the entry's own workspace
- * is null at that point, so the seed is written through verbatim - primary
- * folder included.
+ * before writing, so each one either restores its field or is a no-op.
  *
  * As for a chat row, a restore with no modal mounted is routed nowhere - the
  * collector skips an epic absent from `newChatBoundHostId` - so the write goes
@@ -951,11 +946,10 @@ function restoreNewChatDraft(
   const store = useNewConversationModalStore.getState();
   store.setContent(epicId, content);
   if (patch.settings !== null) store.setSettings(epicId, patch.settings);
-  if (patch.workspace !== null) {
-    store.addResolvedFolders(epicId, patch.workspace, []);
-  }
+  restoreNewChatFolders(epicId, patch);
   if (patch.selection !== null) store.setSelection(epicId, patch.selection);
   store.setReturnedSandbox(epicId, patch.returnedSandbox ?? null);
+  store.setPlacedHost(epicId, patch.placedHost ?? null);
   recordNewChatAuthoredEdit(epicId);
   if (ownerHostId === null) return;
   const place = draftPlace(ownerHostId, client);
@@ -977,7 +971,7 @@ function restoreNewChatDraft(
       content: after.content,
       selection: after.selection,
       runSettings: after.settings,
-      workspace: after.workspace,
+      workspace: newChatDocumentWorkspace(after),
       closed: false,
       // New-chat drafts live on the epic's host and are never forked.
       supersedes: null,

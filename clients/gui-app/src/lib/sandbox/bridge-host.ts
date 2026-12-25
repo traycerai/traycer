@@ -669,6 +669,11 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** Brings an element into view only if some of it is out of it. */
+  async keepElementInView(locator: CanvasElementLocator): Promise<void> {
+    await this.canvasRequest("keep-element-in-view", locator);
+  }
+
   /** Writes a source-inserted tid onto the live element, avoiding a reload. */
   stampTid(params: {
     readonly marker: number;

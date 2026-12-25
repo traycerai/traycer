@@ -50,6 +50,7 @@ import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-
 import type { SandboxConfigurationDefaults } from "@/lib/sandboxes/sandbox-stage-model";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import {
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -187,6 +188,7 @@ vi.mock("@/lib/host", () => {
   const directory = {
     knownHostIds: () => [],
     getLocalEntry: () => null,
+    getLocalHostId: () => null,
     refresh: harness.refreshCreateDirectory,
     findById: (hostId: string) =>
       harness.entry?.hostId === hostId ? harness.entry : null,
@@ -752,15 +754,17 @@ describe("PoolComposerActions", () => {
       scenario:
         "keeps a listed Personal pick pending past the default budget until the sandbox serves",
       readyAt: 120_001,
+      directoryReads: 60,
       timedOut: false,
     },
     {
       scenario:
         "ignores a late Personal lease after the extended Start deadline without another notice",
       readyAt: 185_001,
+      directoryReads: 61,
       timedOut: true,
     },
-  ])("$scenario", async ({ readyAt, timedOut }) => {
+  ])("$scenario", async ({ readyAt, directoryReads, timedOut }) => {
     vi.useFakeTimers();
     acceptCreate(185_000);
     authority.publishFleet([PERSONAL_SANDBOX], null);
@@ -783,8 +787,8 @@ describe("PoolComposerActions", () => {
 
     await advanceClock(readyAt);
     // This directory never lists the sandbox awake, so after the wake it is
-    // read again as often as that is tried.
-    expect(harness.refreshWakeDirectory).toHaveBeenCalledTimes(5);
+    // read again until the reads give up, 2 minutes on.
+    expect(harness.refreshWakeDirectory).toHaveBeenCalledTimes(directoryReads);
     expect(harness.place).not.toHaveBeenCalled();
     expect(start.matches(":disabled")).toBe(!timedOut);
     if (timedOut) {
@@ -1201,10 +1205,9 @@ describe("PoolComposerActions", () => {
     "preserves a %s New agent pin when a Personal start from a chat finishes",
     async (choice) => {
       const destination = newConversationSurfaceKey("chat-start");
+      const pin = newBotSurfaceKey("chat-start");
       const pick = (hostId: string) =>
-        useSurfaceHostSelectionStore
-          .getState()
-          .setSelection(destination, hostId);
+        useSurfaceHostSelectionStore.getState().setSelection(pin, hostId);
       if (choice === "repeated") pick(COMPETING_COMPUTER.hostId);
       harness.place.mockImplementation(pick);
       acceptCreate(undefined);
@@ -1227,12 +1230,70 @@ describe("PoolComposerActions", () => {
       });
 
       await waitFor(() => expect(button.matches(":disabled")).toBe(false));
-      expect(
-        useSurfaceHostSelectionStore.getState().selections[destination],
-      ).toBe(COMPETING_COMPUTER.hostId);
+      expect(useSurfaceHostSelectionStore.getState().selections[pin]).toBe(
+        COMPETING_COMPUTER.hostId,
+      );
       expect(harness.closeTransport).toHaveBeenCalledOnce();
     },
   );
+
+  it("offers no second start to another surface of the task while one runs, and still one to another task", async () => {
+    acceptCreate(undefined);
+    publishSandbox(sandboxHostEntry(NEW_HOST_ID, null));
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    render(
+      <RunnerHostProvider runnerHost={requireRunnerHost()}>
+        <QueryClientProvider client={queryClient}>
+          {[
+            ["chat-a", "epic-one"],
+            ["chat-b", "epic-one"],
+            ["other-task", "epic-two"],
+          ].map(([surfaceKey, epicId]) => (
+            <div key={surfaceKey} data-testid={surfaceKey}>
+              <PoolComposerActions
+                epicId={epicId}
+                surfaceKey={surfaceKey}
+                place={harness.place}
+                watchPlacement={null}
+                releaseNamedHostOnConnect={null}
+                afterSandboxReady={null}
+              />
+            </div>
+          ))}
+        </QueryClientProvider>
+      </RunnerHostProvider>,
+    );
+    const startIn = (surfaceKey: string) =>
+      within(screen.getByTestId(surfaceKey)).getByRole("button", {
+        name: "Start a sandbox",
+      });
+    expect(startIn("chat-b").matches(":disabled")).toBe(false);
+
+    await changeFixture(() => {
+      fireEvent.click(startIn("chat-a"));
+    });
+
+    await waitFor(() =>
+      expect(startIn("chat-b").matches(":disabled")).toBe(true),
+    );
+    fireEvent.click(startIn("chat-b"));
+    expect(harness.createSandbox).toHaveBeenCalledTimes(1);
+    expect(startIn("other-task").matches(":disabled")).toBe(false);
+
+    await waitFor(() =>
+      expect(harness.openTransport).toHaveBeenCalledWith(NEW_HOST_ID),
+    );
+    await changeFixture(() => {
+      authority.publishFleet([PERSONAL_SANDBOX], null);
+      authority.connectComputer(NEW_HOST_ID);
+    });
+    await waitFor(() => expect(harness.place).toHaveBeenCalledOnce());
+  });
 
   it("preserves a New agent sandbox picked while a chat start reloads the catalogue", async () => {
     const destination = newConversationSurfaceKey("chat-start");
@@ -1463,7 +1524,11 @@ describe("PoolComposerActions", () => {
     );
     await changeFixture(() => teamSandboxReady(false));
     await waitFor(() =>
-      expect(harness.place).toHaveBeenCalledExactlyOnceWith(NEW_HOST_ID),
+      expect(
+        useSurfaceHostSelectionStore.getState().selections[
+          newBotSurfaceKey(epicId)
+        ],
+      ).toBe(NEW_HOST_ID),
     );
 
     expect(harness.createSandbox).toHaveBeenCalledTimes(1);

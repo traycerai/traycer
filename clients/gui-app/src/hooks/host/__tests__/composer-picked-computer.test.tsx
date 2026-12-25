@@ -26,6 +26,14 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 
+vi.mock("@/lib/composer/new-bot-account-facts", async (importOriginal) =>
+  (await import("./new-task-host-seams")).newAccountFactsModule(
+    await importOriginal(),
+  ),
+);
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (await import("./new-task-host-seams")).newBotHostModule(),
+);
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
   subscribeBrowserTabId: () => () => {},
@@ -126,7 +134,7 @@ function startPage(row: HostScopeOption | null) {
         hosts: props.row === null ? [] : [props.row],
         active: true,
       });
-      return useComposerPlacement(null);
+      return useComposerPlacement(null, null);
     },
     { initialProps: { row } },
   );
@@ -136,7 +144,9 @@ function startPage(row: HostScopeOption | null) {
     createsOn: () => {
       const { pin, submitTarget } = view.result.current;
       expect(pin.readResolvedHostId()).toBe(submitTarget.resolvedHostId);
-      expect(readComposerHostIdSnapshot()).toBe(submitTarget.resolvedHostId);
+      expect(readComposerHostIdSnapshot(null)).toBe(
+        submitTarget.resolvedHostId,
+      );
       const placement = resolveLandingPlacement(submitTarget);
       return placement.kind === "ready" ? placement.hostId : "refused";
     },

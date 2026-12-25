@@ -14,6 +14,7 @@
  */
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { useTracyStrip } from "./use-tracy-entry";
 
 interface TabStripSkeletonProps {
   readonly count: number;
@@ -27,6 +28,8 @@ export function TabStripSkeleton({
   count,
   reserveHome,
 }: TabStripSkeletonProps) {
+  // Tracy's slot is reserved as Home's is.
+  const reserveTracy = useTracyStrip().entry !== null;
   return (
     <div
       data-testid="tab-strip-skeleton"
@@ -41,6 +44,12 @@ export function TabStripSkeleton({
         <Skeleton
           data-testid="tab-strip-skeleton-home"
           className="h-7 w-11 shrink-0 rounded-md [-webkit-app-region:no-drag]"
+        />
+      ) : null}
+      {reserveTracy ? (
+        <Skeleton
+          data-testid="tab-strip-skeleton-tracy"
+          className="h-7 w-24 max-md:w-8 shrink-0 rounded-md [-webkit-app-region:no-drag]"
         />
       ) : null}
       {Array.from({ length: count }, (_, index) => (

@@ -86,6 +86,7 @@ import {
 import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
   describeBlockedChatWrites,
@@ -820,11 +821,13 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
     selectPrScopeHasItems(canvasHostId, epicId),
   );
   const visibilityOverrideById = usePanelVisibilityOverrides();
+  const assistantTask = useIsAssistantTask(epicId);
   const { localHostRunsSimulators, hasSimulatorRecords } =
     useSimulatorPanelAvailability();
   const availabilityContext = useMemo<LeftPanelAvailabilityContext>(
     () =>
       retainDisplayedPrPanel(rail, activePanelId, {
+        assistantTask,
         commentsPanelRevealed,
         hasActiveCommentableArtifact,
         hasPullRequests,
@@ -835,6 +838,7 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
     [
       rail,
       activePanelId,
+      assistantTask,
       commentsPanelRevealed,
       hasActiveCommentableArtifact,
       hasPullRequests,
@@ -886,11 +890,13 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
     selectPrScopeHasItems(canvasHostId, epicId),
   );
   const visibilityOverrideById = usePanelVisibilityOverrides();
+  const assistantTask = useIsAssistantTask(epicId);
   const { localHostRunsSimulators, hasSimulatorRecords } =
     useSimulatorPanelAvailability();
   const availabilityContext = useMemo<LeftPanelAvailabilityContext>(
     () =>
       retainDisplayedPrPanel(rail, activePanelId, {
+        assistantTask,
         commentsPanelRevealed,
         hasActiveCommentableArtifact: false,
         hasPullRequests,
@@ -901,6 +907,7 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
     [
       rail,
       activePanelId,
+      assistantTask,
       commentsPanelRevealed,
       hasPullRequests,
       localHostRunsSimulators,

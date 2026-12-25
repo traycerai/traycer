@@ -1,14 +1,14 @@
-import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { negotiatedOrganizationHistorySupportsV14 } from "@/lib/cloud-epic-tasks-query/environment-filter-admission";
 import { negotiatedOrganizationHistorySupportsTaskKinds } from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
+import type { ListedTaskKind } from "@/lib/epics/listed-task-kind";
 import type {
   HistorySearchPatch,
   HistorySearchState,
 } from "@/lib/history-search";
 import { useOptionalHostClient } from "@/lib/host";
 
-export type HistoryKind = "all" | TaskKind;
+export type HistoryKind = "all" | ListedTaskKind;
 
 export interface HistoryKindView {
   readonly value: HistoryKind;

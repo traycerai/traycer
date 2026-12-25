@@ -5,6 +5,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  screen,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +24,7 @@ import {
   type ChatFindUnit,
 } from "@/components/chat/chat-find";
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
+import { ChatMessage } from "@/components/chat/chat-message";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -43,6 +45,19 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
   onLandingImagesDeleted: vi.fn(),
   sessionObjectUrl: () => null,
   getImageBytes: () => Promise.resolve(undefined),
+}));
+
+// A plan card mounts its closed dialog, which needs a theme and a host.
+vi.mock("@/providers/use-resolved-theme", () => ({
+  useResolvedTheme: () => "light",
+}));
+
+vi.mock("@/hooks/agent/use-agent-plan-query", () => ({
+  useAgentPlanQuery: () => ({
+    data: undefined,
+    isError: false,
+    isFetching: false,
+  }),
 }));
 
 const TILE_INSTANCE_ID = "drawn-units-tile";
@@ -326,6 +341,20 @@ describe("a segment's words, counted and drawn", () => {
     },
   );
 
+  it.each([
+    { name: "a started background command", segment: STARTED_COMMAND },
+    { name: "a restarted background command", segment: RESTARTED_COMMAND },
+  ])("agree on the name of $name, without the app's words", ({ segment }) => {
+    const message = assistant(segment);
+    drawAssistant(message);
+
+    const unitId = chatFindSegmentUnitId(segment.id);
+    expectUnit(message, unitId, "deploy watcher");
+    for (const fixed of ["Monitor", "Restarted"]) {
+      expect(drawnTextMatches(drawnUnit(unitId), fixed, false)).toHaveLength(0);
+    }
+  });
+
   it("agree on a skill card's name", () => {
     const message = assistant({
       ...sendTool("skill-1", ""),
@@ -371,6 +400,145 @@ describe("a segment's words, counted and drawn", () => {
       expect(drawnTextMatches(drawnUnit(unitId), folded, false)).toHaveLength(
         0,
       );
+    }
+  });
+});
+
+/** How often `words` are lit: find lights only inside a unit's element. */
+function litInUnits(words: string): number {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>("[data-chat-find-unit]"),
+  ).reduce(
+    (total, unit) => total + drawnTextMatches(unit, words, false).length,
+    0,
+  );
+}
+
+describe("the app's own words", () => {
+  it("lights none of them", () => {
+    const thought: MessageSegment = {
+      id: "thought-1",
+      kind: "reasoning",
+      markdown: "body",
+      isStreaming: false,
+      durationMs: 6000,
+    };
+    const message: ChatMessageModel = {
+      ...makeMessage(2, "assistant"),
+      segments: [
+        thought,
+        {
+          id: "command-1",
+          kind: "command",
+          command: "echo hi",
+          cwd: null,
+          exitCode: 0,
+          isStreaming: false,
+          endState: null,
+          stopped: false,
+          progress: null,
+          startedAt: 0,
+          backgroundTask: null,
+          parentId: null,
+        },
+        { id: "text-1", kind: "text", markdown: "Done.", isStreaming: false },
+        { ...thought, id: "thinking-1", isStreaming: true, durationMs: null },
+        {
+          id: "changes-1",
+          kind: "file_change_group",
+          files: [],
+          artifacts: [],
+          checkpointManifest: null,
+          hasLaterOverlappingChanges: false,
+        },
+        {
+          ...sendTool("grep-1", ""),
+          agentMessageSend: null,
+          toolName: "Grep",
+          inputSummary: "needle",
+          status: "errored",
+          error: "boom",
+        },
+        {
+          id: "plan-1",
+          kind: "plan",
+          planId: "plan-1",
+          planStatus: "approved",
+          harnessId: "codex",
+          source: {
+            harnessId: "codex",
+            sessionId: null,
+            turnId: null,
+            kind: "structured",
+          },
+          title: "Refactor the search index",
+          summary: null,
+          markdownPreview: "",
+          fullContentRef: null,
+          steps: [],
+          actions: [],
+          approvalId: null,
+          supersededByPlanId: null,
+          isStreaming: false,
+          contentIdentity: "identity-1",
+        },
+        {
+          id: "todo-1",
+          kind: "todo",
+          items: [
+            {
+              id: "t1",
+              status: "completed",
+              text: "Wire the adapter",
+              priority: null,
+              activeForm: null,
+            },
+          ],
+        },
+      ],
+    };
+    drawAssistant(message);
+    draw(
+      <ChatMessage
+        message={{
+          ...makeMessage(3, "system"),
+          content: "",
+          segments: [
+            {
+              id: "imported-1",
+              kind: "imported-chat-marker",
+              sourceProvider: "claude",
+              importedAt: 1700000000000,
+              sourceCwd: "/repo/work",
+            },
+          ],
+        }}
+        actions={null}
+        backgroundToolBlockIds={new Set<string>()}
+        nextStepActions={null}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Thought for 6s, ran 1 command" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Searched 1 place" }));
+    // The steps inside the groups are lit, so the words below could be.
+    expect(litInUnits("echo hi")).toBe(1);
+    expect(litInUnits("needle")).toBe(1);
+
+    for (const words of [
+      "ran 1 command",
+      "Thought for 6s",
+      "Thinking",
+      "Changes",
+      "Imported from Claude Code",
+      "error",
+      "Approved",
+      "1 of 1 Done",
+    ]) {
+      // On screen: most are a button's label, which the matcher itself skips.
+      expect(document.body.textContent).toContain(words);
+      expect({ words, lit: litInUnits(words) }).toEqual({ words, lit: 0 });
     }
   });
 });

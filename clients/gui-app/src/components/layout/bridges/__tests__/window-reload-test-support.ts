@@ -8,6 +8,7 @@ import {
   holdOpeningText,
   recordOpeningSend,
 } from "@/stores/sandboxes/opening-send-store";
+import { createStore, type StoreApi } from "zustand";
 
 export interface FakeReloadMenu {
   handler: ((payload: DesktopMenuCommandPayload) => void) | null;
@@ -75,6 +76,7 @@ export function buildDirtyHandle(epicId: string): OpenEpicStoreHandle {
     writeCommands: [],
     hostTransportStatus: "open",
     snapshotMeta: null,
+    chatRecordListAnswerSequence: createStore<number>(() => 0),
     discardUnsyncedEdits: () => undefined,
   };
   return buildHandle(epicId, state, () => () => undefined);
@@ -90,6 +92,7 @@ export function buildMutableDirtyHandle(epicId: string): {
     writeCommands: [],
     hostTransportStatus: "open",
     snapshotMeta: null,
+    chatRecordListAnswerSequence: createStore<number>(() => 0),
     discardUnsyncedEdits: () => undefined,
   };
   const listeners = new Set<() => void>();
@@ -113,6 +116,7 @@ interface DirtyHandleState {
   readonly writeCommands: unknown[];
   readonly hostTransportStatus: "open";
   readonly snapshotMeta: null;
+  readonly chatRecordListAnswerSequence: StoreApi<number>;
   readonly discardUnsyncedEdits: () => undefined;
 }
 

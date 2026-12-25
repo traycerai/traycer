@@ -378,6 +378,25 @@ describe("secretCardView: an environment that gives its secrets to its computers
     ).toEqual(CREATE);
   });
 
+  const RELEASED: SecretCardView = {
+    ...KEEP_OR_REPLACE,
+    lines: [
+      SAVED_LINE,
+      "Anyone who can run work on one of its computers can read it.",
+    ],
+  };
+
+  it("says for a key saved in Personal that programs on your computers can read it", () => {
+    const place = {
+      ...computer("may", [ordinaryKey({ computerRelease: "released" })]),
+      environment: PERSONAL,
+    };
+    expect(viewOf(place, true).lines).toEqual([
+      `${NAME} is already saved in Personal.`,
+      "Programs on your computers can read it.",
+    ]);
+  });
+
   const askAgain = "The agent can ask under another name.";
   it.each<{
     readonly row: string;
@@ -391,12 +410,12 @@ describe("secretCardView: an environment that gives its secrets to its computers
         heldBy: [],
         destinationPatterns: ["api.example.com"],
       }),
-      view: KEEP_OR_REPLACE,
+      view: RELEASED,
     },
     {
       row: "a key for fixed sites that computers get",
       holding: fixedKey({ computerRelease: "released" }),
-      view: KEEP_OR_REPLACE,
+      view: RELEASED,
     },
     {
       row: "a login saved in parts",
@@ -474,6 +493,6 @@ describe("secretCardView: an environment that gives its secrets to its computers
         computer("refused", [ordinaryKey({ computerRelease: "released" })]),
         true,
       ),
-    ).toEqual(KEEP_ONLY);
+    ).toEqual({ ...RELEASED, save: null });
   });
 });

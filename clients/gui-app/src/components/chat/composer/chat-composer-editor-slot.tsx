@@ -7,12 +7,14 @@ import { isMac, modLabel } from "@/lib/keybindings/platform";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import { useIsComposerNarrow } from "@/components/home/composer/composer-narrow-hooks";
 import { useCourierNarrowPlaceholder } from "@/components/courier/use-courier-chat";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 import {
   CHAT_EDITOR_CLASS,
   CHAT_PLACEHOLDER,
+  FOLDERLESS_CHAT_PLACEHOLDER,
   NARROW_CHAT_PLACEHOLDER,
 } from "./composer-frame";
 import {
@@ -34,6 +36,7 @@ const NARROW_STEER_HINT_PLACEHOLDER = `${modLabel()}+Enter to steer`;
 const NOOP = (): void => undefined;
 interface ChatComposerEditorSlotProps {
   readonly ref: Ref<ComposerPromptEditorHandle>;
+  readonly epicId: string;
   readonly chatId: string;
   readonly pickerStore: ComposerPickerStore;
   readonly initialContent: JsonContent;
@@ -81,6 +84,7 @@ interface ChatComposerEditorSlotProps {
 export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
   const {
     ref,
+    epicId,
     chatId,
     pickerStore,
     initialContent,
@@ -107,11 +111,14 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
   // A narrow box in a bot's chat or a thread names where the message goes,
   // so two panes side by side do not read alike.
   const courierNarrowPlaceholder = useCourierNarrowPlaceholder(chatId);
+  const widePlaceholder = useIsAssistantTask(epicId)
+    ? FOLDERLESS_CHAT_PLACEHOLDER
+    : CHAT_PLACEHOLDER;
   const basePlaceholder =
     introPlaceholder ??
     (isNarrow
       ? (courierNarrowPlaceholder ?? NARROW_CHAT_PLACEHOLDER)
-      : CHAT_PLACEHOLDER);
+      : widePlaceholder);
   // A phone held in the hand, the installed app's or a browser's, has no
   // keyboard to name; a narrow window with a mouse still has one.
   const phoneLayout = useIsMobileViewport();
