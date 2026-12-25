@@ -124,7 +124,14 @@ function setup(response: SandboxListResponse) {
   );
   const rendered = renderHook(
     () => {
-      const live = useLiveChatSandboxState("epic", "chat", HOST, true);
+      const live = useLiveChatSandboxState({
+        epicId: "epic",
+        chatId: "chat",
+        hostId: HOST,
+        ownerReachable: true,
+        hostCopy: "none",
+        arrival: null,
+      });
       return {
         ...live,
         view: resolveChatSandbox(live.state, {

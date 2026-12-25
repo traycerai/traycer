@@ -8,7 +8,7 @@ import type { ChatStateLine } from "./chat-state-line";
 /**
  * The resolver's slot line with its actions, for the composer's place and the
  * body before the transcript; `null` for a footer line or none. `endActions`
- * rides with a destroyed sandbox's line; a failed one uses its row's actions.
+ * rides with a destroyed or failed sandbox's line, beside a failed one's own.
  */
 export function chatSandboxStateLine(
   line: ChatSandboxLine | null,
@@ -34,7 +34,12 @@ export function chatSandboxStateLine(
     case "failed":
       return {
         ...description,
-        actions: <SandboxFailedChatActions summary={state.sandbox} />,
+        actions: (
+          <>
+            <SandboxFailedChatActions summary={state.sandbox} />
+            {endActions}
+          </>
+        ),
       };
     default:
       return { ...description, actions: null };

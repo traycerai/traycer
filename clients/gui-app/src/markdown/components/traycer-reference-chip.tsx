@@ -186,7 +186,10 @@ function ReferenceChipButton(props: {
           drag !== null && drag.isDragging && "cursor-grabbing opacity-60",
         )}
       >
-        <span className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground">
+        <span
+          aria-hidden
+          className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground"
+        >
           {props.icon}
         </span>
         <span className="truncate">{props.children}</span>

@@ -57,6 +57,7 @@ import {
   restoreHeaderLayout,
   type HeaderLayoutRecovery,
 } from "@/lib/tab-recovery/header-layout";
+import { dropStartupKeys } from "@/lib/composer/startup-keys";
 import { isStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -87,7 +88,7 @@ type DesktopTabsPersistenceBridge = Pick<
   "perWindowState"
 >;
 
-interface DesktopTabsHydration {
+export interface DesktopTabsHydration {
   readonly route: string;
   readonly revision: number;
 }
@@ -301,6 +302,7 @@ export function desktopPendingLandingStartAdmission(): number | null {
     : null;
 }
 export function noteDesktopStartupNavigation(): void {
+  dropStartupKeys();
   startupNavigation = true;
   startupNavigationId += 1;
   const auth = useAuthStore.getState();

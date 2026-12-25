@@ -259,8 +259,9 @@ describe("the words around a message, counted and drawn", () => {
 
     const unitId = chatFindAnnotationsUnitId(message.id);
     const counted = countedUnits(message).get(unitId) ?? "";
-    expect(findTextMatches(counted, "it pop", false)).toHaveLength(
-      drawnTextMatches(drawnUnit(unitId), "it pop", false).length,
+    expect(findTextMatches(counted, "it pop", false)).toHaveLength(1);
+    expect(drawnTextMatches(drawnUnit(unitId), "it pop", false)).toHaveLength(
+      1,
     );
   });
 
