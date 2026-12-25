@@ -1,5 +1,5 @@
 import { act, screen, within } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
@@ -323,7 +323,7 @@ describe("WebhookCardLive, the webhook itself", () => {
     const delivered: ConnectorWebhook = {
       ...after,
       changed: null,
-      lastDelivered: new Date(changedAt + 1_000).toISOString(),
+      lastDelivered: new Date(changedAt + 3_000).toISOString(),
     };
     await read(delivered);
     expect(toPress()).toEqual([]);
@@ -334,6 +334,83 @@ describe("WebhookCardLive, the webhook itself", () => {
       changed: { what: "key", at: new Date().toISOString() },
     });
     expect(toPress()).toEqual([]);
+  });
+
+  it.each([
+    { seconds: 1, offered: ["key"] },
+    { seconds: 3, offered: [] },
+  ])(
+    "offers $offered after a request $seconds s after the new key",
+    async ({ seconds, offered }) => {
+      const { before, after, changedAt } = keyReplacement();
+      await mountAdded(before);
+      offerKey(after);
+
+      await read({
+        ...after,
+        lastDelivered: new Date(changedAt + seconds * 1_000).toISOString(),
+      });
+
+      expect(toPress()).toEqual(offered);
+    },
+  );
+
+  /** The card's Key window, opened from its menu, with one press in it. */
+  async function changeKey(
+    user: UserEvent,
+    presses: ReadonlyArray<readonly ["button" | "radio", string]>,
+  ): Promise<void> {
+    await user.click(button("More for Alerts"));
+    await user.click(screen.getByRole("menuitem", { name: "Key" }));
+    for (const [role, name] of presses) {
+      await user.click(await screen.findByRole(role, { name }));
+    }
+  }
+
+  it("offers a key turned on again, then the address still not copied", async () => {
+    const user = userEvent.setup();
+    await mountAdded({ lastDelivered: hourAgo() });
+
+    await changeKey(user, [
+      ["radio", "No key"],
+      ["button", "Turn off key"],
+    ]);
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await vi.waitFor(() => expect(toPress()).toEqual(["address"]));
+    await changeKey(user, [
+      ["radio", "Traycer’s key"],
+      ["button", "Use Traycer’s key"],
+    ]);
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await vi.waitFor(() => expect(toPress()).toEqual(["key"]));
+    await user.click(button("Copy key"));
+    await vi.waitFor(() => expect(toPress()).toEqual(["address"]));
+    await user.click(button("Copy address"));
+    await vi.waitFor(() => expect(toPress()).toEqual([]));
+  });
+
+  it("offers a key made by a lost Replace that a request came right after", async () => {
+    const user = userEvent.setup();
+    const { before } = keyReplacement();
+    server.failures["webhooks.key.change"] = { kind: "unavailable" };
+    await mountAdded(before);
+
+    await changeKey(user, [
+      ["button", "Replace"],
+      ["button", "Replace"],
+    ]);
+    await screen.findByText("Couldn’t replace · no connection");
+    await user.click(button("Cancel"));
+    await user.click(await screen.findByRole("button", { name: "Close" }));
+    // A request taken with the old key has cleared `changed`.
+    await read({
+      ...before,
+      keyHint: "8qz2",
+      lastDelivered: new Date(Date.now() + 500).toISOString(),
+    });
+
+    await vi.waitFor(() => expect(toPress()).toEqual(["key"]));
   });
 });
 

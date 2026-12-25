@@ -1,9 +1,6 @@
 import { useEffect, useEffectEvent } from "react";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
-import {
-  useWebhookPressStore,
-  type WebhookReplaced,
-} from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
+import type { WebhookReplaced } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 
 /** A replacement nothing answered, and the webhook as it was at the press. */
 export interface LostReplacement {
@@ -12,27 +9,23 @@ export interface LostReplacement {
 }
 
 /**
- * A replacement whose answer was lost may still have been made. The webhook as
- * it is read next tells. Its new values are then offered to copy, and `onMade`
- * ends it, as its answer would have.
+ * Calls `onMade` once the webhook as it is read next shows that a replacement
+ * was made though its answer was lost.
  */
 export function useLostReplacement(
   lost: LostReplacement | null,
   webhook: ConnectorWebhook,
   onMade: () => void,
 ): void {
-  const offerReplaced = useWebhookPressStore((state) => state.offerReplaced);
-  const made = lost !== null && wasMade(lost, webhook) ? lost.what : null;
-  const end = useEffectEvent((what: WebhookReplaced) => {
-    offerReplaced(what, webhook);
-    onMade();
-  });
+  const made = lost !== null && wasMade(lost, webhook);
+  const end = useEffectEvent(onMade);
   useEffect(() => {
-    if (made !== null) end(made);
+    if (made) end();
   }, [made]);
 }
 
-function wasMade(
+/** Whether the webhook as read now has what a lost replacement asked for. */
+export function wasMade(
   { what, before }: LostReplacement,
   now: ConnectorWebhook,
 ): boolean {

@@ -14,9 +14,14 @@ const UNKNOWN: WebhookKnown = { kind: "unknown" };
 const GONE: WebhookKnown = { kind: "gone" };
 const PAUSED: WebhookKnown = {
   kind: "found",
+  current: true,
   webhook: { ...ALERTS, state: "paused" },
 };
-const ACTIVE: WebhookKnown = { kind: "found", webhook: ALERTS };
+const ACTIVE: WebhookKnown = {
+  kind: "found",
+  webhook: ALERTS,
+  current: true,
+};
 
 function stamp(changes: Partial<WebhookStamp>): WebhookStamp {
   return {
@@ -165,6 +170,19 @@ describe("webhookCardView", () => {
     );
   });
 
+  it("asks to resume, with no version, while the list was read before the card", () => {
+    const earlier: WebhookKnown = {
+      kind: "found",
+      webhook: ALERTS,
+      current: false,
+    };
+
+    expect(view({ kind: "resume" }, earlier, false).body).toEqual({
+      kind: "ask-resume",
+      webhook: null,
+    });
+  });
+
   it("reads an add as under way only while its call runs", () => {
     expect(view({ state: "adding" }, UNKNOWN, true).body).toEqual({
       kind: "adding",
@@ -174,6 +192,7 @@ describe("webhookCardView", () => {
   it("takes the name, instruction and receiver from the list once it answers", () => {
     const renamed: WebhookKnown = {
       kind: "found",
+      current: true,
       webhook: {
         ...ALERTS,
         name: "Renamed",
@@ -197,6 +216,7 @@ describe("webhookCardView", () => {
   it("has no instruction line for a cleared instruction", () => {
     const cleared: WebhookKnown = {
       kind: "found",
+      current: true,
       webhook: { ...ALERTS, instruction: "" },
     };
 

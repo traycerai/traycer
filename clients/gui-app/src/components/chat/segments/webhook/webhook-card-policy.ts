@@ -6,17 +6,24 @@ import type { WebhookCardHeading } from "./webhook-card";
 
 /**
  * What the bot's own list says about the card's webhook. `unknown` is no
- * answer to go by: not read yet, offline, or a card copied from another bot.
+ * answer to go by: not read yet, or a card copied from another bot. `unread` is
+ * a list that could not be read, so the webhook may be gone by now.
  */
 export type WebhookKnown =
   | { readonly kind: "unknown" }
+  | { readonly kind: "unread" }
   | { readonly kind: "gone" }
-  | { readonly kind: "found"; readonly webhook: ConnectorWebhook };
+  | {
+      readonly kind: "found";
+      readonly webhook: ConnectorWebhook;
+      /** Whether the list was read since the card last changed. */
+      readonly current: boolean;
+    };
 
 export type WebhookCardBody =
   /** Waits for a person's Allow. Without a key each one is asked for. */
   | { readonly kind: "ask"; readonly always: boolean }
-  /** Its webhook is null until the list has it: resuming needs its version. */
+  /** Its webhook is null until a current list has it: resuming needs its version. */
   | { readonly kind: "ask-resume"; readonly webhook: ConnectorWebhook | null }
   | { readonly kind: "adding" }
   | { readonly kind: "failed"; readonly reason: string | null }
@@ -49,7 +56,7 @@ export function webhookCardView(input: {
   const body = cardBody(input);
   const named = known.kind === "found" ? known.webhook : stamp;
   return {
-    heading: cardHeading(stamp, body),
+    heading: cardHeading(stamp, body, known),
     name: named.name,
     instruction: named.instruction === "" ? null : named.instruction,
     receiverChatId: body.kind === "removed" ? null : named.receiverChatId,
@@ -88,7 +95,8 @@ function resumeBody(stamp: WebhookStamp, known: WebhookKnown): WebhookCardBody {
   if (stamp.state === "dismissed") return { kind: "dismissed" };
   if (stamp.state === "done") return { kind: "resumed" };
   if (known.kind === "gone") return { kind: "removed" };
-  const webhook = known.kind === "found" ? known.webhook : null;
+  const webhook =
+    known.kind === "found" && known.current ? known.webhook : null;
   return webhook?.state === "active"
     ? { kind: "resumed" }
     : { kind: "ask-resume", webhook };
@@ -97,9 +105,12 @@ function resumeBody(stamp: WebhookStamp, known: WebhookKnown): WebhookCardBody {
 function cardHeading(
   stamp: WebhookStamp,
   body: WebhookCardBody,
+  known: WebhookKnown,
 ): WebhookCardHeading {
   if (body.kind === "removed") return "Webhook removed";
   if (stamp.kind === "resume") return "Resume webhook";
   if (body.kind !== "live" && body.kind !== "kept") return "Add webhook";
-  return stamp.kind === "shown" ? "Webhook" : "Webhook added";
+  return stamp.kind === "shown" || known.kind === "unread"
+    ? "Webhook"
+    : "Webhook added";
 }

@@ -47,8 +47,9 @@ import { ViewerContext } from "./viewer-context";
  * the bot's real message list, or in a worker's chat with `&worker`.
  *
  * `&fail=add,test` leaves those calls without an answer, `&slow=1000` holds
- * every write that many milliseconds, and `&viewer` draws it for someone who
- * can only look. `window.__webhookCalls` lists what was sent.
+ * every write that many milliseconds, `&viewer` draws it for someone who can
+ * only look, and `&copy` as the chat's published copy does.
+ * `window.__webhookCalls` lists what was sent.
  *
  * A conversation scene also answers `window.__openFind()`, which no keybinding
  * reaches here, and `window.__receive(n)`, which brings that many more
@@ -467,10 +468,12 @@ const session: TriggerProposalSession = {
   bot: { taskId: EPIC_ID, botOwnerKey: PERSON_ID, botChatId: BOT_ID },
   hostId: HOST_ID,
   canEdit: !PARAMS.has("viewer"),
+  publishedCopy: PARAMS.has("copy"),
   connecting: false,
   connect: () => undefined,
   confirmation: () => null,
 };
+const CAN_EDIT_PROPOSALS = session.canEdit && !session.publishedCopy;
 const queryClient = createPageQueryClient();
 const server = cardServer(scene.webhook);
 useAuthStore.setState({
@@ -494,7 +497,7 @@ export function Fixture(): ReactElement {
         <EpicSessionContext value={epic}>
           <BotConnectorSettingsClientContext value={server}>
             <TriggerProposalContext value={session}>
-              <ProposalEditContext value={session.canEdit}>
+              <ProposalEditContext value={CAN_EDIT_PROPOSALS}>
                 <main className="flex h-safe-dvh flex-col bg-canvas text-canvas-foreground">
                   {conversation === null ? (
                     <div

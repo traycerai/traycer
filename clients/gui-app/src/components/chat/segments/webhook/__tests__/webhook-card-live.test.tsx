@@ -1,8 +1,12 @@
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
-import { ALERTS_ID } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
+import {
+  ALERTS,
+  ALERTS_ID,
+  BACKUPS,
+} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
 import {
   ADDED,
   ADD_WRITE,
@@ -12,11 +16,13 @@ import {
   TOLD,
   WORKER_ID,
   button,
+  calls,
   card,
   chatStore,
   hold,
   maybeButton,
   mount,
+  queryClient,
   server,
   stamp,
   state,
@@ -342,5 +348,86 @@ describe("WebhookCardLive, resuming", () => {
     expect(button("Resume")).toBeTruthy();
     expect(button("Not now")).toBeTruthy();
     expect(writes()).toHaveLength(1);
+  });
+
+  /** A card of another webhook, which has read the bot's list. */
+  async function mountAfterARead() {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const first = stamp({
+      kind: "added",
+      state: "done",
+      bindingId: BACKUPS.bindingId,
+      name: BACKUPS.name,
+    });
+    const view = mount({ stamp: first, webhooks: [ALERTS, BACKUPS] });
+    await screen.findByRole("button", { name: "More for Backups" });
+    await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    vi.setSystemTime(Date.now() + 1_000);
+    return { view, first: { stamp: first } };
+  }
+
+  function listReads() {
+    return calls.filter((call) => "op" in call && call.op === "webhooks.list");
+  }
+
+  it("asks a new card to resume until the list has been read again", async () => {
+    const user = userEvent.setup();
+    const { view, first } = await mountAfterARead();
+    const paused = { ...PAUSED, updatedAt: "2026-12-12T11:00:00.000Z" };
+    server.webhooks = [paused, BACKUPS];
+    const gate = hold();
+    server.holds["webhooks.list"] = gate.held;
+
+    view.redraw([first, { stamp: RESUME, startedAt: Date.now() }]);
+
+    const drawn = within(
+      screen.getByRole("region", { name: "Resume webhook: Alerts" }),
+    );
+    expect(drawn.queryByText("Resumed")).toBeNull();
+    expect(drawn.getByRole("button", { name: "Not now" })).toBeTruthy();
+    const resume = drawn.getByRole("button", { name: "Resume" });
+    expect(resume.hasAttribute("disabled")).toBe(true);
+    vi.setSystemTime(Date.now() + 1_000);
+    await gate.release();
+    await vi.waitFor(() => expect(resume.hasAttribute("disabled")).toBe(false));
+    await user.click(resume);
+
+    expect(await drawn.findByText("Resumed")).toBeTruthy();
+    expect(writes()[0]).toMatchObject({
+      op: "bindings.state",
+      write: { updatedAt: paused.updatedAt },
+    });
+  });
+
+  it("reads an old resume card as resumed from a list already read", async () => {
+    const { view, first } = await mountAfterARead();
+
+    view.redraw([first, { stamp: RESUME, startedAt: Date.now() - 120_000 }]);
+
+    const drawn = screen.getByRole("region", {
+      name: "Resume webhook: Alerts",
+    });
+    expect(within(drawn).getByText("Resumed")).toBeTruthy();
+    await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(listReads()).toHaveLength(1);
+  });
+
+  it("reads the list once more for two new cards that come together", async () => {
+    const { view, first } = await mountAfterARead();
+    const third = stamp({
+      kind: "added",
+      state: "done",
+      bindingId: "66666666-6666-4666-8666-666666666666",
+      name: "Deploys",
+    });
+
+    view.redraw([
+      first,
+      { stamp: RESUME, startedAt: Date.now() },
+      { stamp: third, startedAt: Date.now() },
+    ]);
+
+    await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(listReads()).toHaveLength(2);
   });
 });
