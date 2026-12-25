@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { CHECKING_SANDBOX_MODELS } from "@/lib/sandboxes/sandbox-strings";
@@ -1844,11 +1845,9 @@ describe("new-conversation modal host while a staged sandbox boots", () => {
   function host(active: boolean) {
     return (
       <SurfacePresentationBoundary visible focused>
-        <NewConversationModalHost
-          epicId="epic-1"
-          tabId="tab-1"
-          active={active}
-        />
+        <EpicSurfaceActiveContext value={active}>
+          <NewConversationModalHost epicId="epic-1" tabId="tab-1" />
+        </EpicSurfaceActiveContext>
       </SurfacePresentationBoundary>
     );
   }

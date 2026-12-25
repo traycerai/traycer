@@ -136,6 +136,7 @@ import { useBoundSandboxRemedies } from "@/hooks/sandboxes/use-bound-sandbox-rem
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
+import { useRemoteSessionPollReadiness } from "@/hooks/agent/use-host-reachability";
 import { useSandboxUploadGate } from "@/hooks/sandboxes/use-sandbox-upload-gate";
 import { useFileSendHold } from "./use-file-send-hold";
 import {
@@ -156,7 +157,11 @@ import {
   ComposerStartupTileContext,
   type ComposerStartupText,
 } from "./composer-startup-text-context";
-import { takeStartupKeys } from "@/lib/composer/startup-keys";
+import {
+  keepStartupKeysAgain,
+  takeStartupKeys,
+} from "@/lib/composer/startup-keys";
+import { onWindowGoing } from "@/lib/windows/window-going";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   ComposerSendNoticeContext,
@@ -1236,10 +1241,29 @@ function ChatComposerImpl(
     draftHasPendingFile,
   );
 
-  const authority = useChatComposerDraftAuthority({
+  const { noteEdit } = useChatComposerDraftAuthority({
     address: draftAddress,
     tabHostId,
   });
+  // Stores the edit held while the chat had not answered, as one made now.
+  const storePendingEdit = useCallback((): void => {
+    const edit = pendingEdit.current;
+    pendingEdit.current = null;
+    const editor = editorRef.current;
+    if (edit === null || editor === null || !editor.isReady()) return;
+    const clearRevision = currentDesktopClearRevision();
+    if (
+      appliedClearCount() !== edit.clearCount ||
+      editor.draftGeneration() !== edit.draftGeneration ||
+      (clearRevision !== null && clearRevision !== edit.clearRevision)
+    )
+      return;
+    noteEdit();
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(draftAddress, editor.getJSON(), edit.selection);
+    recordComposerAuthoredEdit(draftAddress);
+  }, [draftAddress, noteEdit]);
   useLayoutEffect(
     () =>
       restoredDraft?.onConfirmation?.(() => {
@@ -1247,31 +1271,41 @@ function ChatComposerImpl(
         if (admission !== null && admission.draft === restoredDraft) {
           admission.verdict.resolve(true);
         }
-        const edit = pendingEdit.current;
-        pendingEdit.current = null;
         if (restoredDraft.unsent !== undefined) {
+          pendingEdit.current = null;
           // The task owner has already saved the held text and caret,
           // even if the editor was absent when the answer arrived.
           pickerStore.getState().setTextOnly(false);
           return;
         }
-        const editor = editorRef.current;
-        if (edit === null || editor === null || !editor.isReady()) return;
-        const clearRevision = currentDesktopClearRevision();
-        if (
-          appliedClearCount() !== edit.clearCount ||
-          editor.draftGeneration() !== edit.draftGeneration ||
-          (clearRevision !== null && clearRevision !== edit.clearRevision)
-        )
-          return;
-        authority.noteEdit();
-        useComposerDraftStore
-          .getState()
-          .setSnapshot(draftAddress, editor.getJSON(), edit.selection);
-        recordComposerAuthoredEdit(draftAddress);
+        storePendingEdit();
       }),
-    [authority, draftAddress, pickerStore, restoredDraft],
+    [pickerStore, restoredDraft, storePendingEdit],
   );
+  // The waiting can end with no answer: the chat is closed to messages, its
+  // tab closes, the window quits. What the person typed is stored then too, as
+  // the chat's draft.
+  useLayoutEffect(() => {
+    const mayKeep = restoredDraft?.mayKeep;
+    if (mayKeep === undefined) return;
+    const keep = (): void => {
+      if (mayKeep()) storePendingEdit();
+    };
+    const stay = onWindowGoing(keep);
+    return () => {
+      stay();
+      keep();
+    };
+  }, [restoredDraft, storePendingEdit]);
+  // This box can go before the chat comes, as when the chat's published copy
+  // takes its place. A person typing in it then goes on with nothing focused.
+  const keepTypingForChat = useCallback((): void => {
+    if (startupTile === null || signedInUserId === null) return;
+    if (restoredDraft?.awaitsChat?.() !== true) return;
+    if (editorRef.current?.hasFocus() !== true) return;
+    keepStartupKeysAgain(startupTile, signedInUserId);
+  }, [restoredDraft, signedInUserId, startupTile]);
+  useLayoutEffect(() => keepTypingForChat, [keepTypingForChat]);
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
@@ -1312,7 +1346,7 @@ function ChatComposerImpl(
         );
         deferPrestart();
       } else {
-        authority.noteEdit();
+        noteEdit();
         handleDocumentChange(content, selection);
       }
       // The document is the queue, and mount-time re-entry cannot see a node
@@ -1323,7 +1357,7 @@ function ChatComposerImpl(
       noteContentImages(content);
     },
     [
-      authority,
+      noteEdit,
       handleDocumentChange,
       restoredDraft,
       noteContentImages,
@@ -1404,11 +1438,12 @@ function ChatComposerImpl(
     pastePending,
     annotationPreparationPending,
   );
-  const { startsSandboxForFile, holdsSend } = useFileSendHold({
+  const { startsSandboxOnly, holdsSend } = useFileSendHold({
     draftAddress,
     filesHostId: tabHostId,
     box: restingSandbox,
     sendRefused: sandboxSendRefusal !== null,
+    editsWaitingMessage: editingQueueItemId !== null,
     draftHasPendingFile,
     attachmentPending,
     preparing: [
@@ -1485,7 +1520,7 @@ function ChatComposerImpl(
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       if (repeatsRefusal()) return;
-      if (startsSandboxForFile && maySubmit) {
+      if (startsSandboxOnly && maySubmit) {
         onStartSandbox?.();
         return;
       }
@@ -1497,7 +1532,7 @@ function ChatComposerImpl(
       onStartSandbox,
       repeatsRefusal,
       setComposerExpanded,
-      startsSandboxForFile,
+      startsSandboxOnly,
       submitDraft,
     ],
   );
@@ -1985,12 +2020,17 @@ export const ChatComposer = memo(function ChatComposer(
   const hostId = restingSandbox?.sandbox.hostId ?? null;
   const name = restingSandbox?.sandbox.displayName ?? "";
   const nextMessageWakes = restingSandbox?.kind === "resting";
+  const connected = useRemoteSessionPollReadiness(hostId ?? tabHostId);
+  const answers =
+    connected &&
+    restingSandbox?.kind === "waiting" &&
+    restingSandbox.until === "connected";
   const asleep = useMemo(
     () =>
-      hostId === null
+      hostId === null || answers
         ? null
         : { hostId, name, listsFromIt: hostId === tabHostId, nextMessageWakes },
-    [hostId, name, nextMessageWakes, tabHostId],
+    [hostId, answers, name, nextMessageWakes, tabHostId],
   );
   return (
     <AsleepSandboxContext value={asleep}>

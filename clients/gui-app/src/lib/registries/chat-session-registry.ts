@@ -652,14 +652,28 @@ export function useChatTileSessionBinding(
     ownerProbeReady: tile.ownerProbeReady,
     holdOwnerReturn: tile.holdOwnerReturn,
   });
-  const selected =
-    backgroundRecovery && ownerUserId !== undefined ? null : selection.binding;
+  useRecordTileSession(
+    epicId,
+    instanceId,
+    tile.recordedOnceShown === true ||
+      (backgroundRecovery && ownerUserId !== undefined)
+      ? null
+      : selection.binding,
+  );
+  return selection;
+}
+
+/** Records the session a tile has selected, for those who read it from outside. */
+export function useRecordTileSession(
+  epicId: string,
+  instanceId: string | undefined,
+  selected: AcquiredChatSessionBinding | null,
+): void {
   useLayoutEffect(() => {
     if (instanceId !== undefined && selected !== null) {
       recordTileSessionAddress(epicId, instanceId, selected);
     }
   }, [epicId, instanceId, selected]);
-  return selection;
 }
 
 /**
@@ -824,6 +838,8 @@ interface ChatTileSessionAcquisition {
   /** The actual ready lease while composition keeps the visible route held. */
   readonly ownerProbeReady?: boolean;
   readonly holdOwnerReturn?: boolean;
+  /** The tile shows the session later, and records it itself then. */
+  readonly recordedOnceShown?: boolean;
   readonly poolRecoveryHandshake?: PoolChatStreamHandshake;
 }
 
@@ -1280,7 +1296,7 @@ export function useChatSessionHandleForContainer(
   );
 }
 
-interface AcquiredChatSessionBinding {
+export interface AcquiredChatSessionBinding {
   readonly handle: ChatSessionStoreHandle;
   readonly servingHostId: string;
   readonly scopeKey: string;
@@ -1613,8 +1629,30 @@ function useChatSessionBinding(
     const factory: ChatStreamClientFactory = (
       factoryEpicId,
       factoryChatId,
-      callbacks,
+      storeCallbacks,
     ) => {
+      const callbacks: ChatStreamCallbacks = {
+        ...storeCallbacks,
+        onConnectionStatus: (status, reason, retryCause, continuity) => {
+          // Before the store hears of it, which would tell the person. A
+          // replaced stream reports only its own plain close, so it never ends
+          // the session of the one that replaced it.
+          if (
+            status === "closed" &&
+            reason?.kind === "fatalError" &&
+            activeHandle !== null &&
+            registry.endLeftSandboxSession(activeHandle, reason.details)
+          ) {
+            return;
+          }
+          storeCallbacks.onConnectionStatus(
+            status,
+            reason,
+            retryCause,
+            continuity,
+          );
+        },
+      };
       if (streamClientFactoryOverride !== null) {
         return streamClientFactoryOverride(
           factoryEpicId,

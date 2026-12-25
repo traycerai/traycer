@@ -1,13 +1,10 @@
-import {
-  createContext,
-  use,
-  useLayoutEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { createContext, use, useLayoutEffect, useMemo, useState } from "react";
 import type { Editor } from "@tiptap/core";
 import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
+import {
+  createChatTileFlag,
+  useChatTileFlag,
+} from "@/lib/chats/chat-tile-flag";
 
 /**
  * Told when the composer's editor starts and stops composing a word (a phone
@@ -43,8 +40,7 @@ export function useChatTileComposition(): ChatTileComposition {
   return above ?? own;
 }
 
-const composingChatTiles = new Set<string>();
-const composingChatTileListeners = new Set<() => void>();
+const composingChatTiles = createChatTileFlag();
 
 /**
  * Whether the live chat tile `instanceId` has a word being composed in its
@@ -52,27 +48,10 @@ const composingChatTileListeners = new Set<() => void>();
  * body that decides to swap it for the published copy, so the body reads it
  * here rather than through a context.
  */
-export function reportChatTileComposing(
-  instanceId: string,
-  composing: boolean,
-): void {
-  if (composingChatTiles.has(instanceId) === composing) return;
-  if (composing) composingChatTiles.add(instanceId);
-  else composingChatTiles.delete(instanceId);
-  for (const listener of [...composingChatTileListeners]) listener();
-}
+export const reportChatTileComposing = composingChatTiles.set;
 
 export function useChatTileComposing(instanceId: string): boolean {
-  return useSyncExternalStore(subscribeComposingChatTiles, () =>
-    composingChatTiles.has(instanceId),
-  );
-}
-
-function subscribeComposingChatTiles(listener: () => void): () => void {
-  composingChatTileListeners.add(listener);
-  return () => {
-    composingChatTileListeners.delete(listener);
-  };
+  return useChatTileFlag(composingChatTiles, instanceId);
 }
 
 /**

@@ -173,8 +173,8 @@ function checked<T>(schema: z.ZodType<T>, request: T): T {
 
 /**
  * `null` on `404` / `501`: this server takes no environment keys. Asks for
- * `environmentSecretsEnabled` and `bulkRemove`, which an older server leaves
- * out.
+ * `environmentSecretsEnabled`, `bulkRemove` and
+ * `environmentSecretsReachComputers`, which an older server leaves out.
  */
 export async function readSecretsCapabilities(
   cloud: EnvironmentCloud,
@@ -183,7 +183,7 @@ export async function readSecretsCapabilities(
   const answer = await get(
     cloud,
     environmentId,
-    "/capabilities?include=enabled,bulk_remove",
+    "/capabilities?include=enabled,bulk_remove,computers",
   );
   if (answer.status === 404 || answer.status === 501) return null;
   return accept(answer, secretsCapabilitiesSchema);

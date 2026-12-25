@@ -9242,8 +9242,9 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // Move a chat to this host from any host of its environment. Off-floor: the
-  // client does not offer a host that predates it as a destination.
+  // Move a chat to this host from another host of its environment, or from a
+  // computer in no environment. Off-floor: the client does not offer a host
+  // known to lack it as a destination.
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {
