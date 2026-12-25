@@ -5483,6 +5483,50 @@ describe("a personal sandbox and the saved logins", () => {
     registry.dispose();
   });
 
+  it("treats a sandbox's acceptance after its refusal on the same connection as a first acceptance", async () => {
+    const harness = harnessWithHosts([
+      sandboxEntryOwnedBy(SANDBOX_ID, PERSONAL_OWNER),
+    ]);
+    harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
+    harness.deps = {
+      ...harness.deps,
+      remotePartitions: {
+        ...harness.deps.remotePartitions,
+        captureCookies: async () => [],
+      },
+    };
+    const { registry, session } = await openSandbox(harness);
+
+    session.emit(acceptanceFrame("window-1", false), null);
+    harness.jar.emitDelta(SIGN_IN);
+    expect(sentJarKinds(session)).toEqual(["primaryProfileForgetLedger"]);
+
+    session.emit(acceptanceFrame("window-1", true), null);
+    harness.jar.emitObservedDelta(
+      { ...SIGN_IN, domain: "after.example" },
+      [],
+      true,
+    );
+    await vi.waitFor(() =>
+      expect(sentJarKinds(session)).toEqual([
+        "primaryProfileForgetLedger",
+        "electronTabLifecycleReady",
+        "primaryProfileForgetLedger",
+        "primaryProfileDelta",
+      ]),
+    );
+    expect(session.framesOfKind("primaryProfileDelta")).toMatchObject([
+      { domain: "after.example" },
+    ]);
+    await vi.waitFor(() =>
+      expect(
+        session.framesOfKind("remotePartitionCookiesSnapshot"),
+      ).toHaveLength(1),
+    );
+    expect(session.framesOfKind("remoteDesktopLifecycleReady")).toHaveLength(1);
+    registry.dispose();
+  });
+
   it("gives sandboxes twelve places of their own, so twelve of them push no computer out", async () => {
     const sandboxes = Array.from({ length: 13 }, (_, index) =>
       sandboxEntryOwnedBy(`sandbox-${index}`, PERSONAL_OWNER),
