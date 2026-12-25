@@ -89,7 +89,7 @@ interface GithubChannelArgs {
  */
 export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
   const { bot, service, locked, removalsOnly, leave } = args;
-  const canEdit = args.canEdit && args.canChange;
+  const { canEdit, opens } = rowRights(args);
   const botId = botIdOf(bot);
   const [askingBot, setAskingBot] = useState<string | null>(null);
   const environment = useGithubInEnvironment(args.hostId, service !== null);
@@ -206,6 +206,7 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
         accounts={githubMenuAccounts(service)}
         scopeKind={githubScopeKind(service)}
         canEdit={canEdit}
+        opens={opens}
         canConnect={canConnect}
         locked={locked}
         removalsOnly={removalsOnly}
@@ -232,6 +233,11 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
     add: null,
     windows,
   };
+}
+
+/** Who may not change what the bot is connected to can still see it. */
+function rowRights({ canEdit, canChange, removalsOnly }: GithubChannelArgs) {
+  return { canEdit: canEdit && canChange, opens: canEdit && !removalsOnly };
 }
 
 /**

@@ -96,12 +96,14 @@ export function GithubListening(
       <GithubAllConversations bot={bot} locked={props.locked} />
     </div>
   ) : (
-    <div className={cn("flex min-w-0 flex-col", phone ? null : "-m-3")}>
-      <h3 className="px-3.5 pt-2.5 pb-1 text-ui-xs font-semibold text-muted-foreground">
-        {BOT_CONNECTION_COPY.audience}
-      </h3>
-      <BotServiceAudience bot={bot} provider="github" />
-      <BotKnownPeople bot={bot} provider="github" />
+    // Without its first part the panel starts under the header's own line.
+    <div
+      className={cn(
+        "flex min-w-0 flex-col has-[>:first-child>:last-child:empty]:*:nth-2:border-t-0",
+        phone ? null : "-m-3",
+      )}
+    >
+      <WhoCanMessage bot={bot} />
       {named ? (
         <section
           aria-label={COPY.names}
@@ -182,6 +184,24 @@ export function GithubListening(
     >
       {body}
     </ChannelSubmenu>
+  );
+}
+
+/**
+ * Both parts draw nothing for someone who may not read them, and the title
+ * goes with them.
+ */
+function WhoCanMessage({ bot }: { readonly bot: ConnectorBotKey }): ReactNode {
+  return (
+    <div className="flex min-w-0 flex-col has-[>:last-child:empty]:hidden">
+      <h3 className="px-3.5 pt-2.5 pb-1 text-ui-xs font-semibold text-muted-foreground">
+        {BOT_CONNECTION_COPY.audience}
+      </h3>
+      <div className="flex min-w-0 flex-col">
+        <BotServiceAudience bot={bot} provider="github" />
+        <BotKnownPeople bot={bot} provider="github" />
+      </div>
+    </div>
   );
 }
 

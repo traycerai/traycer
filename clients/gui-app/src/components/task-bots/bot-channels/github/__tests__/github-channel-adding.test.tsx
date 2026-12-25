@@ -23,6 +23,10 @@ import {
   opsOf,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
+  placeRow,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import {
   ACME,
   ADDRESS,
   addPress,
@@ -32,8 +36,11 @@ import {
   githubServer,
   holdingNotifications,
   installKeyOf,
+  LABS,
+  nameIn,
   OFF,
   onGithub,
+  openPanel,
   returnFromGithub,
   rowSaying,
   setupGithubWorld,
@@ -353,9 +360,14 @@ describe("a bot's owner who may not change what it is connected to", () => {
     const row = await rowSaying(ADDRESS);
 
     await waitFor(() =>
-      expect(buttonNamesIn(row)).toEqual(["More for GitHub"]),
+      expect(buttonNamesIn(row)).toEqual([
+        "GitHub settings",
+        "More for GitHub",
+      ]),
     );
-    await userEvent.click(within(row).getByRole("button"));
+    await userEvent.click(
+      within(row).getByRole("button", { name: "More for GitHub" }),
+    );
     const items = screen.getAllByRole("menuitem");
     expect(items.map(({ textContent }) => textContent)).toEqual([
       `Copy ${ADDRESS}`,
@@ -365,6 +377,71 @@ describe("a bot's owner who may not change what it is connected to", () => {
       false,
       true,
     ]);
+  });
+
+  it("opens the panel, with what the bot hears locked", async () => {
+    world.state.accounts = [ACME, LABS];
+    // The reads the server refuses this person.
+    const refused = { kind: "forbidden" } as const;
+    const server = githubServer([ACME, LABS], {
+      canEditMentions: false,
+      audienceFailure: refused,
+      peopleFailure: refused,
+      optionsFailureByCursor: { root: refused },
+      mentions: [
+        {
+          ...onGithub([ACME, LABS]),
+          names: [nameIn(ACME, "Reviewer"), nameIn(LABS, "Reviewer 2")],
+        },
+      ],
+      allPlaces: {
+        root: placesPage({
+          threads: [
+            placeRow({
+              place: "repo:3",
+              thread: "#42",
+              name: "Fix login bug",
+              kind: "issue",
+              inPlace: "acme/web",
+            }),
+          ],
+          counts: { places: 0, threads: 1 },
+        }),
+      },
+    });
+    const user = userEvent.setup();
+    const panel = await openPanel(world, user, server, "2 names");
+    const level = { name: "What it hears in Fix login bug" };
+
+    const conversation = await within(panel).findByRole("combobox", level);
+    const changes = within(
+      within(panel).getByRole("region", { name: "Names" }),
+    ).getAllByRole("button");
+    expect(changes).toHaveLength(2);
+    for (const control of [
+      ...changes,
+      within(panel).getByRole("button", { name: "All repositories" }),
+      conversation,
+    ])
+      expect(control).toHaveProperty("disabled", true);
+    // Only an empty box after the title hides it.
+    const audience = within(panel).getByRole("heading", {
+      name: "Who can message",
+    });
+    await waitFor(() =>
+      expect(audience.nextElementSibling?.childNodes).toHaveLength(0),
+    );
+
+    await user.click(
+      within(panel).getByRole("button", { name: "1 conversation" }),
+    );
+    await within(panel).findByRole("textbox", {
+      name: "Search conversations",
+    });
+    expect(within(panel).getByRole("combobox", level)).toHaveProperty(
+      "disabled",
+      true,
+    );
   });
 
   it("isn't offered a connected GitHub, where adding the bot would be refused", async () => {

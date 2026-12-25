@@ -191,6 +191,25 @@ describe("the triggers in GitHub's panel", () => {
     );
   });
 
+  it("locks a trigger's On and Paused for an owner who may not change what the bot is connected to", async () => {
+    world.openTask();
+    const server = triggerServer([ACME], {
+      canEditMentions: false,
+      bindings: [PULLS_IN_WEB],
+    });
+    const panel = await openPanel(
+      world,
+      userEvent.setup(),
+      server,
+      `${ADDRESS} · 1 trigger`,
+    );
+
+    const [row] = await rowsSaying(panel, [
+      "New pull requestsReviewer · acme/web",
+    ]);
+    expect(running(row)).toHaveProperty("disabled", true);
+  });
+
   it.each([
     {
       connected: "one account",

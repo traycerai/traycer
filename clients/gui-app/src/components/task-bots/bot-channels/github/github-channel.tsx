@@ -59,6 +59,8 @@ export function GithubChannel(props: {
   readonly accounts: readonly GithubMenuAccount[];
   readonly scopeKind: string;
   readonly canEdit: boolean;
+  /** Whether they can see what it hears, also without `canEdit`. */
+  readonly opens: boolean;
   readonly canConnect: boolean;
   /** Something else about the bot is being saved. */
   readonly locked: boolean;
@@ -104,7 +106,7 @@ export function GithubChannel(props: {
     setListening(false);
     props.onPanelClosed();
   };
-  const menu: ChannelRowMenu | null = edits
+  const menu: ChannelRowMenu | null = props.opens
     ? {
         expanded: listening,
         disabled: locked,
@@ -158,7 +160,7 @@ export function GithubChannel(props: {
           menu={rowOpens(props.view) ? menu : null}
         />
       )}
-      {listening && edits ? (
+      {listening && props.opens ? (
         <GithubListening
           bot={bot}
           standing={standing}
@@ -166,7 +168,7 @@ export function GithubChannel(props: {
           triggers={props.triggers}
           accounts={props.accounts}
           scopeKind={props.scopeKind}
-          locked={locked}
+          locked={locked || !canEdit}
           refusal={props.refusal}
           anchor={anchor}
           onReach={props.onReach}
