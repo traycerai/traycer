@@ -793,7 +793,10 @@ function resolveRestoredChatLiveVerdict(
       : "refused";
   }
   if (options.droppedChatBox !== null) {
-    return hasCurrentSnapshot(state) ? options.droppedChatBox : "pending";
+    if (!hasCurrentSnapshot(state)) return "pending";
+    return options.messageInput
+      ? options.droppedChatBox
+      : restoredVerdictForSnapshotAccess(accessVerdict, false);
   }
   if (isTerminalAccessRefusal(accessVerdict)) return "refused";
   if (!hasCurrentSnapshot(state)) return "pending";

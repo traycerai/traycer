@@ -40,6 +40,7 @@ import {
   mountRestoredOnThePool,
   openStream,
   openStreamWith,
+  publishTeamChatArm,
   putInComposer,
   resetEvictedSendFixture,
   sendFramesOf,
@@ -98,6 +99,26 @@ function holdCloudChats(): () => void {
     request.mockRestore();
   });
   return () => held.resolve(cloudChatsStartedBy(SAVED_CREATOR_USER_ID));
+}
+
+/**
+ * The team's own chats have not answered; they answer that the viewer started
+ * this one, which the list of cloud chats leaves out.
+ */
+function holdTeamChats(): () => void {
+  cloudChatListTestState.data = { chats: [] };
+  const arm = publishTeamChatArm();
+  return () => {
+    arm.armSessions[0].emit(
+      {
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        generation: 1,
+        ...cloudChatsStartedBy(SAVED_CREATOR_USER_ID),
+      },
+      null,
+    );
+  };
 }
 
 /** The saved text, its image and what was typed after it. */
@@ -192,6 +213,11 @@ describe("the text a restarted window holds for a chat its computer dropped", ()
       hold: holdCloudChats,
       source: NO_STARTER_KNOWN,
     },
+    {
+      read: "the team's own chats",
+      hold: holdTeamChats,
+      source: NO_STARTER_KNOWN,
+    },
   ])(
     "stays in its box with Send off until the list of $read says the viewer may write",
     async ({ hold, source }) => {
@@ -203,6 +229,8 @@ describe("the text a restarted window holds for a chat its computer dropped", ()
       expect(screen.queryAllByTestId("composer-editor")).toEqual([editor]);
       expectWholeTextIn(editor);
       expect(sendIsOff()).toBe(true);
+      expect(screen.queryByText("Read-only viewer.")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
 
       act(answer);
       await sendsOnceFrom(editor);

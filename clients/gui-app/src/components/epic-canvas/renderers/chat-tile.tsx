@@ -442,7 +442,7 @@ import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicChatStarter } from "@/hooks/chats/use-epic-chat-starter";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
-import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
+import { useEnvironmentArmChatState } from "@/hooks/environment/use-environment-arms";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { cloudChatBelongsToViewer } from "@/lib/chats/cloud-chat-view-ownership";
@@ -4290,9 +4290,11 @@ function useRestoredComposerForTile(input: {
   const restoredDraft =
     restoredOwner?.pending === true ? restoredOwner.binding : null;
   // A chat its host dropped has no session there until a message brings it
-  // back, so its copy takes the draft.
+  // back, so its copy takes the draft, once it is known who may write.
   const draftHostId =
-    view.droppedChatBox === null ? view.handle.servingHostId : hostId;
+    view.droppedChatBox === null || view.droppedChatBox === "pending"
+      ? view.handle.servingHostId
+      : hostId;
   const composerRuntime = useMemo(
     () =>
       composerRuntimeForTile({
@@ -4346,12 +4348,10 @@ function useRestoredComposerForTile(input: {
  */
 function droppedChatBoxOf(input: {
   readonly parksSend: boolean;
-  readonly inputClosed: boolean;
   readonly readsOnly: boolean;
   readonly writersKnown: boolean;
 }): RestoredChatVerdict | null {
   if (!input.parksSend) return null;
-  if (input.inputClosed) return "refused";
   if (!input.readsOnly) return "writable";
   return input.writersKnown ? "refused" : "pending";
 }
@@ -6876,7 +6876,7 @@ function useChatTileSessionViewModel(
     taskId: currentEpicId,
     enabled: isAtRest,
   });
-  const environmentChatRows = useEnvironmentArmChats(
+  const environmentChats = useEnvironmentArmChatState(
     isAtRest ? currentEpicId : "",
   );
   const cloudChat = useMemo(() => {
@@ -6890,12 +6890,12 @@ function useChatTileSessionViewModel(
     }
     const viewerRow = atRestCloudChats.data?.chats.find(namesThisChat);
     if (viewerRow?.creatorUserId !== undefined) return viewerRow;
-    return environmentChatRows.find(namesThisChat) ?? viewerRow;
+    return environmentChats.chats.find(namesThisChat) ?? viewerRow;
   }, [
     activeHostId,
     atRestCloudChats.data,
     currentEpicId,
-    environmentChatRows,
+    environmentChats.chats,
     node.id,
     props.cloudChat,
     state.chat?.userId,
@@ -8138,10 +8138,10 @@ function useChatTileSessionViewModel(
     drawsOpening,
     droppedChatBox: droppedChatBoxOf({
       parksSend: evictedSend?.parks === true,
-      inputClosed,
       readsOnly,
       writersKnown:
         atRestCloudChats.data !== undefined &&
+        environmentChats.settled &&
         teamEnvironments.data !== undefined,
     }),
     /** Loaded, or drawn as loaded from a new task's first message. */

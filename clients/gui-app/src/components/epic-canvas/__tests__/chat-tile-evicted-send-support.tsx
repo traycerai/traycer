@@ -58,6 +58,7 @@ import {
 } from "@/components/share-on-x/sent-messages";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { resetFocusedComposerControlsForTests } from "@/lib/commands/composer-controls-registry";
+import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
 import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import {
   __getChatSessionRegistryForTests,
@@ -1048,6 +1049,23 @@ export function imageRootHeld(): boolean {
 export function textInContent(content: JsonContent): string {
   if (content.type === "text") return content.text ?? "";
   return content.content?.map(textInContent).join("") ?? "";
+}
+
+/** The pool's arm for the chats of the viewer's team, which has not answered. */
+export function publishTeamChatArm(): PoolArmClient {
+  const client = new PoolArmClient();
+  publishEnvironmentArmScope(
+    {
+      poolHostId: poolEntry.hostId,
+      client,
+      viewerId: SAVED_CREATOR_USER_ID,
+      environmentIds: [TEAM_ENVIRONMENT_OWNER_ID],
+      environmentIdByTeamId: new Map([["team-1", TEAM_ENVIRONMENT_OWNER_ID]]),
+      supported: new Set(["environment.chats.subscribe"]),
+    },
+    false,
+  );
+  return client;
 }
 
 export function settleEvictedSendHostTier(): void {
