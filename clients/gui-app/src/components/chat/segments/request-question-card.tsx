@@ -244,7 +244,9 @@ function useQuestionOutcome(
   }
   return {
     look:
-      settlement.by === "owner" && session.isOwner
+      settlement.by === "owner" &&
+      session.isOwner &&
+      settlement.byName === undefined
         ? look
         : { ...look, verdict: "Answered" },
     delivery: null,
@@ -302,11 +304,17 @@ function SettledQuestionCard(props: {
         head: {
           ...look,
           subject: (
-            <QuestionSummary
-              input={input}
-              settlement={settlement}
-              answerOnly={delivery !== null}
-            />
+            <>
+              <QuestionSummary
+                input={input}
+                settlement={settlement}
+                answerOnly={delivery !== null}
+              />
+              {settlement.byName === undefined ||
+              settlement.outcome !== "answered"
+                ? null
+                : ` · answered by ${settlement.byName}`}
+            </>
           ),
           mono: false,
           at: settlement.at,

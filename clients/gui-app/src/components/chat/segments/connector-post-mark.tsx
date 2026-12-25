@@ -137,7 +137,11 @@ function FailedActions(props: {
   readonly blockId: string;
   readonly post: ConnectorPostStamp;
 }): ReactNode {
-  const action = useConnectorPostAction(props.session, props.blockId);
+  const action = useConnectorPostAction(
+    props.session,
+    props.blockId,
+    props.post,
+  );
   if (action === null) return null;
   return (
     <span className="flex shrink-0 items-center gap-1">

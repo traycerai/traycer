@@ -8,6 +8,7 @@ import {
   courierAnsweredEvent,
   courierLocalDay,
   courierRowTime,
+  isCourierPersonSend,
 } from "@/components/courier/courier-transcript-projection";
 import {
   NO_EVENTS,
@@ -47,9 +48,9 @@ interface Exchange {
  * divider while none of them posted anything.
  *
  * An exchange stays in full while its work goes on, while a card in it waits
- * for the person, while a post of it is not confirmed or did not go out, and
- * when the bot acted by itself on a message it only heard. A row that is not
- * loaded ends what stands before it.
+ * for the person, while a post of it is not confirmed or did not go out, when
+ * the bot wrote to the person in it, and when it acted by itself on a message
+ * it only heard. A row that is not loaded ends what stands before it.
  */
 export function foldOutsideExchanges(input: {
   readonly rows: ReadonlyArray<TranscriptListRow>;
@@ -192,7 +193,9 @@ function answeredEvent(segments: ReadonlyArray<MessageSegment>): string | null {
 
 function folds(exchange: Exchange): boolean {
   const segments = exchange.items.flatMap(rowSegments);
-  if (segments.some(waitsForPerson)) return false;
+  if (segments.some(isCourierPersonSend) || segments.some(waitsForPerson)) {
+    return false;
+  }
   return exchange.asked || !segments.some(isPost);
 }
 

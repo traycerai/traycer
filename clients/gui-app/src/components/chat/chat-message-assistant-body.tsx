@@ -983,19 +983,7 @@ function CourierBubbleWithNextSteps(props: {
   );
 }
 
-/**
- * A text block in a bot's conversation: the bot's bubble with its time in
- * its corner and its actions, the thread opened from it, and the pull
- * requests opened just before it.
- */
-function CourierTextItem({
-  id,
-  messageId,
-  segment,
-  nextStepActions,
-  sentAt,
-  turnDetails,
-}: {
+interface CourierTextItemProps {
   readonly id: string;
   readonly messageId: string;
   readonly segment: Extract<MessageSegment, { kind: "text" }>;
@@ -1004,7 +992,38 @@ function CourierTextItem({
   readonly sentAt: number;
   /** The turn's details card, as the Detailed view's turn footer draws it. */
   readonly turnDetails: ReactNode;
-}) {
+}
+
+/**
+ * A text block in a bot's conversation: its bubble, or only the line of a post
+ * that carried neither text nor files, such as one of the service's own blocks.
+ */
+function CourierTextItem(props: CourierTextItemProps) {
+  const { id, segment } = props;
+  const post = segment.connectorPost;
+  return post === undefined ||
+    segment.markdown.length > 0 ||
+    post.files.length > 0 ? (
+    <CourierTextBubble {...props} />
+  ) : (
+    <ChatBlockNavigationAnchor blockId={id} className="w-fit max-w-full">
+      <ConnectorPostMark blockId={segment.id} post={post} />
+    </ChatBlockNavigationAnchor>
+  );
+}
+
+/**
+ * The bot's bubble with its time in its corner and its actions, the thread
+ * opened from it, and the pull requests opened just before it.
+ */
+function CourierTextBubble({
+  id,
+  messageId,
+  segment,
+  nextStepActions,
+  sentAt,
+  turnDetails,
+}: CourierTextItemProps) {
   const marks = useCourierThreadMarks();
   const scope = useCourierChatScope();
   const scrollToBlock = useScrollToChatBlock();

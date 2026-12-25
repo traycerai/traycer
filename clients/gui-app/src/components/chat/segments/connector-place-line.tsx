@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
-import { heardPlace } from "@/components/chat/external-sender-label";
+import { heardPlaceFirst } from "@/components/chat/external-sender-label";
 import { useOutsideBot } from "@/components/chat/outside-bot";
 import type { CourierPlace } from "@/components/courier/courier-places";
 import { openBotListening } from "@/components/task-bots/bot-settings-dialog-store";
@@ -23,7 +23,7 @@ export function ConnectorPlaceLine(props: {
     <>
       <ExternalProviderMark provider={line.provider} />
       <span className="min-w-0 truncate">
-        {heardPlace({
+        {heardPlaceFirst({
           ...line.place,
           thread: line.thread,
           threadTitle: line.threadTitle,

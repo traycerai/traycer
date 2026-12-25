@@ -1129,31 +1129,30 @@ function projectToolSegment(
   }
   const message = personMessageOf(segment);
   if (message !== null) {
-    return message.reached
-      ? [
-          answering(
-            quoting(
-              timed(
-                {
-                  id: segment.id,
-                  kind: "text",
-                  markdown: message.text,
-                  isStreaming: false,
-                  ...(message.externalReply === undefined
-                    ? {}
-                    : { externalReply: message.externalReply }),
-                  ...(message.nextSteps === undefined
-                    ? {}
-                    : { nextSteps: message.nextSteps }),
-                },
-                segment.startedAt,
-              ),
-              message.quote,
-            ),
-            segment,
-          ),
-        ]
-      : [];
+    if (!message.reached) return [];
+    const sent = answering(
+      quoting(
+        timed(
+          {
+            id: segment.id,
+            kind: "text",
+            markdown: message.text,
+            isStreaming: false,
+            ...(message.externalReply === undefined
+              ? {}
+              : { externalReply: message.externalReply }),
+            ...(message.nextSteps === undefined
+              ? {}
+              : { nextSteps: message.nextSteps }),
+          },
+          segment.startedAt,
+        ),
+        message.quote,
+      ),
+      segment,
+    );
+    personSends.add(sent);
+    return [sent];
   }
   if (segment.skillChange !== undefined) {
     return [skillLine(segment, segment.skillChange)];
@@ -1379,6 +1378,17 @@ function answering<T extends MessageSegment>(segment: T, call: ToolSegment): T {
   return segment;
 }
 
+/** The projected texts the bot sent to the person, in Traycer. */
+const personSends = new WeakSet<MessageSegment>();
+
+/**
+ * Whether the bot sent this text to the person, unlike a post into a service
+ * and its own words nobody outside got.
+ */
+export function isCourierPersonSend(segment: MessageSegment): boolean {
+  return personSends.has(segment);
+}
+
 function sameData<T>(a: T, b: T): boolean {
   return a === b || replaceEqualDeep(a, b) === a;
 }
@@ -1389,6 +1399,7 @@ const KEPT_BESIDE_SEGMENT: ReadonlyArray<(segment: MessageSegment) => unknown> =
     courierSegmentTime,
     courierSegmentQuote,
     courierAnsweredEvent,
+    isCourierPersonSend,
     courierLiftedSendCard,
     courierLineOpensRun,
     courierExchangeOf,

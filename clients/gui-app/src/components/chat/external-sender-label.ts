@@ -7,6 +7,7 @@ import type {
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { LEVEL_LABELS } from "@/components/task-bots/bot-channels/listening/listening-levels";
+import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import {
   connectorHeaderLabel,
@@ -101,7 +102,7 @@ export function externalNoteSentence(
     case "given_back":
       return {
         who: null,
-        words: `${heardPlace(place)} is ${botName}’s again`,
+        words: `${heardPlaceFirst(place)} is ${botName}’s again`,
       };
     case "told":
       return { who: null, words: content };
@@ -141,14 +142,13 @@ function levelWords(
     : `set ${heardPlace(place)} to ${LEVEL_LABELS[note.level]}`;
 }
 
-/** " in #eng", or nothing for a place without a name. */
+/** " in #eng", or nothing where the message names no place. */
 function inPlace(
   place: Pick<OutsidePlace, "kind" | "name"> | undefined,
 ): string {
   if (place === undefined) return "";
   if (place.kind === "direct") return " in a direct message";
-  const name = outsidePlaceLabel(place);
-  return name.length === 0 ? "" : ` in ${name}`;
+  return ` in ${placeName(outsidePlaceLabel(place), place.kind)}`;
 }
 
 function messageIn(place: ExternalMessagePlace | undefined): string {
@@ -164,17 +164,31 @@ export function postsIn24h(posts: OutsidePostCount): string {
   return `${count.toLocaleString()}${more ? "+" : ""} posts in 24 h`;
 }
 
+type HeardPlace = Pick<
+  ExternalMessagePlace,
+  "kind" | "name" | "thread" | "threadTitle"
+>;
+
 /** The place a level is set for: the thread by its first message, else the channel. */
-export function heardPlace(
-  place:
-    | Pick<ExternalMessagePlace, "kind" | "name" | "thread" | "threadTitle">
-    | undefined,
-): string {
-  if (place === undefined) return "a place";
-  const title =
-    place.thread === null ? "" : connectorHeaderLabel(place.threadTitle ?? "");
-  if (title.length > 0) return `“${title}”${inPlace(place)}`;
-  if (place.kind === "direct") return "direct messages";
-  const name = outsidePlaceLabel(place);
-  return name.length === 0 ? "a place" : name;
+export function heardPlace(place: HeardPlace | undefined): string {
+  if (place === undefined) return placeName("", null);
+  if (place.thread !== null) {
+    const title = connectorHeaderLabel(place.threadTitle ?? "");
+    return `${title.length === 0 ? "a thread" : `“${title}”`}${inPlace(place)}`;
+  }
+  return place.kind === "direct"
+    ? "direct messages"
+    : placeName(outsidePlaceLabel(place), place.kind);
+}
+
+/** {@link heardPlace} where it begins its line. A name stays as it is written. */
+export function heardPlaceFirst(place: HeardPlace | undefined): string {
+  const words = heardPlace(place);
+  return place !== undefined && words === outsidePlaceLabel(place)
+    ? words
+    : capitalized(words);
+}
+
+export function capitalized(words: string): string {
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }

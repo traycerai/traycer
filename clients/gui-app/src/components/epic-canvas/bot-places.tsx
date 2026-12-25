@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import { useBotSetPlacesQuery } from "@/hooks/bot-connectors/use-bot-places";
@@ -9,6 +9,8 @@ import {
   type GivenPlace,
 } from "@/stores/task-bots/listening-agents-store";
 
+const NONE_IN_TURN: ReadonlySet<string> = new Set();
+
 /**
  * Reads which places the bots of the task on screen gave to their workers and
  * threads, whose rows wear the service's mark and whose delete says what goes
@@ -16,7 +18,18 @@ import {
  */
 export function BotPlaces(props: { readonly epicId: string }): ReactNode {
   const { epicId } = props;
-  const { data } = useTaskChatServicesQuery(epicId);
+  const { data, refetch } = useTaskChatServicesQuery(epicId);
+  const { turn } = useEpicAgentActivity(epicId);
+  const turnBefore = useRef(NONE_IN_TURN);
+  useEffect(() => {
+    // A bot's first place in a service is not in an answer from before its turn.
+    const before = turnBefore.current;
+    turnBefore.current = turn;
+    const ended = data?.some(
+      ({ botChatId }) => before.has(botChatId) && !turn.has(botChatId),
+    );
+    if (ended === true) void refetch();
+  }, [data, refetch, turn]);
   return data?.flatMap(({ botOwnerKey, botChatId, services }) =>
     services.map((service) => (
       <PlacesOfBot

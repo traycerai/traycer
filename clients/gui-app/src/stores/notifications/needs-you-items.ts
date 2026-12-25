@@ -24,7 +24,7 @@ export type FiledNeedsYouReason =
   | "approval"
   | "reply"
   | "secret"
-  | HostNotificationBotServicePayload["cause"];
+  | Exclude<HostNotificationBotServicePayload["cause"], "post_failed">;
 
 /**
  * What a chat is waiting on the person for. A bot whose service refused its
@@ -101,7 +101,8 @@ export function needsYouReasonOfRequest(
  * approval, interview or request, or a bot that can't answer in a chat
  * service, not yet resolved, read or not - the host's indicator SQL and
  * `indicatorContribution` key on resolution alone. Browser prompts belong to
- * their browser tab and are not agent asks.
+ * their browser tab and are not agent asks, and a post that did not go out is
+ * its bot's failure.
  *
  * An approval an auto-judge is still reviewing never reaches here: the host
  * files no notification until the judge escalates it.
@@ -115,8 +116,9 @@ export function needsYouReasonOf(
   if (row.hostKind === "request.opened") {
     return needsYouReasonOfRequest(row.requestKind ?? null);
   }
-  if (row.hostKind === "bot.service") return row.botService?.cause ?? null;
-  return null;
+  if (row.hostKind !== "bot.service") return null;
+  const cause = row.botService?.cause ?? null;
+  return cause === "post_failed" ? null : cause;
 }
 
 /**
