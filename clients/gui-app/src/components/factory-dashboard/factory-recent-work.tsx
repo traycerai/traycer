@@ -231,7 +231,7 @@ function ItemsState(props: {
   const { widget, query } = props;
   const { data } = query;
   const stat = widget.visualization === "stat";
-  if (query.error !== null) {
+  if (query.error !== null && data === undefined) {
     return (
       <FactoryWidgetFailed
         height={stat ? STAT_HEIGHT : LIST_HEIGHT}

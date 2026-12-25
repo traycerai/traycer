@@ -102,6 +102,8 @@ export interface RenderTaskDashboardInput {
     /** Something else of the task's, such as a way in to the dashboard. */
     | { readonly kind: "elements"; readonly elements: ReactNode };
   readonly taskCreatedAt: number;
+  /** How old an answer may be and still be drawn unasked; a minute in the app. */
+  readonly staleTime: number;
 }
 
 /** A current computer, the three built-in tabs and someone who may edit. */
@@ -111,6 +113,7 @@ export const DASHBOARD_DEFAULTS = {
   role: "editor",
   surface: { kind: "dialog", initialTabId: null },
   taskCreatedAt: DASHBOARD_TASK_CREATED_AT,
+  staleTime: 0,
 } as const satisfies Omit<RenderTaskDashboardInput, "tabs">;
 
 /** Holds the page back until the tile's own client may ask its computer. */
@@ -201,6 +204,7 @@ export async function renderTaskDashboard(
   });
 
   const queryClient = createPageQueryClient();
+  queryClient.setQueryDefaults(["host"], { staleTime: input.staleTime });
   const runnerHost = new MockRunnerHost({
     signInUrl: "http://127.0.0.1:9/sign-in",
     authnBaseUrl: "http://127.0.0.1:9",
