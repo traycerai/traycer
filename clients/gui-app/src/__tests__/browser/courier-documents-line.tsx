@@ -19,6 +19,8 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { settingsEnvironmentListKey } from "@/hooks/environment/use-environment-list-query";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   EpicSessionContext,
@@ -303,10 +305,7 @@ function workerSkillChanges(): ReadonlyArray<ToolSegment> {
   ];
 }
 
-/**
- * A turn that only settled what waited on a skill, and the person's next
- * message. This page's store never says how it settled it.
- */
+/** A turn that only settled what waited on a skill, and the person's next message. */
 function undecidedSkillTurns(): ReadonlyArray<ChatMessage> {
   return [
     {
@@ -472,6 +471,13 @@ useSettingsStore
   );
 
 const queryClient = createPageQueryClient();
+// While the person's environments are read, how a skill's wait was settled is
+// not known yet. This page's read of them never ends.
+if (CASE === "undecided-skill")
+  void queryClient.prefetchQuery({
+    queryKey: settingsEnvironmentListKey(readCloudChatViewerId(), []),
+    queryFn: () => new Promise<never>(() => {}),
+  });
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "documents-line",

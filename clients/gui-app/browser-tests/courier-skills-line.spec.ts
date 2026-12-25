@@ -59,7 +59,7 @@ test("a turn that is only a decision nobody can tell yet takes no room between t
 }) => {
   await page.goto(`${fixture("courier-documents-line")}?case=undecided-skill`);
   const row = (index: number) =>
-    page.locator(`[data-message-id="message-${String(index)}"]`);
+    page.locator(`[data-row-key="message-${String(index)}"]`);
   await expect(row(3)).toBeVisible();
   await nextFrames(page, 2);
 
