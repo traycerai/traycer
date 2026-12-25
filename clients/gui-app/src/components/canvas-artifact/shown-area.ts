@@ -146,6 +146,9 @@ export function clipsInside(
  */
 function insideCorners(box: Element, style: CSSStyleDeclaration): DOMRect {
   const rect = box.getBoundingClientRect();
+  // Right for one circular radius on all four corners, as boards and the raised
+  // panel have. A large corner beside square ones, an elliptical radius and a
+  // percentage are read too small.
   const radius = Math.max(
     ...[
       style.borderTopLeftRadius,
@@ -160,9 +163,13 @@ function insideCorners(box: Element, style: CSSStyleDeclaration): DOMRect {
     box instanceof HTMLElement && box.offsetWidth > 0
       ? rect.width / box.offsetWidth
       : 1;
+  const half = Math.min(rect.width, rect.height) / 2;
   // A pill's radius says more than half the box, and is drawn as half.
-  const drawn = Math.min(radius * scale, rect.width / 2, rect.height / 2);
-  const inset = drawn * (1 - Math.SQRT1_2);
+  const drawn = Math.min(radius * scale, half);
+  // The curve is drawn soft and a screenshot is rounded to whole pixels, so the
+  // rectangle that only touches the curve can take in a pixel of it: stay one
+  // further away.
+  const inset = Math.min(drawn * (1 - Math.SQRT1_2) + 1, half);
   return new DOMRect(
     rect.x + inset,
     rect.y + inset,
