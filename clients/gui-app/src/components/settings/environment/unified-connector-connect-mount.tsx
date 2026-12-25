@@ -14,7 +14,10 @@ import {
   configurationReadMatches,
   invalidateConfigurationReads,
 } from "@/hooks/environment/environment-host-list-key";
-import { startBotConnectorReread } from "@/hooks/environment/use-direct-connector-action";
+import {
+  invalidateBotConnectorSettings,
+  startBotConnectorReread,
+} from "@/hooks/environment/use-direct-connector-action";
 import {
   connectorServicesScopeKey,
   connectorServicesViewerFilter,
@@ -80,7 +83,7 @@ export function UnifiedConnectorConnectMount(): null {
           authorizesCloudCapability(state.status)
         );
       },
-      refresh: async (environmentId, connected, githubChanged, fresh) => {
+      refresh: async (environmentId, bots, githubChanged, fresh) => {
         if (githubChanged) {
           const grants = { queryKey: ["auth", "sandbox-grants"] };
           await client.cancelQueries(grants);
@@ -120,10 +123,11 @@ export function UnifiedConnectorConnectMount(): null {
             ),
           );
         }
-        // Who uses a connector can take seconds to read, so its row says it is
-        // connected before that. The read has to be on its way by then, or the
-        // answer from before the connection would pass for one about it.
-        if (connected) await startBotConnectorReread(client);
+        if (bots === "awaited") await invalidateBotConnectorSettings(client);
+        // The connectors list says "Connected" before it says who uses it. That
+        // read has to be on its way by then, or the answer from before the
+        // connection would pass for one about it.
+        if (bots === "started") await startBotConnectorReread(client);
         // The page hears of an answer in a later turn. A new connection's row
         // must be there before its attempt ends, or a tile takes its place.
         await new Promise<void>((heard) => notifyManager.schedule(heard));

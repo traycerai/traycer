@@ -1148,6 +1148,7 @@ function EnvironmentMcpServers({
       read: target.kind === "service" ? renderedRead : null,
       target,
       name: label,
+      needsBots: visit !== undefined,
       current: () =>
         pageCurrent() &&
         (target.kind === "custom" || renderedRead?.accessCurrent() === true),

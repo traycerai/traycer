@@ -646,8 +646,10 @@ function harness(options: Partial<HarnessOptions>): Harness {
       if (value !== null) writes.push(`copy:${value}`);
     },
     stillCurrent: () => live.value,
-    refresh: async (_environmentId, isConnected, githubChanged, fresh) => {
-      writes.push(`refresh:${isConnected}`);
+    refresh: async (_environmentId, bots, githubChanged, fresh) => {
+      writes.push(
+        bots === "started" ? "refresh:started" : `refresh:${bots !== "none"}`,
+      );
       if (githubChanged) writes.push("grants");
       if (fresh) await options.rereadGate;
     },
@@ -664,6 +666,7 @@ function harness(options: Partial<HarnessOptions>): Harness {
     refused: () => undefined,
     read: null,
     target: { kind: "service", row: offered },
+    needsBots: true,
   };
   return {
     requests,
@@ -2715,6 +2718,24 @@ describe("a claim the server has yet to decide", () => {
       test.requests.filter(({ path }) => path.endsWith("/redeem")),
     ).toHaveLength(1);
   });
+
+  it.each([
+    { joins: false, refresh: "refresh:started" },
+    { joins: true, refresh: "refresh:true" },
+  ])(
+    "waits for who uses it only where a page that pressed needs that (a second page joins: $joins)",
+    async ({ joins, refresh }) => {
+      const test = harness({ readbackRow: COMMITTED, statusResult: CONNECTED });
+      const list = { ...test.press, needsBots: false };
+      await claimUndecided(test, list, "slack");
+      if (joins) await beginConnector(test.press, test.runtime);
+
+      await advance(3_000);
+
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(test.writes.at(-1)).toBe(refresh);
+    },
+  );
 
   it("cancels from the row, and reads nothing after it", async () => {
     const test = harness({ statusResult: PENDING });

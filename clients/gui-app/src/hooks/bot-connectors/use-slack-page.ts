@@ -135,6 +135,7 @@ export function useSlackPage(hostId: string, botChatId: string): SlackPage {
       refused: (_code, _serverId, attempt) =>
         tell(attempt === null ? "failed" : "attempt_failed", false),
       ended: tell,
+      needsBots: true,
     }).finally(() => {
       if (returnView(key) === null) tell("failed", false);
     });

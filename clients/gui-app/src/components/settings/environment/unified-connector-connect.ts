@@ -66,6 +66,7 @@ export async function connectUnifiedConnectorService(
       current: input.current,
       lifetime: input.lifetime,
       refused: (code, _serverId, failed) => input.refused(code, failed),
+      needsBots: true,
     },
     runtime,
   );
