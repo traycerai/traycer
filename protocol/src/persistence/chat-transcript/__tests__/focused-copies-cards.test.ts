@@ -53,6 +53,7 @@ import {
   PERMISSION_REQUEST_STAMP,
   resetBlockSeq,
 } from "./support/focused-records";
+import { STAMPS } from "../../../host/agent/gui/__tests__/outside-conversations-fixtures";
 
 type InterviewBlock = Extract<OpenContentBlock, { readonly type: "interview" }>;
 
@@ -1102,6 +1103,22 @@ describe("focused-copies cards", () => {
     );
     expect(copy.toolName).toBe("tool");
     expect(JSON.stringify(copy)).not.toContain("secret/path.ts");
+  });
+
+  it("keeps a connector line on a decided approval's copy, with its known keys, and none on an open one", () => {
+    const line = STAMPS.connectorLine;
+    const parsed = parseApproval({
+      blockId: "ap-line",
+      connectorLine: line,
+      decision: { approved: true, reason: null },
+    });
+    const block = {
+      ...parsed,
+      connectorLine: { ...line, place: { ...line.place, later: "x" } },
+    };
+
+    expect(decidedApprovalCopy(block).connectorLine).toStrictEqual(line);
+    expect(openApprovalCopy(block).connectorLine).toBeUndefined();
   });
 
   it("emits only the exact allowed top-level keys for approval, file_change, and interview copies", () => {

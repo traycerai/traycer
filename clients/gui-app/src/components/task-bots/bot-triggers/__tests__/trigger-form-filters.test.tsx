@@ -517,6 +517,37 @@ describe("the alerts of a trigger's project", () => {
     ]);
   });
 
+  it("cleans the project names beside alerts that share a name, and calls an unnamed one by its number", async () => {
+    const server = sentryServer(
+      [
+        {
+          key: "1",
+          label: "Errors",
+          projects: [
+            { key: "project:123", name: "In\u202ebox\napp" },
+            { key: "project:456", name: "   " },
+          ],
+        },
+        {
+          key: "2",
+          label: "Errors",
+          projects: [{ key: "project:789", name: "\u202e \n" }],
+        },
+      ],
+      [onProject("all", null)],
+    );
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [SENTRY_FORM] });
+    await openEdit(user, "All projects");
+    await openRules(user);
+
+    expect(rows()).toEqual([
+      "Any rule",
+      "ErrorsIn box app, Project 456",
+      "ErrorsProject 789",
+    ]);
+  });
+
   it("takes an alert saved by name for the one of the trigger's project", async () => {
     const server = sentryServer(
       [

@@ -140,6 +140,8 @@ export type BotTriggersController = {
   readonly saving: boolean;
   readonly webhookPending: boolean;
   readonly setWebhookAwaitingDisplay: (waiting: boolean) => void;
+  /** An edit has not been sent, whether or not it can be yet. */
+  readonly held: boolean;
   readonly canSave: boolean;
   /**
    * Webhook issuance has not finished, or an edit is incomplete or waiting on
@@ -389,6 +391,7 @@ export function useBotTriggers(input: {
     saving,
     webhookPending,
     setWebhookAwaitingDisplay,
+    held: holdsEdit(draft.touches, open, read.owned),
     canSave,
     saveBlocked,
     discardUnavailableEdits,
@@ -918,16 +921,6 @@ function sectionSaveState(input: {
   readonly unsaved: boolean;
 } {
   const { ready, owned, touches, newDrafts, shown, planned } = input;
-  const edited =
-    Object.values(newDrafts).some(newDraftChanged) ||
-    Object.entries(touches).some(([id, touch]) => {
-      if (!ready) return true;
-      const binding = owned.find((row) => row.id === id);
-      return (
-        binding === undefined ||
-        bindingDirty(applyBindingTouch(binding, touch), binding)
-      );
-    });
   if (input.webhookPending || input.webhookAwaitingDisplay) {
     return { canSave: false, saveBlocked: true, unsaved: false };
   }
@@ -935,6 +928,7 @@ function sectionSaveState(input: {
     ([key, draft]) =>
       Object.hasOwn(input.scopeUnavailable, key) && hasNewDraftEdit(draft),
   );
+  const edited = holdsEdit(touches, newDrafts, ready ? owned : []);
   if (
     !scopeRetryBlocking &&
     input.allowed &&
@@ -945,6 +939,24 @@ function sectionSaveState(input: {
     return { canSave, saveBlocked: false, unsaved: canSave && edited };
   }
   return { canSave: false, saveBlocked: edited, unsaved: false };
+}
+
+/** A row that is not listed may still take its edit, so the edit counts. */
+function holdsEdit(
+  touches: Held["touches"],
+  newDrafts: Held["newDrafts"],
+  listed: readonly ConnectorBindingDetails[],
+): boolean {
+  return (
+    Object.values(newDrafts).some(newDraftChanged) ||
+    Object.entries(touches).some(([id, touch]) => {
+      const binding = listed.find((row) => row.id === id);
+      return (
+        binding === undefined ||
+        bindingDirty(applyBindingTouch(binding, touch), binding)
+      );
+    })
+  );
 }
 
 function unavailableRecovery(input: {
@@ -1346,10 +1358,7 @@ async function settleWritten(
   mine: () => boolean,
 ): Promise<void> {
   const landed = outcome === "saved" || outcome === "partial";
-  if (mine()) {
-    if (landed) input.setSaveFailed(false);
-    else if (outcome !== "idle") input.setSaveFailed(true);
-  }
+  if (mine() && outcome !== "idle") input.setSaveFailed(outcome !== "saved");
   if ((landed && mine()) || target.cacheBehind.current) {
     await refreshBindings(target);
   }

@@ -56,6 +56,7 @@ import {
   placeControl,
   cancelForm,
   saveButton,
+  nothingCanBeSent,
   branchInput,
   isChecked,
   branchValue,
@@ -878,7 +879,7 @@ describe("Add by hand", () => {
     });
     await user.click(event);
     expect(saveGateText()).toBe("blocked");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
 
     await user.click(event);
     expect(saveGateText()).toBe("open");
@@ -929,7 +930,7 @@ describe("Add by hand", () => {
         expect(screen.getByText(status)).toBeTruthy();
       }
       expect(saveGateText()).toBe("blocked");
-      expect(saveButton().disabled).toBe(true);
+      expect(nothingCanBeSent()).toBe(true);
     },
   );
 
@@ -955,7 +956,7 @@ describe("Add by hand", () => {
 
     await waitFor(() => expect(scope.textContent).toBe(shown));
     expect(saveGateText()).toBe("open");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.create")).toHaveLength(0);
   });
 
@@ -1160,7 +1161,7 @@ describe("Triggers reconnect", () => {
     await waitFor(() => {
       expect(only(server, "bindings.list")).toHaveLength(2);
     });
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(0);
     expect(
       controlDisabled(screen.getByRole("button", { name: /^Edit / })),

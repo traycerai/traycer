@@ -3,7 +3,7 @@ import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV114,
+  HostNotificationsCloudFeedRowV115,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   appLocalFeedId,
@@ -17,6 +17,7 @@ import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-g
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type { HostNotificationFeedEntry } from "@/stores/notifications/host-notifications-store";
 import { collabInviteRow } from "./collab-invite-row-fixture";
+import { CONNECTOR_APPROVED_ROW } from "./connector-approved-row-fixture";
 
 function hostEntry(
   id: string,
@@ -361,6 +362,37 @@ describe("merged notifications feed", () => {
       messageId: undefined,
       eventId: undefined,
       scrollToEnd: true,
+    });
+  });
+
+  it("opens the bot's own chat from a bot.service row", () => {
+    const entry: HostNotificationFeedEntry = {
+      id: "notification-bot-service",
+      updatedAt: 10,
+      readAt: null,
+      kind: "bot.service",
+      sourceRef: null,
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "bot_service",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        chatTitle: "Triage bot",
+        taskTitle: "Checkout",
+        service: "slack",
+        cause: "credits",
+        account: null,
+      },
+    };
+
+    expect(rowFromHostEntry(entry).payload).toEqual({
+      kind: "chat",
+      epicId: "epic-1",
+      chatId: "chat-1",
     });
   });
 
@@ -1140,6 +1172,48 @@ describe("merged notifications feed", () => {
     expect(row.payload).toBeNull();
   });
 
+  it("opens a bot's told answer at its message", () => {
+    expect(
+      rowFromHostEntry({
+        id: "bot.told:message-7",
+        updatedAt: 10,
+        readAt: null,
+        kind: "bot.told",
+        sourceRef: null,
+        severity: "done",
+        outcome: "completed",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        payload: {
+          kind: "bot_told",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          messageId: "message-7",
+          title: "Incident triage found a cause",
+          message: "The deploy at 9:40 broke checkout.",
+        },
+      }),
+    ).toMatchObject({
+      title: "Incident triage found a cause",
+      payload: {
+        kind: "chat",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        messageId: "message-7",
+      },
+    });
+  });
+
+  it("opens nothing from an approved connector's row", () => {
+    const row = rowFromCloudFeedRow(CONNECTOR_APPROVED_ROW);
+
+    expect(row).toMatchObject({
+      title: "A Sentry admin approved Acme",
+      body: "Sentry",
+    });
+    expect(row.payload).toBeNull();
+  });
+
   describe("a bot's row", () => {
     function botEntry(
       payload: HostNotificationFeedEntry["payload"],
@@ -1386,7 +1460,7 @@ describe("merged notifications feed", () => {
   describe("a team's waiting review count cloud rows", () => {
     const pendingRow = (
       payload: Record<string, unknown>,
-    ): HostNotificationsCloudFeedRowV114 => ({
+    ): HostNotificationsCloudFeedRowV115 => ({
       entryId: "review-pending-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -1533,7 +1607,7 @@ describe("merged notifications feed", () => {
     });
 
     it("strips markdown from personReply preview on cloud rows", () => {
-      const feedRow: HostNotificationsCloudFeedRowV114 = {
+      const feedRow: HostNotificationsCloudFeedRowV115 = {
         entryId: "cloud-reply-md-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "agent.stopped:chat-1",

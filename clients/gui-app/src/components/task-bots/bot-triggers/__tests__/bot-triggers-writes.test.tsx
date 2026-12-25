@@ -46,6 +46,7 @@ import {
   openEdit,
   placeControl,
   saveButton,
+  nothingCanBeSent,
   namedInput,
   branchInput,
   isChecked,
@@ -71,15 +72,15 @@ describe("Triggers create", () => {
     const user = userEvent.setup();
     mount(server, BASE);
     await scopeLoaded("Linear");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
 
     await choosePlace(user, "linear", "Repo One");
     // A place alone starts nothing.
     expect(saveGateText()).toBe("open");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: "Push" }));
     expect(saveGateText()).toBe("blocked");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(branchInput().value).toBe("");
     fireEvent.change(branchInput(), { target: { value: "main" } });
     expect(saveButton().disabled).toBe(false);
@@ -100,6 +101,7 @@ describe("Triggers create", () => {
     });
     expect(Object.hasOwn(created.binding, "environmentId")).toBe(false);
     expect(only(server, "bindings.list")).toHaveLength(2);
+    // The form closes once its trigger lands, and the next one starts clean.
     await waitFor(() =>
       expect(
         screen.queryByRole("group", { name: "New Linear trigger" }),
@@ -124,14 +126,14 @@ describe("Triggers create", () => {
 
     expect(scope.getAttribute("aria-invalid")).toBe("true");
     expect(saveGateText()).toBe("blocked");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.create")).toHaveLength(0);
 
     await user.click(screen.getByRole("checkbox", { name: "Push" }));
 
     expect(scope.getAttribute("aria-invalid")).toBe("false");
     expect(saveGateText()).toBe("open");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
   });
 
   it("sends the stored parameter keys and values when typing in Assignee account IDs and Emoji", async () => {
@@ -531,7 +533,7 @@ describe("Triggers update", () => {
     await user.click(screen.getByTestId("bot-trigger-kind-b1-push"));
 
     expect(saveGateText()).toBe("blocked");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(0);
 
     await user.click(screen.getByTestId("bot-trigger-remove-b1"));

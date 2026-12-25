@@ -62,6 +62,7 @@ import {
   openPlaces,
   placeControl,
   saveButton,
+  nothingCanBeSent,
   branchInput,
   isChecked,
   branchValue,
@@ -98,7 +99,6 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     await waitFor(() => {
       expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
     });
-    expect(saveGateText()).toBe("open");
     await openEdit(user, "Repo One");
     expect(branchInput().value).toBe("main");
     expect(saveButton().disabled).toBe(true);
@@ -297,7 +297,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     fireEvent.change(branchInput(), { target: { value: "topic" } });
     fireEvent.change(branchInput(), { target: { value: "main" } });
     expect(branchInput().value).toBe("main");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
 
     server.state.bindings = [
       {
@@ -313,7 +313,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     await waitFor(() => {
       expect(branchInput().value).toBe("dev");
     });
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(0);
   });
 
@@ -328,7 +328,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     expect(isChecked(screen.getByTestId("bot-trigger-kind-b1-push"))).toBe(
       true,
     );
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
 
     server.state.bindings = [
       {
@@ -347,7 +347,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     expect(isChecked(screen.getByTestId("bot-trigger-kind-b1-push"))).toBe(
       true,
     );
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(0);
   });
 
@@ -738,7 +738,7 @@ describe("Triggers page, save, and conflict races", () => {
     await waitFor(() => {
       expect(branchInput().value).toBe("main");
     });
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(only(server, "bindings.update")).toHaveLength(1);
     expect(only(server, "bindings.create")).toHaveLength(0);
   });

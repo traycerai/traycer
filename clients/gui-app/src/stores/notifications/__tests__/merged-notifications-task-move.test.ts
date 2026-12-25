@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HostNotificationsCloudFeedRowV114 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV115 } from "@traycer/protocol/host/notifications/contracts";
 import { classifyNotificationLifecycle } from "@/lib/notifications/notification-lifecycle";
 import { notificationSummaryContribution } from "@/lib/notifications/dropped-notification-kinds";
 import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
@@ -14,7 +14,7 @@ import { MOVE_ID } from "@/lib/task-move/__tests__/task-move-fixtures";
 function moveRow(
   kind: "task.move.requested" | "task.move.ended",
   payload: Record<string, unknown>,
-): HostNotificationsCloudFeedRowV114 {
+): HostNotificationsCloudFeedRowV115 {
   return {
     entryId: `${kind}-1`,
     originHostId: "00000000-0000-0000-0000-000000000000",

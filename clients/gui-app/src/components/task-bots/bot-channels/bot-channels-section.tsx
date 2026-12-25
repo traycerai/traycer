@@ -1,5 +1,7 @@
 import {
   Fragment,
+  useEffect,
+  useEffectEvent,
   useId,
   useState,
   type KeyboardEvent,
@@ -108,8 +110,13 @@ function LoadFailed(props: {
   );
 }
 
-/** Leaving a text field, or Enter in it, is what sends its text. */
-function commitProps(commit: () => void) {
+/**
+ * Leaving a text field, or Enter in it, is what sends its text. A field that
+ * goes with its menu never hears the blur, so its text is sent then.
+ */
+function useCommitProps(commit: () => void) {
+  const onGone = useEffectEvent(commit);
+  useEffect(() => () => onGone(), []);
   return {
     onBlur: commit,
     onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => {
@@ -138,11 +145,11 @@ function HandleField(props: {
   });
   const handle = handleOfInput(text);
   const described = taken || showFormatHint ? props.descriptionId : undefined;
-  const commit = (): void => {
+  const commitProps = useCommitProps(() => {
     if (typed === null || !isValidHandle(handle)) return;
     setTyped(null);
     props.onChange(typed);
-  };
+  });
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={inputId}>{BOT_CHANNELS_COPY.handle}</Label>
@@ -157,7 +164,7 @@ function HandleField(props: {
           aria-invalid={invalid}
           aria-describedby={described}
           onChange={(event) => setTyped(event.target.value)}
-          {...commitProps(commit)}
+          {...commitProps}
         />
       </InputGroup>
       {taken ? (
@@ -199,6 +206,11 @@ function ChannelRules(props: {
     setUnfinished(finished ? null : next);
     if (finished) props.onChange(next);
   };
+  const commitProps = useCommitProps(() => {
+    if (unfinished !== null) pick(unfinished);
+  });
+  const startsOnNothing =
+    !selection.mention && !selection.everyMessage && !selection.emoji;
   return (
     <div className="flex flex-col gap-2">
       {props.onRemove !== null ? (
@@ -241,10 +253,13 @@ function ChannelRules(props: {
           onChange={(event) =>
             setUnfinished({ ...selection, emojiName: event.target.value })
           }
-          {...commitProps(() => {
-            if (unfinished !== null) pick(unfinished);
-          })}
+          {...commitProps}
         />
+      ) : null}
+      {startsOnNothing ? (
+        <p role="status" className="text-ui-xs text-muted-foreground">
+          Pick at least one.
+        </p>
       ) : null}
       {props.onRemove !== null ? (
         <Button
@@ -879,11 +894,15 @@ function SlackRowControls(props: {
   const { provider, installKey } = entry;
   const on = enabled(entry, form);
   const handle = handleOfInput(form.handleText);
+  // A refused handle stays in the menu's field; the bot has the stored one.
+  const shown = form.slackRefusal === null ? handle : (entry.handle ?? "");
+  // What turning it on would start is in the channel rules.
+  const rulesMissing = !on && form.channelList !== "ready";
   return (
     <>
       {on ? (
         <ChannelRowDetails>
-          {handle === "" ? null : <TypedText {...handleTextOf(handle)} />}
+          {shown === "" ? null : <TypedText {...handleTextOf(shown)} />}
           {form.rows.map((row) => (
             <span
               key={row.id}
@@ -897,7 +916,7 @@ function SlackRowControls(props: {
       <ChannelSwitch
         provider={provider}
         checked={on}
-        disabled={props.locked || slackBlocked(form, provider)}
+        disabled={props.locked || rulesMissing || slackBlocked(form, provider)}
         onChange={(next) => {
           // Slack needs a handle it takes, and the menu holds the field and
           // the reason Slack refused it.
@@ -1183,7 +1202,7 @@ function SlackHandle({
   if (editing || !isValidHandle(handle) || form.slackRefusal !== null)
     return (
       <div
-        ref={editing ? focusHandle : undefined}
+        ref={editing || form.slackRefusal !== null ? focusHandle : undefined}
         onFocusCapture={() => setEditing(true)}
       >
         {field}

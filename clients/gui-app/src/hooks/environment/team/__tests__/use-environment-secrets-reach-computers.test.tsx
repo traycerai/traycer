@@ -61,3 +61,15 @@ it.each([
     expect(new Set(asked)).toEqual(new Set([KEY]));
   },
 );
+
+it("asks nothing and says no while there is no environment to ask about", async () => {
+  const harness = mountTeamPage(personalPoolSource(), {});
+  const { result } = renderHook(
+    () => useEnvironmentSecretsReachComputers(null),
+    { wrapper: harness.Wrapper },
+  );
+  await Promise.resolve();
+  expect(result.current).toBe(false);
+  expect(harness.queryClient.isFetching()).toBe(0);
+  expect(harness.cloudRequests).toEqual([]);
+});
