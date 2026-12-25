@@ -13,6 +13,7 @@ import { findTextMatches } from "@traycer/protocol/common/find-text";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import {
+  expectUnits,
   ForceOpenHandle,
   type ForceOpen,
 } from "@/components/chat/__tests__/chat-find-drawn-units";
@@ -890,17 +891,15 @@ describe("the menu of a skills line that counts several", () => {
 describe("find on a skills line", () => {
   let forceOpen: ForceOpen;
 
-  /** The line of `changes` in a chat with find, once it says `words`. */
-  async function lineWithFind(
-    changes: readonly ToolCallSkillChange[],
-    words: string,
-  ) {
+  const saved = (made: ToolCallSkillChange): ToolSegment =>
+    cardOf("traycer_save_skill", made);
+
+  /** The line of `cards` in a chat with find, once it says `words`. */
+  async function lineWithFind(cards: readonly ToolSegment[], words: string) {
     // jsdom has no CSS Custom Highlight API, without which nothing is painted.
     vi.stubGlobal("CSS", { highlights: new Map() });
     vi.stubGlobal("Highlight", class {});
-    const turn = drawnTurn(
-      changes.map((made) => cardOf("traycer_save_skill", made)),
-    );
+    const turn = drawnTurn(cards);
     mountInChat(
       storeWithProposals(true),
       <ChatExpansionTestProviders tileInstanceId="tile">
@@ -941,7 +940,7 @@ describe("find on a skills line", () => {
 
   it("shows the names a line only counts while a match is on them", async () => {
     const unit = await lineWithFind(
-      [change({ skillId: "notes" }), proposal("waits")],
+      [saved(change({ skillId: "notes" })), saved(proposal("waits"))],
       "Updated 1 skill, 1 waiting for approval · Review",
     );
     const force = (open: boolean): void => {
@@ -975,7 +974,7 @@ describe("find on a skills line", () => {
 
   it("lands on the one skill a line names, in the line itself", async () => {
     const unit = await lineWithFind(
-      [change({ skillId: "notes" })],
+      [saved(change({ skillId: "notes" }))],
       "Updated notes",
     );
 
@@ -983,5 +982,27 @@ describe("find on a skills line", () => {
     expect(unit.owningChain).toEqual([]);
     expect(lands(unit.unitId, "notes")).toBe(true);
     expect(lands(unit.unitId, "updated")).toBe(false);
+  });
+
+  it("names no worker where one made a change the line counts", async () => {
+    const unit = await lineWithFind(
+      [
+        saved(change({ skillId: "notes" })),
+        {
+          ...saved(change({ skillId: "drafts" })),
+          skillChangeBy: {
+            chatId: "worker",
+            name: "Reword steps",
+            deleted: false,
+          },
+        },
+      ],
+      "Updated 2 skills",
+    );
+    act(() => {
+      for (const key of unit.owningChain) forceOpen(key, true);
+    });
+
+    expectUnits([unit], { [unit.unitId]: "drafts\nnotes" }, ["Reword steps"]);
   });
 });

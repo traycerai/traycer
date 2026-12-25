@@ -2,15 +2,22 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { findTextMatches } from "@traycer/protocol/common/find-text";
 import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import {
+  expectUnits,
+  ForceOpenHandle,
+  type ForceOpen,
+} from "@/components/chat/__tests__/chat-find-drawn-units";
 import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
-import { buildChatFindRows } from "@/components/chat/chat-find";
-import { ChatFindHighlighter } from "@/components/chat/chat-find-highlighter";
+import {
+  buildChatFindRows,
+  type ChatFindUnit,
+} from "@/components/chat/chat-find";
+import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { laidInto } from "@/components/chat/__tests__/worker-skill-change-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -75,7 +82,6 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
   unmountSkillsPage();
   coolAllEpics();
   resetSettingsOpenIntentForTests();
@@ -84,6 +90,15 @@ afterEach(() => {
 });
 
 const TASK = "worker-skills-row-task";
+const TILE = "worker-skills-row";
+
+/** Opens what a match of find is in, or lets it close, in the chat drawn last. */
+let forceOpen: ForceOpen;
+
+function holdForceOpen(next: ForceOpen): void {
+  forceOpen = next;
+}
+
 const STARTED = new Date(2026, 11, 21, 7, 0).getTime();
 const MINUTE = 60_000;
 
@@ -217,7 +232,8 @@ function detailed(turn: readonly ChatMessage[]): ReactNode {
       <EpicSessionContext value={task}>
         <EpicViewTabContext value="view-tab">
           <TabHostContext value="host-a">
-            <ChatExpansionTestProviders tileInstanceId="worker-skills-row">
+            <ChatExpansionTestProviders tileInstanceId={TILE}>
+              <ForceOpenHandle onReady={holdForceOpen} />
               <AssistantMessageBody
                 segments={turn[0].segments}
                 backgroundToolBlockIds={new Set()}
@@ -855,11 +871,11 @@ describe("the row with the keyboard", () => {
 });
 
 describe("find in the Detailed view", () => {
-  /** The one row of `turn` as find searches it. */
-  function searchedRow(turn: readonly ChatMessage[]) {
+  /** The one place of `turn` find searches. */
+  function searchedUnit(turn: readonly ChatMessage[]): ChatFindUnit {
     const { units } = buildChatFindRows(
       turn,
-      "tile",
+      TILE,
       new Set(),
       PLAIN_FIND_RENDERING,
     )[0];
@@ -867,45 +883,82 @@ describe("find in the Detailed view", () => {
     return units[0];
   }
 
-  it.each<readonly [string, readonly WorkerSkillChange[], readonly string[]]>([
+  /** What `unit` finds is `names`, each lit where the row draws it, and none of `left`. */
+  function expectNames(
+    unit: ChatFindUnit,
+    names: readonly string[],
+    left: readonly string[],
+  ): void {
+    expect(unit.text.split("\n").toSorted()).toEqual(names.toSorted());
+    expectUnits([unit], { [unit.unitId]: unit.text }, left);
+  }
+
+  it.each<readonly [string, keyof typeof WORKERS, string, readonly string[]]>([
+    ["a worker's name", "reword", "Reword steps", ["updated"]],
     [
-      "a row that names its worker and its skill",
-      [updated("reword", 1, "notes")],
-      ["Reword steps", "updated", "notes"],
-    ],
-    [
-      "a row that counts both",
-      [updated("reword", 1, "notes"), updated("tidy", 2, "drafts")],
-      ["2 workers", "2 skills", "Reword steps", "Tidy folders", "drafts"],
+      "a long name as the row shortens it",
+      "long",
+      "Split the release notes by product area…",
+      ["updated", "the old plan"],
     ],
   ])(
-    "counts the words of %s, and marks each where it lands",
-    async (_what, changes, queries) => {
-      // jsdom has no CSS Custom Highlight API, without which nothing is painted.
-      vi.stubGlobal("CSS", { highlights: new Map() });
-      vi.stubGlobal("Highlight", class {});
-      const turn = turnWith([], changes);
+    "finds %s and the skill in the row that names both",
+    async (_what, worker, name, left) => {
+      const turn = turnWith([], [updated(worker, 1, "drafts")]);
       await mountDetailed(new SkillStoreShell(), turn);
 
-      const { text, unitId } = searchedRow(turn);
-      const unit = document.querySelector<HTMLElement>(
-        `[data-chat-find-unit="${unitId}"]`,
-      );
-      if (unit === null) throw new Error("find has nowhere to land");
-      const highlighter = new ChatFindHighlighter();
-      expect(
-        queries.map((query) => ({
-          query,
-          counted: findTextMatches(text, query, false).length,
-          marked: highlighter.paint({
-            root: unit,
-            query,
-            matchCase: false,
-            activeMatchIndex: 0,
-            scrollActiveIntoView: false,
-          }),
-        })),
-      ).toEqual(queries.map((query) => ({ query, counted: 1, marked: true })));
+      const unit = searchedUnit(turn);
+      expect(unit.owningChain).toEqual([]);
+      expectNames(unit, [name, "drafts"], left);
+    },
+  );
+
+  it.each<
+    readonly [
+      string,
+      readonly WorkerSkillChange[],
+      readonly string[],
+      readonly string[],
+    ]
+  >([
+    [
+      "one worker and several skills",
+      [updated("reword", 1, "notes"), updated("reword", 2, "drafts")],
+      ["Reword steps", "notes", "drafts"],
+      ["updated", "2 skills"],
+    ],
+    [
+      "several workers and one skill",
+      [
+        updated("reword", 1, "drafts"),
+        updated("tidy", 2, "drafts"),
+        updated("long", 3, "drafts"),
+      ],
+      ["Reword steps", "Tidy folders", WORKERS.long, "drafts"],
+      ["updated", "3 workers"],
+    ],
+  ])(
+    "shows every name under a row of %s, for as long as a match is on one",
+    async (_what, changes, names, left) => {
+      const turn = turnWith([], changes);
+      await mountDetailed(new SkillStoreShell(), turn);
+      const unit = searchedUnit(turn);
+      const force = (open: boolean): void => {
+        act(() => {
+          for (const key of unit.owningChain) forceOpen(key, open);
+        });
+      };
+      const drawn = () => queryMountedChatFindUnit(document.body, unit.unitId);
+      const said = rowSays(onlyRow());
+      expect(drawn()).toBeNull();
+
+      force(true);
+      expectNames(unit, names, left);
+      expect(onlyRow().contains(drawn())).toBe(true);
+      expect(rowSays(onlyRow())).toBe(said);
+
+      force(false);
+      expect(drawn()).toBeNull();
     },
   );
 
@@ -914,13 +967,14 @@ describe("find in the Detailed view", () => {
     await mountDetailed(new SkillStoreShell(), turnWith([], [first]));
     cleanup();
 
-    const { text } = searchedRow(
+    const { text } = searchedUnit(
       turnWith([], [first, updated("tidy", 2, "drafts")]),
     );
-    for (const query of ["Tidy folders", "drafts"])
-      expect([query, findTextMatches(text, query, false).length]).toEqual([
-        query,
-        1,
-      ]);
+    expect(text.split("\n").toSorted()).toEqual([
+      "Reword steps",
+      "Tidy folders",
+      "drafts",
+      "notes",
+    ]);
   });
 });
