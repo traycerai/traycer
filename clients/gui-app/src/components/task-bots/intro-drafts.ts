@@ -262,7 +262,7 @@ function markUntouchedDraft(draftId: string): void {
     badgeColor: null,
     openedAt: Date.now(),
     accountId: signedInUserId(),
-    hostId: readComposerHostIdSnapshot(),
+    hostId: readComposerHostIdSnapshot(draftId),
   });
 }
 

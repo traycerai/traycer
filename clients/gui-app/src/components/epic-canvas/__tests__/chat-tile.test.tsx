@@ -1777,7 +1777,7 @@ import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/publ
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
-  newConversationSurfaceKey,
+  newBotSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { __chainCountForTests } from "@/lib/chats/chat-run-settings-write-queue";
@@ -7473,7 +7473,7 @@ describe("<ChatTile />", () => {
     await waitFor(() =>
       expect(
         useSurfaceHostSelectionStore.getState().selections[
-          newConversationSurfaceKey(EPIC_ID)
+          newBotSurfaceKey(EPIC_ID)
         ],
       ).toBe(sandboxHostId),
     );
@@ -7809,7 +7809,7 @@ describe("<ChatTile />", () => {
     await waitFor(() =>
       expect(
         useSurfaceHostSelectionStore.getState().selections[
-          newConversationSurfaceKey(EPIC_ID)
+          newBotSurfaceKey(EPIC_ID)
         ],
       ).toBe(teamHostId),
     );

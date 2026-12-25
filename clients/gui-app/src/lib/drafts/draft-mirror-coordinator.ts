@@ -110,6 +110,7 @@ import {
   dropForeignLandingMirrorsAbsent,
   draftHasWorkInFlight,
   dropLandingAbsentFromList,
+  landingDocumentWorkspace,
   landingDraftHasUnsyncedEdit,
   landingDraftIsDirty,
   landingDraftRememberSynced,
@@ -162,6 +163,7 @@ import {
   dropNewChatAbsentFromList,
   useNewConversationModalStore,
   findNewChatByDraftId,
+  newChatDocumentWorkspace,
   newChatDraftIsDirty,
   newChatDraftRememberSynced,
 } from "@/stores/epics/new-conversation-modal-store";
@@ -1916,7 +1918,7 @@ function landingComposerWrite(draft: LandingDraftTab) {
     content: draft.content,
     selection: draft.selection,
     runSettings: draft.settings,
-    workspace: draft.workspace,
+    workspace: landingDocumentWorkspace(draft),
     closed,
     supersedes: draft.supersedes,
   });
@@ -1998,7 +2000,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
         content: patch.content ?? EMPTY_LANDING_DRAFT_CONTENT,
         selection: patch.selection,
         runSettings: patch.settings,
-        workspace: patch.workspace,
+        workspace: newChatDocumentWorkspace(patch),
         closed: false,
         supersedes: null,
       }),
