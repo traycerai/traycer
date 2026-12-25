@@ -1711,7 +1711,7 @@ describe("useHistoryQuery", () => {
   it("derives the same cloud request as the drawer and the History surface for the default search", () => {
     render(
       <>
-        {/* Mirrors DrawerTaskList's call (mobile-nav-drawer.tsx): nowMs is
+        {/* Mirrors SidebarTaskHistory's call (sidebar-task-history.tsx): nowMs is
             always null there. */}
         <HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />
         {/* Mirrors the History surface's call (epics-list-panel.tsx): a real

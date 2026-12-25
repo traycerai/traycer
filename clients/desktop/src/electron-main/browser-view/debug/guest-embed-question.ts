@@ -12,14 +12,15 @@ import {
 import type { BrowserViewWebContents } from "../browser-view-port";
 import { isRecord, recordValue, stringValue } from "../guards";
 
+const pointSchema = z.object({ x: z.number(), y: z.number() });
+
 const placeSchema: z.ZodType<GuestEmbedPlace> = z
   .object({
     index: z.number().int().nonnegative(),
     count: z.number().int(),
-    left: z.number(),
-    top: z.number(),
-    scaleX: z.number().positive(),
-    scaleY: z.number().positive(),
+    origin: pointSchema,
+    perX: pointSchema,
+    perY: pointSchema,
     pageScale: z.number().positive(),
   })
   .refine(({ index, count }) => index < count);

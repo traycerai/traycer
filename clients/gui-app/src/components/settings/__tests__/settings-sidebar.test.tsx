@@ -1072,7 +1072,6 @@ describe("<SettingsSidebar /> Environment pick", () => {
     "Agents",
     "Model routing",
     "Variables & shells",
-    "Secrets",
   ];
 
   it("lists Personal's Environment rows exactly, with no retired page and no Members", async () => {
@@ -1085,7 +1084,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
     expect(present("credits")).toBe(true);
   });
 
-  it("keeps Connectors and Skills visible under a Local pick, and hides Sandboxes, Storage and Members", async () => {
+  it("keeps Connectors and Skills visible under a Local pick, and hides Secrets, Sandboxes, Storage and Members", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "local", hostId: "host-old", hostName: "Old laptop" },
     });

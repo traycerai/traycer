@@ -14,7 +14,8 @@ import {
   browserScreencastV210,
   browserScreencastV211,
   browserScreencastV212,
-  BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
+  browserScreencastV213,
+  BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR,
   browserSessionsClientFrameSchema,
   browserSessionsOpenRequestSchema,
   browserSessionsServerFrameSchema,
@@ -97,7 +98,7 @@ describe("browser stream majors", () => {
     expect(Object.keys(screencast).sort()).toEqual(["1", "2"]);
     expect(sessions[1].versions[0]?.contract).toBe(browserSessionsV10);
     expect(sessions[2].versions[0]?.contract).toBe(browserSessionsV20);
-    expect(sessions[2].latestMinor).toBe(12);
+    expect(sessions[2].latestMinor).toBe(13);
     expect(sessions[2].versions[1]?.contract).toBe(browserSessionsV21);
     expect(sessions[2].versions[2]?.contract).toBe(browserSessionsV22);
     expect(sessions[2].versions[3]?.contract).toBe(browserSessionsV23);
@@ -108,7 +109,9 @@ describe("browser stream majors", () => {
     expect(sessions[2].versions[8]?.contract).toBe(browserSessionsV28);
     expect(screencast[1].versions[0]?.contract).toBe(browserScreencastV10);
     expect(screencast[2].versions[0]?.contract).toBe(browserScreencastV20);
-    expect(screencast[2].latestMinor).toBe(BROWSER_SCREENCAST_VIDEO_MARK_MINOR);
+    expect(screencast[2].latestMinor).toBe(
+      BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR,
+    );
     expect(screencast[2].versions[1]?.contract).toBe(browserScreencastV21);
     expect(screencast[2].versions[2]?.contract).toBe(browserScreencastV22);
     expect(screencast[2].versions[3]?.contract).toBe(browserScreencastV23);
@@ -121,6 +124,7 @@ describe("browser stream majors", () => {
     expect(screencast[2].versions[10]?.contract).toBe(browserScreencastV210);
     expect(screencast[2].versions[11]?.contract).toBe(browserScreencastV211);
     expect(screencast[2].versions[12]?.contract).toBe(browserScreencastV212);
+    expect(screencast[2].versions[13]?.contract).toBe(browserScreencastV213);
   });
 
   it("keeps text-focus frames at screencast 2.4", () => {
