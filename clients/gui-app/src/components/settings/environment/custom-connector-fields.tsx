@@ -192,6 +192,7 @@ function AddressBox({ work, id }: FieldProps): ReactNode {
         placeholder={WORDS.boxHint}
         readOnly={work.busy !== null}
         value={form.box}
+        aria-required
         aria-invalid={invalid ? true : undefined}
         aria-describedby={`${id}lines`}
         onPaste={onPaste}
@@ -255,6 +256,7 @@ function NameField({ work, id }: FieldProps): ReactNode {
         data-control="name"
         autoComplete="off"
         value={form.name}
+        aria-required
         aria-invalid={problem === undefined ? undefined : true}
         aria-describedby={problem === undefined ? undefined : `${id}nameError`}
         onChange={(event) => {

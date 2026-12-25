@@ -391,6 +391,42 @@ describe("The MCP servers page", () => {
     ).toHaveLength(0);
   });
 
+  it("forgets the unsaved change of a tool that left the list, when it returns", async () => {
+    negotiateMethods(ALL_METHODS);
+    const hostServers = [hostMcpServer("github", ["search", "fetch"])];
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
+        hostServers,
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await press("github", "Tools");
+    await userEvent.click(
+      await screen.findByRole("switch", { name: "github search" }),
+    );
+
+    hostServers[0] = hostMcpServer("github", ["fetch"]);
+    await act(() => harness.queryClient.invalidateQueries());
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("switch", { name: "github search" }),
+      ).toBeNull(),
+    );
+    hostServers[0] = hostMcpServer("github", ["search", "fetch"]);
+    await act(() => harness.queryClient.invalidateQueries());
+
+    const returned = await screen.findByRole("switch", {
+      name: "github search",
+    });
+    expect(returned.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
   it("waits for the services read before showing an empty search result", async () => {
     negotiateMethods(ALL_METHODS);
     let releaseServices = (): void => undefined;

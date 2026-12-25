@@ -455,3 +455,41 @@ describe("Editing a custom connector from its row", () => {
     });
   });
 });
+
+describe("A connector whose address holds a key in its host", () => {
+  const address = `https://${KEY}.mcp.acme.example/mcp`;
+  const moved = `https://${KEY}.mcp.acme.example/v2/mcp`;
+  const NO_LOGIN: CustomConnectorSignInAnswer = {
+    signIn: "none",
+    keyHeader: null,
+    secret: null,
+    headerNames: [],
+  };
+
+  it("keeps the address when only the name is changed", async () => {
+    const fake = mountSaved({ url: address }, NO_LOGIN);
+    fake.render();
+    await openEdit();
+    expect(addressBox().value).not.toContain(KEY);
+    type(field("Name"), "Acme work");
+    press("Save");
+
+    expect(await screen.findByText("Acme work saved")).toBeTruthy();
+    expect(savedBody(fake)).toMatchObject({ url: address });
+  });
+
+  it("checks and saves the whole address after its path is changed", async () => {
+    const fake = mountSaved({ url: address }, NO_LOGIN);
+    fake.check = () => checked({ signIn: "none" });
+    fake.render();
+    await openEdit();
+    const shown = addressBox().value;
+    expect(shown).not.toContain(KEY);
+    type(addressBox(), shown.replace("/mcp", "/v2/mcp"));
+    await waitFor(() => expect(fake.checks()).toEqual([{ url: moved }]));
+    press("Save");
+
+    await waitFor(() => expect(fake.saves()).toHaveLength(1));
+    expect(savedBody(fake)).toMatchObject({ url: moved });
+  });
+});

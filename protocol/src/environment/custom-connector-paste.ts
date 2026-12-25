@@ -336,6 +336,14 @@ function secretsAndPlaces(text: string): {
     const [, quote = ""] = match;
     add(quote === "" ? valueAt(text, 0, at) : quotedAt(text, at, quote));
   }
+  // Some services give each person a host of their own, named by a key.
+  const addLabels = (host: string): void => {
+    for (const label of host.split(".")) if (isSurelyKey(label)) add(label);
+  };
+  for (const [, host = ""] of text.matchAll(
+    /:\/\/(?:[^\s/?#@"'`<>]*@)?([^\s/?#:@"'`<>]+)/g,
+  ))
+    addLabels(host);
   for (const chunk of text.split(/[\s"'`<>,]+/)) {
     const word = chunk.replace(/[.,;!?)]+$/, "");
     // `--env=NAME=value`: the value is judged, not the name with it, unless
@@ -350,6 +358,8 @@ function secretsAndPlaces(text: string): {
     else
       for (const part of value.split(/[=/&?#:@]+/))
         if (isSurelyKey(part)) add(part);
+        // A host pasted without `https://`.
+        else if (SITE.test(part)) addLabels(part);
   }
   for (const [, password = ""] of text.matchAll(EMAIL_LOGIN)) add(password);
   // An address with an id like this in it may need no other key.
@@ -966,8 +976,6 @@ function commandServer(
   given: Variables,
   name: string,
 ): ServerDraft {
-  const forwarded = forwardedServer(line, given, name);
-  if (forwarded !== null) return forwarded;
   let words = withoutAssignments(line);
   let variables: Variables = {
     ...given,
@@ -975,6 +983,8 @@ function commandServer(
       line.slice(0, line.length - words.length).map(assignment),
     ),
   };
+  const forwarded = forwardedServer(line, variables, name);
+  if (forwarded !== null) return forwarded;
   const [program = "", flag = "", script = ""] = words;
   if (
     /^(?:sh|bash|zsh)$/.test(program) &&
@@ -1214,6 +1224,8 @@ function tomlServers(text: string): readonly ServerDraft[] | null {
       }
       continue;
     }
+    // Any other heading ends the server's table.
+    if (/^\s*\[\[?[^\]]*\]\]?\s*(?:#.*)?$/.test(line)) table = null;
     const [, name, value] =
       /^\s*"?([\w-]+)"?\s*=\s*(.*\S)\s*$/.exec(line) ?? [];
     if (table !== null && name !== undefined && value !== undefined)

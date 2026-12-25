@@ -422,7 +422,11 @@ function useToolDraft(groups: readonly McpToolGroup[]): ToolDraftState {
   const [edited, setEdited] = useState<ReadonlySet<string>>(() => new Set());
   if (held !== signature) {
     setHeld(signature);
-    setValue(adoptToolDraft(groups, value, edited));
+    // A group that left the list takes its edit with it: its value goes too.
+    const listed = new Set(groups.map((group) => group.name));
+    const kept = new Set([...edited].filter((name) => listed.has(name)));
+    setEdited(kept);
+    setValue(adoptToolDraft(groups, value, kept));
   }
   return {
     value,

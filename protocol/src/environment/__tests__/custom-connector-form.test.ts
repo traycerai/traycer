@@ -366,6 +366,37 @@ describe("adding from a paste", () => {
     expect(next === null ? null : nextServerLabel(next)).toBeNull();
   });
 
+  it("hides a key in the host of a pasted server's name and address", () => {
+    const two = pasted(
+      `https://${KEY}.mcp.acme.example/mcp and https://docs.two.example/mcp`,
+    );
+    const shown = serverChoices(two).flatMap((choice) => [
+      choice.name,
+      choice.address,
+    ]);
+    expect(shown).toHaveLength(4);
+    expect(shown.join(" ")).not.toContain(KEY);
+    expect(shown[1]).toMatch(/^https:\/\/.*\.mcp\.acme\.example\/mcp$/);
+  });
+
+  it("hides a key in a host in the box, and saves the address exactly", () => {
+    const address = `https://${KEY}.mcp.acme.example/mcp`;
+    const two = answered(
+      pasted(`${address} and https://docs.two.example/mcp`),
+      "none",
+    );
+    const chosen = chooseServer(two, 0);
+    expect(chosen.box).not.toContain(KEY);
+    expect(chosen.box).toMatch(/^https:\/\/.*\.mcp\.acme\.example\/mcp$/);
+    const named = typeName(answered(chosen, "none"), "Acme");
+    const saved = submit(named);
+    expect({ step: saved.step, errors: saved.form.errors }).toEqual({
+      step: "save",
+      errors: {},
+    });
+    expect(customConnectorDefinition(saved.form).url).toBe(address);
+  });
+
   it("asks which of two keys is meant", () => {
     const form = answered(
       pasted(`${ADDRESS}\nLive key: ${LIVE_KEY}\nTest key: ${TEST_KEY}`),

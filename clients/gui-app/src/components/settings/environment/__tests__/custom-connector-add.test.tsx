@@ -125,6 +125,16 @@ describe("Adding a custom connector", () => {
     expect(createdPaths(fake)[0]).toBe(`POST ${BASE}/mcp-servers`);
   });
 
+  it("says the address and the name are required", async () => {
+    const fake = mountFormAuthn(EMPTY);
+    fake.render();
+    await openForm();
+    expect(addressBox().getAttribute("aria-required")).toBe("true");
+    paste(ADDRESS);
+    await waitFor(() => expect(field("Name").value).toBe("Acme"));
+    expect(field("Name").getAttribute("aria-required")).toBe("true");
+  });
+
   it("puts the cursor in the first field that is missing something and sends nothing", async () => {
     const fake = mountFormAuthn(EMPTY);
     fake.render();
@@ -219,5 +229,18 @@ describe("Adding a custom connector", () => {
       name: "Two",
       url: "https://docs.two.test/mcp",
     });
+  });
+});
+
+describe("Adding an address that holds a key in its host", () => {
+  it("asks about the whole address, and shows none of the key", async () => {
+    const address = `https://${KEY}.mcp.acme.example/mcp`;
+    const fake = mountFormAuthn(EMPTY);
+    fake.render();
+    await openForm();
+    paste(address);
+
+    await waitFor(() => expect(fake.checks()).toEqual([{ url: address }]));
+    expect(addressBox().value).not.toContain(KEY);
   });
 });

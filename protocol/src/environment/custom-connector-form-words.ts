@@ -224,10 +224,14 @@ export function headerLine(
   return form.signIn === "browser" ? "Replaces the browser login" : null;
 }
 
+/** What stands before a web address's host, and the host. */
+const HOST_IN_ADDRESS = /^(?:[a-z]+:\/\/)?(?:[^/?#]*@)?([^/?#:]*)/i;
+
 /** A server without a name goes by its site. */
 function addressName(address: string): string {
-  const url = webAddress(address);
-  return url === null ? CUSTOM_CONNECTOR_WORDS.box : new URL(url).hostname;
+  const [, host = ""] =
+    (webAddress(address) === null ? null : HOST_IN_ADDRESS.exec(address)) ?? [];
+  return host || CUSTOM_CONNECTOR_WORDS.box;
 }
 
 export function serversTitle(form: CustomConnectorForm): string {
@@ -239,10 +243,9 @@ export function serverChoices(
   form: CustomConnectorForm,
 ): readonly { readonly name: string; readonly address: string }[] {
   return form.servers.map(({ name, address }) => {
-    return {
-      name: name === "" ? addressName(address) : name,
-      address: hideSecrets(address, false).text,
-    };
+    // The name is read from the hidden address, so it hides what that hides.
+    const shown = hideSecrets(address, false).text;
+    return { name: name === "" ? addressName(shown) : name, address: shown };
   });
 }
 

@@ -110,6 +110,16 @@ describe("reading a settings file", () => {
     expect(servers(text)).toEqual([words]);
   });
 
+  it("ends a server's TOML table at another section's heading", () => {
+    const toml = [
+      "[mcp_servers.acme]",
+      `url = "${ADDRESS}"`,
+      "[other]",
+      'url = "https://api.other.test/mcp"',
+    ].join("\n");
+    expect(servers(toml)).toEqual([ADDRESS]);
+  });
+
   it("leaves out trailing commas, and none inside an argument", () => {
     const text = `{"mcpServers":{"acme":{"command":"npx","args":["a\\",]", ",]",],},},}`;
     expect(servers(text)).toEqual([["npx", 'a",]', ",]"]]);
@@ -138,6 +148,21 @@ describe("a command line", () => {
 describe("hiding and revealing", () => {
   /** Another key with the ending of the first. */
   const SAME_ENDING = `other-${KEY.slice(-10)}`;
+
+  it.each([
+    ["an address", `https://${KEY}.mcp.acme.example/mcp`],
+    ["an address without a scheme", `${KEY}.mcp.acme.example/mcp`],
+    ["a host of an ending no list has", `wss://tools.${KEY}.zz/mcp`],
+  ])("hides a key that is a label of %s's host", (_name, text) => {
+    const hidden = hideSecrets(text, false);
+    expect(hidden.text).not.toContain(KEY);
+    expect(revealSecrets(hidden.text, hidden.marks)).toBe(text);
+  });
+
+  it("leaves a plain host readable", () => {
+    const address = "https://mcp.acme.example/mcp";
+    expect(hideSecrets(address, false).text).toBe(address);
+  });
 
   it.each([
     ["overlap", `'https://${KEY}password=ks91@x.example/`, [KEY]],

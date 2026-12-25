@@ -246,6 +246,11 @@ export const READ_CASES: readonly ReadCase[] = [
     { kind: "web", address: A, key: K },
   ),
   read(
+    "a forwarder after the variable that holds its key",
+    `ACME_TOKEN=${K} npx mcp-remote ${A} --header 'Authorization: Bearer \${ACME_TOKEN}'`,
+    { kind: "web", address: A, key: K },
+  ),
+  read(
     "TOML naming a variable for the key",
     `[mcp_servers.acme]\nurl = "${A}"\nbearer_token_env_var = "ACME_TOKEN"\n`,
     { address: A, key: "", wantsKey: true, name: "Acme" },
