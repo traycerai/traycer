@@ -1466,6 +1466,8 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       : unitRoot;
     if (root === null) {
       this.observeMountedRoot(null);
+      // Its row can stay away, as when the reader called its landing off.
+      this.highlighter.clear();
       if (this.getMountedMessageRoot(currentMatch.messageId) !== null) {
         this.clearHighlight();
         if (this.snapshot.exactHighlight !== "pending") {
