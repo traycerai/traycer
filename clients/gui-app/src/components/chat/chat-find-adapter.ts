@@ -462,6 +462,11 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.indexDemand.setSearch(search);
     // Opening or changing the query is the point at which rows must be built.
     this.rows = this.getRows(query);
+    // Its message is gone when a helper's conversation opens over the chat.
+    const kept = this.matchBefore?.messageId;
+    if (!this.rows.some(({ messageId }) => messageId === kept)) {
+      this.matchBefore = null;
+    }
     this.coverage = this.getCoverageMessage();
     this.placement = this.getPlacement();
     this.rowsQueuePauseReasonSupport = this.getQueuePauseReasonSupport();

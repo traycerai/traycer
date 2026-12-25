@@ -8927,7 +8927,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         row instanceof Element && row.getBoundingClientRect().top < top;
       if (!passed) return null;
     }
-    const seen = listRowsRef.current.slice(start);
+    const seen = chatRowsRef.current.slice(listStartRef.current + start);
     const loaded = seen.find((row) => row.kind === "hydrated");
     return loaded?.model.id ?? seen.at(0)?.key ?? null;
   }, [getScroller]);

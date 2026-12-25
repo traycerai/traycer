@@ -1170,6 +1170,24 @@ describe("chat find adapter", () => {
     expect(adapter.getSnapshot()).toMatchObject({ current: 3, total: 3 });
   });
 
+  it("starts at the first match once the chosen match's message is gone", () => {
+    const { adapter, setRows, setRowsUnannounced } = createChatFindTestAdapter({
+      tileInstanceId: "chat-tile-kept-message-gone",
+      revealMatch: vi.fn(),
+      reconcileMatch: vi.fn(),
+      clearReveal: vi.fn(),
+      getMountedMessageRoot: () => null,
+      getMountedUnitRoot: () => null,
+    });
+    setRows([testRow("row-1", "unit-1", "alpha")]);
+    void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
+
+    setRowsUnannounced([testRow("row-2", "unit-2", "alpha alpha")]);
+    void adapter.search({ requestId: 2, query: "alpha", matchCase: false });
+
+    expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 2 });
+  });
+
   it("only counts a replayed search, until the reader's next step", () => {
     const revealMatch = vi.fn();
     const { adapter, setRows, setTopVisibleMessageId } =
@@ -1343,6 +1361,9 @@ interface ChatFindTestAdapter {
   // renderer's per-message layout effect. The adapter only rebuilds matches
   // while a find session is active, so this is a no-op for a closed bar.
   readonly setRows: (rows: ReadonlyArray<ChatFindRow>) => void;
+  // A helper's conversation opening over the chat searches again with no
+  // rows-changed notice first, so the old matches are still held.
+  readonly setRowsUnannounced: (rows: ReadonlyArray<ChatFindRow>) => void;
   // Number of times the adapter has pulled rows from the supplier - used to
   // prove a closed find session does no projection work.
   readonly getRowsCalls: () => number;
@@ -1399,6 +1420,9 @@ function createChatFindTestAdapter(
     setRows: (next) => {
       rows = next;
       adapter.notifyRowsChanged();
+    },
+    setRowsUnannounced: (next) => {
+      rows = next;
     },
     getRowsCalls: () => getRowsCalls,
     getReleaseRowsCalls: () => releaseRowsCalls,
