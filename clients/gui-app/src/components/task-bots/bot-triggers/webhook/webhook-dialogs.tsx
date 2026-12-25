@@ -27,17 +27,34 @@ interface WebhookDialogsProps {
 }
 
 /**
+ * Which of the Key window and "Replace key?" shows. Each opening is counted: a
+ * dialog opened again while its last one still fades out would keep that one's
+ * page, and take no focus.
+ */
+interface KeySwap {
+  readonly asking: boolean;
+  readonly back: boolean;
+  readonly windows: number;
+  readonly questions: number;
+}
+
+/**
  * The Key window and the questions of one webhook, one at a time: "Replace
  * key?" takes the Key window's place, and Cancel gives it back.
  */
 export function WebhookDialogs(props: WebhookDialogsProps) {
   const { webhook, actions, dialog, opener, onClose, onCloseAutoFocus } = props;
-  const [replacing, setReplacing] = useState<"no" | "asking" | "back">("no");
+  const [swap, setSwap] = useState<KeySwap>({
+    asking: false,
+    back: false,
+    windows: 0,
+    questions: 0,
+  });
   const closeKey = (): void => {
-    setReplacing("no");
+    setSwap((last) => ({ ...last, asking: false, back: false }));
     onClose();
   };
-  const asking = dialog === "key" && replacing === "asking";
+  const asking = dialog === "key" && swap.asking;
   const shared = { actions, opener, onCloseAutoFocus };
   // While one of the two takes the other's place, the focus is the new one's.
   const onSwapAutoFocus = (event: Event): void => {
@@ -47,16 +64,25 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
   return (
     <>
       <WebhookKeyDialog
+        key={`window-${swap.windows}`}
         webhook={webhook}
         actions={actions}
         open={dialog === "key" && !asking}
-        focusReplace={replacing === "back"}
+        focusReplace={swap.back}
         returnFocusTo={opener}
         onClose={closeKey}
-        onReplace={() => setReplacing("asking")}
+        onReplace={() =>
+          setSwap((last) => ({
+            asking: true,
+            back: false,
+            windows: last.windows,
+            questions: last.questions + 1,
+          }))
+        }
         onCloseAutoFocus={onSwapAutoFocus}
       />
       <WebhookQuestion
+        key={`question-${swap.questions}`}
         {...shared}
         onCloseAutoFocus={onSwapAutoFocus}
         open={asking}
@@ -66,7 +92,14 @@ export function WebhookDialogs(props: WebhookDialogsProps) {
         action="Replace"
         failed="Couldn’t replace · the old key still works"
         ask={() => actions.changeKey({ keyKind: "key" })}
-        onCancel={() => setReplacing("back")}
+        onCancel={() =>
+          setSwap((last) => ({
+            asking: false,
+            back: true,
+            windows: last.windows + 1,
+            questions: last.questions,
+          }))
+        }
         onDone={() => {
           closeKey();
           props.onReplaced();

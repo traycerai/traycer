@@ -31,6 +31,11 @@ import {
   type BotSettingsFieldWrite as FieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
+import { WebhookDiscardQuestion } from "@/components/task-bots/bot-triggers/webhook/bot-webhooks";
+import {
+  useBotWebhooksForm,
+  type BotWebhooksForm,
+} from "@/components/task-bots/bot-triggers/webhook/use-bot-webhooks-form";
 import {
   useBotTriggers,
   type BotTriggersController,
@@ -48,6 +53,7 @@ import { DeleteBotDialog } from "@/components/task-bots/delete-bot-dialog";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
 import {
+  type BotWebhookOpening,
   closeBotSettings,
   settleUsageBotSettings,
   type PendingUsage,
@@ -198,6 +204,7 @@ export function BotSettingsDialogMount(props: {
       key={target.opening}
       botOwnerKey={target.botOwnerKey}
       initialTab={target.initialTab ?? "profile"}
+      webhook={target.webhook ?? null}
       opening={target.opening}
       epicId={props.epicId}
       viewTabId={viewTabId}
@@ -211,6 +218,7 @@ export function BotSettingsDialogMount(props: {
 function BotSettingsDialog(props: {
   readonly botOwnerKey: string | undefined;
   readonly initialTab: string;
+  readonly webhook: BotWebhookOpening | null;
   readonly epicId: string;
   readonly viewTabId: string;
   readonly botChatId: string;
@@ -251,6 +259,7 @@ function BotSettingsDialog(props: {
 }
 function BotSettingsEditor(props: {
   readonly initialTab: string;
+  readonly webhook: BotWebhookOpening | null;
   readonly epicId: string;
   readonly opening: number;
   readonly viewTabId: string;
@@ -290,6 +299,7 @@ function BotSettingsEditor(props: {
       key={props.opening}
       {...formProps}
       bot={bot}
+      webhook={props.webhook}
     />
   );
 }
@@ -406,7 +416,7 @@ function BotSettingsSurface(props: {
           onFocusReturnComplete={completeFocusReturn}
           returnFocusTo={props.opener}
           side="bottom"
-          className="gap-0 pb-safe-bottom data-[side=bottom]:max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-1.75rem)]"
+          className="gap-0 pb-safe-bottom data-[side=bottom]:bottom-(--keyboard-inset) data-[side=bottom]:max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-1.75rem)]"
           aria-describedby={undefined}
         >
           <div className="flex min-h-0 flex-col gap-4 p-4">{props.form}</div>
@@ -421,7 +431,7 @@ function BotSettingsSurface(props: {
         onFocusReturnComplete={completeFocusReturn}
         returnFocusTo={props.opener}
         layout="padded"
-        className="h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)_auto] overflow-visible sm:max-w-xl"
+        className="max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] min-h-[min(30.5rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem))] grid-rows-[auto_minmax(0,1fr)_auto] overflow-visible sm:max-w-xl"
         onPointerDownOutside={(event) => {
           // A backdrop press dismisses just the visible submenu.
           if (surface.current?.querySelector("[data-channel-submenu]"))
@@ -468,6 +478,8 @@ interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
   readonly triggers: BotTriggersController;
+  /** Written at once, or by a Save of their own: never by the dialog's. */
+  readonly webhooks: BotWebhooksForm;
   /** The bot's sandbox was destroyed: only removing a connection still works. */
   readonly sandboxRemoved: boolean;
 }
@@ -589,7 +601,7 @@ function ConnectorSections(props: {
     options: BotChannelConnectOptions | undefined,
   ) => void;
 }): ReactNode {
-  const { channels, triggers, sandboxRemoved } = props.connectors;
+  const { channels, triggers, webhooks, sandboxRemoved } = props.connectors;
   const { visit, connect } = props;
   const visitAllowed = !props.saving && (channels.canEdit || triggers.canEdit);
   useEffect(() => {
@@ -622,6 +634,7 @@ function ConnectorSections(props: {
             saving: triggers.saving || props.saving,
             canEdit: triggers.canEdit && !props.saving,
           }}
+          webhooks={{ ...webhooks, canEdit: webhooks.canEdit && !props.saving }}
           bot={channels.bot}
           sandboxRemoved={sandboxRemoved}
           saveMode="none"
@@ -641,6 +654,7 @@ function ConnectorSections(props: {
           }
         />
       </TabsContent>
+      <WebhookDiscardQuestion form={webhooks} />
       {visit !== null && visitAllowed ? (
         <Suspense
           fallback={
@@ -671,9 +685,12 @@ function useCanWriteOwn(chat: ChatProjection): boolean {
 
 /** The form with the connector sections of a bot the server knows by `bot`. */
 function BotSettingsFormWithConnectors(
-  props: BotSettingsFormProps & { readonly bot: ConnectorBotKey },
+  props: BotSettingsFormProps & {
+    readonly bot: ConnectorBotKey;
+    readonly webhook: BotWebhookOpening | null;
+  },
 ): ReactNode {
-  const { bot, ...formProps } = props;
+  const { bot, webhook, ...formProps } = props;
   const canEdit = useCanWriteOwn(props.chat);
   const supportsLook = useHostSupportsMethod(
     props.hostId,
@@ -708,10 +725,17 @@ function BotSettingsFormWithConnectors(
     canEdit,
     removalsOnly: sandboxRemoved,
   });
+  const webhooks = useBotWebhooksForm({
+    bot,
+    hostId: props.hostId,
+    canEdit,
+    removalsOnly: sandboxRemoved,
+    opening: webhook,
+  });
   return (
     <BotSettingsForm
       {...formProps}
-      connectors={{ channels, triggers, mentions, sandboxRemoved }}
+      connectors={{ channels, triggers, webhooks, mentions, sandboxRemoved }}
     />
   );
 }
@@ -741,6 +765,7 @@ function BotSettingsFormFooter(props: {
   readonly saveDisabled: boolean;
   readonly saving: boolean;
   readonly onSave: () => void;
+  readonly onCancel: () => void;
 }): ReactNode {
   if (props.canEdit) {
     return (
@@ -754,11 +779,12 @@ function BotSettingsFormFooter(props: {
         saveDisabled={props.saveDisabled}
         saving={props.saving}
         onSave={props.onSave}
+        onCancel={props.onCancel}
       />
     );
   }
   return (
-    <Button type="button" variant="ghost" size="sm" onClick={closeBotSettings}>
+    <Button type="button" variant="ghost" size="sm" onClick={props.onCancel}>
       Close
     </Button>
   );
@@ -886,6 +912,12 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     "epic.setChatDescription",
   );
 
+  /** Closes this opening, once the person agreed to lose what they typed. */
+  const close = (): void => {
+    const end = (): void => closeSettingsOf(epicId, chat.id, props.opening);
+    if (connectors === null) end();
+    else connectors.webhooks.leave(end);
+  };
   const [name, setName] = useState(chat.title);
   const [tab, setTab] = useState(props.initialTab);
   const { visit, connect, sheet } = useEditorVisit(props);
@@ -923,8 +955,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
         return failed;
       },
       onSuccess: (failed) => {
-        if (failed.length === 0)
-          closeSettingsOf(epicId, chat.id, props.opening);
+        if (failed.length === 0) close();
       },
     },
   );
@@ -1132,6 +1163,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           saveDisabled={saveDisabled}
           saving={saving}
           onSave={save}
+          onCancel={close}
         />
       </DialogFooter>
     </>
@@ -1148,7 +1180,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           connectors.mentions.leave(() => {});
           return;
         }
-        closeSettingsOf(props.epicId, chat.id, props.opening);
+        close();
       }}
     />
   );
@@ -1166,6 +1198,7 @@ function EditFooterActions(props: {
   readonly saveDisabled: boolean;
   readonly saving: boolean;
   readonly onSave: () => void;
+  readonly onCancel: () => void;
 }): ReactNode {
   const { epicId, chat, hostId, saving } = props;
   // Each confirm keeps the button that opened it, pressed with focus or not.
@@ -1222,7 +1255,7 @@ function EditFooterActions(props: {
         variant="ghost"
         size="sm"
         disabled={saving}
-        onClick={closeBotSettings}
+        onClick={props.onCancel}
       >
         Cancel
       </Button>

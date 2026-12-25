@@ -209,8 +209,8 @@ function useAddWebhook(
       const release = slot.take("add");
       if (release === null) return;
       setFailure(null);
-      asked.current ??= crypto.randomUUID();
-      const bindingId = asked.current;
+      const bindingId = asked.current ?? crypto.randomUUID();
+      asked.current = bindingId;
       void mutateAsync({
         op: "webhooks.create",
         write: {

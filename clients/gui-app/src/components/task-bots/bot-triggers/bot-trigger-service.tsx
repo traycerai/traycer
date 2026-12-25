@@ -10,7 +10,6 @@ import type {
   ConnectorBindingDetails,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
-import { BotWebhookEndpoint } from "@/components/task-bots/bot-triggers/bot-webhook-endpoint";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -26,7 +25,6 @@ import {
   ALL_SCOPE,
   bindingBelongsToCard,
   installReady,
-  linksToConnectors,
   serviceLabels,
   canPauseBinding,
   shownLabel,
@@ -108,13 +106,7 @@ function triggerServiceChrome(
     removeDisabled,
     editDisabled: removeDisabled || sandboxRemoved,
     allowPause: controller.supportsPause && !optionsClosed && !sandboxRemoved,
-    showWebhook:
-      service.provider === "webhook" &&
-      !(sandboxRemoved && service.installKey === null),
-    showConnectors:
-      !sandboxRemoved &&
-      linksToConnectors(service.provider) &&
-      (!service.connected || optionsClosed),
+    showConnectors: !sandboxRemoved && (!service.connected || optionsClosed),
     ...serviceLabels(service),
   };
 }
@@ -137,7 +129,6 @@ export function BotTriggerService(props: {
     removeDisabled,
     editDisabled,
     allowPause,
-    showWebhook,
     showConnectors,
     provider,
     account,
@@ -156,8 +147,7 @@ export function BotTriggerService(props: {
   const adding =
     (!sandboxRemoved && isPicked(controller.adding, service)) ||
     (newDraft !== null && hasNewDraftEdit(newDraft));
-  if (!adding && rows.length === 0 && !showWebhook && !optionsClosed)
-    return null;
+  if (!adding && rows.length === 0 && !optionsClosed) return null;
   return (
     <div
       role="group"
@@ -181,16 +171,6 @@ export function BotTriggerService(props: {
           </Button>
         ) : null}
       </div>
-      {showWebhook ? (
-        <BotWebhookEndpoint
-          bot={props.bot}
-          canEdit={controller.canEdit}
-          canCreate={!sandboxRemoved}
-          pending={controller.webhookPending}
-          setAwaitingDisplay={controller.setWebhookAwaitingDisplay}
-          installKey={service.installKey}
-        />
-      ) : null}
       {rows.map((binding) => {
         const draft = controller.drafts.find(
           (item) => item.bindingId === binding.id,
@@ -270,7 +250,6 @@ function ExistingTrigger(props: {
 }) {
   const [editing, setEditing] = useState(false);
   const { binding, draft, descriptor } = props;
-  const webhook = binding.provider === "webhook";
   const label = scopeLabel(binding.provider, props.options, draft.scopeKey);
   const mentions = mixedMentions(descriptor, binding);
   return (
@@ -300,20 +279,18 @@ function ExistingTrigger(props: {
             }
           />
         ) : null}
-        {!webhook ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={props.removeDisabled}
-            aria-expanded={editing}
-            onClick={() => setEditing(!editing)}
-          >
-            {editing ? "Done" : "Edit"}
-          </Button>
-        ) : null}
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={props.removeDisabled}
+          aria-expanded={editing}
+          onClick={() => setEditing(!editing)}
+        >
+          {editing ? "Done" : "Edit"}
+        </Button>
       </div>
-      {editing && !webhook ? (
+      {editing ? (
         <>
           <TriggerEditor
             descriptor={descriptor}
@@ -848,7 +825,6 @@ function scopeLabel(
   options: BotTriggerScopeOptions["options"],
   key: string,
 ): string {
-  if (provider === "webhook") return "Incoming webhook";
   const match = options.find((option) => option.key === key);
   return shownLabel(match?.label ?? "", unnamedPlace(provider, key));
 }
@@ -864,7 +840,6 @@ function TriggerSummary({
   readonly descriptor: ConnectorBindingSchema;
   readonly label: string;
 }) {
-  const webhook = binding.provider === "webhook";
   const author = useCollaboratorDisplayName(
     binding.taskId,
     binding.createdByUserId,
@@ -885,9 +860,7 @@ function TriggerSummary({
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
       <span className="truncate text-ui-sm font-medium">{label}</span>
-      {!webhook ? (
-        <span className="text-ui-xs wrap-anywhere">{events.join(", ")}</span>
-      ) : null}
+      <span className="text-ui-xs wrap-anywhere">{events.join(", ")}</span>
       <span className="text-ui-xs text-muted-foreground">
         {author === null ? origin : `${origin} · ${author}`}
       </span>

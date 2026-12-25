@@ -32,6 +32,11 @@ import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/
 import type { ConnectorBindingStateWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
 import {
+  answerWebhookRequest,
+  webhookServer,
+  type WebhookServer,
+} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
+import {
   BotConnectorSettingsClientContext,
   sameSignIn,
   type BotConnectorSettingsClient,
@@ -55,9 +60,6 @@ export const BOT_B: ConnectorBotKey = {
   botChatId: "chat-b",
 };
 export const STAMP = "2026-12-12T08:30:00.000Z";
-export const WEBHOOK_INSTALL = "7f0c1e2d-3b4a-4c5d-8e6f-708192a3b4c5";
-export const WEBHOOK_URL = `https://events.traycer.example/api/connector-events/vendor/webhook/${WEBHOOK_INSTALL}`;
-export const WEBHOOK_KEY = "k".repeat(43);
 export const LATER = "2026-12-12T10:00:00.000Z";
 
 export const PUSH_DESCRIPTOR: ConnectorBindingSchema = {
@@ -296,8 +298,8 @@ export interface ServerState {
   listAnswerHold: Promise<void> | null;
   /** Holds later options pages, one promise each, in the order they are asked. */
   optionsHolds: Array<Promise<void>>;
-  /** The bot's webhook address; null while it has none. */
-  webhook: { installKey: string; url: string } | null;
+  /** The bot's webhooks, and how their calls are answered. */
+  webhooks: WebhookServer;
 }
 
 /**
@@ -374,34 +376,6 @@ export interface Server {
   readonly anotherClient: () => FakeClient;
 }
 
-/** The bot's webhook routes; any other op this fake does not serve. */
-function webhookAnswer(
-  state: ServerState,
-  request: BotConnectorSettingsRequest,
-): BotConnectorSettingsResult {
-  switch (request.op) {
-    case "webhook.get":
-      return {
-        kind: "ok",
-        answer: { op: "webhook.get", webhook: state.webhook },
-      };
-    case "webhook.create":
-      state.webhook = { installKey: WEBHOOK_INSTALL, url: WEBHOOK_URL };
-      return {
-        kind: "ok",
-        answer: {
-          op: "webhook.create",
-          webhook: { ...state.webhook, key: WEBHOOK_KEY },
-        },
-      };
-    case "webhook.remove":
-      state.webhook = null;
-      return { kind: "ok", answer: { op: "webhook.remove" } };
-    default:
-      return { kind: "unavailable" };
-  }
-}
-
 function optionsListAnswer(
   state: ServerState,
   request: Extract<BotConnectorSettingsRequest, { op: "options.list" }>,
@@ -460,7 +434,7 @@ export function createServer(init: Partial<ServerState>): Server {
     writeAnswerHold: null,
     listAnswerHold: null,
     optionsHolds: [],
-    webhook: null,
+    webhooks: webhookServer([]),
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -500,13 +474,12 @@ export function createServer(init: Partial<ServerState>): Server {
         );
         return { kind: "ok", answer: { op: "bindings.remove" } };
       default:
-        return webhookAnswer(state, request);
+        return { kind: "unavailable" };
     }
   };
-  const respond = async (
+  const respondTrigger = async (
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
-    requests.push(request);
     if (request.op === "bindings.list" && state.listHold !== null) {
       await state.listHold;
     }
@@ -534,6 +507,14 @@ export function createServer(init: Partial<ServerState>): Server {
       if (hold !== undefined) await hold;
     }
     return answer(request);
+  };
+  const respond = (
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> => {
+    requests.push(request);
+    return (
+      answerWebhookRequest(state.webhooks, request) ?? respondTrigger(request)
+    );
   };
   const client = new FakeClient(respond);
   return {
@@ -796,6 +777,7 @@ function Harness(props: MountOptions) {
         controller={controller}
         bot={props.bot}
         saveMode="button"
+        webhooks={null}
         projectOff={() => false}
         onConnectors={props.onConnectors}
       />
@@ -930,8 +912,10 @@ export function controlDisabled(element: HTMLElement): boolean {
 
 /** The list "Add by hand" shows, opened if it is closed. */
 export async function showServices(): Promise<HTMLElement> {
-  const add = await screen.findByRole("button", { name: "Add by hand" });
-  if (add.getAttribute("aria-expanded") === "false") fireEvent.click(add);
+  // While the list is open its button reads "Done".
+  if (screen.queryByRole("list", { name: "Services" }) === null) {
+    fireEvent.click(await screen.findByRole("button", { name: "Add by hand" }));
+  }
   return screen.findByRole("list", { name: "Services" });
 }
 
