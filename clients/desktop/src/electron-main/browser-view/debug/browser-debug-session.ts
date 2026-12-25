@@ -372,6 +372,7 @@ export class BrowserDebugSession {
       cancelTouch: (sessionId) => this.touchFrames.sendCancel(sessionId),
       liftTouch: (sessionId, seconds) =>
         this.touchFrames.sendLift(sessionId, seconds),
+      scrollsEmbed: () => this.touchFrames.scrollsEmbed(),
       handToPinch: () => {
         this.touchZoom.takeGesture();
       },
@@ -1217,7 +1218,6 @@ export class BrowserDebugSession {
     const ahead = this.touchFrames.stepAhead(
       rawTouchInput,
       command.timestamp,
-      // On a zoomed page the drag asks the page itself.
       !this.zoomedDrag.hasFinger(),
     );
     if (ahead !== null) {

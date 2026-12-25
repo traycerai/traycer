@@ -488,6 +488,11 @@ export class EmbedScroll {
     }
   }
 
+  /** Whether it is certain that a lone finger's way scrolls something here. */
+  scrollsUnder(): boolean {
+    return this.landed === 1 && this.hasRoom();
+  }
+
   private hasRoom(): boolean {
     return this.way !== null && this.ways.open.includes(this.way);
   }

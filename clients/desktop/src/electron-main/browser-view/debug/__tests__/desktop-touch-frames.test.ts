@@ -5771,7 +5771,11 @@ describe("the start of a scroll in a page embedded from another site", () => {
     ]);
   });
 
-  it("sends no place ahead for a finger the zoomed drag has", async () => {
+  /**
+   * A tab zoomed to 2 and drawn at half size, over an embedded page. Asked
+   * whose a drag is, both pages hand it on, and the embedded one refuses it.
+   */
+  async function zoomedDragTab() {
     const tab = await embedTab({
       scenes: twoOopifScenes().map((document) =>
         document.frameId === "root" ? { ...document, scale: 2 } : document,
@@ -5783,27 +5787,54 @@ describe("the start of a scroll in a page embedded from another site", () => {
     const { webContents } = tab.harness;
     const answer = webContents.debugger.sendCommand;
     webContents.debugger.sendCommand = async (method, params, sessionId) => {
+      // The root element of that session's page, the last the walk lists.
+      if (method === "DOM.describeNode" && params["objectId"] !== undefined)
+        return {
+          node: {
+            frameId: tab.harness.frameIdBySessionId.get(String(sessionId)),
+          },
+        };
       const sent = await answer(method, params, sessionId);
       if (method === "Page.createIsolatedWorld")
         return { executionContextId: 3 };
+      if (method === "Runtime.getProperties")
+        return { result: [{ name: "0", value: { objectId: "root" } }] };
       if (String(params["functionDeclaration"]).includes("fingerX"))
-        return { result: { value: "page" } };
+        return {
+          result: {
+            value: {
+              verdict: sessionId === undefined ? "top" : "outer",
+              isOnSlider: false,
+              locked: null,
+            },
+          },
+        };
       return String(params["expression"]).includes("moveHeard.then")
-        ? { result: { value: false } }
+        ? { result: { value: true } }
         : sent;
     };
     await tab.harness.session.setTouchEmulation(true);
+    const askedWhose = () =>
+      webContents.debugger.commands.filter(({ params }) =>
+        String(params["functionDeclaration"]).includes("fingerX"),
+      );
+    const heights = () => tab.sent().map(({ points }) => points[0]?.y);
+    return { ...tab, askedWhose, heights };
+  }
+
+  it("sends the place ahead over an embed with room on a zoomed page, and the zoomed drag asks nothing", async () => {
+    const tab = await zoomedDragTab();
     await tab.send("touchStart", [at(260)], 0);
     tab.report("landed", LANDED_AT);
 
     const moved = tab.dispatch("touchMove", [at(220)], 16);
     await vi.advanceTimersByTimeAsync(0);
+    expect(tab.heights()).toEqual([25, 17]);
+    await vi.advanceTimersByTimeAsync(50);
     await expect(moved).resolves.toMatchObject({ ok: true });
 
-    expect(tab.sent()).toHaveLength(2);
-    expect(webContents.debugger.commands.map(({ method }) => method)).toContain(
-      "Runtime.callFunctionOn",
-    );
+    expect(tab.heights()).toEqual([25, 17, 5]);
+    expect(tab.askedWhose()).toEqual([]);
   });
 
   /** Holds the answer to the first question about the open ways. */
@@ -5816,6 +5847,38 @@ describe("the start of a scroll in a page embedded from another site", () => {
       return asked === 1;
     });
   }
+
+  it("sends no place ahead for a finger the zoomed drag has", async () => {
+    const tab = await zoomedDragTab();
+    // Held here, not by `holdWays`, which would answer past the tab's fakes.
+    const ways = Promise.withResolvers<void>();
+    const { webContents } = tab.harness;
+    const answer = webContents.debugger.sendCommand;
+    webContents.debugger.sendCommand = async (method, params, sessionId) => {
+      const sent = await answer(method, params, sessionId);
+      // The open ways' question is the only other one with arguments.
+      if (
+        params["arguments"] !== undefined &&
+        !String(params["functionDeclaration"]).includes("fingerX")
+      )
+        await ways.promise;
+      return sent;
+    };
+    await tab.send("touchStart", [at(260)], 0);
+    tab.report("landed", LANDED_AT);
+    // Far enough for the drag to be judged, short of where the embed is asked.
+    await tab.send("touchMove", [at(250)], 16);
+    expect(tab.askedWhose()).not.toEqual([]);
+    ways.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const moved = tab.dispatch("touchMove", [at(230)], 32);
+    await vi.advanceTimersByTimeAsync(50);
+    await expect(moved).resolves.toMatchObject({ ok: true });
+
+    // The press, the drag's far move and the finger's own place.
+    expect(tab.heights()).toEqual([25, 17, 10]);
+  });
 
   it("sends the press while the open ways are still asked, and no place ahead when they come past the slop", async () => {
     const tab = await denseEmbedTab();

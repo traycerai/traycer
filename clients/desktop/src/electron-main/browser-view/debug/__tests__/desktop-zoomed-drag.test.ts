@@ -130,6 +130,8 @@ class DragPage {
   /** The elements with a shadow root that no script is shown. */
   readonly closedHosts = new Set<object>();
   describeFails = false;
+  /** Whether the finger's way is certain to scroll something in its embed. */
+  scrollsEmbed = false;
 
   readonly touches: SentTouch[] = [];
   readonly wheels: Wheel[] = [];
@@ -180,6 +182,7 @@ class DragPage {
       });
       return Promise.resolve();
     },
+    scrollsEmbed: () => this.scrollsEmbed,
     handToPinch: () => {
       this.pinchHandOvers += 1;
     },
@@ -882,6 +885,34 @@ describe("a finger that drags a zoomed page", () => {
 
     await page.move(279);
     expect(page.wheels).toEqual([{ x: 416, y: 616, deltaX: 0, deltaY: 5 }]);
+  });
+
+  it("asks the page nothing over an embed that surely scrolls, and never has the finger", async () => {
+    const page = new DragPage();
+    page.scrollsEmbed = true;
+
+    await page.start(300);
+    expect(page.drag.hasFinger()).toBe(false);
+    for (const y of [280, 260]) {
+      await page.move(y);
+      expect(page.drag.hasFinger()).toBe(false);
+    }
+
+    expect(page.asked).toEqual([]);
+    expect(page.heights()).toEqual([300, 280, 260]);
+    expect(page.cancels).toEqual([]);
+    expect(page.wheels).toEqual([]);
+  });
+
+  it("has the finger once it asked the page about its drag", async () => {
+    const page = new DragPage();
+    await page.start(300);
+    expect(page.drag.hasFinger()).toBe(false);
+
+    await page.move(280);
+
+    expect(page.asked).toEqual([undefined]);
+    expect(page.drag.hasFinger()).toBe(true);
   });
 
   it("leaves the page the finger when it does not say in 1 s whether it refused, whatever it says later", async () => {
@@ -2129,6 +2160,7 @@ describe("the glide after a taken drag", () => {
   it("counts as asked about a finger on a zoomed page, not one that stops the glide on an unzoomed one", async () => {
     const page = new DragPage();
     await page.start(300);
+    await page.move(280);
     expect(page.drag.hasFinger()).toBe(true);
     await page.lift();
     await page.flick(1, 10);
@@ -2141,8 +2173,9 @@ describe("the glide after a taken drag", () => {
       clientHeight: 600,
     };
     await page.start(200);
-
     expect(page.glides).toEqual([true, false]);
+    await page.move(180);
+
     expect(page.drag.hasFinger()).toBe(false);
   });
 

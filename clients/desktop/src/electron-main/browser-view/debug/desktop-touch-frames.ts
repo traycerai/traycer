@@ -458,6 +458,11 @@ export class DesktopTouchFrames {
     return this.embedScroll.hasKept();
   }
 
+  /** Whether a lone finger's way is certain to scroll something in its embed. */
+  scrollsEmbed(): boolean {
+    return this.embedScroll.scrollsUnder();
+  }
+
   /**
    * The step an embedded page hears before `input`, on the finger's own line,
    * so that it can say who has the finger. `input` is held until then, and what

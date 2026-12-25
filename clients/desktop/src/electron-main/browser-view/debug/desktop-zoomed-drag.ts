@@ -73,6 +73,8 @@ export interface DesktopZoomedDragPort {
     sessionId: string | undefined,
     seconds: number,
   ) => Promise<void>;
+  /** Whether the finger's way is certain to scroll something in an embedded page. */
+  readonly scrollsEmbed: () => boolean;
   /** The page has no fingers any more, and a second one starts a pinch. */
   readonly handToPinch: () => void;
   readonly reportGlide: (active: boolean) => void;
@@ -295,9 +297,12 @@ export class DesktopZoomedDrag {
     this.unlistenRenewed();
   }
 
-  /** Whether the finger that is down landed on a zoomed page and is asked about here. */
+  /** Whether the finger that is down was asked about here, and not left alone. */
   hasFinger(): boolean {
-    return this.drag !== null && this.drag.isOnZoomedPage;
+    const { drag } = this;
+    if (drag === null || !drag.isOnZoomedPage || drag.phase === "watching")
+      return false;
+    return drag.phase !== "page" || drag.ahead !== null;
   }
 
   /** What follows would move the page that comes next. */
@@ -509,6 +514,7 @@ export class DesktopZoomedDrag {
     )
       return input;
     if (
+      this.port.scrollsEmbed() ||
       drag.aim === null ||
       !(drag.shownScale > 0) ||
       drag.aim.wheelScale >= FULL_SIZE
