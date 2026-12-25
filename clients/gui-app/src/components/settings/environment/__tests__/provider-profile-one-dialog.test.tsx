@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { drawnFromNow } from "@/hooks/environment/__tests__/drawn-from-now";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -116,33 +117,15 @@ async function pickProfile(shown: string, next: string): Promise<void> {
   await screen.findByRole("button", { name: profileTriggerName(next, false) });
 }
 
-/**
- * What the page draws from now on, one entry per change: "dialog" while one is
- * open, else the account in the picker, and the ones it lists while it's open.
- */
-function drawnFromNow(): string[] {
-  const drawn: string[] = [];
-  const page = new MutationObserver(() => {
-    const now =
-      screen.queryByRole("dialog") !== null
-        ? "dialog"
-        : [
-            ...screen
-              .queryAllByRole("button", { name: /^Claude Code profile:/ })
-              .map((trigger) => trigger.getAttribute("aria-label")),
-            ...screen
-              .queryAllByRole("menuitem")
-              .map((listed) => listed.textContent),
-          ].join();
-    if (drawn.at(-1) !== now) drawn.push(now);
-  });
-  page.observe(document.body, {
-    attributes: true,
-    childList: true,
-    subtree: true,
-  });
-  onTestFinished(() => page.disconnect());
-  return drawn;
+/** "dialog" while one is open, else the account in the picker, and the ones it lists while it's open. */
+function readPicker(): string {
+  if (screen.queryByRole("dialog") !== null) return "dialog";
+  return [
+    ...screen
+      .queryAllByRole("button", { name: /^Claude Code profile:/ })
+      .map((trigger) => trigger.getAttribute("aria-label")),
+    ...screen.queryAllByRole("menuitem").map((listed) => listed.textContent),
+  ].join();
 }
 
 describe("a Personal profile's one dialog", () => {
@@ -380,7 +363,7 @@ describe("a Personal profile's one dialog", () => {
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
     });
-    const drawn = drawnFromNow();
+    const drawn = drawnFromNow(readPicker);
 
     await saveNameAs("Desk");
     expect(harness.queryClient.isFetching()).toBeGreaterThan(0);
@@ -392,6 +375,7 @@ describe("a Personal profile's one dialog", () => {
     });
 
     expect(drawn).toEqual([
+      profileTriggerName("Work", false),
       "dialog",
       profileTriggerName("Desk", false),
       profileTriggerName("Lab", false),
@@ -412,7 +396,7 @@ describe("a Personal profile's one dialog", () => {
     await screen.findByRole("button", {
       name: profileTriggerName("Work", false),
     });
-    const drawn = drawnFromNow();
+    const drawn = drawnFromNow(readPicker);
 
     await saveNameAs("Desk");
     await pickProfile("Desk", "Home");
@@ -443,6 +427,7 @@ describe("a Personal profile's one dialog", () => {
       { key: "claude:prof-1", revision: 5, value: { name: "Lab" } },
     ]);
     expect(drawn).toEqual([
+      profileTriggerName("Work", false),
       "dialog",
       profileTriggerName("Desk", false),
       `${profileTriggerName("Desk", false)},Desk,Home,Add a profile`,
@@ -504,7 +489,7 @@ describe("a Personal profile's one dialog", () => {
       await screen.findByRole("button", {
         name: profileTriggerName("Work", false),
       });
-      const drawn = drawnFromNow();
+      const drawn = drawnFromNow(readPicker);
 
       const editor = await openProfileEditor();
       await userEvent.click(
@@ -531,7 +516,11 @@ describe("a Personal profile's one dialog", () => {
         name: profileTriggerName("Home", false),
       });
 
-      expect(drawn).toEqual(["dialog", profileTriggerName("Home", false)]);
+      expect(drawn).toEqual([
+        profileTriggerName("Work", false),
+        "dialog",
+        profileTriggerName("Home", false),
+      ]);
     },
   );
 

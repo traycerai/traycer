@@ -1,6 +1,8 @@
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useServedByCloud } from "@/lib/host/serving-decision";
-import { useAccountProfileSetEnabledForClient } from "@/hooks/providers/use-account-profile-set-enabled";
+import { useWithKeptSaves } from "@/hooks/environment/use-kept-saves";
+import { keptProviderSaves } from "@/lib/environment/kept-saves";
+import { useAccountProfileSwitchesForClient } from "@/hooks/providers/use-account-profile-set-enabled";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import {
   createContext,
@@ -127,7 +129,7 @@ import {
 } from "@/lib/provider-rate-limit-content";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
-import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
+import { useProviderProfileSwitchHeld } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useProvidersRefreshProfileStatusForClient } from "@/hooks/providers/use-providers-refresh-profile-status-mutation";
 import { mergeOrder } from "@/lib/order-merge";
 import {
@@ -2278,12 +2280,19 @@ function ProfileRateLimitProviderBlock({
   const fetchScope = useProviderRateLimitFetchScope();
   const hostId = useAddressableHostId();
   const client = useHostClient();
-  const setProfileEnabled = useAccountProfileSetEnabledForClient(
-    client,
-    providerId,
-    { profiles, environmentId: profileRecordsEnvironmentId },
-  );
-  const profileEnablementPending = useProviderProfileEnablementPending(
+  const list = useProvidersList({ enabled: true, subscribed: true }).data;
+  const withKeptSaves = useWithKeptSaves(keptProviderSaves, hostId);
+  const listed =
+    list === undefined
+      ? undefined
+      : withKeptSaves(list).providers.find(
+          (provider) => provider.providerId === providerId,
+        );
+  const switches = useAccountProfileSwitchesForClient(client, providerId, {
+    profiles: listed?.profiles ?? profiles,
+    environmentId: profileRecordsEnvironmentId,
+  });
+  const profileEnablementPending = useProviderProfileSwitchHeld(
     client,
     providerId,
   );
@@ -2423,6 +2432,12 @@ function ProfileRateLimitProviderBlock({
       />
       <div className="flex flex-col gap-2">
         {targets.map((target, index) => {
+          // Usage is read by what the computer has; the row is drawn with what
+          // was saved.
+          const drawn = switches.profiles.find(
+            (profile) => profile.profileId === target.profile.profileId,
+          );
+          if (drawn === undefined) return null;
           return (
             <RateLimitProviderProfileRow
               key={target.profile.profileId}
@@ -2430,9 +2445,9 @@ function ProfileRateLimitProviderBlock({
               onSignIn={() =>
                 signInProfile(providerId, target.profile.profileId)
               }
-              profile={target.profile}
+              profile={drawn}
               profileId={target.profileId}
-              providerProfiles={profiles}
+              providerProfiles={switches.profiles}
               fetchEligible={target.fetchEligible}
               shownOnStrip={shownProfileIds.includes(target.profileId)}
               checkedForStrip={checkedProfileIds.includes(target.profileId)}
@@ -2472,11 +2487,11 @@ function ProfileRateLimitProviderBlock({
               profileEnablementDisabledReason={profileEligibilityToggleDisabledReason(
                 true,
                 providerDisplayName(providerId),
-                target.profile,
-                profiles,
+                drawn,
+                switches.profiles,
               )}
               onSetProfileEnabled={(enabled) =>
-                setProfileEnabled.mutate({
+                switches.setEnabled({
                   providerId,
                   profileId: target.profile.profileId,
                   enabled,

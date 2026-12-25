@@ -40,10 +40,7 @@ import {
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  useEpicHostTransportStatus,
-  useEpicShown,
-} from "@/lib/epic-selectors";
+import { useEpicHostTransportStatus, useEpicShown } from "@/lib/epic-selectors";
 import { usePublishSurfaceSync } from "@/hooks/sync/use-publish-surface-sync";
 import { SURFACE_SYNC_RANK } from "@/stores/sync/surface-sync-store";
 import { useStreamSyncingSpell } from "@/hooks/sync/use-stream-syncing-spell";

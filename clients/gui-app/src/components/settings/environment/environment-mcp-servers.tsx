@@ -124,7 +124,6 @@ import {
   type GuardedConnectorFence,
   type McpServerSave,
   useFencedMcpServerRemove,
-  useFencedMcpServerSetEnabled,
 } from "@/hooks/environment/team/use-mcp-servers";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
@@ -170,6 +169,10 @@ import {
   useMcpProviders,
 } from "./mcp-servers-model";
 import { dropSecondPress } from "./drop-second-press";
+import {
+  useConnectorSwitches,
+  type ConnectorSwitches,
+} from "./use-connector-switches";
 import {
   DISABLED_SERVER_PHRASE,
   REMOVE_SERVER_LABEL,
@@ -870,6 +873,7 @@ function ListedConnectorRow(props: {
     opener: HTMLElement,
   ) => void;
   readonly onRemoving: (catalogueId: string) => void;
+  readonly switches: ConnectorSwitches;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
   readonly difference: ConnectorDifference | undefined;
@@ -976,6 +980,7 @@ function ListedConnectorRow(props: {
         canToggleConnector(props.server, props.actionPending)
       }
       fence={fence}
+      switches={props.switches}
       onIssue={props.onIssue}
     />
   );
@@ -1423,6 +1428,7 @@ function EnvironmentMcpServers({
   const refetchConnectorServices = services.refetch;
   const openedAddToTeam = useRereadAfterAddToTeam(services);
   const query = useConfigurationMcpServersQuery(false);
+  const switches = useConnectorSwitches();
   const providers = useMcpProviders();
   const canEdit = useCanEditConfiguration();
   const name = useConfigurationName();
@@ -1541,6 +1547,7 @@ function EnvironmentMcpServers({
     toolsPending,
     usage,
     canEdit,
+    switches,
     onIssue: setIssue,
   });
   const { disconnect, setDisconnect } = useServiceDisconnect(
@@ -2063,6 +2070,7 @@ function EnvironmentMcpServers({
                     }}
                     disconnectingId={disconnectingId}
                     onRemoving={disconnecting}
+                    switches={switches}
                     onIssue={(next) => {
                       // A removal that failed leaves no Connect to move to.
                       if (next !== null) disconnecting(null);
@@ -2582,45 +2590,6 @@ interface CatalogueServerControls extends ServiceDisconnectControl {
   readonly off: boolean;
 }
 
-/** A server's switch: one write at a time, from the press to its answer. */
-function useServerSwitch(row: {
-  readonly server: EnvironmentMcpServer;
-  readonly displayName: string;
-  readonly fence: GuardedConnectorFence | null;
-  readonly onIssue: (issue: ConfigurationWriteIssue) => void;
-}) {
-  const source = useConfigurationSource();
-  const name = useConfigurationName();
-  const { setEnabled } = useConfigurationMcpServerMutations();
-  const fencedSetEnabled = useFencedMcpServerSetEnabled();
-  const slot = useWriteSlot<"switch">();
-  const setServerEnabled = (next: boolean): void => {
-    if (source.kind !== "pool") return;
-    const release = slot.take("switch");
-    if (release === null) return;
-    const write = {
-      environmentId: source.environmentId,
-      serverId: row.server.serverId,
-      enabled: next,
-    };
-    void (
-      row.fence === null
-        ? setEnabled.mutateAsync(write)
-        : fencedSetEnabled.mutateAsync({ ...write, fence: row.fence })
-    )
-      // A switch answers a configuration write, not an item write: it has no
-      // conflict to show.
-      .then((result) =>
-        row.onIssue(switchIssue(result, name, row.displayName, next)),
-      )
-      .catch((error: HostRpcError) =>
-        toastFromHostError(error, serverSwitchFailed(row.displayName, next)),
-      )
-      .finally(release);
-  };
-  return { switching: slot.holder !== null, setServerEnabled };
-}
-
 /** The Disconnect that a row's removal is, where it is one. */
 function removalDisconnect(
   catalogue: CatalogueServerControls | null,
@@ -2643,30 +2612,32 @@ function McpServerRow(props: {
   readonly canEdit: boolean;
   readonly canToggle: boolean;
   readonly fence: GuardedConnectorFence | null;
+  readonly switches: ConnectorSwitches;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }): ReactNode {
-  const { server, catalogue } = props;
+  const { server, catalogue, displayName, onIssue } = props;
   const legacyGithub = isGithubMcpUrl(server.url);
   const catalogueId =
     props.fence?.stamp.catalogueId ?? catalogueEntry(server.url)?.id ?? null;
   const source = useConfigurationSource();
   const { remove } = useConfigurationMcpServerMutations();
   const fencedRemove = useFencedMcpServerRemove();
-  const { switching, setServerEnabled } = useServerSwitch(props);
+  const configuration = useConfigurationName();
+  const switching = props.switches.saving(server.serverId);
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const removal = useWriteSlot<"remove">();
   const using = providersUsing(server, props.providers);
-  const enabled = server.item !== null;
+  const enabled = props.switches.isOn(server);
   const removing = [remove, fencedRemove].some((write) => write.isPending);
   const removeOpen = props.canEdit && confirming;
   const ending = removalDisconnect(catalogue, props.disconnect);
   const collapsed =
     catalogue === null
-      ? collapsedServerStatus(server, using, props.providers.length)
+      ? collapsedServerStatus(server, enabled, using, props.providers.length)
       : catalogueServerStatus(catalogue, props.canEdit);
-  const status = open && detail !== null ? detail : collapsed;
+  const status = shownServerStatus({ open, enabled, detail, collapsed });
   return (
     <div className="rounded-lg border border-border/60">
       <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 p-3">
@@ -2720,7 +2691,24 @@ function McpServerRow(props: {
             switching={switching}
             removing={removing}
             canToggle={props.canToggle}
-            onEnabled={setServerEnabled}
+            onEnabled={(next) =>
+              props.switches.press({
+                serverId: server.serverId,
+                enabled: next,
+                fence: props.fence,
+                // A switch answers a configuration write, not an item write: it
+                // has no conflict to show.
+                onResult: (result) =>
+                  onIssue(
+                    switchIssue(result, configuration, displayName, next),
+                  ),
+                onFailed: (error) =>
+                  toastFromHostError(
+                    error,
+                    serverSwitchFailed(displayName, next),
+                  ),
+              })
+            }
             onRemove={() => setConfirming(true)}
           />
         ) : null}
@@ -2917,11 +2905,14 @@ function ServerStatus(props: {
 
 function collapsedServerStatus(
   server: EnvironmentMcpServer,
+  enabled: boolean,
   using: readonly ProviderId[],
   total: number,
 ): string {
+  if (!enabled) return [server.transport, DISABLED_SERVER_PHRASE].join(" · ");
+  // Just switched on: the list says who uses it once it has that.
   if (server.item === null)
-    return [server.transport, DISABLED_SERVER_PHRASE].join(" · ");
+    return [serverSwitchLabel(true), server.transport].join(" · ");
   return [
     serverSwitchLabel(true),
     server.transport,
@@ -2930,6 +2921,18 @@ function collapsedServerStatus(
       total,
     ),
   ].join(" · ");
+}
+
+/** An open row says its detail, unless it was just switched off. */
+function shownServerStatus(row: {
+  readonly open: boolean;
+  readonly enabled: boolean;
+  readonly detail: string | null;
+  readonly collapsed: string | null;
+}): string | null {
+  return row.open && row.enabled && row.detail !== null
+    ? row.detail
+    : row.collapsed;
 }
 
 /** An editor's row says it is off by offering Turn on. */
@@ -4183,6 +4186,7 @@ function githubSettingsRow(
     readonly toolsPending: boolean;
     readonly usage: ConnectorUsageRead;
     readonly canEdit: boolean;
+    readonly switches: ConnectorSwitches;
     readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   },
 ) {
@@ -4217,6 +4221,7 @@ function githubSettingsRow(
           }}
           actions={null}
           fence={null}
+          switches={props.switches}
           onIssue={props.onIssue}
         />
       ))}

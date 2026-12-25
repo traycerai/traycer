@@ -297,7 +297,10 @@ function draftError(key: string, otherKeys: readonly string[]): string | null {
   return null;
 }
 
-/** Retain only the submitted row, keeping a pending add in its own draft. */
+/**
+ * Retain only the submitted row. A new name, added or renamed to, stays in its
+ * draft until the save ends, and the list's own row of that name waits.
+ */
 function envRowsWithPending(
   overrides: readonly EnvOverrideValue[],
   pending: PendingEnvWrite | null,
@@ -306,7 +309,7 @@ function envRowsWithPending(
   const rows = overrides.filter(
     (entry) =>
       pending.action !== "put" ||
-      pending.oldKey !== "" ||
+      pending.oldKey === pending.key ||
       entry.key !== pending.key,
   );
   const original = pending.original;

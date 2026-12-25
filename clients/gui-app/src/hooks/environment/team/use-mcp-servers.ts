@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type {
   QueryClient,
+  QueryKey,
   UseMutationResult,
   UseQueryResult,
 } from "@tanstack/react-query";
@@ -42,6 +43,7 @@ import {
 import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
+  environmentCloudQuery,
   onPressedSignIn,
   useCloudSavePress,
   useEnvironmentCloudMutation,
@@ -78,6 +80,19 @@ export type EnvironmentMcpServer = ResponseOfMethod<
   HostRpcRegistry,
   "environment.configuration.mcpServers.list"
 >["servers"][number];
+
+/** Where {@link useConfigurationMcpServersQuery} keeps its servers. */
+export function configurationMcpServersKey(
+  environmentId: string,
+  viewerId: string,
+): QueryKey {
+  return environmentCloudQuery(
+    "environment.configuration.mcpServers.list",
+    { environmentId },
+    viewerId,
+    [],
+  ).queryKey;
+}
 
 /**
  * The configuration's MCP servers, each with its `mcp_server` item, read by
@@ -224,7 +239,7 @@ async function performConnectorAction(
  * request reached the server and the write did not take. A press that stopped
  * before its request left leaves that read usable.
  */
-function spentRenderedSnapshot(
+export function spentRenderedSnapshot(
   refused: boolean,
   error: HostRpcError | null,
 ): boolean {
@@ -239,7 +254,7 @@ function spentRenderedSnapshot(
  * this build cannot read - retires it, so a spent snapshot is never sent
  * twice.
  */
-async function refreshGuardedServices(input: {
+export async function refreshGuardedServices(input: {
   readonly queries: QueryClient;
   readonly environmentId: string;
   readonly viewerId: string;
@@ -376,7 +391,7 @@ export function useSecretMcpServerNames(
 const NO_SERVER_NAMES: readonly string[] = [];
 
 /** Every read a server write moves: the servers, their items, the hosts' reports. */
-const MCP_SERVER_READS = [
+export const MCP_SERVER_READS = [
   "environment.configuration.mcpServers.list",
   "environment.configuration.items",
 ] as const;
@@ -497,8 +512,9 @@ export function useConfigurationMcpServerSave(
 }
 
 /**
- * A server's removal (`delete`), its Enabled switch (`setEnabled`), and its
- * item (`putItem`: the per-provider and per-tool switches).
+ * A server's removal (`delete`), its Enabled switch (`setEnabled`, whose caller
+ * reads the lists again), and its item (`putItem`: the per-provider and
+ * per-tool switches).
  */
 export function useConfigurationMcpServerMutations() {
   const queries = useQueryClient();
@@ -526,7 +542,6 @@ export function useConfigurationMcpServerMutations() {
     // The toast names the server and the way it was switched.
     errorMessage: null,
     invalidateMethods: [],
-    onSuccess: (_result, request) => reread(request.environmentId),
   });
   return { remove, putItem, setEnabled };
 }
@@ -536,11 +551,9 @@ const SET_ENABLED_METHOD = "environment.configuration.mcpServers.setEnabled";
 /**
  * The selected tools row's Enabled switch. The fence travels with the server
  * write the switch sends first, so a refused fence answers before the row's
- * item is written or removed.
+ * item is written or removed. The caller reads the lists again.
  */
 export function useFencedMcpServerSetEnabled() {
-  const queries = useQueryClient();
-  const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   return usePressCapturedMutation<
     EnvironmentConfigurationWriteResponse,
@@ -571,23 +584,6 @@ export function useFencedMcpServerSetEnabled() {
           }
         }),
       ),
-    onSettled: async (result, error, request) => {
-      invalidateConfigurationReads(
-        queries,
-        request.environmentId,
-        MCP_SERVER_READS,
-      );
-      await refreshGuardedServices({
-        queries,
-        environmentId: request.environmentId,
-        viewerId: viewerId.current,
-        fence: request.fence,
-        spent: spentRenderedSnapshot(
-          result !== undefined && result.outcome !== "saved",
-          error,
-        ),
-      });
-    },
   });
 }
 
