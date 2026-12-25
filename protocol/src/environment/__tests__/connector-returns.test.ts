@@ -892,20 +892,24 @@ describe("connector return admin approval link", () => {
   });
 });
 
-describe("the accounts of a refused sign-in to another account", () => {
+describe("the accounts of a refused sign-in", () => {
   const refusal = {
     kind: "refused",
     code: "connector_account_mismatch",
     reason: null,
   };
-  const accounts = { signedIn: "globex", connected: "acme" };
 
-  it("names both to the app, or neither", () => {
-    const named = envelope({ ...refusal, accounts });
-    expect(connectorReturnEnvelopeSchema.parse(named)).toEqual(named);
-    expect(connectorReturnEnvelopeReaderSchema.parse(named)).toEqual(named);
+  it.each([{ signedIn: "globex", connected: "acme" }, { signedIn: "globex" }])(
+    "names %o to the app",
+    (accounts) => {
+      const named = envelope({ ...refusal, accounts });
+      expect(connectorReturnEnvelopeSchema.parse(named)).toEqual(named);
+      expect(connectorReturnEnvelopeReaderSchema.parse(named)).toEqual(named);
+    },
+  );
 
-    const half = envelope({ ...refusal, accounts: { signedIn: "globex" } });
+  it("never names only the account that the bots use", () => {
+    const half = envelope({ ...refusal, accounts: { connected: "acme" } });
     expect(connectorReturnEnvelopeSchema.safeParse(half).success).toBe(false);
     expect(connectorReturnEnvelopeReaderSchema.parse(half)).toEqual(
       envelope(refusal),

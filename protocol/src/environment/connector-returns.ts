@@ -339,12 +339,13 @@ function nextSchema(reader: boolean) {
   );
 }
 
-/** Both accounts by name, after a person signed in to another one than their
- * bots use. A reader that can't read them shows the refusal without them. */
-function mismatchedAccountsSchema(reader: boolean) {
+/** The accounts that a refusal is about, by name: the one that signed in and,
+ * when it is another one, the one that the bots use. A reader that can't read
+ * them shows the refusal without them. */
+function refusedAccountsSchema(reader: boolean) {
   const shape = {
     signedIn: z.string().min(1),
-    connected: z.string().min(1),
+    connected: z.string().min(1).optional(),
   };
   return reader
     ? z.object(shape).optional().catch(undefined)
@@ -389,7 +390,7 @@ function resultSchema(reader: boolean) {
       approvalUrl: reader
         ? httpsUrl.optional().catch(undefined)
         : httpsUrl.optional(),
-      accounts: mismatchedAccountsSchema(reader),
+      accounts: refusedAccountsSchema(reader),
     }).refine((value) => reader || validGithubRefusal(value.code, value)),
     object({
       kind: z.literal("connected"),
@@ -533,7 +534,7 @@ function browserAnswerShapes(reader: boolean) {
     reference: shown(z.string().regex(/^[0-9A-F]{4}-[0-9A-F]{4}$/)),
     /** Where the service's own admin can approve Traycer. */
     approvalUrl: shown(httpsUrl),
-    accounts: mismatchedAccountsSchema(reader),
+    accounts: refusedAccountsSchema(reader),
     message: z.string().optional(),
     /** The way back to the app. Only for the browser bound to the attempt. */
     scheme: scheme.nullable().optional(),
