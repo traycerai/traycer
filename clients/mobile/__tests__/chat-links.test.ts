@@ -39,10 +39,9 @@ async function loadPage(launchUrl: string | undefined) {
   const signInCodes: string[] = [];
   const deepLinks = new MobileLinkLoginDeepLinks(plugin);
   deepLinks.onLinkLoginCode((delivery) => signInCodes.push(delivery.code));
-  deepLinks.start(
-    null,
+  deepLinks.start([
     new MobileChatLinks("traycer", (link) => opened.push(link)),
-  );
+  ]);
   await launchRead;
   return {
     opened,

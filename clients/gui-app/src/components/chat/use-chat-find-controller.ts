@@ -37,6 +37,7 @@ import { useScopedChatSession } from "@/components/chat/use-open-chat-requests";
 import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-labels";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import { THREAD_OPENING_FIND_ID } from "@/components/courier/courier-find-units";
+import { useWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
 import { useCourierNames } from "@/components/courier/use-courier-names";
 import { useThreadOpening } from "@/components/courier/use-thread-opening";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -267,6 +268,7 @@ export function useChatFindController(
   const queuePauseReasonSupport = useTranscriptQueuePauseReasonSupport();
   const readChipLabels = useReferenceChipLabels();
   const readCourierNames = useCourierNames();
+  const readWebhookWords = useWebhookCardWords();
   const threadOpening = useThreadOpening();
   const session = useScopedChatSession();
   // Read when the adapter asks. Any of them taken in directly would register a
@@ -283,6 +285,7 @@ export function useChatFindController(
     queuePauseReasonSupport,
     readChipLabels,
     readCourierNames,
+    readWebhookWords,
     requestIndexJump,
     requestIndexRead,
     session,
@@ -764,6 +767,7 @@ export function useChatFindController(
           ),
           shownPath: (path) => shownPath(path, roots),
           courierNames: latestRef.current.readCourierNames(),
+          webhookWords: latestRef.current.readWebhookWords,
         };
         const openId = openSubagentIdRef.current;
         if (openId !== null) {

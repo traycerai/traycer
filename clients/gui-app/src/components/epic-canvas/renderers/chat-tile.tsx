@@ -1563,15 +1563,24 @@ function useChatTileOpenAdmission(input: {
   };
 }
 
+/**
+ * The bot a chat's cards read, and whether the person may answer them. The
+ * task lists only the person's own chats, so for anyone else the bot is named
+ * by the owner the tile or its session knows.
+ */
 function useTriggerSession({
+  chatId,
   chat,
+  ownerUserId,
   session,
   handle,
   chatKind,
   canEditTask,
   readOnlyNotice,
 }: {
+  chatId: string;
   chat: ChatProjection | null;
+  ownerUserId: string | undefined;
   session: ChatTileSessionValue | null;
   handle: ChatSessionStoreHandle | null;
   chatKind: ChatTitleKind;
@@ -1579,9 +1588,12 @@ function useTriggerSession({
   readOnlyNotice: string | null;
 }) {
   const bot =
-    chat === null || session === null
+    session === null
       ? null
-      : connectorBotKeyOf(session.epicId, chat);
+      : connectorBotKeyOf(session.epicId, {
+          id: chatId,
+          userId: chat?.userId ?? ownerUserId ?? null,
+        });
   const canEdit =
     canEditTask &&
     chat?.ownedByViewer === true &&
@@ -1982,8 +1994,12 @@ function LiveChatTile(props: ChatTileProps) {
       tabHostId,
       projectedOwnerUserId: chatRecord?.userId,
     });
+  const liveCloneOwner =
+    titleOwner.ownerUserId ?? snapshotOwnerUserId ?? undefined;
   const proposals = useTriggerSession({
+    chatId: node.id,
     chat: chatRecord,
+    ownerUserId: liveCloneOwner,
     session: tileSession,
     handle,
     chatKind,
@@ -2098,8 +2114,6 @@ function LiveChatTile(props: ChatTileProps) {
     enabled: true,
     subscribed: false,
   });
-  const liveCloneOwner =
-    titleOwner.ownerUserId ?? snapshotOwnerUserId ?? undefined;
   // The clone-offer hook runs `useEpicCreateChatForHostClient`, which
   // subscribes to
   // the host runtime. Mount it only when the banner is actually
