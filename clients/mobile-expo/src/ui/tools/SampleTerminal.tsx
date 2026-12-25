@@ -10,7 +10,7 @@ import {
   View,
 } from "react-native";
 import { common, useAppearance } from "../appearance";
-import type { Terminal } from "./terminals";
+import type { SampleShell } from "./sample";
 
 const full = [
   ["Esc", "Tab", "Ctrl", "↑", "Shift", "⌫"],
@@ -24,7 +24,7 @@ const mono = {
 };
 
 // This prompt only edits local text. It has no transport or command runner.
-export function SampleTerminal({ terminal }: { terminal: Terminal }) {
+export function SampleTerminal({ terminal }: { terminal: SampleShell }) {
   const { colors } = useAppearance();
   const { height } = useWindowDimensions();
   const [open, focus] = useState(false);
