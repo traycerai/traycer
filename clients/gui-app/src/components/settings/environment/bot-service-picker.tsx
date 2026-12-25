@@ -124,7 +124,9 @@ function PickerItems(props: {
         </DropdownMenuItem>
       ) : null}
       {hostsFailed ? (
-        <DropdownMenuItem disabled>Couldn’t load the hosts.</DropdownMenuItem>
+        <DropdownMenuItem disabled>
+          Couldn’t load the computers.
+        </DropdownMenuItem>
       ) : null}
       {startable.length > 0 ? (
         <NewBotItem

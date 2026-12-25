@@ -58,11 +58,12 @@ export function threadOpenerOf(
   return null;
 }
 
-/** A person's own words, not another agent's message or a note of what someone did. */
+/** A person's own words: no agent's message, webhook's request or note of what someone did. */
 function isPersonMessage(message: ChatMessage): boolean {
   return (
     message.role === "user" &&
     message.agentSenderInfo === null &&
+    message.externalMessage?.webhook === undefined &&
     !isExternalNoteLine(message)
   );
 }

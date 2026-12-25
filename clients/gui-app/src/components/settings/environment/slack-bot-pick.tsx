@@ -20,7 +20,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
-import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
+import { ADD_TO_A_BOT } from "./mcp-skills-copy";
 import { UsageBotMascot } from "./usage-bot-mascot";
 import type { SlackPick } from "./use-slack-row-bots";
 
@@ -34,7 +34,7 @@ export function AddBotToSlackButton(props: {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button type="button" disabled={props.held}>
-          {ADD_BOT_TO_SLACK}
+          {ADD_TO_A_BOT}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-max min-w-48">

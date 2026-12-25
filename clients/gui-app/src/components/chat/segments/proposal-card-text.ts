@@ -6,6 +6,10 @@ import type {
   DeferredTriggerProposalStamp,
   TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import {
+  ALL_SCOPE,
+  unnamedPlace,
+} from "@/hooks/bot-triggers/bot-trigger-model";
 import { proposedFilterWords } from "@/hooks/bot-triggers/trigger-words";
 import type { ReadWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
 import type { ToolSegment } from "@/stores/composer/chat-store";
@@ -14,6 +18,22 @@ import { proposedEventLabel, resumesTrigger } from "./trigger-proposal-policy";
 /** Find's unit in the card of a connector or a trigger a bot proposed. */
 export function proposalFindUnitId(blockId: string): string {
   return `proposal:${blockId}`;
+}
+
+/** A machine id: digits or capitals with a digit, a UUID, or a Teams thread. */
+const MACHINE_ID =
+  /^[A-Z0-9]*[0-9][A-Z0-9]*$|^[0-9a-f]{8}-[0-9a-f]{4}-|@thread/u;
+
+/**
+ * A waiting card has only the scope key. A name the bot wrote, as in
+ * `project:checkout-web`, is read; an id, as in `repo:123`, is not.
+ */
+function deferredScope(proposal: DeferredTriggerProposalStamp): string {
+  const { catalogueId, scopeKey } = proposal;
+  const name = scopeKey.slice(scopeKey.indexOf(":") + 1);
+  return scopeKey === ALL_SCOPE || MACHINE_ID.test(name)
+    ? unnamedPlace(connectorCatalogueProvider(catalogueId) ?? "", scopeKey)
+    : name;
 }
 
 /** What a service calls all its places. The server names them only "all". */
@@ -30,9 +50,10 @@ function placeText(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
 ): string {
   const { catalogueId, scopeKey } = proposal;
-  const every = scopeKey === "all" ? EVERY_PLACE.get(catalogueId) : undefined;
+  const every =
+    scopeKey === ALL_SCOPE ? EVERY_PLACE.get(catalogueId) : undefined;
   if (every !== undefined) return every;
-  return "state" in proposal ? scopeKey : proposal.scopeLabel;
+  return "state" in proposal ? deferredScope(proposal) : proposal.scopeLabel;
 }
 
 /**

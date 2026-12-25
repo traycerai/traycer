@@ -46,6 +46,7 @@ describe("Channels section visibility", () => {
       "descriptors.list",
       "channels.list",
       "slack-app.get",
+      "mentions.list",
     ]);
   });
 
