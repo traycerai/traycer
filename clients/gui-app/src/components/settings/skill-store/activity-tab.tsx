@@ -239,7 +239,7 @@ function ActivityTable(props: {
     );
   const sinceLook = happened.filter(({ at }) => at > newAfter);
   const earlier = happened.filter(({ at }) => at <= newAfter);
-  const anyNew = happened.some(({ isNew }) => isNew);
+  const anyNew = sinceLook.some(({ isNew }) => isNew);
   const headings = anyNew
     ? [sinceLook, earlier].filter(({ length }) => length > 0).length
     : 0;
@@ -478,7 +478,7 @@ function ActivityRow(props: {
       <span className="flex min-w-0 text-muted-foreground @max-xl/skills:col-span-full @max-xl/skills:row-start-3">
         {props.who}
       </span>
-      <span className="whitespace-nowrap text-muted-foreground tabular-nums @max-xl/skills:col-start-2 @max-xl/skills:row-start-1">
+      <span className="whitespace-nowrap text-muted-foreground tabular-nums">
         <Age at={props.at} />
       </span>
     </>

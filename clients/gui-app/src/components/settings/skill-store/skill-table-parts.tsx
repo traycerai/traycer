@@ -79,14 +79,16 @@ export function TableSpan(props: {
 }
 
 /** Folds a heading's rows away; null for rows that always show. */
-export interface TableFold {
+interface TableFold {
   readonly folded: boolean;
   readonly onToggle: () => void;
 }
 
 /**
  * A heading over some of a table's rows. It stays in view over them. One that
- * folds nothing has no arrow to tell it from a row, so it is tinted.
+ * folds nothing has no arrow to tell it from a row, so it is tinted: over the
+ * surface its rows lie on, since in a dark theme the tint over the page's own
+ * background comes out as the Settings window's colour.
  */
 export function TableGroupHeading(props: {
   readonly columns: TableColumns;
@@ -111,10 +113,14 @@ export function TableGroupHeading(props: {
     <TableSpan
       columns={props.columns}
       rowIndex={props.rowIndex}
-      className={cn("sticky top-0 z-10 bg-background", props.className)}
+      className={cn(
+        "sticky top-0 z-10 bg-background",
+        fold === null && "in-data-[slot=dialog-content]:bg-popover",
+        props.className,
+      )}
     >
       {fold === null ? (
-        <div className={cn(HEADING_LINE, "bg-foreground/5")}>{words}</div>
+        <div className={cn(HEADING_LINE, "bg-foreground/8")}>{words}</div>
       ) : (
         <button
           type="button"

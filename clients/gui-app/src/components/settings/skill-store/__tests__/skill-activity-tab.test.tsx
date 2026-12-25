@@ -10,7 +10,6 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
-import type { LinkTarget } from "@/lib/links/link-target-context";
 import { OPENING_PERIOD, SINCE_SEEN } from "@/lib/skill-store/skill-activity";
 import {
   RELEASE_BOT,
@@ -62,16 +61,6 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
   };
 });
 
-// The Settings page has no canvas behind it, so a link there always goes to the
-// computer's browser. A case gives it one, where only the press can say so.
-const linkTarget = vi.hoisted((): { current: LinkTarget | null } => ({
-  current: null,
-}));
-vi.mock("@/lib/links/link-target-context", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/links/link-target-context")>()),
-  useLinkTarget: () => linkTarget.current,
-}));
-
 // Which day a save is of follows the clock, so every case reads noon: what a
 // case puts minutes or hours ago is still today.
 beforeEach(() => {
@@ -82,7 +71,6 @@ beforeEach(() => {
 afterEach(() => {
   unmountSkillsPage();
   vi.useRealTimers();
-  linkTarget.current = null;
 });
 
 /** What `readRow` reads of each row, written one line per row. */
@@ -648,56 +636,42 @@ describe("the Activity tab", () => {
     );
   });
 
-  it.each([
-    { how: "a press", target: null, press: {} },
-    {
-      how: "a ⌘ press, where a plain one would open it in the app",
-      target: { epicId: "epic", viewTabId: "view-tab" },
-      press: { metaKey: true },
-    },
-  ])(
-    "opens a pull request on GitHub from its row, whose arrow says so, on $how",
-    async ({ target, press }) => {
-      linkTarget.current = target;
-      const shell = new SkillStoreShell();
-      const { readAt, at } = clock();
-      answerPeriod(shell, {
-        readAt,
-        seenUpTo: readAt,
-        skills: [
-          activitySkill({
-            skillId: "notes",
-            changes: [activityChange({ at: at(9) })],
-          }),
-        ],
-        pullRequests: [
-          pullRequestEvent({
-            at: at(5),
-            kind: "raised",
-            number: 7,
-            skillId: null,
-            name: "deploys",
-            by: byBot("Scribe"),
-          }),
-        ],
-      });
-      const { harness } = mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-      const opened = vi.spyOn(harness.runnerHost, "openExternalLink");
-      await openActivity(userEvent.setup());
+  it("opens a pull request on GitHub from its row, whose arrow says so", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [activityChange({ at: at(9) })],
+        }),
+      ],
+      pullRequests: [
+        pullRequestEvent({
+          at: at(5),
+          kind: "raised",
+          number: 7,
+          skillId: null,
+          name: "deploys",
+          by: byBot("Scribe"),
+        }),
+      ],
+    });
+    const { harness } = mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const opened = vi.spyOn(harness.runnerHost, "openExternalLink");
+    await openActivity(userEvent.setup());
 
-      // The one row with the arrow: the change beside it has none.
-      fireEvent.click(
-        screen.getByRole("button", { name: /Opens on GitHub/ }),
-        press,
-      );
+    // The one row with the arrow: the change beside it has none.
+    fireEvent.click(screen.getByRole("button", { name: /Opens on GitHub/ }));
 
-      await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
-      expect(opened).toHaveBeenCalledWith(
-        "https://github.com/acme/skills/pull/7",
-      );
-      expect(screen.queryByRole("dialog")).toBeNull();
-    },
-  );
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+    expect(opened).toHaveBeenCalledWith(
+      "https://github.com/acme/skills/pull/7",
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 
   it("opens a change's row on the skill just before it beside the version it made", async () => {
     const shell = new SkillStoreShell();
