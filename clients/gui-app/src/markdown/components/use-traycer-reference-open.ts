@@ -7,6 +7,7 @@ import {
   epicNodeRefForIndexArtifact,
   epicNodeRefForNodeId,
 } from "@/lib/epic-selectors";
+import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
@@ -236,6 +237,7 @@ function resolveOpenTarget(input: {
         handle.store.getState(),
         normalizedNodeId,
         activeHostId,
+        getEpicSessionHandleHostId(handle),
       );
     } else {
       ref =

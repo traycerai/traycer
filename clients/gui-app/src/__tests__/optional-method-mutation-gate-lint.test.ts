@@ -153,6 +153,18 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
     "doc comment: onError deliberately omitted, the failure path is handled inline",
   "worktree.setAutoCleanupPolicy":
     "sibling-method proxy gate: worktree-auto-cleanup-chip.tsx gates on the always-co-shipped worktree.getAutoCleanupPolicy instead",
+  "host.factory.dashboard.copyLayout":
+    "this method's own gate, one importer further up than the scan looks: dashboard-controls.tsx reads useHostSupportsMethod(hostId, 'host.factory.dashboard.copyLayout') and draws the menu entry that opens DashboardCopyDialog, the only caller, only when it is true",
+  "host.factory.dashboard.edit":
+    "this method's own gate, one importer further up than the scan looks: use-task-dashboard.ts reads useHostSupportsMethod(hostId, 'host.factory.dashboard.edit') into canEdit, and dashboard-frame.tsx hands out the tabs' edits (edits) and the charts' (surface.canEdit) only when it is true",
+  "host.factory.dashboard.reset":
+    "this method's own gate, one importer further up than the scan looks: use-task-dashboard.ts reads useHostSupportsMethod(hostId, 'host.factory.dashboard.reset') into canReset, which decides whether a tab's reset is offered; resetting every tab is behind host.factory.dashboard.edit's gate, and both entered at the version with tabs",
+  "host.factory.dashboard.request":
+    "this method's own gate, one importer further up than the scan looks: dashboard-frame.tsx reads useHostMethodSupport(hostId, 'host.factory.dashboard.request') into surface.asksBy, and only \"request\" makes a request or draws a preview's and a request's buttons",
+  "host.factory.dashboard.undo":
+    'sibling-method proxy gate: change-notice.tsx draws Undo only when surface.asksBy is "request", host.factory.dashboard.request\'s gate; both methods entered the registry together',
+  "host.factory.dashboard.layoutDefault":
+    "sibling-method proxy gate: called only in DashboardCopyDialog, which opens only behind host.factory.dashboard.copyLayout's gate (dashboard-controls.tsx); both methods entered the registry together",
   "host.notifications.cloudFeed.markRead":
     "dispatched only from the cloud-feed code path, itself entered only once host.notifications.cloudFeed.subscribe negotiates (merged-notifications.ts / notification-feed-mode.ts)",
   "host.notifications.cloudFeed.markAllRead":

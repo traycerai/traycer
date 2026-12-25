@@ -81,7 +81,10 @@ import {
   type LayoutArrangement,
 } from "@/lib/layout/layout-arrangement";
 import { applyRail, currentLayoutArrangement } from "@/lib/layout/rail-view";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  getEpicSessionHandleHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { canReparentProjected } from "@/lib/reparent-projection-rules";
 import { appLogger } from "@/lib/logger";
 import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
@@ -178,6 +181,7 @@ function sidebarArtifactTileRef(
     handle.store.getState(),
     source.nodeId,
     source.hostId,
+    getEpicSessionHandleHostId(handle),
   );
 }
 
