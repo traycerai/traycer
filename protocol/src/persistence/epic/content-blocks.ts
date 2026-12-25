@@ -6,6 +6,7 @@ import { getRecordSchema } from "@traycer/protocol/framework/index";
 import { managedCommandStatusSchema } from "@traycer/protocol/host/managed-command/unary-schemas";
 import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSetupRepositorySchema } from "@traycer/protocol/host/sandbox-setup";
+import { webhookStampSchema } from "@traycer/protocol/environment/connector-webhooks";
 import {
   userMessageSenderSchema,
   userMessageSenderSchemaPreReasonix,
@@ -1557,7 +1558,8 @@ export const toolCallBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
   }),
 );
 
-export const toolCallBlockSchema = lazySchema(() =>
+/** The block `chat.subscribe@1.68` through `@1.70` ship. */
+export const toolCallBlockSchemaPreV171 = lazySchema(() =>
   toolCallBlockSchemaPreDeferredTriggerProposal
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
@@ -1570,6 +1572,13 @@ export const toolCallBlockSchema = lazySchema(() =>
           canCarryDeferredTrigger(value)),
       "Expected a standalone deferred trigger proposal",
     ),
+);
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreV171.safeExtend({
+    /** The webhook this host-written card is about. Absent for every other call. */
+    webhook: webhookStampSchema.optional(),
+  }),
 );
 
 export type ToolCallBlock = z.infer<typeof toolCallBlockSchema>;

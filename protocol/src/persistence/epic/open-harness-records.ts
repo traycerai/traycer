@@ -65,6 +65,7 @@ import {
   toolCallBlockSchemaPreNextSteps,
   toolCallBlockSchemaPreSkillChange,
   toolCallBlockSchemaPreTriggerProposal,
+  toolCallBlockSchemaPreV171,
   toolCallBlockSchemaPreDeferredTriggerProposal,
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
@@ -419,6 +420,17 @@ const openContentBlockSchemaPreCodexGoal = lazySchema(() =>
     ...openBlockOptionsBeforeApproval,
     approvalBlockSchema,
     ...openBlockOptionsAfterApproval,
+  ]),
+);
+/** Open blocks `chat.subscribe@1.68` through `@1.70` ship. */
+const openContentBlockSchemaPreV171 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchemaPreV171,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApprovalLive,
   ]),
 );
 const openContentBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
@@ -820,6 +832,15 @@ export const openMessageSchemaPreCodexGoal = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreCodexGoal),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.68` through `@1.70` ship. */
+export const openMessageSchemaPreV171 = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreV171),
     }),
   ]),
 );

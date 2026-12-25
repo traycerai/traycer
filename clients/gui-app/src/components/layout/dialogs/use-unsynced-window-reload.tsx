@@ -3,6 +3,7 @@ import {
   boundedFlushHeldBodyJournal,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { readWindowUnsyncedEdits } from "@/lib/windows/window-unsynced-edits";
 import { UnsyncedCloseDialog } from "./unsynced-close-dialog";
 
 const RELOAD_JOURNAL_FLUSH_TIMEOUT_MS = 150;
@@ -28,17 +29,19 @@ export function useUnsyncedWindowReload() {
 
   const requestReload = useCallback((reload: () => void): void => {
     if (inFlightRef.current) return;
-    const registry = getOpenEpicRegistry();
-    if (registry.getUnsyncedEdits().length === 0) {
+    if (readWindowUnsyncedEdits().length === 0) {
       setPendingReload(null);
       reload();
       return;
     }
     inFlightRef.current = true;
-    void boundedFlushHeldBodyJournal(registry, RELOAD_JOURNAL_FLUSH_TIMEOUT_MS)
+    void boundedFlushHeldBodyJournal(
+      getOpenEpicRegistry(),
+      RELOAD_JOURNAL_FLUSH_TIMEOUT_MS,
+    )
       .then(() => {
         if (!mountedRef.current) return;
-        if (registry.getUnsyncedEdits().length === 0) {
+        if (readWindowUnsyncedEdits().length === 0) {
           setPendingReload(null);
           reload();
           return;

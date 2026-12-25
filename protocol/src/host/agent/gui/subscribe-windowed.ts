@@ -17,6 +17,7 @@ import {
   openMessageSchemaPreSkillChange,
   openMessageSchemaPreTriggerProposal,
   openMessageSchemaPreDeferredTriggerProposal,
+  openMessageSchemaPreV171,
   openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
@@ -1009,6 +1010,12 @@ export const openChatTranscriptWindowSchemaPreDeferredTriggerProposal =
       messages: z.array(openMessageSchemaPreDeferredTriggerProposal),
     }),
   );
+/** The window `chat.subscribe@1.68` through `@1.70` ship. */
+export const openChatTranscriptWindowSchemaPreV171 = lazySchema(() =>
+  openChatTranscriptWindowSchema.extend({
+    messages: z.array(openMessageSchemaPreV171),
+  }),
+);
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1702,6 +1709,12 @@ export const openChatRangeResponseSchemaPreDeferredTriggerProposal = lazySchema(
     openChatRangeResponseSchema.extend({
       messages: z.array(openMessageSchemaPreDeferredTriggerProposal),
     }),
+);
+/** The range response `chat.subscribe@1.68` through `@1.70` ship. */
+export const openChatRangeResponseSchemaPreV171 = lazySchema(() =>
+  openChatRangeResponseSchema.extend({
+    messages: z.array(openMessageSchemaPreV171),
+  }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;
 

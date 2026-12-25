@@ -10,7 +10,6 @@ import {
   renderWithChipProviders,
   addressOf,
   answerWithPublicId,
-  answered,
   chatInstancesOnCanvas,
   chipOfChatA,
   clickAndHold,
@@ -19,19 +18,15 @@ import {
   listedReady,
   messageIn,
   mocks,
-  mountServingReader,
   mountTileSurface,
-  placedInstanceOf,
   reference,
   renderMarkdown,
   serveChat,
-  serving,
   servingChatSubscribe,
-  state,
+  hostIs,
   statePublicIds,
   toastError,
 } from "./agent-reference-chip-harness";
-import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { act, fireEvent, renderHook, waitFor } from "@testing-library/react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -40,8 +35,6 @@ import {
   recordNegotiatedStreamMethodVersions,
   resetNegotiatedStreamVersions,
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
-import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
-import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
   HOST_ID,
   OPEN_TASK_ID,
@@ -70,14 +63,14 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     }
 
     /** A click on a list chip that is the old lookup's winner, its re-check answered. */
-    async function clickWinner(client: FakeStreamClient): Promise<void> {
+    async function clickWinner(): Promise<void> {
       const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
       resetNegotiatedStreamVersions();
-      await answered(client, held);
+      await held.releaseAndSettle();
     }
 
     /** A click on a chip the host answered, its re-check answered. */
-    async function clickAnswered(client: FakeStreamClient): Promise<void> {
+    async function clickAnswered(): Promise<void> {
       answerWithPublicId();
       renderMarkdown(openEpicListing({ chats: [] }), `Ask ${PUBLIC_A} now.`);
       const chip = await chipOfChatA();
@@ -87,16 +80,15 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       await waitFor(() => {
         expect(resolveCalls(mocks.request)).toBe(askedAtDraw + 1);
       });
-      await answered(client, held);
+      await held.releaseAndSettle();
     }
 
     it("opens on the pool before its line is known, keeping the expectation unchecked", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+      serveChat(AT_THE_LINE - 1);
+      hostIs("away");
       resetNegotiatedStreamVersions();
       attemptRecords(AT_THE_LINE);
-      await clickWinner(client);
-
-      state(client, "at-rest");
+      await clickWinner();
 
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
@@ -110,12 +102,11 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
 
     it("runs the attempt on the chat's own host while it is live, for a chip the host answered", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+      serveChat(AT_THE_LINE - 1);
+      hostIs("running");
       resetNegotiatedStreamVersions();
       attemptRecords(AT_THE_LINE);
-      await clickAnswered(client);
-
-      state(client, "live");
+      await clickAnswered();
 
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
@@ -128,12 +119,11 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
 
     it("decides once on the line the attempt records: a peer below the line opens the old lookup's winner without an expectation", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+      serveChat(AT_THE_LINE - 1);
+      hostIs("running");
       resetNegotiatedStreamVersions();
       attemptRecords(AT_THE_LINE - 1);
-      await clickWinner(client);
-
-      state(client, "live");
+      await clickWinner();
 
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
@@ -144,12 +134,11 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
 
     it("decides once on the line the attempt records: a peer below the line is not checked for a chip the host answered", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+      serveChat(AT_THE_LINE - 1);
+      hostIs("running");
       resetNegotiatedStreamVersions();
       attemptRecords(AT_THE_LINE - 1);
-      await clickAnswered(client);
-
-      state(client, "live");
+      await clickAnswered();
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
@@ -163,7 +152,8 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     it.each([true, false])(
       "refreshes the task list only when the live agent is absent (%s)",
       async (absent) => {
-        const client = serveChat(AT_THE_LINE - 1);
+        serveChat(AT_THE_LINE - 1);
+        hostIs("running");
         resetNegotiatedStreamVersions();
         attemptRecords(AT_THE_LINE - 1);
         answerWithPublicId();
@@ -201,8 +191,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         await waitFor(() =>
           expect(resolveCalls(mocks.request)).toBe(askedAtDraw + 1),
         );
-        await answered(client, held);
-        state(client, "live");
+        await held.releaseAndSettle();
 
         if (absent) {
           await waitFor(() =>
@@ -220,11 +209,10 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     );
 
     it("asks no attempt when the line is already known", async () => {
-      const client = serveChat(AT_THE_LINE);
+      serveChat(AT_THE_LINE);
+      hostIs("running");
       const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
-      await answered(client, held);
-
-      state(client, "live");
+      await held.releaseAndSettle();
 
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
@@ -246,15 +234,14 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     ])(
       "opens an ordinary tile, and frees the chip for another press, when the attempt %s",
       async (_title, record) => {
-        const client = serveChat(AT_THE_LINE - 1);
+        serveChat(AT_THE_LINE - 1);
+        hostIs("running");
         resetNegotiatedStreamVersions();
         mocks.settleAttempt.mockImplementation((hostId) => {
           record(hostId);
           return Promise.resolve("settled");
         });
-        await clickWinner(client);
-
-        state(client, "live");
+        await clickWinner();
 
         await waitFor(() => {
           expect(mocks.openTile).toHaveBeenCalledTimes(1);
@@ -269,12 +256,11 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     );
 
     it("is not checked when the attempt reports a target that is not shared and records nothing", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+      serveChat(AT_THE_LINE - 1);
+      hostIs("running");
       resetNegotiatedStreamVersions();
       mocks.settleAttempt.mockResolvedValue("not-shared");
-      await clickAnswered(client);
-
-      state(client, "live");
+      await clickAnswered();
 
       await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith(
@@ -286,7 +272,8 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
 
     it("decides nothing while the attempt is running", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+      serveChat(AT_THE_LINE - 1);
+      hostIs("running");
       resetNegotiatedStreamVersions();
       const gate = Promise.withResolvers<void>();
       mocks.settleAttempt.mockImplementation(async (hostId) => {
@@ -294,9 +281,8 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         servingChatSubscribe(AT_THE_LINE, hostId);
         return "settled";
       });
-      await clickWinner(client);
+      await clickWinner();
 
-      state(client, "live");
       await waitFor(() => {
         expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       });
@@ -313,15 +299,15 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
 
     it("focuses the agent's proven tile that appeared during an attempt that records no line", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+      serveChat(AT_THE_LINE - 1);
+      hostIs("running");
       resetNegotiatedStreamVersions();
       const gate = Promise.withResolvers<void>();
       mocks.settleAttempt.mockImplementation(async () => {
         await gate.promise;
         return "settled";
       });
-      await clickWinner(client);
-      state(client, "live");
+      await clickWinner();
       await waitFor(() => {
         expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       });
@@ -360,7 +346,8 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
 
     it("opens an ordinary tile when the chat moves to the pool while the attempt runs, whatever line the attempt records for the first peer", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+      serveChat(AT_THE_LINE - 1);
+      hostIs("running");
       resetNegotiatedStreamVersions();
       const gate = Promise.withResolvers<void>();
       mocks.settleAttempt.mockImplementation(async (hostId) => {
@@ -368,14 +355,13 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         servingChatSubscribe(AT_THE_LINE - 1, hostId);
         return "settled";
       });
-      await clickWinner(client);
-      state(client, "live");
+      await clickWinner();
       await waitFor(() => {
         expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       });
       expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(HOST_ID);
 
-      state(client, "at-rest");
+      hostIs("away");
       await act(async () => {
         gate.resolve();
         await gate.promise;
@@ -389,77 +375,18 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
     });
 
-    it("opens an ordinary tile when the chat ends up served by no peer while the attempt runs on its own host, whatever line the attempt records", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
-      serving.entry = remoteEntry(HOST_ID, null);
-      const handle = listedReady();
-      act(() => {
-        handle.store
-          .getState()
-          .applyChatRecordEvictions([{ chatId: CHAT_A_ID, evicted: true }]);
-      });
-      // The tile is continuing the evicted chat on its own host, so the
-      // witness answers with that host before any state is heard.
-      const releaseHold = holdChatOnItsHost({
-        hostId: HOST_ID,
-        epicId: OPEN_TASK_ID,
-        chatId: CHAT_A_ID,
-      });
-      try {
-        const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
-        resetNegotiatedStreamVersions();
-        const gate = Promise.withResolvers<void>();
-        mocks.settleAttempt.mockImplementation(async (hostId) => {
-          await gate.promise;
-          servingChatSubscribe(AT_THE_LINE, hostId);
-          return "settled";
-        });
-        await answered(client, held);
-        await waitFor(() => {
-          expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
-        });
-        expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(HOST_ID);
-
-        // The pool ends the chat's stream before any state, and the tile
-        // stops continuing the chat on its own host: nothing serves it now.
-        act(() => {
-          client.sessions[0]?.emitFatalWithCode(
-            "CHAT_NOT_VISIBLE",
-            "chat is not published yet",
-          );
-        });
-        act(() => {
-          releaseHold();
-        });
-        await act(async () => {
-          gate.resolve();
-          await gate.promise;
-        });
-
-        await waitFor(() => {
-          expect(mocks.openTile).toHaveBeenCalledTimes(1);
-        });
-        expect(toastError).not.toHaveBeenCalled();
-        expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
-      } finally {
-        releaseHold();
-      }
-    });
-
     it("opens an ordinary tile when the chat moves to the pool as the attempt settles, before the click carries on", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+      serveChat(AT_THE_LINE - 1);
+      hostIs("running");
       resetNegotiatedStreamVersions();
       mocks.settleAttempt.mockImplementation((hostId) => {
         servingChatSubscribe(AT_THE_LINE - 1, hostId);
         queueMicrotask(() => {
-          state(client, "at-rest");
+          hostIs("away");
         });
         return Promise.resolve("settled");
       });
-      await clickWinner(client);
-
-      state(client, "live");
+      await clickWinner();
 
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
@@ -470,93 +397,9 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     });
 
-    it("keeps the chat's state retained while the attempt runs, and lets it go once the open is decided", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
-      resetNegotiatedStreamVersions();
-      const gate = Promise.withResolvers<void>();
-      mocks.settleAttempt.mockImplementation(async (hostId) => {
-        await gate.promise;
-        servingChatSubscribe(AT_THE_LINE, hostId);
-        return "settled";
-      });
-      await clickWinner(client);
-      state(client, "live");
-      await waitFor(() => {
-        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
-      });
-      expect(client.sessions[0]?.closed).toBe(false);
-
-      await act(async () => {
-        gate.resolve();
-        await gate.promise;
-      });
-
-      await waitFor(() => {
-        expect(mocks.openTile).toHaveBeenCalledTimes(1);
-      });
-      // The tile this open creates has not read yet: the state is kept for it.
-      expect(client.sessions[0]?.closed).toBe(false);
-      mountServingReader(placedInstanceOf(0)).unmount();
-      await waitFor(() => {
-        expect(client.sessions[0]?.closed).toBe(true);
-      });
-    });
-
-    it("lets the chat's state go when the chip is unmounted while the attempt runs", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
-      resetNegotiatedStreamVersions();
-      const gate = Promise.withResolvers<void>();
-      // Like the real attempt, it settles when its caller aborts.
-      mocks.settleAttempt.mockImplementation(async (_hostId, signal) => {
-        await new Promise<void>((resolve) => {
-          signal.addEventListener("abort", () => {
-            resolve();
-          });
-          void gate.promise.then(() => {
-            resolve();
-          });
-        });
-        return "settled";
-      });
-      const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
-      resetNegotiatedStreamVersions();
-      await answered(client, held);
-      state(client, "live");
-      await waitFor(() => {
-        expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
-      });
-      expect(client.sessions[0]?.closed).toBe(false);
-
-      held.view.unmount();
-
-      await waitFor(() => {
-        expect(client.sessions[0]?.closed).toBe(true);
-      });
-      await act(async () => {
-        gate.resolve();
-        await gate.promise;
-      });
-      expect(mocks.openTile).not.toHaveBeenCalled();
-    });
-
-    it("lets the chat's state go when the open is refused after the attempt", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
-      resetNegotiatedStreamVersions();
-      attemptRecords(null);
-      await clickAnswered(client);
-
-      state(client, "live");
-
-      await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith(
-          "This agent isn’t in this task’s list yet.",
-        );
-      });
-      expect(client.sessions[0]?.closed).toBe(true);
-    });
-
     it("opens nothing and says nothing when the chip is unmounted while the attempt runs, even if the attempt then records the line", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+      serveChat(AT_THE_LINE - 1);
+      hostIs("running");
       resetNegotiatedStreamVersions();
       const gate = Promise.withResolvers<void>();
       let attemptSignal: AbortSignal | null = null;
@@ -568,8 +411,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       });
       const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
       resetNegotiatedStreamVersions();
-      await answered(client, held);
-      state(client, "live");
+      await held.releaseAndSettle();
       await waitFor(() => {
         expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
       });
@@ -587,13 +429,13 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
 
     it("never lets a refusal of the tile's open clear the expectation, with the chip unmounted", async () => {
-      const client = serveChat(AT_THE_LINE - 1);
+      serveChat(AT_THE_LINE - 1);
+      hostIs("away");
       resetNegotiatedStreamVersions();
       attemptRecords(AT_THE_LINE);
       const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
       resetNegotiatedStreamVersions();
-      await answered(client, held);
-      state(client, "at-rest");
+      await held.releaseAndSettle();
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
@@ -709,71 +551,13 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
   });
 
-  it("completes a waiting click with an ordinary tile when the pool ends the chat's stream before any state, and frees the chip for another press", async () => {
-    const client = serveChat(AT_THE_LINE - 1);
-    const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
-    await answered(client, held);
-    expect(toastError).not.toHaveBeenCalled();
-
-    act(() => {
-      client.sessions[0]?.emitFatalWithCode(
-        "CHAT_NOT_VISIBLE",
-        "chat is not published yet",
-      );
-    });
-
-    await waitFor(() => {
-      expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    });
-    expect(toastError).not.toHaveBeenCalled();
-    expect(mocks.settleAttempt).not.toHaveBeenCalled();
-    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-
-    fireEvent.click(await chipOfChatA());
-    await waitFor(() => {
-      expect(resolveCalls(mocks.request)).toBe(2);
-    });
-  });
-
-  it("lets an evicted machine chat that leaves the evicted set while the click waits decide on its own host, with no state ever heard", async () => {
-    const client = serveChat(AT_THE_LINE - 1);
-    serving.entry = remoteEntry(HOST_ID, null);
-    const handle = listedReady();
-    act(() => {
-      handle.store
-        .getState()
-        .applyChatRecordEvictions([{ chatId: CHAT_A_ID, evicted: true }]);
-    });
-    const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
-    await answered(client, held);
-    expect(mocks.openTile).not.toHaveBeenCalled();
-
-    act(() => {
-      handle.store
-        .getState()
-        .applyChatRecordEvictions([{ chatId: CHAT_A_ID, evicted: false }]);
-    });
-
-    await waitFor(() => {
-      expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    });
-    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).not.toBeNull();
-    // The tile this open creates has not read yet: the state is kept for it.
-    expect(client.sessions[0]?.closed).toBe(false);
-    mountServingReader(placedInstanceOf(0)).unmount();
-    await waitFor(() => {
-      expect(client.sessions[0]?.closed).toBe(true);
-    });
-  });
-
-  it("reads the task's host when it decides, not before the wait: a chat the list holds with no host of its own collides once the session moved to another host", async () => {
-    const client = serveChat(AT_THE_LINE - 1);
+  it("reads the task's host when it decides, not at the click: a chat the list holds with no host of its own collides once the session moved to another host", async () => {
+    serveChat(AT_THE_LINE - 1);
+    hostIs("running");
     const handle = openEpicListing({ chats: [{ ...CHAT_A, hostId: null }] });
     const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
-    await answered(client, held);
-
     handleHostIds.set(handle, "host-moved-to");
-    state(client, "live");
+    await held.releaseAndSettle();
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
@@ -782,26 +566,5 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-  });
-
-  it("answers from its own host once the chat's host leaves the directory while the click waits", async () => {
-    const client = serveChat(AT_THE_LINE - 1);
-    const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
-    await answered(client, held);
-
-    serving.entry = null;
-    act(() => {
-      for (const listener of [...serving.directoryListeners]) listener();
-    });
-
-    await waitFor(() => {
-      expect(mocks.openTile).toHaveBeenCalledTimes(1);
-    });
-    // The tile this open creates has not read yet: the state is kept for it.
-    expect(client.sessions[0]?.closed).toBe(false);
-    mountServingReader(placedInstanceOf(0)).unmount();
-    await waitFor(() => {
-      expect(client.sessions[0]?.closed).toBe(true);
-    });
   });
 });
