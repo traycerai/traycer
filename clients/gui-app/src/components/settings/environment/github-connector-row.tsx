@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef } from "react";
+import { useId, useLayoutEffect, useRef, type RefObject } from "react";
 import {
   GITHUB_ACCOUNT_COPY as COPY,
   type GithubConnectorAccount,
@@ -125,9 +125,11 @@ export function GithubAccountsStatus({
 /** GitHub while a bot's settings or a chat sent the person to connect it. */
 export function GithubVisitRow({
   connection,
+  connectButton,
   canEdit,
 }: {
   readonly connection: GithubConnection;
+  readonly connectButton: RefObject<HTMLButtonElement | null>;
   readonly canEdit: boolean;
 }) {
   const github = connection.row?.github;
@@ -146,6 +148,7 @@ export function GithubVisitRow({
           ) : null}
           {github !== undefined && canEdit ? (
             <Button
+              ref={connectButton}
               type="button"
               size="sm"
               disabled={connection.busy}

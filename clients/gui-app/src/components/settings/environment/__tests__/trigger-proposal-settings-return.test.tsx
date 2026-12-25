@@ -407,10 +407,6 @@ describe("Settings return evidence for a trigger proposal", () => {
       </ThemeProvider>,
       { wrapper: harness.Wrapper },
     );
-    const connect = await screen.findByRole("button", { name: "Connect" });
-    await waitFor(() => expect(connect).toHaveProperty("disabled", false));
-
-    await userEvent.click(connect);
     await userEvent.click(
       await screen.findByRole("button", { name: "Connect octo-1" }),
     );

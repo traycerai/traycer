@@ -42,6 +42,7 @@ import {
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
+  githubConnectTrip,
   isManagedElsewhere,
   ownedCatalogueId,
   unifiedConnectStep,
@@ -80,6 +81,7 @@ import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
+  type GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import { githubAccountView } from "@traycer/protocol/environment/github-account-view";
@@ -238,6 +240,15 @@ export function EnvironmentMcpServersPage(props: {
   );
 }
 
+/** An owner on GitHub has a request, and nobody here can take it further. */
+function waitsForOwner({ github }: GithubConnectorSummary): boolean {
+  return github.accounts.some(
+    (account) =>
+      account.status === "awaiting_approval" &&
+      githubAccountView(account, github, null).action === null,
+  );
+}
+
 function GithubVisit({
   services,
   visit,
@@ -258,12 +269,34 @@ function GithubVisit({
       else visit.onReturn(true);
     },
   );
+  const button = useRef<HTMLButtonElement>(null);
+  // As in `ConnectorVisitStep`: the press that opened this window is Connect's.
+  const startVisit = useEffectEvent(() => {
+    if (!visit.claimStart()) return;
+    const { row, connect } = connection;
+    if (row === undefined) return;
+    if (githubConnectTrip(row) !== null && waitsForOwner(row)) return;
+    // Whatever has the focus now gets it back after a Cancel.
+    button.current?.focus();
+    connect();
+  });
+  useEffect(() => {
+    if (ready && canEdit) startVisit();
+  }, [ready, canEdit]);
+  // A read somebody waits for draws the row anew, and the old Connect's focus
+  // falls to the window. Nobody loses their place in a field or the list.
+  useEffect(() => {
+    const connect = button.current;
+    if (ready && connect !== null && document.activeElement?.contains(connect))
+      connect.focus();
+  }, [ready]);
   return (
     <McpPage headerControls={null}>
       {matches ? <GithubConnectWindows connection={connection} /> : null}
       {matches && (ready || connection.busy || connection.message !== null) ? (
         <GithubVisitRow
           connection={connection}
+          connectButton={button}
           canEdit={canEdit ? ready || connection.busy : false}
         />
       ) : (

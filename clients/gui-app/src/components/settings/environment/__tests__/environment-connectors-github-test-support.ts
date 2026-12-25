@@ -33,6 +33,7 @@ import type {
 import { useGithubAccountsStore } from "@/stores/settings/github-accounts-store";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import ConnectorSettingsVisit from "@/components/settings/environment/connector-settings-visit";
 import { deliverConnectorReturn } from "@/components/settings/environment/connector-return-broker";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
@@ -435,6 +436,28 @@ export function renderServiceVisit(
 
 export function renderVisit(harness: TeamPageHarness): void {
   renderServiceVisit(harness, "github");
+}
+
+/** The window a person's press on GitHub opens, in env-a. */
+export function renderGithubWindow(harness: TeamPageHarness) {
+  const onReturn = vi.fn<(connected: boolean) => void>();
+  const { unmount } = render(
+    createElement(ConnectorSettingsVisit, {
+      intent: {
+        catalogueId: "github",
+        returnTo: {
+          kind: "chat",
+          environmentId: "env-a",
+          taskId: "task-visit",
+          chatId: "bot-visit",
+          hostId: "host-visit",
+        },
+      },
+      onReturn,
+    }),
+    { wrapper: harness.Wrapper, reactStrictMode: true },
+  );
+  return { onReturn, close: unmount };
 }
 
 /** Answers env-b's connector-services read from `world` and counts its reads. */
