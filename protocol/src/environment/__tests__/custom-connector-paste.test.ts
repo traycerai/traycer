@@ -224,6 +224,13 @@ describe("hiding and revealing", () => {
     expect(hideSecrets(address, false).text).toBe(address);
   });
 
+  it("hides a short password after an email login, and not a port", () => {
+    const login = "node server.js sam@acme.example:pw12";
+    expect(hideSecrets(login, false).text).not.toContain("pw12");
+    const port = "node server.js sam@acme.example:8080/v1";
+    expect(hideSecrets(port, false).text).toBe(port);
+  });
+
   it.each([
     ["overlap", `'https://${KEY}password=ks91@x.example/`, [KEY]],
     [
