@@ -6,6 +6,7 @@ import {
   incidentMessage,
 } from "@/components/chat/__tests__/incident-fixtures";
 import { drawnChatBlock } from "@/components/chat/chat-messages-scroll-helpers";
+import { externalEventName } from "@/components/chat/external-sender-label";
 import {
   courierIncidentsOf,
   joinIncidentsAcrossRows,
@@ -74,6 +75,26 @@ describe("joinIncidentsAcrossRows", () => {
       `1 more incident, ${courierClockLabel(STORM_AT + 2 * MINUTE)}`,
     );
   });
+
+  it.each([
+    { services: ["search", "search", "search", "search"], service: "search" },
+    { services: ["search", "payments", "search", "search"], service: null },
+  ])(
+    "is of the service $service when they are of $services",
+    ({ services, service }) => {
+      const [row] = joinIncidentsAcrossRows(
+        services.map((name, index) =>
+          incidentMessage(index + 1, STORM_AT + index * MINUTE, {
+            ...INCIDENT,
+            facts: ["Incident triggered", "High", name],
+          }),
+        ),
+        whole,
+      );
+
+      expect(courierIncidentsOf(row)?.service).toBe(service);
+    },
+  );
 
   it("leaves three as three cards", () => {
     const rows = incidentsAt(1, [0, 0, 1]);
@@ -178,6 +199,22 @@ function foldedRows(messages: ReadonlyArray<ChatMessage>) {
   }).rows;
 }
 
+describe("what an incident is called", () => {
+  it.each([
+    { facts: ["Incident resolved", "Low", "search"], name: "search" },
+    { facts: ["Incident resolved", "search"], name: "search" },
+    { facts: ["Incident resolved", "High"], name: "#27" },
+    { facts: ["Incident resolved"], name: "#27" },
+  ])("is $name with the facts $facts", ({ facts, name }) => {
+    expect(
+      externalEventName(
+        { displayName: null, provider: "pagerduty" },
+        { ...INCIDENT, facts },
+      ),
+    ).toBe(`PagerDuty · ${name}`);
+  });
+});
+
 describe("an incident the bot answered, with a newer one after it", () => {
   const answer: ChatMessage = {
     ...makeMessageAt(8, "assistant", STORM_AT + MINUTE),
@@ -209,7 +246,7 @@ describe("an incident the bot answered, with a newer one after it", () => {
     expect(rows).toHaveLength(2);
     expect(
       rows[0].kind === "hydrated" && rows[0].outsideFold?.head?.label,
-    ).toBe("PagerDuty");
+    ).toBe("PagerDuty · checkout-api");
   });
 });
 

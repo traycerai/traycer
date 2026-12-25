@@ -44,6 +44,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from "@/components/ui/sheet";
+import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { displayTitle } from "@/lib/display-title";
 import { UsageBotMascot } from "./usage-bot-mascot";
@@ -166,6 +167,7 @@ export function AddToBotPicker(props: {
         side="bottom"
         className="gap-0 pb-safe-bottom"
         aria-describedby={undefined}
+        onOpenAutoFocus={declineListSearchAutoFocus}
       >
         <SheetHeader>
           <SheetTitle>{title}</SheetTitle>
@@ -254,6 +256,21 @@ function matching(bots: PickableBots, search: string): PickableBots {
   };
 }
 
+const NEW_BOT_ROW = "new";
+
+function rowOf(bot: PickableBot): string {
+  return `bot:${usageBotKey(bot)}`;
+}
+
+/** The row Enter presses before a person has moved to another. */
+function firstRow(bots: PickableBots, taken: ReadonlySet<string>): string {
+  const bot =
+    bots.kind === "ready"
+      ? bots.bots.find((one) => !taken.has(usageBotKey(one)))
+      : undefined;
+  return bot === undefined ? NEW_BOT_ROW : rowOf(bot);
+}
+
 function PickerSearch({
   bots,
   taken,
@@ -261,6 +278,9 @@ function PickerSearch({
   onNewBot,
 }: SearchProps): ReactNode {
   const [search, setSearch] = useState("");
+  // The marked row, and what was read when it was marked. Until the bots are
+  // read, New bot is the only row, and its mark must not stay on it after.
+  const [marked, setMarked] = useState({ on: bots.kind, row: "" });
   const shown = matching(bots, search);
   const none = noneText(shown, search, onNewBot !== null);
   return (
@@ -269,6 +289,12 @@ function PickerSearch({
       variant="embedded"
       selection="flat"
       shouldFilter={false}
+      value={
+        marked.on === bots.kind && marked.row !== ""
+          ? marked.row
+          : firstRow(bots, taken)
+      }
+      onValueChange={(row) => setMarked({ on: bots.kind, row })}
     >
       <CommandInput
         value={search}
@@ -285,7 +311,7 @@ function PickerSearch({
               ) : (
                 <CommandItem
                   key={key}
-                  value={`bot:${key}`}
+                  value={rowOf(bot)}
                   onSelect={() => onPick(bot)}
                 >
                   <BotLine bot={bot} />
@@ -319,7 +345,7 @@ function PickerSearch({
         {onNewBot === null ? null : (
           <div className="sticky bottom-0 border-t border-border/60 bg-popover">
             <CommandGroup>
-              <CommandItem value="new" onSelect={onNewBot}>
+              <CommandItem value={NEW_BOT_ROW} onSelect={onNewBot}>
                 <NewBotLine />
               </CommandItem>
             </CommandGroup>
@@ -352,10 +378,13 @@ function SearchedRows(props: SearchProps): ReactNode {
   const [search, setSearch] = useState("");
   const shown = matching(props.bots, search);
   return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <InputGroup variant="search" className="h-11">
+    // The room above is for the field's focus ring, which the scroll cuts off.
+    <div className="flex min-w-0 flex-col gap-3 pt-1">
+      <InputGroup variant="search" className="h-auto">
         <InputGroupInput
           type="search"
+          size="default"
+          className="h-11"
           aria-label={SEARCH_BOTS}
           placeholder={SEARCH_BOTS}
           value={search}

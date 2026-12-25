@@ -1,3 +1,4 @@
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
   drawsExternalEvent,
@@ -61,6 +62,8 @@ interface Exchange {
   /** An event a trigger brought: its answers are messages to the person. */
   readonly issue: boolean;
   readonly label: string;
+  /** What it counts, where the label does not say it. */
+  readonly noun?: string;
   readonly placeKey: string;
   readonly asked: boolean;
   readonly items: HydratedRow[];
@@ -276,18 +279,15 @@ function foldableExchanges(
     if (external === undefined) continue;
     const event = issueOf(external);
     if (event === null && external.ended !== true) continue;
-    const label =
-      event === null
-        ? externalWriterAndPlace(external)
-        : externalEventName(external.sender, event);
+    const named = nameOf(row.model, external);
     const exchange: Exchange = {
       event: row,
       issue: event !== null,
-      label,
+      ...named,
       placeKey: JSON.stringify([
         external.sender.provider,
         external.place?.id ?? null,
-        label,
+        named.label,
       ]),
       asked: external.place?.asked !== false,
       items: [],
@@ -297,6 +297,21 @@ function foldableExchanges(
     for (const id of messagesOf(row)) exchanges.set(id, exchange);
   }
   return exchanges;
+}
+
+/**
+ * What the divider calls a message: its writer and place, or its event. A card
+ * of incidents of several services goes by how many they are.
+ */
+function nameOf(
+  row: ChatMessage,
+  external: NonNullable<ChatMessage["externalMessage"]>,
+): Pick<Exchange, "label" | "noun"> {
+  const { event, sender } = external;
+  if (event === undefined) return { label: externalWriterAndPlace(external) };
+  return courierIncidentsOf(row)?.service === null
+    ? { label: connectorProviderLabel(sender.provider), noun: "incidents" }
+    : { label: externalEventName(sender, event) };
 }
 
 /**
@@ -535,6 +550,7 @@ function drawGroup(
   const head = {
     events,
     label: group[0].label,
+    ...(group[0].noun === undefined ? {} : { noun: group[0].noun }),
     count: messages.flatMap(({ event }) => messagesOf(event)).length,
     written: group.some(
       ({ event: { model } }) =>

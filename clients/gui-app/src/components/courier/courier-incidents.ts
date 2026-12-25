@@ -1,6 +1,7 @@
 import {
   drawnExternalEvent,
   factsLine,
+  incidentService,
   userMessageShownSentAt,
   type ExternalEvent,
 } from "@/components/chat/external-sender-label";
@@ -23,6 +24,8 @@ export interface CourierIncidents {
   readonly shown: ReadonlyArray<CourierIncident>;
   /** "9 more incidents, 14:23 to 14:26". */
   readonly more: string;
+  /** The PagerDuty service, when every incident is of the same known one. */
+  readonly service: string | null;
   /** Every incident's message, the counted ones too. */
   readonly messageIds: ReadonlySet<string>;
 }
@@ -109,6 +112,7 @@ function rowOf(run: ReadonlyArray<ChatMessage>): ChatMessage {
   cards.set(row, {
     shown: run.slice(0, SHOWN_INCIDENTS).flatMap(incidentOf),
     more: moreLine(run.slice(SHOWN_INCIDENTS)),
+    service: oneServiceOf(run),
     messageIds: new Set(run.map((message) => message.id)),
   });
   heldRuns.set(first, { run, row });
@@ -130,6 +134,16 @@ function cardMessage(
     return message;
   const { ended: _ended, ...going } = message;
   return going;
+}
+
+function oneServiceOf(run: ReadonlyArray<ChatMessage>): string | null {
+  const [service, ...others] = new Set(
+    run.map((row) => {
+      const event = newIncidentOf(row);
+      return event === null ? null : incidentService(event);
+    }),
+  );
+  return others.length === 0 ? service : null;
 }
 
 function incidentOf(row: ChatMessage): CourierIncident[] {

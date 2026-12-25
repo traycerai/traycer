@@ -15,7 +15,7 @@ import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
 export function OutsideFoldDivider(props: {
   readonly head: OutsideFoldHead;
 }): ReactNode {
-  const { events, label, count, open } = props.head;
+  const { events, label, count, noun, open } = props.head;
   const setOpen = useSetActivityGroupOpen();
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
@@ -42,7 +42,9 @@ export function OutsideFoldDivider(props: {
           <span className="min-w-0 truncate">
             {label}
             {count > 1 ? (
-              <span className="text-muted-foreground/80">{` · ${String(count)}`}</span>
+              <span className="text-muted-foreground/80">
+                {` · ${String(count)}${noun === undefined ? "" : ` ${noun}`}`}
+              </span>
             ) : null}
           </span>
           <Chevron className="size-3 shrink-0" aria-hidden />
