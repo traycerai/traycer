@@ -53,7 +53,10 @@ import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/sys
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { markCourierExchange } from "@/components/courier/courier-bot-exchanges";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import {
+  joinCourierLinesAcrossRows,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import {
@@ -351,6 +354,84 @@ describe("chat find projection", () => {
     ).toContain("interview:interview-multiple:question:1:question-text");
     expect(rowSearchText(row)).toContain("Where should this deploy?");
     expect(rowSearchText(row)).toContain("Which region?");
+  });
+
+  function sentLine(sendId: string, peer: string): ToolSegment {
+    return markCourierExchange(sendTool(sendId, "Check"), {
+      direction: "sent",
+      peers: [peer],
+      messages: 1,
+      failed: 0,
+      failedPeers: [],
+      messageId: null,
+    });
+  }
+
+  it.each([
+    { run: "a pair", ids: ["first", "second"] },
+    { run: "a chain of three", ids: ["first", "second", "third"] },
+  ])("holds every message's id on the joined line of $run", ({ ids }) => {
+    const sends = ids.map((id, index): ChatMessageModel => ({
+      ...makeMessage(index, "assistant"),
+      id,
+      segments: [sentLine(`send-${id}`, `peer-${id}`)],
+    }));
+
+    const rows = buildChatFindRows(
+      joinCourierLinesAcrossRows(sends, () => true),
+      TILE_INSTANCE_ID,
+      new Set(),
+      { ...PLAIN_FIND_RENDERING, isBotConversationRow: () => true },
+    );
+
+    // The line stands on the newest row, which a hit on an earlier one is at.
+    expect(
+      rows.map((row) => [row.messageId, row.recordIds.toSorted()]),
+    ).toEqual([[ids.at(-1), ids.toSorted()]]);
+  });
+
+  it("keeps the id of the message a turn's opening line names when it is joined at both ends", () => {
+    const between: TextSegment = {
+      id: "between",
+      kind: "text",
+      markdown: "Waiting on the build.",
+      isStreaming: false,
+    };
+    const turns: ReadonlyArray<ChatMessageModel> = [
+      {
+        ...makeMessage(0, "assistant"),
+        id: "first",
+        segments: [sentLine("send-first", "peer-first")],
+      },
+      {
+        ...makeMessage(1, "assistant"),
+        id: "second",
+        segments: [
+          sentLine("send-second-start", "peer-second-start"),
+          between,
+          sentLine("send-second-end", "peer-second-end"),
+        ],
+      },
+      {
+        ...makeMessage(2, "assistant"),
+        id: "third",
+        segments: [sentLine("send-third", "peer-third")],
+      },
+    ];
+
+    const rows = buildChatFindRows(
+      joinCourierLinesAcrossRows(turns, () => true),
+      TILE_INSTANCE_ID,
+      new Set(),
+      { ...PLAIN_FIND_RENDERING, isBotConversationRow: () => true },
+    );
+
+    expect(
+      rows.map((row) => [row.messageId, row.recordIds.toSorted()]),
+    ).toEqual([
+      ["second", ["first", "second"]],
+      ["third", ["second", "third"]],
+    ]);
   });
 
   it("projects the names on a line in a bot's conversation", () => {

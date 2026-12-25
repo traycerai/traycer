@@ -1323,8 +1323,8 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
     });
   });
 
-  describe("pinned tasks", () => {
-    const pinned = [1, 2, 3].map((nth) =>
+  it("shows every pinned task, with no button beside the heading", async () => {
+    testState.items = [1, 2, 3].map((nth) =>
       historyItem({
         id: `pinned-${String(nth)}`,
         epicId: `pinned-${String(nth)}`,
@@ -1332,66 +1332,12 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
         isPinned: true,
       }),
     );
+    renderPanel("page", "/");
 
-    it("shows two until asked, and all of them in a search", async () => {
-      testState.items = [...pinned, historyItem({})];
-      testState.hasUnloadedItems = true;
-      renderPanel("page", "/");
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Show all 3" }),
-      );
-      expect(screen.getByText("Pinned 3")).not.toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
-      expect(screen.queryByText("Pinned 3")).toBeNull();
-
-      act(() => {
-        useHistorySearchStore.setState({
-          search: { ...DEFAULT_HISTORY_SEARCH, query: "pinned" },
-        });
-      });
-
-      expect(
-        screen.getAllByRole("link", { name: /^Open task Pinned/ }),
-      ).toHaveLength(3);
-      expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
-    });
-
-    it("keeps the one whose tray is open when others move above it, until folded", async () => {
-      testState.items = pinned;
-      renderPanel("page", "/");
-      const [, second] = await screen.findAllByTestId("epics-list-row-card");
-      openTrayByDrag(second);
-
-      testState.items = [pinned[0], pinned[2], pinned[1]];
-      act(() => {
-        useHistorySearchStore.setState((state) => ({
-          search: { ...state.search },
-        }));
-      });
-
-      const openTrays = () =>
-        screen
-          .getAllByTestId("epics-list-row")
-          .filter((row) => row.getAttribute("data-tray-open") === "true")
-          .map((row) => within(row).getByRole("link").ariaLabel);
-      expect(openTrays()).toEqual(["Open task Pinned 2"]);
-
-      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
-      expect(screen.queryByText("Pinned 2")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Show all 3" }));
-      expect(screen.getByText("Pinned 2")).not.toBeNull();
-      expect(openTrays()).toEqual([]);
-    });
-
-    it("gives no number while more of them may follow", async () => {
-      testState.items = pinned;
-      testState.hasUnloadedItems = true;
-      renderPanel("page", "/");
-
-      expect(
-        await screen.findByRole("button", { name: "Show all" }),
-      ).not.toBeNull();
-    });
+    expect(
+      await screen.findAllByRole("link", { name: /^Open task Pinned/ }),
+    ).toHaveLength(3);
+    expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
   });
 
   // Each heading's tasks change as agents work, and a row that moved keeps what
@@ -1408,7 +1354,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
 
     it.each([
       ["another date", false],
-      ["behind Show all", true],
+      ["another place among the pinned", true],
     ] as const)(
       "is kept when its task moves to %s",
       async (_title, isPinned) => {

@@ -150,14 +150,19 @@ export interface ChatSandboxView {
   readonly composer: ChatSandboxComposer;
 }
 
+/**
+ * A start this app asked of a resting sandbox and has no answer to yet:
+ * `recent` until the list should have said so, then `overdue`.
+ */
+export type AskedSandboxStart = false | "recent" | "overdue";
+
 /** What the viewer may do with the chat, beside what the sandbox is. */
 export interface ChatSandboxViewer {
   /** Whether the host answers this device right now. */
   readonly reachable: boolean;
   readonly ownedByViewer: boolean;
   readonly environmentOwned: boolean;
-  /** Whether this app asked the resting sandbox to start and has no answer yet. */
-  readonly startAsked: boolean;
+  readonly startAsked: AskedSandboxStart;
 }
 
 const ORDINARY: ChatSandboxView = {
@@ -214,8 +219,9 @@ export function resolveChatSandbox(
 }
 
 function slotLine(state: ChatSandboxState, text: string): ChatSandboxView {
+  const listed = "sandbox" in state ? state.sandbox.state : undefined;
   const allowsPoolActions = sandboxStateAllowsPoolActions(
-    "sandbox" in state ? state.sandbox.state : undefined,
+    state.kind === "moving" ? state.state : listed,
   );
   return {
     line: { place: "slot", text, state, allowsPoolActions },
@@ -223,7 +229,7 @@ function slotLine(state: ChatSandboxState, text: string): ChatSandboxView {
   };
 }
 
-/** The listed lifecycle gates new starts independently of the existing line. */
+/** The lifecycle gates new starts independently of the existing line. */
 export function sandboxStateAllowsPoolActions(
   state: HostSandboxState | undefined,
 ): boolean {
@@ -243,13 +249,26 @@ export function sandboxStateAllowsPoolActions(
 /**
  * Until the configuration it bills under resolves, a resting sandbox says its
  * state alone and nobody sends: no promise, no money, no wake with no payer.
+ * One just asked to start reads as on its way, before the list says so. That
+ * lapses: a request that got lost must not hide Resume for its whole budget.
  */
 function restingView(
   state: Extract<ChatSandboxState, { readonly kind: "resting" }>,
   viewer: ChatSandboxViewer,
 ): ChatSandboxView {
-  const text = `${state.sandbox.displayName} is ${state.sandbox.state === "stopped" ? "stopped" : "suspended"}`;
-  const { configuration } = state;
+  const { sandbox, configuration } = state;
+  const stopped = sandbox.state === "stopped";
+  if (viewer.startAsked === "recent" && !sandbox.frozen)
+    return movingView(
+      {
+        kind: "moving",
+        sandbox,
+        state: stopped ? "starting" : "resuming",
+        configuration,
+      },
+      viewer,
+    );
+  const text = `${sandbox.displayName} is ${stopped ? "stopped" : "suspended"}`;
   if (configuration === null) return slotLine(state, text);
   const known: RestingChatSandbox = { ...state, configuration };
   return {
@@ -257,7 +276,7 @@ function restingView(
       place: "footer",
       text,
       state: known,
-      allowsPoolActions: sandboxStateAllowsPoolActions(state.sandbox.state),
+      allowsPoolActions: sandboxStateAllowsPoolActions(sandbox.state),
     },
     composer: restingComposer(known, viewer),
   };
@@ -269,7 +288,7 @@ function restingComposer(
 ): ChatSandboxComposer {
   if (!mayWake(viewer)) return { kind: "ordinary" };
   const { sandbox, configuration } = known;
-  return viewer.startAsked && !sandbox.frozen
+  return viewer.startAsked !== false && !sandbox.frozen
     ? {
         kind: "waiting",
         sandbox: { kind: "waiting", sandbox, configuration, until: "awake" },

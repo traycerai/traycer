@@ -88,6 +88,8 @@ interface Cloud {
   saved: boolean;
   /** The holdings read answers a server failure. */
   listFails: boolean;
+  /** Every other read of the list answers one. */
+  otherListsFail: boolean;
   /** The environment's list of computers names the sandbox. */
   placed: boolean;
   /** The non-GET requests authn received. */
@@ -159,6 +161,7 @@ function environmentCloud(
     harness,
     saved: false,
     listFails: false,
+    otherListsFail: false,
     placed: true,
     writes: () =>
       harness.cloudRequests
@@ -185,7 +188,9 @@ function environmentCloud(
     const holdings = request.url.includes(
       "include=access,computers&omit=removed",
     );
-    if (holdings && cloud.listFails) return authnAnswer(500, {});
+    if (holdings ? cloud.listFails : cloud.otherListsFail) {
+      return authnAnswer(500, {});
+    }
     const secret = makeSecret({ name: SECRET.name, versionId: VERSION_2_ID });
     const row = holdings
       ? {
@@ -212,6 +217,33 @@ function environmentCloud(
     }),
   );
   return cloud;
+}
+
+/** Acme's saves reach authn, which does `reached`, and get no answer. */
+function loseSave(cloud: Cloud, reached: () => void): void {
+  cloud.harness.cloudResponses.set(
+    `POST ${secretsPath(ACME_ID)}/values`,
+    () => {
+      reached();
+      throw new Error("The transport did not answer.");
+    },
+  );
+}
+
+/** The card's own read, asked again as its poll does. */
+async function readHoldingsAgain(cloud: Cloud): Promise<void> {
+  await cloud.harness.queryClient.refetchQueries({
+    predicate: (query) => query.queryKey.includes("holdings"),
+  });
+}
+
+/** How many times a list of Acme's secrets other than the card's was asked for. */
+function otherListReads(cloud: Cloud): number {
+  const lists = cloud.harness.cloudRequests.filter(
+    ({ method, url }) =>
+      method === "GET" && new URL(url).pathname === secretsPath(ACME_ID),
+  );
+  return lists.length - cloud.holdingsReads();
 }
 
 /** Draws the open request in the chat of the host the cloud describes. */
@@ -438,6 +470,98 @@ describe("a secret saved from a sandbox's chat", () => {
       expect(told()).toEqual([]);
     },
   );
+
+  it("tells the host of a save whose answer was lost, from one read of the whole list", async () => {
+    const cloud = sandboxCloud({ principal: "team", mayWrite: true });
+    loseSave(cloud, () => {
+      cloud.saved = true;
+    });
+    openCard(cloud.harness);
+    await typeValue();
+    expect(otherListReads(cloud)).toBe(0);
+
+    fireEvent.click(button("Save"));
+
+    await hostIsTold(ACME_ID);
+    expect(cloud.writes()).toHaveLength(1);
+    expect(otherListReads(cloud)).toBe(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("tells the host of a save whose answer was lost when only the card's own read shows it", async () => {
+    const cloud = sandboxCloud({ principal: "team", mayWrite: true });
+    const sent = Promise.withResolvers<void>();
+    const lost = Promise.withResolvers<void>();
+    cloud.harness.cloudResponses.set(
+      `POST ${secretsPath(ACME_ID)}/values`,
+      async () => {
+        cloud.saved = true;
+        sent.resolve();
+        await lost.promise;
+        throw new Error("The transport did not answer.");
+      },
+    );
+    cloud.otherListsFail = true;
+    openCard(cloud.harness);
+    await typeValue();
+    fireEvent.click(button("Save"));
+    await sent.promise;
+    await act(() => readHoldingsAgain(cloud));
+
+    lost.resolve();
+
+    await hostIsTold(ACME_ID);
+    expect(otherListReads(cloud)).toBe(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("doesn't take a name the card had read by the press for the save whose answer was lost", async () => {
+    const cloud = sandboxCloud({ principal: "team", mayWrite: true });
+    loseSave(cloud, () => undefined);
+    openCard(cloud.harness);
+    await typeValue();
+    const asked = cloud.holdingsReads();
+
+    await holdingNotifications(async () => {
+      cloud.saved = true;
+      await readHoldingsAgain(cloud);
+      expect(cloud.holdingsReads()).toBe(asked + 1);
+      fireEvent.click(button("Save"));
+    });
+
+    await waitFor(() => expect(otherListReads(cloud)).toBe(1));
+    await screen.findByText(SAVED_LINE);
+    await waitFor(() =>
+      expect(button(KEEP).hasAttribute("disabled")).toBe(false),
+    );
+    expect(cloud.writes()).toHaveLength(1);
+    expect(told()).toEqual([]);
+  });
+
+  it("doesn't confirm a save while an earlier press sent another value and got no answer", async () => {
+    const cloud = sandboxCloud({ principal: "team", mayWrite: true });
+    loseSave(cloud, () => undefined);
+    openCard(cloud.harness);
+    await typeValue();
+    fireEvent.click(button("Save"));
+    await screen.findByRole("alert");
+    loseSave(cloud, () => {
+      cloud.saved = true;
+    });
+    fireEvent.change(field(), { target: { value: `${VALUE}-2` } });
+    await waitFor(() =>
+      expect(button("Save").hasAttribute("disabled")).toBe(false),
+    );
+
+    fireEvent.click(button("Save"));
+
+    await screen.findByText(SAVED_LINE);
+    await waitFor(() =>
+      expect(button(KEEP).hasAttribute("disabled")).toBe(false),
+    );
+    expect(cloud.writes()).toHaveLength(2);
+    expect(told()).toEqual([]);
+  });
 
   it("gives a plain member no field, and Keep once the list shows the name", async () => {
     const cloud = sandboxCloud({ principal: "team", mayWrite: false });
