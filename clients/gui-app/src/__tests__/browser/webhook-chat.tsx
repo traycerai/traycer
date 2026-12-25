@@ -311,6 +311,22 @@ const CONVERSATIONS: Readonly<Record<string, ChatMessage[]>> = {
       raw: "Backup finished with 2 warnings",
     }),
   ],
+  // The app's owner, a teammate and the bot in one chat: faces stand beside it.
+  "group-request": [
+    {
+      ...makeMessageAt(1, "user", today(18, 20)),
+      content: "Keep an eye on checkout tonight.",
+    },
+    {
+      ...makeMessageAt(2, "user", today(18, 22)),
+      content: "I’m on call until midnight.",
+      senderUserId: "webhook-teammate",
+      senderLabel: "Dana Okafor",
+    },
+    botSays(today(18, 23), "I’ll look into each alert as it arrives."),
+    CHECKOUT,
+    botSays(today(18, 33), "Checkout is failing for card payments."),
+  ],
   "wide-request": [
     request(today(18, 40), {
       name: "n".repeat(200),

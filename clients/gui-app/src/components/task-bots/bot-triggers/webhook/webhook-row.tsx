@@ -332,7 +332,7 @@ function WebhookRowBody(props: {
                 tone="inherit"
               />
             ) : null}
-            Save
+            {saving ? "Saving" : "Save"}
           </Button>
         </RowFooter>
       )}

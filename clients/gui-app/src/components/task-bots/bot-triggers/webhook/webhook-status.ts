@@ -1,4 +1,5 @@
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
   webhookRequestMark,
   type WebhookPress,
@@ -22,17 +23,15 @@ const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
-const timeOfDay = new Intl.DateTimeFormat(undefined, {
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 
-/** `18:31`, or `Mon 18:31` on another day: nothing listed is older than a week. */
+/**
+ * The time as the bot's conversation writes it, with the weekday ahead of it
+ * on another day: nothing listed is older than a week.
+ */
 export function webhookClock(at: string, now: number): string {
   const date = new Date(at);
-  const time = timeOfDay.format(date);
+  const time = courierClockLabel(date.getTime());
   return date.toDateString() === new Date(now).toDateString()
     ? time
     : `${weekday.format(date)} ${time}`;

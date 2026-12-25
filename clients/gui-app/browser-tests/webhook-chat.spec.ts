@@ -78,6 +78,10 @@ function pastEdge(column: Locator): Promise<number> {
   });
 }
 
+function leftEdge(element: Locator): Promise<number> {
+  return element.evaluate((node) => node.getBoundingClientRect().left);
+}
+
 async function pressByKeyboard(page: Page, button: Locator): Promise<void> {
   await button.focus();
   await page.keyboard.press("Enter");
@@ -244,6 +248,23 @@ for (const form of [
       await nextFrames(page, 2);
 
       expect(await pastEdge(column)).toBeLessThanOrEqual(0.5);
+    });
+
+    test("a request's box lines up with the bot's bubbles beside the faces", async ({
+      page,
+    }) => {
+      await open(page, "group-request");
+      const bubble = page
+        .locator("[data-courier-bubble]")
+        .filter({ hasText: "Checkout is failing" });
+      const box = page
+        .locator("[data-courier-bubble-box]")
+        .filter({ hasText: "Checkout errors above 5%" });
+      await expect(bubble).toBeVisible();
+      await expect(page.getByTestId("person-avatar")).toBeVisible();
+      await nextFrames(page, 2);
+
+      expect(await leftEdge(box)).toBeCloseTo(await leftEdge(bubble), 0);
     });
 
     test("a long field name leaves the value its share of the row", async ({
