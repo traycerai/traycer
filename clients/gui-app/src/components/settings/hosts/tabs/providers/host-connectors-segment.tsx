@@ -587,7 +587,7 @@ export function HostConnectorsSegment(props: {
                 )}
               >
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <div className="flex min-w-40 flex-1 items-center gap-2">
                     <span className="truncate text-ui-sm font-medium text-foreground">
                       {server.name}
                     </span>
@@ -597,7 +597,7 @@ export function HostConnectorsSegment(props: {
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
                     <ConnectorToggleSource
                       serverName={server.name}
                       hostDisplayName={hostDisplayName}
@@ -673,7 +673,7 @@ export function HostConnectorsSegment(props: {
                 className="flex flex-col gap-1.5 rounded-lg border border-border/60 py-2.5 pr-3 pl-4"
               >
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 flex-col">
+                  <div className="flex min-w-40 flex-1 flex-col">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="truncate text-ui-sm font-medium text-foreground">
                         {name}
@@ -688,7 +688,7 @@ export function HostConnectorsSegment(props: {
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
                     <HostValueSource
                       kind="host-only"
                       environmentName={environmentName}
@@ -768,7 +768,7 @@ function ConnectorToggleSource(props: {
       <HostValueSource
         kind={overrideRevision === null ? "inherited" : "overridden"}
         environmentName={props.environmentName}
-        className={undefined}
+        className="max-w-40"
       />
       {overrideRevision !== null && props.canReset ? (
         <UseDefaultButton

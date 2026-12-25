@@ -1834,20 +1834,22 @@ function McpServerRow(props: {
               ) : (
                 <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
               )}
-              <span className="truncate text-ui-sm font-medium text-foreground">
-                {server.name}
-              </span>
-              <StatusDot status={server.status} pending={pending} />
-              <span className="truncate text-ui-xs text-muted-foreground">
-                {statusLabel}
-              </span>
-              {server.tools.length > 0 ? (
-                <span className="text-ui-xs text-muted-foreground">
-                  {server.tools.length}{" "}
-                  {server.tools.length === 1 ? "tool" : "tools"}
+              <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="truncate text-ui-sm font-medium text-foreground">
+                  {server.name}
                 </span>
-              ) : null}
-              <ServerRowBadges server={server} shadowed={shadowed} />
+                <StatusDot status={server.status} pending={pending} />
+                <span className="truncate text-ui-xs text-muted-foreground">
+                  {statusLabel}
+                </span>
+                {server.tools.length > 0 ? (
+                  <span className="text-ui-xs text-muted-foreground">
+                    {server.tools.length}{" "}
+                    {server.tools.length === 1 ? "tool" : "tools"}
+                  </span>
+                ) : null}
+                <ServerRowBadges server={server} shadowed={shadowed} />
+              </span>
             </button>
           </CollapsibleTrigger>
 
@@ -1937,10 +1939,12 @@ function ServerRowBadges(props: {
       ) : null}
       {server.origin !== null && server.origin !== undefined ? (
         <>
-          <Badge variant="muted" className="h-4" size="xs">
-            {server.origin.inherited && server.origin.scope === "global"
-              ? "From global"
-              : server.origin.label}
+          <Badge variant="muted" className="h-4 max-w-full" size="xs">
+            <span className="truncate">
+              {server.origin.inherited && server.origin.scope === "global"
+                ? "From global"
+                : server.origin.label}
+            </span>
           </Badge>
           {!server.origin.editable ? (
             <Badge variant="muted" className="h-4" size="xs">
