@@ -185,6 +185,11 @@ const DOCUMENT_DIFF_OPENER: ChatSnapshotDiffOpener = {
     dragData: null,
   }),
   cumulativeBundle: () => ({ onClick: () => undefined, dragData: null }),
+  text: () => ({
+    onClick: () => undefined,
+    onDoubleClick: () => undefined,
+    dragData: null,
+  }),
   hash: (request) => ({
     onClick: () => {
       window.__documentsLineProbe?.recordFullDiffRequest(request);
@@ -262,9 +267,47 @@ function hiddenRead(): ToolSegment {
   };
 }
 
+function skillChange(skillId: string, version: string): ToolSegment {
+  return {
+    ...hiddenRead(),
+    id: `skill-${skillId}-${version}`,
+    skillChange: {
+      operation: "update",
+      environmentId: "documents-line-environment",
+      skillId,
+      version,
+      name: skillId,
+      waiting: false,
+    },
+  };
+}
+
+/** Changes to three skills, which the chat draws as one line that counts them. */
+function skillChanges(): ReadonlyArray<ToolSegment> {
+  return ["notes", "drafts", "guide"].map((skillId) =>
+    skillChange(skillId, "v2"),
+  );
+}
+
+/** Three changes to two skills by two workers, which the Detailed view draws as one row. */
+function workerSkillChanges(): ReadonlyArray<ToolSegment> {
+  const [reword, tidy] = ["Reword steps", "Tidy folders"].map((name) => ({
+    chatId: name,
+    name,
+    deleted: false,
+  }));
+  return [
+    { ...skillChange("notes", "v2"), skillChangeBy: reword },
+    { ...skillChange("drafts", "v2"), skillChangeBy: tidy },
+    { ...skillChange("notes", "v3"), skillChangeBy: tidy },
+  ];
+}
+
 function changes(): ReadonlyArray<MessageSegment> {
   const operations = DOCUMENT_SEEDS.map(operation);
   const bubble = sendBubble();
+  if (CASE === "skills") return [...skillChanges(), bubble];
+  if (CASE === "worker-skills") return [...workerSkillChanges(), bubble];
   if (CASE !== "scene") return [bubble, ...operations];
   return [
     bubble,
@@ -428,7 +471,7 @@ function Transcript(): ReactNode {
   }, []);
   return (
     <ChatDiffTargetContext value={DOCUMENT_DIFF_OPENER}>
-      <CourierSkinContext value>
+      <CourierSkinContext value={CASE !== "worker-skills"}>
         <CourierChatScopeContext value={SCOPE}>
           <TranscriptQueuePauseReasonSupportContext value={false}>
             <div

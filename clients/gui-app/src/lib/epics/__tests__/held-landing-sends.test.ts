@@ -45,6 +45,9 @@ import {
 import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { HeldLandingSendClient } from "@/lib/epics/held-landing-sends";
+// The first load of this module's graph can outlast a case's time limit on a
+// busy machine. Loaded here, it counts against no case.
+import "@/lib/epics/held-landing-sends";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -57,6 +60,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { landingDraftRetirementKey } from "@/lib/persist/legacy-landing-draft-retirements";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 const ALICE = "user-alice";
 const BOB = "user-bob";
@@ -311,6 +315,8 @@ function doc(text: string): JsonContent {
 /** One renderer: its own module graph, reaching main through its preload. */
 interface SendWindow {
   readonly port: typeof import("@/lib/persist/landing-sends-port");
+  /** The drafts this window asked main about, in order. */
+  readonly askedAbout: string[];
   /** Re-read main's landing sends into this window's store. */
   readonly refreshSends: () => void;
   readonly drafts: typeof import("@/stores/home/landing-draft-store");
@@ -367,7 +373,15 @@ async function openWindow(
   const preload = main.openWindow(window.id);
   const port = await import("@/lib/persist/landing-sends-port");
   // The desktop entry installs the channel before the app's stores load.
-  port.installDesktopLandingSends(preload.landingSends);
+  const askedAbout: string[] = [];
+  port.installDesktopLandingSends({
+    ...preload.landingSends,
+    call: (request) => {
+      if (request.kind === "check-draft") askedAbout.push(request.draftId);
+      if (request.kind === "check-drafts") askedAbout.push(...request.draftIds);
+      return preload.landingSends.call(request);
+    },
+  });
   if (window.legacySends !== undefined) {
     const sends = await import("@/lib/persist/undelivered-sends-port");
     sends.installDesktopUndeliveredSends(
@@ -437,6 +451,7 @@ async function openWindow(
   };
   return {
     port,
+    askedAbout,
     refreshSends: () => {
       const answer = preload.landingSends.call({ kind: "list" });
       if (answer.kind !== "listed") return;
@@ -732,6 +747,120 @@ afterEach(async () => {
 });
 
 describe("desktop landing receipts and imported handoffs", () => {
+  it("drops every sent draft by the list a delivery brings, without asking main about any draft", async () => {
+    const main = await startMain(null);
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host: new FakeHost(),
+    });
+    for (const id of ["open-1", "open-2", "sent-elsewhere", DRAFT])
+      await writeDraft(window, id, `text of ${id}`);
+    const { useLandingDraftStore } = window.drafts;
+    const omitted = (id: string) =>
+      [
+        id,
+        { id, adoptionHostId: HOST, closed: false, closedOnThisDevice: false },
+      ] as const;
+    useLandingDraftStore.setState({
+      omittedDrafts: new Map([omitted("omitted"), omitted("omitted-sent")]),
+    });
+    // Sent before this window follows the deliveries: one sweep finds all three.
+    for (const draftId of ["sent-elsewhere", "omitted-sent", DRAFT])
+      window.port.recordDesktopDraftDelivery({
+        draftId,
+        target: { hostId: HOST, accountId: ALICE },
+      });
+    expect(shownDrafts(window)).toContain(DRAFT);
+    window.askedAbout.length = 0;
+
+    window.drive();
+
+    expect(window.askedAbout).toEqual([]);
+    expect(shownDrafts(window)).toEqual(["open-1", "open-2"]);
+    expect([...useLandingDraftStore.getState().omittedDrafts.keys()]).toEqual([
+      "omitted",
+    ]);
+  });
+
+  it("asks main about no draft either while the sent draft's task is being placed", async () => {
+    const main = await startMain(null);
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host: new FakeHost(),
+    });
+    for (const id of ["open", "sent-elsewhere", DRAFT])
+      await writeDraft(window, id, `text of ${id}`);
+    window.drive();
+    window.askedAbout.length = 0;
+
+    window.drafts.placeConfirmedLandingDraft(DRAFT, () => {
+      for (const draftId of ["sent-elsewhere", DRAFT])
+        window.port.recordDesktopDraftDelivery({
+          draftId,
+          target: { hostId: HOST, accountId: ALICE },
+        });
+      expect(shownDrafts(window)).toEqual(["open", DRAFT]);
+    });
+
+    expect(window.askedAbout).toEqual([]);
+  });
+
+  it("still hands main a receipt only this window holds, and drops its draft", async () => {
+    const main = await startMain(null);
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host: new FakeHost(),
+    });
+    for (const id of ["open", "sent-long-ago", DRAFT])
+      await writeDraft(window, id, `text of ${id}`);
+    window.drive();
+    localStorage.setItem(
+      landingDraftRetirementKey("sent-long-ago"),
+      JSON.stringify({
+        hostId: HOST,
+        pendingDelete: false,
+        ownerResolved: true,
+        retract: false,
+      }),
+    );
+
+    window.port.recordDesktopDraftDelivery({
+      draftId: DRAFT,
+      target: { hostId: HOST, accountId: ALICE },
+    });
+
+    expect(shownDrafts(window)).toEqual(["open"]);
+    expect(main.view().retiredDraftIds).toContain("sent-long-ago");
+  });
+
+  it("drops nothing by a list that is not complete", async () => {
+    const main = await startMain(null);
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host: new FakeHost(),
+    });
+    await writeDraft(window, DRAFT, "still mine");
+    window.drive();
+    const { view } = window.port.useLandingSendStamps.getState();
+    if (view === null) throw new Error("expected main's list");
+
+    window.port.useLandingSendStamps.setState({
+      view: {
+        ...view,
+        coverage: "fresh-only",
+        retiredDraftIds: [DRAFT],
+        deliveryRevision: view.deliveryRevision + 1,
+      },
+      ledgerRead: "held",
+    });
+
+    expect(shownDrafts(window)).toEqual([DRAFT]);
+  });
+
   it("persists a window draft without advancing the send clock", async () => {
     const main = await startMain(null);
     const window = await openWindow(main, {
@@ -768,11 +897,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       await openWindow(main, { id: "w1", userId: ALICE, host: new FakeHost() });
       expect(main.store.retiredState(DRAFT)).toBe("retired");
       expect(main.view().deliveries).toEqual([]);
-      expect(
-        JSON.parse(
-          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-        ),
-      ).toMatchObject({
+      expect(JSON.parse(savedLandingSends(main.directory))).toMatchObject({
         body: {
           retirements: { entries: { [DRAFT]: { hostDeleteConfirmedAt: 177 } } },
         },
@@ -887,6 +1012,11 @@ describe("desktop landing receipts and imported handoffs", () => {
       .mockImplementation((path, data) => {
         writeFileSync(path, data);
       });
+    const line = vi
+      .spyOn(main.fs, "writeAt")
+      .mockImplementation((path, at, data) => {
+        nodeUndeliveredSendsFs.writeAt(path, at, data, { kind: "keep" });
+      });
     const sync = vi
       .spyOn(main.fs, "syncDirectory")
       .mockImplementation(() => undefined);
@@ -903,6 +1033,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       }
     } finally {
       sync.mockRestore();
+      line.mockRestore();
       write.mockRestore();
     }
     busy.landingSends.call({ kind: "ack", revision: later.length + 1 });
@@ -1553,9 +1684,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     await eventually(() => expect(main.view().deliveries).toEqual([]));
     expect(host.retractAttempts).toEqual([DRAFT, DRAFT]);
     expect(host.rows.has(DRAFT)).toBe(false);
-    const saved: unknown = JSON.parse(
-      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-    );
+    const saved: unknown = JSON.parse(savedLandingSends(main.directory));
     const confirmedAt: unknown = expect.any(Number);
     expect(saved).toMatchObject({
       body: {
@@ -1652,9 +1781,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     await eventually(() => expect(main.view().deliveries).toEqual([]));
     expect(serving.rows.has(DRAFT)).toBe(false);
     expect(placement.retractAttempts).toEqual([DRAFT]);
-    const saved: unknown = JSON.parse(
-      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-    );
+    const saved: unknown = JSON.parse(savedLandingSends(main.directory));
     expect(saved).toMatchObject({
       body: { retirements: { entries: { [DRAFT]: {} } } },
     });
@@ -1886,7 +2013,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     );
     if (!retired) throw new Error(`delivery was not recorded for ${DRAFT}`);
     await landed(destination.drafts.flushLandingDraftProjection());
-    destination.drafts.dropRetiredLandingDrafts();
+    destination.drafts.dropRetiredLandingDrafts(null);
     const owner = "successor-owner";
     await applyIncoming(destination, {
       ...adoptedOffer(DRAFT, owner),
@@ -1961,10 +2088,7 @@ describe("desktop landing receipts and imported handoffs", () => {
       expect(host.deleteAttempts).toEqual(ids);
       expect(host.retractAttempts).toEqual(ids);
       expect(relaunched.view().retiredDraftIds).toEqual(ids);
-      const saved = await readFile(
-        join(relaunched.directory, "landing-sends.json"),
-        "utf8",
-      );
+      const saved = savedLandingSends(relaunched.directory);
       expect(saved).not.toContain("accountId");
       const confirmedAt: unknown = expect.any(Number);
       expect(JSON.parse(saved)).toMatchObject({
@@ -1998,6 +2122,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     ];
     vi.doMock("@/hooks/host/use-composer-surface-host-pin", () => ({
       useComposerSurfaceHostPin: () => ({ honoredSelection: null }),
+      useComposerSurfacePick: () => ({ honoredSelection: null }),
     }));
     vi.doMock("@/hooks/host/use-effective-host-id", async (importOriginal) => ({
       ...(await importOriginal<
@@ -2168,9 +2293,7 @@ describe("desktop landing receipts and imported handoffs", () => {
     expect(host.rows.has(DRAFT)).toBe(false);
     expect(main.store.retiredState(DRAFT)).toBe("retired");
     expect(shownDrafts(renderer)).toEqual([]);
-    const durable: unknown = JSON.parse(
-      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-    );
+    const durable: unknown = JSON.parse(savedLandingSends(main.directory));
     const confirmedAt: unknown = expect.any(Number);
     expect(durable).toMatchObject({
       body: {
@@ -2496,10 +2619,9 @@ describe("desktop landing receipts and imported handoffs", () => {
           .map(({ id }) => id),
       };
     };
-    // Writing the second draft closed the first on this device, which stays a
-    // Drafts row.
+    // Writing the second draft leaves the first tab open beside it.
     expect(presented()).toEqual({
-      tabs: [healthyId],
+      tabs: [DRAFT, healthyId],
       draftRows: [DRAFT, healthyId],
     });
     const fault = vi.spyOn(main.fs, "syncDirectory").mockImplementation(() => {

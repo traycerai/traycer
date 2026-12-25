@@ -212,6 +212,8 @@ function TaskReferenceButton(props: {
       onClick={openTask}
       onAuxClick={onMiddleClick(openTask)}
       className={REFERENCE_CHIP_BUTTON}
+      // Its name is a word of the reply it stands in.
+      data-find-include="true"
       data-task-reference={taskId}
       // Excluded from quote selection, as the agent chip is: a drag across it
       // must not append its title as quoted text.

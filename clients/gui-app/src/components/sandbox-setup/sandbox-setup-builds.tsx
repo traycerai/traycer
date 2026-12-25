@@ -8,18 +8,22 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
+import type { SandboxSetupFix } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
+import type { UseSetupBuildInput } from "@/hooks/sandbox-setup/use-sandbox-setup-build-actions";
 import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
-import { formatRelativeTimestamp } from "@/lib/relative-time";
+import {
+  formatRelativeTimestamp,
+  relativeTimeInSentence,
+} from "@/lib/relative-time";
 import { formatCredits } from "@/lib/sandboxes/sandbox-pricing";
 import { cn } from "@/lib/utils";
+import { sandboxSetupBuildAnchor } from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type { SandboxSetupSettings } from "./sandbox-setup-account";
 import { SandboxSetupError } from "./sandbox-setup-cards";
-import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import {
   approvedSetupBuild,
   platformName,
-  relativeTimeInSentence,
   setupBuildOutcome,
   type PlatformSetupSettings,
   type SetupBuildOutcome,
@@ -38,11 +42,6 @@ const shownAtOnce = 5;
 const listColumns =
   "grid grid-cols-[auto_minmax(0,1fr)_auto_auto] gap-x-3 @min-[40rem]/setup:grid-cols-[auto_minmax(max-content,1fr)_minmax(0,5fr)_auto_auto_auto]";
 
-export interface UseSetupBuildInput {
-  readonly buildId: string;
-  readonly turnOnCount: number;
-}
-
 export interface SandboxSetupUseBuild {
   readonly start: (input: UseSetupBuildInput) => void;
   readonly pendingBuildId: string | null;
@@ -51,31 +50,38 @@ export interface SandboxSetupUseBuild {
 
 /** Every platform's builds in one list, newest first. */
 export function SandboxSetupBuilds(props: {
-  readonly environmentId: string;
   readonly platforms: readonly PlatformSetupSettings[];
   readonly now: number;
   readonly useBuild: SandboxSetupUseBuild;
-  readonly beforeFixOpen: (() => void) | null;
+  readonly fix: SandboxSetupFix;
+  readonly onOpenLog: (buildId: string) => void;
 }) {
   const { useBuild } = props;
   const [shownCount, setShownCount] = useState(shownAtOnce);
   const { userId } = useSandboxSetupIdentity();
-  // The open log and the fix are held here, not in a row: a newer build can
-  // push theirs out of the shown rows. The log stays open, and the fix's task
-  // still opens once its log is ready.
-  const [openLogBuildId, setOpenLogBuildId] = useState<string | null>(null);
-  const { fixFor, pendingBuildId, failedBuildId } = useFixSandboxSetup(props);
+  const { fixFor, pendingBuildId, failedBuildId } = props.fix;
   const builds = props.platforms
     .flatMap((platform) =>
       platform.builds.map((build) => ({ build, platform })),
     )
     .sort((a, b) => buildTime(b.build) - buildTime(a.build));
+  const revealAnchor = useSettingsSearchStore(
+    (state) => state.pendingReveal?.anchor ?? null,
+  );
+  const newestIndex = (os: SandboxSetupBuild["os"]) =>
+    builds.findIndex(({ build }) => build.os === os);
+  // A link to a system's newest build shows the list down to it, since the
+  // other system's builds can fill the first page.
+  const revealedIndex = builds.findIndex(
+    ({ build }) => sandboxSetupBuildAnchor(build.os) === revealAnchor,
+  );
+  if (revealedIndex >= shownCount) setShownCount(revealedIndex + 1);
   if (builds.length === 0) return null;
   const shown = builds.slice(0, shownCount);
   return (
     <>
       <SandboxSetupRows title="Builds" columns={listColumns}>
-        {shown.map(({ build, platform }) => {
+        {shown.map(({ build, platform }, index) => {
           const { settings, runningBuild } = platform;
           const inUse = build.buildId === runningBuild?.buildId;
           const canFix =
@@ -86,6 +92,11 @@ export function SandboxSetupBuilds(props: {
             <BuildRow
               key={build.buildId}
               build={build}
+              anchor={
+                index === newestIndex(build.os)
+                  ? sandboxSetupBuildAnchor(build.os)
+                  : undefined
+              }
               now={props.now}
               approver={approverName(settings.history, build, userId)}
               inUse={inUse}
@@ -102,7 +113,7 @@ export function SandboxSetupBuilds(props: {
                   : null
               }
               pendingUseId={useBuild.pendingBuildId}
-              onOpenLog={() => setOpenLogBuildId(build.buildId)}
+              onOpenLog={() => props.onOpenLog(build.buildId)}
             />
           );
         })}
@@ -124,13 +135,6 @@ export function SandboxSetupBuilds(props: {
         <SandboxSetupError operation="load" />
       )}
       {useBuild.failed ? <SandboxSetupError operation="save" /> : null}
-      {openLogBuildId === null ? null : (
-        <SandboxSetupLogDialog
-          environmentId={props.environmentId}
-          buildId={openLogBuildId}
-          onClose={() => setOpenLogBuildId(null)}
-        />
-      )}
     </>
   );
 }
@@ -170,10 +174,13 @@ const outcomes: Readonly<
   failed: { tone: "destructive", name: "Failed", tagged: true },
   replaced: { tone: "quiet", name: "Replaced", tagged: true },
   stopped: { tone: "quiet", name: "Stopped", tagged: false },
+  cancelled: { tone: "quiet", name: "Cancelled", tagged: true },
 };
 
 interface BuildRowProps {
   readonly build: SandboxSetupBuild;
+  /** The row's `data-settings-anchor`, for a caller that opens Settings at it. */
+  readonly anchor: string | undefined;
   readonly now: number;
   readonly approver: string | null;
   readonly inUse: boolean;
@@ -193,7 +200,10 @@ function BuildRow(props: BuildRowProps) {
   const at = build.endedAt ?? build.startedAt;
   const waiting = outcome === "queued" && at === null;
   return (
-    <li className="col-span-full grid min-h-12 grid-cols-subgrid items-center py-2 ps-4 pe-2.5">
+    <li
+      className="col-span-full grid min-h-12 grid-cols-subgrid items-center py-2 ps-4 pe-2.5"
+      data-settings-anchor={props.anchor}
+    >
       <span className="flex size-4 items-center justify-center">
         <SandboxSetupDot tone={tone} label={tagged || waiting ? null : name} />
       </span>

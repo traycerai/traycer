@@ -4,7 +4,6 @@ import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { newConversationLaunch } from "@/components/epic-canvas/sidebar/use-new-conversation-prestart";
-import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import {
   takeNewChatPrestart,
@@ -14,7 +13,10 @@ import {
   type NewChatLaunchIds,
 } from "@/lib/epics/new-chat-prestart";
 import { effectiveWorktreeIntent } from "@/lib/worktree/effective-worktree-intent";
-import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import {
+  earlyStartSettings,
+  type ComposerToolbarStore,
+} from "@/stores/composer/composer-toolbar-store";
 import type { LandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-store";
 import type { ChatDraft } from "@/stores/task-bots/chat-draft-store";
 
@@ -54,7 +56,7 @@ export function useChatDraftPrestart(input: {
   const active = prestart.edited && eligible;
   const settings = useStore(
     toolbarStore,
-    useShallow((state) => (active ? buildChatRunSettings(state) : null)),
+    useShallow((state) => (active ? earlyStartSettings(state) : null)),
   );
   const launch = useMemo<NewChatLaunch | null>(
     () =>

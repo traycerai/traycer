@@ -101,6 +101,8 @@ export const MARKS: CourierThreadMarks = {
   authorStart: new Set(),
   otherPersonRows: new Map(),
   unreadFrom: null,
+  unreadCount: 0,
+  unreadMore: false,
 };
 
 export const COURIER_SCOPE: CourierChatScope = {

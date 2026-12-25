@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -44,6 +52,24 @@ import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  __resetThreadStartMessagesForTests,
+  keepThreadStartMessage,
+} from "@/stores/courier/thread-start-message-store";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
+  personalSandboxEntry,
+  poolEntry,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import {
+  forgetListedSandboxStates,
+  recordListedSandboxStates,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 
 const THREAD_ID = "thread-1";
 const DELETED = "Started from a deleted message";
@@ -54,11 +80,60 @@ const ANCHOR_BLOCK_ID = "anchor-block";
 const ANCHOR_AT = 1_700_000_000_000;
 const SCOPE_KEY = "courier-thread-start-test-scope";
 const botTileOpen = vi.hoisted(() => ({ value: false }));
+/** The host list and the build: set only where the thread's computer is a sandbox. */
+const hostList = vi.hoisted(
+  (): {
+    binding: {
+      readonly directory: {
+        findById(): HostDirectoryEntry;
+        hasConcludedDiscovery(): boolean;
+        hasFailedDiscovery(): boolean;
+        onChange(): { dispose(): void };
+      };
+    } | null;
+  } => ({ binding: null }),
+);
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  useHostBinding: () => null,
+  useHostBinding: () => hostList.binding,
 }));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => hostList.binding?.directory.findById() ?? null,
+}));
+vi.mock(
+  "@traycer-clients/shared/host-client/host-connection-registry",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    readHostDirectoryEntry: () =>
+      hostList.binding?.directory.findById() ?? null,
+  }),
+);
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+      >();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        hostList.binding === null
+          ? actual.readProcessHostRpcTierPlan()
+          : actual.createHostRpcTierPlan(poolEntry),
+    };
+  },
+);
+// The only session is the pool's: the sandbox's chat is still connecting.
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    hasReadyRemoteSession: (hostId: string) =>
+      hostList.binding !== null && hostId === POOL_HOST_ID,
+  }),
+);
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => {
   const { threadStartHostClient } =
     await import("@/components/courier/__tests__/thread-start-host-fixture");
@@ -733,6 +808,120 @@ describe("how a thread's opening line and header say it started", () => {
   });
 });
 
+describe("the message a thread started from, at its top", () => {
+  const REGION = { name: "Message this thread starts from" };
+  const PAIR = { chatId: THREAD_ID, ownerUserId: OWNER_ID };
+  const MESSAGE = { from: "bot", text: "The **deploy** is green." } as const;
+
+  function region(): HTMLElement | null {
+    return within(opening(THREAD_ID)).queryByRole("region", REGION);
+  }
+
+  beforeEach(() => {
+    __resetThreadStartMessagesForTests();
+    useAuthStore.setState({
+      profile: {
+        userId: OWNER_ID,
+        userName: "Owner",
+        email: "owner@example.test",
+        avatarUrl: null,
+      },
+    });
+  });
+  afterEach(() => {
+    useAuthStore.setState({ profile: null });
+  });
+
+  it("shows what the computer answers, with text that can be quoted", async () => {
+    threadStartHost.answerThreads([
+      { ...PAIR, start: "present", message: MESSAGE },
+    ]);
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    await vi.waitFor(() =>
+      expect(region()?.textContent).toBe("The deploy is green."),
+    );
+    expect(region()?.querySelector("[data-quotable]")).not.toBeNull();
+  });
+
+  it("goes on showing it while the bot is working and the computer cannot say", async () => {
+    threadStartHost.answerThreads([
+      { ...PAIR, start: "present", message: MESSAGE },
+    ]);
+    const session = mountThread(DEFAULT_SETUP, LIVE_TILE);
+    await vi.waitFor(() => expect(region()).not.toBeNull());
+
+    threadStartHost.answerWith(PAIR, "unknown");
+    publishBotHead(session, NEW_HEAD, 20);
+    await vi.waitFor(() => expect(threadStartHost.requests).toHaveLength(2));
+    await act(() => Promise.all(threadStartHost.replies));
+
+    expect(openingLine(THREAD_ID)).toBe("Started from a message");
+    expect(region()?.textContent).toBe("The deploy is green.");
+  });
+
+  it("shows what the first Send kept, and drops it once the message is removed", async () => {
+    keepThreadStartMessage(EPIC_ID, THREAD_ID, {
+      from: "person",
+      text: "Ship it",
+    });
+    threadStartHost.holding = true;
+    threadStartHost.answerWith(PAIR, "removed");
+    const session = mountThread(DEFAULT_SETUP, LIVE_TILE);
+    expect(region()?.textContent).toBe("Ship it");
+
+    await vi.waitFor(() => expect(threadStartHost.held).toHaveLength(1));
+    act(() => threadStartHost.releaseHeld());
+    await vi.waitFor(() => expect(openingLine(THREAD_ID)).toBe(DELETED));
+    expect(region()).toBeNull();
+
+    threadStartHost.holding = false;
+    threadStartHost.answerWith(PAIR, "unknown");
+    publishBotHead(session, NEW_HEAD, 20);
+    await vi.waitFor(() => expect(openingLine(THREAD_ID)).toBe(NEUTRAL));
+    expect(region()).toBeNull();
+  });
+
+  it("drops it when the computer refuses the viewer, and does not bring it back", async () => {
+    keepThreadStartMessage(EPIC_ID, THREAD_ID, MESSAGE);
+    threadStartHost.holding = true;
+    threadStartHost.answerWith(PAIR, "FORBIDDEN");
+    const session = mountThread(DEFAULT_SETUP, LIVE_TILE);
+    expect(region()).not.toBeNull();
+
+    await vi.waitFor(() => expect(threadStartHost.held).toHaveLength(1));
+    act(() => threadStartHost.releaseHeld());
+    await vi.waitFor(() => expect(region()).toBeNull());
+
+    threadStartHost.holding = false;
+    threadStartHost.answerWith(PAIR, "unknown");
+    publishBotHead(session, NEW_HEAD, 20);
+    await vi.waitFor(() => expect(threadStartHost.requests).toHaveLength(2));
+    await act(() => Promise.all(threadStartHost.replies));
+    expect(region()).toBeNull();
+  });
+
+  it("reads it from the bot's chat held in this window, with an older computer", () => {
+    threadStartHost.answerWith(PAIR, "E_HOST_UNSUPPORTED");
+    openBotChatSession({
+      rowCount: 1,
+      messages: [botReply("bot-message", ANCHOR_BLOCK_ID)],
+    });
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    expect(region()?.textContent).toBe("The deploy is green.");
+  });
+
+  it("does not show it to the next person signed in", () => {
+    keepThreadStartMessage(EPIC_ID, THREAD_ID, MESSAGE);
+    act(() => useAuthStore.setState({ profile: null }));
+    threadStartHost.answerWith(PAIR, "unknown");
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+
+    expect(region()).toBeNull();
+  });
+});
+
 describe("the answer a thread's computer gives for the pair it was asked", () => {
   it("picks the pair's own answer when two owners share a chat id", async () => {
     threadStartHost.answerThreads([
@@ -880,6 +1069,70 @@ describe("a thread's start when the computer cannot be asked", () => {
     expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
     expect(headerHasNote(THREAD_ID)).toBe(false);
     expect(threadStartHost.requests).toEqual([]);
+  });
+});
+
+describe("a thread on a person's own sandbox", () => {
+  afterEach(() => {
+    hostList.binding = null;
+    forgetListedSandboxStates();
+  });
+
+  function listSays(state: "awake" | "suspended"): void {
+    recordListedSandboxStates([
+      sandboxSummaryFixture({ hostId: HOST_ID, state }),
+    ]);
+  }
+
+  function mountOnSandbox(): void {
+    const row: HostDirectoryEntry = {
+      ...personalSandboxEntry,
+      hostId: HOST_ID,
+    };
+    hostList.binding = {
+      directory: {
+        findById: () => row,
+        hasConcludedDiscovery: () => true,
+        hasFailedDiscovery: () => false,
+        onChange: () => ({ dispose: () => undefined }),
+      },
+    };
+    mountThread(DEFAULT_SETUP, LIVE_TILE);
+  }
+
+  it("asks an awake sandbox while its chat is still connecting", async () => {
+    threadStartHost.answerWith(THREAD, "present");
+    listSays("awake");
+    mountOnSandbox();
+
+    await vi.waitFor(() => {
+      expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+    });
+    expect(threadStartHost.requests).toHaveLength(1);
+  });
+
+  it("asks a sleeping sandbox nothing until it is awake", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    threadStartHost.answerWith(THREAD, "present");
+    listSays("suspended");
+    mountOnSandbox();
+
+    // Past every repeat a thread's start is asked with.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200_000);
+    });
+    expect(openingLine(THREAD_ID)).toBe(NEUTRAL);
+    expect(threadStartHost.requests).toEqual([]);
+
+    await act(async () => {
+      listSays("awake");
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(openingLine(THREAD_ID)).toBe(PRESENT_LINE);
+    expect(threadStartHost.requests).toHaveLength(1);
   });
 });
 

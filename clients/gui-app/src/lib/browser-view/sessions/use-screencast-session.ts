@@ -179,11 +179,13 @@ export interface ScreencastSession {
   readonly navState: BrowserNavState;
   /**
    * How many loads the page has finished on this stream: each `navState`
-   * frame whose `loading` falls from true to false. The wire names no
-   * navigation, so this edge is the only report that one ended where the URL
-   * never moved (a download, an address with no page, a failure). It is
-   * counted per frame, inside the state update, because two frames can be
-   * applied in one render and a rendered `loading` would then never be true.
+   * frame whose `loading` falls from true to false, and the first one of a
+   * subscription that says nothing loads, since a load can end while no stream
+   * is open to say so (never while a navigation made here has yet to be
+   * sent). The wire names no navigation, so this is the only report that one
+   * ended where the URL never moved (a download, an address with no page, a
+   * failure). It is counted per frame, because two frames can be applied in
+   * one render and a rendered `loading` would then never be true.
    */
   readonly navigationsEnded: number;
   /** Non-null only while this tile is visible AND the host has armed input. */
@@ -613,6 +615,7 @@ export function useScreencastSession(
         (streamRef.current?.supportsNativeTouch() ?? false),
       readChannelTouch: () => streamRef.current?.servesChannelTouch() ?? false,
       readGroupedTouch: () => streamRef.current?.servesPinch() ?? false,
+      readNumberedKeys: () => streamRef.current?.servesNumberedKeys() ?? false,
       readRequestNewTab: () => requestNewTabRef.current,
       readRequestCloseTab: () => requestCloseTabRef.current,
       readTouchGestures: () =>
@@ -1152,7 +1155,7 @@ export function useScreencastSession(
         return retry;
       });
       if (frame.kind === "navState") {
-        controller.noteNavState(frame.url, frame.loading);
+        const ended = controller.noteNavState(frame.url, frame.loading);
         patchStreamState((base) => ({
           navState: {
             url: frame.url,
@@ -1160,10 +1163,9 @@ export function useScreencastSession(
             canGoForward: frame.canGoForward,
             loading: frame.loading,
           },
-          navigationsEnded:
-            base.navState.loading && !frame.loading
-              ? base.navigationsEnded + 1
-              : base.navigationsEnded,
+          navigationsEnded: ended
+            ? base.navigationsEnded + 1
+            : base.navigationsEnded,
         }));
       } else if (frame.kind === "unsupportedInteraction") {
         toastScreencastUnsupportedInteraction(frame.feature);
@@ -2082,7 +2084,7 @@ function applyScreencastArmFrame(input: {
 }): void {
   const { frame, controller } = input;
   if (frame.kind === "failed" || frame.kind === "complete") {
-    controller.clearLocalArm(false);
+    controller.noteViewerEnded();
     return;
   }
   if (frame.kind === "armed") {

@@ -33,8 +33,16 @@ import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-provider
 import { PROVIDER_DESCRIPTIONS } from "@/components/settings/panels/provider-settings-tabs";
 import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variables-tab";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import { buildAutomationHostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
 import * as sandboxWake from "@/lib/sandboxes/sandbox-wake";
+import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
   hostOverrideMutationKeys,
@@ -2402,46 +2410,57 @@ function minimalHostScope(hostId: string, hostLabel: string): HostScope {
   };
 }
 
+const OVERVIEW_HOST_ID = "host-overview-settings";
+
+/** A host's Overview bound to an environment; a Local row is `isLocalSettingsHost`. */
+async function renderOverviewLinks(
+  isLocalSettingsHost: boolean,
+  sandbox: HostScopeSandbox | null,
+): Promise<void> {
+  const hostId = OVERVIEW_HOST_ID;
+  const harness = mountSignedInTeamPage(poolSource("editor"), {
+    ...providerHandlers(() => []),
+    "environment.host.list": () => ({
+      hosts: [{ ...reachableHost, hostId, hostLabel: "Studio" }],
+    }),
+  });
+  await teamPageSignedIn();
+  admitCurrentUserToTeamWindow();
+  useHostsPageStore.getState().reset();
+  render(
+    <HostOverviewMainTab
+      duplicateNameCount={1}
+      scope={minimalHostScope(hostId, "Studio")}
+      hostId={hostId}
+      hostName="Studio"
+      hostHealthState="online"
+      usable={false}
+      connecting={false}
+      shownFromRow
+      hasPageContext
+      canEdit
+      environmentId="env-a"
+      environmentName="Acme"
+      isTeamEnvironment
+      isLocalSettingsHost={isLocalSettingsHost}
+      retryInventory={null}
+      sandbox={sandbox}
+      sessions={null}
+      inventoryBinding={null}
+      about={null}
+      installInfoDegrade={null}
+      record={null}
+      recordLoading={false}
+      recordReadFailed={false}
+      service={null}
+    />,
+    { wrapper: harness.Wrapper },
+  );
+}
+
 describe("Hosts overview settings links", () => {
   it("ends each settings row with Manage for the host and omits the Differs section", async () => {
-    const hostId = "host-overview-settings";
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...providerHandlers(() => []),
-      "environment.host.list": () => ({
-        hosts: [{ ...reachableHost, hostId, hostLabel: "Studio" }],
-      }),
-    });
-    await teamPageSignedIn();
-    admitCurrentUserToTeamWindow();
-    useHostsPageStore.getState().reset();
-    render(
-      <HostOverviewMainTab
-        duplicateNameCount={1}
-        scope={minimalHostScope(hostId, "Studio")}
-        hostId={hostId}
-        hostName="Studio"
-        hostHealthState="online"
-        usable={false}
-        connecting={false}
-        shownFromRow
-        hasPageContext
-        canEdit
-        environmentId="env-a"
-        environmentName="Acme"
-        isTeamEnvironment
-        isLocalSettingsHost={false}
-        retryInventory={null}
-        sandbox={null}
-        inventoryBinding={null}
-        about={null}
-        installInfoDegrade={null}
-        record={null}
-        recordLoading={false}
-        recordReadFailed={false}
-        service={null}
-      />,
-      { wrapper: harness.Wrapper },
-    );
+    await renderOverviewLinks(false, null);
     const providers = screen.getByTestId("host-settings-link-providers");
     const variables = screen.getByTestId("host-settings-link-variables");
     expect(providers.textContent).toContain("Manage for Studio");
@@ -2451,6 +2470,61 @@ describe("Hosts overview settings links", () => {
     await userEvent.click(providers);
     expect(useHostsPageStore.getState().tab).toBe("providers");
   });
+
+  it.each([
+    {
+      row: "an environment's host",
+      isLocalSettingsHost: false,
+      sandbox: null,
+      overrides: true,
+    },
+    {
+      row: "a Local row",
+      isLocalSettingsHost: true,
+      sandbox: null,
+      overrides: false,
+    },
+    {
+      row: "a sandbox host",
+      isLocalSettingsHost: false,
+      sandbox: buildAutomationHostScopeOptionFixture({
+        state: "awake",
+        registryState: "awake",
+        updating: false,
+        connectivity: "connectable",
+      }).sandbox,
+      overrides: true,
+    },
+  ])(
+    "opens Worktrees on that host from $row",
+    async ({ isLocalSettingsHost, sandbox, overrides }) => {
+      publishModalApi();
+      const api = getSystemTabModalApi();
+      if (api === null) throw new Error("Expected a published modal API");
+      const openSettings = vi.spyOn(api, "openSettings");
+      onTestFinished(() => {
+        openSettings.mockRestore();
+        clearModalApi();
+      });
+      useSettingsHostScopeStore.getState().reset();
+      await renderOverviewLinks(isLocalSettingsHost, sandbox);
+
+      expect(
+        screen.queryByTestId("host-settings-link-providers") !== null,
+      ).toBe(overrides);
+      expect(
+        screen.queryByTestId("host-settings-link-variables") !== null,
+      ).toBe(overrides);
+      await userEvent.click(screen.getByTestId("host-settings-link-worktrees"));
+
+      expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ section: "worktrees" }),
+      );
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(
+        OVERVIEW_HOST_ID,
+      );
+    },
+  );
 });
 
 describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, P33)", () => {

@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import {
   act,
   cleanup,
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import {
   QueryClient,
@@ -12,6 +14,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   SandboxFrameProps,
@@ -19,13 +22,18 @@ import type {
 } from "@/components/sandbox/sandbox-frame";
 import type { ArtifactManifest } from "@/lib/sandbox/artifact-serving/artifact-manifest";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import type { ElementStamper } from "@/lib/comments/element-stamp";
 import type { AnchoredDraftTidInsertion } from "@/components/comments/anchored-draft-popover";
 import {
   clearCommentEditorRegistryForTests,
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { Toaster } from "@/components/ui/sonner";
 import {
+  canvasElement,
   disposeBridges,
   realBridge,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
@@ -44,6 +52,7 @@ const frames = vi.hoisted(() => ({
   onTidInserted: null as
     | ((insertion: AnchoredDraftTidInsertion) => Promise<void>)
     | null,
+  stamper: null as ElementStamper | null,
 }));
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
@@ -53,7 +62,7 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
     useEffect(() => {
       onBridge?.(frames.bridge);
     }, [onBridge]);
-    return <div data-testid="frame" />;
+    return <iframe title="Page" data-testid="frame" ref={props.ref} />;
   },
 }));
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -76,8 +85,10 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
     readonly onTidInserted?: (
       insertion: AnchoredDraftTidInsertion,
     ) => Promise<void>;
+    readonly stamper?: ElementStamper;
   }) => {
     frames.onTidInserted = props.onTidInserted ?? null;
+    frames.stamper = props.stamper ?? null;
     return null;
   },
 }));
@@ -200,6 +211,7 @@ beforeEach(() => {
   frames.latest = null;
   frames.bridge = null;
   frames.onTidInserted = null;
+  frames.stamper = null;
   commentsFlag.enabled = true;
   commentThreads.current = [];
 });
@@ -363,10 +375,14 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
     if (frame === null || frame.source.kind !== "artifact")
       throw new Error("no artifact frame");
     return (
-      frame.sourceEquivalent?.(frame.source, {
-        ...frame.source,
-        manifest: next.manifest,
-      }) === true
+      frame.sourceEquivalent?.(
+        frame.source,
+        {
+          ...frame.source,
+          manifest: next.manifest,
+        },
+        true,
+      ) === true
     );
   }
 
@@ -400,6 +416,81 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
     expect(equivalent(revised({ "index.html": "e".repeat(64) }))).toBe(false);
   });
 
+  it("keeps a page that took a comment's id, and loads it again when the save fails", async () => {
+    const html = "<main><p>One</p></main>";
+    const bytes = new TextEncoder().encode(html);
+    const served = createHash("sha256").update(html).digest("hex");
+    const source = {
+      ...SOURCE,
+      manifest: {
+        files: {
+          "index.html": {
+            sha256: served,
+            byteLength: bytes.length,
+            mediaType: "text/html",
+          },
+        },
+      },
+      readSpan: () =>
+        Promise.resolve({
+          bytes,
+          totalBytes: bytes.length,
+          mediaType: "text/html",
+        }),
+    };
+    frames.bridge = realBridge();
+    vi.spyOn(frames.bridge, "stampTid").mockResolvedValue(true);
+    vi.spyOn(frames.bridge, "shiftMarkers").mockResolvedValue(true);
+    render(tree(source));
+    markReady();
+    const stamp = await act(async () =>
+      frames.stamper?.stamp(
+        {
+          artifactId: "html-1",
+          boardPath: "index.html",
+          page: null,
+          servedSha256: served,
+          element: canvasElement({
+            marker: html.indexOf("<p>"),
+            tagName: "p",
+            tid: null,
+          }),
+          textRange: null,
+        },
+        "comment-id",
+      ),
+    );
+    if (typeof stamp !== "object") throw new Error("not stamped");
+
+    const insertion = await act(async () => stamp.insertion());
+    if (typeof insertion === "string") throw new Error(insertion);
+    const frame = frames.latest;
+    if (frame === null || frame.source.kind !== "artifact")
+      throw new Error("no artifact frame");
+    expect(
+      frame.sourceEquivalent?.(
+        frame.source,
+        {
+          ...frame.source,
+          manifest: {
+            files: {
+              "index.html": {
+                ...source.manifest.files["index.html"],
+                sha256: insertion.sha256After,
+              },
+            },
+          },
+        },
+        true,
+      ),
+    ).toBe(true);
+    const mounted = frame.remountKey;
+
+    act(() => stamp.disown());
+
+    expect(frames.latest?.remountKey).not.toBe(mounted);
+  });
+
   it("keeps only the page on show when that page adopted the revision", async () => {
     const reportSha = "b".repeat(64);
     const adopted = "f".repeat(64);
@@ -428,10 +519,14 @@ describe("<HtmlArtifactCommentSurface /> keeping the page through a first commen
         ]),
       );
       return (
-        frame.sourceEquivalent?.(frame.source, {
-          ...frame.source,
-          manifest: { files },
-        }) === true
+        frame.sourceEquivalent?.(
+          frame.source,
+          {
+            ...frame.source,
+            manifest: { files },
+          },
+          true,
+        ) === true
       );
     }
 
@@ -665,3 +760,208 @@ function sourceIdentity(query: Query): {
     throw new Error("source query is missing its entry path");
   return { path, entryPath: identity.entryPath, sha256 };
 }
+
+describe("<HtmlArtifactCommentSurface /> with a failed comment", () => {
+  const UNCONFIRMED = "This comment could not be confirmed.";
+  /** Past the second a comment may be out of sight, and a toast's own tick. */
+  const RAISED_MS = 1_100;
+  /** The same after a change that only the next measurement finds. */
+  const QUIET_MS = 2_000;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // A toast leaves on a frame: run frames on the fake clock, at a screen's
+    // pace, since each one the clock runs costs a real turn.
+    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
+      window.setTimeout(() => frame(performance.now()), 16),
+    );
+    vi.stubGlobal("cancelAnimationFrame", (id: number) =>
+      window.clearTimeout(id),
+    );
+    useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+    // Without layout every box is zero-sized and no pin is placed.
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 800, 600),
+    );
+    frames.bridge = realBridge();
+    vi.spyOn(frames.bridge, "elementBox").mockResolvedValue({
+      x: 10,
+      y: 10,
+      width: 50,
+      height: 20,
+    });
+    addFailedComment();
+    render(<Toaster />);
+  });
+
+  afterEach(() => {
+    cleanup();
+    toast.dismiss();
+    vi.unstubAllGlobals();
+    usePendingCommentStore.getState().clear();
+    useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+    vi.useRealTimers();
+  });
+
+  /** A comment on the page whose save could not be confirmed. */
+  function addFailedComment(): void {
+    const thread = elementThread("thread-failed", "index.html");
+    commentThreads.current = [thread];
+    const anchor = {
+      kind: "element",
+      artboard: "index.html",
+      elementId: "p",
+      label: "Paragraph",
+    } as const;
+    usePendingCommentStore.getState().add({
+      request: {
+        epicId: "epic-1",
+        artifactId: "html-1",
+        artifactType: "html",
+        content: { type: "doc", content: [] },
+        quotedText: "",
+        anchor,
+        ids: { threadId: thread.threadId, commentId: "comment-failed" },
+      },
+      thread,
+      draft: {
+        draftId: "draft-failed",
+        tileId: "html-tile",
+        artifactId: "html-1",
+        artifactType: "html",
+        anchor,
+        quotedText: "",
+        rect: { x: 0, y: 0, width: 0, height: 0 },
+        selection: null,
+        retargeted: false,
+      },
+      status: { state: "failed", reason: "unconfirmed" },
+    });
+  }
+
+  /** The page's tile, or a card of it in a chat, which comments only raised. */
+  interface Surface {
+    readonly id: string;
+    readonly card: boolean;
+  }
+  const TILE: Surface = { id: "html-tile", card: false };
+  const card = (id: string): Surface => ({ id, card: true });
+
+  const client = new QueryClient();
+  const surfacesTree = (surfaces: readonly Surface[]) => (
+    <QueryClientProvider client={client}>
+      <TooltipProvider>
+        {surfaces.map((surface) => (
+          <HtmlArtifactCommentSurface
+            key={surface.id}
+            draftOwner={surface.card ? "chat-tile" : surface.id}
+            commentCardId={surface.card ? surface.id : undefined}
+            epicId="epic-1"
+            artifactId="html-1"
+            artifactTitle="Site"
+            hostId="host-1"
+            viewTabId="tab-1"
+            source={SOURCE}
+            caption={null}
+            height={null}
+            className="h-full w-full"
+            onSize={() => undefined}
+            onStatus={() => undefined}
+            toolbarControls={null}
+            menuItems={null}
+            raiseToComment={surface.card}
+            commentable
+          />
+        ))}
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+
+  const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  /** The toasts a person sees: one on its way out no longer counts. */
+  const toasts = (): HTMLElement[] =>
+    Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-sonner-toast][data-removed="false"]',
+      ),
+    );
+
+  function onlyToast(): HTMLElement {
+    expect(toasts()).toHaveLength(1);
+    return toasts()[0];
+  }
+
+  const pins = () => document.querySelectorAll("[data-comment-pin]");
+  const commentsToggle = () => screen.getByRole("button", { name: "Comments" });
+  const toggleComments = () =>
+    act(() => {
+      fireEvent.click(commentsToggle());
+    });
+
+  /** The tile's page, proven and in comment mode. */
+  async function openCommentingTile() {
+    const view = render(surfacesTree([TILE]));
+    markReady();
+    toggleComments();
+    await wait(RAISED_MS);
+    return view;
+  }
+
+  it("has its pin and no toast in comment mode, a toast once that is left, and Show comment brings the mode back", async () => {
+    await openCommentingTile();
+    await wait(QUIET_MS);
+    expect(pins()).toHaveLength(1);
+    expect(toasts()).toEqual([]);
+
+    toggleComments();
+    await wait(RAISED_MS);
+    expect(onlyToast().textContent).toContain(UNCONFIRMED);
+
+    fireEvent.click(
+      within(onlyToast()).getByRole("button", { name: "Show comment" }),
+    );
+    await wait(QUIET_MS);
+    // A dismissed toast is taken off screen a render after it is dismissed.
+    await wait(500);
+
+    expect(useLeftPanelStore.getState().getActivePanelId("tab-1")).toBe(
+      "comments",
+    );
+    expect(commentsToggle().getAttribute("aria-pressed")).toBe("true");
+    expect(pins()).toHaveLength(1);
+    expect(toasts()).toEqual([]);
+  });
+
+  it("has a toast as a chat card, which shows no pins inline", async () => {
+    render(surfacesTree([card("card-1")]));
+    markReady();
+    await wait(RAISED_MS);
+
+    expect(pins()).toHaveLength(0);
+    expect(onlyToast().textContent).toContain(UNCONFIRMED);
+  });
+
+  it("has no toast from a card while the page's own tile has its pin", async () => {
+    const view = await openCommentingTile();
+
+    view.rerender(surfacesTree([TILE, card("card-1")]));
+    markReady();
+    await wait(QUIET_MS);
+
+    expect(pins()).toHaveLength(1);
+    expect(toasts()).toEqual([]);
+  });
+
+  it("has one toast for two cards of one page in a chat", async () => {
+    const view = render(surfacesTree([card("card-1")]));
+    markReady();
+    view.rerender(surfacesTree([card("card-1"), card("card-2")]));
+    markReady();
+    await wait(QUIET_MS);
+
+    expect(toasts()).toHaveLength(1);
+  });
+});

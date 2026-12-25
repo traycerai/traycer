@@ -1,8 +1,10 @@
 import {
   GITHUB_ACCOUNT_COPY,
   GITHUB_CONNECT_COPY,
+  githubAccountRefusalLine,
+  type GithubRefusalLogins,
 } from "@traycer/protocol/environment/connector-installs";
-import type { ConnectorReturnResult } from "@traycer/protocol/environment/connector-returns";
+import type { ConnectorFailure } from "@traycer/protocol/environment/connector-list";
 
 export const CONNECT_FAILED = "Couldn't connect. Try again.";
 
@@ -110,7 +112,7 @@ const teamsConsentRefusals = new Map([
 ]);
 
 export function teamsRefusalLine(
-  refusal: Extract<ConnectorReturnResult, { kind: "refused" }>,
+  refusal: Pick<ConnectorFailure, "code" | "reason">,
 ): string {
   const line =
     refusal.code === "connector_consent_changed" && refusal.reason !== null
@@ -132,10 +134,15 @@ export function isAccessDenial(code: string): boolean {
   return accessDenials.has(code);
 }
 
+/** `pressedLogin` is the account on whose own line it was pressed. */
 export function githubRefusalLine(
   code: string,
-  refusal: Extract<ConnectorReturnResult, { kind: "refused" }> | null,
+  refusal: GithubRefusalLogins,
+  pressedLogin: string | null,
 ): string {
+  const accountLogin = refusal.accountLogin ?? pressedLogin ?? undefined;
+  const line = githubAccountRefusalLine(code, { ...refusal, accountLogin });
+  if (line !== null) return line;
   switch (code) {
     case "connector_app_update_required":
       return GITHUB_CONNECT_COPY.update;
@@ -144,11 +151,11 @@ export function githubRefusalLine(
     case "connector_state_expired":
       return GITHUB_CONNECT_COPY.expired;
     case "github_identity_mismatch":
-      return refusal?.linkedLogin
+      return refusal.linkedLogin
         ? GITHUB_CONNECT_COPY.mismatch(refusal.linkedLogin)
         : GITHUB_CONNECT_COPY.failed;
     case "github_owner_required":
-      return GITHUB_CONNECT_COPY.ownerRequired(refusal?.accountLogin);
+      return GITHUB_CONNECT_COPY.ownerRequired(accountLogin);
     case "revision_conflict":
       return GITHUB_CONNECT_COPY.changed;
     case "github_connect_required":

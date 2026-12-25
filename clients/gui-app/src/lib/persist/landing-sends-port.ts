@@ -313,20 +313,6 @@ export function acknowledgeDesktopDraftRestore(
     callLandingRetirement({ kind: "acknowledge-draft-restore", claim });
 }
 
-export function occupyDesktopDraftSlot(
-  address: DraftTakeAddress,
-  clearRevision: number,
-  accountId: string,
-): void {
-  if (bridge !== null)
-    callLandingRetirement({
-      kind: "occupy-draft-slot",
-      address,
-      clearRevision,
-      accountId,
-    });
-}
-
 /** A host delete took `draftId` off the address's row. */
 export function releaseDesktopDraftSlot(
   address: DraftTakeAddress,
@@ -558,12 +544,19 @@ export function reserveDesktopSandboxDraft(
   return answer.kind === "chat-draft-send-tracked";
 }
 
+export interface PreparedSandboxDraftReturn {
+  readonly outcome: "ordinary" | "slot" | "displaced" | "held" | "cleared";
+  /** The draft main put the message in; this window's copy can come later. */
+  readonly draftId: string | undefined;
+}
+
 export function prepareDesktopSandboxDraftReturn(
   sandboxSendId: string,
   accountId: string | null,
   address: DraftTakeAddress | null,
-): "ordinary" | "slot" | "displaced" | "held" | "cleared" {
-  if (bridge === null || accountId === null) return "ordinary";
+): PreparedSandboxDraftReturn {
+  if (bridge === null || accountId === null)
+    return { outcome: "ordinary", draftId: undefined };
   const stampedAddress =
     address === null
       ? null
@@ -580,10 +573,15 @@ export function prepareDesktopSandboxDraftReturn(
     address: stampedAddress,
   });
   heard(answer);
-  if (answer.kind !== "chat-draft-send-settled") return "held";
-  return answer.returned === undefined || answer.returned === "saved"
-    ? "ordinary"
-    : answer.returned;
+  if (answer.kind !== "chat-draft-send-settled")
+    return { outcome: "held", draftId: undefined };
+  return {
+    outcome:
+      answer.returned === undefined || answer.returned === "saved"
+        ? "ordinary"
+        : answer.returned,
+    draftId: answer.returnedTo?.draftId,
+  };
 }
 
 export function finishDesktopSandboxDraftReturn(

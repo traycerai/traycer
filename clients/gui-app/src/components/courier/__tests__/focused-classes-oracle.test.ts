@@ -26,6 +26,7 @@ import {
   messageSchema,
   type Message,
 } from "@traycer/protocol/persistence/epic/messages";
+import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import {
   courierSegmentTime,
   projectCourierTranscript,
@@ -1253,7 +1254,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(seedCounts.codexRetryLifecycle).toBeGreaterThanOrEqual(10);
   });
 
-  it("keeps stamped proposals and created sandboxes in the full and reduced Focused view", () => {
+  it("keeps stamped proposals, dashboard previews and created sandboxes in the full and reduced Focused view", () => {
     const triggerProposal = (dismissed: boolean) => ({
       catalogueId: "sentry",
       scopeKey: "project:checkout-web",
@@ -1289,6 +1290,10 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         { owner: "traycerai", repo: "PRIVATE-MIXED-SETUP-DETAIL" },
       ],
     };
+    const dashboardChange = (more: readonly RawBlock[]) => ({
+      kind: "fields",
+      entries: [{ key: "action", label: "Action", value: "change" }, ...more],
+    });
     const secretRequest = {
       requestId: "req-secret-setup",
       input: null,
@@ -1344,6 +1349,15 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         call("raw-sandbox", "CreateSandbox", { sandbox: null }),
         call("image", "image_generation", { sandbox }),
         call("raw-connector", "traycer_propose_connector", {}),
+        call("dashboard", "mcp__traycer_a2a__traycer_dashboard", {
+          inputDetail: dashboardChange([
+            { key: "requestId", label: "Request", value: "request-1" },
+            { key: "edits", label: "Edits", value: "PRIVATE-EDITS" },
+          ]),
+        }),
+        call("raw-dashboard", "mcp__traycer_a2a__traycer_dashboard", {
+          inputDetail: dashboardChange([]),
+        }),
       ];
     }
     const assistant = messageSchema.parse({
@@ -1422,11 +1436,13 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       "setup-top",
       "mixed-top",
       "sandbox-top",
+      "dashboard-top",
       "trigger-nested",
       "deferred-nested",
       "connector-nested",
       "setup-nested",
       "sandbox-nested",
+      "dashboard-nested",
     ];
     const view = renderHook(
       (props: RenderedMessagesInput) =>
@@ -1474,7 +1490,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
       chatId: "chat-1",
     });
     const { classes, checked } = focusedRowClasses(descriptors, messages, []);
-    expect(BOTS_VIEW_RULE_VERSION).toBe(10);
+    expect(BOTS_VIEW_RULE_VERSION).toBe(12);
     expect(
       classes[
         descriptors.findIndex((descriptor) => descriptor.rowId === appRow.id)
@@ -1501,11 +1517,13 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
         51,
         null,
         51,
+        51,
         57,
         57,
         57,
         null,
         null,
+        57,
       ]);
       for (const parentId of [null, "proposal-child"]) {
         const where = parentId === null ? "top" : "nested";
@@ -1659,7 +1677,7 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     expect(turnModel.get(1)?.drawnIds).toEqual([]);
   });
 
-  it("keeps the card the host wrote for a changed skill, and one a subagent made lifted out of its card, in order in both the GUI and focusedRowClasses", () => {
+  it("keeps the card the host wrote for a changed skill, and one a subagent made lifted out of its card, in order in both the GUI's line and focusedRowClasses", () => {
     const stamp = (operation: "update" | "delete", skillId: string) => ({
       operation,
       environmentId: "env-1",
@@ -1757,10 +1775,12 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     unmount();
 
     const appRow = drawn.find((row) => row.role === "assistant");
-    expect(appRow?.segments.map((segment) => segment.id)).toEqual([
-      "skill-top",
-      "skill-nested",
-    ]);
+    // The app draws the two as one line, on the first card's segment.
+    expect(
+      appRow?.segments.map((segment) =>
+        courierSkillChangesOf(segment)?.map(({ skillId }) => skillId),
+      ),
+    ).toEqual([["notes", "drafts"]]);
 
     const descriptors = projectTranscriptRows({
       messages,
@@ -1782,4 +1802,118 @@ describe("focusedRowClasses oracle against rendered-messages + projectCourierTra
     }
     expect(turnModel.get(0)?.drawnIds).toEqual(["skill-top", "skill-nested"]);
   });
+
+  const running = ["setup.running", "repo-a"] as const;
+  const failed = ["setup.failed", "repo-a"] as const;
+  const succeeded = ["setup.succeeded", "repo-a"] as const;
+  const cancelled = ["setup.cancelled", "repo-a"] as const;
+  const missing = ["worktree.missing", "repo-a"] as const;
+
+  it.each<
+    readonly [
+      string,
+      ReadonlyArray<readonly [string, string]>,
+      ReadonlyArray<"drawn" | "none">,
+    ]
+  >([
+    ["running", [running], ["none"]],
+    ["failed", [running, failed], ["drawn"]],
+    ["failed then retried", [running, failed, running], ["drawn"]],
+    [
+      "failed, retried, failed again",
+      [running, failed, running, failed],
+      ["drawn"],
+    ],
+    [
+      "failed, retried, then succeeded",
+      [running, failed, running, succeeded],
+      ["none"],
+    ],
+    ["failed then cancelled", [running, failed, cancelled], ["none"]],
+    [
+      "failed, cancelled, then run again",
+      [running, failed, cancelled, running],
+      ["none"],
+    ],
+    [
+      "one repository retried to success and another on its first run",
+      [running, ["setup.running", "repo-b"], failed, running, succeeded],
+      ["none"],
+    ],
+    ["succeeded", [running, succeeded], ["none"]],
+    [
+      "one repository failed and another running",
+      [running, ["setup.running", "repo-b"], failed],
+      ["drawn"],
+    ],
+    ["failed then closed", [running, failed, missing], ["none"]],
+    [
+      "failed, retried, then closed",
+      [running, failed, running, missing],
+      ["none"],
+    ],
+    [
+      "failed, closed, then a new window",
+      [running, failed, missing, running],
+      ["none", "none"],
+    ],
+  ])(
+    "draws a setup row exactly when its class is drawn: %s",
+    (_name, steps, expected) => {
+      const messages = [makeUserMessage("m-user-0", false, 10)];
+      const events = steps.map(([type, workspacePath], index): ChatEvent => ({
+        ...makeEvent(`e-setup-${index}`, type, "t-setup", 20 + index),
+        turnId: null,
+        metadata: { workspacePath },
+      }));
+      const input: RenderedMessagesInput = {
+        messages,
+        events,
+        rowContext: {},
+        pendingUserMessages: [],
+        withdrawnMessageId: null,
+        liveAssistantMessage: null,
+        activeTurn: null,
+        runStatus: "idle",
+        setupCardWindows: [],
+        epicId: "epic-1",
+        ownerId: "chat-1",
+        ownerKind: "chat",
+        viewTabId: "tab-1",
+      };
+      const { result, unmount } = renderHook(() =>
+        useRenderedMessages(input, DISPLAY_CONTEXT),
+      );
+      const rendered = result.current;
+      unmount();
+      const drawnByApp = new Set(
+        projectCourierTranscript({
+          exchangePeers: NO_EXCHANGE_PEERS,
+          messages: rendered,
+          judgingApprovalIds: new Set(),
+        }).map((row) => row.id),
+      );
+
+      const descriptors = projectTranscriptRows({
+        messages,
+        events,
+        activeTurnId: null,
+        chatId: "chat-1",
+      });
+      const { classes } = focusedRowClasses(descriptors, messages, events);
+      const setupRows = descriptors.flatMap((descriptor, index) =>
+        descriptor.source.kind === "setup-card"
+          ? [{ rowId: descriptor.rowId, rowClass: classes[index] }]
+          : [],
+      );
+
+      expect(setupRows.map((row) => row.rowClass)).toEqual(expected);
+      expect(rendered.map((row) => row.id)).toEqual(
+        expect.arrayContaining(setupRows.map((row) => row.rowId)),
+      );
+      expect(setupRows.map((row) => drawnByApp.has(row.rowId))).toEqual(
+        expected.map((rowClass) => rowClass === "drawn"),
+      );
+    },
+  );
 });

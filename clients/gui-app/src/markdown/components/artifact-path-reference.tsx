@@ -7,6 +7,7 @@ import {
   MarkdownLinkContext,
   type MarkdownFileLink,
 } from "../links/markdown-link-context";
+import { artifactReferenceLabel } from "./artifact-reference-label";
 import { TraycerReferenceChip } from "./traycer-reference-chip";
 import { extractText } from "./extract-react-node-text";
 import { spriteSheetDraftOf } from "@/lib/task-bots/sprite-sheet-draft";
@@ -32,17 +33,7 @@ export function ArtifactPathReference(props: Record<string, unknown>) {
   if (typeof path !== "string" || link === null || policy === null) {
     return <>{children}</>;
   }
-  const segments = path.split(/[\\/]/u).filter(Boolean);
-  const basename = segments.at(-1) ?? path;
-  const pathLabel = /^index\.(?:md|html)$/iu.test(basename)
-    ? (segments.at(-2) ?? basename)
-    : basename;
-  const authoredLabel = extractText(children);
-  // Preserve descriptive Markdown link labels; abbreviate path-shaped labels.
-  const label =
-    artifactEpicIdFromLinkPath(authoredLabel) === null
-      ? authoredLabel
-      : pathLabel;
+  const label = artifactReferenceLabel(path, extractText(children));
   const taskFiles = policy.taskArtifactFiles ?? null;
   const draft = spriteSheetDraftOf(path);
   const chip = (icon: ReactNode, chipLabel: string): ReactNode => (
@@ -78,7 +69,8 @@ export function ArtifactPathReference(props: Record<string, unknown>) {
       >
         {chip(
           <LayoutGrid className="size-3.5" />,
-          label === pathLabel ? draft.title : label,
+          // A link written as its own path reads as the sheet's title.
+          label === artifactReferenceLabel(path, path) ? draft.title : label,
         )}
       </SpriteSheetDraftReference>
     );

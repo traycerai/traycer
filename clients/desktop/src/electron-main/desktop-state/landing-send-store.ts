@@ -73,6 +73,13 @@ import {
   type LandingDraftRetiredState,
   type LandingDraftRetirements,
 } from "./landing-draft-retirements";
+import {
+  ChangeLines,
+  readLines,
+  withLines,
+  type ChangeLine,
+  type ReadLines,
+} from "./change-lines";
 import type {
   UndeliveredSendsClearFence,
   UndeliveredSendsFs,
@@ -80,18 +87,37 @@ import type {
 
 export const LANDING_SENDS_FILE_NAME = "landing-sends.json";
 const TMP_FILE_NAME = `${LANDING_SENDS_FILE_NAME}.tmp`;
+/** Every change since the list was last written whole. */
+export const LANDING_SENDS_CHANGES_FILE_NAME = "landing-sends-changes.jsonl";
 /**
  * Files a Clear leaves to this store so delivery evidence survives it.
  */
 export const LANDING_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
   LANDING_SENDS_FILE_NAME,
   TMP_FILE_NAME,
+  LANDING_SENDS_CHANGES_FILE_NAME,
 ]);
 /** The record envelope `DesktopStateService` writes. */
 const FORMAT_VERSION = 2;
 const RETRY_BASE_MS = 1_000;
 const UNPUBLISHED_DRAFT_ID_CAP = 10_000;
 const RETRY_MAX_MS = 30_000;
+
+/** Saves that are made to write the list, whatever they changed. */
+const WHOLE_LIST_WRITES: ReadonlySet<LandingSendWrite> = new Set([
+  "retire-account",
+  "clear",
+  "whole-list",
+]);
+/**
+ * What a power failure takes back here is asked for again at the next start.
+ * Its force is started all the same: until it ends, the second deletion of a
+ * confirmed one can take words written under that id on another device.
+ */
+const UNAWAITED_WRITES: ReadonlySet<LandingSendWrite> = new Set([
+  "confirm-delete",
+  "prune",
+]);
 
 type LandingSendWrite =
   | "restore-draft"
@@ -101,7 +127,9 @@ type LandingSendWrite =
   | "resolve-delete-target"
   | "confirm-delete"
   | "prune"
-  | "clear";
+  | "clear"
+  | "whole-list"
+  | "change-line";
 
 /** A retired draft and its outstanding host delete. */
 interface StoredDelivery {
@@ -251,7 +279,6 @@ export interface LandingSendsLedger {
     earlierEditIds: ReadonlySet<string>,
     hasReceipt: (draftId: string) => boolean,
   ): "present" | "reinstalled" | "superseded";
-  occupyDraftSlot?(address: DraftTakeAddress, clearRevision: number): void;
   releaseDraftSlot?(
     address: DraftTakeAddress,
     draftId: string,
@@ -261,6 +288,7 @@ export interface LandingSendsLedger {
   applyChatDraftTake?(take: DraftTake): void;
   canRestoreChatDraftTake?(take: DraftTake, newAddress: boolean): boolean;
   restoreChatDraftTake?(take: DraftTake, newAddress: boolean): boolean;
+  chatDraftReturnId?(take: DraftTake): string;
   unreadIndexRevision?(): number | null;
   unreadIndexAllowsSends?(): boolean;
   mirroredDraftOwner?(draftId: string): string | null;
@@ -303,6 +331,16 @@ const EMPTY_STATE: LandingSendsState = {
 export class LandingSendStore {
   private readonly path: string;
   private readonly tmpPath: string;
+  private readonly changesPath: string;
+  private readonly changes: ChangeLines;
+  /** The generation in the list itself; a line can carry a later one. */
+  private listGeneration = 0;
+  /** The texts in the list itself. */
+  private listTexts: ReadonlySet<string> = new Set();
+  /** What the start read is not what the next start would read from the list alone. */
+  private wholeListOwed = false;
+  private wholeListQueued = false;
+  private disposed = false;
   private status: StoreStatus = { kind: "unread" };
   private readonly changeListeners = new Set<() => void>();
   private readonly retiredAccounts = new Set<string>();
@@ -427,6 +465,8 @@ export class LandingSendStore {
       options.clock.now() + HELD_LANDING_SEND_DEADLINE_MS;
     this.path = join(options.directory, LANDING_SENDS_FILE_NAME);
     this.tmpPath = join(options.directory, TMP_FILE_NAME);
+    this.changesPath = join(options.directory, LANDING_SENDS_CHANGES_FILE_NAME);
+    this.changes = new ChangeLines(this.changesPath, options.fs);
     this.stopLedger = options.ledger.onChange((change) => {
       if (change.kind === "cleared") this.acceptClear();
       else if (
@@ -449,17 +489,12 @@ export class LandingSendStore {
     publish: boolean,
   ): void {
     if (this.pendingDirectorySync && !this.syncDirectory()) return;
-    let text: string | null;
-    try {
-      text = this.options.fs.readFile(this.path);
-    } catch (error) {
-      if (!isMissing(error)) {
-        this.hold("could not read the file", error);
-        return;
-      }
-      text = null;
+    this.deleteLeftOver();
+    const parsed = this.readList();
+    if (parsed.kind === "error") {
+      this.hold("could not read the file", parsed.error);
+      return;
     }
-    const parsed = parseFile(text, this.options.clock.now());
     if (parsed.kind === "newer") {
       this.hold("a newer build wrote this file", null);
       return;
@@ -479,6 +514,9 @@ export class LandingSendStore {
     this.fileGeneration = parsed.generation;
     const state = parsed.state;
     this.status = { kind: "ready", state };
+    this.resumeLines(parsed);
+    if (!this.changes.empty && this.clearedSinceList(fence))
+      this.wholeListOwed = true;
     if (fence !== null && wasIndexHeld) {
       if (!this.commitAtGeneration(state, "clear", fence.generation)) {
         this.hold(
@@ -520,6 +558,8 @@ export class LandingSendStore {
     this.settleLandingRecoveryWrites();
     this.settleReturnedChatDrafts();
     this.displacedDraftRevision++;
+    this.writeOwedList();
+    this.queueWholeList();
     if (publish) {
       this.prune();
       this.emitRetirementChange();
@@ -527,11 +567,87 @@ export class LandingSendStore {
     }
   }
 
+  /** The list with the lines behind it. A list that is not there starts empty. */
+  private readList(): ListRead {
+    const changes = this.readText(this.changesPath);
+    if (changes.kind === "error") return changes;
+    const list = this.readText(this.path);
+    if (list.kind === "error") return list;
+    return parseFile(list.text, changes.text, this.options.clock.now());
+  }
+
+  private readText(path: string): TextRead {
+    try {
+      return { kind: "ok", text: this.options.fs.readFile(path) };
+    } catch (error) {
+      return isMissing(error)
+        ? { kind: "ok", text: null }
+        : { kind: "error", error };
+    }
+  }
+
+  private resumeLines({ list }: ReadListOk): void {
+    const { lines } = list;
+    this.changes.resume(lines, list.text);
+    this.listGeneration = list.generation;
+    this.listTexts = list.texts;
+    if (lines.kind !== "none" && !this.changes.open) this.wholeListOwed = true;
+    if (lines.kind !== "continued" || lines.damaged === 0) return;
+    this.options.logger.warn("[landing-sends] skipped damaged changes", {
+      damaged: lines.damaged,
+      used: lines.lines.length,
+    });
+  }
+
+  /**
+   * Writes the list whole when what the start read must not be left as it is.
+   * `false` while that is still owed.
+   */
+  private writeOwedList(): boolean {
+    if (!this.wholeListOwed) return true;
+    return (
+      this.status.kind === "ready" &&
+      this.commitAtGeneration(
+        this.status.state,
+        "whole-list",
+        this.options.ledger.clearFence()?.generation ?? this.fileGeneration,
+      )
+    );
+  }
+
+  /** The list was written before the last Clear, which may have died before it was written again. */
+  private clearedSinceList(fence: UndeliveredSendsClearFence | null): boolean {
+    return fence !== null && this.listGeneration < fence.cutoff;
+  }
+
+  /** A save the app died in leaves its text here, and the next whole list can be hours away. */
+  private deleteLeftOver(): void {
+    try {
+      this.unlinkIfPresent(this.tmpPath);
+    } catch (error) {
+      this.options.logger.warn("[landing-sends] could not delete a left-over", {
+        error: loggableError(error),
+      });
+    }
+  }
+
+  private unlinkIfPresent(path: string): void {
+    try {
+      this.options.fs.unlink(path);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+  }
+
   /** Remove the account's sends while retaining outstanding delete receipts. */
   retireAccount(hash: string, fence: UndeliveredSendsClearFence): void {
     this.retiredAccounts.add(hash);
     if (this.status.kind !== "ready") this.loadWithFence(fence, false);
-    if (!this.removeRetiredSends(fence))
+    if (
+      !this.removeRetiredSends(fence) ||
+      !this.writeOwedList() ||
+      !this.changes.empty
+    )
       throw new Error("landing send retirement is held");
     for (const [name, row] of this.heldChatSends) {
       if (
@@ -543,11 +659,7 @@ export class LandingSendStore {
       }
     }
     // A failed write before rename can leave an older copy in the temp file.
-    try {
-      this.options.fs.unlink(this.tmpPath);
-    } catch (error) {
-      if (!isMissing(error)) throw error;
-    }
+    this.unlinkIfPresent(this.tmpPath);
     if (!this.syncDirectory())
       throw new Error("landing send retirement is not durable");
     this.emitRetirementChange();
@@ -573,7 +685,8 @@ export class LandingSendStore {
     );
     if (
       deliveries === state.deliveries &&
-      chatSends.length === state.chatSends.length
+      chatSends.length === state.chatSends.length &&
+      this.changes.empty
     )
       return true;
     if (
@@ -596,6 +709,10 @@ export class LandingSendStore {
   }
 
   dispose(): void {
+    // An older version reads the list alone.
+    if (this.status.kind === "ready" && !this.changes.empty)
+      this.commit(this.status.state, "whole-list");
+    this.disposed = true;
     this.stopLedger();
     this.stopDraftAccountSession?.();
     this.stopDraftAccountSession = null;
@@ -1139,16 +1256,6 @@ export class LandingSendStore {
       return this.acknowledgeDraftRestore(request.claim);
     if (request.kind === "read-chat-draft-return")
       return this.readChatDraftReturn(request);
-    if (request.kind === "occupy-draft-slot") {
-      const address = requestDraftAddress(request.accountId, request.address);
-      if (
-        address !== null &&
-        this.isCurrentDraftAccount(request.accountId) &&
-        !this.isRetiredAccount(request.accountId)
-      )
-        this.options.ledger.occupyDraftSlot?.(address, request.clearRevision);
-      return unchanged({ kind: "chat-draft-send-settled" });
-    }
     if (request.kind === "release-draft-slot") {
       const address = requestDraftAddress(request.accountId, request.address);
       if (
@@ -1522,7 +1629,7 @@ export class LandingSendStore {
     const returnedTo =
       returned === undefined
         ? null
-        : chatDraftReturnedTo(tracked, normalizedTake, returned);
+        : this.chatDraftReturnedTo(tracked, normalizedTake, returned);
     const settled =
       held === undefined && this.isCurrentDraftAccount(tracked.accountId);
     return unchanged({
@@ -2152,7 +2259,7 @@ export class LandingSendStore {
             : returned === "chat-displaced"
               ? "displaced"
               : returned;
-      const returnedTo = chatDraftReturnedTo(
+      const returnedTo = this.chatDraftReturnedTo(
         draftSend,
         normalizedTake,
         returned,
@@ -2230,6 +2337,28 @@ export class LandingSendStore {
       true
       ? "chat-slot"
       : "chat-displaced";
+  }
+
+  /** The slot and id a refused send's draft went back to, when main put it in one. */
+  private chatDraftReturnedTo(
+    send: TrackedChatSend,
+    take: DraftTake,
+    returned: NonNullable<TrackedChatSend["returned"]>,
+  ): ChatDraftReturnDestination | null {
+    const handBack =
+      returned === "slot"
+        ? stampedDraftTake(send.accountId, take)
+        : returned === "chat-slot"
+          ? boundChatHandBack(send, take)
+          : null;
+    return handBack === null
+      ? null
+      : {
+          address: handBack.address,
+          draftId:
+            this.options.ledger.chatDraftReturnId?.(handBack) ??
+            handBack.freshId,
+        };
   }
 
   private recordChatDraftReturn(
@@ -3498,6 +3627,8 @@ export class LandingSendStore {
       return;
     }
     if (wasIndexHeld) this.emitRetirementChange();
+    // The lines hold the words of hours ago.
+    if (!this.changes.empty) this.commit(this.status.state, "clear");
     this.settleReturnedChatDrafts();
     this.emit();
   }
@@ -3529,27 +3660,11 @@ export class LandingSendStore {
       what === "prune"
         ? scrubbed
         : boundRetirements(scrubbed, this.options.clock.now());
-    try {
-      this.options.fs.writeFile(this.tmpPath, fileText(next, generation));
-      this.options.fs.rename(this.tmpPath, this.path);
-    } catch (error) {
-      const retries = this.writeFailures.get(what);
-      if (retries === undefined) {
-        this.options.logger.warn("[landing-sends] could not save", {
-          what,
-          error: loggableError(error),
-        });
-      } else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
-        this.options.logger.warn("[landing-sends] still could not save", {
-          what,
-          retries,
-          error: loggableError(error),
-        });
-      }
-      this.writeFailures.set(what, (retries ?? 0) + 1);
+    if (
+      !this.saveLine(next, what, generation) &&
+      !this.saveWholeList(next, what, generation)
+    )
       return false;
-    }
-    if (!this.syncDirectory()) return false;
     if (this.writeFailures.delete(what))
       this.options.logger.info("[landing-sends] saved again", { what });
     const previous = this.status.kind === "ready" ? this.status.state : null;
@@ -3560,9 +3675,10 @@ export class LandingSendStore {
       this.originatedChatTakes.size > 0
     ) {
       const retainedIds = new Set(
-        next.chatSends.flatMap(({ drafts }) =>
-          drafts.map(({ draftId }) => draftId),
-        ),
+        [
+          ...next.chatSends,
+          ...[...this.heldChatSends.values()].map(({ send }) => send),
+        ].flatMap(({ drafts }) => drafts.map(({ draftId }) => draftId)),
       );
       for (const id of this.originatedChatTakes)
         if (!retainedIds.has(id)) {
@@ -3583,9 +3699,132 @@ export class LandingSendStore {
           code: "RETIREMENT_LEDGER_HARD_CAP",
         },
       );
+    this.queueWholeList();
     if (previous !== null && next.retirements !== previous.retirements)
       this.emitRetirementChange();
     return true;
+  }
+
+  /** One line behind the list. `false` when the list has to be written whole. */
+  private saveLine(
+    next: LandingSendsState,
+    what: LandingSendWrite,
+    generation: number,
+  ): boolean {
+    if (
+      this.status.kind !== "ready" ||
+      !this.changes.open ||
+      WHOLE_LIST_WRITES.has(what) ||
+      this.clearedSinceList(this.options.ledger.clearFence())
+    )
+      return false;
+    const line = changeBetween(this.status.state, next, generation);
+    try {
+      this.changes.add(
+        line,
+        line.texts === null && UNAWAITED_WRITES.has(what)
+          ? (error) => this.makeUpForLostLine(error)
+          : null,
+      );
+    } catch (error) {
+      this.noteWriteFailure("change-line", error);
+      return false;
+    }
+    if (this.writeFailures.delete("change-line"))
+      this.options.logger.info("[landing-sends] saved again", {
+        what: "change-line",
+      });
+    return true;
+  }
+
+  /**
+   * The drive has refused a line whose save was answered already. The list
+   * takes its place: now, or when a held one is next read. Quitting has
+   * written it.
+   */
+  private makeUpForLostLine(error: Error): void {
+    this.noteWriteFailure("change-line", error);
+    this.wholeListOwed = true;
+    if (!this.disposed) this.writeOwedList();
+  }
+
+  /**
+   * The order is what a power failure between any two steps needs: until the
+   * folder is forced it can bring the old list back, and that one needs its
+   * lines. So they are emptied last.
+   */
+  private saveWholeList(
+    next: LandingSendsState,
+    what: LandingSendWrite,
+    generation: number,
+  ): boolean {
+    const text = fileText(next, generation);
+    const wordsGo =
+      what === "clear" ||
+      what === "retire-account" ||
+      this.clearedSinceList(this.options.ledger.clearFence());
+    try {
+      this.options.fs.writeFile(this.tmpPath, text);
+      this.options.fs.rename(this.tmpPath, this.path);
+    } catch (error) {
+      this.noteWriteFailure(what, error);
+      if (!this.changes.takeBack()) {
+        this.wholeListOwed = true;
+        this.hold("could not take back a change that was not saved", error);
+      }
+      return false;
+    }
+    const made = this.changes.make();
+    if (!this.syncDirectory()) {
+      this.changes.close();
+      return false;
+    }
+    if (made) this.changes.restart(text, wordsGo);
+    else this.changes.close();
+    this.listGeneration = generation;
+    this.listTexts = textIds(next);
+    this.wholeListOwed = false;
+    return true;
+  }
+
+  private noteWriteFailure(what: LandingSendWrite, error: unknown): void {
+    const retries = this.writeFailures.get(what);
+    if (retries === undefined) {
+      this.options.logger.warn("[landing-sends] could not save", {
+        what,
+        error: loggableError(error),
+      });
+    } else if (retries % DESKTOP_STATE_FAULT_LOG_EVERY === 0) {
+      this.options.logger.warn("[landing-sends] still could not save", {
+        what,
+        retries,
+        error: loggableError(error),
+      });
+    }
+    this.writeFailures.set(what, (retries ?? 0) + 1);
+  }
+
+  /**
+   * Writes the list whole once this turn has given its answer, so that no
+   * window waits for it: when the lines outweigh it, or when it still holds
+   * words that are no longer on their way.
+   */
+  private queueWholeList(): void {
+    if (this.wholeListQueued || !this.wantsWholeList()) return;
+    this.wholeListQueued = true;
+    queueMicrotask(() => {
+      this.wholeListQueued = false;
+      if (!this.disposed && this.wantsWholeList())
+        this.commit(this.readyState(), "whole-list");
+    });
+  }
+
+  private wantsWholeList(): boolean {
+    if (this.status.kind !== "ready") return false;
+    if (this.changes.outweighList) return true;
+    if (this.listTexts.size === 0) return false;
+    const current = textIds(this.status.state);
+    return [...this.listTexts].some((id) => !current.has(id));
   }
 
   private syncDirectory(): boolean {
@@ -3788,23 +4027,6 @@ function stampedRestoreReceipt(receipt: RestoreReceipt): RestoreReceipt {
   return address === receipt.address ? receipt : { ...receipt, address };
 }
 
-/** The slot and id a refused send's draft went back to, when main put it in one. */
-function chatDraftReturnedTo(
-  send: TrackedChatSend,
-  take: DraftTake,
-  returned: NonNullable<TrackedChatSend["returned"]>,
-): ChatDraftReturnDestination | null {
-  const handBack =
-    returned === "slot"
-      ? stampedDraftTake(send.accountId, take)
-      : returned === "chat-slot"
-        ? boundChatHandBack(send, take)
-        : null;
-  return handBack === null
-    ? null
-    : { address: handBack.address, draftId: handBack.freshId };
-}
-
 function boundChatHandBack(send: TrackedChatSend, take: DraftTake): DraftTake {
   return {
     ...take,
@@ -3878,10 +4100,15 @@ function withoutConfirmedDeleteTargets(
     : state.deliveries;
 }
 
+/**
+ * No two writings are alike, though the list may be the same: lines behind an
+ * earlier one must not fit a later one.
+ */
 function fileText(state: LandingSendsState, generation: number): string {
   return `${JSON.stringify({
     formatVersion: FORMAT_VERSION,
     generation,
+    written: randomUUID(),
     body: {
       chatSends: state.chatSends,
       restoreReceipts: state.restoreReceipts,
@@ -3896,23 +4123,132 @@ function fileText(state: LandingSendsState, generation: number): string {
   })}\n`;
 }
 
-type ParsedFile =
-  | {
-      readonly kind: "ok";
-      readonly state: LandingSendsState;
-      readonly generation: number;
-    }
+/**
+ * What one save changed, by identity. A number that was trimmed is not
+ * named: the next start trims the list by the same rule.
+ */
+function changeBetween(
+  previous: LandingSendsState,
+  next: LandingSendsState,
+  generation: number,
+): ChangeLine {
+  const before = previous.retirements.entries;
+  return {
+    change: {
+      generation,
+      deliveryRevision: next.deliveryRevision,
+      sequence: next.retirements.sequence,
+      hardCapActive: next.retirements.hardCapActive,
+      entries: Object.fromEntries(
+        [...next.retirements.entries].filter(
+          ([id, row]) => before.get(id) !== row,
+        ),
+      ),
+      ...(next.deliveries === previous.deliveries
+        ? {}
+        : { deliveries: [...next.deliveries] }),
+    },
+    texts:
+      next.chatSends === previous.chatSends &&
+      next.restoreReceipts === previous.restoreReceipts
+        ? null
+        : {
+            chatSends: [...next.chatSends],
+            restoreReceipts: [...next.restoreReceipts],
+          },
+  };
+}
+
+/** Which texts a state holds, not the texts themselves. */
+function textIds({
+  chatSends,
+  restoreReceipts,
+}: Pick<
+  LandingSendsState,
+  "chatSends" | "restoreReceipts"
+>): ReadonlySet<string> {
+  return new Set([
+    ...chatSends.flatMap(({ messageId, drafts }) =>
+      drafts.flatMap(({ draftId, take }) =>
+        take === undefined ? [] : [JSON.stringify([messageId, draftId])],
+      ),
+    ),
+    ...restoreReceipts.map(({ editId }) => editId),
+  ]);
+}
+
+/** The list as it stands in its own file. */
+interface ListAlone {
+  readonly text: string;
+  readonly generation: number;
+  readonly texts: ReadonlySet<string>;
+  readonly lines: ReadLines;
+}
+
+/** The list together with the lines behind it. */
+interface ReadListOk {
+  readonly kind: "ok";
+  readonly state: LandingSendsState;
+  readonly generation: number;
+  readonly list: ListAlone;
+}
+
+type ParsedList =
+  | Omit<ReadListOk, "list">
   | { readonly kind: "newer" }
   | { readonly kind: "unreadable"; readonly reason: string };
 
-function parseFile(text: string | null, now: number): ParsedFile {
-  if (text === null) return { kind: "ok", state: EMPTY_STATE, generation: 0 };
+type FailedRead = { readonly kind: "error"; readonly error: unknown };
+
+/** `null` when there is no file. */
+type TextRead =
+  | { readonly kind: "ok"; readonly text: string | null }
+  | FailedRead;
+
+type ParsedFile = ReadListOk | Exclude<ParsedList, { readonly kind: "ok" }>;
+
+type ListRead = ParsedFile | FailedRead;
+
+function parseFile(
+  text: string | null,
+  changesText: string | null,
+  now: number,
+): ParsedFile {
+  if (text === null)
+    return {
+      kind: "ok",
+      state: EMPTY_STATE,
+      generation: 0,
+      list: {
+        text: "",
+        generation: 0,
+        texts: new Set(),
+        lines: readLines(changesText, ""),
+      },
+    };
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
     return { kind: "unreadable", reason: "not JSON" };
   }
+  const alone = parseList(parsed, now);
+  if (alone.kind !== "ok") return alone;
+  const lines = readLines(changesText, text);
+  const list = {
+    text,
+    generation: alone.generation,
+    texts: textIds(alone.state),
+  };
+  if (lines.kind !== "continued" || lines.lines.length === 0)
+    return { ...alone, list: { ...list, lines } };
+  const continued = parseList(withLines(parsed, lines.lines), now);
+  return continued.kind === "ok"
+    ? { ...continued, list: { ...list, lines } }
+    : continued;
+}
+
+function parseList(parsed: unknown, now: number): ParsedList {
   if (!isRecord(parsed) || typeof parsed.formatVersion !== "number")
     return { kind: "unreadable", reason: "no format version" };
   if (parsed.formatVersion > FORMAT_VERSION) return { kind: "newer" };

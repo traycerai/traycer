@@ -1,5 +1,11 @@
 import { FrameCommentPortalContext } from "./frame-comment-surface-context";
 import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import type { ElementStamper } from "@/lib/comments/element-stamp";
+import { savePendingComment } from "@/lib/comments/pending-comment-sender";
+import {
+  SAVE_COMMENT_FAILED,
+  SELECT_AGAIN,
+} from "@/lib/comments/pending-comment-text";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { allowsHostUpdateGuidance } from "@/lib/host/version-skew-copy";
@@ -12,6 +18,7 @@ import {
   holdTranscriptRow,
   transcriptRowKeyOf,
 } from "@/lib/sandbox/overlay-owner";
+import { NEEDS_NEW_PICK } from "@/components/canvas-artifact/artboard-edit-refusals";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { appLogger } from "@/lib/logger";
@@ -45,7 +52,7 @@ import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-th
 import { useArtboardEdit } from "@/components/canvas-artifact/use-artboard-edit";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import {
-  registerOpenDraftDiscard,
+  registerOpenDraftBox,
   ownsAnchoredDraft,
   useAnchoredDraftStore,
   type AnchoredCommentDraft,
@@ -79,41 +86,29 @@ export interface AnchoredDraftTidInsertion {
  * A comment started anywhere in the task, this view included, would replace
  * this draft, and neither a pick inside a page nor a draft out of sight meets a
  * press outside the box: it answers through `dismiss`, which asks before
- * dropping typed text.
+ * dropping typed text. One that keeps the draft hands the keyboard back
+ * through `focus`.
  */
-function useDiscardForReplacement(
+function useOpenDraftBox(
   epicId: string,
   draft: AnchoredCommentDraft | null,
-  dismiss: () => boolean,
+  box: { readonly dismiss: () => boolean; readonly focus: () => void },
 ): void {
-  const discard = useEffectEvent((): boolean => dismiss());
+  const discard = useEffectEvent((): boolean => box.dismiss());
+  const focus = useEffectEvent((): void => box.focus());
   const draftId = draft?.draftId ?? null;
   useEffect(() => {
     if (draftId === null) return;
-    return registerOpenDraftDiscard(epicId, draftId, () => discard());
+    return registerOpenDraftBox(epicId, {
+      draftId,
+      discard: () => discard(),
+      focus: () => focus(),
+    });
   }, [epicId, draftId]);
 }
 
-const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
 const CONNECTION_CHANGED =
   "The connection changed before the comment was saved. Try again.";
-const SELECT_AGAIN =
-  "The page changed. Select the element again. Your text is kept.";
-
-/**
- * The refusals after which only a new pick helps: the page no longer has the
- * element, or may have an id for it that this app was not told.
- */
-const NEEDS_NEW_PICK: ReadonlySet<string> = new Set([
-  "stale",
-  "not-found",
-  "not-unique",
-  "ambiguous",
-  "tag-mismatch",
-  "superseded",
-  "accepted-pending",
-  "outcome-unknown",
-]);
 
 function preparedCommentIsCurrent(
   epicId: string,
@@ -182,6 +177,8 @@ export function AnchoredDraftPopover(
      * thread; `null` on a surface that cannot capture elements.
      */
     readonly sendToChat: AnchoredDraftSendToChatSurface | null;
+    /** Puts ids on the page's elements, where comments need them. */
+    readonly stamper?: ElementStamper;
   },
 ) {
   const { epicId, artifactId, hostClient, onCreated, onClosed } = props;
@@ -199,8 +196,9 @@ export function AnchoredDraftPopover(
     };
   }, [hostClient]);
   const createThread = useCreateCommentThreadForClient(hostClient);
-  const edit = useArtboardEdit(artifactId);
+  const edit = useArtboardEdit(artifactId, null);
   const [failure, setFailure] = useState<DraftFailure | null>(null);
+  const [sendingToChat, setSendingToChat] = useState(false);
   const composer = useRef<CommentComposerHandle | null>(null);
   const floatingRef = useRef<HTMLDialogElement | null>(null);
   const paneContainer = usePanePortalContainer();
@@ -213,13 +211,18 @@ export function AnchoredDraftPopover(
     createThread.isPending,
     edit.isPending,
   );
+  const savingComment = pending && !sendingToChat;
   const dismiss = useCallback((): boolean => {
     if (draft === null || pending) return false;
     if (
       composer.current?.isDirty() &&
       !window.confirm("Discard this comment draft? Unsaved text will be lost.")
-    )
+    ) {
+      // Kept to be written on: the press that asked, in any pane, took the
+      // keyboard with it.
+      composer.current.focus();
       return false;
+    }
     useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
     onClosed();
     return true;
@@ -286,7 +289,10 @@ export function AnchoredDraftPopover(
     event.stopImmediatePropagation();
   });
   const hasDraft = draft !== null;
-  useDiscardForReplacement(epicId, draft, dismiss);
+  useOpenDraftBox(epicId, draft, {
+    dismiss,
+    focus: () => composer.current?.focus(),
+  });
   // The composer below is the only copy of what the reader typed, so a
   // transcript row the draft lives in stays mounted while it is open, raised
   // or not: a list that virtualized the row away would take the text with it.
@@ -443,12 +449,39 @@ export function AnchoredDraftPopover(
       ? { ...anchor, elementId: result.tid }
       : findInserted(result.tid);
   };
+  /** Whether the comment is saved, or refused, with no more for the box to do. */
+  const saveInBackground = async (
+    target: AnchoredCommentDraft,
+    content: JsonContent,
+  ): Promise<boolean> => {
+    const { updateDraft, clearDraft } = useAnchoredDraftStore.getState();
+    // Nothing may replace the draft while the page takes its element's id.
+    updateDraft(epicId, target.draftId, { submitting: true });
+    const saved = await savePendingComment(
+      epicId,
+      target,
+      content,
+      props.stamper ?? null,
+    );
+    if (saved === null || saved === "page-changed") {
+      updateDraft(epicId, target.draftId, { submitting: false });
+      if (saved === null) return false;
+      updateDraft(epicId, target.draftId, { selectAgain: true });
+      setFailure({ draftId: target.draftId, text: SELECT_AGAIN });
+      return true;
+    }
+    clearDraft(epicId, target.draftId);
+    onCreated(saved.threadId);
+    onClosed();
+    return true;
+  };
   const submit = async (content: JsonContent): Promise<void> => {
     if (draft === null) return;
     const current = useAnchoredDraftStore.getState().byEpicId[epicId];
     if (current?.draftId !== draft.draftId || current.submitting === true)
       return;
     setFailure(null);
+    if (await saveInBackground(current, content)) return;
     const hostId = hostClient?.getActiveHostId() ?? null;
     const version =
       hostId === null
@@ -558,6 +591,11 @@ export function AnchoredDraftPopover(
         "fixed z-50 m-0 w-[min(90vw,24rem)] max-w-safe-dvw rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg outline-none",
         capturing && "invisible",
       )}
+      // A press on a part of the box that is no control, such as its title,
+      // focuses the box itself, where typing goes nowhere.
+      onFocus={(event) => {
+        if (event.target === event.currentTarget) composer.current?.focus();
+      }}
     >
       <p className="mb-2 truncate text-ui-xs text-muted-foreground">{label}</p>
       {draft.generatedText ? (
@@ -594,7 +632,7 @@ export function AnchoredDraftPopover(
         placeholder="Start a thread…"
         focusOnMount
         submitLabel="Comment"
-        isPending={pending}
+        isPending={savingComment}
         onSubmit={submit}
         onCancel={() => {
           dismiss();
@@ -608,6 +646,14 @@ export function AnchoredDraftPopover(
               composer.current?.getContent() ?? { type: "doc", content: [] }
             }
             disabled={pending}
+            // The box closes once the send lands, so until then its text stays
+            // what was sent, and no other pane takes it over.
+            onSending={(sending) => {
+              setSendingToChat(sending);
+              useAnchoredDraftStore
+                .getState()
+                .updateDraft(epicId, draft.draftId, { submitting: sending });
+            }}
             onSent={() => {
               // Sent, not saved: the box closes without the discard prompt,
               // because the text now lives in the chat composer.

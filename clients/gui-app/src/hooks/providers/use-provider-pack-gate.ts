@@ -33,6 +33,12 @@ export interface ProviderPackGate {
   readonly preparing: ProviderPackPreparing | null;
 }
 
+/** The name a gate's texts call the agent by. */
+export function packAgentName(harnessId: GuiHarnessId): string {
+  const providerId = guiHarnessIdToProviderId(harnessId);
+  return providerId === null ? harnessId : providerDisplayName(providerId);
+}
+
 const NOT_BLOCKED: ProviderPackGate = {
   blocked: false,
   hint: null,
@@ -98,12 +104,9 @@ function usePackGateFromProviders(
     if (!providerPackBlocksExecution(preparing)) {
       return { blocked: false, hint: null, preparing };
     }
-    const providerId = guiHarnessIdToProviderId(harnessId);
-    const label =
-      providerId === null ? harnessId : providerDisplayName(providerId);
     return {
       blocked: true,
-      hint: providerPackPreparingLabel(preparing, label),
+      hint: providerPackPreparingLabel(preparing, packAgentName(harnessId)),
       preparing,
     };
   }, [harnessId, opencodeLine, providers]);

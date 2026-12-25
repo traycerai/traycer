@@ -1,11 +1,10 @@
-import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import {
   parseTileRef,
   serializeTileRef,
 } from "@/stores/epics/canvas/tile-schema";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard-dialog";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -237,6 +236,7 @@ vi.mock(
             {dashboard?.type === "dashboard" ? (
               <TabHostContext value={dashboard.hostId}>
                 <TaskDashboardTile
+                  node={dashboard}
                   epicId={dashboard.epicId}
                   viewTabId={props.tabId}
                 />
@@ -426,8 +426,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  useNewConversationModalOpenStore.getState().close();
-  useNewConversationModalStore.getState().resetForTests();
   clearSandboxUsage();
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   __getOpenEpicRegistryForTests().disposeAll();
@@ -443,7 +441,9 @@ describe("the task panel's More menu, Usage", () => {
     const controlled = installControlledFactory();
     renderTask(
       <>
-        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
             <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
@@ -543,7 +543,9 @@ describe("the task panel's More menu, its groups", () => {
     const controlled = installControlledFactory();
     renderTask(
       <>
-        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
             <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
@@ -594,67 +596,88 @@ describe("the task panel's More menu, its groups", () => {
     expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
   });
 
-  async function openDashboard() {
+  /** Opens the task's dashboard from one of its menu's two entries. */
+  async function openDashboard(entry: "Dashboard" | "Usage"): Promise<void> {
     recordNegotiatedHostMethods("host-test", [
       "host.usage.summary",
       "host.factory.metrics",
+      "host.factory.dashboard.request",
     ]);
     await openMenu(true);
-    expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
     await userEvent
       .setup()
-      .click(screen.getByRole("menuitem", { name: "Dashboard" }));
-    expect(
-      await screen.findByRole("dialog", { name: "Dashboard" }),
-    ).toBeDefined();
+      .click(screen.getByRole("menuitem", { name: entry }));
+    expect(await screen.findByRole("dialog", { name: "Task" })).toBeDefined();
     expect(usageDialogs()).toHaveLength(0);
   }
 
-  it("switches between dashboard and usage with the same period and keeps work filters local", async () => {
-    await openDashboard();
+  function openTab(scope: HTMLElement): string | null {
+    return within(scope).getByRole("tab", { selected: true }).textContent;
+  }
+
+  it("keeps one period across the dialog's tabs and the work filter on its own tab", async () => {
+    await openDashboard("Dashboard");
     const user = userEvent.setup();
-    await user.click(screen.getByTestId("usage-window-30"));
+    expect(openTab(document.body)).toContain("Overview");
+    await user.click(screen.getByRole("tab", { name: "Work" }));
+    await user.click(screen.getByTestId("dashboard-period"));
+    await user.click(
+      screen.getByRole("menuitemradio", { name: "Last 30 days" }),
+    );
+    await user.click(screen.getByTestId("dashboard-menu"));
+    await user.click(screen.getByRole("menuitem", { name: "Filter by label" }));
     await user.type(
-      screen.getByTestId("factory-label-filter-input"),
+      screen.getByRole("textbox", { name: "Filter work by label" }),
       "area=alerts{Enter}",
     );
+
     await user.click(screen.getByRole("tab", { name: "Usage" }));
-    expect(await screen.findByText("View full usage →")).toBeDefined();
+
     expect(
-      screen.getByTestId("usage-window-30").getAttribute("aria-selected"),
-    ).toBe("true");
-    expect(
-      screen.queryByRole("textbox", { name: "Filter work by label" }),
-    ).toBeNull();
+      screen.getByRole("button", { name: "Period: Last 30 days" }),
+    ).toBeDefined();
+    expect(screen.queryByText("area: alerts")).toBeNull();
     await user.click(screen.getByRole("tab", { name: "Work" }));
-    expect(screen.getByText("area=alerts")).toBeDefined();
+    expect(screen.getByText("area: alerts")).toBeDefined();
   });
 
-  it("keeps a sandbox across tab switches without intercepting the next card request", async () => {
-    await openDashboard();
+  it("opens on Usage each time, wherever the last visit ended", async () => {
+    await openDashboard("Usage");
     const user = userEvent.setup();
-    const switchTo = (name: string) =>
-      user.click(screen.getByRole("tab", { name }));
-    await switchTo("Usage");
+    await user.click(screen.getByRole("tab", { name: "Work" }));
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await user.click(screen.getByTestId("task-panel-more"));
+    await user.click(await screen.findByRole("menuitem", { name: "Usage" }));
+
+    await screen.findByRole("dialog", { name: "Task" });
+    expect(openTab(document.body)).toContain("Usage");
+  });
+
+  it("shows a card's sandbox over the open tab, until another tab is chosen", async () => {
+    await openDashboard("Usage");
+    expect(openTab(document.body)).toContain("Usage");
     act(() => openSandboxUsage(EPIC_ID, "sandbox-2", "Second box"));
     await screen.findByRole("heading", { name: "Second box" });
-    await switchTo("Work");
-    expect(usageDialogs()).toHaveLength(0);
-    await switchTo("Usage");
-    await screen.findByRole("heading", { name: "Second box" });
-    await switchTo("Work");
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Work" }));
+    expect(screen.queryByRole("heading", { name: "Second box" })).toBeNull();
+
     act(() => openSandboxUsageFromCard(EPIC_ID, "sandbox-3", "Third box"));
-    await waitFor(() => expect(usageDialogs()).toHaveLength(1));
-    expect(useSandboxUsageNavigation.getState().request?.sandboxId).toBe(
-      "sandbox-3",
-    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Third box" }),
+    ).toBeDefined();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
   });
 
-  it("places the tabbed dashboard in the current task tab", async () => {
-    await openDashboard();
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Open as tile" }));
+  it("places the dashboard in the current task tab, on the tab being read", async () => {
+    await openDashboard("Dashboard");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Work" }));
+    await user.click(screen.getByTestId("dashboard-menu"));
+    await user.click(screen.getByRole("menuitem", { name: "Open as tile" }));
+
     const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
     if (!canvas) throw new Error("Missing canvas");
     const dashboard = Object.values(canvas.tilesByInstanceId).find(
@@ -663,125 +686,28 @@ describe("the task panel's More menu, its groups", () => {
     if (!dashboard) throw new Error("Missing dashboard tile");
     expect(parseTileRef(serializeTileRef(dashboard))).toEqual(dashboard);
     const tile = await screen.findByTestId("task-dashboard-tile");
-    expect(tile.textContent).toContain("Daily deliveries");
-    const user = userEvent.setup();
-    const tool = within(tile).getByRole("button", {
-      name: "Ask a bot to change this",
-    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(openTab(tile)).toContain("Work");
+
+    // Escape closes the form from anywhere in the tile.
+    const tool = within(tile).getByRole("button", { name: "Change dashboard" });
+    const field = { name: "What should change" };
     await user.click(tool);
+    expect(within(tile).getByRole("textbox", field)).toBeDefined();
     await user.click(
-      within(tile).getByRole("tablist", { name: "Task reports" }),
+      within(tile).getByRole("tablist", { name: "Dashboard tabs" }),
     );
     await user.keyboard("{Escape}");
+    expect(within(tile).queryByRole("textbox", field)).toBeNull();
     expect(document.activeElement).toBe(tool);
-    expect(tool.getAttribute("aria-pressed")).toBe("false");
-    await user.click(tool);
-    await user.click(
-      within(tile).getByRole("button", { name: "Whole dashboard" }),
-    );
-    await screen.findByRole("textbox", { name: "Requested changes" });
-    act(() => tool.focus());
-    expect(tool.getAttribute("aria-pressed")).toBe("true");
-    await user.click(tool);
-    expect(tool.getAttribute("aria-pressed")).toBe("false");
-    expect(
-      screen.queryByRole("textbox", { name: "Requested changes" }),
-    ).toBeNull();
-    await user.click(tool);
-    await user.click(
-      within(tile).getByRole("button", { name: "Whole dashboard" }),
-    );
-    await user.type(
-      await screen.findByRole("textbox", { name: "Requested changes" }),
-      "Add a chart",
-    );
-    await user.click(screen.getByRole("button", { name: "New bot" }));
-    expect(
-      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
-        ?.content?.content,
-    ).toMatchObject([
-      {
-        type: "blockquote",
-        content: [{ content: [{ text: "Task dashboard · 7 days" }] }],
-      },
-      { type: "paragraph", content: [{ text: "Add a chart" }] },
-    ]);
-    expect(
-      within(tile).queryByRole("button", { name: "Open as tile" }),
-    ).toBeNull();
-  });
 
-  it("quotes the selected dashboard widget and request into the new bot draft", async () => {
-    await openDashboard();
-    const user = userEvent.setup();
-    const tool = screen.getByRole("button", {
-      name: "Ask a bot to change this",
-    });
-    expect(
-      screen.queryByRole("button", { name: "Comment on Daily deliveries" }),
-    ).toBeNull();
+    // So does the button that opened it.
     await user.click(tool);
-    await user.keyboard("{Escape}");
-    expect(
-      screen.queryByRole("button", { name: "Whole dashboard" }),
-    ).toBeNull();
     await user.click(tool);
-    await user.click(
-      screen.getByRole("button", {
-        name: "Comment on Daily deliveries",
-      }),
-    );
-    await user.type(
-      await screen.findByRole("textbox", { name: "Requested changes" }),
-      "Only show reviews",
-    );
-    await user.click(screen.getByRole("button", { name: "New bot" }));
-    expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
-      epicId: EPIC_ID,
-      tabId: TAB_ID,
-    });
-    const content =
-      useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
-        ?.content;
-    expect(content?.content).toMatchObject([
-      {
-        type: "blockquote",
-        content: [
-          {
-            content: [
-              {
-                text: "Task dashboard · Daily deliveries (widget ID: firstDeliveries) · 7 days",
-              },
-            ],
-          },
-        ],
-      },
-      { type: "paragraph", content: [{ text: "Only show reviews" }] },
-    ]);
-  });
+    expect(within(tile).queryByRole("textbox", field)).toBeNull();
 
-  it("starts widget selection from the slot after the widgets", async () => {
-    await openDashboard();
-    const user = userEvent.setup();
-    const tool = screen.getByRole("button", {
-      name: "Ask a bot to change this",
-    });
-    expect(tool.getAttribute("aria-pressed")).toBe("false");
-    await user.click(
-      within(screen.getByTestId("factory-dashboard-ask-slot")).getByRole(
-        "button",
-        { name: "Ask a bot" },
-      ),
-    );
-    expect(tool.getAttribute("aria-pressed")).toBe("true");
-    expect(document.activeElement).toBe(tool);
-    expect(screen.queryByTestId("factory-dashboard-ask-slot")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Whole dashboard" }),
-    ).toBeDefined();
-    await user.click(tool);
-    expect(tool.getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByTestId("factory-dashboard-ask-slot")).toBeDefined();
+    await user.click(within(tile).getByTestId("dashboard-menu"));
+    expect(screen.queryByRole("menuitem", { name: "Open as tile" })).toBeNull();
   });
 
   it("draws the Usage group's separator, once, before Usage when the snapshot is loaded", async () => {

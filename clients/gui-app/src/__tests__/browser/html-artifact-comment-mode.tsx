@@ -662,7 +662,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
           if (pendingStamp?.path === anchor.artboard) publishStamp();
         }
         lastCreatedThreadId = threadId;
-        return { threadId };
+        return { threadId, commentId: `${threadId}-c1` };
       },
     },
   });

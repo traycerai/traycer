@@ -264,7 +264,7 @@ function OnboardingActs() {
     defaultsToFirstHost: true,
   });
   const hosts = useMemo(
-    () => viewPickerHosts(scope.hosts, scope.hostId, false),
+    () => viewPickerHosts(scope.hosts, scope.hostId),
     [scope.hosts, scope.hostId],
   );
   const { recentIds, recordAccepted } = useHostChoiceRecents(null, hosts);

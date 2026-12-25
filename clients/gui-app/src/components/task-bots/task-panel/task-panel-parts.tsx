@@ -4,7 +4,7 @@ import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { useEpicShown } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import { needsYouAsk } from "./task-thread-state";
@@ -44,8 +44,8 @@ export function PanelGroupHeading(props: {
   readonly add: ReactNode;
   readonly end: ReactNode;
 }): ReactNode {
-  const loaded = useEpicSnapshotLoaded();
-  const count = props.count === 0 && !loaded ? null : props.count;
+  const shown = useEpicShown();
+  const count = props.count === 0 && !shown ? null : props.count;
   return (
     <div className="flex min-h-7 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs tracking-wider text-muted-foreground uppercase">
       {props.lead ?? null}
@@ -224,8 +224,8 @@ export function PanelEmpty(props: {
   readonly text: string | null;
   readonly action: ReactNode;
 }): ReactNode {
-  const loaded = useEpicSnapshotLoaded();
-  if (!loaded) return <PanelLoadingRows />;
+  const shown = useEpicShown();
+  if (!shown) return <PanelLoadingRows />;
   if (props.text === null) return null;
   return (
     <div className="flex flex-col items-start gap-2 px-2 py-3">

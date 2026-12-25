@@ -393,15 +393,7 @@ export function TaskMoveObserver(props: {
  * watching lives in `TaskMoveControllerHost` so evicting this surface never
  * drops `frozenTasks` or stops move completion watching.
  */
-export function TaskMoveLayer(props: {
-  readonly epicId: string;
-  readonly active: boolean;
-}): ReactNode {
-  if (!props.active) return null;
-  return <TaskMoveLayerSurface epicId={props.epicId} />;
-}
-
-function TaskMoveLayerSurface(props: { readonly epicId: string }): ReactNode {
+export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   const { epicId } = props;
   const move = useTaskMove(epicId);
   const moveKey =

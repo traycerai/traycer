@@ -1,11 +1,13 @@
 import { boundAccountPreferences } from "@/lib/persist/preference-storage";
 import {
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useState,
 } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -45,6 +47,11 @@ import { accountOnList } from "@/lib/composer/resolve-seeded-profile-id";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import {
+  providerPackBlocksExecution,
+  providerPackPreparingByHarnessId,
+} from "@/components/providers/provider-pack-readiness";
+import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
+import {
   chatRunSettingsSeedKey,
   permissionFromChatRunSettings,
   reasoningFromChatRunSettings,
@@ -52,13 +59,14 @@ import {
   serviceTierFromChatRunSettings,
 } from "@/lib/composer/chat-run-settings";
 import { returnedSandboxRestoredOn } from "@/lib/sandboxes/returned-sandbox";
-import { useSandboxHostConfiguration } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import { useOtherComposerProfiles } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
+import { onReadAfterNow, readNow } from "@/lib/query/read-after-now";
 import {
   hiddenModelProvidersForHarness,
   modelProviderGroupId,
@@ -367,8 +375,14 @@ export function useComposerToolbarStore(
     activityEnabled,
     seedIsAuthoritative,
   });
-  const keepsUnavailablePick =
-    useSandboxHostConfiguration(hostId) !== null || sandboxRunTarget !== null;
+  const pickInstall = usePickedAgentInstall({
+    store,
+    hostId,
+    list,
+    harnessesQuery,
+    active: activityEnabled,
+  });
+  const keepsUnavailablePick = sandboxRunTarget !== null || pickInstall.held;
   // Before the catalog push below: a stage's push reads these to keep the pick
   // on screen. Read here, not in render: a restore marks its stage after
   // writing it, and the mark lives outside React. Only a composer on screen
@@ -378,13 +392,20 @@ export function useComposerToolbarStore(
   useEffect(() => {
     store.setState({
       sandboxRunTarget,
+      pickDownloading: pickInstall.downloading,
       stageKeepsShownPick:
         paneVisible &&
         sandboxRunTarget === "staged" &&
         stagedSurfaceKey !== null &&
         !returnedSandboxRestoredOn(stagedSurfaceKey),
     });
-  }, [paneVisible, store, sandboxRunTarget, stagedSurfaceKey]);
+  }, [
+    paneVisible,
+    pickInstall.downloading,
+    store,
+    sandboxRunTarget,
+    stagedSurfaceKey,
+  ]);
   useEffect(() => {
     store.getState().setCatalog({
       hostId,
@@ -467,6 +488,121 @@ export function useComposerToolbarStore(
   );
 
   return store;
+}
+
+/** What a composer has seen of the installs on one host. */
+interface InstallsSeen {
+  /** The agents that cannot run there until their install ends. */
+  readonly blocked: ReadonlySet<ProviderId>;
+  /** The agents whose install has ended, until a newer harness list answers. */
+  readonly ended: ReadonlySet<ProviderId>;
+}
+
+const NO_INSTALLS_SEEN: InstallsSeen = {
+  blocked: new Set(),
+  ended: new Set(),
+};
+
+/** `seen` after the host's providers list says that `blocked` cannot run. */
+function installsSeen(
+  seen: InstallsSeen,
+  blocked: ReadonlySet<ProviderId>,
+): InstallsSeen {
+  if (
+    blocked.size === seen.blocked.size &&
+    [...blocked].every((harnessId) => seen.blocked.has(harnessId))
+  )
+    return seen;
+  const ended = new Set(
+    [...seen.ended, ...seen.blocked].filter(
+      (harnessId) => !blocked.has(harnessId),
+    ),
+  );
+  return { blocked, ended };
+}
+
+/**
+ * The install of the agent the person picked: `downloading` while it downloads
+ * on this host with nothing else to run it, and `held` from then until the
+ * harness list knows that it ended. The host lists such an agent as
+ * unavailable until it is installed, and the pack gate holds Send meanwhile,
+ * so a held pick is kept rather than swapped for whichever agent is ready
+ * first.
+ *
+ * A failed install holds nothing, whatever its `retryAtMs`: that is when the
+ * host will accept another attempt, not when it makes one, which can be hours
+ * later. The pick is swapped until a new download holds it again.
+ *
+ * An install ends on the providers list, while the swap reads the harness
+ * list, which is re-read on its own slower clock. So which agents' installs
+ * ended is kept for each host, and such an agent is held for as long as it is
+ * the pick, until a harness list read begun after that answers: one already
+ * under way can still say that the agent cannot run. Any other pick is not
+ * held by it.
+ */
+function usePickedAgentInstall(input: {
+  readonly store: ComposerToolbarStore;
+  readonly hostId: string | null;
+  readonly list: ProvidersListResponse | undefined;
+  readonly harnessesQuery: Pick<
+    SingleHostQueryResult<unknown>,
+    "entryHash" | "refetch"
+  >;
+  readonly active: boolean;
+}): { readonly downloading: boolean; readonly held: boolean } {
+  const { store, hostId, list, active } = input;
+  const { entryHash, refetch } = input.harnessesQuery;
+  const queryClient = use(QueryClientContext);
+  const pickedHarnessId = useStore(store, (s) => s.values.selection.harnessId);
+  const opencodeLine = useChatOpencodeLine();
+  const blocking = useMemo(
+    () =>
+      new Map(
+        [
+          ...providerPackPreparingByHarnessId(
+            list?.providers ?? [],
+            opencodeLine,
+          ),
+        ].filter(([, preparing]) => providerPackBlocksExecution(preparing)),
+      ),
+    [list, opencodeLine],
+  );
+  const [seenByHost, setSeenByHost] = useState<
+    ReadonlyMap<string | null, InstallsSeen>
+  >(() => new Map());
+  const stored = seenByHost.get(hostId) ?? NO_INSTALLS_SEEN;
+  // A list not read yet says nothing of any install.
+  const seen =
+    list === undefined
+      ? stored
+      : installsSeen(stored, new Set(blocking.keys()));
+  if (seen !== stored) setSeenByHost(new Map(seenByHost).set(hostId, seen));
+  useEffect(() => {
+    if (seen.ended.size === 0 || queryClient === undefined) return;
+    return onReadAfterNow({
+      queryClient,
+      queryHash: entryHash,
+      onAnswer: () =>
+        setSeenByHost((latest) =>
+          latest.get(hostId) === seen
+            ? new Map(latest).set(hostId, { ...seen, ended: new Set() })
+            : latest,
+        ),
+    });
+  }, [seen, queryClient, hostId, entryHash]);
+  // The list is read at once only while the pick waits for it. Other agents
+  // wait for the next read that something else starts.
+  const pickEnded = seen.ended.has(pickedHarnessId);
+  useEffect(() => {
+    if (!pickEnded || !active || queryClient === undefined) return;
+    return readNow({
+      queryClient,
+      queryHash: entryHash,
+      refetch: () => void refetch(),
+    });
+  }, [seen, pickEnded, active, queryClient, entryHash, refetch]);
+  const downloading = blocking.get(pickedHarnessId)?.kind === "downloading";
+  return { downloading, held: downloading || pickEnded };
 }
 
 /**

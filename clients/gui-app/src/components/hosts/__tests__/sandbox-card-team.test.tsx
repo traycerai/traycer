@@ -138,6 +138,13 @@ vi.mock("@/hooks/home-focus/use-focus-model", async () => {
     await import("@/lib/home-focus/build-focus-model");
   return { useFocusModel: () => EMPTY_FOCUS_MODEL };
 });
+// The sandbox's own host answers this one; `useSandboxSettingsStatus` has its own tests.
+vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
+  useSandboxSettingsStatus: () => ({ data: undefined }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-cost-query", () => ({
+  useSandboxCost: () => ({ data: undefined, isLoading: false }),
+}));
 vi.mock("@/hooks/sandboxes/use-sandbox-runway-warning", () => ({
   useSandboxRunwayWarning: () => ({ kind: "none" }),
 }));
@@ -163,7 +170,7 @@ import type { HostScopeSandbox } from "@/components/settings/host-scope/host-sco
 import { buildAutomationHostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 
 /**
- * A TEAM sandbox's card names who created it and
+ * A TEAM sandbox's card names who started it and
  * whose bundle the running wake is on, has no personal cost view, says its
  * pod's room for shells, always asks for its name before a destroy, and asks
  * before a Resume or Start bills the person pressing it.
@@ -260,57 +267,45 @@ afterEach(() => {
 });
 
 describe("team creator and billing identity", () => {
-  it("names the creator on a team card without a wake payer row", () => {
-    renderCard(
-      sandboxOf("awake", false, {
-        createdBy: { userId: VIEWER, displayName: "Vera Viewer" },
-        wakePayer: { userId: VIEWER, displayName: "Vera Viewer" },
-      }),
-      true,
-    );
-    expect(text("sandbox-card-creator")).toBe("you");
-    expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
-  });
+  it.each([
+    ["awake", { userId: VIEWER, displayName: "Vera Viewer" }, "You"],
+    [
+      "awake",
+      { userId: "user-ada", displayName: "Ada Lovelace" },
+      "Ada Lovelace",
+    ],
+    ["suspended", { userId: "user-ada", displayName: null }, "A member"],
+  ] as const)(
+    "names who started a %s team sandbox, with no wake payer row (%o)",
+    (state, createdBy, name) => {
+      renderCard(
+        sandboxOf(state, false, { createdBy, wakePayer: createdBy }),
+        true,
+      );
+      expect(text("sandbox-card-started-by")).toBe(name);
+      expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
+    },
+  );
 
-  it("names another creator by their display name without a wake payer row", () => {
+  it("says You started a personal sandbox, and shows no wake payer row", () => {
     renderCard(
-      sandboxOf("awake", false, {
-        createdBy: { userId: "user-ada", displayName: "Ada Lovelace" },
-        wakePayer: { userId: "user-grace", displayName: "Grace Hopper" },
-      }),
-      true,
-    );
-    expect(text("sandbox-card-creator")).toBe("Ada Lovelace");
-    expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
-  });
-
-  it("shows the creator but no payer line while the team sandbox is asleep", () => {
-    renderCard(
-      sandboxOf("suspended", false, {
-        createdBy: { userId: "user-ada", displayName: "Ada Lovelace" },
-        wakePayer: { userId: "user-ada", displayName: "Ada Lovelace" },
-      }),
-      true,
-    );
-    expect(text("sandbox-card-creator")).toBe("Ada Lovelace");
-    expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
-  });
-
-  it("shows neither line on a personal card, whatever the summary says", () => {
-    renderCard(
-      sandboxOf("awake", false, {
-        createdBy: { userId: VIEWER, displayName: "Vera Viewer" },
-        wakePayer: { userId: VIEWER, displayName: "Vera Viewer" },
-      }),
+      {
+        ...sandboxOf("awake", false, {
+          createdBy: null,
+          environmentId: "env_personal",
+          wakePayer: { userId: VIEWER, displayName: "Vera Viewer" },
+        }),
+        ownerKind: "user",
+      },
       false,
     );
-    expect(screen.queryByTestId("sandbox-card-creator")).toBeNull();
+    expect(text("sandbox-card-started-by")).toBe("You");
     expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
   });
 
-  it("shows no creator line on a team card whose summary names none", () => {
+  it("names nobody on a team card whose summary names none", () => {
     renderCard(sandboxOf("awake", false, { createdBy: null }), true);
-    expect(screen.queryByTestId("sandbox-card-creator")).toBeNull();
+    expect(screen.queryByTestId("sandbox-card-started-by")).toBeNull();
   });
 
   it("names the team's credits and removal date in the header notice", () => {
@@ -805,6 +800,27 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
     await waitFor(() => {
       expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("shows no failed Destroy and no Retry while the sandbox is resuming, where Destroy is not offered", async () => {
+    mocks.binding?.auth.destroySandbox.mockResolvedValue(
+      refusal(502, "provider_failed"),
+    );
+    const ordinary = { environmentId: ENV };
+    const header = renderHeader(sandboxOf("awake", false, ordinary), null);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for Host name" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    await screen.findByTestId("confirm-destructive-dialog");
+    typeName(NAME);
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await screen.findByRole("button", { name: "Retry" });
+
+    header.show(sandboxOf("resuming", false, ordinary));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("asks a pod's first Stop press in the Stop dialog", async () => {

@@ -22,6 +22,9 @@ interface WorktreesSettingsViewStoreState {
   readonly searchText: string;
   readonly sortMode: WorktreeSortMode;
   readonly tierFilters: readonly WorktreeTier[];
+  /** Show only worktrees inactive for at least this many days; `null` = any. */
+  readonly inactiveDays: number | null;
+  readonly setInactiveDays: (inactiveDays: number | null) => void;
   readonly setSearchText: (searchText: string) => void;
   readonly setSortMode: (sortMode: WorktreeSortMode) => void;
   readonly toggleTierFilter: (tier: WorktreeTier) => void;
@@ -31,6 +34,9 @@ interface WorktreesSettingsViewStoreState {
 export const DEFAULT_WORKTREE_SORT_MODE: WorktreeSortMode = "newest";
 export const EMPTY_WORKTREE_TIER_FILTERS: readonly WorktreeTier[] =
   Object.freeze([]);
+
+/** What the inactivity filter accepts, in whole days. */
+export const WORKTREE_INACTIVE_DAYS_BOUNDS = { minDays: 1, maxDays: 365 };
 
 const WORKTREES_SETTINGS_VIEW_PERSIST_KEY = persistKey(
   STORE_KEYS.worktreesSettingsView,
@@ -77,6 +83,19 @@ function persistedTierFilters(
   return restored.length === 0 ? EMPTY_WORKTREE_TIER_FILTERS : restored;
 }
 
+function persistedInactiveDays(persistedState: unknown): number | null {
+  if (typeof persistedState !== "object" || persistedState === null)
+    return null;
+  const days =
+    "inactiveDays" in persistedState ? persistedState.inactiveDays : null;
+  return typeof days === "number" &&
+    Number.isInteger(days) &&
+    days >= WORKTREE_INACTIVE_DAYS_BOUNDS.minDays &&
+    days <= WORKTREE_INACTIVE_DAYS_BOUNDS.maxDays
+    ? days
+    : null;
+}
+
 export const useWorktreesSettingsViewStore =
   create<WorktreesSettingsViewStoreState>()(
     persistRouted(
@@ -84,6 +103,11 @@ export const useWorktreesSettingsViewStore =
         searchText: "",
         sortMode: DEFAULT_WORKTREE_SORT_MODE,
         tierFilters: EMPTY_WORKTREE_TIER_FILTERS,
+        inactiveDays: null,
+        setInactiveDays: (inactiveDays) => {
+          if (get().inactiveDays === inactiveDays) return;
+          set({ inactiveDays });
+        },
         setSearchText: (searchText) => {
           if (get().searchText === searchText) return;
           set({ searchText });
@@ -125,11 +149,13 @@ export const useWorktreesSettingsViewStore =
           searchText: persistedSearchText(persistedState),
           sortMode: persistedSortMode(persistedState),
           tierFilters: persistedTierFilters(persistedState),
+          inactiveDays: persistedInactiveDays(persistedState),
         }),
         partialize: (state) => ({
           searchText: state.searchText,
           sortMode: state.sortMode,
           tierFilters: state.tierFilters,
+          inactiveDays: state.inactiveDays,
         }),
       },
     ),

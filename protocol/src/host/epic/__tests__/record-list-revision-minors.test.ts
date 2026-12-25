@@ -176,7 +176,7 @@ describe("epic.listChatRecords@1.8 publicId", () => {
       minor: 8,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(15);
+    expect(line.latestMinor).toBe(16);
     expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
     expect(line.versions[8]?.contract).toBe(epicListChatRecordsV18);
     expect(line.versions[8]?.upgradeFromPreviousVersion).toBe(
@@ -236,7 +236,7 @@ describe("epic.listChatRecords@1.12 external thread metadata", () => {
       major: 1,
       minor: 12,
     });
-    expect(line.latestMinor).toBe(15);
+    expect(line.latestMinor).toBe(16);
     expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
     expect(line.versions[12]?.contract).toBe(epicListChatRecordsV112);
     expect(line.versions[12]?.upgradeFromPreviousVersion).toBe(
@@ -349,7 +349,7 @@ describe("host.chatRecords.subscribe@1.7 publicId", () => {
     expect(Object.hasOwn(v16.record, "publicId")).toBe(false);
     expect(v16.record.pendingMove).toBe(true);
     const line = hostStreamRpcRegistry["host.chatRecords.subscribe"][1];
-    expect(line.latestMinor).toBe(14);
+    expect(line.latestMinor).toBe(15);
     expect(line.versions[6]?.contract).toBe(hostChatRecordsSubscribeV16);
     expect(line.versions[7]?.contract).toBe(hostChatRecordsSubscribeV17);
   });

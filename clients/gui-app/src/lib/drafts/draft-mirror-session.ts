@@ -27,6 +27,7 @@ import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lif
 import { subscribeDraftsClear } from "@/lib/persist/preference-storage";
 import {
   draftMirrorWriteIsCurrent,
+  draftMirrorWriteIsOpen,
   draftMirrorWriteSignal,
 } from "./draft-mirror-write-lifetime";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -102,17 +103,22 @@ export interface DraftListing {
    * `applyUpsert` for a caller applying rows one after another: resolves once
    * the row has been read and is waiting to be installed with the rows around
    * it, so the next row need not wait for this one's install. It never
-   * rejects: a failure arrives through `installed`.
+   * rejects: a failure arrives through `installed`. `stillHeld` is asked for
+   * each row, so it does not ask the main process: the listing's own
+   * `stillCurrent` does, once for the rows it installs together.
    */
   queueUpsert(
     document: DraftDocument,
-    stillCurrent: () => boolean,
+    stillHeld: () => boolean,
     sessionOwner: string | null,
   ): Promise<QueuedDraftUpsert>;
   /** Install the rows queued so far, in the order they were queued. */
   install(): void;
-  /** The IDs that can be acknowledged together after all installs settled. */
-  allowedSyncIds?(ids: string[]): ReadonlySet<string> | null;
+  /**
+   * Whether each of these can be acknowledged, asked together after all
+   * installs settled. One that is missing has to be asked for on its own.
+   */
+  allowedSyncs?(ids: string[]): ReadonlyMap<string, boolean>;
   /** `DraftMirrorSink.rememberSynced` for each of `syncs`, in order. */
   rememberSynced(syncs: ReadonlyArray<DraftSync>): void;
 }
@@ -151,7 +157,13 @@ export interface DraftMirrorSink {
     sessionOwner: string | null,
     storeId: string | null,
   ): Promise<boolean | void>;
-  openListing(storeId: string | null): DraftListing;
+  openListing(input: {
+    readonly storeId: string | null;
+    readonly draftIds: ReadonlyArray<string>;
+    readonly stillCurrent: () => boolean;
+  }): DraftListing;
+  /** Write what the draft's editor still holds, so that `isDirty` counts it. */
+  flushEdit(draftId: string): void;
   /** `hostId` is the host whose stream or listing delivered the tombstone. */
   applyDelete(draftId: string, revision: number, hostId: string): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
@@ -518,8 +530,19 @@ export class DraftMirrorSession {
     this.onStopped?.();
   }
 
+  /**
+   * Runs at each edit, so it reads only what this window holds: on the desktop
+   * `writeIsRetired` blocks on the main process. The save asks that itself.
+   * A held delete receipt counts here: it can settle before the save, which
+   * would then put the deleted draft back.
+   */
   noteDirty(draftId: string): void {
-    if (this.isAbandoned() || this.writeIsRetired(draftId)) return;
+    if (
+      this.isAbandoned() ||
+      this.retiredDraftIds.has(draftId) ||
+      this.sink.composerReceipt?.(draftId)
+    )
+      return;
     this.schedule(draftId);
   }
 
@@ -549,7 +572,10 @@ export class DraftMirrorSession {
     // that sentinel from a client with nothing pending (the host half is being
     // made a no-op too; both sides stay defensive).
     if (!draftMirrorWriteIsCurrent(signal) || ids.length === 0) return;
-    const saved = ids.filter((id) => pendingPhoneDraftWrite(id) === null);
+    // Asked after the save: a draft can be sent while its images upload.
+    const saved = ids.filter(
+      (id) => pendingPhoneDraftWrite(id) === null && !this.writeIsRetired(id),
+    );
     if (saved.length) this.sendFlushFrame(saved, signal);
   }
 
@@ -1051,10 +1077,11 @@ export class DraftMirrorSession {
     const bootOwner = this.sessionOwner;
     // A sibling can Clear without changing the signed-in account. Keep the
     // original grant through list, blob reads, installation and acknowledgement.
-    const stillCurrent = () =>
+    const stillHeld = () =>
       generation === this.bootGeneration &&
       this.sessionOwner === bootOwner &&
-      this.isCurrentWrite(signal);
+      this.isOpenWrite(signal);
+    const stillCurrent = () => stillHeld() && draftMirrorWriteIsCurrent(signal);
     if (!stillCurrent()) return;
     try {
       const snapshot = await this.openSnapshot(stillCurrent);
@@ -1064,7 +1091,7 @@ export class DraftMirrorSession {
       if (
         !(await this.applyListedRows(
           listed.drafts,
-          stillCurrent,
+          { stillHeld, stillCurrent },
           bootOwner,
           listedIds,
         ))
@@ -1253,6 +1280,7 @@ export class DraftMirrorSession {
     // window's to apply. `closed` cannot answer it - the close is on its way.
     const signal = draftMirrorWriteSignal();
     if (!this.isCurrentWrite(signal)) return;
+    if (frame.kind === "delete") this.flushEditBeforeDelete(frame.draftId);
     const localDirty = this.sink.isDirty(frame.draftId);
     const held = this.held.get(frame.draftId) ?? { kind: "absent" };
     const applies = clientDraftSubscribeFrameApplies({
@@ -1280,10 +1308,23 @@ export class DraftMirrorSession {
     { draftId, revision }: DraftListTombstone,
     storeSeq: number,
   ): void {
+    this.flushEditBeforeDelete(draftId);
     this.held.set(draftId, { kind: "tombstone", revision, storeSeq });
     if (this.sink.isDirty(draftId)) return;
     this.sink.applyDelete(draftId, revision, this.hostId);
     this.sink.rememberSynced(draftId, revision, Number.POSITIVE_INFINITY, null);
+  }
+
+  /** A full storage fails the flush. The delete still runs its dirty check. */
+  private flushEditBeforeDelete(draftId: string): void {
+    try {
+      this.sink.flushEdit(draftId);
+    } catch (error) {
+      appLogger.warn("[draft-mirror] flush before delete failed", {
+        draftId,
+        error: describeLogError(error),
+      });
+    }
   }
 
   private schedule(draftId: string): void {
@@ -1318,17 +1359,17 @@ export class DraftMirrorSession {
   /** The acknowledgement an applied host document earns, if any. */
   private incomingSync(
     document: DraftDocument,
-    allowed: ReadonlySet<string> | null,
+    allowed: ReadonlyMap<string, boolean> | null,
   ): DraftSync | null {
     const held = this.held.get(document.draftId);
+    const admitted = allowed?.get(document.draftId);
     // Awaiting images can admit a newer frame or local edit. An old apply
     // must neither lower the frontier nor acknowledge those unsent edits.
     if (
       this.isAbandoned() ||
-      (allowed === null
+      (admitted === undefined
         ? this.writeIsRetired(document.draftId)
-        : this.retiredDraftIds.has(document.draftId) ||
-          !allowed.has(document.draftId)) ||
+        : this.retiredDraftIds.has(document.draftId) || !admitted) ||
       held?.kind !== "row" ||
       held.revision !== document.revision ||
       this.sink.isDirty(document.draftId)
@@ -1625,8 +1666,13 @@ export class DraftMirrorSession {
       );
   }
   private isCurrentWrite(signal: AbortSignal): boolean {
+    return this.isOpenWrite(signal) && draftMirrorWriteIsCurrent(signal);
+  }
+
+  /** `isCurrentWrite` without asking the main process. */
+  private isOpenWrite(signal: AbortSignal): boolean {
     return (
-      draftMirrorWriteIsCurrent(signal) &&
+      draftMirrorWriteIsOpen(signal) &&
       !this.isAbandoned() &&
       !this.sessionOwnerChanged()
     );
@@ -1764,14 +1810,28 @@ export class DraftMirrorSession {
    * once its install has landed - the install tells a newer revision from an
    * echo of the one it holds, and an acknowledgement ahead of it would erase
    * the difference - and only while this bootstrap still holds the window.
+   *
+   * Each question to the main process stops the window until it is answered,
+   * so none is asked per row: `stillHeld` is what the window knows by itself,
+   * and the listing asks for the rows it installs together.
    */
   private async applyListedRows(
     drafts: ReadonlyArray<DraftDocument>,
-    stillCurrent: () => boolean,
+    {
+      stillHeld,
+      stillCurrent,
+    }: {
+      readonly stillHeld: () => boolean;
+      readonly stillCurrent: () => boolean;
+    },
     bootOwner: string | null,
     listedIds: Set<string>,
   ): Promise<boolean> {
-    const listing = this.sink.openListing(this.listedStoreId);
+    const listing = this.sink.openListing({
+      storeId: this.listedStoreId,
+      draftIds: drafts.map((document) => document.draftId),
+      stillCurrent,
+    });
     const queued: Array<{
       readonly document: DraftDocument;
       readonly landed: Promise<boolean>;
@@ -1793,7 +1853,7 @@ export class DraftMirrorSession {
         if (failure.first !== null) break;
         const { installed } = await listing.queueUpsert(
           document,
-          () => stillCurrent() && this.held.get(document.draftId) === row,
+          () => stillHeld() && this.held.get(document.draftId) === row,
           bootOwner,
         );
         queued.push({
@@ -1810,7 +1870,7 @@ export class DraftMirrorSession {
             },
           ),
         });
-        if (!stillCurrent()) return false;
+        if (!stillHeld()) return false;
       }
     } finally {
       listing.install();
@@ -1819,7 +1879,7 @@ export class DraftMirrorSession {
     const landed = await Promise.all(queued.map((row) => row.landed));
     if (stillCurrent()) {
       const allowed =
-        listing.allowedSyncIds?.(
+        listing.allowedSyncs?.(
           queued.flatMap(({ document }, i) =>
             landed[i] ? [document.draftId] : [],
           ),

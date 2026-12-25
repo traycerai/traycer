@@ -241,12 +241,12 @@ describe("epic projector render-count regressions", () => {
   });
 });
 
-it("retains each artifact census across two stores with no chats", async () => {
-  const first = newSession("census-artifacts-a");
-  const second = newSession("census-artifacts-b");
+it("shares one census across two stores with no chats", async () => {
+  const first = newSession("census-empty-a");
+  const second = newSession("census-empty-b");
   try {
     const idA = addSpec(first);
-    const idB = addSpec(second);
+    addSpec(second);
     await first.handle.flush();
     await second.handle.flush();
 
@@ -257,9 +257,8 @@ it("retains each artifact census across two stores with no chats", async () => {
     expect(stateA.chats.allIds).toBe(EMPTY_CHATS_SLICE.allIds);
     expect(stateB.chats.allIds).toBe(stateA.chats.allIds);
     const before = taskChatCensus(stateA);
-    expect(taskChatCensus(stateB).artifactIds).toEqual(new Set([idB]));
+    expect(taskChatCensus(stateB)).toBe(before);
     const after = taskChatCensus(stateA);
-    expect(after.artifactIds).toEqual(new Set([idA]));
 
     const viewA = renderHook(() => useStore(storeA, taskChatCensus));
     const mountedA = viewA.result.current;

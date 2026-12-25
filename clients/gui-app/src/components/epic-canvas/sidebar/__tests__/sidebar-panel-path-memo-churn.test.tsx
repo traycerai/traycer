@@ -65,7 +65,6 @@ import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAncestorIds } from "@/lib/epic-selectors";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   answeringWorkspaceContext,
   createLaneSessionDriver,
@@ -213,7 +212,6 @@ describe("a memoized sidebar row, through the panel", () => {
   const opened: OpenedStoreForTest[] = [];
 
   afterEach(() => {
-    useLeftPanelStore.setState({ artifactFilterByEpicId: {} });
     for (const handle of opened.splice(0)) handle.dispose();
     cleanup();
     rowRenders.clear();
@@ -374,76 +372,63 @@ describe("a memoized sidebar row, through the panel", () => {
     });
   });
 
-  it.each([
-    ["no filter is on", false],
-    ["a kind filter is on", true],
-  ] as const)(
-    "holds even the BURSTED rows still when only `updatedAt` moves and %s",
-    async (_label, filtered) => {
-      // The field's write is a BODY append: it stamps `updatedAt` and changes
-      // nothing the row displays. A rename cannot express that - the row
-      // renders the title, so a rename must re-render it - so this upserts each
-      // row again with the same title and an `updatedAt` that has moved.
-      //
-      // The row's render inputs are `type` and `title`, both unchanged here, and
-      // the unread marker answers with a VARIANT rather than a timestamp - so a
-      // stamp that does not flip the variant is invisible to the row. Before this
-      // fix the row read the whole `TreeNode`, which carries `updatedAt`, and so
-      // re-rendered on every stamp along with its unmemoized chrome subtree.
-      //
-      // With a filter on, the panel's visible-id set is rebuilt on every write to
-      // the task; it must hand back the same set while its members are the same.
-      if (filtered) {
-        useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "spec");
-      }
-      const session = await sessionFor(FIELD_ROW_IDS);
-      const handle = session.handle;
-      renderPanelOf(session);
-      const before = new Map(rowRenders);
-      expect(before.size).toBe(FIELD_ROW_IDS.length);
-      // The twelve at the head of the recency order, stamped so that they keep
-      // it: a row's place is part of what it draws, so a stamp that reordered
-      // the list would re-render the rows that moved, which is not this claim.
-      // Every row is listed at `updatedAt` 1000, so the stamps sit above it and
-      // fall from the first stamped row to the last.
-      const rootsBefore = handle.store.getState().tree.rootIds;
-      const stampedIds = rootsBefore.slice(0, FIELD_BUMPED_IDS.length);
-      const stamps = stampedIds.map(
-        (_unused, index) => 2000 + stampedIds.length - index,
-      );
-      const titlesBefore = stampedIds.map(
-        (id) => handle.store.getState().tree.nodeById[id].title,
-      );
+  it("holds every row still when only updatedAt changes", async () => {
+    // The field's write is a BODY append: it stamps `updatedAt` and changes
+    // nothing the row displays. A rename cannot express that - the row
+    // renders the title, so a rename must re-render it - so this upserts each
+    // row again with the same title and an `updatedAt` that has moved.
+    //
+    // The row's render inputs are `type` and `title`, both unchanged here, and
+    // the unread marker answers with a VARIANT rather than a timestamp - so a
+    // stamp that does not flip the variant is invisible to the row. Before this
+    // fix the row read the whole `TreeNode`, which carries `updatedAt`, and so
+    // re-rendered on every stamp along with its unmemoized chrome subtree.
+    //
+    const session = await sessionFor(FIELD_ROW_IDS);
+    const handle = session.handle;
+    renderPanelOf(session);
+    const before = new Map(rowRenders);
+    expect(before.size).toBe(FIELD_ROW_IDS.length);
+    // The twelve at the head of the recency order, stamped so that they keep
+    // it: a row's place is part of what it draws, so a stamp that reordered
+    // the list would re-render the rows that moved, which is not this claim.
+    // Every row is listed at `updatedAt` 1000, so the stamps sit above it and
+    // fall from the first stamped row to the last.
+    const rootsBefore = handle.store.getState().tree.rootIds;
+    const stampedIds = rootsBefore.slice(0, FIELD_BUMPED_IDS.length);
+    const stamps = stampedIds.map(
+      (_unused, index) => 2000 + stampedIds.length - index,
+    );
+    const titlesBefore = stampedIds.map(
+      (id) => handle.store.getState().tree.nodeById[id].title,
+    );
 
-      await upsertRows(
-        session,
-        stampedIds.map((id, index) => ({
-          id,
-          title: titlesBefore[index],
-          parentId: null,
-          updatedAt: stamps[index],
-        })),
-      );
+    await upsertRows(
+      session,
+      stampedIds.map((id, index) => ({
+        id,
+        title: titlesBefore[index],
+        parentId: null,
+        updatedAt: stamps[index],
+      })),
+    );
 
-      // Non-vacuity: the stamps really landed in the projection, and really left
-      // the titles alone. Without this the case could pass by doing nothing.
-      const nodesAfter = handle.store.getState().tree.nodeById;
-      expect(stampedIds.map((id) => nodesAfter[id].title)).toEqual(
-        titlesBefore,
-      );
-      expect(stampedIds.map((id) => nodesAfter[id].updatedAt)).toEqual(stamps);
-      expect(handle.store.getState().tree.rootIds).toEqual(rootsBefore);
+    // Non-vacuity: the stamps really landed in the projection, and really left
+    // the titles alone. Without this the case could pass by doing nothing.
+    const nodesAfter = handle.store.getState().tree.nodeById;
+    expect(stampedIds.map((id) => nodesAfter[id].title)).toEqual(titlesBefore);
+    expect(stampedIds.map((id) => nodesAfter[id].updatedAt)).toEqual(stamps);
+    expect(handle.store.getState().tree.rootIds).toEqual(rootsBefore);
 
-      // THE PIN: no row re-renders at all - not the 28 bystanders, and not the
-      // 12 whose own timestamps moved.
-      const rerendered = FIELD_ROW_IDS.filter(
-        (id) => (rowRenders.get(id) ?? 0) !== (before.get(id) ?? 0),
-      );
-      expect({ rowsThatRerendered: rerendered.length }).toEqual({
-        rowsThatRerendered: 0,
-      });
-    },
-  );
+    // THE PIN: no row re-renders at all - not the 28 bystanders, and not the
+    // 12 whose own timestamps moved.
+    const rerendered = FIELD_ROW_IDS.filter(
+      (id) => (rowRenders.get(id) ?? 0) !== (before.get(id) ?? 0),
+    );
+    expect({ rowsThatRerendered: rerendered.length }).toEqual({
+      rowsThatRerendered: 0,
+    });
+  });
 
   it("still re-renders the row whose OWN record changed", async () => {
     // The counterpart. A fix that froze the panel's props wholesale would pass

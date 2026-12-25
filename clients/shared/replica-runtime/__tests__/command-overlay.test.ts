@@ -832,4 +832,66 @@ describe("createCommandQueue", () => {
     expect(queue.list()[0]?.state).toBe("superseded");
     expect(onResolved).toHaveBeenCalledTimes(2);
   });
+
+  it("settles a batch together: one publish, an onResolved each, and the next-in-line is never sent", async () => {
+    const sent: string[] = [];
+    const onResolved = vi.fn();
+    const heard: string[][] = [];
+    const queue = makeQueue({
+      ...DEFAULT_QUEUE_OPTIONS,
+      onResolved,
+      // The head's outcome is lost, so nothing holds the queue's send slot.
+      classifyFailure: () => ({ kind: "unknown-outcome", reason: "dropped" }),
+      send: (command) => {
+        sent.push(command.commandId);
+        return sent.length === 1
+          ? Promise.reject(new Error("dropped"))
+          : new Promise<CommandResolution>(() => undefined);
+      },
+    });
+    const head = queue.enqueue({
+      intent: { value: "head" },
+      expectedEntityVersion: null,
+    });
+    const next = queue.enqueue({
+      intent: { value: "next" },
+      expectedEntityVersion: null,
+    });
+    const last = queue.enqueue({
+      intent: { value: "last" },
+      expectedEntityVersion: null,
+    });
+    if (head === null || next === null || last === null) {
+      throw new Error("expected commands");
+    }
+    await settleQueueMicrotasks();
+    expect(sent).toEqual([head.commandId]);
+    queue.subscribe(() => {
+      heard.push(queue.list().map((record) => record.state));
+    });
+    const superseded: CommandResolution = {
+      kind: "superseded",
+      observedAtMs: 456,
+      via: "authoritative-projection",
+    };
+
+    queue.resolveAll([
+      { commandId: head.commandId, resolution: superseded },
+      { commandId: next.commandId, resolution: superseded },
+    ]);
+    await settleQueueMicrotasks();
+
+    // Listeners hear both settled at once, never the head alone.
+    expect(heard[0]).toEqual(["superseded", "superseded", "pending"]);
+    expect(onResolved.mock.calls.map(([record]) => record.commandId)).toEqual([
+      head.commandId,
+      next.commandId,
+    ]);
+    expect(sent).toEqual([head.commandId, last.commandId]);
+    expect(queue.list().map((record) => record.state)).toEqual([
+      "superseded",
+      "superseded",
+      "pending",
+    ]);
+  });
 });

@@ -105,6 +105,7 @@ export const RunnerHostInvoke = {
   listSandboxSetupBuilds: "runnerHost:sandboxes:setup:builds",
   readSandboxSetupBuildLog: "runnerHost:sandboxes:setup:log",
   rebuildSandboxSetup: "runnerHost:sandboxes:setup:rebuild",
+  cancelSandboxSetupBuild: "runnerHost:sandboxes:setup:cancel",
   useSandboxSetupBuild: "runnerHost:sandboxes:setup:use",
   listSandboxes: "runnerHost:sandboxes:list",
   // The environment directory (`/api/environments`), same reason.
@@ -745,6 +746,7 @@ export const RunnerHostSync = {
   connectorReturnOwners: "runnerHost:sync:connectorReturnOwners",
   takeConnectorReturn: "runnerHost:sync:takeConnectorReturn",
   windowId: "runnerHost:sync:windowId",
+  initialRoute: "runnerHost:sync:initialRoute",
   sentryRendererDsn: "runnerHost:sync:sentryRendererDsn",
   // The attach generation for this preload load, allocated ENGINE-side (the
   // same pattern that serves `windowId`). No preload-local counter exists, so

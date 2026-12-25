@@ -1824,14 +1824,15 @@ interface ReaderAnchorLine {
   readonly viewportTop: number;
 }
 
-/** The block at the reading line inside a row, found down through the row's
- *  content as the edge mark is (`edgeChild`), and that point's place. */
-function readerAnchorReadingAt(
-  row: ChatTimelineReaderAnchorRow,
+/** A row of a bot's conversation: its day heading, then what it says. */
+const COURIER_ROW_SELECTOR = "[data-courier-row-box] > [data-row-key]";
+
+/** The element at the reading line, or right below it, down through the row's
+ *  content; null for a row with none. */
+function elementAtReadingLine(
   rowElement: Element,
-  rowBox: DOMRect,
-  { readingY, viewportTop }: ReaderAnchorLine,
-): ChatTimelineReaderAnchorReading {
+  readingY: number,
+): Element | null {
   let element: Element | null = null;
   let parent: Element = rowElement;
   for (;;) {
@@ -1841,6 +1842,21 @@ function readerAnchorReadingAt(
     if (next.below) break;
     parent = next.element;
   }
+  if (!element?.matches(COURIER_ROW_SELECTOR)) return element;
+  // The line is in the space under the message. The row's own top is its day
+  // heading's, which goes once earlier messages load: hold the message.
+  return edgeChild(element, Number.NEGATIVE_INFINITY, true)?.element ?? element;
+}
+
+/** The block at the reading line inside a row, found down through the row's
+ *  content as the edge mark is (`edgeChild`), and that point's place. */
+function readerAnchorReadingAt(
+  row: ChatTimelineReaderAnchorRow,
+  rowElement: Element,
+  rowBox: DOMRect,
+  { readingY, viewportTop }: ReaderAnchorLine,
+): ChatTimelineReaderAnchorReading {
+  const element = elementAtReadingLine(rowElement, readingY);
   const pointTop =
     element === null ? readingY : element.getBoundingClientRect().top;
   const ancestor = element?.closest<HTMLElement>("[data-block-id]");

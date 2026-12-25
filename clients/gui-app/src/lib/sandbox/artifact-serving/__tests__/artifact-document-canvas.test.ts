@@ -221,6 +221,38 @@ interface Page {
   readonly observers: ObserverRecord[];
   /** Runs the animation frames the page asked for, once each. */
   readonly flushFrames: () => void;
+  /** The browser records a paint entry. */
+  readonly paint: () => void;
+}
+
+/**
+ * jsdom has no `PerformanceObserver`. This one hands out paint entries as a
+ * browser does: an observer that asks for buffered ones also gets those
+ * recorded before it began, and a disconnected one gets no more.
+ */
+function installPaintObserver(window: DOMWindow): () => void {
+  const observers = new Set<() => void>();
+  let painted = false;
+  Object.defineProperty(window, "PerformanceObserver", {
+    value: class {
+      private readonly deliver: () => void;
+      constructor(callback: (entries: null, observer: unknown) => void) {
+        this.deliver = () => callback(null, this);
+      }
+      observe(options: { type: string; buffered: boolean }): void {
+        if (options.type !== "paint") return;
+        observers.add(this.deliver);
+        if (painted && options.buffered) this.deliver();
+      }
+      disconnect(): void {
+        observers.delete(this.deliver);
+      }
+    },
+  });
+  return () => {
+    painted = true;
+    for (const deliver of [...observers]) deliver();
+  };
 }
 
 interface ObserverRecord {
@@ -254,6 +286,7 @@ function runCanvasPage(markup: string): Page {
       this.record.observed.delete(target);
     }
   };
+  const paint = installPaintObserver(window);
   // The page's frames are driven by the test, not a clock.
   const frames: FrameRequestCallback[] = [];
   window.requestAnimationFrame = (callback) => frames.push(callback);
@@ -290,6 +323,7 @@ function runCanvasPage(markup: string): Page {
     },
     deliverFrom: dispatchFrom,
     observers,
+    paint,
     flushFrames: () => {
       for (const frame of frames.splice(0)) frame(0);
     },
@@ -360,6 +394,78 @@ describe("the canvas bootstrap in a running page", () => {
       new page.window.ErrorEvent("error", { message: "early" }),
     );
     expect(page.canvasPosts()).toEqual([]);
+  });
+
+  const painted = (page: Page) =>
+    page
+      .canvasPosts()
+      .filter((message) => message.method === "traycer/canvas/painted");
+
+  it("reports its first paint once", () => {
+    const page = runCanvasPage(MARKUP);
+    loaded(page);
+    expect(painted(page)).toEqual([]);
+
+    // First paint and first contentful paint are two entries.
+    page.paint();
+    page.paint();
+
+    expect(painted(page)).toEqual([
+      {
+        jsonrpc: "2.0",
+        method: "traycer/canvas/painted",
+        params: { nonce: NONCE },
+      },
+    ]);
+  });
+
+  it("reports a paint that came before it loaded", () => {
+    const page = runCanvasPage(MARKUP);
+    page.paint();
+    expect(painted(page)).toEqual([]);
+
+    loaded(page);
+
+    expect(painted(page)).toHaveLength(1);
+  });
+
+  it("says how far it is scrolled, and scrolls where it is told", () => {
+    const page = runCanvasPage(MARKUP);
+    loaded(page);
+    Object.defineProperty(page.window, "scrollX", { value: 3 });
+    Object.defineProperty(page.window, "scrollY", { value: 240 });
+    const scrolls: unknown[] = [];
+    page.window.scrollTo = (options: unknown) => {
+      scrolls.push(options);
+    };
+
+    page.deliver(request(1, "scroll-position", {}));
+    page.deliver(request(2, "scroll-to", { x: 5, y: 60 }));
+
+    expect(page.canvasPosts()).toEqual([
+      { jsonrpc: "2.0", id: 1, result: { x: 3, y: 240, nonce: NONCE } },
+      { jsonrpc: "2.0", id: 2, result: { nonce: NONCE } },
+    ]);
+    expect(scrolls).toEqual([{ left: 5, top: 60, behavior: "instant" }]);
+  });
+
+  it.each([
+    ["no position", {}],
+    ["half a position", { x: 1 }],
+    ["a number as text", { x: "1", y: 2 }],
+    ["a null coordinate", { x: 1, y: null }],
+  ])("does not scroll to %s", (_label, params) => {
+    const page = runCanvasPage(MARKUP);
+    loaded(page);
+    const scrolls: unknown[] = [];
+    page.window.scrollTo = (options: unknown) => {
+      scrolls.push(options);
+    };
+
+    page.deliver(request(1, "scroll-to", params));
+
+    expect(page.canvasPosts()).toEqual([]);
+    expect(scrolls).toEqual([]);
   });
 
   it("answers set-mode with the nonce once loaded", () => {
@@ -499,6 +605,189 @@ describe("the canvas bootstrap in a running page", () => {
       nonce: NONCE,
     });
     expect(scrolled).toHaveLength(1);
+  });
+
+  describe("a comment's id on a live element", () => {
+    const TWO = `<p>one</p><p data-tid="kept">two</p>`;
+    const stamp = (id: number) =>
+      request(id, "stamp-tid", { marker: 0, tagName: "p", tid: "comment" });
+    const tids = (page: Page) =>
+      Array.from(page.window.document.querySelectorAll("p"), (element) =>
+        element.getAttribute("data-tid"),
+      );
+    const copyFirst = (page: Page) => {
+      const first = page.window.document.querySelector("p");
+      if (first === null) throw new Error("no paragraph");
+      first.after(first.cloneNode(true));
+    };
+
+    it("is refused on an element the page's script has copied", () => {
+      const page = runCanvasPage(TWO);
+      loaded(page);
+      copyFirst(page);
+
+      page.deliver(stamp(1));
+
+      expect(page.canvasPosts()).toEqual([
+        { jsonrpc: "2.0", id: 1, result: { stamped: false, nonce: NONCE } },
+      ]);
+      expect(tids(page)).toEqual([null, null, "kept"]);
+    });
+
+    it("is taken off every element that has it, and no other id", () => {
+      const page = runCanvasPage(TWO);
+      loaded(page);
+      page.deliver(stamp(1));
+      copyFirst(page);
+      expect(tids(page)).toEqual(["comment", "comment", "kept"]);
+
+      page.deliver(request(2, "unstamp-tid", { tid: "comment" }));
+
+      expect(page.canvasPosts().at(-1)).toEqual({
+        jsonrpc: "2.0",
+        id: 2,
+        result: { unstamped: true, nonce: NONCE },
+      });
+      expect(tids(page)).toEqual([null, null, "kept"]);
+    });
+  });
+
+  describe("a saved text on a live element", () => {
+    const BOARD = `<h1>Title</h1><p>Old<b>bold</b></p><p>Last</p>`;
+    const PARAGRAPH = BOARD.indexOf("<p>Old");
+    const ATTRIBUTE = ` data-tid="t1"`;
+    const EDIT = {
+      marker: PARAGRAPH,
+      tid: "t1",
+      index: 0,
+      before: "Old",
+      after: "Longer",
+      // Last place first, each a place in the file before the edit.
+      shifts: [
+        { at: BOARD.indexOf("Old"), delta: "Longer".length - "Old".length },
+        { at: PARAGRAPH + "<p".length, delta: ATTRIBUTE.length },
+      ],
+    };
+
+    function send(markup: string, edit: Record<string, unknown>) {
+      const page = runCanvasPage(markup);
+      loaded(page);
+      const before = page.window.document.body.innerHTML;
+      page.deliver(request(1, "set-text", edit));
+      const elements = Array.from(
+        page.window.document.body.querySelectorAll("*"),
+      );
+      return {
+        result: page.canvasPosts().at(-1)?.result,
+        before,
+        after: page.window.document.body.innerHTML,
+        elements,
+        markers: elements.map((element) => element.getAttribute(STAMP)),
+      };
+    }
+
+    it.each([
+      ["its marker", BOARD, EDIT],
+      [
+        "its id",
+        BOARD.replace("<p>Old", `<p${ATTRIBUTE}>Old`),
+        { ...EDIT, marker: null, shifts: [] },
+      ],
+    ])("changes the text of the element found by %s", (_by, markup, edit) => {
+      const { result, elements } = send(markup, edit);
+
+      expect(result).toMatchObject({ changed: true });
+      expect(elements[1].getAttribute("data-tid")).toBe("t1");
+      expect(elements[1].textContent).toBe("Longerbold");
+    });
+
+    it("moves the markers after each of the two places, as in the saved file", () => {
+      const { markers } = send(BOARD, EDIT);
+      const saved = `<h1>Title</h1><p${ATTRIBUTE}>Longer<b>bold</b></p><p>Last</p>`;
+
+      expect(markers).toEqual(
+        ["<h1", "<p data-tid", "<b>", "<p>Last"].map((tag) =>
+          String(saved.indexOf(tag)),
+        ),
+      );
+    });
+
+    it("changes nothing when the element's text is not the one that was retyped", () => {
+      const { result, before, after } = send(BOARD, {
+        ...EDIT,
+        before: "Other",
+      });
+
+      expect(result).toMatchObject({ changed: false });
+      expect(after).toBe(before);
+    });
+
+    it("leaves no text node behind for an emptied text", () => {
+      const { elements } = send(BOARD, { ...EDIT, after: "" });
+
+      expect(
+        Array.from(elements[1].childNodes, (node) => node.nodeName),
+      ).toEqual(["B"]);
+    });
+
+    describe("put back into an element that was emptied", () => {
+      const SAVED = `<h1>Title</h1><p${ATTRIBUTE}>Old</p><p>Last</p>`;
+      const CONTENT = SAVED.indexOf("Old");
+      const EMPTYING = {
+        marker: null,
+        tid: "t1",
+        index: 0,
+        before: "Old",
+        after: "",
+        shifts: [{ at: CONTENT, delta: -"Old".length }],
+      };
+      const UNDOING = {
+        ...EMPTYING,
+        before: "",
+        after: "Old",
+        shifts: [{ at: CONTENT, delta: "Old".length }],
+      };
+
+      function emptied() {
+        const page = runCanvasPage(SAVED);
+        loaded(page);
+        page.deliver(request(1, "set-text", EMPTYING));
+        const { body } = page.window.document;
+        const [, paragraph, last] = body.querySelectorAll("*");
+        return { page, body, paragraph, last };
+      }
+
+      it("shows the text again and moves the markers after it", () => {
+        const { page, paragraph, last } = emptied();
+        expect(last.getAttribute(STAMP)).toBe(
+          String(SAVED.indexOf("<p>Last") - "Old".length),
+        );
+
+        page.deliver(request(2, "set-text", UNDOING));
+
+        expect(page.canvasPosts().at(-1)?.result).toMatchObject({
+          changed: true,
+        });
+        expect(paragraph.textContent).toBe("Old");
+        expect(last.getAttribute(STAMP)).toBe(String(SAVED.indexOf("<p>Last")));
+      });
+
+      it.each(["theirs", "<b></b>"])(
+        "leaves the element alone once it holds %s",
+        (content) => {
+          const { page, body, paragraph } = emptied();
+          paragraph.innerHTML = content;
+          const before = body.innerHTML;
+
+          page.deliver(request(2, "set-text", UNDOING));
+
+          expect(page.canvasPosts().at(-1)?.result).toMatchObject({
+            changed: false,
+          });
+          expect(body.innerHTML).toBe(before);
+        },
+      );
+    });
   });
 
   describe("describing an element by locator", () => {
@@ -1794,6 +2083,7 @@ describe("startup errors in a real composed document", () => {
           }
         };
         window.requestAnimationFrame = () => 0;
+        installPaintObserver(window);
       },
     });
     const { window } = dom;

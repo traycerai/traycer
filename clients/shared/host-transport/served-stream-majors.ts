@@ -28,6 +28,12 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
  */
 export const CLIENT_SERVED_STREAM_MAJORS: ServedMajorsByMethod = {
   /**
+   * `@1` only until the app reads the artifact index from
+   * `epic.index.subscribe`: `@2` carries no artifact rows, and the app still
+   * builds its artifact tree from `@1`'s.
+   */
+  "epic.state.subscribe": [1],
+  /**
    * `@2` only: this client has no `@1` half. The registry still installs `@1`
    * because the host keeps serving it, so without these an endpoint that
    * offered only `@1` would negotiate it and be sent `@2`'s scope-shaped open

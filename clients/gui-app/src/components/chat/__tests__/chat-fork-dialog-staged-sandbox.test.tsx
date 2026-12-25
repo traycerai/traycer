@@ -1,5 +1,6 @@
 import type { QueryObserverResult } from "@tanstack/react-query";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import type { ProviderManagedInstallState } from "@traycer/protocol/host/provider-schemas";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -67,6 +68,8 @@ const dialogMocks = vi.hoisted(() => ({
   selectHost: null as ((hostId: string) => void) | null,
   /** Whether the forked harness is available on the selected host. */
   harnessAvailable: true,
+  /** The forked harness's pack on the selected host; `null` reports none. */
+  packState: null as ProviderManagedInstallState | null,
   /** What the selected host's model catalog answers: a read that failed has no data. */
   catalog: "loaded" as "loaded" | "failed" | "empty" | "loading",
   /** The model the fork seeds; `""` is no picked model slug. */
@@ -83,7 +86,6 @@ const dialogMocks = vi.hoisted(() => ({
   principal: { kind: "personal" } as
     | { readonly kind: "personal" }
     | { readonly kind: "team"; readonly teamName: string },
-  openProviders: vi.fn<() => void>(),
 }));
 
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
@@ -104,9 +106,6 @@ vi.mock("@/hooks/environment/use-environment-reads", () => ({
     data: { principal: dialogMocks.principal },
     isError: false,
   }),
-}));
-vi.mock("@/hooks/sandboxes/use-open-configuration-providers", () => ({
-  useConfigurationProvidersOpener: () => () => dialogMocks.openProviders,
 }));
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
@@ -230,7 +229,7 @@ vi.mock("@/hooks/host/use-host-query", () => ({
                 skills: null,
                 modelProviders: null,
               },
-              managedInstallState: null,
+              managedInstallState: dialogMocks.packState,
               versionVisibility: null,
               advisory: null,
               profiles: [
@@ -326,6 +325,8 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
       ],
     },
     isPending: false,
+    dataUpdatedAt: 1,
+    refetch: () => Promise.resolve(),
   }),
   useGuiHarnessModelsQueryForClient: () => ({
     // `undefined` is how the toolbar store learns a catalog has not answered:
@@ -360,7 +361,6 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
 
 import {
   installHostDirectoryRows,
-  plainHostEntry,
   resetHostDirectoryRows,
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -568,6 +568,7 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     dialogMocks.stagingSeen.length = 0;
     dialogMocks.selectHost = null;
     dialogMocks.harnessAvailable = true;
+    dialogMocks.packState = null;
     dialogMocks.catalog = "loaded";
     dialogMocks.seedModel = "claude-opus-4-7";
     dialogMocks.authStatus = "authenticated";
@@ -575,7 +576,6 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     dialogMocks.publication = { kind: "unknown" };
     dialogMocks.publicationReads.length = 0;
     dialogMocks.principal = { kind: "personal" };
-    dialogMocks.openProviders.mockReset();
     dialogMocks.blocked.current = false;
     dialogMocks.clientsByHostId.clear();
     dialogMocks.clientsByHostId.set(TAB_HOST_ID, TAB_HOST_CLIENT);
@@ -677,6 +677,38 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
     expect(dialogMocks.publicationReads.some((read) => read.enabled)).toBe(
       false,
     );
+  });
+
+  it("holds Fork while the picked agent downloads on the selected host, and forks once it is installed", () => {
+    dialogMocks.packState = { status: "downloading", percent: 40 };
+    renderDialog();
+    fillTitle();
+    const title = screen.getByRole("textbox", { name: "Fork agent title" });
+
+    expect(forkButton().disabled).toBe(true);
+    expect(
+      screen.getByTestId("chat-fork-agent-not-ready").textContent,
+    ).toContain("Preparing");
+    fireEvent.keyDown(title, { key: "Enter" });
+    expect(dialogMocks.createMutate).not.toHaveBeenCalled();
+
+    dialogMocks.packState = { status: "installed" };
+    fireEvent.change(title, { target: { value: "Installed fork" } });
+
+    expect(screen.queryByTestId("chat-fork-agent-not-ready")).toBeNull();
+    expect(forkButton().disabled).toBe(false);
+    fireEvent.keyDown(title, { key: "Enter" });
+    expect(dialogMocks.createMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves Fork on for a new sandbox though the picked agent is still downloading on the selected host", () => {
+    dialogMocks.publication = { kind: "covered" };
+    dialogMocks.packState = { status: "downloading", percent: 40 };
+    renderStaged(NEW_SANDBOX);
+    fillTitle();
+
+    expect(forkButton().disabled).toBe(false);
+    expect(screen.queryByTestId("chat-fork-agent-not-ready")).toBeNull();
   });
 
   it("drops the stage when the dialog closes", () => {
@@ -1044,80 +1076,6 @@ describe("ChatForkDialog on a New sandbox the chip picked", () => {
         [],
       );
       expect(dialogMocks.onOpenChange).not.toHaveBeenCalled();
-    });
-  });
-
-  describe("on a sandbox host with nothing staged", () => {
-    const SENTENCE = "Claude Code can't run on Sandbox.";
-
-    beforeEach(() => {
-      installHostDirectoryRows([
-        sandboxHostEntry(TAB_HOST_ID, null),
-        plainHostEntry("laptop-host"),
-      ]);
-      dialogMocks.directoryHosts = [
-        directoryEntry(TAB_HOST_ID, "Tab host"),
-        directoryEntry("laptop-host", "Laptop"),
-      ];
-      dialogMocks.clientsByHostId.set(
-        "laptop-host",
-        buildHostClient("laptop-host"),
-      );
-    });
-
-    it("refuses Fork for an agent the sandbox cannot run, choosing a model and with no Providers link, creating, attaching and handing nothing, and keeping the dialog, title and chip", () => {
-      dialogMocks.harnessAvailable = false;
-      renderDialog();
-      fillTitle();
-
-      fireEvent.click(forkButton());
-
-      expect(screen.getByRole("alert").textContent).toContain(SENTENCE);
-      expect(dialogMocks.createMutate).not.toHaveBeenCalled();
-      expect(dialogMocks.attachCalls).toEqual([]);
-      expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toEqual(
-        [],
-      );
-      expect(dialogMocks.onOpenChange).not.toHaveBeenCalled();
-      expect(
-        screen.getByRole<HTMLInputElement>("textbox", {
-          name: "Fork agent title",
-        }).value,
-      ).toBe("Sibling fork");
-      expect(
-        screen.getByRole("button", { name: "Harness picker" }),
-      ).toBeTruthy();
-
-      expect(
-        screen.getByTestId("composer-host-notice-action").textContent,
-      ).toBe("Choose a model");
-      expect(screen.getByRole("alert").textContent).not.toContain("Providers");
-    });
-
-    it("retires the notice when another host is picked", () => {
-      dialogMocks.harnessAvailable = false;
-      renderDialog();
-      fillTitle();
-      fireEvent.click(forkButton());
-      expect(screen.getByRole("alert")).toBeTruthy();
-
-      act(() => {
-        dialogMocks.selectHost?.("laptop-host");
-      });
-
-      expect(screen.queryByRole("alert")).toBeNull();
-    });
-
-    it("forks as always when the agent can run on the sandbox", async () => {
-      renderDialog();
-      fillTitle();
-
-      fireEvent.click(forkButton());
-
-      await waitFor(() => {
-        expect(dialogMocks.createMutate).toHaveBeenCalledTimes(1);
-      });
-      expect(screen.queryByRole("alert")).toBeNull();
     });
   });
 });

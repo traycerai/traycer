@@ -14,6 +14,7 @@ import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { useAuthService } from "@/lib/host";
 import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
+import { answersShown } from "@/lib/query/answers-shown";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
@@ -52,7 +53,9 @@ export function useTeamProfileColor(
           );
           // This page reads the cloud's list; a computer runs from its own copy.
           if (result.kind === "ok" && !pressedSignInEnded(request.pressed))
-            await handOver(request.environmentId);
+            handOver(request.environmentId);
+          if (result.kind === "failed" && result.mayHaveLanded)
+            throw new Error("Couldn't confirm this change was saved.");
           if (
             result.kind === "failed" ||
             (result.kind !== "ok" && pressedSignInEnded(request.pressed))
@@ -61,14 +64,17 @@ export function useTeamProfileColor(
           return result;
         },
       ),
-    onSettled: (_data, _error, request) =>
-      queries.invalidateQueries({
+    onError: (error) => toastSaveFailure(error, error.message),
+    onSettled: async (_data, _error, request) => {
+      await queries.invalidateQueries({
         queryKey: cloudProviderKeyKeys.records(
           viewerId,
           auth.getIdentityGeneration(),
           request.environmentId,
         ),
-      }),
+      });
+      await answersShown();
+    },
   });
   return {
     pending: write.isPending,
@@ -91,8 +97,7 @@ export function useTeamProfileColor(
           onOutcome({ outcome: "forbidden" });
         else onOutcome({ outcome: "conflict", current: null });
         return result.kind === "ok";
-      } catch (error) {
-        toastSaveFailure(error, SAVE_FAILED);
+      } catch {
         return false;
       }
     },

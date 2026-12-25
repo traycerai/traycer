@@ -61,6 +61,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
         var position: Int
         var total: Int?
         var mediaType: String?
+        var representationId: String?
         var requestId: String?
         var timeout: DispatchWorkItem?
 
@@ -163,6 +164,8 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
               let offset = Self.integer(call, "offset"), offset == transfer.position,
               let mediaType = call.getString("mediaType"), !mediaType.isEmpty, mediaType.utf8.count <= 1024,
               !mediaType.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }),
+              let representationId = call.getString("representationId"), representationId.utf8.count == 64,
+              Self.matches(representationId, "^[a-f0-9]{64}$"),
               let base64 = call.getString("base64"), base64.utf8.count <= ((Self.spanBytes + 2) / 3) * 4,
               let bytes = Data(base64Encoded: base64) else {
             finishError(transfer, status: 503, message: "Invalid artifact span", contentRange: nil)
@@ -173,7 +176,8 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
         guard total >= offset, bytes.count == min(transfer.length, total - offset),
-              transfer.total == nil || (transfer.total == total && transfer.mediaType == mediaType) else {
+              transfer.total == nil || (transfer.total == total && transfer.mediaType == mediaType &&
+                                        transfer.representationId == representationId) else {
             finishError(transfer, status: 503, message: "Invalid artifact span", contentRange: nil)
             return
         }
@@ -190,6 +194,7 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
             }
             transfer.total = total
             transfer.mediaType = mediaType
+            transfer.representationId = representationId
             transfer.task.didReceive(response)
         }
         if !bytes.isEmpty { transfer.task.didReceive(bytes) }

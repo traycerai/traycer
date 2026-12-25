@@ -108,7 +108,11 @@ it("requests summaries without application reports and scopes variable names to 
       return { status: 200, text: JSON.stringify(body) };
     },
   };
-  const result = await readConfigurationHostSummaries(cloud, ENVIRONMENT_ID);
+  const result = await readConfigurationHostSummaries(
+    cloud,
+    ENVIRONMENT_ID,
+    "listed",
+  );
   expect(result.hosts).toEqual([
     {
       hostId: A.hostId,
@@ -138,6 +142,35 @@ it("requests summaries without application reports and scopes variable names to 
     "variables:host-a",
     "variables:host-c",
   ]);
+});
+
+it.each([
+  {
+    sent: { set: "set-1", missing: [{ secretId: "s1", code: "too_large" }] },
+    read: { set: "set-1", missing: [{ secretId: "s1", code: "too_large" }] },
+  },
+  {
+    sent: { set: null, missing: [{ secretId: "s1", code: "a_later_code" }] },
+    read: { set: null, missing: [{ secretId: "s1", code: null }] },
+  },
+  { sent: null, read: null },
+  { sent: undefined, read: null },
+  { sent: { missing: 1 }, read: null },
+])("reads the secrets a computer says it lacks: $sent", async (report) => {
+  const host = {
+    hostId: A.hostId,
+    kind: "personal",
+    hasLocalRow: false,
+    variableNames: ["HOME"],
+  };
+  const cloud = authnHosts({
+    status: 200,
+    text: JSON.stringify({ host: { ...host, computerSecrets: report.sent } }),
+  });
+  expect(await readHostVariables(cloud, ENVIRONMENT_ID, A.hostId)).toEqual({
+    ...host,
+    computerSecrets: report.read,
+  });
 });
 
 it("reads the same compact defaults for fleet controls", async () => {
@@ -183,7 +216,11 @@ it("reads older servers without leaking other hosts' reports into the selection"
       ],
     }),
   });
-  const { hosts } = await readConfigurationHostSummaries(cloud, ENVIRONMENT_ID);
+  const { hosts } = await readConfigurationHostSummaries(
+    cloud,
+    ENVIRONMENT_ID,
+    "listed",
+  );
   expect(idsOf(hosts)).toEqual([A.hostId, C.hostId]);
   expect(hosts[0]).not.toHaveProperty("applied");
   expect(
@@ -216,6 +253,31 @@ describe("readConfigurationHostList", () => {
       SANDBOX.hostId,
       "host-old",
     ]);
+  });
+
+  it("reads a pending item as received on an offline sandbox, as on a computer", async () => {
+    const pending = [
+      { kind: "variable", key: "TOKEN", status: "pending", code: "ok" },
+    ];
+    const cloud = authnHosts({
+      status: 200,
+      text: JSON.stringify({
+        hosts: [
+          hostRow(A, { online: false, items: pending }),
+          hostRow(SANDBOX, {
+            hostKind: "sandbox",
+            online: false,
+            items: pending,
+          }),
+        ],
+      }),
+    });
+
+    const answer = await readConfigurationHostList(cloud, ENVIRONMENT_ID);
+
+    expect(
+      answer.hosts.map((host) => host.applied.map((item) => item.state)),
+    ).toEqual([["received"], ["received"]]);
   });
 
   it("leaves out a host being purged", async () => {
@@ -277,3 +339,35 @@ describe("readConfigurationHistory", () => {
     ]);
   });
 });
+
+it.each([
+  {
+    idleSandboxes: "left-out",
+    path: "/api/v3/environments/env-personal/hosts?include=localRow,binding,inventory&view=summary&omit=idleSandboxes",
+  },
+  {
+    idleSandboxes: "listed",
+    path: "/api/v3/environments/env-personal/hosts?include=localRow,binding,inventory&view=summary",
+  },
+] as const)(
+  "asks for summaries with idle sandboxes $idleSandboxes",
+  async ({ idleSandboxes, path }) => {
+    const paths: string[] = [];
+    const cloud: EnvironmentCloud = {
+      ...authnHosts({ status: 404, text: "{}" }),
+      transport: async ({ url }) => {
+        const requested = new URL(url);
+        paths.push(`${requested.pathname}${requested.search}`);
+        return {
+          status: 200,
+          text: JSON.stringify({
+            latestAvailableVersion: null,
+            summaries: [],
+          }),
+        };
+      },
+    };
+    await readConfigurationHostSummaries(cloud, ENVIRONMENT_ID, idleSandboxes);
+    expect(paths).toEqual([path]);
+  },
+);

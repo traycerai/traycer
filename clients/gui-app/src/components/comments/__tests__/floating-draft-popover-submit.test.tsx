@@ -491,7 +491,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     typeIntoEditor(composerEditorAt(0), "looks good");
     fireEvent.click(submitButton());
     await waitFor(() => expect(creates).toHaveLength(1));
-    createAt(0).answer.resolve({ threadId: "thread-standalone" });
+    createAt(0).answer.resolve({
+      threadId: "thread-standalone",
+      commentId: "comment-1",
+    });
     await waitFor(() =>
       expect(onCreated).toHaveBeenCalledWith("thread-standalone"),
     );
@@ -524,7 +527,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       );
     });
     expect(editorYjsBinding(artifactEditor)?.doc).toBe(successor);
-    createAt(0).answer.resolve({ threadId: "thread-old" });
+    createAt(0).answer.resolve({
+      threadId: "thread-old",
+      commentId: "comment-1",
+    });
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith("thread-old"));
     expect(paintedAnchors()).toEqual([]);
     successor.destroy();
@@ -639,7 +645,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     expect(createAt(0).request.quotedText).toBe("commentable");
     expect(JSON.stringify(createAt(0).request.content)).toContain("looks good");
 
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledTimes(1);
     });
@@ -661,7 +670,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     // there is one; a build that let the repeat through would answer two, and
     // only the later call's `onSuccess` would run.
     for (const [index, recorded] of creates.entries()) {
-      recorded.answer.resolve({ threadId: `thread-${String(index + 1)}` });
+      recorded.answer.resolve({
+        threadId: `thread-${String(index + 1)}`,
+        commentId: "comment-1",
+      });
       await settle();
     }
 
@@ -707,7 +719,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       expect(creates).toHaveLength(2);
     });
 
-    createAt(1).answer.resolve({ threadId: "thread-retry" });
+    createAt(1).answer.resolve({
+      threadId: "thread-retry",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-retry");
     });
@@ -747,7 +762,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       expect(keys).toEqual([expect.any(String), expect.any(String)]);
       if (edited) expect(keys[1]).not.toBe(keys[0]);
       else expect(keys[1]).toBe(keys[0]);
-      createAt(1).answer.resolve({ threadId: "thread-retry" });
+      createAt(1).answer.resolve({
+        threadId: "thread-retry",
+        commentId: "comment-1",
+      });
       await waitFor(() =>
         expect(onCreated).toHaveBeenCalledWith("thread-retry"),
       );
@@ -766,7 +784,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     act(() => {
       artifactEditor.commands.insertContentAt(1, "Well, ");
     });
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
 
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-1");
@@ -797,7 +818,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     act(() => {
       artifactEditor.commands.insertContentAt(DRAFT_FROM + 4, "-changed");
     });
-    createAt(0).answer.resolve({ threadId: "thread-invalidated" });
+    createAt(0).answer.resolve({
+      threadId: "thread-invalidated",
+      commentId: "comment-1",
+    });
 
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-invalidated");
@@ -823,7 +847,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
         to: 1 + DOCUMENT_TEXT.length,
       });
     });
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
 
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledTimes(1);
@@ -860,7 +887,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     expect(submitButton().hasAttribute("disabled")).toBe(true);
     expect(remounted.getText()).toBe("saving comment");
 
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-1");
     });
@@ -910,7 +940,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       "new comment",
     );
 
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-1");
     });
@@ -921,7 +954,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
     ).toMatchObject({ quotedText: "world" });
 
-    createAt(1).answer.resolve({ threadId: "thread-2" });
+    createAt(1).answer.resolve({
+      threadId: "thread-2",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-2");
     });
@@ -936,14 +972,20 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     await openDraftWhileFirstCreateIsInFlight();
     await sendNewDraft();
 
-    createAt(1).answer.resolve({ threadId: "thread-2" });
+    createAt(1).answer.resolve({
+      threadId: "thread-2",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-2");
     });
     expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
     expect(paintedAnchors()).toEqual([{ threadId: "thread-2", text: "world" }]);
 
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-1");
     });
@@ -960,7 +1002,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     expect(newEditor.isEditable).toBe(true);
     typeIntoEditor(newEditor, "new comment");
 
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledWith("thread-1");
     });
@@ -986,7 +1031,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     act(() => {
       artifactEditor.destroy();
     });
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
 
     // The thread is saved, so the draft must not stay open to be resubmitted.
     await waitFor(() => {
@@ -1024,7 +1072,10 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
     act(() => {
       artifactEditor.destroy();
     });
-    createAt(0).answer.resolve({ threadId: "thread-1" });
+    createAt(0).answer.resolve({
+      threadId: "thread-1",
+      commentId: "comment-1",
+    });
     await settle();
 
     expect(

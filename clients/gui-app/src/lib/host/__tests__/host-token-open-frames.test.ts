@@ -451,6 +451,7 @@ describe("local stream host-token open frame", () => {
         targetHostId: entry.hostId,
         leases: [{ hostId: entry.hostId, status: "ready", dead: null }],
         hasBeenServed: true,
+        servedByComputer: true,
         localHostExpected: true,
         discoveryConcluded: true,
         discoveryFailed: false,

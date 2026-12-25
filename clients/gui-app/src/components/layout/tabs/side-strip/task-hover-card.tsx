@@ -227,6 +227,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
             ? null
             : chat.threadOf,
         chatKind: chat.chatKind ?? null,
+        parentKind: chat.parentKind,
         appearance: chat.appearance,
         createdAt: chat.createdAt,
         updatedAt: chat.updatedAt,
@@ -246,7 +247,6 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
     () =>
       censusOf({
         chatIds: rows.map((row) => row.id),
-        artifactIds: null,
         uncheckedChatIds: NO_UNCHECKED_CHATS,
       }),
     [rows],

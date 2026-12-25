@@ -19,6 +19,7 @@ import {
   trackingHttpModule,
 } from "./sentry-transport";
 import { hostHomeDir } from "./store/paths";
+import { kernelUuid } from "./util/kernel-uuid";
 
 const dsn = process.env.TRAYCER_CLI_SENTRY_DSN;
 // A sandbox's network policy would judge this client's own dial. The host
@@ -63,12 +64,19 @@ if (dsn) {
     tracesSampleRate: samplingRate,
     profilesSampleRate: samplingRate,
     attachStacktrace: true,
+    // Left on, this has Node start a thread for the hook, 10 to 15 MB for as
+    // long as the process lives. The hook's file is not in a packaged CLI, so
+    // the load fails there and only the thread stays.
+    registerEsmLoaderHooks: false,
     // The client scrubber every other Traycer client runs. The CLI's frames
     // and the SDK's child-process breadcrumbs name absolute paths under the
     // person's home folder, and an error message carries whatever it quotes.
     beforeSend: (event, hint) => {
       cutHostErrorTextInPlace(event, hint.originalException);
       scrubSentryEventInPlace(event);
+      // The SDK's own id could repeat in a copy of this process, and Sentry
+      // keeps one report for each id.
+      event.event_id = kernelUuid().replaceAll("-", "");
       return event;
     },
     // `beforeSend` never sees a transaction, and child spans travel outside

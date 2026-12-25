@@ -6,6 +6,7 @@ import {
   type SkillDerivation,
   type SkillMode,
   type SkillOwner,
+  type SkillPullRequest,
   type SkillSetting,
   type SkillSource,
   type SkillWithCopy,
@@ -13,6 +14,7 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   authorNameInLine,
+  authorNames,
   DECIDE_FIRST,
   frozenDescription,
   sourceUpdateName,
@@ -86,13 +88,15 @@ export interface SkillSettingOption<Setting extends SkillSetting> {
   readonly setting: Setting;
   readonly description: string;
   readonly off: boolean;
+  /** Opens what has to be decided before it can be chosen; null where nothing has. */
+  readonly onReview: (() => void) | null;
 }
 
 function option<Setting extends SkillSetting>(
   setting: Setting,
   description: string,
 ): SkillSettingOption<Setting> {
-  return { setting, description, off: false };
+  return { setting, description, off: false, onReview: null };
 }
 
 const AGENTS_AT_ONCE = "Agents change it at once.";
@@ -155,6 +159,7 @@ export const NEW_FOLLOWED_SKILL_OPTIONS = [
 export function whileWaiting(
   options: readonly SkillSettingOption<SkillMode>[],
   waiting: readonly WaitingChange[],
+  onReview: (change: WaitingChange) => void,
 ): readonly SkillSettingOption<SkillMode>[] {
   const change = waiting.at(0);
   if (change === undefined) return options;
@@ -165,6 +170,7 @@ export function whileWaiting(
       ? {
           ...each,
           off,
+          onReview: off ? () => onReview(change) : null,
           description: off
             ? DECIDE_FIRST
             : each.description.replace(
@@ -371,7 +377,7 @@ export function removedLine(who: string, age: string): string {
 
 /**
  * A removal and a restore, each an entry of History's own: the word its line
- * begins with, and what History says of it in place of a comparison.
+ * begins with, and what History says of it on top of the comparison.
  */
 export const HISTORY_EVENTS = {
   removed: {
@@ -401,8 +407,13 @@ export function waitingLine(who: string, removes: boolean): string {
 }
 
 /** A pull request still open on a followed skill. */
-export function pullRequestLine(who: string, number: number): string {
-  return `${who} proposed a change in pull request #${String(number)}.`;
+export function pullRequestLine({
+  by,
+  alsoBy,
+  number,
+}: SkillPullRequest): string {
+  const what = alsoBy.length === 0 ? "a change" : "changes";
+  return `${authorNames([by, ...alsoBy])} proposed ${what} in pull request #${String(number)}.`;
 }
 
 /** A review's title line: what is asked, and by whom. */

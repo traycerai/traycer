@@ -1,5 +1,5 @@
 import { readHtml, type HtmlReading } from "./source-tree";
-import type { HtmlSourceDocument } from "./types";
+import type { HtmlElement, HtmlSourceDocument } from "./types";
 
 /**
  * One text and its parsed tree. The text is read on first use and only once, so
@@ -7,6 +7,7 @@ import type { HtmlSourceDocument } from "./types";
  */
 export class HtmlSource {
   private cached: HtmlReading | null = null;
+  private byTid: Map<string, HtmlElement[]> | null = null;
 
   constructor(readonly text: string) {}
 
@@ -18,11 +19,30 @@ export class HtmlSource {
   /** Lets go of the tree. Another use reads the text again. */
   release(): void {
     this.cached = null;
+    this.byTid = null;
   }
 
   get document(): HtmlSourceDocument {
     return this.reading.document;
   }
+
+  /** Every element with an id, in source order. */
+  elementsWithTid(tid: string): HtmlElement[] {
+    this.byTid ??= groupByTid(this.document.elements);
+    return this.byTid.get(tid) ?? [];
+  }
+}
+
+function groupByTid(elements: HtmlElement[]): Map<string, HtmlElement[]> {
+  const byTid = new Map<string, HtmlElement[]>();
+  for (const element of elements) {
+    const tid = element.effectiveTid;
+    if (tid === null) continue;
+    const others = byTid.get(tid);
+    if (others) others.push(element);
+    else byTid.set(tid, [element]);
+  }
+  return byTid;
 }
 
 export function toHtmlSource(source: string | HtmlSource): HtmlSource {

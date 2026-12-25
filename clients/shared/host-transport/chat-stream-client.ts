@@ -41,6 +41,7 @@ import {
   supportsAutoPermissionMode,
   supportsInterviewSettlementActions,
   type ProjectedChatSubscribeClientFrame,
+  chatSubscribeSupportsSecretSaved,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -639,6 +640,13 @@ export class ChatStreamClient {
       version !== null &&
       version.major === 1 &&
       version.minor >= CHAT_SUBSCRIBE_REQUEST_MINOR
+    );
+  }
+
+  /** Whether THIS session's line carries `requestSecretSaved`. */
+  secretSavedProtocolSupported(): boolean {
+    return chatSubscribeSupportsSecretSaved(
+      this.session.getNegotiatedSchemaVersion(),
     );
   }
 

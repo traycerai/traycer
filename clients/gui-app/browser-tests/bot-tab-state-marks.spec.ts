@@ -30,6 +30,14 @@ function tab(strip: Locator, title: string): Locator {
   return strip.getByRole("tab", { name: title });
 }
 
+/** The tab's width in the strip. Its box on screen is a little narrower while
+ *  the tab springs back from a press. */
+function layoutWidth(tabLocator: Locator): Promise<number> {
+  return tabLocator.evaluate((element) =>
+    parseFloat(getComputedStyle(element).width),
+  );
+}
+
 async function visit(
   page: Page,
   theme: "light" | "dark",
@@ -404,12 +412,8 @@ for (const taskPane of [false, true] as const) {
       const worker = page.getByTestId(`tab-item-${chatId}-tile`);
       const plain = page.getByTestId(`tab-item-plain-width-${length}-tile`);
       await worker.scrollIntoViewIfNeeded();
-      const workerWidth = await worker.evaluate(
-        (element) => element.getBoundingClientRect().width,
-      );
-      const plainWidth = await plain.evaluate(
-        (element) => element.getBoundingClientRect().width,
-      );
+      const workerWidth = await layoutWidth(worker);
+      const plainWidth = await layoutWidth(plain);
       const [workerIconWidth, plainIconWidth] = await Promise.all([
         worker
           .locator("svg")
@@ -432,26 +436,16 @@ for (const taskPane of [false, true] as const) {
         (id) => window.__activateBotTab(id),
         `${chatId}-tile`,
       );
-      const before = await worker.evaluate(
-        (element) => element.getBoundingClientRect().width,
-      );
+      const before = await layoutWidth(worker);
       await page.evaluate((id) => window.__setWorkerFailure(id, true), chatId);
       await expect(worker.locator("[data-status-dot]")).toBeVisible();
       if (length === "capped") {
         await assertDotPlacement(worker, titles.capped, "worker-mark", true);
       }
-      expect(
-        await worker.evaluate(
-          (element) => element.getBoundingClientRect().width,
-        ),
-      ).toBe(before);
+      expect(await layoutWidth(worker)).toBe(before);
       await page.evaluate((id) => window.__setWorkerFailure(id, false), chatId);
       await expect(worker.locator("[data-status-dot]")).toHaveCount(0);
-      expect(
-        await worker.evaluate(
-          (element) => element.getBoundingClientRect().width,
-        ),
-      ).toBe(before);
+      expect(await layoutWidth(worker)).toBe(before);
     }
   });
 
@@ -480,25 +474,19 @@ for (const taskPane of [false, true] as const) {
     const close = idle.locator("button[data-testid^='tab-close-']");
     const slot = idle.getByTestId("tab-state-slot-bot-idle-tile");
     await expect(close).toBeVisible();
-    const width = await idle.evaluate(
-      (element) => element.getBoundingClientRect().width,
-    );
+    const width = await layoutWidth(idle);
     await insideScroller(slot);
     await insideScroller(close);
 
     await page.evaluate(() => window.__setBotTabMark("bot-idle", "failed"));
     await expect(idle.locator("[data-status-dot]")).toBeVisible();
-    expect(
-      await idle.evaluate((element) => element.getBoundingClientRect().width),
-    ).toBe(width);
+    expect(await layoutWidth(idle)).toBe(width);
     await insideScroller(idle.locator("[data-status-dot]"));
     await insideScroller(close);
 
     await page.evaluate(() => window.__setBotTabMark("bot-idle", null));
     await expect(idle.locator("[data-status-dot]")).toHaveCount(0);
-    expect(
-      await idle.evaluate((element) => element.getBoundingClientRect().width),
-    ).toBe(width);
+    expect(await layoutWidth(idle)).toBe(width);
     await insideScroller(slot);
     await insideScroller(close);
   });

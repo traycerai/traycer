@@ -60,7 +60,8 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
-import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
+import { showsTask } from "@/stores/epics/open-epic/task-reload";
+import { publishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
 import {
@@ -140,6 +141,12 @@ import {
   chatTitleKindIn,
   taskChatCensus,
 } from "@/lib/bots-in-tasks/task-chat-census";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
+import { drawableIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
@@ -663,6 +670,7 @@ function selectEpicSyncPillState(
     artifactSync: s.artifactSync ?? undefined,
     outboundSyncBlocked: s.outboundSyncBlocked,
     hasRefusedChanges: s.refusedChanges.length > 0,
+    reloading: s.reloading,
   });
 }
 
@@ -955,8 +963,17 @@ export function useEpicPermissionRole(): PermissionRole | null {
   return useMaybeEpicStore(actingPermissionRole, null);
 }
 
+/** Whether the task's records are current. What is drawn asks {@link useEpicShown}. */
 export function useEpicSnapshotLoaded(): boolean {
   return useMaybeEpicStore((s) => s.snapshotLoaded, false);
+}
+
+/**
+ * Whether the task's content belongs on screen, also while a task already
+ * shown loads again.
+ */
+export function useEpicShown(): boolean {
+  return useMaybeEpicStore(showsTask, false);
 }
 
 export function useEpicChatRecordListAuthoritative(): boolean {
@@ -1336,21 +1353,44 @@ export function epicNodeRefForNodeId(
   state: OpenEpicState,
   nodeId: string,
   fallbackHostId: string,
+  sessionHostId: string | null,
 ): EpicNodeRef | null {
   const record = epicTreeRecordForNodeId(state, nodeId, fallbackHostId);
   if (record === null || !isOpenableEpicNodeKind(record.type)) return null;
   const chat = record.type === "chat" ? state.chats.byId[nodeId] : null;
   const ownerUserId =
     chat === null
-      ? undefined
-      : teamSandboxOwnerIdentity(chat.hostId, chat.userId);
+      ? null
+      : publishedChatOwner(state, sessionHostId, {
+          chatId: chat.id,
+          hostId: chat.hostId,
+          userId: chat.userId,
+        });
   return {
     id: record.id,
     instanceId: uuidv4(),
     type: record.type,
     name: record.name,
     hostId: record.hostId,
-    ...(ownerUserId === undefined ? {} : { ownerUserId }),
+    ...(ownerUserId === null ? {} : { ownerUserId }),
+  };
+}
+
+/**
+ * The tile ref that opens a pinned artifact, as {@link epicNodeRefForNodeId}
+ * builds one from the projection: for a task read through the index lane.
+ * An artifact is served by the task's session, so `hostId` is that session's.
+ */
+export function epicNodeRefForIndexArtifact(
+  artifact: Pick<EpicIndexArtifact, "id" | "kind" | "title">,
+  hostId: string,
+): EpicNodeRef {
+  return {
+    id: artifact.id,
+    instanceId: uuidv4(),
+    type: artifact.kind,
+    name: displayTitle(artifact.title, artifact.kind),
+    hostId,
   };
 }
 
@@ -2026,15 +2066,33 @@ function titleSourceVerdict(
   tabOwner: string | null,
   namesakeRecorded: (ownerUserId: string) => boolean,
 ): TitleSourceVerdict {
-  if (sourceOwner === null || tabOwner === null || sourceOwner === tabOwner) {
+  if (sourceOwner === null || !ownersDiffer(sourceOwner, tabOwner)) {
     return TITLE_SOURCE_TRUSTED;
   }
   return { show: !namesakeRecorded(sourceOwner), save: false };
 }
 
-/** Whether the task's record list holds a chat of `ownerUserId` under `chatId`. */
-function useNamesakeRecorded(chatId: string): (ownerUserId: string) => boolean {
-  const refs = useMaybeEpicStore((s) => s.chatRecordRefs.byKey, null);
+/** Whether two owners are both known and differ, so one's title may not stand for the other's tab. */
+function ownersDiffer(
+  sourceOwner: string | null,
+  tabOwner: string | null,
+): boolean {
+  return sourceOwner !== null && tabOwner !== null && sourceOwner !== tabOwner;
+}
+
+/**
+ * Whether the task's record list holds a chat of `ownerUserId` under `chatId`.
+ * The list changes with every record of the task, so it is read only while an
+ * owner is `inQuestion`.
+ */
+function useNamesakeRecorded(
+  chatId: string,
+  inQuestion: boolean,
+): (ownerUserId: string) => boolean {
+  const refs = useMaybeEpicStore(
+    (s) => (inQuestion ? s.chatRecordRefs.byKey : null),
+    null,
+  );
   return (ownerUserId) =>
     refs !== null &&
     Object.values(refs).some(
@@ -2064,7 +2122,10 @@ export function useOwnerCheckedLiveChatTitle(
 ): string | null {
   const title = useEpicLiveArtifactTitle(chatId);
   const sourceOwner = useEpicLiveChatTitleOwner(chatId);
-  const namesakeRecorded = useNamesakeRecorded(chatId);
+  const namesakeRecorded = useNamesakeRecorded(
+    chatId,
+    ownersDiffer(sourceOwner, titleOwner.ownerUserId),
+  );
   return titleSourceVerdict(
     sourceOwner,
     titleOwner.ownerUserId,
@@ -2086,6 +2147,30 @@ function tabMatchesProjectedHost(
   if (node.type !== "chat") return true;
   if (node.hostId === null || projectedHostId === null) return true;
   return node.hostId === projectedHostId;
+}
+
+/**
+ * The live title of a tab's record, `null` for none or an empty one. An
+ * artifact tab of a task read through the index lane takes it from its pin,
+ * the last answer heard while the pin waits; a chat tab, and every tab of a
+ * task that is not, from the projection.
+ */
+function useTabLiveRecordTitle(
+  node: EpicTabDisplayTitleNode,
+  matchesProjection: boolean,
+): string | null {
+  const indexSession = useArtifactIndexSession();
+  const pinsArtifact = indexSession !== null && isEpicArtifactKind(node.type);
+  const pinnedArtifact = useDrawnIndexArtifact(
+    drawableIndexArtifact(useArtifactPin(pinsArtifact ? node.id : null, "row")),
+  );
+  const projectedTitle = useEpicLiveArtifactTitle(
+    matchesProjection && !pinsArtifact ? node.id : null,
+  );
+  if (!pinsArtifact) return projectedTitle;
+  return pinnedArtifact !== null && pinnedArtifact.title.length > 0
+    ? pinnedArtifact.title
+    : null;
 }
 
 /**
@@ -2251,18 +2336,27 @@ export function useEpicTabDisplayTitle(
 ): EpicTabTitle {
   const projectedHostId = useEpicNodeHostId(node.id);
   const matchesProjection = tabMatchesProjectedHost(node, projectedHostId);
-  const liveArtifactTitle = useEpicLiveArtifactTitle(
-    matchesProjection ? node.id : null,
-  );
+  const liveArtifactTitle = useTabLiveRecordTitle(node, matchesProjection);
   const liveChatOwner = useEpicLiveChatTitleOwner(
     matchesProjection && node.type === "chat" ? node.id : null,
   );
-  const namesakeRecorded = useNamesakeRecorded(node.id);
   const cloudChatTitle = useCloudChatTitleForAbsentRecord(node, epicId);
   const armChatTitle = useArmChatTitle(
     epicId,
     node.type === "chat" ? node.id : null,
     node.hostId,
+  );
+  const tabOwner = node.titleOwner.ownerUserId;
+  const titleSources = [
+    { title: liveArtifactTitle, ownerUserId: liveChatOwner },
+    cloudChatTitle,
+    armChatTitle,
+  ];
+  const namesakeRecorded = useNamesakeRecorded(
+    node.id,
+    titleSources.some(
+      (source) => source !== null && ownersDiffer(source.ownerUserId, tabOwner),
+    ),
   );
   const isTerminal = node.type === "terminal";
   const liveTerminalTitle = useTerminalDisplayTitle(
@@ -2278,12 +2372,7 @@ export function useEpicTabDisplayTitle(
   if (node.titleOwner.withheld) {
     return { display: node.name, saveable: node.name };
   }
-  const tabOwner = node.titleOwner.ownerUserId;
-  const chatSources = [
-    { title: liveArtifactTitle, ownerUserId: liveChatOwner },
-    cloudChatTitle,
-    armChatTitle,
-  ].map((source) =>
+  const chatSources = titleSources.map((source) =>
     source === null || source.title === null
       ? null
       : {
@@ -2849,13 +2938,17 @@ export function useDescendantIds(nodeId: string): readonly string[] {
  * subscribing to the raw `tree`/`artifacts` slices directly: those slices get
  * a fresh top-level identity on ANY artifact edit anywhere in the epic, which
  * would otherwise re-render every link consumer even when THIS artifact's own
- * chain is unchanged.
+ * chain is unchanged. A `null` id reads neither slice and gives `null`.
  */
 export function useArtifactFolderChain(
-  artifactId: string,
+  artifactId: string | null,
 ): readonly string[] | null {
   return useEpicStore(
-    useShallow((s) => artifactFolderChain(s.tree, s.artifacts, artifactId)),
+    useShallow((s) =>
+      artifactId === null
+        ? null
+        : artifactFolderChain(s.tree, s.artifacts, artifactId),
+    ),
   );
 }
 
@@ -2946,15 +3039,22 @@ export function useArtifactById(id: string | null): ArtifactProjection | null {
 /**
  * Whether an artifact is one loose file and not a folder. A loose HTML page
  * carries the same kind as an HTML folder, so its change is that one file's
- * own and never a folder of files. False outside an open epic.
+ * own and never a folder of files. From its pin where the task is read
+ * through the index lane, else the projection; false outside an open epic.
  */
 export function useIsLooseFileArtifact(id: string): boolean {
-  return useMaybeEpicStore(
+  const indexSession = useArtifactIndexSession();
+  const pinned = drawableIndexArtifact(
+    useArtifactPin(indexSession === null ? null : id, "row"),
+  );
+  const projected = useMaybeEpicStore(
     (s) =>
+      indexSession === null &&
       Object.hasOwn(s.artifacts.byId, id) &&
       s.artifacts.byId[id].layout === "file",
     false,
   );
+  return indexSession === null ? projected : pinned?.layout === "file";
 }
 
 /**

@@ -1,4 +1,13 @@
 import { useEffect, type ReactNode } from "react";
+import type { EpicIndexLevelKey } from "@traycer/protocol/host/epic/index-subscribe";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  entryOf,
+  indexStreamClientFactory,
+  rootEntries,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -17,7 +26,6 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { useArtifactReadStateStore } from "@/stores/epics/artifact-read-state-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -45,7 +53,7 @@ import { createPageQueryClient } from "./page-query-client";
  * a supporting `images/` file of its own), and a source checkout an agent left
  * under `scratch/` - a few thousand files in nested directories, which the
  * panel draws under collapsed folder rows, and an `inbox/` folder of fresh
- * captures at the top. Two files are unread. `?files=N` sets how many files
+ * captures at the top. `?files=N` sets how many files
  * the checkout holds (default 2400), `?specs=N` how many specs (default 60),
  * and `?fontSize=N` the UI font size, as the Appearance setting does (10-20;
  * the app's default when absent).
@@ -61,6 +69,9 @@ import { createPageQueryClient } from "./page-query-client";
  */
 interface ArtifactTreeProbe {
   readonly ready: true;
+  readonly indexWatches: () => IndexWatch[];
+  readonly indexPins: () => number;
+  readonly reconnect: () => void;
   readonly sourceId: string;
   readonly targetId: string;
   /** An artifact nested under another, near the top of the list. */
@@ -71,8 +82,6 @@ interface ArtifactTreeProbe {
   readonly dragging: () => boolean;
   /** The task's "Reveal in Sidebar" for an artifact. */
   readonly reveal: (id: string) => void;
-  readonly unreadIds: ReadonlyArray<string>;
-  /** Sets the panel's Unread filter. */
   /** Opens every folder row, as a person pressing each one would. */
   readonly expandAllFolders: () => void;
   readonly collapseAllFolders: () => void;
@@ -102,7 +111,6 @@ const SOURCE_ID = "spec-3";
 const TARGET_ID = "spec-12";
 const NESTED_SOURCE_ID = "spec-2-note-1";
 const INBOX_PATH = "inbox";
-const UNREAD_IDS = ["spec-7-note-1", "file-1500"];
 const NOW = Date.now();
 
 useSettingsStore.getState().setTheme("dark");
@@ -180,7 +188,44 @@ function seedArtifacts(files: number): SeededArtifact[] {
   return artifacts;
 }
 
-const ARTIFACTS = seedArtifacts(countParam("files", DEFAULT_FILE_COUNT));
+const INDEX = new URLSearchParams(window.location.search).has("index");
+const ARTIFACTS = INDEX
+  ? []
+  : seedArtifacts(countParam("files", DEFAULT_FILE_COUNT));
+const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+if (INDEX)
+  lane.upsert([
+    ...rootEntries(24_000),
+    entryOf("folder-file", { kind: "file", relativePath: "docs/file.txt" }),
+    entryOf("child", { parentId: "a00000", title: "Nested child" }),
+  ]);
+const indexSession = INDEX
+  ? createArtifactIndexSession({
+      epicId: EPIC_ID,
+      streamClientFactory: indexStreamClientFactory(lane),
+      schedule: (task) => {
+        queueMicrotask(task);
+      },
+      now: () => performance.now(),
+    })
+  : null;
+interface IndexWatch {
+  readonly levels: {
+    readonly key: EpicIndexLevelKey;
+    readonly ranges: readonly {
+      readonly start: number;
+      readonly count: number;
+    }[];
+  }[];
+}
+function indexWatches(): IndexWatch[] {
+  return lane.session.sentOfKind("watch").map((frame) => ({
+    levels: frame.levels.map((level) => ({
+      key: level.key,
+      ranges: level.ranges,
+    })),
+  }));
+}
 
 /** The folder keys the panel keeps in the sidebar's expansion store. */
 function folderKeys(): ReadonlyArray<string> {
@@ -218,15 +263,6 @@ const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, "artifacts");
 
-// Everything but the unread files is read, as a person who has been through
-// the task leaves it.
-useArtifactReadStateStore.getState().seedEpicArtifacts(
-  EPIC_ID,
-  ARTIFACTS.filter((artifact) => !UNREAD_IDS.includes(artifact.id)).map(
-    (artifact) => ({ id: artifact.id, updatedAt: artifact.updatedAt }),
-  ),
-);
-
 function expandFolders(open: boolean): void {
   const store = useEpicSidebarExpansionStore.getState();
   for (const key of folderKeys()) {
@@ -239,6 +275,9 @@ export function Toolbar(): ReactNode {
   useEffect(() => {
     window.__artifactTreeProbe = {
       ready: true,
+      indexWatches,
+      indexPins: () => lane.session.sentOfKind("pin").length,
+      reconnect: () => lane.session.requestReconnect(),
       sourceId: SOURCE_ID,
       targetId: TARGET_ID,
       nestedSourceId: NESTED_SOURCE_ID,
@@ -247,7 +286,6 @@ export function Toolbar(): ReactNode {
       reveal: (id) => {
         requestSidebarNodeReveal(VIEW_TAB_ID, id);
       },
-      unreadIds: UNREAD_IDS,
       expandAllFolders: () => {
         expandFolders(true);
       },
@@ -298,27 +336,29 @@ export function Page(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <EpicSessionContext value={SESSION}>
-        <EpicSessionHostClientContext value={SESSION_HOST_CLIENT}>
-          <EpicViewTabContext value={VIEW_TAB_ID}>
-            <TabHostContext value={HOST_ID}>
-              <RootDndProvider>
-                <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
-                  <Toolbar />
-                  <div className="flex min-h-0 flex-1">
-                    <EpicSidebarColumn
-                      epicId={EPIC_ID}
-                      tabId={VIEW_TAB_ID}
-                      side="left"
-                    />
-                    <main className="min-w-0 flex-1" />
+      <ArtifactIndexSessionContext value={indexSession}>
+        <EpicSessionContext value={SESSION}>
+          <EpicSessionHostClientContext value={SESSION_HOST_CLIENT}>
+            <EpicViewTabContext value={VIEW_TAB_ID}>
+              <TabHostContext value={HOST_ID}>
+                <RootDndProvider>
+                  <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
+                    <Toolbar />
+                    <div className="flex min-h-0 flex-1">
+                      <EpicSidebarColumn
+                        epicId={EPIC_ID}
+                        tabId={VIEW_TAB_ID}
+                        side="left"
+                      />
+                      <main className="min-w-0 flex-1" />
+                    </div>
                   </div>
-                </div>
-              </RootDndProvider>
-            </TabHostContext>
-          </EpicViewTabContext>
-        </EpicSessionHostClientContext>
-      </EpicSessionContext>
+                </RootDndProvider>
+              </TabHostContext>
+            </EpicViewTabContext>
+          </EpicSessionHostClientContext>
+        </EpicSessionContext>
+      </ArtifactIndexSessionContext>
     </FixtureProviders>
   );
 }

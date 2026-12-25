@@ -40,6 +40,8 @@ import {
 } from "./artifact-pages-frame";
 
 const noop = (): void => undefined;
+/** The items drawn on an html page, which takes none. */
+const NOTHING_DRAWN: ReadonlyMap<string, never> = new Map<string, never>();
 
 type ArtifactSource = Extract<SandboxSource, { kind: "artifact" }>;
 
@@ -363,6 +365,7 @@ function HtmlArtifactCommentFrame(
       commenting,
       setCommenting,
       order,
+      drawn: { pages: [], boards: order },
       sourceForBoard: (path) => pageSources.get(path) ?? null,
       // A thread on another page opens that page as a link would, so Back
       // returns from it. Its pins and its selection follow once that page has
@@ -372,7 +375,9 @@ function HtmlArtifactCommentFrame(
         if (path !== page) pagesFrame.current?.openPage(path);
         return true;
       },
-      revealCanvasPoint: () => false,
+      notePages: NOTHING_DRAWN,
+      placedNotesOn: () => NOTHING_DRAWN,
+      revealCanvasPin: () => false,
       clearNodeSelection: noop,
     }),
     [commenting, setCommenting, order, pageSources, page],
@@ -392,6 +397,15 @@ function HtmlArtifactCommentFrame(
           page !== null && events.sourceAdopted?.(page, before, after) === true,
       ),
     [events, page],
+  );
+  const [reloads, setReloads] = useState(0);
+  const { onReloadable } = events;
+  useEffect(
+    () =>
+      page === null || !commentable
+        ? undefined
+        : onReloadable?.(page, () => setReloads((count) => count + 1)),
+    [onReloadable, page, commentable],
   );
   // An older page is filed nowhere: no view to reveal a thread in or index
   // anchors from, and no board for a selection or its pins.
@@ -472,6 +486,7 @@ function HtmlArtifactCommentFrame(
           ) : null
         }
         sourceEquivalent={sourceEquivalent}
+        remountKey={String(reloads)}
         toolbarControls={
           <>
             {props.toolbarControls}

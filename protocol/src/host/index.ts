@@ -21,6 +21,7 @@ export * from "./fallback-policy";
 export * from "./git-asset-stream";
 export * from "./tunnel-stream";
 export * from "./loopback-tunnel";
+export * from "./page-egress";
 export * from "./port-forward";
 export * from "./host-agent-capabilities";
 export * from "./git-contracts";
@@ -82,9 +83,15 @@ export {
   worktreeListAllForHostV16,
   worktreeListAllForHostV17,
   worktreeGetAutoCleanupPolicyV10,
+  worktreeGetAutoCleanupPolicyV11,
+  worktreeGetAutoCleanupPolicyUpgradeV10ToV11,
   worktreeSetAutoCleanupPolicyV10,
+  worktreeSetAutoCleanupPolicyV11,
+  worktreeSetAutoCleanupPolicyUpgradeV10ToV11,
   worktreeListAutoCleanupRunsV10,
   worktreeGetAutoCleanupRunV10,
+  worktreeGetAutoCleanupRunV11,
+  worktreeGetAutoCleanupRunUpgradeV10ToV11,
   worktreeListAllForHostUpgradeV10ToV11,
   worktreeListAllForHostUpgradeV11ToV12,
   worktreeListAllForHostUpgradeV12ToV13,

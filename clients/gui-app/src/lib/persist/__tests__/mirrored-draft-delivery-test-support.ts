@@ -4,7 +4,10 @@ import { afterEach, vi } from "vitest";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/schemas";
-import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
+import {
+  NEW_CONVERSATION_DRAFTS_KEY,
+  stampDraftKey,
+} from "@traycer-clients/shared/draft-entry-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
@@ -20,6 +23,7 @@ import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 export const identity = {
   epicId: "task",
@@ -167,7 +171,7 @@ export function createMirroredDraftDeliveryHarness() {
 
 export function dispatchCaptured(first: Renderer) {
   const dispatched = first.session.handle.store.getState().sendMessage({
-    content: MESSAGE_CONTENT,
+    content: sendable(MESSAGE_CONTENT),
     sender: { type: "user", userId: target.accountId },
     settings: PICKED_SETTINGS,
     attachments: [],
@@ -241,7 +245,8 @@ export function holdComposerProjections(
       if (
         holding &&
         change.kind === "record" &&
-        change.id.key === "traycer-gui-app:composer-drafts-by-task"
+        (change.id.key === "traycer-gui-app:composer-drafts-by-task" ||
+          change.id.key === NEW_CONVERSATION_DRAFTS_KEY)
       ) {
         pending.push(() => receive(change));
         return;

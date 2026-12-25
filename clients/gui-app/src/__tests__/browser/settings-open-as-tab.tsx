@@ -23,11 +23,6 @@ import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip
 import { SettingsSurface } from "@/components/settings/settings-surface";
 import { HistorySurface } from "@/components/epics/history-surface";
 import { historySearchParamsSchema } from "@/lib/history-search";
-import {
-  historyScopeParamsSchema,
-  historyScopeToParams,
-  parseHistoryScope,
-} from "@/lib/history-scope";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -296,12 +291,8 @@ function buildRouter() {
   const historyIndexRoute = createRoute({
     getParentRoute: () => historyParentRoute,
     path: "/",
-    validateSearch: (search: Record<string, unknown>) => ({
-      ...historySearchParamsSchema.parse(search),
-      ...historyScopeParamsSchema.parse(
-        historyScopeToParams(parseHistoryScope(search)),
-      ),
-    }),
+    validateSearch: (search: Record<string, unknown>) =>
+      historySearchParamsSchema.parse(search),
     component: () => <HistorySurface />,
   });
   const settingsIndexRoute = createRoute({

@@ -189,3 +189,19 @@ describe("the modal's early agent while the workspace seed loads", () => {
     expect(client.sessions).toHaveLength(1);
   });
 });
+
+describe("the modal's early agent while the picked agent downloads", () => {
+  it("opens nothing on typing, and opens once the download ends with no further typing", () => {
+    const store = newToolbarStore();
+    store.setState({ pickDownloading: true });
+    const prestart = mountPrestart(inputFor(store, {}));
+    prestart.edit();
+    expect(client.sessions).toHaveLength(0);
+
+    act(() => {
+      store.setState({ pickDownloading: false });
+    });
+
+    expect(onlyLive().params.epicId).toBe(EPIC_ID);
+  });
+});

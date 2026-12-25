@@ -1,3 +1,4 @@
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -76,6 +77,17 @@ export function useEpicExportArtifacts() {
   >({
     mutationKey: epicMutationKeys.exportArtifacts(),
     mutationFn: async (input) => {
+      const initial = epicHandle.store.getState();
+      const checkAuthority = (): void => {
+        const current = epicHandle.store.getState();
+        if (
+          !projectionHasArtifactRecords(current) ||
+          (!projectionHasArtifactRecords(null) &&
+            current.artifactRecordMode !== initial.artifactRecordMode)
+        )
+          throw new Error("The export was interrupted.");
+      };
+      checkAuthority();
       const firstArtifact = input.artifacts.at(0);
       if (firstArtifact === undefined) {
         throw new Error("Select at least one artifact to export.");
@@ -122,6 +134,7 @@ export function useEpicExportArtifacts() {
         );
       };
       for (const artifact of picked) {
+        checkAuthority();
         // A stale menu must not try to lease an object artifact as a Markdown body.
         const records = epicHandle.store.getState().artifacts.byId;
         if (
@@ -142,6 +155,7 @@ export function useEpicExportArtifacts() {
           // known wrong here, and taking it left every already-serialized body
           // hot behind the one this loop thought was the only resident.
           "immediate",
+          null,
         ).catch((cause: unknown) => {
           if (cause instanceof ArtifactBodyUnavailableError) {
             // Nothing more arrives for a task paused this way, so a document
@@ -157,6 +171,7 @@ export function useEpicExportArtifacts() {
           continue;
         }
         try {
+          checkAuthority();
           serialized.push({
             ...artifact,
             markdown: serializeArtifactMarkdown(hold.fragment),
@@ -180,6 +195,7 @@ export function useEpicExportArtifacts() {
         archive: input.archive,
         archiveTitle: input.archiveTitle ?? firstArtifact.title,
       });
+      checkAuthority();
       // No leases are held here any more - each was released as its body was
       // serialized - so `saveBlobToDisk` can block on native OS UI (a save
       // dialog, a share sheet) the user leaves open for minutes without

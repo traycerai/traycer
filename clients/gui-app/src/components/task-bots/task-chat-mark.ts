@@ -21,10 +21,7 @@ export interface TaskChatTabIdentity {
 export type TaskChatMarkKind = "thread" | "bot" | "agent";
 
 /** The parts of an open task the decider reads. */
-export type TaskChatMarkState = Pick<
-  OpenEpicState,
-  "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
->;
+export type TaskChatMarkState = Pick<OpenEpicState, "chats" | "chatMigration">;
 
 /**
  * Which mark a chat of a task wears wherever it is named: a tab, a list row,

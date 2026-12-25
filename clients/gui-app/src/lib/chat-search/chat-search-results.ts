@@ -392,30 +392,6 @@ export function chatSearchSnippetWindow(
   };
 }
 
-export type SearchCountProjection =
-  | { readonly kind: "count"; readonly value: number; readonly more: boolean }
-  | { readonly kind: "pending" }
-  | { readonly kind: "none" };
-
-export type SearchCountSource =
-  | { readonly kind: "absent" | "error" | "loading" }
-  | { readonly kind: "ready"; readonly count: number; readonly more: boolean };
-
-/** Loaded counts only: unavailable sources never masquerade as zero results. */
-export function projectSearchCount(
-  source: SearchCountSource,
-): SearchCountProjection {
-  switch (source.kind) {
-    case "absent":
-    case "error":
-      return { kind: "none" };
-    case "loading":
-      return { kind: "pending" };
-    case "ready":
-      return { kind: "count", value: source.count, more: source.more };
-  }
-}
-
 /** A thread's bot in words, or null for a chat that is of no other. */
 export function chatSearchLineageLabel(
   mark: ChatSearchChatMark | null,

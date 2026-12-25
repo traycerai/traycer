@@ -27,6 +27,13 @@ import {
   inlineHashOnlyImageBytes,
 } from "@/lib/composer/image-atoms";
 import { containsFileAttachments } from "@/lib/composer/file-attachments";
+import {
+  messageFiles,
+  NO_FILES,
+  suppliedOrTold,
+  type MessageFilesOutcome,
+  type SuppliedFiles,
+} from "@/lib/composer/message-files";
 import { NO_HOST_HELD_HASHES } from "@/lib/composer/host-held-image-hashes";
 import { submitHostHeldImageHashes } from "@/lib/composer/submit-host-held-image-hashes";
 import {
@@ -89,6 +96,7 @@ import type {
 import type { Attachment } from "@/lib/composer/types";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
+import type { ComposerSendNotice } from "@/components/home/composer/composer-send-notice-context";
 import type { ChatComposerSubmitInput } from "./chat-composer";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { clearChatComposerDraft } from "./clear-chat-composer-draft";
@@ -113,6 +121,17 @@ function defaultSteerOrNextTurn(input: {
     ? "auto"
     : input.policy;
 }
+
+/**
+ * Gives the computer that is to run the message its files, or answers `null`
+ * while the message would be held for one: it takes that step on delivery. A
+ * side chat waits, unsent, for a sleeping sandbox alone.
+ */
+export type ComposerFilesSupply = (
+  content: JsonContent,
+  press: WritePress,
+  toSideChat: boolean,
+) => Promise<MessageFilesOutcome> | null;
 
 interface UseChatComposerSubmitArgs {
   readonly taskId: string;
@@ -176,10 +195,15 @@ interface UseChatComposerSubmitArgs {
   readonly sendDisabled: boolean | undefined;
   /**
    * The reason shown in the composer's tooltip or status line. An attempted
-   * send blocked by `sendDisabled` or `workspaceBlocked` shows it once.
+   * send blocked by `sendDisabled` or `workspaceBlocked` shows it.
    * `null` when there is no hint.
    */
   readonly sendDisabledHint: string | null;
+  /**
+   * The tooltip of a Send that is off, which says `sendDisabledHint`. A toast
+   * says the hint where this is `null` or no Send has joined it.
+   */
+  readonly sendNoticeRef: RefObject<ComposerSendNotice | null> | null;
   /**
    * True when the bound workspace folder can't back a turn (none linked, or
    * the host resolved no existing folder). The editor's Enter handler calls
@@ -241,6 +265,7 @@ interface UseChatComposerSubmitArgs {
    * of this that is true when it is asked.
    */
   readonly getDraftBlobBridgeSupported: () => boolean;
+  readonly supplyFiles: ComposerFilesSupply;
   readonly getQueuedSteerRestartConfirmationSupported?: () => boolean;
   /**
    * Reads the live session: a steer with other settings ends the running turn
@@ -255,6 +280,7 @@ export interface ChatComposerSideChatInput {
   readonly browserAnnotations?: readonly BrowserAnnotationRecord[];
   /** The prompt with the command token stripped; may be empty (bare `/btw`). */
   readonly content: JsonContent;
+  readonly files: SuppliedFiles;
   readonly settings: ChatRunSettings;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
@@ -311,6 +337,7 @@ interface PendingSteerConflict {
   // dialog is open can never let a stale `after_safe_point` slip past the
   // negotiated gate.
   readonly content: JsonContent;
+  readonly files: SuppliedFiles;
   readonly contentText: string;
   readonly attachments: ReadonlyArray<Attachment>;
   readonly restore: ChatSendRestore;
@@ -371,6 +398,7 @@ export function useChatComposerSubmit(
     hasPendingApprovals,
     sendDisabled,
     sendDisabledHint,
+    sendNoticeRef,
     workspaceBlocked,
     imagesUnsupported,
     attachmentPreparationPending,
@@ -379,6 +407,7 @@ export function useChatComposerSubmit(
     targetHostId,
     queueEditTargetId,
     getDraftBlobBridgeSupported,
+    supplyFiles,
     getQueuedSteerRestartConfirmationSupported,
     getSteerWithOtherSettingsEndsTurn,
   } = args;
@@ -408,15 +437,23 @@ export function useChatComposerSubmit(
   }, [connectionStatus, sendDisabled, sendDisabledHint, workspaceBlocked]);
   // When the last refused-submit line was written, for the window above.
   const lastRefusedSubmitLogAt = useRef<number | null>(null);
-  // Check the live block and throttle before reading the draft for a refusal.
   const refusedSubmitLogDue = useCallback((): boolean => {
-    const { sendDisabled, workspaceBlocked } = liveSendBlockRef.current;
-    if (sendDisabled !== true && !workspaceBlocked) return false;
     const last = lastRefusedSubmitLogAt.current;
     return last === null || Date.now() - last >= REFUSED_SUBMIT_LOG_WINDOW_MS;
   }, []);
+  // Whether a refusal now has anything to do, checked before the draft is read
+  // for it: Send's tooltip opens for each one, the line and the toast wait for
+  // their window.
+  const refusedSubmitDue = useCallback((): boolean => {
+    const { sendDisabled, workspaceBlocked } = liveSendBlockRef.current;
+    if (sendDisabled !== true && !workspaceBlocked) return false;
+    return (sendNoticeRef?.current ?? null) !== null || refusedSubmitLogDue();
+  }, [refusedSubmitLogDue, sendNoticeRef]);
   const noteRefusedSubmit = useCallback(
     (stage: RefusedSubmitStage): void => {
+      if (!refusedSubmitDue()) return;
+      const tooltip = sendNoticeRef?.current ?? null;
+      tooltip?.open();
       if (!refusedSubmitLogDue()) return;
       lastRefusedSubmitLogAt.current = Date.now();
       const live = liveSendBlockRef.current;
@@ -431,16 +468,23 @@ export function useChatComposerSubmit(
             : "stream-not-open",
         stage,
       });
-      // The same refusal, said to the user. Shares the log's window, so a held
-      // Enter raises one notice, and the id makes a repeat replace it in place
-      // instead of stacking. Nothing to say when the composer gave no reason.
-      if (live.sendDisabledHint !== null) {
+      // The same refusal, said to the user where no tooltip says it. Shares
+      // the log's window, so a held Enter raises one notice, and the id makes
+      // a repeat replace it in place instead of stacking. Nothing to say when
+      // the composer gave no reason.
+      if (live.sendDisabledHint !== null && tooltip === null) {
         toast.info(live.sendDisabledHint, {
           id: `chat-composer-send-disabled:${taskId}`,
         });
       }
     },
-    [refusedSubmitLogDue, targetHostId, taskId],
+    [
+      refusedSubmitDue,
+      refusedSubmitLogDue,
+      sendNoticeRef,
+      targetHostId,
+      taskId,
+    ],
   );
   // The LIVE queue-edit target, for the continuation to re-check. A captured
   // value cannot answer "is this still the submit the user asked for" - that is
@@ -743,7 +787,7 @@ export function useChatComposerSubmit(
         return readDraftToSend();
       };
       if (submitBlocked()) {
-        if (refusedSubmitLogDue() && readDraftToSend() !== null) {
+        if (refusedSubmitDue() && readDraftToSend() !== null) {
           noteRefusedSubmit("initial");
         }
         return;
@@ -755,6 +799,7 @@ export function useChatComposerSubmit(
       const submitPreparedDraft = (
         annotationImages: ReadonlyArray<AnnotationImageAtom>,
         draftImageBase64ByHash: ReadonlyMap<string, string>,
+        files: SuppliedFiles,
       ): void => {
         // LIVE, not the `submitBlocked` this render built. Every call below
         // reaches here after an awaited image read, and a workspace that became
@@ -897,6 +942,7 @@ export function useChatComposerSubmit(
                 command: sideChat.command,
                 browserAnnotations: liveAnnotationRecords,
                 content: sideChat.rest,
+                files,
                 settings,
                 ...custody,
               },
@@ -932,6 +978,7 @@ export function useChatComposerSubmit(
         });
         const sendInput: ChatComposerSubmitInput = {
           content: submittedContent,
+          files,
           contentText: liveContentText,
           attachments,
           settings,
@@ -970,6 +1017,7 @@ export function useChatComposerSubmit(
             setPendingConflict({
               press,
               content: submittedContent,
+              files,
               contentText: liveContentText,
               attachments,
               restore,
@@ -1030,12 +1078,11 @@ export function useChatComposerSubmit(
       );
       // The submit INTENT, captured whole. The incarnation alone cannot answer
       // "is this still the submit the user asked for": `restoreQueuedEditDraft`
-      // and every other document REPLACEMENT go through `replaceDraft`, which
-      // swaps the document via `resetEpoch` WITHOUT recreating the editor. So a
-      // cancelled queue-edit passes an incarnation check, and the continuation
-      // would then send the restored, unrelated draft into the cancelled item's
-      // destination and clear it. `resetEpoch` moves on replacement and NOT on
-      // a keystroke (`setSnapshot` passes `bumpResetEpoch: false`), which is
+      // and every other document REPLACEMENT swap the document via `resetEpoch`
+      // WITHOUT recreating the editor. So a cancelled queue-edit passes an
+      // incarnation check, and the continuation would then send the restored,
+      // unrelated draft into the cancelled item's destination and clear it.
+      // `resetEpoch` moves on replacement and NOT on a keystroke (`setSnapshot` passes `bumpResetEpoch: false`), which is
       // exactly the distinction this needs - ordinary typing must still reach
       // the live-document re-read below.
       //
@@ -1075,14 +1122,19 @@ export function useChatComposerSubmit(
         () => readComposerDraftSnapshot(storedDraft).revision,
       );
 
-      if (annotationRecords.length === 0 && pendingImageHashes.length === 0) {
+      const hasFiles = messageFiles(editorContent).length > 0;
+      if (
+        annotationRecords.length === 0 &&
+        pendingImageHashes.length === 0 &&
+        !hasFiles
+      ) {
         // This exit never enters the flight, so the latch owner below never
         // runs to reset the bound. Without this, a re-entry that lands here -
         // the user deleted the image during the read - leaves `attempt` at 1
         // and the NEXT unrelated submit that needs a re-entry is silently
         // refused one.
         submitReentryAttempt.current = 0;
-        submitPreparedDraft([], NO_DRAFT_IMAGE_BYTES);
+        submitPreparedDraft([], NO_DRAFT_IMAGE_BYTES, NO_FILES);
         return;
       }
 
@@ -1145,6 +1197,12 @@ export function useChatComposerSubmit(
             );
             return;
           }
+          const supplied = hasFiles
+            ? await supplyFiles(editorContent, press, sideChatPreflight)
+            : null;
+          const files =
+            supplied === null ? NO_FILES : suppliedOrTold(supplied, "message");
+          if (files === null) return;
           await prepareDraftImageInlining({
             initialHashes: pendingImageHashes,
             // Resolved inside the continuation: a draft mirror is acquired and
@@ -1219,7 +1277,11 @@ export function useChatComposerSubmit(
               // annotation reads: a Send made as one account is never sent as
               // the next. It ends here unsent, the text still in the composer.
               if (writePressEnded(press)) return;
-              submitPreparedDraft(annotationImages, draftImageBase64ByHash);
+              submitPreparedDraft(
+                annotationImages,
+                draftImageBase64ByHash,
+                files,
+              );
             },
           });
         },
@@ -1308,10 +1370,11 @@ export function useChatComposerSubmit(
       hasStagedWorktreeIntent,
       queueEditTargetId,
       getDraftBlobBridgeSupported,
+      supplyFiles,
       getQueuedSteerRestartConfirmationSupported,
       getSteerWithOtherSettingsEndsTurn,
       noteRefusedSubmit,
-      refusedSubmitLogDue,
+      refusedSubmitDue,
       submitBlocked,
       targetHostId,
       taskId,
@@ -1415,6 +1478,7 @@ export function useChatComposerSubmit(
       if (
         finalizeSend({
           content: pendingConflict.content,
+          files: pendingConflict.files,
           contentText: pendingConflict.contentText,
           attachments: pendingConflict.attachments,
           settings: pendingConflict.settings,
@@ -1592,7 +1656,7 @@ interface ReadDraft {
 }
 
 /**
- * At most one refused-submit line (and notice) per this window, counted from
+ * At most one refused-submit line (and toast) per this window, counted from
  * the last one written: a held Enter repeats the refusal every few tens of
  * milliseconds and would otherwise write one each.
  */

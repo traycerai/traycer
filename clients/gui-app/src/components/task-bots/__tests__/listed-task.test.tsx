@@ -12,8 +12,10 @@ const state = vi.hoisted(() => ({
   error: null as Error | null,
 }));
 
-vi.mock("@/lib/registries/epic-session-registry", () => ({
-  getOpenEpicRegistry: () => ({ subscribe: () => () => undefined }),
+vi.mock("@/lib/registries/epic-session-registry", async () => ({
+  ...(
+    await import("@/lib/registries/test-support/session-controller-load-stubs")
+  ).EPIC_SESSION_REGISTRY_LOAD_STUBS,
   getEpicSessionHostId: () => state.sessionHostId,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({

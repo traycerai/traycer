@@ -141,6 +141,11 @@ import { useProviderProfileEnablementPending } from "@/hooks/providers/use-provi
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useTooOldToConnectNotice } from "@/lib/bots-in-tasks/older-computer";
 import { computerNameFromLabel } from "@/lib/host/host-name";
+import {
+  AsleepSandboxContext,
+  useHostAsleep,
+  useUnlessAsleep,
+} from "@/lib/host/asleep-sandbox-context";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import {
@@ -184,7 +189,7 @@ import {
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
 import { isClaudeDefaultModel } from "@/lib/model-label";
-import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 export type { ReasoningFooterConfig, ServiceTierFooterConfig };
@@ -225,6 +230,11 @@ export interface HarnessModelPickerEmbedding {
    * never lands on the model last used in a chat.
    */
   readonly providerSwitchModel: (harnessId: ProviderId) => string;
+  /**
+   * Whether the picker lists a provider at all: its rail entry, its models in
+   * a search, its ⌘-digit. `null` lists every provider the host has.
+   */
+  readonly listsHarness: ((harness: HarnessOption) => boolean) | null;
   /** Whether the list checks the store's selection as the chosen row. */
   readonly selectionMarked: boolean;
   /** The picker fills this with a function that opens it, the same path a
@@ -696,10 +706,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       harnessesQuery.data === undefined
         ? []
         : orderModelPickerHarnesses(
-            harnessesQuery.data.harnesses,
+            listedHarnesses(seams.listsHarness, harnessesQuery.data.harnesses),
             newerSignedInHarnessIds,
           ),
-    [harnessesQuery.data, newerSignedInHarnessIds],
+    [harnessesQuery.data, newerSignedInHarnessIds, seams.listsHarness],
   );
   const selectedHarness = harnesses.find(
     (harness) => harness.id === selection.harnessId,
@@ -712,8 +722,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // hit a disabled provider's `listModels`/`listCommands`) for a harness the
   // user disabled or that isn't available. `harness-runtime.ts`'s
   // `prewarmCatalog` re-checks provider enablement for the same reason.
+  const readsTarget = useUnlessAsleep(targetHostId, activityEnabled);
   const selectedHarnessRefetchGate =
-    activityEnabled &&
+    readsTarget &&
     hostAnswersSelectedHarness(selectedHarnessAvailable, sandboxPick);
   const selectedModelsQuery = useGuiHarnessModelsQueryForClient(
     runTargetClient,
@@ -861,10 +872,20 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const catalogHarnesses = useMemo(
     () =>
       orderModelPickerHarnesses(
-        withCloudTraycerModels(catalog.harnesses, harnesses, cloudTraycer),
+        withCloudTraycerModels(
+          listedHarnesses(seams.listsHarness, catalog.harnesses),
+          harnesses,
+          cloudTraycer,
+        ),
         newerSignedInHarnessIds,
       ),
-    [catalog.harnesses, cloudTraycer, harnesses, newerSignedInHarnessIds],
+    [
+      catalog.harnesses,
+      cloudTraycer,
+      harnesses,
+      newerSignedInHarnessIds,
+      seams.listsHarness,
+    ],
   );
   const degradedHarnessIds = useMemo(() => {
     const signedOut = degradedHarnessIdsFromProviderStates(
@@ -911,7 +932,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     s.sandboxRunTarget === null ? "" : chipModelName(s),
   );
   const harnessesPending = harnessesQueryPending(
-    activityEnabled,
+    readsTarget,
     runTargetClient,
     harnessesQuery.isPending,
   );
@@ -1062,14 +1083,21 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     browsedProviderId: resolvedActiveProviderId,
     browsedProfileId: activePanelProfileId,
     catalogHarnesses,
-    catalogActive,
+    catalogActive: useUnlessAsleep(targetHostId, catalogActive),
     cloudTraycer,
   });
-  const listUnavailableLabel = restingModelsLabel({
+  const catalogHarnessesLoading = useUnlessAsleep(
+    targetHostId,
+    catalog.harnessesLoading,
+  );
+  const { listUnavailableLabel, refreshDisabledReason } = useModelListNotes({
+    open: visibleOpen,
     hostUnavailableLabel,
     target: sandboxPick.target,
-    harnessesLoading: catalog.harnessesLoading,
+    targetHostId,
+    harnessesLoading: catalogHarnessesLoading,
     entry: activeProvider,
+    cloudTraycer,
   });
   const harnessesFailed = harnessListFailed(
     catalog.harnessesError !== null,
@@ -1572,11 +1600,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         degradedHarnessIds={degradedHarnessIds}
         preparingByHarnessId={preparingByHarnessId}
         onRetryPack={handleRetryPack}
-        catalogHarnessesLoading={catalog.harnessesLoading}
+        catalogHarnessesLoading={catalogHarnessesLoading}
         onEntryChange={handleRailEntryChange}
         onProfileChange={handleProfileChange}
         onRefreshCatalog={handleRefreshCatalog}
         hostUnavailableLabel={listUnavailableLabel}
+        refreshDisabledReason={refreshDisabledReason}
         onOpenProviderSettings={openProviderSettings}
         onOpenHostUpdates={openHostUpdates}
         onClosePicker={closeOnly}
@@ -1622,9 +1651,24 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
 function embeddingSeams(embedding: HarnessModelPickerEmbedding | null): {
   readonly onOpenChange: ((open: boolean) => void) | null;
   readonly footer: ReactNode | null;
+  readonly listsHarness: ((harness: HarnessOption) => boolean) | null;
 } {
-  if (embedding === null) return { onOpenChange: null, footer: null };
-  return { onOpenChange: embedding.onOpenChange, footer: embedding.footer };
+  if (embedding === null) {
+    return { onOpenChange: null, footer: null, listsHarness: null };
+  }
+  return {
+    onOpenChange: embedding.onOpenChange,
+    footer: embedding.footer,
+    listsHarness: embedding.listsHarness,
+  };
+}
+
+/** The rows `HarnessModelPickerEmbedding.listsHarness` keeps. */
+function listedHarnesses<T extends HarnessOption>(
+  listsHarness: ((harness: HarnessOption) => boolean) | null,
+  harnesses: ReadonlyArray<T>,
+): ReadonlyArray<T> {
+  return listsHarness === null ? harnesses : harnesses.filter(listsHarness);
 }
 
 /**
@@ -2559,8 +2603,7 @@ function useLandingModelPickerHostStarting(
   embedding: HarnessModelPickerEmbedding | null,
   tileId: string,
 ): boolean {
-  const { startPageAwaitingHost } = useHostReadinessController();
-  return startPageAwaitingHost && embedding === null && tileId === "landing";
+  return useAwaitsHostOnStartPage(embedding === null && tileId === "landing");
 }
 
 function resolvePickerCreateProfileGate(
@@ -2608,6 +2651,45 @@ function pickerLocalSignIn(input: {
 }
 
 /**
+ * What the picker says where a list or its refresh is not to be had. Open on a
+ * list that only the box's sleeping sandbox has, it starts the sandbox.
+ */
+function useModelListNotes(input: {
+  readonly open: boolean;
+  readonly hostUnavailableLabel: string | null;
+  readonly target: SandboxRunTarget;
+  readonly targetHostId: string | null;
+  readonly harnessesLoading: boolean;
+  readonly entry: GuiHarnessCatalogEntry | null;
+  /** Traycer's cloud rows, which no sandbox is asked for. */
+  readonly cloudTraycer: CloudTraycerModels | null;
+}): {
+  readonly listUnavailableLabel: string | null;
+  readonly refreshDisabledReason: string | undefined;
+} {
+  const asleep = useHostAsleep(input.targetHostId);
+  const label = "Models are listed once this sandbox is running.";
+  const listUnavailableLabel = restingModelsLabel({
+    ...input,
+    fromCloud: input.cloudTraycer !== null && input.entry?.id === "traycer",
+    asleep,
+    label,
+  });
+  const start = use(AsleepSandboxContext)?.start ?? null;
+  const needsSandbox =
+    input.open &&
+    input.hostUnavailableLabel === null &&
+    listUnavailableLabel !== null;
+  useEffect(() => {
+    if (needsSandbox) start?.();
+  }, [needsSandbox, start]);
+  return {
+    listUnavailableLabel,
+    refreshDisabledReason: asleep ? label : (listUnavailableLabel ?? undefined),
+  };
+}
+
+/**
  * A resting sandbox answers no list, and that is not a failure. What was last
  * read of it is still shown; the sentence stands where nothing was.
  */
@@ -2616,12 +2698,19 @@ function restingModelsLabel(args: {
   readonly target: SandboxRunTarget;
   readonly harnessesLoading: boolean;
   readonly entry: GuiHarnessCatalogEntry | null;
+  readonly fromCloud: boolean;
+  /** Whether the lists are the sandbox's own, which is asked nothing now. */
+  readonly asleep: boolean;
+  readonly label: string;
 }): string | null {
+  const { entry, label } = args;
   if (args.hostUnavailableLabel !== null) return args.hostUnavailableLabel;
-  if (args.target !== "resting" || args.harnessesLoading) return null;
-  return args.entry === null || args.entry.modelsError !== null
-    ? "Models are listed once this sandbox is running. Your next message wakes it."
-    : null;
+  if (args.target !== "resting" || args.fromCloud || args.harnessesLoading)
+    return null;
+  if (entry === null || entry.modelsError !== null) return label;
+  const unread =
+    entry.available && !entry.modelsLoading && entry.models.length === 0;
+  return args.asleep && unread ? label : null;
 }
 
 function harnessListFailed(failed: boolean, target: SandboxRunTarget): boolean {

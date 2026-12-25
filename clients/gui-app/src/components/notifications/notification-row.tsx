@@ -21,6 +21,7 @@ import {
   MessageSquarePlus,
   MessageSquareX,
   Move,
+  Package,
   Shield,
   ShieldAlert,
   UserMinus,
@@ -60,6 +61,7 @@ import {
   type ReviewQueueDetail,
   useMergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
+import { useNotificationOpeningStore } from "@/stores/notifications/notification-opening-store";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { HOST_NOTIFICATION_PENDING_PROMPT_KINDS } from "@traycer/protocol/host/notifications/host-notifications";
 import { a2aReviewPendingTitle } from "@traycer/protocol/host/notifications/presentation";
@@ -288,6 +290,9 @@ export const NotificationRow = memo(function NotificationRow(
 ): ReactNode {
   const { onAcknowledge } = props;
   const row = useMergedNotificationRow(props.feedId);
+  const opening = useNotificationOpeningStore(
+    (state) => state.feedId === props.feedId,
+  );
   // Hooks must remain unconditional while an exact-removal frame makes this
   // row disappear between renders; the empty-id fallback is what keeps the
   // two origin-host subscriptions below callable for a vanished row.
@@ -414,6 +419,7 @@ export const NotificationRow = memo(function NotificationRow(
           isRead={isRead}
           isNavigable={isNavigable}
           leaving={leaving}
+          opening={opening}
           originUnavailability={originUnavailability}
           onActivate={props.onActivate}
         />
@@ -425,6 +431,7 @@ export const NotificationRow = memo(function NotificationRow(
           isNavigable={isNavigable}
           isRead={isRead}
           leaving={leaving}
+          opening={opening}
           onAcknowledge={handleRowAcknowledge}
         />
       </div>
@@ -486,6 +493,7 @@ function NotificationRowMain(props: {
   readonly isRead: boolean;
   readonly isNavigable: boolean;
   readonly leaving: boolean;
+  readonly opening: boolean;
   readonly originUnavailability: HostUnavailability | null;
   readonly onActivate: (row: MergedNotificationRow) => void;
 }): ReactNode {
@@ -514,6 +522,7 @@ function NotificationRowMain(props: {
         type="button"
         tabIndex={props.leaving ? -1 : undefined}
         aria-disabled={props.leaving || undefined}
+        aria-busy={props.opening || undefined}
         onClick={props.leaving ? undefined : () => props.onActivate(props.row)}
         className="min-w-0 flex-1 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
@@ -542,15 +551,28 @@ interface NotificationRowTrailingControlProps {
   readonly isNavigable: boolean;
   readonly isRead: boolean;
   readonly leaving: boolean;
+  readonly opening: boolean;
   readonly onAcknowledge: (row: MergedNotificationRow) => void;
 }
 
 /** The sibling trailing control acknowledges every unread row, including
  * questions and permission requests. Acknowledging notification awareness
- * never resolves the underlying chat workflow. */
+ * never resolves the underlying chat workflow. A row whose press is still
+ * learning what it can open shows dots there, read or not. */
 function NotificationRowTrailingControl(
   props: NotificationRowTrailingControlProps,
 ): ReactNode {
+  if (props.opening) {
+    return (
+      <span className="inline-flex size-5 items-center justify-center text-muted-foreground">
+        <AgentSpinningDots
+          className="size-3.5"
+          testId="notification-opening"
+          variant={undefined}
+        />
+      </span>
+    );
+  }
   if (props.isRead) return null;
   return (
     <NotificationRowControlButton
@@ -857,6 +879,9 @@ const HOST_KIND_GLYPHS: Record<
   // invitation does; a move's end is news. The title says how it ended.
   "task.move.requested": { icon: Move, colorClassName: INVITE_COLOR },
   "task.move.ended": { icon: Move, colorClassName: NEUTRAL_COLOR },
+  "setup.image.failed": FAILED_CHAT,
+  // Waits for the reader to save it, as an invitation waits for an answer.
+  "setup.proposal.sent": { icon: Package, colorClassName: INVITE_COLOR },
   // Never rendered: the merged rows drop the kind.
   "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,

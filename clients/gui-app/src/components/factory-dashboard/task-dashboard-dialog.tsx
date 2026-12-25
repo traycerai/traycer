@@ -1,59 +1,76 @@
-import {
-  useEffect,
-  useMemo,
-  useState,
-  useRef,
-  useCallback,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { useSandboxUsageNavigation } from "@/stores/sandboxes/sandbox-usage-navigation";
-import { TaskUsageTab } from "@/components/epic-canvas/panels/epic-usage-dialog";
-import { useUsageSummarySupported } from "@/hooks/usage-analytics/use-usage-summary-support";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { DashboardFrame } from "@/components/factory-dashboard/dashboard-frame";
+import { useDashboardSelection } from "@/components/factory-dashboard/dashboard-selection";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import {
   Dialog,
   DialogContent,
-  DialogTitle,
   DialogDescription,
+  DialogTitle,
 } from "@/components/ui/dialog";
-import { FactoryDashboard } from "@/components/factory-dashboard/factory-dashboard";
 import { USAGE_DIALOG_SHEET_CLASSES } from "@/components/usage-analytics/usage-dialog-frame";
-import { UsageWindowPicker } from "@/components/usage-analytics/usage-window-picker";
-import { useFactoryDashboardQuery } from "@/hooks/factory-dashboard/use-factory-dashboard-query";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
-import type { UsageSummaryWindowDays } from "@/hooks/usage-analytics/use-usage-summary-query";
-import { visibleFactoryWidgets } from "@/lib/factory-dashboard/factory-dashboard-layout";
-import type { HostRpcRegistry } from "@/lib/host";
-import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
-import { cn } from "@/lib/utils";
-
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
-import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
+import { useTabListsSandboxes } from "@/hooks/factory-dashboard/use-tab-lists-sandboxes";
+import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
-import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { MessageSquarePlus, PanelsTopLeft } from "lucide-react";
-import { DashboardRequestContext } from "./dashboard-request-context";
+import { useTaskUsageNavigation } from "@/hooks/usage-analytics/use-task-usage-navigation";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
+import type { HostRpcRegistry } from "@/lib/host";
+import { cn } from "@/lib/utils";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  dashboardTileId,
+  makeDashboardTileRef,
+} from "@/stores/epics/canvas/tile-schema/dashboard-tile";
+import type { DashboardTileRef } from "@/stores/epics/canvas/types";
 
-interface DashboardProps {
+/** The dashboard as a tile, on the tab its reference carries. */
+export function TaskDashboardTile(props: {
+  readonly node: DashboardTileRef;
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly hostId: string;
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly open: boolean;
-}
-export function TaskDashboardTile({
-  epicId,
-  viewTabId,
-}: Pick<DashboardProps, "epicId" | "viewTabId">): ReactNode {
+}): ReactNode {
+  const { epicId, node, viewTabId } = props;
   const client = useTabHostClient();
   const hostId = useTabHostId();
   const visible = useTileBodyVisible();
   const supported = useHostSupportsMethod(hostId, "host.factory.metrics");
+  const selection = useDashboardSelection({ open: true });
+  const { cancel, field, selecting } = selection;
+  const showTab = useEpicCanvasStore(
+    (state) => state.showDashboardTileTabInTab,
+  );
+  const listsSandboxes = useTabListsSandboxes({
+    client,
+    hostId,
+    epicId,
+    tabId: node.dashboardTabId,
+    enabled: visible && supported,
+  });
+  const { selectedSandboxId, clearOwnRequest } = useTaskUsageNavigation(
+    epicId,
+    visible && supported && (node.dashboardTabId === "usage" || listsSandboxes),
+  );
+  const surface = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const tile = surface.current;
+    if (!selecting || tile === null) return;
+    // Keep Escape local to this tile. Portalled popovers and adjacent chats
+    // handle their own dismissal.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (field.current === null) return;
+      if (closesItself(event.target, field.current)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
+    };
+    tile.addEventListener("keydown", escape);
+    return () => tile.removeEventListener("keydown", escape);
+  }, [cancel, field, selecting]);
   if (!supported)
     return (
       <p className="p-4 text-ui-sm text-muted-foreground">
@@ -61,307 +78,152 @@ export function TaskDashboardTile({
       </p>
     );
   return (
-    <DashboardSurface
-      hostId={hostId}
-      key={hostId}
-      epicId={epicId}
-      viewTabId={viewTabId}
-      client={client}
-      open={visible}
-      onOpenChange={null}
-    />
-  );
-}
-
-export function TaskDashboardDialog(
-  props: DashboardProps & { readonly onOpenChange: (open: boolean) => void },
-): ReactNode {
-  return <DashboardSurface {...props} />;
-}
-
-function useReportTabs(epicId: string, open: boolean, usageSupported: boolean) {
-  const [showUsage, setShowUsage] = useState(false);
-  const usage = usageSupported && showUsage;
-  const sandboxRequest = useSandboxUsageNavigation((state) =>
-    state.request?.epicId === epicId ? state.request : null,
-  );
-  // Retain only the drill-in we left. A new sandbox link while Dashboard
-  // is visible must still open its own dialog.
-  const [pausedRequest, setPausedRequest] =
-    useState<typeof sandboxRequest>(null);
-  const keepSandbox =
-    open && sandboxRequest !== null && sandboxRequest === pausedRequest;
-  function selectReport(value: string) {
-    setPausedRequest(value === "dashboard" ? sandboxRequest : null);
-    setShowUsage(value === "usage");
-  }
-  return { usage, keepSandbox, selectReport };
-}
-
-function DashboardSurface({
-  epicId,
-  viewTabId,
-  client,
-  hostId,
-  open,
-  onOpenChange,
-}: DashboardProps & {
-  readonly onOpenChange: ((open: boolean) => void) | null;
-}): ReactNode {
-  const navigation = useEpicTileNavigation();
-
-  const [windowDays, setWindowDays] = useState<UsageSummaryWindowDays>(7);
-  const usageSupported = useUsageSummarySupported(hostId);
-  const { usage, keepSandbox, selectReport } = useReportTabs(
-    epicId,
-    open,
-    usageSupported,
-  );
-  const configSupported = useHostSupportsMethod(
-    hostId,
-    "host.factory.dashboard.get",
-  );
-  const itemsSupported = useHostSupportsMethod(hostId, "host.work.items.list");
-  const readSupported = useHostSupportsMethod(hostId, "host.work.items.read");
-  const customSupported = useHostSupportsMethod(
-    hostId,
-    "host.factory.metrics.custom",
-  );
-  const query = useFactoryDashboardQuery({
-    client,
-    epicId,
-    enabled: open && !usage && configSupported,
-  });
-  const config = configSupported ? (query.data ?? null) : null;
-  const widgets = useMemo(() => visibleFactoryWidgets(config), [config]);
-
-  const [selecting, setSelecting] = useState(false);
-  const tool = useRef<HTMLButtonElement>(null);
-  const startSelection = useCallback(() => {
-    setSelecting(true);
-    tool.current?.focus();
-  }, []);
-  const cancelSelection = useCallback(() => {
-    setSelecting(false);
-    tool.current?.focus();
-  }, []);
-  const tile = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const surface = tile.current;
-    if (!selecting || surface === null) return;
-    // Keep Escape local to this tile. Portalled popovers and adjacent chats
-    // handle their own dismissal.
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      event.stopPropagation();
-      cancelSelection();
-    };
-    surface.addEventListener("keydown", escape);
-    return () => surface.removeEventListener("keydown", escape);
-  }, [selecting, cancelSelection]);
-  const target = useMemo(
-    () => ({
-      epicId,
-      viewTabId,
-      windowDays,
-      selecting,
-      tool,
-      startSelection,
-      cancelSelection,
-      onLeave: onOpenChange === null ? null : () => onOpenChange(false),
-    }),
-    [
-      epicId,
-      viewTabId,
-      windowDays,
-      onOpenChange,
-      selecting,
-      startSelection,
-      cancelSelection,
-    ],
-  );
-  const controls = (
-    <div className="flex max-w-full flex-wrap items-center gap-1">
-      <UsageWindowPicker
-        windowDays={windowDays}
-        onChange={(days) => {
-          if (!showHostUpdateNeededForGesture(hostId)) setWindowDays(days);
-        }}
-        triggerClassName="pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5"
+    <div
+      ref={surface}
+      className="flex h-full min-w-0 flex-col px-4 pt-2 [--dashboard-surface:var(--canvas)] [--rc-surface:var(--canvas)]"
+      data-testid="task-dashboard-tile"
+      role="region"
+      aria-label="Dashboard"
+      tabIndex={-1}
+    >
+      <DashboardFrame
+        key={hostId}
+        epicId={epicId}
+        viewTabId={viewTabId}
+        hostId={hostId}
+        client={client}
+        open={visible}
+        tabId={node.dashboardTabId}
+        onTabChange={(tabId) => showTab(viewTabId, node.id, tabId)}
+        sandboxId={selectedSandboxId}
+        onSandboxBack={clearOwnRequest}
+        selection={selection}
+        onOpenAsTile={null}
+        onLeave={null}
       />
-
-      {onOpenChange !== null ? (
-        <TooltipWrapper
-          label="Open as tile"
-          side="bottom"
-          align={undefined}
-          sideOffset={undefined}
-        >
-          <Button
-            aria-label="Open as tile"
-            size="icon-sm"
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              navigation.openTile(
-                tileIntent(
-                  makeDashboardTileRef(epicId, hostId),
-                  { tabId: viewTabId },
-                  "explicit",
-                  "direct_ui",
-                ),
-                "user",
-              );
-              setSelecting(false);
-              onOpenChange(false);
-            }}
-          >
-            <PanelsTopLeft />
-          </Button>
-        </TooltipWrapper>
-      ) : null}
     </div>
   );
-  const content = (
-    <FactoryDashboard
-      client={client}
-      hostId={hostId}
-      epicId={epicId}
-      open={open ? !usage : false}
-      windowDays={windowDays}
-      config={config}
-      widgets={widgets}
-      requestTool={
-        <Button
-          ref={tool}
-          type="button"
-          size="sm"
-          variant="outline"
-          aria-pressed={selecting}
-          data-testid="factory-dashboard-ask-bot"
-          onClick={() => setSelecting((value) => !value)}
-        >
-          <MessageSquarePlus />
-          Ask a bot to change this
-        </Button>
-      }
-      itemsSupported={itemsSupported}
-      readSupported={readSupported}
-      customSupported={customSupported}
-    />
-  );
-  const reports = usageSupported ? (
-    <Tabs
-      value={usage ? "usage" : "dashboard"}
-      className="min-h-0 flex-1"
-      onValueChange={(value) => {
-        setSelecting(false);
-        selectReport(value);
-      }}
-    >
-      <div
-        className={cn(
-          "flex flex-wrap items-center justify-between gap-2",
-          onOpenChange !== null && "pr-8",
-        )}
-      >
-        <TabsList aria-label="Task reports">
-          <TabsTrigger value="dashboard">Work</TabsTrigger>
-          <TabsTrigger value="usage">Usage</TabsTrigger>
-        </TabsList>
+}
 
-        {controls}
-      </div>
-      <TabsContent
-        value="dashboard"
-        forceMount
-        hidden={usage}
-        className="@container min-h-0 overflow-y-auto"
-      >
-        <div className="max-[28rem]:pb-safe-bottom">{content}</div>
-      </TabsContent>
-      <TabsContent
-        value="usage"
-        forceMount
-        hidden={!usage}
-        className="@container min-h-0 overflow-y-auto"
-      >
-        <div className="max-[28rem]:pb-safe-bottom">
-          <TaskUsageTab
-            epicId={epicId}
-            client={client}
-            open={open ? usage : false}
-            keepSandbox={keepSandbox}
-            onOpenChange={onOpenChange}
-            windowDays={windowDays}
-            setWindowDays={setWindowDays}
-          />
-        </div>
-      </TabsContent>
-    </Tabs>
-  ) : (
-    <>
-      <div
-        className={cn(
-          "flex flex-wrap items-center justify-between gap-2",
-          onOpenChange !== null && "pr-8",
-        )}
-      >
-        <span className="font-medium">Dashboard</span>
-        {controls}
-      </div>
-      <div className="@container min-h-0 overflow-y-auto pb-safe-bottom">
-        {content}
-      </div>
-    </>
+/**
+ * A field open in the dashboard, such as a tab's name or a label, closes
+ * itself on Escape, and nothing else closes with it. The form that asks for a
+ * change is closed for its own field.
+ */
+function closesItself(
+  target: EventTarget | null,
+  formField: HTMLTextAreaElement | null,
+): boolean {
+  if (target instanceof HTMLInputElement) return true;
+  const form = target instanceof Element ? target.closest("form") : null;
+  return form !== null && form !== formField?.form;
+}
+
+interface TaskDashboardDialogProps {
+  readonly epicId: string;
+  readonly viewTabId: string;
+  readonly hostId: string;
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  /** The tab it opens on; `null` is the first. */
+  readonly initialTabId: string | null;
+  /** A sandbox whose charge it shows in place of the open tab. */
+  readonly sandboxId: string | null;
+  readonly onSandboxBack: () => void;
+}
+
+/**
+ * The dashboard over the task. Its callers keep it mounted while closed, and
+ * each opening starts afresh, on the tab asked for.
+ */
+export function TaskDashboardDialog(
+  props: TaskDashboardDialogProps,
+): ReactNode {
+  const { open } = props;
+  const [visit, setVisit] = useState({ open, id: 0 });
+  if (visit.open !== open)
+    setVisit({ open, id: open ? visit.id + 1 : visit.id });
+  return <DashboardVisit key={visit.id} {...props} />;
+}
+
+function DashboardVisit(props: TaskDashboardDialogProps): ReactNode {
+  const { epicId, hostId, onOpenChange, viewTabId } = props;
+  const navigation = useEpicTileNavigation();
+  const showTileTab = useEpicCanvasStore(
+    (state) => state.showDashboardTileTabInTab,
   );
+  const title = useRegisteredEpicTitle(epicId);
+  const [tabId, setTabId] = useState(props.initialTabId);
+  const selection = useDashboardSelection({ open: props.open });
+  const ended = useRef(false);
+  useEffect(() => {
+    ended.current = false;
+    return () => {
+      ended.current = true;
+    };
+  }, []);
+  // What this visit still waits for, such as an artifact, closes no later one.
+  const leave = (): void => {
+    if (!ended.current) onOpenChange(false);
+  };
   return (
-    <DashboardRequestContext value={target}>
-      {onOpenChange === null ? (
-        <div
-          className="@container flex h-full min-w-0 flex-col overflow-auto p-4"
-          data-testid="task-dashboard-tile"
-          role="region"
-          aria-label="Dashboard"
-          tabIndex={-1}
-          ref={tile}
-        >
-          {reports}
+    <Dialog open={props.open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className={cn(
+          "flex h-[min(88dvh,46rem)] w-[min(92vw,48rem)] min-w-0 flex-col overflow-hidden sm:max-w-3xl",
+          "[--dashboard-surface:var(--popover)] [--rc-surface:var(--popover)]",
+          USAGE_DIALOG_SHEET_CLASSES,
+          "max-[28rem]:h-[94dvh]",
+        )}
+        data-phone-sheet=""
+        data-mobile-shell-touch-scope=""
+        data-testid="task-dashboard-dialog"
+        onEscapeKeyDown={(event) => {
+          const { current: field } = selection.field;
+          if (closesItself(event.target, field)) {
+            event.preventDefault();
+            return;
+          }
+          if (field === null) return;
+          event.preventDefault();
+          selection.cancel();
+        }}
+      >
+        <div className="-mb-2 min-w-0 pr-8">
+          <DialogTitle className="truncate">{title ?? "Dashboard"}</DialogTitle>
         </div>
-      ) : (
-        <Dialog
-          open={open}
-          onOpenChange={(next) => {
-            if (!next) setSelecting(false);
-            onOpenChange(next);
+        <DialogDescription className="sr-only">
+          What this task has delivered and used.
+        </DialogDescription>
+        <DashboardFrame
+          epicId={epicId}
+          viewTabId={viewTabId}
+          hostId={hostId}
+          client={props.client}
+          open={props.open}
+          tabId={tabId}
+          onTabChange={setTabId}
+          sandboxId={props.sandboxId}
+          onSandboxBack={props.onSandboxBack}
+          selection={selection}
+          onOpenAsTile={(dashboardTabId) => {
+            navigation.openTile(
+              tileIntent(
+                makeDashboardTileRef({ epicId, hostId, dashboardTabId }),
+                { tabId: viewTabId },
+                "explicit",
+                "direct_ui",
+              ),
+              "user",
+            );
+            // The task's tile may be open already, on another tab.
+            showTileTab(viewTabId, dashboardTileId(epicId), dashboardTabId);
+            leave();
           }}
-        >
-          <DialogContent
-            className={cn(
-              "flex h-[min(88dvh,46rem)] w-[min(92vw,48rem)] min-w-0 flex-col overflow-hidden sm:max-w-3xl",
-              USAGE_DIALOG_SHEET_CLASSES,
-              "max-[28rem]:h-[94dvh]",
-            )}
-            data-phone-sheet=""
-            data-mobile-shell-touch-scope=""
-            data-testid="task-dashboard-dialog"
-            onEscapeKeyDown={(event) => {
-              if (selecting) {
-                event.preventDefault();
-                cancelSelection();
-              }
-            }}
-          >
-            <DialogTitle className="sr-only">Dashboard</DialogTitle>
-            <DialogDescription className="sr-only">
-              Ask a bot to add charts, change filters or rearrange this
-              dashboard.
-            </DialogDescription>
-            {reports}
-          </DialogContent>
-        </Dialog>
-      )}
-    </DashboardRequestContext>
+          onLeave={leave}
+        />
+      </DialogContent>
+    </Dialog>
   );
 }

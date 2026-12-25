@@ -3,6 +3,7 @@ import {
   taskAppearanceSchema,
   taskKindSchema,
 } from "@traycer/protocol/host/epic/task-kind";
+import { toolCallSkillChangeSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import { savedBotAppearanceSchema } from "./skills-pick";
 
 /**
@@ -130,20 +131,16 @@ function normalizeRepoSource(
 }
 
 /**
- * The agent whose tool call made something: the task and chat it works in,
- * whether it is a bot (or a bot's thread) or a bot's worker, the bot above it
- * (a thread's or a worker's; null for a bot itself), the block in that chat
- * where the call sits, and the names of the agent, the bot above it and the
- * task, each null when this person cannot open it.
+ * The agent whose tool call made something, a bot or a bot's thread or worker:
+ * the task and chat it works in, the block in that chat where the call sits,
+ * and the names of the agent and the task, each null when this person cannot
+ * open it. The bot it belongs to is the author's `bot`.
  */
 const savedByAgentSchema = z.object({
   taskId: z.string(),
   chatId: z.string(),
-  kind: z.enum(["bot", "worker", "agent"]),
-  botChatId: z.string().nullable(),
   blockId: z.string(),
   name: z.string().nullable().default(null),
-  botName: z.string().nullable().default(null),
   taskName: z.string().nullable().default(null),
 });
 export type SavedByAgent = z.infer<typeof savedByAgentSchema>;
@@ -249,11 +246,13 @@ const waitingChangeSchema = z.object({
 });
 export type WaitingChange = z.infer<typeof waitingChangeSchema>;
 
-/** A pull request still open in a followed skill's repository: who proposed the change, and when. */
+/** A pull request still open in a followed skill's repository: who raised it, and when. */
 const skillPullRequestSchema = z.object({
   number: z.number(),
   url: z.string(),
   by: authorSchema,
+  /** The others whose changes are on it. A server from before agents shared one leaves them out. */
+  alsoBy: z.array(authorSchema).default([]),
   at: z.number(),
 });
 export type SkillPullRequest = z.infer<typeof skillPullRequestSchema>;
@@ -570,9 +569,12 @@ const notRaisedProblemSchema = z.discriminatedUnion("kind", [
     in: z.enum(["environment", "repository"]),
   }),
   z.object({
-    kind: z.enum(["already_proposed", "already_merged"]),
+    kind: z.literal("already_proposed"),
     number: z.number(),
+    /** The person raised it. */
+    mine: z.boolean().default(true),
   }),
+  z.object({ kind: z.literal("already_merged"), number: z.number() }),
   z.object({ kind: z.literal("busy") }),
 ]);
 
@@ -693,6 +695,13 @@ const pullRequestEventSchema = z.object({
 });
 export type PullRequestEvent = z.infer<typeof pullRequestEventSchema>;
 
+/** A change another agent put on such a pull request after it was raised. */
+const pullRequestSaveSchema = pullRequestEventSchema.omit({
+  kind: true,
+  mine: true,
+});
+export type PullRequestSave = z.infer<typeof pullRequestSaveSchema>;
+
 /**
  * An admin's decision on a change that waited. One press can settle several,
  * each a decision of its own at the same moment. An accepted one that changed
@@ -732,6 +741,8 @@ export const skillActivitySchema = z.object({
   seenUpTo: z.number().nullable(),
   skills: z.array(activitySkillSchema),
   pullRequests: z.array(pullRequestEventSchema).default([]),
+  /** Newest first. */
+  laterSaves: z.array(pullRequestSaveSchema).default([]),
   decisions: z.array(skillDecisionSchema).default([]),
 });
 export type SkillActivity = z.infer<typeof skillActivitySchema>;
@@ -846,17 +857,22 @@ const unreadableSkillsSchema = z
   .default([]);
 export type UnreadableSkill = z.infer<typeof unreadableSkillsSchema>[number];
 
+/** A repository that could be read, whether or not it holds a skill. */
+const scannedRepositoryFields = {
+  source: skillRepositorySourceSchema,
+  /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
+  mayPropose: z.boolean().default(false),
+  /** Null while it is not known. */
+  isPublic: z.boolean().nullable().default(null),
+  unreadable: unreadableSkillsSchema,
+};
+
 export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
   z.object({
     outcome: z.literal("ok"),
-    source: skillRepositorySourceSchema,
+    ...scannedRepositoryFields,
     skills: z.array(scannedRepositorySkillSchema),
     truncated: z.boolean(),
-    /** Whether Traycer may raise pull requests in it. A server from before it was sent leaves it out. */
-    mayPropose: z.boolean().default(false),
-    /** Null while it is not known. */
-    isPublic: z.boolean().nullable().default(null),
-    unreadable: unreadableSkillsSchema,
   }),
   z.object({
     outcome: z.literal("unreadable"),
@@ -868,8 +884,7 @@ export const skillRepositoryScanAnswerSchema = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("invalid_input") }),
   z.object({
     outcome: z.literal("empty"),
-    source: skillRepositorySourceSchema,
-    unreadable: unreadableSkillsSchema,
+    ...scannedRepositoryFields,
   }),
 ]);
 export type SkillRepositoryScanAnswer = z.infer<
@@ -879,6 +894,11 @@ export type SkillRepositoryScanAnswer = z.infer<
 export type SkillRepositoryFound = Extract<
   SkillRepositoryScanAnswer,
   { readonly outcome: "ok" }
+>;
+/** A repository found that holds no skill, or none that can be read. */
+export type SkillRepositoryEmpty = Extract<
+  SkillRepositoryScanAnswer,
+  { readonly outcome: "empty" }
 >;
 
 /** Why a repository could not be read, in the server's own words for the person. */
@@ -917,3 +937,26 @@ export const skillRepositoryFollowAnswerSchema = z.object({
 export type SkillRepositoryFollowAnswer = z.infer<
   typeof skillRepositoryFollowAnswerSchema
 >;
+
+/**
+ * What the workers of a bot, or of its thread, changed, oldest first: each
+ * change as the card in that worker's own chat tells it. `settles`: it decided
+ * what waited on the skill, by an accept, a decline or a merge.
+ */
+export const workerSkillChangesSchema = z.object({
+  changes: z.array(
+    z.object({
+      at: z.number(),
+      change: toolCallSkillChangeSchema,
+      settles: z.boolean(),
+      worker: z.object({
+        chatId: z.string(),
+        name: z.string(),
+        deleted: z.boolean(),
+      }),
+    }),
+  ),
+});
+export type WorkerSkillChange = z.infer<
+  typeof workerSkillChangesSchema
+>["changes"][number];

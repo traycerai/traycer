@@ -108,6 +108,7 @@ import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
+  resourcesRegistry,
   useGlobalResourceProjection,
   type GlobalResourceEpicEntry,
   type GlobalResourceProjection,
@@ -505,6 +506,16 @@ function armResourceRowAction(
 }
 
 /**
+ * The panel opens on the rows the closed trigger's stream already holds, so
+ * their names are brought up to date while the pointer or the keyboard is on
+ * its way to the press.
+ */
+const REFRESH_NAMES_ON_APPROACH = {
+  onPointerEnter: () => resourcesRegistry.refreshGlobalNames(),
+  onFocus: () => resourcesRegistry.refreshGlobalNames(),
+};
+
+/**
  * Header trigger for the resource monitor, scoped to the host its own picker
  * selected.
  *
@@ -619,7 +630,9 @@ function ScopedResourceMonitorPopover(props: {
           // it already says what the icon button needed a hover to say - and
           // the status bar's segment carries per-metric tooltips of its own
           // that a wrapper here would compete with.
-          <PopoverTrigger asChild>{props.trigger.triggerNode}</PopoverTrigger>
+          <PopoverTrigger asChild {...REFRESH_NAMES_ON_APPROACH}>
+            {props.trigger.triggerNode}
+          </PopoverTrigger>
         )}
 
         {open ? (
@@ -694,7 +707,7 @@ function ResourceMonitorHeaderButton(props: {
       sideOffset={6}
       align={placement?.align}
     >
-      <PopoverTrigger asChild>
+      <PopoverTrigger asChild {...REFRESH_NAMES_ON_APPROACH}>
         <Button
           type="button"
           data-testid="resource-monitor-header-button"

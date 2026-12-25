@@ -1,8 +1,6 @@
 import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
-import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { SandboxSetupApproval } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -12,19 +10,32 @@ import {
 } from "@/components/ui/dialog";
 import { sandboxSetupQueryKeys } from "@/lib/query-keys/sandbox-setup-query-keys";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { useFixSandboxSetup } from "@/hooks/sandbox-setup/use-fix-sandbox-setup";
 import { useSandboxSetupVersionAction } from "@/hooks/sandbox-setup/use-sandbox-setup-actions";
-import { useSandboxSetupIdentity } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import { useSandboxSetupBuildActions } from "@/hooks/sandbox-setup/use-sandbox-setup-build-actions";
+import {
+  isSandboxSetupOn,
+  useSandboxSetupIdentity,
+  useSandboxSetupSettings,
+  useSandboxSetupVersion,
+} from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
 import type { SandboxSetupTab } from "@/hooks/sandbox-setup/use-sandbox-setup-tab";
+import {
+  isSandboxSetupReviewAnchor,
+  sandboxSetupReviewAnchor,
+} from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type {
   SandboxSetupSettings,
   SandboxSetupOs,
   SandboxSetupTarget,
 } from "./sandbox-setup-account";
+import { SandboxSetupBuilds } from "./sandbox-setup-builds";
 import {
-  SandboxSetupBuilds,
-  type UseSetupBuildInput,
-} from "./sandbox-setup-builds";
-import { SandboxSetupError } from "./sandbox-setup-cards";
+  SandboxSetupError,
+  SandboxSetupReadFailed,
+} from "./sandbox-setup-cards";
+import { SandboxSetupLogDialog } from "./sandbox-setup-log-dialog";
 import type { PlatformSetupSettings } from "./sandbox-setup-platforms";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
 import { SandboxSetupRepositories } from "./sandbox-setup-repositories";
@@ -43,24 +54,117 @@ interface SetupSettingsProps {
 }
 
 type SettingsReviewEntry = SandboxSetupSettings["waiting"][number];
+type SettingsReviewSelection = SetupSelection & {
+  readonly entry: SettingsReviewEntry;
+};
 
-export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
-  const { platforms, failed } = props.setup;
-  if (platforms.length === 0)
-    return failed ? <SandboxSetupError operation="load" /> : null;
-  return <SetupSettingsBody {...props} />;
+/** A version whose review Settings was opened for, until it is found or gone. */
+interface ReviewRequest {
+  readonly anchor: string;
+  readonly requestedAt: number;
 }
 
-function SetupSettingsBody(props: SetupSettingsProps) {
-  const { environmentId, setup } = props;
+export function SandboxSetupSettingsSection(props: SetupSettingsProps) {
+  const reviewRequest = useReviewRequest();
+  return (
+    <>
+      {reviewRequest === null ? null : (
+        <SettingsReviewRequest
+          environmentId={props.environmentId}
+          request={reviewRequest}
+        />
+      )}
+      {props.setup.platforms.length === 0 ? (
+        <SetupReadError setup={props.setup} />
+      ) : (
+        <SetupSettingsBody {...props} reviewRequest={reviewRequest} />
+      )}
+    </>
+  );
+}
+
+/** The pending reveal, when what it asks for is a version's review. */
+function useReviewRequest(): ReviewRequest | null {
+  const reveal = useSettingsSearchStore((state) => state.pendingReveal);
+  if (reveal === null || reveal.anchor === null) return null;
+  return isSandboxSetupReviewAnchor(reveal.anchor)
+    ? { anchor: reveal.anchor, requestedAt: reveal.requestedAt }
+    : null;
+}
+
+/**
+ * Reads the setup again for a review request, since a held answer can be older
+ * than the send. An answer without the version ends the request: it no longer
+ * waits for this person, and they stay on its setup. With no answer the
+ * reveal's own deadline ends it.
+ */
+function SettingsReviewRequest(props: {
+  readonly environmentId: string;
+  readonly request: ReviewRequest;
+}) {
+  const { environmentId } = props;
+  const { anchor, requestedAt } = props.request;
+  const { userId } = useSandboxSetupIdentity();
+  const queryClient = useQueryClient();
+  const linux = useSandboxSetupSettings({ environmentId, os: "linux" });
+  const windows = useSandboxSetupSettings({ environmentId, os: "windows" });
+  useEffect(() => {
+    void queryClient.invalidateQueries({
+      queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
+    });
+  }, [environmentId, queryClient, requestedAt, userId]);
+  const gone = [linux, windows].every(
+    ({ data, dataUpdatedAt }) =>
+      data !== undefined &&
+      dataUpdatedAt >= requestedAt &&
+      !(
+        data !== null &&
+        data.canEdit &&
+        data.waiting.some(
+          ({ versionId }) => sandboxSetupReviewAnchor(versionId) === anchor,
+        )
+      ),
+  );
+  useEffect(() => {
+    if (!gone) return;
+    const { pendingReveal, clearReveal } = useSettingsSearchStore.getState();
+    // Only this one: the person can have asked for something else since.
+    if (pendingReveal?.requestedAt === requestedAt) clearReveal(pendingReveal);
+  }, [gone, requestedAt]);
+  return null;
+}
+
+function SetupSettingsBody(
+  props: SetupSettingsProps & { readonly reviewRequest: ReviewRequest | null },
+) {
+  const { environmentId, setup, reviewRequest } = props;
   const { platforms } = setup;
-  const [review, setReview] = useState<
-    (SetupSelection & { readonly entry: SettingsReviewEntry }) | null
-  >(null);
+  const [review, setReview] = useState<SettingsReviewSelection | null>(null);
+  const [openedRequestAt, setOpenedRequestAt] = useState<number | null>(null);
+  const waiting = waitingReviews(platforms);
   const { rebuild, useBuild } = useSandboxSetupBuildActions(environmentId);
+  // The open log and the fix are held here, not in a row: the row they were
+  // pressed in can change or go. The log stays open, and the fix's task still
+  // opens once its log is ready.
+  const [openLogBuildId, setOpenLogBuildId] = useState<string | null>(null);
+  const fix = useFixSandboxSetup({
+    environmentId,
+    beforeFixOpen: props.beforeFixOpen,
+  });
   const now = useNowMs(30_000, true);
   const reviewedPlatform = editableSetup(platforms, review);
   if (review !== null && reviewedPlatform === undefined) setReview(null);
+  // Once per request, during render, so a review the person closes stays closed.
+  if (reviewRequest !== null && reviewRequest.requestedAt !== openedRequestAt) {
+    const requested = waiting.find(
+      ({ entry }) =>
+        sandboxSetupReviewAnchor(entry.versionId) === reviewRequest.anchor,
+    );
+    if (requested !== undefined) {
+      setOpenedRequestAt(reviewRequest.requestedAt);
+      setReview(requested);
+    }
+  }
   return (
     <section
       aria-label="Setup"
@@ -69,8 +173,12 @@ function SetupSettingsBody(props: SetupSettingsProps) {
       <SetupIntro
         canEdit={platforms.some(({ settings }) => settings.canEdit)}
       />
-      {setup.failed ? <SandboxSetupError operation="load" /> : null}
-      <SettingsWaiting platforms={platforms} onReview={setReview} />
+      <SetupReadError setup={setup} />
+      <SettingsWaiting
+        environmentId={environmentId}
+        waiting={waiting}
+        onReview={setReview}
+      />
       <SandboxSetupScriptBox
         setup={setup}
         now={now}
@@ -88,9 +196,13 @@ function SetupSettingsBody(props: SetupSettingsProps) {
         }}
         onNewTask={props.onNewTask}
       />
-      <SandboxSetupRepositories platforms={platforms} />
-      <SandboxSetupBuilds
+      <SandboxSetupRepositories
         environmentId={environmentId}
+        setup={setup}
+        fix={fix}
+        onOpenLog={setOpenLogBuildId}
+      />
+      <SandboxSetupBuilds
         platforms={platforms}
         now={now}
         useBuild={{
@@ -100,8 +212,16 @@ function SetupSettingsBody(props: SetupSettingsProps) {
             : null,
           failed: useBuild.isError,
         }}
-        beforeFixOpen={props.beforeFixOpen}
+        fix={fix}
+        onOpenLog={setOpenLogBuildId}
       />
+      {openLogBuildId === null ? null : (
+        <SandboxSetupLogDialog
+          environmentId={environmentId}
+          buildId={openLogBuildId}
+          onClose={() => setOpenLogBuildId(null)}
+        />
+      )}
       {review === null || reviewedPlatform === undefined ? null : (
         <SettingsReview
           target={reviewedPlatform.target}
@@ -111,6 +231,16 @@ function SetupSettingsBody(props: SetupSettingsProps) {
         />
       )}
     </section>
+  );
+}
+
+function SetupReadError(props: { readonly setup: SandboxSetupTab }) {
+  const { failedReads } = props.setup;
+  return failedReads === null ? null : (
+    <SandboxSetupReadFailed
+      retrying={failedReads.retrying}
+      onRetry={failedReads.retry}
+    />
   );
 }
 
@@ -161,77 +291,58 @@ function editableSetup(
   );
 }
 
-function useSandboxSetupBuildActions(environmentId: string) {
-  const { auth, userId } = useSandboxSetupIdentity();
-  const queryClient = useQueryClient();
-  const capturePress = () => {
-    if (auth === null) throw new Error("Sign in to rebuild setup.");
-    return { auth, cloud: auth.environmentCloud() };
-  };
-  const invalidate = async (): Promise<void> => {
-    await queryClient.invalidateQueries({
-      queryKey: sandboxSetupQueryKeys.environment(userId, environmentId),
-    });
-  };
-  const rebuild = usePressCapturedMutation(capturePress, {
-    mutationKey: sandboxSetupQueryKeys.action(environmentId, "rebuild"),
-    mutationFn: async (approval: SandboxSetupApproval, pressed) => {
-      if (!pressed.cloud.onOriginSignIn()) return;
-      const result = await pressed.auth.rebuildSandboxSetup(
-        environmentId,
-        approval,
-      );
-      // What is shown is the reads' to decide: a write's answer, a missing
-      // route included, is only a failed save.
-      if (result.kind !== "ok") throw new Error("Could not rebuild setup.");
-    },
-    onSuccess: invalidate,
-  });
-  const useBuild = usePressCapturedMutation(capturePress, {
-    mutationKey: sandboxSetupQueryKeys.action(environmentId, "use-build"),
-    mutationFn: async (input: UseSetupBuildInput, pressed) => {
-      if (!pressed.cloud.onOriginSignIn()) return;
-      const result = await pressed.auth.selectSandboxSetupBuild(
-        environmentId,
-        input.buildId,
-        input.turnOnCount,
-      );
-      if (result.kind !== "ok") throw new Error("Could not use this setup.");
-    },
-    onSuccess: invalidate,
-  });
-  return { rebuild, useBuild };
-}
-
-function SettingsWaiting(props: {
-  readonly platforms: readonly PlatformSetupSettings[];
-  readonly onReview: (
-    review: SetupSelection & { readonly entry: SettingsReviewEntry },
-  ) => void;
-}) {
-  const rows = props.platforms.flatMap(({ target, settings }) =>
+/** The versions waiting for the viewer to save them, on every platform. */
+function waitingReviews(
+  platforms: readonly PlatformSetupSettings[],
+): readonly SettingsReviewSelection[] {
+  return platforms.flatMap(({ target, settings }) =>
     settings.canEdit
       ? settings.waiting.map((entry) => ({
           entry,
-          target,
+          os: target.os,
           turnOnCount: settings.setup.turnOnCount,
         }))
       : [],
   );
-  if (rows.length === 0) return null;
+}
+
+function SettingsWaiting(props: {
+  readonly environmentId: string;
+  readonly waiting: readonly SettingsReviewSelection[];
+  readonly onReview: (review: SettingsReviewSelection) => void;
+}) {
+  if (props.waiting.length === 0) return null;
   return (
     <SandboxSetupRows title="Waiting for you" columns={null}>
-      {rows.map(({ entry, target, turnOnCount }) => (
+      {props.waiting.map((review) => (
         <SettingsWaitingRow
-          key={entry.versionId}
-          entry={entry}
-          environmentId={target.environmentId}
-          turnOnCount={turnOnCount}
-          onReview={() => props.onReview({ entry, os: target.os, turnOnCount })}
+          key={review.entry.versionId}
+          entry={review.entry}
+          environmentId={props.environmentId}
+          turnOnCount={review.turnOnCount}
+          onReview={() => props.onReview(review)}
         />
       ))}
     </SandboxSetupRows>
   );
+}
+
+/**
+ * Somebody else's setup is ended by declining it, in its review, so the sender
+ * reads why. Its row keeps Discard only for an account service that has no
+ * Decline, which its version read tells by leaving out when it was sent.
+ */
+function useRowDiscards(
+  environmentId: string,
+  entry: SettingsReviewEntry,
+): boolean {
+  const { userId } = useSandboxSetupIdentity();
+  const own = entry.author !== null && entry.author.userId === userId;
+  const read = useSandboxSetupVersion(
+    environmentId,
+    own ? null : entry.versionId,
+  ).data;
+  return own || (isSandboxSetupOn(read) && read?.version.sentAt === undefined);
 }
 
 function SettingsWaitingRow(props: {
@@ -246,11 +357,20 @@ function SettingsWaitingRow(props: {
     entry.versionId,
     turnOnCount,
   );
-  const refusal = action.data?.kind === "refused" ? action.data.code : null;
-  const locked = action.isPending || action.data !== undefined;
+  const { lastSentAt } = action;
+  // A press about an earlier Send of the version says nothing of this one. An
+  // older account service does not say which Send a reviewed version is of.
+  const applies = lastSentAt === undefined || lastSentAt === entry.sentAt;
+  const outcome = applies ? action.data : undefined;
+  const refusal = outcome?.kind === "refused" ? outcome.code : null;
+  const locked = action.isPending || outcome !== undefined;
   const authorName = entry.author?.displayName ?? null;
+  const discards = useRowDiscards(environmentId, entry);
   return (
-    <li className="flex min-h-12 flex-wrap items-center gap-2 py-2 ps-4 pe-2.5">
+    <li
+      className="flex min-h-12 flex-wrap items-center gap-2 py-2 ps-4 pe-2.5"
+      data-settings-anchor={sandboxSetupReviewAnchor(entry.versionId)}
+    >
       <span className="me-auto">
         Add{" "}
         {entry.repositories
@@ -271,25 +391,34 @@ function SettingsWaitingRow(props: {
       >
         Review
       </Button>
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        disabled={locked}
-        aria-busy={action.pendingAction === "discard"}
-        onClick={() =>
-          action.mutate({
-            action: "discard",
-            versionId: entry.versionId,
-            turnOnCount,
-            expectedState: "sent",
-          })
-        }
-      >
-        Discard
-        {action.pendingAction === "discard" ? <SandboxSetupWorking /> : null}
-      </Button>
-      {action.isError ? <SandboxSetupError operation="save" /> : null}
+      {discards ? (
+        <>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={locked}
+            aria-busy={action.pendingAction === "discard"}
+            onClick={() =>
+              action.mutate({
+                action: "discard",
+                versionId: entry.versionId,
+                turnOnCount,
+                expectedState: "sent",
+                sentAt: entry.sentAt,
+              })
+            }
+          >
+            Discard
+            {action.pendingAction === "discard" ? (
+              <SandboxSetupWorking />
+            ) : null}
+          </Button>
+          {applies && action.isError && action.lastAction === "discard" ? (
+            <SandboxSetupError operation="save" />
+          ) : null}
+        </>
+      ) : null}
     </li>
   );
 }
@@ -308,20 +437,23 @@ function SettingsReview(props: {
         if (!open) props.onClose();
       }}
     >
-      <DialogContent aria-describedby={undefined}>
+      <DialogContent aria-describedby={undefined} className="flex flex-col">
         <DialogHeader>
           <DialogTitle>Review</DialogTitle>
         </DialogHeader>
-        <SandboxSetupProposalCard
-          environmentId={environmentId}
-          versionId={props.entry.versionId}
-          repositories={props.entry.repositories}
-          source={{
-            kind: "review",
-            settings: props.settings,
-            onDecided: props.onClose,
-          }}
-        />
+        {/* The card pins to its scroller, inside the dialog's padding. */}
+        <div className="min-h-0 overflow-y-auto">
+          <SandboxSetupProposalCard
+            environmentId={environmentId}
+            versionId={props.entry.versionId}
+            repositories={props.entry.repositories}
+            source={{
+              kind: "review",
+              settings: props.settings,
+              onDecided: props.onClose,
+            }}
+          />
+        </div>
       </DialogContent>
     </Dialog>
   );

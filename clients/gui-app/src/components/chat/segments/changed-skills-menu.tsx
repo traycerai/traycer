@@ -1,0 +1,147 @@
+import { useState, type ReactNode } from "react";
+import { Sparkles } from "lucide-react";
+import { ChatMessageTimestamp } from "@/components/chat/chat-message-timestamp";
+import {
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
+import {
+  changedSkillsInOrder,
+  changedSkillTag,
+  type ChangedSkill,
+} from "./changed-skills";
+import type {
+  SkillChangeStanding,
+  SkillHome,
+  SkillWorker,
+} from "./skill-change-standing";
+import { skillOpener } from "./use-skill-change-standings";
+import { skillWorkersPhrase, workersBehind } from "./worker-skills";
+
+/**
+ * The skills a line counts, one entry each, which opens the skill at its
+ * latest change. What waits stands first and apart, under a heading that says
+ * so, so the word at the end of its entry is what a press does. The entries
+ * keep the places the menu opened with, and a skill that comes meanwhile takes
+ * the last, so nothing moves under the pointer. An entry of changes workers made also says who and when.
+ */
+export function ChangedSkillsMenu(props: {
+  readonly skills: readonly ChangedSkill[];
+  /** The changes the skills are of. */
+  readonly made: readonly SkillChangeStanding[];
+  readonly home: SkillHome | null;
+  readonly openAfterMenu: (open: () => void) => void;
+}): ReactNode {
+  const { skills, made, home } = props;
+  // The row names its only worker itself.
+  const namesWorkers = workersBehind(made).length > 1;
+  const [places, setPlaces] = useState(() =>
+    changedSkillsInOrder(skills).map(({ skillId }) => skillId),
+  );
+  const [waitedAtOpen] = useState(
+    () =>
+      new Set(
+        skills
+          .filter(({ outcome }) => outcome === "waiting")
+          .map(({ skillId }) => skillId),
+      ),
+  );
+  // `skills` has the newest first, and the newest goes last here.
+  const arrived = skills
+    .map(({ skillId }) => skillId)
+    .filter((skillId) => !places.includes(skillId))
+    .toReversed();
+  if (arrived.length > 0) setPlaces([...places, ...arrived]);
+  const listed = places.flatMap(
+    (skillId) => skills.find((skill) => skill.skillId === skillId) ?? [],
+  );
+  const waiting = listed.filter(({ skillId }) => waitedAtOpen.has(skillId));
+  const others = listed.filter(({ skillId }) => !waitedAtOpen.has(skillId));
+  const entryOf = (skill: ChangedSkill) => ({
+    skill,
+    workers: workersBehind(
+      made.filter(({ change }) => change.skillId === skill.skillId),
+    ),
+    namesWorkers,
+    home,
+    openAfterMenu: props.openAfterMenu,
+  });
+  return (
+    <>
+      {waiting.length === 0 ? null : (
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Waiting for approval</DropdownMenuLabel>
+          {waiting.map((skill) => (
+            <ChangedSkillItem
+              key={skill.skillId}
+              {...entryOf(skill)}
+              underWaiting
+            />
+          ))}
+        </DropdownMenuGroup>
+      )}
+      {waiting.length === 0 || others.length === 0 ? null : (
+        <DropdownMenuSeparator />
+      )}
+      {others.map((skill) => (
+        <ChangedSkillItem
+          key={skill.skillId}
+          {...entryOf(skill)}
+          underWaiting={false}
+        />
+      ))}
+    </>
+  );
+}
+
+function ChangedSkillItem(props: {
+  readonly skill: ChangedSkill;
+  /** Who changed it, none for the bot itself. */
+  readonly workers: readonly SkillWorker[];
+  readonly namesWorkers: boolean;
+  readonly home: SkillHome | null;
+  readonly openAfterMenu: (open: () => void) => void;
+  /** It stands under the heading that says it waits. */
+  readonly underWaiting: boolean;
+}): ReactNode {
+  const { skill, workers, namesWorkers } = props;
+  const open = skillOpener(props.home, skill);
+  return (
+    <DropdownMenuItem
+      disabled={open === null}
+      onSelect={() => {
+        if (open !== null) props.openAfterMenu(open);
+      }}
+    >
+      <Sparkles className="size-3.5 text-muted-foreground" aria-hidden />
+      <span className="min-w-0 flex-auto truncate pr-6">{skill.name}</span>
+      <span
+        className={cn(
+          "shrink-0 text-ui-xs text-muted-foreground",
+          skill.done === "created" && "font-semibold text-success-foreground",
+        )}
+      >
+        {changedSkillTag(skill, props.underWaiting)}
+      </span>
+      {workers.length === 0 ? null : (
+        // Where room is short this gives way before the skill's name.
+        <span className="min-w-0 shrink-3 truncate text-ui-xs text-muted-foreground">
+          {namesWorkers ? skillWorkersPhrase(workers) : null}
+          {workers.length === 1 ? (
+            <ChatMessageTimestamp
+              timestamp={workers[0].changedAt}
+              separated={namesWorkers}
+              instanceId={skill.skillId}
+            />
+          ) : null}
+        </span>
+      )}
+      {skill.reviewable ? (
+        <span className="shrink-0 text-ui-xs font-medium">Review</span>
+      ) : null}
+    </DropdownMenuItem>
+  );
+}

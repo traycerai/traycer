@@ -10,6 +10,7 @@ import {
   parseCanvasElement,
   parseCanvasPageActivity,
   parseCanvasPageError,
+  parseCanvasPoint,
   parseCanvasRelativeLink,
   parseCanvasTextSelection,
   type CanvasBox,
@@ -18,6 +19,7 @@ import {
   type CanvasMode,
   type CanvasPageActivity,
   type CanvasPageError,
+  type CanvasPoint,
   type CanvasTextSelection,
 } from "./canvas-bridge";
 import type { ResolvedTheme } from "@/lib/theme-applier";
@@ -162,6 +164,8 @@ export interface SandboxBridgeEvents {
   readonly onCanvasZoom?: (gesture: CanvasZoomGesture) => void;
   /** A playing board's wheel gesture it had no room to scroll by. */
   readonly onCanvasPan?: (gesture: CanvasPanGesture) => void;
+  /** The canvas document's first paint is on the screen. */
+  readonly onPainted?: () => void;
   readonly onHtmlZoom?: (scale: number) => void;
   readonly onHtmlScroll?: (scroll: SandboxHtmlScroll) => void;
   readonly onDoubleClick?: (element: CanvasElement) => void;
@@ -169,7 +173,10 @@ export interface SandboxBridgeEvents {
   readonly onPageError?: (error: CanvasPageError) => void;
   readonly onRelativeLink?: (href: string) => void;
   /** Only from the proven page of a served plain-html artifact. */
-  readonly onArtifactLink?: (link: SandboxArtifactLink) => void;
+  readonly onArtifactLink?: (
+    link: SandboxArtifactLink,
+    documentSignal: AbortSignal,
+  ) => void;
   /** A video in the proven page took the floating picture-in-picture window. */
   readonly onPictureInPictureEntered?: () => void;
   /**
@@ -271,6 +278,8 @@ export const MAX_IN_FLIGHT_APP_REQUESTS = 16;
 /** From mount until the written page proves itself with its nonce. */
 export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
+/** A page that hangs must not hold up the one that replaces it. */
+const SCROLL_POSITION_TIMEOUT_MS = 500;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
  * ready after this long is a document without the prelude: a child
@@ -525,6 +534,7 @@ export class SandboxBridgeHost {
   private readies = 0;
   /** Documents begun so far; also tells one page's ping from the next's. */
   private documents = 1;
+  private artifactLinkLifetime = new AbortController();
   private canvasDocumentUrl: string | null = null;
   private canvasReload: {
     readonly url: string;
@@ -604,6 +614,13 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** Lets go of the text selected in the page, as a press in it would. */
+  clearTextSelection(): Promise<boolean> {
+    return this.canvasRequest("clear-text-selection", {}).then(
+      (result) => result !== null,
+    );
+  }
+
   retypeAt(point: {
     readonly x: number;
     readonly y: number;
@@ -663,6 +680,31 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** Takes back a stamped tid that its source never got. */
+  unstampTid(params: { readonly tid: string }): Promise<boolean> {
+    return this.canvasRequest("unstamp-tid", params).then(
+      (result) => result?.unstamped === true,
+    );
+  }
+
+  /**
+   * Has the page take in a text its file has by now: one of the element's own
+   * text nodes, while it reads `before`, the element's id and the shifts of all
+   * that comes after. Null `marker` finds the element by the id.
+   */
+  setText(params: {
+    readonly marker: number | null;
+    readonly tid: string;
+    readonly index: number;
+    readonly before: string;
+    readonly after: string;
+    readonly shifts: readonly { readonly at: number; readonly delta: number }[];
+  }): Promise<boolean> {
+    return this.canvasRequest("set-text", params).then(
+      (result) => result?.changed === true,
+    );
+  }
+
   /** Moves live source markers past an adopted splice by its length delta. */
   shiftMarkers(params: {
     readonly at: number;
@@ -715,6 +757,21 @@ export class SandboxBridgeHost {
    *  Escape before the board does. */
   setCovered(covered: boolean): Promise<boolean> {
     return this.canvasRequest("set-covered", { covered }).then(
+      (result) => result !== null,
+    );
+  }
+
+  /** How far the page itself is scrolled, `null` when it does not answer. */
+  scrollPosition(): Promise<CanvasPoint | null> {
+    return this.canvasRequestWithin(
+      "scroll-position",
+      {},
+      SCROLL_POSITION_TIMEOUT_MS,
+    ).then(parseCanvasPoint);
+  }
+
+  scrollTo(position: CanvasPoint): Promise<boolean> {
+    return this.canvasRequest("scroll-to", position).then(
       (result) => result !== null,
     );
   }
@@ -772,6 +829,14 @@ export class SandboxBridgeHost {
     method: string,
     params: object,
   ): Promise<Record<string, unknown> | null> {
+    return this.canvasRequestWithin(method, params, PING_TIMEOUT_MS);
+  }
+
+  private canvasRequestWithin(
+    method: string,
+    params: object,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown> | null> {
     if (!this.canvasEnabled() || this.canvasResponses.size >= 32)
       return Promise.resolve(null);
     return new Promise((settle) => {
@@ -780,7 +845,7 @@ export class SandboxBridgeHost {
       const timer = window.setTimeout(() => {
         this.canvasResponses.delete(id);
         settle(null);
-      }, PING_TIMEOUT_MS);
+      }, timeoutMs);
       this.canvasResponses.set(id, { timer, settle });
       this.post({
         jsonrpc: "2.0",
@@ -821,6 +886,11 @@ export class SandboxBridgeHost {
     if (gesture !== null) this.options.events.onCanvasZoom?.(gesture);
   }
 
+  private receiveCanvasRelativeLink(params: unknown): void {
+    const href = parseCanvasRelativeLink(params);
+    if (href !== null) this.options.events.onRelativeLink?.(href);
+  }
+
   private receiveCanvasPan(params: unknown): void {
     const gesture = parseCanvasPanGesture(params);
     if (gesture !== null) this.options.events.onCanvasPan?.(gesture);
@@ -854,9 +924,10 @@ export class SandboxBridgeHost {
       this.receiveCanvasZoom(params);
     } else if (method === "traycer/canvas/pan") {
       this.receiveCanvasPan(params);
+    } else if (method === "traycer/canvas/painted") {
+      this.options.events.onPainted?.();
     } else if (method === "traycer/canvas/relative-link") {
-      const href = parseCanvasRelativeLink(params);
-      if (href !== null) this.options.events.onRelativeLink?.(href);
+      this.receiveCanvasRelativeLink(params);
     } else {
       const activity = parseCanvasPageActivity(method, params);
       if (activity !== null) this.receivePageActivity(activity);
@@ -907,6 +978,8 @@ export class SandboxBridgeHost {
   private beginPage(): void {
     this.documents += 1;
     this.phase = "delivered";
+    this.cancelArtifactLinkReads();
+    this.artifactLinkLifetime = new AbortController();
     this.earlyError = false;
     this.initialized = false;
     this.crashed = false;
@@ -1042,6 +1115,11 @@ export class SandboxBridgeHost {
       return method !== null && BEFORE_DOCUMENT_PROOF.has(method);
     }
     return true;
+  }
+
+  /** Retires link clicks as soon as the frame starts leaving this document. */
+  cancelArtifactLinkReads(): void {
+    this.artifactLinkLifetime.abort();
   }
 
   /**
@@ -1191,6 +1269,7 @@ export class SandboxBridgeHost {
   dispose(): void {
     if (this.phase === "disposed") return;
     this.phase = "disposed";
+    this.cancelArtifactLinkReads();
     for (const timer of this.timers) window.clearTimeout(timer);
     this.timers.clear();
     this.dropPageActivity();
@@ -1333,11 +1412,14 @@ export class SandboxBridgeHost {
     }
     const page = parseArtifactAddress(params.page);
     if (page === null) return;
-    this.options.events.onArtifactLink?.({
-      href: params.href,
-      pagePath: page.path,
-      pageUrl: params.page,
-    });
+    this.options.events.onArtifactLink?.(
+      {
+        href: params.href,
+        pagePath: page.path,
+        pageUrl: params.page,
+      },
+      this.artifactLinkLifetime.signal,
+    );
   }
 
   /** Only the page that proved itself with the armed nonce reports these. */
@@ -1607,6 +1689,7 @@ export class SandboxBridgeHost {
   private markCrashed(): void {
     if (this.crashed || this.phase === "disposed") return;
     this.crashed = true;
+    this.cancelArtifactLinkReads();
     this.options.events.onStatus("crashed");
   }
 

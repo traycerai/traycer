@@ -196,7 +196,7 @@ interface RecoveryRig {
   reseed(donor: Y.Doc, docGuid: string, authorityEpoch: string): Promise<void>;
   reseedFresh(donor: Y.Doc): Promise<void>;
   /** The task was refused: the computer's own copy, read only, as a new document. */
-  serveKeptCopy(donor: Y.Doc): Promise<void>;
+  serveKeptCopy(donor: Y.Doc, authorityEpoch: string): Promise<void>;
   /** From here on the host takes questions about the documents of held edits. */
   takeRecordQuestions(): void;
   recordQuestions(): readonly RecordQuestion[];
@@ -925,12 +925,12 @@ function createRecoveryRig(input: {
       sendBodySeed(donor, docGuid, authorityEpoch, docGuid === DOC_GUID);
       await settle();
     },
-    async serveKeptCopy(donor) {
+    async serveKeptCopy(donor, authorityEpoch) {
       const parsed = artifactSubscribeServerFrameSchemaV13.parse({
         kind: "doc",
         hasBinaryPayload: true,
         readOnly: true,
-        authorityEpoch: EPOCH,
+        authorityEpoch,
         artifactId: ARTIFACT,
         docGuid: "guid-kept",
         stateVectorBase64: encodeDocStateVectorBase64(donor),
@@ -1295,7 +1295,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       const registry = __getOpenEpicRegistryForTests();
       await rig.announceEpoch();
       const tile = await rig.mountTile();
-      const unobserve = handle.observeMountedBody?.(ARTIFACT);
+      const unobserve = handle.observeMountedBody?.(ARTIFACT, "spec");
       const authority = await rig.seed("saved");
       try {
         expect(handle.store.getState().permissionRole).toBe("owner");
@@ -1637,7 +1637,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
 
       if (answered) rig.takeRecordQuestions();
       const kept = bodyDocument("hello unsent");
-      await rig.serveKeptCopy(kept);
+      await rig.serveKeptCopy(kept, EPOCH);
       if (!acknowledged && answered) {
         Y.applyUpdate(authority, rig.writes()[0].update);
         await rig.answerRecordQuestion(
@@ -1663,6 +1663,36 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       kept.destroy();
     },
   );
+
+  it("keeps a mounted unacknowledged edit local through an in-place authority reset to a kept copy", async () => {
+    const rig = rigUnderTest();
+    await rig.announceEpoch();
+    const tile = await rig.mountTile();
+    const live = await rig.seed("published");
+    const kept = bodyDocument("published");
+    try {
+      await editBody(rig, " unsent");
+      expect(rig.writes()).toHaveLength(1);
+      expect(
+        live.getXmlFragment(artifactBodyFragmentName(ARTIFACT)).toJSON(),
+      ).toBe("<paragraph>published</paragraph>");
+      await rig.disconnect();
+      await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
+      expect(rig.subscriptionCount()).toBe(2);
+      await rig.recoverBodyTransport();
+      await rig.serveKeptCopy(kept, RESTARTED_EPOCH);
+
+      const state = rig.handle.store.getState();
+      expect(state.artifactRooms.readOnlyByArtifactId?.[ARTIFACT]).toBe(true);
+      expect(state.getArtifactBodyAvailability(ARTIFACT)).toBe("ready");
+      expect(residentFragment(rig).toJSON()).toContain("unsent");
+      expect(rig.writes()).toHaveLength(1);
+    } finally {
+      tile.release();
+      live.destroy();
+      kept.destroy();
+    }
+  });
 
   it.each([1, 2])(
     "keeps the abandoned lane closed until a writable regrant at security epoch %s",

@@ -52,11 +52,13 @@ export interface PrioritySchedulerOptions {
   /**
    * Serialized wire write (encode → Noise-encrypt → socket.send). It reports
    * the bytes it sends through `reportSent`: more than the frame was paced for
-   * is charged before the next frame is paced.
+   * is charged before the next frame is paced. It calls `reportWritten` once
+   * the socket has taken the frame, which may be before it returns.
    */
   readonly write: (
     frame: EncodeMuxFrameInput,
     reportSent: (bytes: number) => void,
+    reportWritten: () => void,
   ) => Promise<void>;
   /** Invoked once if a write rejects; the pump stops and the session recovers. */
   readonly onWriteError: (error: unknown) => void;
@@ -110,9 +112,10 @@ export class PriorityScheduler {
    * `OutboundChunkSource.onDrained`); `null` when nobody is watching.
    *
    * It runs BETWEEN pump iterations - after `write` resolved and before the
-   * next `next()` - never inside a queue scan, so a listener that enqueues
+   * next `next()` - or, for a frame written inside {@link enqueue}, once that
+   * call has returned. Never inside a queue scan, so a listener that enqueues
    * (a tunnel releasing the bytes it held back) appends to a queue nobody is
-   * iterating, and its nested `pump()` call returns at once on `pumping`.
+   * iterating, and never inside a sender's own call, which it would re-enter.
    */
   onFrameWritten: ((streamId: number) => void) | null = null;
 
@@ -487,6 +490,15 @@ export class PriorityScheduler {
     if (sentBytes > pacedBytes) this.pacer?.charge(sentBytes - pacedBytes);
   }
 
+  private tellFrameWritten(streamId: number): void {
+    try {
+      this.onFrameWritten?.(streamId);
+    } catch {
+      // A listener's failure is not a write failure: letting it reach the
+      // pump would tear the whole connection down for it.
+    }
+  }
+
   private async pump(): Promise<void> {
     if (this.pumping || this.stopped || (this.paused && this.resend === null)) {
       return;
@@ -512,17 +524,26 @@ export class PriorityScheduler {
           this.armPaceResume();
           return;
         }
-        await this.trackWrite(
-          this.options.write(paced.frame, (sent) => {
+        const { streamId, chunked } = paced.frame;
+        const progress = { written: false };
+        const write = this.options.write(
+          paced.frame,
+          (sent) => {
             this.chargeBeyondPaced(sent, paced.pacedBytes);
-          }),
+          },
+          () => {
+            progress.written = true;
+          },
         );
-        try {
-          this.onFrameWritten?.(paced.frame.streamId);
-        } catch {
-          // A listener's failure is not a write failure: letting it reach the
-          // catch below would tear the whole connection down for it.
+        // Nothing is left to wait for, so what the same call stack sends next
+        // leaves in it too. A long message's chunks still take turns with the
+        // work its sender has queued.
+        if (progress.written && !chunked) {
+          queueMicrotask(() => this.tellFrameWritten(streamId));
+          continue;
         }
+        await this.trackWrite(write);
+        this.tellFrameWritten(streamId);
       }
     } catch (error) {
       try {

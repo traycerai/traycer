@@ -816,10 +816,9 @@ function ProviderPackVersionManagerPanelInner(
       <VersionManagerFooter
         autoDownload={managedVersions.autoDownload}
         policyPending={setPolicy.isPending}
-        policyDisabled={actionsDisabled}
+        actionsDisabled={actionsDisabled}
         canCheckForUpdates={canCheckForUpdates}
         checkPending={checkPendingHere}
-        checkDisabled={actionsDisabled || checkPendingHere}
         checkNotice={visibleCheckNotice}
         onEnvironmentPage={environmentPin !== null}
         onToggleAutoDownload={onToggleAutoDownload}
@@ -1086,10 +1085,9 @@ function SelectedChip(): JSX.Element {
 function VersionManagerFooter(props: {
   readonly autoDownload: boolean;
   readonly policyPending: boolean;
-  readonly policyDisabled: boolean;
+  readonly actionsDisabled: boolean;
   readonly canCheckForUpdates: boolean;
   readonly checkPending: boolean;
-  readonly checkDisabled: boolean;
   readonly checkNotice: PackDiscoveryCheckNotice | null;
   /** False on an environment page, where Updates is the only auto-download control. */
   readonly onEnvironmentPage: boolean;
@@ -1119,8 +1117,14 @@ function VersionManagerFooter(props: {
             size="sm"
             variant="ghost"
             data-testid="provider-pack-discovery-check"
-            disabled={props.checkDisabled}
-            onClick={props.onCheckForUpdates}
+            disabled={props.actionsDisabled}
+            // Its own check only soft-disables it: `disabled` would drop the
+            // focus of the person who pressed it, before the answer arrives.
+            aria-disabled={props.checkPending || undefined}
+            className="aria-disabled:opacity-50"
+            onClick={() => {
+              if (!props.checkPending) props.onCheckForUpdates();
+            }}
           >
             {props.checkPending ? <MutedAgentSpinner /> : null}
             Check for updates
@@ -1138,7 +1142,7 @@ function VersionManagerFooter(props: {
             <Switch
               checked={props.autoDownload}
               onCheckedChange={props.onToggleAutoDownload}
-              disabled={props.policyDisabled}
+              disabled={props.actionsDisabled}
               aria-label="Auto-download updates"
             />
           </label>

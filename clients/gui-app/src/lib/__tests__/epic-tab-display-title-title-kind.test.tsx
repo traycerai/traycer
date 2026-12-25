@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -9,6 +9,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import {
   NO_CHAT_TITLE_OWNER,
   useEpicTabDisplayTitle,
+  useOwnerCheckedLiveChatTitle,
 } from "@/lib/epic-selectors";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
@@ -114,6 +115,34 @@ function createFixture(cloudChats: readonly CloudChatSummary[]): Fixture {
   return { handle, queryClient, Wrapper };
 }
 
+/** Puts a record of `chatId` for each of `owners` in the task's record list. */
+function recordChats(
+  fixture: Fixture,
+  chatId: string,
+  owners: readonly string[],
+): void {
+  const byKey = Object.fromEntries(
+    owners.map((owner) => [
+      chatRecordKey(owner, mockLocalHostEntry.hostId, chatId),
+      {
+        chatId,
+        ownerUserId: owner,
+        hostId: mockLocalHostEntry.hostId,
+        ownerEpoch: 0,
+        title: "",
+        publicId: null,
+        pendingMove: false,
+        listedHarnessId: null,
+        runSettingsSummary: null,
+        deltaSeq: null,
+      },
+    ]),
+  );
+  fixture.handle.store.setState((state) => ({
+    chatRecordRefs: { ...state.chatRecordRefs, byKey },
+  }));
+}
+
 interface TabNode {
   readonly id: string;
   readonly name: string;
@@ -183,7 +212,7 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
       titleOf(
         [
           projectedChat({ id: "parent-chat", title: "Parent" }),
-          projectedChat({ parentId: "parent-chat" }),
+          projectedChat({ parentId: "parent-chat", parentKind: "chat" }),
         ],
         tabOf("Untitled agent", "chat"),
       ),
@@ -224,7 +253,6 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
     tab: TabNode,
     setup: {
       readonly chats?: readonly ChatProjection[];
-      readonly artifactIds?: readonly string[];
       readonly cloudChats?: readonly CloudChatSummary[];
       readonly recordedOwners?: readonly string[];
     },
@@ -233,29 +261,9 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
     fixtures.push(fixture);
     fixture.handle.store.setState({
       chats: chatsOf(setup.chats ?? []),
-      artifacts: { allIds: [...(setup.artifactIds ?? [])], byId: {} },
     });
     if (setup.recordedOwners !== undefined) {
-      const byKey = Object.fromEntries(
-        setup.recordedOwners.map((owner) => [
-          chatRecordKey(owner, mockLocalHostEntry.hostId, CHAT_ID),
-          {
-            chatId: CHAT_ID,
-            ownerUserId: owner,
-            hostId: mockLocalHostEntry.hostId,
-            ownerEpoch: 0,
-            title: "",
-            publicId: null,
-            pendingMove: false,
-            listedHarnessId: null,
-            runSettingsSummary: null,
-            deltaSeq: null,
-          },
-        ]),
-      );
-      fixture.handle.store.setState((state) => ({
-        chatRecordRefs: { ...state.chatRecordRefs, byKey },
-      }));
+      recordChats(fixture, CHAT_ID, setup.recordedOwners);
     }
     const rendered = renderHook(
       () => useEpicTabDisplayTitle(tab, EPIC_ID, null),
@@ -356,9 +364,114 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
     // A chat parented at an artifact of the task reads as an artifact's chat.
     expect(
       titlesOf(tabOf("Untitled agent", "chat"), {
-        chats: [projectedChat({ parentId: "art-1" })],
-        artifactIds: ["art-1"],
+        chats: [projectedChat({ parentId: "art-1", parentKind: "artifact" })],
       }),
     ).toEqual({ display: "Untitled agent", saveable: "Untitled agent" });
   });
+});
+
+describe("a chat title reads the task's record list only while owners differ", () => {
+  const fixtures: Fixture[] = [];
+
+  beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    for (const fixture of fixtures) {
+      fixture.handle.dispose();
+      fixture.queryClient.clear();
+    }
+    fixtures.length = 0;
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  function renderReader<T>(
+    rowOwner: string,
+    useRead: () => T,
+  ): {
+    readonly fixture: Fixture;
+    readonly result: { readonly current: T };
+    readonly renders: () => number;
+  } {
+    const fixture = createFixture([]);
+    fixtures.push(fixture);
+    fixture.handle.store.setState({
+      chats: chatsOf([
+        projectedChat({ title: "Projected title", userId: rowOwner }),
+      ]),
+    });
+    let renders = 0;
+    const { result } = renderHook(
+      () => {
+        renders += 1;
+        return useRead();
+      },
+      { wrapper: fixture.Wrapper },
+    );
+    return { fixture, result, renders: () => renders };
+  }
+
+  const viewersTab: TabNode = {
+    ...tabOf("Saved name", "chat"),
+    titleOwner: { ownerUserId: VIEWER_ID, withheld: false },
+  };
+
+  it.each([
+    {
+      reader: "the tile header's",
+      useRead: () =>
+        useOwnerCheckedLiveChatTitle(CHAT_ID, viewersTab.titleOwner),
+      shown: "Projected title",
+    },
+    {
+      reader: "the tab's",
+      useRead: () => useEpicTabDisplayTitle(viewersTab, EPIC_ID, null).display,
+      shown: "Projected title",
+    },
+  ])(
+    "does not render $reader reader again for another chat's record",
+    ({ useRead, shown }) => {
+      const reader = renderReader(VIEWER_ID, useRead);
+      expect(reader.result.current).toBe(shown);
+      const before = reader.renders();
+
+      act(() => {
+        recordChats(reader.fixture, "another-chat", [VIEWER_ID]);
+      });
+
+      expect(reader.renders()).toBe(before);
+      expect(reader.result.current).toBe(shown);
+    },
+  );
+
+  it.each([
+    {
+      reader: "the tile header",
+      useRead: () =>
+        useOwnerCheckedLiveChatTitle(CHAT_ID, viewersTab.titleOwner),
+      fallback: null,
+    },
+    {
+      reader: "the tab",
+      useRead: () => useEpicTabDisplayTitle(viewersTab, EPIC_ID, null).display,
+      fallback: "Saved name",
+    },
+  ])(
+    "shows another owner's row title on $reader until a record proves that owner's chat",
+    ({ useRead, fallback }) => {
+      const reader = renderReader("collaborator-1", useRead);
+      expect(reader.result.current).toBe("Projected title");
+
+      act(() => {
+        recordChats(reader.fixture, CHAT_ID, ["collaborator-1"]);
+      });
+
+      expect(reader.result.current).toBe(fallback);
+    },
+  );
 });

@@ -1336,19 +1336,47 @@ export function hasOpenRemoteSession(hostId: string, userId: string): boolean {
   return false;
 }
 
+function isReadyRemoteEntry(entry: CacheEntry): boolean {
+  return (
+    entry.identity.openAuth !== "local-host" &&
+    !entry.superseded &&
+    suiteMatchesIdentity(entry) &&
+    entry.session.isReady()
+  );
+}
+
 export function hasReadyRemoteSession(hostId: string): boolean {
   for (const entry of entriesByKey.values()) {
-    if (
-      entry.identity.openAuth !== "local-host" &&
-      entry.identity.hostId === hostId &&
-      !entry.superseded &&
-      suiteMatchesIdentity(entry) &&
-      entry.session.isReady()
-    ) {
+    if (entry.identity.hostId === hostId && isReadyRemoteEntry(entry)) {
       return true;
     }
   }
   return false;
+}
+
+let lastReadyHostIds: ReadonlySet<string> = new Set();
+
+/**
+ * Every host {@link hasReadyRemoteSession} answers yes for, in one walk over
+ * the sessions: a reader of many hosts would otherwise walk them once per host.
+ *
+ * Read off the sessions each time, never kept from the last notification: a
+ * session can move before its change is announced. The same Set comes back
+ * while the answer holds, so a reader can skip its own work on a wake that
+ * changed no host.
+ */
+export function readyRemoteSessionHostIds(): ReadonlySet<string> {
+  const ready = new Set<string>();
+  for (const entry of entriesByKey.values()) {
+    if (isReadyRemoteEntry(entry)) ready.add(entry.identity.hostId);
+  }
+  if (
+    ready.size !== lastReadyHostIds.size ||
+    [...ready].some((hostId) => !lastReadyHostIds.has(hostId))
+  ) {
+    lastReadyHostIds = ready;
+  }
+  return lastReadyHostIds;
 }
 
 /**

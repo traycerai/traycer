@@ -1,5 +1,7 @@
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
+  ChatRunSettingsOverrideValues,
+  ChatSettingsOverrideMask,
   CreateChatRequestV18,
   CreateChatResponseV18,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -15,6 +17,7 @@ import {
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { keepThreadStartMessage } from "@/stores/courier/thread-start-message-store";
 import {
   changeChatDraft,
   type ChatDraft,
@@ -31,7 +34,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { v4 as uuid } from "uuid";
 import { OlderComputerError } from "./older-computer";
 import { base64ToBytes } from "@/lib/composer/image-base64";
-import { startImageRestore } from "@/lib/composer/landing-image-store";
+import {
+  startDraftFileWrite,
+  startImageRestore,
+} from "@/lib/composer/landing-image-store";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   appendImageAttachmentAtoms,
@@ -59,13 +65,30 @@ export interface PendingLocalDraftEdit {
 }
 
 export interface RecoverChatDraftOptions {
-  readonly uploadFiles: ((files: ChatDraft["files"]) => Promise<void>) | null;
   readonly flushLocalDraft: (() => Promise<void> | void) | null;
   readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
 }
 
+/** Every setting of the thread is the one sent, none is its bot's. */
+const OVERRIDES_EVERY_SETTING: ChatSettingsOverrideMask = {
+  harnessId: true,
+  model: true,
+  permissionMode: true,
+  reasoningEffort: true,
+  serviceTier: true,
+  agentMode: true,
+  profileId: true,
+  ultracode: true,
+};
+
 interface FirstSend {
   settings: ChatRunSettings | null;
+  /**
+   * Whether `settings` name an agent or model shown because the draft's own
+   * cannot run on this computer. The chat starts on the one shown. The draft
+   * keeps its picks, and a thread's bot its settings.
+   */
+  showsAnotherPick: boolean;
   /**
    * Whether this is a thread on another computer than its bot's, which can read
    * neither the bot's settings and folders nor the message the thread is from.
@@ -94,23 +117,42 @@ interface FirstSend {
    */
   readLaterText?: () => JsonContent | null;
   onFlushError: (() => void) | null;
-  dispatch: (
-    request: CreateChatRequestV18,
-    files: ChatDraft["files"],
-  ) => Promise<CreateChatResponseV18>;
+  dispatch: (request: CreateChatRequestV18) => Promise<CreateChatResponseV18>;
 }
 
 function openingSettings(
   draft: ChatDraft,
   input: FirstSend,
-): Pick<CreateChatRequestV18, "settings"> {
+): {
+  readonly settings: ChatRunSettingsOverrideValues | null;
+  /** Which of `settings` a thread takes in place of its bot's. */
+  readonly overrideMask: ChatSettingsOverrideMask | null;
+} {
+  const { settings } = input;
   if (!draft.thread || input.threadIsAway) {
-    if (input.settings === null || input.workspaceMode === null)
+    if (settings === null || input.workspaceMode === null)
       throw new FirstSendValidationError(
         "Check the model and folders before sending.",
       );
-    return { settings: input.settings };
+    return { settings, overrideMask: null };
   }
+  if (input.showsAnotherPick) {
+    if (!settings?.model)
+      throw new FirstSendValidationError("Choose a model before sending.");
+    return { settings, overrideMask: OVERRIDES_EVERY_SETTING };
+  }
+  const picks = threadPicks(draft, settings);
+  return {
+    settings: Object.keys(picks).length > 0 ? picks : null,
+    overrideMask: draft.overrideMask,
+  };
+}
+
+/** What the person set for a thread; its bot's settings fill in the rest. */
+function threadPicks(
+  draft: ChatDraft,
+  shown: ChatRunSettings | null,
+): ChatRunSettingsOverrideValues {
   const { overrideMask } = draft;
   const picks = { ...draft.overrides };
   for (const key of CHAT_SETTINGS_OVERRIDE_MASK_KEYS) {
@@ -124,11 +166,11 @@ function openingSettings(
   // A reload can interrupt a provider switch before that provider's model
   // list answers. Only the selected provider can complete the masked pick.
   if (picks.model === "") {
-    if (!input.settings?.model || input.settings.harnessId !== picks.harnessId)
+    if (!shown?.model || shown.harnessId !== picks.harnessId)
       throw new FirstSendValidationError("Choose a model before sending.");
-    picks.model = input.settings.model;
+    picks.model = shown.model;
   }
-  return Object.keys(picks).length > 0 ? { settings: picks } : {};
+  return picks;
 }
 
 function ownWorkspace(
@@ -200,7 +242,6 @@ function freeze(
 ): NonNullable<ChatDraft["submission"]> {
   const {
     thread,
-    overrideMask,
     epicId,
     hostId,
     chatId,
@@ -209,7 +250,8 @@ function freeze(
     userId,
     browserAnnotations,
   } = draft;
-  const opening = openingSettings(draft, input);
+  const { settings, overrideMask } = openingSettings(draft, input);
+  const opening = settings === null ? {} : { settings };
   const content = withCaptures(draft, input.content ?? draft.content);
   return {
     revision: draft.revision,
@@ -224,7 +266,7 @@ function freeze(
       ...opening,
       ...ownWorkspace(input),
       ...(thread === null ? {} : { thread }),
-      ...(thread === null || input.threadIsAway ? {} : { overrideMask }),
+      ...(overrideMask === null ? {} : { overrideMask }),
       ...(draft.fork === null
         ? {}
         : {
@@ -419,14 +461,14 @@ export async function sendChatDraft(
   if (!signedIn()) return;
   const pending = await claim(draft, input);
   if (!pending?.submission || !signedIn()) return;
+  keepStartMessage(pending, pending.chatId);
   let outcome: Outcome;
   let mismatch: ChatDraftAddress | null = null;
   try {
-    const result = await input.dispatch(
-      pending.submission.request,
-      pending.submission.files,
-    );
+    const result = await input.dispatch(pending.submission.request);
     outcome = settle(pending, result);
+    if (outcome.destination !== null && signedIn())
+      keepStartMessage(pending, outcome.destination);
     if (result.refusal?.kind === "mismatch")
       mismatch = result.refusal.destination;
   } catch (error) {
@@ -466,6 +508,13 @@ export async function sendChatDraft(
   if (canAutoRecover(saved)) {
     await recoverChatDraft(saved, null);
   }
+}
+
+/** Keeps the message a thread from one starts on, for the thread to show. */
+function keepStartMessage(draft: ChatDraft, chatId: string): void {
+  if (!draft.startMessage || (draft.thread?.anchorMessageId ?? null) === null)
+    return;
+  keepThreadStartMessage(draft.epicId, chatId, draft.startMessage);
 }
 
 function canAutoRecover(saved: ChatDraft | undefined): saved is ChatDraft {
@@ -595,7 +644,8 @@ function commitRecoveredDraft(
 }
 
 /** Only the draft transfer may be repeated after a receipt, never the send.
- * Keep the source intact until the destination can take all of the edit. */
+ * Keep the source intact until the destination can take all of the edit. Its
+ * files move to the device's store, which the chat's composer sends from. */
 export async function recoverChatDraft(
   draft: ChatDraft,
   options: RecoverChatDraftOptions | null,
@@ -603,12 +653,12 @@ export async function recoverChatDraft(
   const address = pendingTransferAddress(draft);
   if (!address || !canRecoverChatDraft(draft, address)) return;
   const restore = draft.crops.length ? startImageRestore() : null;
+  const files = attachedFiles(draft, draft.content);
+  const kept = files.length ? startDraftFileWrite() : null;
   try {
-    const files = attachedFiles(draft, draft.content);
-    if (files.length) {
-      if (!options?.uploadFiles) return;
-      await options.uploadFiles(files);
-    }
+    // One at a time: each can be 64 MiB.
+    for (const { hash, file } of files)
+      await kept?.put(hash, new Uint8Array(await file.arrayBuffer()));
     if (restore)
       await Promise.all(
         draft.crops.map(async (crop) => {
@@ -633,5 +683,6 @@ export async function recoverChatDraft(
     return;
   } finally {
     restore?.end();
+    kept?.end();
   }
 }

@@ -43,10 +43,7 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import type {
-  ArtifactProjection,
-  ChatProjection,
-} from "@/stores/epics/open-epic/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const EPIC_ID = "epic-tab-icon";
 const OWNER_ID = "user-1";
@@ -61,19 +58,6 @@ function chat(id: string, overrides: Partial<ChatProjection>): ChatProjection {
   return chatProjection(id, { userId: OWNER_ID, ...overrides });
 }
 
-const ARTIFACT: ArtifactProjection = {
-  id: "art-1",
-  kind: "spec",
-  title: "Spec",
-  folderName: "spec",
-  parentId: null,
-  artifactRoomId: null,
-  createdAt: 0,
-  updatedAt: 0,
-  status: null,
-  createdManually: false,
-};
-
 function renderIcon(
   chats: ReadonlyArray<ChatProjection>,
   tab: TaskChatTabIdentity,
@@ -81,11 +65,6 @@ function renderIcon(
   warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-  act(() => {
-    handle.store.setState({
-      artifacts: { allIds: [ARTIFACT.id], byId: { [ARTIFACT.id]: ARTIFACT } },
-    });
-  });
   function Session(props: { readonly children: ReactNode }): ReactNode {
     return (
       <EpicSessionContext.Provider value={handle}>
@@ -152,7 +131,11 @@ describe("TaskChatTabIcon", () => {
 
   it("keeps bot, worker and thread marks beside one another across a rerender", () => {
     const thread = chat("thread", { chatKind: "thread", threadOf: "bot" });
-    const agent = chat("agent", { chatKind: "agent", parentId: "bot" });
+    const agent = chat("agent", {
+      chatKind: "agent",
+      parentId: "bot",
+      parentKind: "chat",
+    });
     warmEpic(EPIC_ID, [BOT, thread, agent]);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -247,20 +230,26 @@ describe("TaskChatTabIcon", () => {
   });
 
   it("draws the worker node for a chat with no kind under another chat of the task", () => {
-    renderIcon([BOT, chat("child", { parentId: "bot" })], live("child"));
+    renderIcon(
+      [BOT, chat("child", { parentId: "bot", parentKind: "chat" })],
+      live("child"),
+    );
     expect(screen.queryByTestId("worker-node")).not.toBeNull();
     expect(screen.queryByTestId("bot-mascot-child")).toBeNull();
   });
 
   it("keeps the fallback, no mascot, for an artifact's chat", () => {
-    renderIcon([chat("art-chat", { parentId: "art-1" })], live("art-chat"));
+    renderIcon(
+      [chat("art-chat", { parentId: "art-1", parentKind: "artifact" })],
+      live("art-chat"),
+    );
     expect(screen.queryByTestId("existing-icon")).not.toBeNull();
     expect(screen.queryByTestId("bot-mascot-art-chat")).toBeNull();
   });
 
   it("keeps the fallback, no mascot, for a chat whose parent the task has not shown yet", () => {
     renderIcon(
-      [chat("orphan-child", { parentId: "not-yet" })],
+      [chat("orphan-child", { parentId: "not-yet", parentKind: "none" })],
       live("orphan-child"),
     );
     expect(screen.queryByTestId("existing-icon")).not.toBeNull();
@@ -1015,23 +1004,12 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
     resetChatLiveMovesForTests();
   });
 
-  /** The task holding `LEFT_BEHIND` and `artifacts`, showing `tab`'s icon. */
+  /** The task holding `LEFT_BEHIND`, showing `tab`'s icon. */
   function renderTab(
     tab: TaskChatTabIdentity,
     queryClient: QueryClient | null,
-    artifacts: ReadonlyArray<ArtifactProjection>,
   ): HTMLElement {
     const handle = warmTask(EPIC_ID, [LEFT_BEHIND]);
-    act(() => {
-      handle.store.setState({
-        artifacts: {
-          allIds: artifacts.map((artifact) => artifact.id),
-          byId: Object.fromEntries(
-            artifacts.map((artifact) => [artifact.id, artifact]),
-          ),
-        },
-      });
-    });
     const icon = (
       <EpicSessionContext.Provider value={handle}>
         <TaskChatTabIcon
@@ -1088,7 +1066,7 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
       const queryClient = new QueryClient();
       const row = cloudRowOnNewHost(BOT_ID, OWNER_ID, { chatKind: "bot" });
       if (cached === "before") cacheCloudList(queryClient, row);
-      const container = renderTab(MOVED_TAB, queryClient, []);
+      const container = renderTab(MOVED_TAB, queryClient);
       if (cached === "after") {
         expect(screen.queryByTestId("existing-icon")).not.toBeNull();
         act(() => {
@@ -1103,7 +1081,7 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
   );
 
   it("draws the saved look as soon as a live move names the new computer, with no cloud list at all", () => {
-    const container = renderTab(MOVED_TAB, null, []);
+    const container = renderTab(MOVED_TAB, null);
     expect(screen.queryByTestId("existing-icon")).not.toBeNull();
 
     act(() => {
@@ -1160,30 +1138,12 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
       renderTab(
         { chatId: "cloud-only", ownerUserId: null, hostId: "host-b" },
         queryClient,
-        [],
       );
 
       expect(screen.queryByTestId(drawn)).not.toBeNull();
       expect(screen.queryByTestId("existing-icon")).toBeNull();
     },
   );
-
-  it("draws no mark from a cloud row with no kind whose parent id an artifact and a chat of the task share", () => {
-    const queryClient = new QueryClient();
-    cacheCloudList(
-      queryClient,
-      cloudRowOnNewHost("cloud-only", OWNER_ID, { parentChatId: BOT_ID }),
-    );
-
-    renderTab(
-      { chatId: "cloud-only", ownerUserId: null, hostId: "host-b" },
-      queryClient,
-      [{ ...ARTIFACT, id: BOT_ID }],
-    );
-
-    expect(screen.queryByTestId("existing-icon")).not.toBeNull();
-    expect(screen.queryByTestId("worker-node")).toBeNull();
-  });
 
   it("never lends the viewer's saved look to a collaborator's bot that shares the id", () => {
     const queryClient = new QueryClient();
@@ -1195,7 +1155,6 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
     const container = renderTab(
       { ...MOVED_TAB, ownerUserId: "collaborator" },
       queryClient,
-      [],
     );
 
     expect(

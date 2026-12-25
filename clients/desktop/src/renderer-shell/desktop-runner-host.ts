@@ -320,6 +320,7 @@ export interface DesktopPreloadBridge {
   listSandboxSetupBuilds: SandboxSetupBuildCalls["listSandboxSetupBuilds"];
   readSandboxSetupBuildLog: SandboxSetupBuildCalls["readSandboxSetupBuildLog"];
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
+  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
   listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
@@ -967,7 +968,9 @@ export interface DesktopWindowsBridge {
     completion: MarkedDraftMoveCompletion | null,
   ): Promise<boolean>;
   ownership: {
-    snapshot(): Promise<readonly OwnershipEntry[]>;
+    snapshot(
+      admission: number | undefined,
+    ): Promise<readonly OwnershipEntry[] | null>;
     claim(tabId: string, epicId: string): Promise<OwnershipClaimResult>;
     release(tabId: string): Promise<void>;
     onChange(handler: (entries: readonly OwnershipEntry[]) => void): {
@@ -1530,6 +1533,12 @@ export class DesktopRunnerHost implements IRunnerHost {
     approval,
   ) => this.bridge.rebuildSandboxSetup(bearer, environmentId, approval);
 
+  cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"] = (
+    bearer,
+    environmentId,
+    approval,
+  ) => this.bridge.cancelSandboxSetupBuild(bearer, environmentId, approval);
+
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"] = (
     bearer,
     environmentId,
@@ -1703,7 +1712,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   ): Promise<SandboxLifecycleVerbFetchResult> {
     const args = [bearerToken, sandboxId, verb, gesture, timeoutMs] as const;
     const wait = waitForCapacity === true && this.supportsCapacityWait();
-    if (verb === "suspend" && force === true)
+    if ((verb === "suspend" || verb === "stop") && force === true)
       return this.bridge.runSandboxVerb(
         ...args,
         false,

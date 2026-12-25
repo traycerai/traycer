@@ -3,8 +3,8 @@ import {
   consumeHostStartAdoption as consumeAtHome,
   readHostStartAdoptionNonce as readNonceAtHome,
   readHostRestartSuccessorNonce,
-  type HostStartAdoptionLease,
   type HostStartAdoptionConsumeResult,
+  type PublishedHostStartAdoptionLease,
 } from "@traycer-clients/shared/host-start-adoption";
 import {
   acquireUpdateAttemptLock,
@@ -13,6 +13,7 @@ import {
 } from "@traycer-clients/shared/host-update";
 import { isStopIntentWithin } from "@traycer/protocol/config/host-stop-intent";
 import { SpawnAcknowledgementTimeoutError } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
+import { errorFromUnknown, type ILogger } from "../logger";
 import type { Environment } from "../runner/environment";
 import { serviceLabelFor, smAppServiceAgentLabelId } from "../service/label";
 import { hostHomeDir } from "../store/paths";
@@ -33,6 +34,7 @@ export {
   type HostStartAdoptionGrant,
   type HostStartAdoptionConsumeResult,
   type HostStartAdoptionPublisher,
+  type PublishedHostStartAdoptionLease,
 } from "@traycer-clients/shared/host-start-adoption";
 
 export async function publishHostStartAdoption(
@@ -40,7 +42,7 @@ export async function publishHostStartAdoption(
   options: WithCliUpdateContenderOptions,
   serviceLabel: string,
   origin: HostStartOrigin,
-): Promise<HostStartAdoptionLease> {
+): Promise<PublishedHostStartAdoptionLease> {
   const publishedAtMs = Date.now();
   await retireExitedTeardownProcessesForStart(capability, () =>
     requireCliUpdateMutationCapability(capability, options),
@@ -69,6 +71,7 @@ export async function publishHostStartAdoption(
       }
     },
     cancel: () => lease.cancel(),
+    withdraw: () => lease.withdraw(),
   };
 }
 
@@ -78,6 +81,36 @@ export async function consumeHostStartAdoption(
   expectedNonce: string | null,
 ): Promise<HostStartAdoptionConsumeResult> {
   return consumeAtHome(hostHomeDir(environment), serviceLabel, expectedNonce);
+}
+
+/** For `host start --find-adoption-nonce`. A failed read starts the host
+ * without a nonce, as the service wrapper does when its own question fails. */
+export async function findHostStartAdoptionNonce(
+  environment: Environment,
+  serviceLabel: string,
+  logger: ILogger,
+): Promise<string | null> {
+  try {
+    return await readHostStartAdoptionNonce(environment, serviceLabel);
+  } catch (error) {
+    logger.warn("Could not read the host start adoption nonce", {
+      errorName: errorFromUnknown(error).name,
+      errorMessage: errorFromUnknown(error).message,
+    });
+    return null;
+  }
+}
+
+/**
+ * The nonce a live publisher is offering this service label right now. Unlike
+ * {@link readHostStartAdoptionNonce} it never waits for an update's grant, so
+ * a supervisor can ask it from inside its own admission.
+ */
+export function readOfferedHostStartAdoptionNonce(
+  environment: Environment,
+  serviceLabel: string,
+): Promise<string | null> {
+  return readNonceAtHome(hostHomeDir(environment), serviceLabel);
 }
 
 export async function readHostStartAdoptionNonce(

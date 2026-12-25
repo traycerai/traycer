@@ -147,9 +147,10 @@ export interface EpicRecordsReplica {
   // ── Replica swap ────────────────────────────────────────────────────────
   /**
    * Throw the replica away and rebuild it empty, keeping the sink and every
-   * consumer attached to it.
+   * consumer attached to it. With `keepShown` the projection keeps the last
+   * rows known until the next snapshot lands.
    */
-  replaceReplica(): void;
+  replaceReplica(keepShown: boolean): void;
   // ── Record tables ───────────────────────────────────────────────────────
   applyChatRecords(
     records: readonly CompatibleChatRecordSummary[],
@@ -252,6 +253,12 @@ export function createEpicRecordsReplica(
    * write is how a projection gets built from half-updated state.
    */
   let laneSlices: EpicLaneStateSlices = EMPTY_LANE_STATE_SLICES;
+  /**
+   * The rows the projection is built from: `laneSlices`, except while
+   * `reloading`, when these stay the last ones known until the new snapshot
+   * replaces them whole. Never proof of what the host holds now.
+   */
+  let shownSlices: EpicLaneStateSlices = EMPTY_LANE_STATE_SLICES;
 
   let standIns: RecordStandIns = EMPTY_RECORD_STAND_INS;
   function publish(patch: Partial<EpicRecordsProjection>): void {
@@ -547,18 +554,18 @@ export function createEpicRecordsReplica(
   // ── Replica lifecycle ─────────────────────────────────────────────────────
 
   function publishLaneCommentThreads(): void {
-    const { commentThreads } = laneSlices;
+    const { commentThreads } = shownSlices;
     if (sink.read().commentThreads !== commentThreads) {
       publish({ commentThreads });
     }
   }
 
-  /** Bind the lane head over whatever `laneSlices` currently holds. */
+  /** Bind the lane head over whatever `shownSlices` currently holds. */
   function attachLaneSources(): void {
     sink.transact(() => {
       publishLaneCommentThreads();
       projector.attachLaneSources(
-        () => laneRawProjectionSources(laneSlices),
+        () => laneRawProjectionSources(shownSlices),
         projectorSink,
       );
     });
@@ -570,8 +577,10 @@ export function createEpicRecordsReplica(
     // An empty snapshot may leave the record slices unchanged, but it still
     // settles the initial load.
     sink.transact(() => {
+      shownSlices = laneSlices;
+      publishLaneCommentThreads();
       projector.projectFull();
-      publish({ snapshotLoaded: true });
+      publish({ snapshotLoaded: true, reloading: false });
     });
   }
 
@@ -1111,11 +1120,13 @@ export function createEpicRecordsReplica(
       publish({ isDirty: false, locallyDivergentRoomIds: [] });
     },
 
-    replaceReplica(): void {
+    replaceReplica(keepShown): void {
       overlay.interruptWriteSend();
       const wasAttached = projector.isAttached();
       projector.detach();
       laneSlices = EMPTY_LANE_STATE_SLICES;
+      if (!keepShown) shownSlices = EMPTY_LANE_STATE_SLICES;
+      publish({ reloading: keepShown });
       if (wasAttached) attachLaneSources();
     },
 
@@ -1125,8 +1136,10 @@ export function createEpicRecordsReplica(
 
     applyLaneState(slices): void {
       if (isDisposed()) return;
+      laneSlices = slices;
+      if (sink.read().reloading) return;
       sink.transact(() => {
-        laneSlices = slices;
+        shownSlices = slices;
         // The general projector can skip a frame whose only change is comments.
         publishLaneCommentThreads();
         projector.projectFull();
