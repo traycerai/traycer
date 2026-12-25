@@ -4,6 +4,7 @@ import {
   type UndoOutcome,
 } from "@traycer-clients/shared/environment/environment-review";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
   invalidateEnvironmentReads,
@@ -14,7 +15,7 @@ import {
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { endEveryKeptSave } from "@/lib/environment/kept-saves";
+import { endEnvironmentKeptSaves } from "@/lib/environment/kept-saves";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -34,6 +35,7 @@ export function useEnvironmentUndoMutation() {
   const queryClient = useQueryClient();
   const press = useCloudSavePress();
   const handOver = useAwaitedEnvironmentHandOver();
+  const viewerId = useCloudChatViewerId();
   const { environmentId } = usePersonalEnvironment(true);
   return usePressCapturedMutation<
     UndoOutcome,
@@ -50,8 +52,10 @@ export function useEnvironmentUndoMutation() {
             throw hostClientUnavailableError(METHOD);
           try {
             const undone = await undoNotice(cloud, environmentId, noticeId);
-            endEveryKeptSave();
-            await handOver(environmentId);
+            if (undone.outcome === "saved") {
+              endEnvironmentKeptSaves(environmentId, viewerId);
+              await handOver(environmentId);
+            }
             return undone;
           } catch (error) {
             throw environmentCloudHostError(METHOD, error);

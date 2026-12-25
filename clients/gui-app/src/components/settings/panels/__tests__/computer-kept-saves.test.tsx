@@ -50,14 +50,20 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
 import { useProfileEligibilityGate } from "@/components/chat/composer/use-profile-eligibility-gate";
+import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
-  endEveryKeptSave,
+  keptBrowserSaves,
   keptProviderSaves,
+  keptVariableSaves,
 } from "@/lib/environment/kept-saves";
-import { drawnFromNow } from "@/hooks/environment/__tests__/drawn-from-now";
+import {
+  drawnFromNow,
+  RecordCommits,
+} from "@/hooks/environment/__tests__/drawn-from-now";
 import { commitProvidersListPatch } from "@/hooks/providers/commit-authoritative-providers-list";
 import { useEnvironmentUndoMutation } from "@/hooks/environment/use-environment-undo-mutation";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
@@ -278,7 +284,7 @@ interface Harness {
   /** A hook run beside the page, on the same cache and the first computer. */
   readonly beside: <T>(hook: () => T) => { readonly current: T };
   /** An Undo on the Personal page, pressed beside the computer's page. */
-  readonly undo: () => Promise<void>;
+  readonly undo: (outcome: "saved" | "needs_grant" | "stale") => Promise<void>;
 }
 
 let harness: Harness | null = null;
@@ -336,7 +342,7 @@ function computer(
 }
 
 /** The service's side of an Undo: the Personal environment and its answer. */
-function stubPersonalUndo(): void {
+function stubPersonalUndo(outcome: "saved" | "needs_grant" | "stale"): void {
   const signedInFetch = globalThis.fetch;
   vi.stubGlobal(
     "fetch",
@@ -347,7 +353,7 @@ function stubPersonalUndo(): void {
           Response.json({
             environments: [
               {
-                environmentId: "env-personal",
+                environmentId: ENVIRONMENT_ID,
                 ownerKind: "user",
                 ownerId: "user-a",
                 roomId: "room-personal",
@@ -358,6 +364,22 @@ function stubPersonalUndo(): void {
         );
       }
       if (url.endsWith("/undo")) {
+        if (outcome === "needs_grant") {
+          return Promise.resolve(
+            Response.json(
+              { code: "executable_write_needs_grant" },
+              { status: 403 },
+            ),
+          );
+        }
+        if (outcome === "stale") {
+          return Promise.resolve(
+            Response.json(
+              { code: "superseded", current: null },
+              { status: 409 },
+            ),
+          );
+        }
         return Promise.resolve(
           Response.json({
             item: {
@@ -433,51 +455,53 @@ async function open(surface: Surface): Promise<Harness> {
       hostId: host.hostId,
     };
     return (
-      <RunnerHostProvider runnerHost={signIn.runnerHost}>
-        <QueryClientProvider client={queryClient}>
-          <HostRuntimeContext.Provider value={binding}>
-            <TooltipProvider>
-              {on === "usage popover" ? (
-                <Popover open>
-                  <PopoverTrigger>Open usage</PopoverTrigger>
-                  <RateLimitPopover
-                    onClose={() => undefined}
-                    profileSelection={{
-                      shownProfiles: {},
-                      lastProfileByHarness: {},
-                    }}
-                    scope={scope}
-                    hasExplicitPick={false}
-                    side="bottom"
-                    align="end"
-                  />
-                </Popover>
-              ) : (
-                <PersonalPageContext.Provider
-                  value={{
-                    section: "providers",
-                    pick: {
-                      kind: "local",
-                      hostId: host.hostId,
+      <RecordCommits>
+        <RunnerHostProvider runnerHost={signIn.runnerHost}>
+          <QueryClientProvider client={queryClient}>
+            <HostRuntimeContext.Provider value={binding}>
+              <TooltipProvider>
+                {on === "usage popover" ? (
+                  <Popover open>
+                    <PopoverTrigger>Open usage</PopoverTrigger>
+                    <RateLimitPopover
+                      onClose={() => undefined}
+                      profileSelection={{
+                        shownProfiles: {},
+                        lastProfileByHarness: {},
+                      }}
+                      scope={scope}
+                      hasExplicitPick={false}
+                      side="bottom"
+                      align="end"
+                    />
+                  </Popover>
+                ) : (
+                  <PersonalPageContext.Provider
+                    value={{
+                      section: "providers",
+                      pick: {
+                        kind: "local",
+                        hostId: host.hostId,
+                        hostName: host.label,
+                      },
+                      state: {
+                        kind: "ready",
+                        status: environmentStatusFixture({}),
+                      },
                       hostName: host.label,
-                    },
-                    state: {
-                      kind: "ready",
-                      status: environmentStatusFixture({}),
-                    },
-                    hostName: host.label,
-                    hostId: host.hostId,
-                    client: shown.client,
-                    notices: NO_NOTICES,
-                  }}
-                >
-                  <ProvidersSettingsPanel />
-                </PersonalPageContext.Provider>
-              )}
-            </TooltipProvider>
-          </HostRuntimeContext.Provider>
-        </QueryClientProvider>
-      </RunnerHostProvider>
+                      hostId: host.hostId,
+                      client: shown.client,
+                      notices: NO_NOTICES,
+                    }}
+                  >
+                    <ProvidersSettingsPanel />
+                  </PersonalPageContext.Provider>
+                )}
+              </TooltipProvider>
+            </HostRuntimeContext.Provider>
+          </QueryClientProvider>
+        </RunnerHostProvider>
+      </RecordCommits>
     );
   };
   useProvidersFocusStore.setState({
@@ -494,7 +518,11 @@ async function open(surface: Surface): Promise<Harness> {
     renderHook(hook, {
       wrapper: (props) => (
         <HostRuntimeContext.Provider
-          value={{ ...signIn.binding, hostClient: a.client }}
+          value={{
+            ...signIn.binding,
+            hostClient: a.client,
+            hostId: HOST_A.hostId,
+          }}
         >
           <QueryClientProvider client={queryClient}>
             {props.children}
@@ -517,8 +545,8 @@ async function open(surface: Surface): Promise<Harness> {
     signOuts,
     show: (shown, on) => view.rerender(page(shown, on)),
     beside,
-    undo: async () => {
-      stubPersonalUndo();
+    undo: async (outcome: "saved" | "needs_grant" | "stale") => {
+      stubPersonalUndo(outcome);
       const pressedOn = beside(() => useEnvironmentUndoMutation());
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       await act(async () => {
@@ -707,7 +735,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  endEveryKeptSave();
+  keptProviderSaves.store.setState([], true);
+  keptVariableSaves.store.setState([], true);
+  keptBrowserSaves.store.setState([], true);
   harness?.signIn.dispose();
   harness = null;
   surroundings.scope = null;
@@ -1147,10 +1177,124 @@ describe("a saved account switch on one computer's own pages", () => {
     await waitFor(() => expect(held.a.handOvers).toHaveLength(2));
     expect([isOn("Work"), isOn("Home")]).toEqual([false, false]);
 
-    await held.undo();
+    await held.undo("saved");
 
     await waitFor(() => expect(isOn("Work")).toBe(true));
     await waitFor(() => expect(isOn("Home")).toBe(true));
+  });
+
+  it.each(["needs_grant", "stale"] as const)(
+    "keeps a computer's saved value when Personal undo answers %s",
+    async (outcome) => {
+      const held = await open("Providers page");
+      await switchWorkOff(held);
+      expect(isOn("Work")).toBe(false);
+
+      await held.undo(outcome);
+      await waitFor(() => expect(held.queryClient.isMutating()).toBe(0));
+
+      expect(held.a.handOvers).toHaveLength(1);
+      expect(isOn("Work")).toBe(false);
+    },
+  );
+
+  it("keeps another environment's saved value and its timeout notice after Personal undo", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const held = await open("Providers page");
+    held.b.environmentId = "env-other-team";
+    held.show(held.b, "Providers page");
+    await waitFor(() => expect(held.b.lists).toBeGreaterThan(0));
+    press("Work");
+    await serviceSaves(held, 0);
+    await waitFor(() => expect(held.b.handOvers).toHaveLength(1));
+    expect(isOn("Work")).toBe(false);
+
+    await held.undo("saved");
+    await computerAnswers(held.a, 0, true);
+    await waitFor(() => expect(held.queryClient.isMutating()).toBe(0));
+
+    expect(isOn("Work")).toBe(false);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    await waitFor(() => expect(isOn("Work")).toBe(true));
+    await waitFor(() =>
+      expect(warned()).toEqual([
+        "Saved. Old laptop hasn't picked up the change yet.",
+      ]),
+    );
+  });
+
+  it("reports a hung computer at 30 s without waiting for its stalled list reread", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const held = await open("Providers page");
+    await switchWorkOff(held);
+    held.a.holdsLists = true;
+    expect(isOn("Work")).toBe(false);
+
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+
+    await waitFor(() => expect(isOn("Work")).toBe(true));
+    await waitFor(() => expect(warned()).toEqual([NOT_PICKED_UP]));
+    expect(held.a.heldLists.length).toBeGreaterThan(0);
+  });
+
+  it("keeps a queued switch's pending state on the computer it was pressed on after moving to another", async () => {
+    const held = await open("usage popover");
+    // Both computers already have cached lists, so moving between them keeps the block mounted.
+    held.show(held.b, "usage popover");
+    await waitFor(() => expect(held.b.lists).toBeGreaterThan(0));
+    held.show(held.a, "usage popover");
+    await screen.findAllByLabelText("Allow agents to use Work");
+    const pendingOnA = held.beside(() => {
+      // Keep Computer A's providers query active while the popover shows B so
+      // press 1's hand-over clears its kept save and only press 2 stays in flight.
+      useProvidersListForClient(held.a.client, {
+        enabled: true,
+        subscribed: true,
+      });
+      return useProviderProfileEnablementPending(held.a.client, "claude-code");
+    });
+    const pendingOnB = held.beside(() =>
+      useProviderProfileEnablementPending(held.b.client, "claude-code"),
+    );
+
+    press("Work");
+    await waitFor(() => expect(held.serviceAnswers).toHaveLength(1));
+    press("Work");
+
+    held.show(held.b, "usage popover");
+    await waitFor(() => expect(held.queryClient.isFetching()).toBe(0));
+
+    await serviceSaves(held, 0);
+    await waitFor(() => expect(held.serviceAnswers).toHaveLength(2));
+    // Settle press 1's hand-over so Computer A no longer has a kept save:
+    // pendingOnA must stay true from press 2's in-flight switch alone.
+    await computerAnswers(held.a, 0, true);
+    await waitFor(() => expect(keptProviderSaves.store.getState()).toEqual([]));
+
+    expect(pendingOnA.current("work")).toBe(true);
+    expect(pendingOnB.current("work")).toBe(false);
+
+    await serviceSaves(held, 1);
+    await waitFor(() => expect(held.a.handOvers).toHaveLength(2));
+    expect(held.writes).toEqual([
+      { profileId: "work", enabled: false },
+      { profileId: "work", enabled: true },
+    ]);
+  });
+
+  it("suppresses the 30 s notice on a stalled reread when an arrived list already has the save", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const held = await open("Providers page");
+    await switchWorkOff(held);
+    held.a.accounts = { work: false, home: true };
+    await readList(held);
+    held.a.holdsLists = true;
+
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    await waitFor(() => expect(keptProviderSaves.store.getState()).toEqual([]));
+
+    expect(isOn("Work")).toBe(false);
+    expect(warned()).toEqual([]);
   });
 });
 

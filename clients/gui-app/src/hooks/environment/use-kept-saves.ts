@@ -51,7 +51,13 @@ export function useKeepSave<List>(kept: KeptSaves<List>): KeepSave<List> {
   return useCallback(
     ({ client, hostId, environmentId, pressed }, { row, show, alsoRead }) => {
       if (pressedSignInEnded(pressed)) return;
-      const save: KeptSave<List> = { hostId, viewerId, row, show };
+      const save: KeptSave<List> = {
+        hostId,
+        environmentId,
+        viewerId,
+        row,
+        show,
+      };
       const read = (method: keyof HostRpcRegistry & string): Promise<void> =>
         queryClient.invalidateQueries({
           queryKey: hostQueryKeys.methodScope(
@@ -87,23 +93,32 @@ export function useKeepSave<List>(kept: KeptSaves<List>): KeepSave<List> {
         );
       };
       const follow = async (): Promise<void> => {
-        const outOfTime = new Promise<false>((resolve) => {
-          setTimeout(() => resolve(false), KEPT_LIMIT_MS);
-        });
-        const applied = await Promise.race([
-          handOver(client, environmentId),
-          outOfTime,
-        ]);
-        const answered = applied && (await listAnswered(outOfTime));
-        const ended = endKeptSave(kept, save);
-        if (answered) return;
-        await readAgain();
-        // The computer said it has the save: only its list is late.
-        if (applied) return;
-        // A later save of the setting speaks for itself.
-        if (!ended || !lacksSave()) return;
-        if (!pressedSignInEnded(pressed) || pressed.notice.shows())
-          toastSaveNotPickedUp(client.getActiveHost()?.label ?? null, hostId);
+        const outOfTime = Promise.withResolvers<false>();
+        const timer = setTimeout(() => outOfTime.resolve(false), KEPT_LIMIT_MS);
+        try {
+          const applied = await Promise.race([
+            handOver(client, environmentId),
+            outOfTime.promise,
+          ]);
+          const answered = applied && (await listAnswered(outOfTime.promise));
+          if (answered) {
+            endKeptSave(kept, save);
+            return;
+          }
+          const reread = readAgain();
+          // Wait for the reread only while time remains; at the 30 s limit,
+          // revert and report right away instead of hanging on a stalled read.
+          if (!applied) await Promise.race([reread, outOfTime.promise]);
+          const ended = endKeptSave(kept, save);
+          // The computer said it has the save: only its list is late.
+          if (applied) return;
+          // A later save of the setting speaks for itself.
+          if (!ended || !lacksSave()) return;
+          if (!pressedSignInEnded(pressed) || pressed.notice.shows())
+            toastSaveNotPickedUp(client.getActiveHost()?.label ?? null, hostId);
+        } finally {
+          clearTimeout(timer);
+        }
       };
       keepSave(kept, save);
       void follow();

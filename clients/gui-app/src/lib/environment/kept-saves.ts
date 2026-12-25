@@ -15,6 +15,7 @@ type Method = keyof HostRpcRegistry & string;
  */
 export interface KeptSave<List> {
   readonly hostId: string;
+  readonly environmentId: string;
   readonly viewerId: string;
   /** The setting it is a value of: a later save of it takes this one's place. */
   readonly row: string;
@@ -104,11 +105,29 @@ export function keptSavesOn<List>(
   return kept.store.getState().filter((save) => save.hostId === hostId);
 }
 
-/** An undo may take back any of them. */
-export function endEveryKeptSave(): void {
-  keptProviderSaves.store.setState([], true);
-  keptVariableSaves.store.setState([], true);
-  keptBrowserSaves.store.setState([], true);
+function endSavesInEnvironment<List>(
+  kept: KeptSaves<List>,
+  environmentId: string,
+  viewerId: string,
+): void {
+  kept.store.setState(
+    (saves) =>
+      saves.filter(
+        (save) =>
+          save.environmentId !== environmentId || save.viewerId !== viewerId,
+      ),
+    true,
+  );
+}
+
+/** An undo in one environment may take back any kept save there for that viewer. */
+export function endEnvironmentKeptSaves(
+  environmentId: string,
+  viewerId: string,
+): void {
+  endSavesInEnvironment(keptProviderSaves, environmentId, viewerId);
+  endSavesInEnvironment(keptVariableSaves, environmentId, viewerId);
+  endSavesInEnvironment(keptBrowserSaves, environmentId, viewerId);
 }
 
 /** `variables` with `key` set to `entry`, last when it is new, or without it for null. */

@@ -6,7 +6,10 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
-import { drawnFromNow } from "@/hooks/environment/__tests__/drawn-from-now";
+import {
+  drawnFromNow,
+  RecordCommits,
+} from "@/hooks/environment/__tests__/drawn-from-now";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -44,10 +47,13 @@ function mountPersonalPage(
   const harness = mountPersonalProvidersThroughBoundary(hostHandlers);
   useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
   render(
-    <PersonalPageFrame section="providers">
-      <ProvidersSettingsPanel />
-    </PersonalPageFrame>,
-    { wrapper: harness.Wrapper },
+    <RecordCommits>
+      <harness.Wrapper>
+        <PersonalPageFrame section="providers">
+          <ProvidersSettingsPanel />
+        </PersonalPageFrame>
+      </harness.Wrapper>
+    </RecordCommits>,
   );
   return harness;
 }
@@ -119,12 +125,16 @@ async function pickProfile(shown: string, next: string): Promise<void> {
 
 /** "dialog" while one is open, else the account in the picker, and the ones it lists while it's open. */
 function readPicker(): string {
-  if (screen.queryByRole("dialog") !== null) return "dialog";
+  if (document.querySelector('[role="dialog"]') !== null) return "dialog";
   return [
-    ...screen
-      .queryAllByRole("button", { name: /^Claude Code profile:/ })
-      .map((trigger) => trigger.getAttribute("aria-label")),
-    ...screen.queryAllByRole("menuitem").map((listed) => listed.textContent),
+    ...Array.from(
+      document.querySelectorAll('[aria-label^="Claude Code profile:"]'),
+      (trigger) => trigger.getAttribute("aria-label"),
+    ),
+    ...Array.from(
+      document.querySelectorAll('[role="menuitem"]'),
+      (listed) => listed.textContent,
+    ),
   ].join();
 }
 
@@ -431,10 +441,12 @@ describe("a Personal profile's one dialog", () => {
       "dialog",
       profileTriggerName("Desk", false),
       `${profileTriggerName("Desk", false)},Desk,Home,Add a profile`,
+      `${profileTriggerName("Home", false)},Desk,Home,Add a profile`,
       profileTriggerName("Home", false),
       "dialog",
       profileTriggerName("Study", false),
       `${profileTriggerName("Study", false)},Desk,Study,Add a profile`,
+      `${profileTriggerName("Desk", false)},Desk,Study,Add a profile`,
       profileTriggerName("Desk", false),
       "dialog",
       profileTriggerName("Lab", false),
@@ -517,6 +529,9 @@ describe("a Personal profile's one dialog", () => {
       });
 
       expect(drawn).toEqual([
+        profileTriggerName("Work", false),
+        "dialog",
+        // Edit closes before the removal confirmation opens; after Remove, Work never returns.
         profileTriggerName("Work", false),
         "dialog",
         profileTriggerName("Home", false),
@@ -711,7 +726,13 @@ describe("a team profile's Edit profile dialog", () => {
       );
     });
     admitCurrentUserToTeamWindow();
-    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    render(
+      <RecordCommits>
+        <harness.Wrapper>
+          <EnvironmentProviderSource />
+        </harness.Wrapper>
+      </RecordCommits>,
+    );
     await screen.findByRole("button", {
       name: profileTriggerName("Team first", false),
     });

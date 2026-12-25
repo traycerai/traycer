@@ -4,6 +4,10 @@ import { onReadAfterNow } from "@/lib/query/read-after-now";
 
 describe("onReadAfterNow", () => {
   it("does not count data the app writes into an entry while the read is out", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const queryClient = new QueryClient();
     const reads: Array<(value: string) => void> = [];
     const queryKey = ["read-after-now"];
@@ -24,11 +28,12 @@ describe("onReadAfterNow", () => {
 
     queryClient.setQueryData(queryKey, "written by the app");
     // The answer is delivered on the next timer, with the query's observers.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.advanceTimersByTimeAsync(100);
     expect(onAnswer).not.toHaveBeenCalled();
 
     reads[0]?.("answered");
     await read;
-    await vi.waitFor(() => expect(onAnswer).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onAnswer).toHaveBeenCalledOnce();
   });
 });

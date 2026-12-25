@@ -30,7 +30,6 @@ import {
 import { useKeepSave } from "@/hooks/environment/use-kept-saves";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { profileEnabledChange } from "./kept-provider-changes";
 import { useProvidersSetProfileEnabledForClient } from "./use-providers-set-profile-enabled-mutation";
 
@@ -76,9 +75,8 @@ export function useAccountProfileSetEnabledForClient(
   const hostId = useRequesterHostId(client);
   const press = useAuthSavePress(auth);
   const handOver = useHandOverFromClient();
-  const hostLabel = useHostDirectoryEntry(hostId)?.label ?? null;
   const record = usePressCapturedMutation<
-    boolean,
+    { readonly hostId: string; readonly label: string | null } | null,
     HostRpcError,
     RecordRequest,
     PressedCloudSave
@@ -101,13 +99,17 @@ export function useAccountProfileSetEnabledForClient(
           await readProvidersAgain(queryClient, computer.hostId);
         throwRefusal(result);
         // Said only where the press may still be told.
-        return (
-          !pickedUp && (!pressedSignInEnded(pressed) || pressed.notice.shows())
-        );
+        return !pickedUp &&
+          (!pressedSignInEnded(pressed) || pressed.notice.shows())
+          ? {
+              hostId: computer.hostId,
+              label: computer.client.getActiveHost()?.label ?? null,
+            }
+          : null;
       }),
     onSuccess: (notPickedUp) => {
-      if (notPickedUp && hostId !== null)
-        toastSaveNotPickedUp(hostLabel, hostId);
+      if (notPickedUp !== null)
+        toastSaveNotPickedUp(notPickedUp.label, notPickedUp.hostId);
     },
     onError: (error) => toastFromHostError(error, error.message),
   });
@@ -164,7 +166,7 @@ export function useAccountProfileSwitchesForClient(
     },
     PressedCloudSave
   >((variables) => variables.pressed, {
-    mutationKey: providersMutationKeys.switchProfileRecord(hostId, providerId),
+    mutationKey: providersMutationKeys.switchProfileRecord(),
     retry: false,
     mutationFn: (variables, pressed) =>
       onPressedSignIn(pressed, RECORD_METHOD, FAILED_TEXT, async () => {

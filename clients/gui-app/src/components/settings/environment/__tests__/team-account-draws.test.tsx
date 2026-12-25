@@ -10,7 +10,10 @@ import userEvent from "@testing-library/user-event";
 import type { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
-import { drawnFromNow } from "@/hooks/environment/__tests__/drawn-from-now";
+import {
+  drawnFromNow,
+  RecordCommits,
+} from "@/hooks/environment/__tests__/drawn-from-now";
 import {
   deferTeamProfileItemWrite,
   deferTeamProfileRecordAnswer,
@@ -102,7 +105,13 @@ async function open() {
     },
     null,
   );
-  render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+  render(
+    <RecordCommits>
+      <harness.Wrapper>
+        <EnvironmentProviderSource />
+      </harness.Wrapper>
+    </RecordCommits>,
+  );
   await screen.findByRole("button", {
     name: profileTriggerName("Work", false),
   });

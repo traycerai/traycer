@@ -60,12 +60,14 @@ import { BrowserAgentAccessGroup } from "@/components/settings/panels/browser-ag
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useWithKeptSaves } from "@/hooks/environment/use-kept-saves";
 import {
-  endEveryKeptSave,
   keptBrowserSaves,
   keptVariableSaves,
   keptProviderSaves,
 } from "@/lib/environment/kept-saves";
-import { drawnFromNow } from "@/hooks/environment/__tests__/drawn-from-now";
+import {
+  drawnFromNow,
+  RecordCommits,
+} from "@/hooks/environment/__tests__/drawn-from-now";
 import { ProviderEnvOverridesSection } from "@/components/settings/panels/provider-env-overrides-section";
 import { useProvidersDeleteEnvOverride } from "@/hooks/providers/use-providers-delete-env-override-mutation";
 import { useProvidersSetEnvOverride } from "@/hooks/providers/use-providers-set-env-override-mutation";
@@ -1167,7 +1169,9 @@ beforeEach(() => {
 afterEach(() => {
   configure({ asyncUtilTimeout: elementWait.priorMs });
   cleanup();
-  endEveryKeptSave();
+  keptProviderSaves.store.setState([], true);
+  keptVariableSaves.store.setState([], true);
+  keptBrowserSaves.store.setState([], true);
   for (const harness of activeHarnesses.splice(0)) harness.dispose();
   addressableHostMock.id = HOST_ID;
   activeHostMock.id = null;
@@ -2472,7 +2476,11 @@ describe("on a computer running Personal, a save it has not picked up yet", () =
   it("shows browser access as switched", async () => {
     const harness = makeSaveHarness({ ownerKind: "user" });
     harness.state.readNowGate = new Promise<void>(() => undefined);
-    render(harness.wrapper({ children: <BrowserAgentAccessGroup /> }));
+    render(
+      <RecordCommits>
+        {harness.wrapper({ children: <BrowserAgentAccessGroup /> })}
+      </RecordCommits>,
+    );
     const access = (): HTMLElement =>
       screen.getByLabelText("Let agents use the in-app browser");
     await waitFor(() => {
@@ -2640,7 +2648,11 @@ describe("every value a Personal computer's setting draws, from the press until 
       harness.state.listedProviders = withVariables([
         { key: "CODEX_API_KEY", value: "old-value" },
       ]);
-      render(harness.wrapper({ children: <ProviderVariables /> }));
+      render(
+        <RecordCommits>
+          {harness.wrapper({ children: <ProviderVariables /> })}
+        </RecordCommits>,
+      );
       await waitForPreparedReads(harness, "env_override");
       await screen.findByLabelText("Value for CODEX_API_KEY");
       const computer = deferred<void>();
@@ -2672,7 +2684,11 @@ describe("every value a Personal computer's setting draws, from the press until 
     "a shell variable $change",
     async ({ press, drawn: after, listed }) => {
       const { harness } = shellVariableComputer();
-      render(harness.wrapper({ children: <ShellVariables /> }));
+      render(
+        <RecordCommits>
+          {harness.wrapper({ children: <ShellVariables /> })}
+        </RecordCommits>,
+      );
       await screen.findByLabelText("Value for FOO");
       await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
       const computer = deferred<void>();
@@ -2699,7 +2715,11 @@ describe("every value a Personal computer's setting draws, from the press until 
     const harness = makeSaveHarness({ ownerKind: "user" });
     const computer = deferred<void>();
     harness.state.readNowGate = computer.promise;
-    render(harness.wrapper({ children: <BrowserAgentAccessGroup /> }));
+    render(
+      <RecordCommits>
+        {harness.wrapper({ children: <BrowserAgentAccessGroup /> })}
+      </RecordCommits>,
+    );
     const access = (): HTMLElement =>
       screen.getByLabelText("Let agents use the in-app browser");
     await waitFor(() => {
