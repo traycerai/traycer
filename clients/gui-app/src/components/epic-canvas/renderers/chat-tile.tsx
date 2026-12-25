@@ -452,6 +452,7 @@ import {
 import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
 import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
+import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
 import { useChatOwnerAdmits } from "@/hooks/chats/use-chat-owner-admits";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
@@ -981,6 +982,12 @@ function copyOwnerKnown(owner: TileChatOwner): boolean {
  * Keyed by the chat and occurrence so a different tile starts its own wait.
  */
 export function ChatTile(props: ChatTileProps) {
+  useReopenContinuedChatTab({
+    chatId: props.node.id,
+    viewTabId: props.viewTabId,
+    paneId: props.tileId,
+    instanceId: props.node.instanceId,
+  });
   return (
     <ChatTileForChat
       key={JSON.stringify([props.node.id, props.node.instanceId])}
