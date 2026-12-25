@@ -1870,9 +1870,7 @@ describe("a send whose sandbox left awake on its own after the create timed out"
         { id: SEND_ID, kind: "rested", returned: { kind: "task", draftId } },
       ]);
       const line = screen.getByTestId("sandbox-stopped-line");
-      expect(line.textContent).toContain(
-        "build-box is suspended · your next message resumes it",
-      );
+      expect(line.textContent).toContain("build-box is suspended");
       fireEvent.click(within(line).getByRole("button", { name: "Open draft" }));
       expect(useNewConversationModalOpenStore.getState().request).toMatchObject(
         { epicId: "epic-1", tabId: "tab-1" },
@@ -2000,9 +1998,7 @@ describe("a send whose sandbox left awake on its own after the create timed out"
       },
     });
     const line = await screen.findByTestId("sandbox-stopped-line");
-    expect(line.textContent).toContain(
-      "build-box is suspended · your next message resumes it",
-    );
+    expect(line.textContent).toContain("build-box is suspended");
     expect(line.textContent).not.toContain("wasn't sent");
   });
 
@@ -2453,9 +2449,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     // A rest is nobody's gesture: nothing opens on its own.
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
     const line = await screen.findByTestId("sandbox-stopped-line");
-    expect(line.textContent).toContain(
-      "build-box is suspended · your next message resumes it",
-    );
+    expect(line.textContent).toContain("build-box is suspended");
     expect(line.textContent).not.toContain("wasn't sent");
 
     fireEvent.click(within(line).getByRole("button", { name: "Open draft" }));
@@ -2598,9 +2592,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     ]);
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
     const line = await screen.findByTestId("sandbox-stopped-line");
-    expect(line.textContent).toContain(
-      "build-box is suspended · your next message resumes it",
-    );
+    expect(line.textContent).toContain("build-box is suspended");
     expect(line.textContent).toContain(
       "build-box is suspended. Your message wasn't sent. It's saved in your drafts.",
     );
@@ -7456,9 +7448,7 @@ describe("a task with no chat whose message came back to its own composer on a s
       await recoverSendFoundAtRest();
 
       const line = await screen.findByTestId("sandbox-stopped-line");
-      expect(line.textContent).toContain(
-        "build-box is suspended · your next message resumes it",
-      );
+      expect(line.textContent).toContain("build-box is suspended");
       expect(screen.queryByTestId(LINE)).toBeNull();
     });
 

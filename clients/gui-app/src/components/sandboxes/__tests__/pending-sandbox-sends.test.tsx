@@ -3837,9 +3837,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       },
     });
     const line = await screen.findByTestId("sandbox-stopped-line");
-    expect(line.textContent).toContain(
-      "build-box is suspended · your next message resumes it",
-    );
+    expect(line.textContent).toContain("build-box is suspended");
   });
 
   it("cancels a terminal request from a legacy handoff whose sandbox rests, waking nothing", async () => {

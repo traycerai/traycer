@@ -8,6 +8,7 @@
  * no per-kind branching outside this table.
  */
 import type { ReactNode } from "react";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { SandboxVerbGesture } from "@traycer/protocol/host/sandbox-control";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
 import { SandboxWakeOnTileOpen } from "@/components/hosts/sandbox-wake-on-tile-open";
@@ -243,15 +244,12 @@ function tileRenderer<K extends TileKindId>(
 }
 
 /**
- * Whether opening the tile leaves its sandbox asleep: a person's own chat that
- * Traycer cloud also has, which is read there until something needs the sandbox.
+ * Whether opening the tile leaves its sandbox asleep: a chat, which Traycer
+ * cloud shows until something needs the sandbox. In a build without the cloud's
+ * host only the sandbox can show it.
  */
 function opensAsleep(node: EpicCanvasTileRef): boolean {
-  return (
-    node.type === "chat" &&
-    node.ownerUserId !== undefined &&
-    !node.ownerUserId.startsWith("env_")
-  );
+  return node.type === "chat" && readProcessHostRpcTierPlan().pool !== null;
 }
 
 /**

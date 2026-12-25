@@ -30,7 +30,12 @@ export interface SourceChatDependencies {
 
 /** Live destination secrets read (names only — never secret values). */
 export type DestinationSecretsRead =
-  | { readonly status: "ok"; readonly names: ReadonlySet<string> }
+  | {
+      readonly status: "ok";
+      readonly names: ReadonlySet<string>;
+      /** Those of `names` that the destination's computers get. */
+      readonly computerNames: ReadonlySet<string>;
+    }
   | { readonly status: "loading" | "unavailable" | "unauthorized" };
 
 /** Live destination catalogue connector services read. */
@@ -65,6 +70,8 @@ interface SetupDestination {
     readonly label: string;
     readonly sandbox: boolean;
   } | null;
+  /** The service gives the destination's secrets to its computers too. */
+  readonly secretsReachComputers: boolean;
 }
 
 export interface PreMoveBindingRow {
@@ -138,9 +145,10 @@ export interface CapturedMoveSetupSnapshot {
 
 export type PostMoveSetupItem =
   | {
-      readonly kind: "sandbox-secret";
+      readonly kind: "environment-secret";
       readonly id: string;
       readonly key: string;
+      readonly targetIsSandbox: boolean;
       readonly bots: ReadonlyArray<SetupBotRef>;
       readonly canEdit: boolean;
       readonly readOnlyLine: string | null;
@@ -479,11 +487,9 @@ function appendSecretSummaryParts(
   secrets: ReadonlyArray<PreMoveSecretRow>,
   targetHostLabel: string | null,
 ): void {
-  const sandboxMissing = secrets.filter((s) => s.status === "missing");
-  if (sandboxMissing.length > 0) {
-    parts.push(
-      plural(sandboxMissing.length, "secret missing", "secrets missing"),
-    );
+  const missing = secrets.filter((s) => s.status === "missing");
+  if (missing.length > 0) {
+    parts.push(plural(missing.length, "secret missing", "secrets missing"));
   }
   const physical = secrets.filter((s) => s.status === "check-on-host");
   if (physical.length === 1) {
@@ -614,53 +620,68 @@ function collectMovingDependencies(
   return { secretBotsByKey, mcpEntries: [...mcpByKey.values()] };
 }
 
+/**
+ * How a secret the moving bots use stands on the machine they move to. The
+ * destination's own secrets answer for a sandbox, and for a computer once they
+ * reach computers. A computer that doesn't get a secret the destination has
+ * needs its own, which only a look at that computer can tell.
+ */
+function secretStanding(
+  key: string,
+  target: {
+    readonly sandbox: boolean;
+    readonly secretsReachComputers: boolean;
+  },
+  secrets: DestinationSecretsRead,
+):
+  | "check-on-host"
+  | "configured"
+  | "missing"
+  | "loading"
+  | "unavailable"
+  | "unauthorized" {
+  if (!target.sandbox && !target.secretsReachComputers) return "check-on-host";
+  if (secrets.status !== "ok") return secrets.status;
+  if (!secrets.names.has(key)) return "missing";
+  return target.sandbox || secrets.computerNames.has(key)
+    ? "configured"
+    : "check-on-host";
+}
+
 function classifyPreMoveSecrets(input: {
   readonly secretBotsByKey: ReadonlyMap<string, ReadonlyArray<SetupBotRef>>;
   readonly targetHost: SetupDestination["targetHost"];
+  readonly secretsReachComputers: boolean;
   readonly destinationSecrets: DestinationSecretsRead;
   readonly alreadyConfigured: AlreadyConfiguredItem[];
 }): PreMoveSecretRow[] {
-  const { targetHost, destinationSecrets, alreadyConfigured } = input;
+  const { targetHost, alreadyConfigured } = input;
   const rows: PreMoveSecretRow[] = [];
   const targetHostLabel = targetHost?.label ?? null;
 
+  const target = {
+    // Until a target is picked the check is a sandbox's.
+    sandbox: targetHost?.sandbox ?? true,
+    secretsReachComputers: input.secretsReachComputers,
+  };
+
   for (const [key, bots] of input.secretBotsByKey) {
-    if (targetHost !== null && !targetHost.sandbox) {
-      // Physical hosts do not receive broker secrets; verify locally on the computer.
-      rows.push({
-        id: `secret:${key}`,
-        key,
-        bots,
-        status: "check-on-host",
-        targetHostLabel: targetHost.label,
-      });
-      continue;
-    }
-    if (destinationSecrets.status === "ok") {
-      if (destinationSecrets.names.has(key)) {
-        alreadyConfigured.push({
-          id: `secret:${key}`,
-          label: key,
-          kind: "secret",
-          bots,
-        });
-      } else {
-        rows.push({
-          id: `secret:${key}`,
-          key,
-          bots,
-          status: "missing",
-          targetHostLabel,
-        });
-      }
-    } else if (destinationSecrets.status !== "loading") {
-      rows.push({
-        id: `secret:${key}`,
-        key,
-        bots,
-        status: "unchecked",
-        targetHostLabel,
-      });
+    const id = `secret:${key}`;
+    const standing = secretStanding(key, target, input.destinationSecrets);
+    switch (standing) {
+      case "loading":
+        break;
+      case "configured":
+        alreadyConfigured.push({ id, label: key, kind: "secret", bots });
+        break;
+      case "check-on-host":
+      case "missing":
+        rows.push({ id, key, bots, status: standing, targetHostLabel });
+        break;
+      case "unavailable":
+      case "unauthorized":
+        rows.push({ id, key, bots, status: "unchecked", targetHostLabel });
+        break;
     }
   }
   return rows;
@@ -777,6 +798,7 @@ export function buildPreMoveSetup(input: {
   const secrets = classifyPreMoveSecrets({
     secretBotsByKey,
     targetHost: destination.targetHost,
+    secretsReachComputers: destination.secretsReachComputers,
     destinationSecrets,
     alreadyConfigured,
   });
@@ -834,6 +856,7 @@ function buildPostMoveSecretItems(input: {
     readonly canEdit: boolean;
     readonly targetHostLabel: string;
     readonly targetIsSandbox: boolean;
+    readonly secretsReachComputers: boolean;
   };
   readonly readOnlyLine: string | null;
   readonly destinationSecrets: DestinationSecretsRead;
@@ -844,10 +867,15 @@ function buildPostMoveSecretItems(input: {
   const { destination, destinationSecrets } = input;
   const items: PostMoveSetupItem[] = [];
   let unavailable = false;
+  const target = {
+    sandbox: destination.targetIsSandbox,
+    secretsReachComputers: destination.secretsReachComputers,
+  };
 
   for (const secret of input.secrets) {
     const bots = input.resolveBots(secret.botIds);
-    if (!destination.targetIsSandbox) {
+    const standing = secretStanding(secret.key, target, destinationSecrets);
+    if (standing === "check-on-host") {
       const primaryChatId = secret.botIds[0] ?? "";
       if (primaryChatId.length === 0) continue;
       items.push({
@@ -860,16 +888,13 @@ function buildPostMoveSecretItems(input: {
       });
       continue;
     }
-    if (destinationSecrets.status === "unavailable") {
-      unavailable = true;
-      continue;
-    }
-    if (destinationSecrets.status !== "ok") continue;
-    if (destinationSecrets.names.has(secret.key)) continue;
+    if (standing === "unavailable") unavailable = true;
+    if (standing !== "missing") continue;
     items.push({
-      kind: "sandbox-secret",
-      id: `sandbox-secret:${secret.key}`,
+      kind: "environment-secret",
+      id: `environment-secret:${secret.key}`,
       key: secret.key,
+      targetIsSandbox: destination.targetIsSandbox,
       bots,
       canEdit: destination.canEdit,
       readOnlyLine: input.readOnlyLine,
@@ -956,6 +981,7 @@ export function buildPostMoveSetup(input: {
     readonly transportReadOnly: boolean;
     readonly targetHostLabel: string;
     readonly targetIsSandbox: boolean;
+    readonly secretsReachComputers: boolean;
   };
   readonly destinationSecrets: DestinationSecretsRead;
   readonly destinationConnectors: DestinationConnectorsRead;
@@ -991,6 +1017,7 @@ export function buildPostMoveSetup(input: {
             canEdit,
             targetHostLabel: destination.targetHostLabel,
             targetIsSandbox: destination.targetIsSandbox,
+            secretsReachComputers: destination.secretsReachComputers,
           },
           readOnlyLine,
           destinationSecrets,
