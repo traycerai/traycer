@@ -913,6 +913,47 @@ describe("adding a connector no bot uses to one", () => {
     expect(pendingUsage).toBeNull();
   });
 
+  it("marks only the button its open bot was picked from, until that bot closes", async () => {
+    await draw(
+      NO_READS,
+      <>
+        <Row {...unused} />
+        <Row {...unused} />
+      </>,
+    );
+    const [first, second] = screen.getAllByRole("button", {
+      name: "Add to a bot",
+    });
+    const spinner = (button: HTMLElement) =>
+      within(button).queryByTestId("add-to-bot-opening");
+    const pickFrom = async (button: HTMLElement) => {
+      await userEvent.click(button);
+      await userEvent.click(
+        await screen.findByRole("menuitem", { name: /Release bot/u }),
+      );
+    };
+    expect(screen.queryByTestId("add-to-bot-opening")).toBeNull();
+
+    for (const [picked, other] of [
+      [first, second],
+      [second, first],
+    ]) {
+      await pickFrom(picked);
+
+      expect(picked).toHaveProperty("disabled", true);
+      expect(picked.textContent).toContain("Add to a bot");
+      expect(spinner(picked)).not.toBeNull();
+      expect(other).toHaveProperty("disabled", true);
+      expect(spinner(other)).toBeNull();
+
+      act(() => closeBotSettings());
+
+      expect(first).toHaveProperty("disabled", false);
+      expect(second).toHaveProperty("disabled", false);
+      expect(screen.queryByTestId("add-to-bot-opening")).toBeNull();
+    }
+  });
+
   it.each([
     { who: "a viewer", catalogueId: "sentry", canEdit: false },
     { who: "Slack", catalogueId: "slack", canEdit: true },
