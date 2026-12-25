@@ -39,14 +39,12 @@ import {
   GITHUB_G2,
   JIRA,
   MAIN_ONLY,
-  SECOND,
   GITHUB_ROW,
   JIRA_ROW,
   moveIdentity,
   createServer,
   readScope,
   bindingsKey,
-  linearDescriptors,
   cachedTriggers,
   saveGateText,
   invalidateOptions,
@@ -58,6 +56,7 @@ import {
   renderTriggers,
   signIn,
   choosePlace,
+  editName,
   openEdit,
   openPlaces,
   placeControl,
@@ -67,7 +66,6 @@ import {
   isChecked,
   branchValue,
   controlDisabled,
-  openService,
   scopeLoaded,
   deferred,
   startTriggersTest,
@@ -217,16 +215,11 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     fireEvent.change(branchInput(), { target: { value: "topic" } });
     await closeLinear(["L1"]);
 
-    await screen.findByTestId("bot-trigger-connectors-linear");
+    await screen.findByText("Linear access ended");
     expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
-    // With the list closed to it, a row names its place by key.
-    expect(
-      controlDisabled(
-        await screen.findByRole("button", { name: "Edit repo:1" }),
-      ),
-    ).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Edit Linear/ })).toBeNull();
     expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
-      true,
+      false,
     );
 
     await closeLinear([]);
@@ -234,7 +227,7 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
       expect(branchInput().value).toBe("topic");
     });
     await closeLinear(["L1"]);
-    await openEdit(user, "repo:9");
+    await openEdit(user, "Jira, 1 repository");
     fireEvent.change(branchInput(), { target: { value: "hotfix" } });
     await user.click(saveButton());
 
@@ -262,16 +255,11 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
     fireEvent.change(branchInput(), { target: { value: "topic" } });
     await openPlaces(user, "linear");
 
-    await screen.findByTestId("bot-trigger-connectors-linear");
+    await screen.findByText("Linear access ended");
     expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
-    // With the list closed to it, a row names its place by key.
-    expect(
-      controlDisabled(
-        await screen.findByRole("button", { name: "Edit repo:1" }),
-      ),
-    ).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
     expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
-      true,
+      false,
     );
     expect(only(server, "bindings.update")).toHaveLength(0);
     expect(only(server, "options.list").at(-1)?.query.cursor).toBe("next");
@@ -358,21 +346,25 @@ describe("Triggers held across sign-in, disconnect, and undo", () => {
       canEdit: false,
     });
 
-    const service = await screen.findByTestId("bot-trigger-service-linear");
-    expect(within(service).getByText("Push")).not.toBeNull();
+    const list = await screen.findByRole("list", { name: "Event triggers" });
+    expect(await within(list).findByText("Repo One · Push")).not.toBeNull();
     expect(
       controlDisabled(
-        await within(service).findByRole("button", { name: "Edit Repo One" }),
+        await within(list).findByRole("button", { name: editName("Repo One") }),
       ),
     ).toBe(true);
     expect(
-      within(service).queryByRole("textbox", { name: "Branch" }),
-    ).toBeNull();
-    expect(
       controlDisabled(
-        within(service).getByRole("button", { name: "Remove Repo One" }),
+        within(list).getByRole("switch", { name: /^Linear, Repo One/ }),
       ),
     ).toBe(true);
+    expect(within(list).queryByRole("textbox", { name: "Branch" })).toBeNull();
+    expect(
+      controlDisabled(
+        within(list).getByRole("button", { name: /^Remove Linear, Repo One/ }),
+      ),
+    ).toBe(true);
+    expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(saveGateText()).toBe("open");
     expect(only(server, "bindings.update")).toHaveLength(0);
@@ -398,7 +390,7 @@ describe("Triggers scope labels", () => {
     const server = createServer({ bindings: [missing] });
     const user = userEvent.setup();
     mount(server, BASE);
-    await openEdit(user, "repo:9");
+    await openEdit(user, "1 repository");
     await openPlaces(user, "linear");
     await screen.findByRole("option", { name: "Repo One" });
 
@@ -416,7 +408,7 @@ describe("Triggers scope labels", () => {
     });
     const user = userEvent.setup();
     mount(server, BASE);
-    await openEdit(user, "repo:2");
+    await openEdit(user, "1 repository");
     await openPlaces(user, "linear");
     await screen.findByRole("option", { name: "Repo One" });
 
@@ -465,7 +457,7 @@ describe("Triggers page, save, and conflict races", () => {
     expect(
       controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
     ).toBe(false);
-    expect(screen.queryByTestId("bot-trigger-connectors-linear")).toBeNull();
+    expect(screen.queryByText("Linear access ended")).toBeNull();
     expect(screen.getByText("Loading repositories")).toBeTruthy();
 
     server.state.closedOnCursor = [];
@@ -514,14 +506,16 @@ describe("Triggers page, save, and conflict races", () => {
     });
 
     rerender({ ...BASE, client: server.anotherClient() });
-    const edit = await screen.findByRole("button", { name: "Edit Repo One" });
+    const edit = await screen.findByRole("button", {
+      name: editName("Repo One"),
+    });
     later.resolve();
     await act(async () => {
       await Promise.resolve();
     });
 
     expect(controlDisabled(edit)).toBe(false);
-    expect(screen.queryByTestId("bot-trigger-connectors-linear")).toBeNull();
+    expect(screen.queryByText("Linear access ended")).toBeNull();
   });
 
   it("does not send a captured write once the bindings read is unsettled", async () => {
@@ -554,164 +548,7 @@ describe("Triggers page, save, and conflict races", () => {
       expect(saveButton().disabled).toBe(false);
     });
     expect(branchInput().value).toBe("release");
-    expect(
-      screen.queryByText("Couldn't save Triggers. Save again to retry."),
-    ).toBeNull();
-  });
-
-  it("stops before creating when a removal lands on an invalidated list with no fetch in flight", async () => {
-    const held = deferred();
-    const server = createServer({
-      bindings: [MAIN_ONLY],
-      descriptors: linearDescriptors(PUSH_DESCRIPTOR),
-      removeHold: held.promise,
-    });
-    const user = userEvent.setup();
-    const queryClient = mount(server, BASE);
-    await waitFor(() =>
-      expect(only(server, "descriptors.list")).toHaveLength(1),
-    );
-    await user.click(await screen.findByTestId("bot-trigger-remove-b1"));
-    await openService("Linear");
-    await choosePlace(user, "linear", "Repo One");
-    await user.click(screen.getByRole("checkbox", { name: "Push" }));
-    fireEvent.change(branchInput(), { target: { value: "replacement" } });
-    await user.click(saveButton());
-    await waitFor(() =>
-      expect(only(server, "bindings.remove")).toHaveLength(1),
-    );
-
-    const queryKey = bindingsKey(server);
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey, refetchType: "none" });
-    });
-    expect(queryClient.getQueryState(queryKey)).toMatchObject({
-      status: "success",
-      isInvalidated: true,
-      fetchStatus: "idle",
-    });
-    const reads = only(server, "bindings.list").length;
-    held.resolve();
-    await waitFor(() => {
-      expect(only(server, "bindings.list").length).toBeGreaterThan(reads);
-      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
-    });
-    expect(only(server, "bindings.create")).toHaveLength(0);
-    expect(branchInput().value).toBe("replacement");
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(only(server, "bindings.create")).toMatchObject([
-        {
-          binding: {
-            triggers: [{ kind: "push", parameters: { branch: "replacement" } }],
-          },
-        },
-      ]);
-      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
-    });
-    expect(only(server, "bindings.remove")).toHaveLength(1);
-  });
-
-  it("does not send a later update after bindings leave the settled state", async () => {
-    const removeHeld = deferred();
-    const listHeld = deferred();
-    const server = createServer({
-      bindings: [MAIN_ONLY, SECOND],
-      descriptors: linearDescriptors(PUSH_DESCRIPTOR),
-      removeHold: removeHeld.promise,
-    });
-    const user = userEvent.setup();
-    const queryClient = mount(server, BASE);
-    await waitFor(() =>
-      expect(only(server, "descriptors.list")).toHaveLength(1),
-    );
-    await user.click(await screen.findByTestId("bot-trigger-remove-b1"));
-    await openEdit(user, "Repo Two");
-    fireEvent.change(screen.getByTestId("bot-trigger-param-b2-push-branch"), {
-      target: { value: "topic" },
-    });
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(only(server, "bindings.remove")).toHaveLength(1);
-    });
-
-    server.state.listHold = listHeld.promise;
-    act(() => {
-      void queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
-    });
-    await waitFor(() => {
-      expect(only(server, "bindings.list").length).toBeGreaterThan(1);
-    });
-    removeHeld.resolve();
-    server.state.removeHold = null;
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(only(server, "bindings.update")).toHaveLength(0);
     expect(screen.queryByText("Couldn't save")).toBeNull();
-    listHeld.resolve();
-    server.state.listHold = null;
-    await waitFor(() => {
-      expect(branchValue("bot-trigger-param-b2-push-branch")).toBe("topic");
-    });
-  });
-
-  it("rereads a landed update when a read from before it was still in flight and the next edit stops", async () => {
-    const write = deferred();
-    const staleRead = deferred();
-    const server = createServer({
-      bindings: [MAIN_ONLY, SECOND],
-      writeHold: write.promise,
-    });
-    const user = userEvent.setup();
-    const queryClient = mount(server, BASE);
-    await user.click(
-      await screen.findByRole("switch", { name: "Pause Repo Two" }),
-    );
-    await openEdit(user, "Repo One");
-    fireEvent.change(branchInput(), { target: { value: "release" } });
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(only(server, "bindings.update")).toHaveLength(1);
-    });
-
-    const reads = only(server, "bindings.list").length;
-    server.state.listAnswerHold = staleRead.promise;
-    act(() => {
-      void queryClient.refetchQueries({
-        queryKey: bindingsKey(server),
-        exact: true,
-      });
-    });
-    await waitFor(() => {
-      expect(only(server, "bindings.list")).toHaveLength(reads + 1);
-    });
-    server.state.writeHold = null;
-    write.resolve();
-    await waitFor(() => {
-      expect(server.state.bindings[0].triggers).toEqual([
-        { kind: "push", parameters: { branch: "release" } },
-      ]);
-    });
-
-    server.state.listAnswerHold = null;
-    staleRead.resolve();
-    await waitFor(() => {
-      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
-      expect(queryClient.getQueryState(bindingsKey(server))?.fetchStatus).toBe(
-        "idle",
-      );
-    });
-
-    expect(cachedTriggers(queryClient, server)).toEqual([
-      { kind: "push", parameters: { branch: "release" } },
-    ]);
-    expect(
-      screen.getByRole("switch", { name: "Resume Repo Two" }),
-    ).toBeTruthy();
-    expect(only(server, "bindings.update")).toHaveLength(1);
-    expect(only(server, "bindings.state")).toHaveLength(0);
   });
 
   it("forgets an edit once a settled conflict reload shows its row gone", async () => {
@@ -832,7 +669,7 @@ describe("Triggers page, save, and conflict races", () => {
       await held.promise;
       await Promise.resolve();
     });
-    await screen.findByRole("button", { name: "Edit Repo One" });
+    await screen.findByRole("button", { name: editName("Repo One") });
     expect(screen.queryByText(/Couldn't save/)).toBeNull();
     expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
     await openEdit(user, "Repo One");
@@ -856,7 +693,7 @@ describe("Triggers page, save, and conflict races", () => {
     });
 
     rerender({ ...BASE, bot: BOT_B });
-    await screen.findByRole("button", { name: "Edit Repo One" });
+    await screen.findByRole("button", { name: editName("Repo One") });
     rerender(BASE);
     await openEdit(user, "Repo One");
     expect(branchInput().value).toBe("main");
@@ -906,7 +743,7 @@ describe("Triggers page, save, and conflict races", () => {
     ]);
 
     rerender({ ...BASE, bot: BOT_B });
-    await screen.findByRole("button", { name: "Edit Repo One" });
+    await screen.findByRole("button", { name: editName("Repo One") });
     rerender(BASE);
     await openEdit(user, "Repo One");
     expect(branchInput().value).toBe("old");
@@ -1015,7 +852,7 @@ describe("Triggers page, save, and conflict races", () => {
     )?.dataUpdateCount;
 
     rerender({ ...BASE, bot: BOT_B });
-    await screen.findByRole("button", { name: "Edit Repo One" });
+    await screen.findByRole("button", { name: editName("Repo One") });
     rerender(BASE);
     await waitFor(() => {
       const state = queryClient.getQueryState(bindingsKey(server));
@@ -1054,7 +891,7 @@ describe("Triggers page, save, and conflict races", () => {
 
     render(triggerTree(queryClient, server, BASE));
     const [first, second] = screen.getAllByTestId("bot-triggers");
-    await within(second).findByRole("button", { name: "Edit Repo One" });
+    await within(second).findByRole("button", { name: editName("Repo One") });
     server.state.writeAnswerHold = null;
     held.resolve();
 
@@ -1067,7 +904,7 @@ describe("Triggers page, save, and conflict races", () => {
       ]);
     });
     await user.click(
-      await within(first).findByRole("button", { name: "Edit Repo One" }),
+      await within(first).findByRole("button", { name: editName("Repo One") }),
     );
     fireEvent.change(within(first).getByRole("textbox", { name: "Branch" }), {
       target: { value: "again" },
@@ -1139,7 +976,7 @@ describe("Triggers page, save, and conflict races", () => {
     expect(
       controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
     ).toBe(false);
-    expect(screen.queryByTestId("bot-trigger-connectors-linear")).toBeNull();
+    expect(screen.queryByText("Linear access ended")).toBeNull();
     expect(branchInput().disabled).toBe(false);
   });
 });

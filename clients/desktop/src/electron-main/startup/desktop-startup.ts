@@ -1,5 +1,4 @@
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
-import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
@@ -42,7 +41,7 @@ import {
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
-import { registerDeepLinkHandling } from "../auth/deep-link";
+import { registerDeepLinkHandling, type AppLink } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
 import {
   DesktopTrayController,
@@ -409,9 +408,9 @@ interface BootState {
   // drained once the window phase exposes a renderer. Coalesced - the signal is
   // a payload-free nudge, so repeated cold-start arrivals collapse.
   pendingAuthReturnSignal: boolean;
-  /** The newest chat link that arrived before `openChatLink` was set. */
-  pendingChatLink: ChatLink | null;
-  openChatLink: ((link: ChatLink) => void) | null;
+  /** The newest link that arrived before `openAppLink` was set. */
+  pendingAppLink: AppLink | null;
+  openAppLink: ((link: AppLink) => void) | null;
   bridge: RunnerIpcBridge | null;
 }
 
@@ -497,8 +496,8 @@ async function runTestStartupPhases(
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
     pendingAuthReturnSignal: false,
-    pendingChatLink: null,
-    openChatLink: null,
+    pendingAppLink: null,
+    openAppLink: null,
     bridge: null,
   };
   testHooks.runPreReady();
@@ -523,8 +522,8 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     config,
     connectorReturns: new ConnectorReturnInbox(),
     pendingAuthReturnSignal: false,
-    pendingChatLink: null,
-    openChatLink: null,
+    pendingAppLink: null,
+    openAppLink: null,
     bridge: null,
   };
 
@@ -694,8 +693,8 @@ export function runPreReady(state: BootState): void {
     () => deliverAuthReturnSignal(state),
     (delivery) => state.connectorReturns.receive(delivery),
     (link) => {
-      if (state.openChatLink === null) state.pendingChatLink = link;
-      else state.openChatLink(link);
+      if (state.openAppLink === null) state.pendingAppLink = link;
+      else state.openAppLink(link);
     },
   );
 }
@@ -2027,16 +2026,16 @@ function wireAppLifecycle(
     services.windowRegistry,
     reopenWindow,
   );
-  const openChatLink = (link: ChatLink): void => {
-    services.bridge.deliverChatLink(link);
+  const openAppLink = (link: AppLink): void => {
+    services.bridge.deliverAppLink(link);
     if (services.windowRegistry.windowIdsByRecency().length === 0) {
       reopenWindow();
     }
   };
-  state.openChatLink = openChatLink;
-  if (state.pendingChatLink !== null) {
-    openChatLink(state.pendingChatLink);
-    state.pendingChatLink = null;
+  state.openAppLink = openAppLink;
+  if (state.pendingAppLink !== null) {
+    openAppLink(state.pendingAppLink);
+    state.pendingAppLink = null;
   }
 
   app.on("window-all-closed", () => {

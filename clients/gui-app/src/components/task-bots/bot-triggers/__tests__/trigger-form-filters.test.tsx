@@ -248,13 +248,14 @@ describe("the rules of an alert", () => {
     mount(server, { ...BASE, services: [SENTRY_FORM] });
     await editAlert(user);
     await openFilter(user, "Rule");
+    const menu = within(screen.getByRole("menu"));
 
-    expect(screen.getByText("Loading rules")).toBeTruthy();
+    expect(menu.getByText("Loading rules")).toBeTruthy();
     expect(isChecked(item("Old rule"))).toBe(true);
-    expect(screen.queryByText("Rule no longer in Sentry")).toBeNull();
+    expect(menu.queryByText("Rule no longer in Sentry")).toBeNull();
 
     list.resolve();
-    expect(await screen.findByText("Rule no longer in Sentry")).toBeTruthy();
+    expect(await menu.findByText("Rule no longer in Sentry")).toBeTruthy();
     expect(isChecked(item(/^Old rule/))).toBe(true);
   });
 

@@ -36,6 +36,11 @@ import { formatMessageTime } from "@/lib/relative-time";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  requestBotChoice,
+  useConnectorsPageStore,
+} from "@/stores/settings/connectors-page-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { ConnectorBotList, ConnectorBotsButton } from "../connector-bots";
 import {
   connectorBots,
@@ -271,7 +276,8 @@ async function draw(reads: ServerReads, rows: ReactNode) {
     </BotConnectorSettingsClientContext>,
     { wrapper: harness.Wrapper },
   );
-  await screen.findAllByRole("region");
+  // A choice of a bot that opens by itself hides the page behind it.
+  await screen.findAllByRole("region", { hidden: true });
   return { harness, server };
 }
 
@@ -300,6 +306,7 @@ afterEach(() => {
   useSelectionAuthorityStore.getState().reset();
   useAuthStore.setState({ profile: null });
   navigation.opened.mockClear();
+  useConnectorsPageStore.setState({ requested: null, botChoice: null });
 });
 
 describe("what a bot listens to on a connector", () => {
@@ -884,6 +891,85 @@ describe("adding a connector no bot uses to one", () => {
     canEdit: true,
   };
   const addButton = () => screen.getByRole("button", { name: "Add to a bot" });
+
+  /** The ask a link makes once the environment's connectors are read. */
+  const askFor = (catalogueId: string) =>
+    act(() => {
+      requestBotChoice({
+        environmentId: "env-a",
+        catalogueId,
+        addToBot: true,
+        act: useSettingsEnvironmentPickStore.getState().acts,
+      });
+    });
+  const picker = () =>
+    screen.queryByRole("menu", { name: "Add Sentry to a bot" });
+
+  it.each([
+    { when: "while the button is there", before: false },
+    { when: "before the button comes", before: true },
+  ])(
+    "opens the choice by itself when asked $when, and picks as a pressed one does",
+    async ({ before }) => {
+      if (before) askFor("sentry");
+      await draw(NO_READS, <Row {...unused} />);
+      if (!before) askFor("sentry");
+
+      const menu = await screen.findByRole("menu", {
+        name: "Add Sentry to a bot",
+      });
+      await userEvent.click(
+        await within(menu).findByRole("menuitem", { name: /Release bot/u }),
+      );
+
+      expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+        taskId: OTHER_BOT.taskId,
+        botChatId: OTHER_BOT.botChatId,
+        initialTab: "triggers",
+      });
+    },
+  );
+
+  it("keeps the choice closed once it is closed", async () => {
+    askFor("sentry");
+    const { server } = await draw(NO_READS, <Row {...unused} />);
+    await screen.findByRole("menu", { name: "Add Sentry to a bot" });
+
+    await userEvent.keyboard("{Escape}");
+    act(() => {
+      useConnectorsPageStore.setState({ requested: null });
+    });
+
+    expect(picker()).toBeNull();
+    expect(server.sent("bots.list")).toHaveLength(1);
+  });
+
+  it("opens no choice over an open bot, nor once that bot closes", async () => {
+    await draw(NO_READS, <Row {...unused} />);
+    await userEvent.click(addButton());
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /Release bot/u }),
+    );
+    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+    expect(picker()).toBeNull();
+
+    askFor("sentry");
+    expect(useConnectorsPageStore.getState().botChoice).toBeNull();
+    expect(picker()).toBeNull();
+    act(() => closeBotSettings());
+
+    expect(picker()).toBeNull();
+  });
+
+  it("leaves another service's choice closed", async () => {
+    const { server } = await draw(NO_READS, <Row {...unused} />);
+
+    askFor("slack");
+
+    expect(picker()).toBeNull();
+    expect(server.sent("bots.list")).toEqual([]);
+    expect(useConnectorsPageStore.getState().botChoice).not.toBeNull();
+  });
 
   it("opens the triggers of the bot picked from the menu", async () => {
     const { server } = await draw(NO_READS, <Row {...unused} />);

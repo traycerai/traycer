@@ -4,7 +4,6 @@ import {
   dialogState,
   openDialogAtTab,
   setupDialogChannelsHooks,
-  saveTriggersButton,
   writesSettled,
 } from "./bot-settings-dialog-channels-support";
 import {
@@ -177,7 +176,7 @@ describe("bot settings dialog trigger drafts", () => {
     },
   );
 
-  it("saves G2 while holding an absent G1 binding edit, then restores G1's edit", async () => {
+  it("keeps G1's form edit while its binding is away and G2 is paused from the list", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],
       bindings: [G1_ROW, G2_ROW],
@@ -188,17 +187,10 @@ describe("bot settings dialog trigger drafts", () => {
     openDialogAtTab(server, OWNER_ID, false, "triggers");
 
     const dialog = await screen.findByRole("dialog");
-    const g2Group = await within(dialog).findByRole("group", {
-      name: "GitHub (octo-org)",
-    });
     await user.click(
-      await within(g2Group).findByRole("switch", { name: /^Pause / }),
-    );
-    const g1Group = await within(dialog).findByRole("group", {
-      name: "GitHub (acme-org)",
-    });
-    await user.click(
-      await within(g1Group).findByRole("button", { name: /^Edit / }),
+      await within(dialog).findByRole("button", {
+        name: /^Edit GitHub \(acme-org\), /,
+      }),
     );
     const g1Branch = await within(dialog).findByTestId(
       "bot-trigger-param-g1-push-branch",
@@ -217,17 +209,17 @@ describe("bot settings dialog trigger drafts", () => {
         }),
       ]);
     });
-    await within(dialog).findByTestId("bot-trigger-connectors-github");
-    expect(
-      within(dialog).queryByTestId("bot-trigger-param-g1-push-branch"),
-    ).toBeNull();
-    await user.click(saveTriggersButton());
-    await within(dialog).findByText(
-      "Couldn't save Triggers. Save again to retry.",
+    await waitFor(() =>
+      expect(
+        within(dialog).queryByTestId("bot-trigger-param-g1-push-branch"),
+      ).toBeNull(),
+    );
+    await user.click(
+      within(dialog).getByRole("switch", {
+        name: /^GitHub \(octo-org\), /,
+      }),
     );
     await writesSettled();
-    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
-    expect(nothingCanBeSent()).toBe(true);
     const g2Pause = {
       write: {
         bindingId: "g2",

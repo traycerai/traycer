@@ -641,6 +641,7 @@ function ConnectorSections(props: {
               triggers.setAdding({ provider, installKey: null }),
             )
           }
+          onReconnect={(provider) => connect(provider, () => undefined)}
         />
       </TabsContent>
       {visit !== null && visitAllowed ? (

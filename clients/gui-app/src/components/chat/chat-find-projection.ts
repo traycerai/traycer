@@ -36,6 +36,7 @@ import {
 } from "@/components/chat/segments/proposal-card-text";
 import {
   answeredCallSubject,
+  changeCardFindTexts,
   approvalReasonFindUnitId,
   decidedApprovalCall,
   denialNote,
@@ -703,11 +704,14 @@ function requestCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.kind === "approval" && segment.request !== undefined) {
-    const { requestId, settlement } = segment.request;
+    const { change, requestId, settlement } = segment.request;
     const subject = { kind: "tool", segment } as const;
     return {
       cardId: requestId,
-      texts: permissionCardFindTexts(requestId, subject, settlement),
+      texts:
+        change === undefined
+          ? permissionCardFindTexts(requestId, subject, settlement)
+          : changeCardFindTexts(requestId, change),
     };
   }
   if (segment.kind === "file_change" && segment.request !== undefined) {

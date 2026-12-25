@@ -9,11 +9,16 @@ export interface NewBotRequest {
   readonly opener: HTMLElement | null;
 }
 
-export const OpenNewBotContext = createContext<
-  ((request: NewBotRequest) => void) | null
->(null);
+interface NewBotWindowControl {
+  readonly open: (request: NewBotRequest) => void;
+  readonly opened: boolean;
+}
 
-/** Opens `NewBotWindow` on the enclosing Connectors page, if one hosts it. */
-export function useOpenNewBot(): ((request: NewBotRequest) => void) | null {
-  return useContext(OpenNewBotContext);
+export const NewBotWindowContext = createContext<NewBotWindowControl | null>(
+  null,
+);
+
+/** The `NewBotWindow` of the enclosing Connectors page, if one hosts it. */
+export function useNewBotWindow(): NewBotWindowControl | null {
+  return useContext(NewBotWindowContext);
 }

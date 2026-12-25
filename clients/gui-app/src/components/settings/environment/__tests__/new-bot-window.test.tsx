@@ -12,6 +12,7 @@ import type { HistoryItem } from "@/components/home/data/home-page.data";
 import { historyTask } from "@/components/epics/__tests__/history-item-fixture";
 import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import { NewBotWindow } from "../new-bot-window";
@@ -146,7 +147,8 @@ vi.mock("@/stores/task-bots/chat-draft-store", () => ({
 vi.mock("@/hooks/composer/use-send-once-ready", () => ({
   sendDraftOnceReady: fakes.world.sendDraftOnceReady,
 }));
-vi.mock("@/hooks/host/use-start-host-landing-draft", () => ({
+vi.mock("@/hooks/host/use-start-host-landing-draft", async (load) => ({
+  ...(await load<typeof import("@/hooks/host/use-start-host-landing-draft")>()),
   installHostLandingDraft: fakes.world.installHostLandingDraft,
   openHostLandingDraft: fakes.world.openHostLandingDraft,
 }));
@@ -191,9 +193,27 @@ function givenTasks(items: readonly HistoryItem[]): void {
 function givenComputers(
   hosts: readonly Hosts[],
   composerHostId: string | null,
+  deadHostIds: readonly string[],
 ) {
   fakes.world.hosts = hosts.map((host) => ({ ...host }));
   fakes.world.composerHostId = composerHostId;
+  const authority = mountTestSelectionAuthority({
+    hosts: hosts.map(({ hostId }) => ({
+      hostId,
+      kind: "remote",
+      teamOwned: false,
+      route: "relay",
+    })),
+    readyComputers: hosts.map(({ hostId }) => hostId),
+  });
+  for (const hostId of deadHostIds) {
+    authority.reportIncompatible(hostId, {
+      code: "PROTOCOL_MAJOR_MISMATCH",
+      hostVersion: "1.1.4",
+      minSupportedVersion: "1.2.0",
+      clientCompatibility: null,
+    });
+  }
 }
 
 function settle(change: () => void): void {
@@ -400,7 +420,7 @@ describe("NewBotWindow: what the list says", () => {
   ];
 
   it.each(CASES)("keeps New task available $name", async (state) => {
-    givenComputers([COMPUTER], "host-a");
+    givenComputers([COMPUTER], "host-a", []);
     state.given();
     mount("Look into it");
     if (state.name === "when the search matches nothing")
@@ -423,7 +443,7 @@ describe("NewBotWindow: what the list says", () => {
   });
 
   it("offers no New task without a reachable computer, and says no task matches", () => {
-    givenComputers([{ hostId: "host-a", reachable: false }], null);
+    givenComputers([{ hostId: "host-a", reachable: false }], null, []);
     mount("Look into it");
 
     expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
@@ -431,7 +451,7 @@ describe("NewBotWindow: what the list says", () => {
   });
 
   it("lists New task as the last row", () => {
-    givenComputers([COMPUTER], "host-a");
+    givenComputers([COMPUTER], "host-a", []);
     givenTasks(EDITABLE);
     mount("Look into it");
 
@@ -452,6 +472,8 @@ describe("NewBotWindow: the computer New task uses", () => {
     readonly name: string;
     readonly hosts: readonly Hosts[];
     readonly composerHostId: string | null;
+    /** Reachable or not, the computers whose lease is dead. */
+    readonly dead: readonly string[];
     readonly uses: string;
   }> = [
     {
@@ -461,6 +483,7 @@ describe("NewBotWindow: the computer New task uses", () => {
         { hostId: "host-b", reachable: true },
       ],
       composerHostId: "host-b",
+      dead: [],
       uses: "host-b",
     },
     {
@@ -470,6 +493,7 @@ describe("NewBotWindow: the computer New task uses", () => {
         { hostId: "host-b", reachable: true },
       ],
       composerHostId: "host-elsewhere",
+      dead: [],
       uses: "host-a",
     },
     {
@@ -479,6 +503,7 @@ describe("NewBotWindow: the computer New task uses", () => {
         { hostId: "host-b", reachable: false },
       ],
       composerHostId: "host-b",
+      dead: [],
       uses: "host-a",
     },
     {
@@ -488,12 +513,33 @@ describe("NewBotWindow: the computer New task uses", () => {
         { hostId: "host-b", reachable: true },
       ],
       composerHostId: null,
+      dead: [],
       uses: "host-b",
+    },
+    {
+      name: "the second, when the first one's lease is dead",
+      hosts: [
+        { hostId: "host-a", reachable: true },
+        { hostId: "host-b", reachable: true },
+      ],
+      composerHostId: null,
+      dead: ["host-a"],
+      uses: "host-b",
+    },
+    {
+      name: "another, when the composer's own has a dead lease",
+      hosts: [
+        { hostId: "host-a", reachable: true },
+        { hostId: "host-b", reachable: true },
+      ],
+      composerHostId: "host-b",
+      dead: ["host-b"],
+      uses: "host-a",
     },
   ];
 
   it.each(CASES)("uses $name", async (given) => {
-    givenComputers(given.hosts, given.composerHostId);
+    givenComputers(given.hosts, given.composerHostId, given.dead);
     mount("Look into it");
 
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
@@ -503,6 +549,17 @@ describe("NewBotWindow: the computer New task uses", () => {
     expect(fakes.world.installHostLandingDraft.mock.calls[0][0]).toMatchObject({
       hostId: given.uses,
     });
+  });
+
+  it("offers no New task when every reachable computer's lease is dead", () => {
+    const hosts = [
+      { hostId: "host-a", reachable: true },
+      { hostId: "host-b", reachable: true },
+    ];
+    givenComputers(hosts, "host-a", ["host-a", "host-b"]);
+    mount("Look into it");
+
+    expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
   });
 });
 
@@ -804,7 +861,7 @@ describe("NewBotWindow: sending into a task", () => {
 
 describe("NewBotWindow: sending into a new task", () => {
   it("writes a landing draft on the computer, asks for its send and opens it", async () => {
-    givenComputers([{ hostId: "host-a", reachable: true }], "host-a");
+    givenComputers([{ hostId: "host-a", reachable: true }], "host-a", []);
     mount("Look into it");
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
     expect(
@@ -839,7 +896,7 @@ describe("NewBotWindow: sending into a new task", () => {
 
   it("says it could not start, keeps the text and opens nothing when the computer takes no draft", async () => {
     fakes.world.installHostLandingDraft.mockReturnValueOnce(null);
-    givenComputers([{ hostId: "host-a", reachable: true }], "host-a");
+    givenComputers([{ hostId: "host-a", reachable: true }], "host-a", []);
     mount("Look into it");
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
 

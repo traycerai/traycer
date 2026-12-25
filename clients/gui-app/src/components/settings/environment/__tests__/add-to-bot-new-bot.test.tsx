@@ -25,10 +25,15 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  requestBotChoice,
+  useConnectorsPageStore,
+} from "@/stores/settings/connectors-page-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { AddToBotButton } from "../add-to-bot-button";
 import { ConnectorBotList, ConnectorBotsButton } from "../connector-bots";
-import { newBotMessage, type ConnectorUse } from "../connector-list-model";
+import type { ConnectorUse } from "../connector-list-model";
 import { NewBotWindowHost } from "../new-bot-window";
 
 const USER_ID = "user-new-bot";
@@ -183,6 +188,7 @@ afterEach(() => {
   closeBotSettings();
   activeQueryClient?.clear();
   activeQueryClient = null;
+  useConnectorsPageStore.setState({ botChoice: null });
   useAuthStore.setState({
     status: "signed-out",
     profile: null,
@@ -249,7 +255,7 @@ describe("making a new bot from Add to a bot", () => {
         <AddToBotButton
           title="Add Linear to a bot"
           environmentId="env-linear"
-          newBotMessage={newBotMessage("linear")}
+          catalogueId="linear"
           triggersOn={null}
           variant="default"
           size="default"
@@ -331,6 +337,45 @@ describe("making a new bot from Add to a bot", () => {
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(button);
+  });
+
+  it("opens no choice of a bot over NewBotWindow, and opens it again once that is closed", async () => {
+    await draw([EDITABLE_BOT], () => (
+      <NewBotWindowHost>
+        <ConnectorBotList
+          usedBy={usedBy("env-asked", [USING_BOT])}
+          catalogueId="sentry"
+          canEdit
+        />
+      </NewBotWindowHost>
+    ));
+    const askForChoice = () =>
+      act(() => {
+        requestBotChoice({
+          environmentId: "env-asked",
+          catalogueId: "sentry",
+          addToBot: true,
+          act: useSettingsEnvironmentPickStore.getState().acts,
+        });
+      });
+    await userEvent.click(addButton());
+    await userEvent.click(
+      within(screen.getByRole("menu")).getByRole("menuitem", {
+        name: "New bot",
+      }),
+    );
+
+    askForChoice();
+
+    expect(screen.queryByRole("menu", { hidden: true })).toBeNull();
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    askForChoice();
+
+    expect(
+      screen.getByRole("menu", { name: "Add Sentry to a bot" }),
+    ).toBeTruthy();
   });
 
   it("keeps NewBotWindow and typed text intact when AddToBotButton unmounts on a redraw", async () => {

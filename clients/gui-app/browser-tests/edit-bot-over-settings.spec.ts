@@ -125,6 +125,26 @@ test("Add to a bot keeps focus on its button while the bot opens, and gives it b
   await expect(add).toBeFocused();
 });
 
+test("Escape closes only the New bot window, and focus is back on Add to a bot", async ({
+  page,
+}) => {
+  const row = await openBotList(page, "sentry");
+  const add = row.getByRole("button", { name: "Add to a bot" });
+  await add.click();
+  await page
+    .getByRole("menu", { name: "Add Sentry to a bot" })
+    .getByRole("menuitem", { name: "New bot" })
+    .click();
+  const newBot = page.getByRole("dialog", { name: "New bot: choose a task" });
+  await expect(newBot).toBeVisible();
+
+  await page.keyboard.press("Escape");
+
+  await expect(newBot).toHaveCount(0);
+  await expectOnlyTheBotWindowClosed(page);
+  await expect(add).toBeFocused();
+});
+
 test("a sign-in renewed under the bot's window keeps it and its text, and closing focuses the connector's row", async ({
   page,
 }) => {

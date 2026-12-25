@@ -1,12 +1,17 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
-import type { TriggersOpening } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  useBotSettingsDialogStore,
+  type TriggersOpening,
+} from "@/components/task-bots/bot-settings-dialog-store";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
+import { subscribeBotChoice } from "@/stores/settings/connectors-page-store";
 import { AddToBotPicker, type PickableBots } from "./add-to-bot-picker";
-import { useOpenNewBot } from "./new-bot-context";
+import { newBotMessage } from "./connector-list-model";
+import { useNewBotWindow } from "./new-bot-context";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 /** Picks a bot and opens its triggers. */
@@ -14,19 +19,32 @@ export function AddToBotButton(props: {
   /** The picker's, from `addToBotTitle`. */
   readonly title: string;
   readonly environmentId: string;
-  /** The first message written for the person, or empty. */
-  readonly newBotMessage: string;
+  readonly catalogueId: string | null;
   /** The new-trigger form to open on, or null for the Triggers tab. */
   readonly triggersOn: TriggersOpening | null;
   readonly variant: "default" | "outline";
   readonly size: "default" | "sm";
 }): ReactNode {
+  const { environmentId, catalogueId } = props;
   const { editing, opened, edit } = useUsageBotLinks();
-  const openNewBot = useOpenNewBot();
+  const newBot = useNewBotWindow();
   const [open, setOpen] = useState(false);
   /** This button, once a pick from it opened a bot. */
   const [pickedFrom, setPickedFrom] = useState<HTMLElement | null>(null);
-  const bots = pickable(useEditableBots(props.environmentId, open));
+  const bots = pickable(useEditableBots(environmentId, open));
+  const openChoice = useEffectEvent((): void => {
+    // A pick does nothing while a bot is open, as the button is off then, and
+    // the New bot window would be under the choice.
+    if (
+      useBotSettingsDialogStore.getState().target === null &&
+      newBot?.opened !== true
+    )
+      setOpen(true);
+  });
+  useEffect(
+    () => subscribeBotChoice(environmentId, catalogueId, () => openChoice()),
+    [environmentId, catalogueId],
+  );
   return (
     <AddToBotPicker
       title={props.title}
@@ -38,12 +56,12 @@ export function AddToBotButton(props: {
         edit(bot, "triggers", button, props.triggersOn);
       }}
       onNewBot={
-        openNewBot === null
+        newBot === null
           ? null
           : (button) =>
-              openNewBot({
-                environmentId: props.environmentId,
-                message: props.newBotMessage,
+              newBot.open({
+                environmentId,
+                message: newBotMessage(catalogueId),
                 opener: button,
               })
       }

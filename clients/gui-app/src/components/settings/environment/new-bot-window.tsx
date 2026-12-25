@@ -31,7 +31,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
+import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
+import { canStartHostDraft } from "@/hooks/host/use-start-host-landing-draft";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
@@ -41,7 +44,7 @@ import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { HELD_TASK_DEADLINE_MS } from "./held-task-deadline";
 import { HeldTaskSession } from "./held-task-session";
-import { OpenNewBotContext, type NewBotRequest } from "./new-bot-context";
+import { NewBotWindowContext, type NewBotRequest } from "./new-bot-context";
 import { sendNewBotInNewTask, sendNewBotInTask } from "./send-new-bot";
 
 /** Where the new bot goes: a task, or a new one on this computer. */
@@ -54,10 +57,17 @@ export function NewBotWindowHost(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const [opened, setOpened] = useState<NewBotRequest | null>(null);
-  const open = (request: NewBotRequest): void =>
-    setOpened((current) => current ?? request);
+  const isOpen = opened !== null;
+  const control = useMemo(
+    () => ({
+      open: (request: NewBotRequest): void =>
+        setOpened((current) => current ?? request),
+      opened: isOpen,
+    }),
+    [isOpen],
+  );
   return (
-    <OpenNewBotContext value={open}>
+    <NewBotWindowContext value={control}>
       {props.children}
       {opened === null ? null : (
         <NewBotWindow
@@ -67,7 +77,7 @@ export function NewBotWindowHost(props: {
           onClose={() => setOpened(null)}
         />
       )}
-    </OpenNewBotContext>
+    </NewBotWindowContext>
   );
 }
 
@@ -191,12 +201,16 @@ function useNewTaskHostId(environmentId: string): string | null {
     enabled: true,
     poll: false,
   });
-  const reachable = (environmentReadData(hosts)?.hosts ?? []).filter(
-    (host) => host.reachable,
+  const leases = useHostLeases();
+  const attached = useSelectionAuthorityAttached();
+  // Send asks for a lease too, and refuses an online computer without one.
+  const ready = (environmentReadData(hosts)?.hosts ?? []).filter(
+    (host) =>
+      host.reachable && canStartHostDraft(host.hostId, attached, leases, true),
   );
   const composerHostId = readComposerHostIdSnapshot(null);
-  const own = reachable.find((host) => host.hostId === composerHostId);
-  return (own ?? reachable.at(0))?.hostId ?? null;
+  const own = ready.find((host) => host.hostId === composerHostId);
+  return (own ?? ready.at(0))?.hostId ?? null;
 }
 
 function TaskStep(props: {
