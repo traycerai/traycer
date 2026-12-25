@@ -50,6 +50,12 @@ import {
   readTerminalRequest,
   releaseTerminalRequestLive,
 } from "@/lib/sandboxes/pending-stage-storage";
+import {
+  dropSandboxCreateTiming,
+  finishSandboxCreateTiming,
+  markSandboxCreate,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
+import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import { couldntStartLine } from "@/lib/sandboxes/sandbox-strings";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
@@ -154,9 +160,6 @@ const AWAKE_POLL_ROUNDS = 16;
  */
 const SETTINGS_POLL_INTERVAL_MS = 500;
 const SETTINGS_POLL_WINDOW_MS = 45_000;
-/** An optional quote must not hold up the create if its shared read stalls. */
-const CATALOGUE_PREFLIGHT_BUDGET_MS = 2_000;
-
 export interface StagedSandboxRunDeps {
   readonly readSettings: (
     hostId: string,
@@ -278,6 +281,13 @@ function clearPendingHold(surfaceKey: string, runToken: object): void {
     pendingHolds.delete(surfaceKey);
 }
 
+/** The held message a surface's run sends for, if it is one. */
+function pendingSendIdOfSurfaceKey(surfaceKey: string): string | null {
+  return surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)
+    ? surfaceKey.slice(PENDING_SEND_SURFACE_PREFIX.length)
+    : null;
+}
+
 /** Whether a run in this window is driving or entering the surface's stage. */
 export function stagedRunActive(surfaceKey: string): boolean {
   return running.has(surfaceKey) || pendingHolds.has(surfaceKey);
@@ -343,6 +353,7 @@ export async function runStagedSandbox(
   if (landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null)
     ownStageDeps.set(surfaceKey, { deps, ...session });
   let enteredRun = false;
+  const pendingId = pendingSendIdOfSurfaceKey(surfaceKey);
   try {
     if (
       terminal !== null &&
@@ -358,6 +369,7 @@ export async function runStagedSandbox(
     clearPendingHold(surfaceKey, runToken);
     enteredRun = true;
     running.set(surfaceKey, clientRequestId);
+    markSandboxCreate(pendingId, "run");
     await drivePreparedRun(
       { surfaceKey, clientRequestId, session, terminal, ...request },
       stage,
@@ -367,8 +379,10 @@ export async function runStagedSandbox(
   } finally {
     clearPendingHold(surfaceKey, runToken);
     if (enteredRun) {
-      if (running.get(surfaceKey) === clientRequestId)
+      if (running.get(surfaceKey) === clientRequestId) {
         running.delete(surfaceKey);
+        dropSandboxCreateTiming(pendingId);
+      }
       void releaseTerminalRequestLive(surfaceKey, clientRequestId);
     }
     releaseOrphanedOwnStage(surfaceKey);
@@ -678,7 +692,7 @@ async function drivePreparedRun(
   ) {
     budgetFrom = deps.now();
     useStagedSandboxStore.getState().report(surfaceKey, {
-      createAttempt: { budgetMs: prepared.budgetMs, startedAt: budgetFrom },
+      createAttempt: { budgetMs: prepared.budget.ms, startedAt: budgetFrom },
     });
   }
   await settle(
@@ -690,16 +704,28 @@ async function drivePreparedRun(
       lifetime: run.session.lifetime,
     },
     stage.target.kind === "existing" ? deps.now() : budgetFrom,
-    prepared.budgetMs,
+    prepared.budget,
   );
 }
 
 interface PreparedCreate {
   readonly environmentId: string | null;
   readonly budgetMs: number;
+  /**
+   * The catalogue's own create bound, read beside the create; `null` where
+   * nothing is read or the read fails.
+   */
+  readonly catalogueBudgetMs: Promise<number | null> | null;
 }
 
-interface PreparedRun extends PreparedCreate {
+/** How long the run waits; a late catalogue answer may only raise it. */
+interface RunBudget {
+  ms: number;
+}
+
+interface PreparedRun {
+  readonly environmentId: string | null;
+  readonly budget: RunBudget;
   readonly startedAt: number;
 }
 
@@ -712,13 +738,13 @@ async function prepareRun(
   if (stage.target.kind === "existing") {
     return {
       environmentId: null,
-      budgetMs: STAGED_CREATE_BUDGET_MS,
+      budget: { ms: STAGED_CREATE_BUDGET_MS },
       startedAt: deps.now(),
     };
   }
   const attempt = fresh ? null : (stage.createAttempt ?? null);
   const fallbackBudgetMs = STAGED_CREATE_FALLBACK_MS[stage.target.shape.os];
-  const prepared =
+  const prepared: PreparedCreate | null =
     sandboxAlreadyMade(stage, fresh, run.resume) === null
       ? await prepareCreate(
           stage.target,
@@ -729,6 +755,7 @@ async function prepareRun(
       : {
           environmentId: null,
           budgetMs: attempt?.budgetMs ?? fallbackBudgetMs,
+          catalogueBudgetMs: null,
         };
   if (
     prepared === null ||
@@ -736,13 +763,58 @@ async function prepareRun(
     !sandboxSessionCurrent(run.session, deps.auth)
   )
     return null;
+  markSandboxCreate(pendingSendIdOfSurfaceKey(run.surfaceKey), "environment");
   const startedAt = run.resume
     ? (attempt?.startedAt ?? stage.startedAt ?? deps.now())
     : deps.now();
+  const budget = openRunBudget(run, prepared, startedAt, deps);
+  return { environmentId: prepared.environmentId, budget, startedAt };
+}
+
+/**
+ * Stores the wait the run starts with, before its create leaves, and lets the
+ * catalogue's answer raise it whenever that lands.
+ */
+function openRunBudget(
+  run: Omit<StagedRun, "environmentId">,
+  prepared: PreparedCreate,
+  startedAt: number,
+  deps: StagedSandboxRunDeps,
+): RunBudget {
+  const budget: RunBudget = { ms: prepared.budgetMs };
   useStagedSandboxStore.getState().report(run.surfaceKey, {
-    createAttempt: { budgetMs: prepared.budgetMs, startedAt },
+    createAttempt: { budgetMs: budget.ms, startedAt },
   });
-  return { ...prepared, startedAt };
+  void prepared.catalogueBudgetMs?.then((budgetMs) => {
+    markSandboxCreate(pendingSendIdOfSurfaceKey(run.surfaceKey), "catalogue");
+    if (budgetMs !== null) raiseRunBudget(run, budget, budgetMs, deps);
+  });
+  return budget;
+}
+
+/** Raises the wait of the run and attempt that asked, and of no other. */
+function raiseRunBudget(
+  run: Omit<StagedRun, "environmentId">,
+  budget: RunBudget,
+  budgetMs: number,
+  deps: StagedSandboxRunDeps,
+): void {
+  const { surfaceKey, clientRequestId } = run;
+  // A cancelled stage keeps its run, which a send after Cancel takes up again,
+  // so the phase is not asked: only that the run and its key are still these.
+  if (
+    budgetMs <= budget.ms ||
+    running.get(surfaceKey) !== clientRequestId ||
+    readStagedSandbox(surfaceKey)?.clientRequestId !== clientRequestId ||
+    !sandboxSessionCurrent(run.session, deps.auth)
+  )
+    return;
+  const attempt = readStagedSandbox(surfaceKey)?.createAttempt ?? null;
+  if (attempt === null) return;
+  budget.ms = budgetMs;
+  useStagedSandboxStore.getState().report(surfaceKey, {
+    createAttempt: { budgetMs, startedAt: attempt.startedAt },
+  });
 }
 
 async function prepareCreate(
@@ -754,34 +826,26 @@ async function prepareCreate(
   const environmentId = await environmentIdFor(target, deps);
   if (environmentId === undefined) return null;
   if (retainedBudgetMs !== null)
-    return { environmentId, budgetMs: retainedBudgetMs };
-  let timer: number | null = null;
-  const catalogue = await Promise.race([
-    deps.queryClient.fetchQuery(
+    return {
+      environmentId,
+      budgetMs: retainedBudgetMs,
+      catalogueBudgetMs: null,
+    };
+  const catalogueBudgetMs = deps.queryClient
+    .fetchQuery(
       sandboxCatalogueQueryOptions(
         deps.auth,
         deps.userId,
         true,
         sandboxReadinessContext(environmentId, target.shape),
       ),
-    ),
-    new Promise<null>((resolve) => {
-      timer = window.setTimeout(
-        () => resolve(null),
-        CATALOGUE_PREFLIGHT_BUDGET_MS,
-      );
-    }),
-  ])
-    .catch(() => null)
-    .finally(() => {
-      if (timer !== null) window.clearTimeout(timer);
-    });
-  const entry =
-    catalogue === null ? null : stageProviderForShape(catalogue, target.shape);
-  return {
-    environmentId,
-    budgetMs: Math.max(fallbackBudgetMs, entry?.createBudgetMs ?? 0),
-  };
+    )
+    .then(
+      (catalogue) =>
+        stageProviderForShape(catalogue, target.shape)?.createBudgetMs ?? null,
+      () => null,
+    );
+  return { environmentId, budgetMs: fallbackBudgetMs, catalogueBudgetMs };
 }
 
 /**
@@ -1192,7 +1256,11 @@ async function startTarget(
     clientRequestId,
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
+  const pendingId = pendingSendIdOfSurfaceKey(surfaceKey);
+  markSandboxCreate(pendingId, "boundary");
   const { result, missingRowAfter } = await createSandbox(run, request, deps);
+  markSandboxCreate(pendingId, "answered");
+  finishSandboxCreateTiming(pendingId);
   if (!stillCurrent(surfaceKey, clientRequestId)) {
     if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
     return null;
@@ -1276,6 +1344,8 @@ function createSandbox(
           };
         }
         let result: SandboxCreateFetchResult;
+        const pendingId = pendingSendIdOfSurfaceKey(run.surfaceKey);
+        markSandboxCreate(pendingId, "issued");
         if (
           !isComposerPickSurface(run.surfaceKey) ||
           readStagedSandbox(run.surfaceKey)?.keptCreateRequestId ===
@@ -1531,7 +1601,7 @@ function roundPause(
 async function settle(
   input: SandboxSettlement,
   budgetFrom: number,
-  budgetMs: number,
+  budget: RunBudget,
 ): Promise<void> {
   const { surfaceKey, clientRequestId, started, deps } = input;
   const savedWake = readStagedSandbox(surfaceKey)?.wakeOperationId;
@@ -1540,14 +1610,15 @@ async function settle(
     : null;
   // A reloaded wake may have already outlasted the original Create deadline.
   const resumingWake = typeof savedWake === "string" && renew !== null;
-  let deadline = (resumingWake ? deps.now() : budgetFrom) + budgetMs;
+  // Read on each turn: a late catalogue answer can raise the budget.
+  let from = resumingWake ? deps.now() : budgetFrom;
   const pause = roundPause(surfaceKey, deps);
-  while (deps.now() < deadline) {
+  while (deps.now() < from + budget.ms) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     const row = await readRow(deps, started, surfaceKey);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if (renew?.(row)) {
-      deadline = deps.now() + budgetMs;
+      from = deps.now();
     }
     const settled = await settleRow(input, row, savedWake);
     if (settled === "finished") return;
