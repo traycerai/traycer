@@ -6,6 +6,7 @@ import type { ReportIssueErrorCapture } from "@/lib/report-issue-error-capture";
 import {
   getSupportContextSnapshot,
   getSupportEnvironmentSection,
+  getSupportReportedEnvironment,
   getSupportReportedRotations,
   type CapturedField,
   type SupportContextSnapshot,
@@ -98,6 +99,35 @@ export function isReportIssueDraftContext(
 }
 
 /**
+ * Environment id captured beside each draft's private diagnostics. Kept off
+ * the object itself because {@link ReportIssuePrivateDiagnostics} is a closed
+ * IPC key set.
+ */
+const draftEnvironmentIds = new WeakMap<
+  ReportIssuePrivateDiagnostics,
+  string
+>();
+
+export function getReportIssueDraftEnvironmentId(
+  diagnostics: ReportIssuePrivateDiagnostics,
+): string | null {
+  return draftEnvironmentIds.get(diagnostics) ?? null;
+}
+
+/**
+ * Locks a draft opened before its computer's environment resolved to the first
+ * environment named for that captured section. Never overwrites a captured id.
+ */
+export function bindReportIssueDraftEnvironmentId(
+  diagnostics: ReportIssuePrivateDiagnostics,
+  environmentId: string,
+): void {
+  if (!draftEnvironmentIds.has(diagnostics)) {
+    draftEnvironmentIds.set(diagnostics, environmentId);
+  }
+}
+
+/**
  * Assembles the full draft context from an already-normalized public prefill
  * plus an optional error capture: pulls the current support-context registry
  * snapshot for session state, and reuses the correlation id / fingerprint
@@ -112,29 +142,35 @@ export function buildReportIssueDraftContext(
 ): ReportIssueDraftContext {
   const registry = getSupportContextSnapshot();
   const environment = getSupportEnvironmentSection();
-  if (capture === null) {
-    return {
-      publicPrefill,
-      privateDiagnostics: {
-        cause: null,
-        registry,
-        fingerprint: null,
-        stackFamily: null,
-        correlationId: crypto.randomUUID(),
-        environment,
-      },
-    };
+  const reported = getSupportReportedEnvironment();
+  const privateDiagnostics: ReportIssuePrivateDiagnostics =
+    capture === null
+      ? {
+          cause: null,
+          registry,
+          fingerprint: null,
+          stackFamily: null,
+          correlationId: crypto.randomUUID(),
+          environment,
+        }
+      : {
+          cause: capture.cause,
+          registry,
+          fingerprint: capture.fingerprint,
+          stackFamily: capture.stackFamily,
+          correlationId: capture.correlationId,
+          environment,
+        };
+  if (
+    environment.status !== "unavailable" &&
+    reported !== null &&
+    reported.hostId === environment.value.hostId
+  ) {
+    draftEnvironmentIds.set(privateDiagnostics, reported.environmentId);
   }
   return {
     publicPrefill,
-    privateDiagnostics: {
-      cause: capture.cause,
-      registry,
-      fingerprint: capture.fingerprint,
-      stackFamily: capture.stackFamily,
-      correlationId: capture.correlationId,
-      environment,
-    },
+    privateDiagnostics,
   };
 }
 
@@ -180,18 +216,22 @@ export function serializeReportIssuePrivateDiagnostics(
     fingerprint: diagnostics.fingerprint,
     stackFamily: diagnostics.stackFamily,
     correlationId: diagnostics.correlationId,
-    environment: withReportedRotations(diagnostics.environment),
+    environment: withReportedRotations(diagnostics),
   };
 }
 
 function withReportedRotations(
-  environment: CapturedField<SupportEnvironmentSection>,
+  diagnostics: ReportIssuePrivateDiagnostics,
 ): CapturedField<SupportEnvironmentSection> {
+  const { environment } = diagnostics;
   const read = getSupportReportedRotations();
+  const environmentId = getReportIssueDraftEnvironmentId(diagnostics);
   if (
     read === null ||
     environment.status === "unavailable" ||
-    environment.value.hostId !== read.hostId
+    environment.value.hostId !== read.hostId ||
+    environmentId === null ||
+    environmentId !== read.environmentId
   )
     return environment;
   return {

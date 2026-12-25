@@ -91,7 +91,14 @@ export interface SupportReportedEnvironment {
 /** What an open report has read so far of a computer's replaced secrets. */
 export interface SupportReportedRotations {
   readonly hostId: string;
+  readonly environmentId: string;
   readonly rotations: readonly SupportEnvironmentRotation[];
+}
+
+/** The environment bound to an open report whose environment resolved after open. */
+interface SupportBoundDraftEnvironment {
+  readonly draftId: number;
+  readonly environmentId: string;
 }
 
 interface SupportContextRegistryState {
@@ -110,6 +117,8 @@ interface SupportContextRegistryState {
   readonly reportedEnvironment: SupportReportedEnvironment | null;
   /** Null while no report is open, and until its first read answers. */
   readonly reportedRotations: SupportReportedRotations | null;
+  /** Null unless the open report bound its environment after opening. */
+  readonly boundDraftEnvironment: SupportBoundDraftEnvironment | null;
 }
 
 /**
@@ -134,6 +143,7 @@ export const useSupportContextRegistry = create<SupportContextRegistryState>(
     },
     reportedEnvironment: null,
     reportedRotations: null,
+    boundDraftEnvironment: null,
   }),
 );
 
@@ -162,6 +172,10 @@ export function setSupportEnvironmentSection(
   useSupportContextRegistry.getState().setEnvironment(environment);
 }
 
+export function getSupportReportedEnvironment(): SupportReportedEnvironment | null {
+  return useSupportContextRegistry.getState().reportedEnvironment;
+}
+
 export function setSupportReportedEnvironment(
   reportedEnvironment: SupportReportedEnvironment,
 ): void {
@@ -178,6 +192,20 @@ export function setSupportReportedRotations(
   useSupportContextRegistry.setState({ reportedRotations });
 }
 
+export function setSupportBoundDraftEnvironment(
+  boundDraftEnvironment: SupportBoundDraftEnvironment,
+): void {
+  useSupportContextRegistry.setState({ boundDraftEnvironment });
+}
+
+export function clearSupportBoundDraftEnvironment(draftId: number): void {
+  useSupportContextRegistry.setState((state) =>
+    state.boundDraftEnvironment?.draftId === draftId
+      ? { boundDraftEnvironment: null }
+      : state,
+  );
+}
+
 /** Test-only reset back to the all-`unavailable` initial state. */
 export function __resetSupportContextRegistryForTests(): void {
   useSupportContextRegistry.setState({
@@ -185,5 +213,6 @@ export function __resetSupportContextRegistryForTests(): void {
     environment: UNAVAILABLE,
     reportedEnvironment: null,
     reportedRotations: null,
+    boundDraftEnvironment: null,
   });
 }

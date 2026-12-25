@@ -7,38 +7,123 @@ import type { EnvironmentCloud } from "@traycer-clients/shared/environment/envir
 import { useEnvironmentCloudOwnRead } from "@/hooks/environment/use-environment-cloud";
 import { askSecretsList } from "@/lib/environment/secrets-list-asks";
 import {
+  bindReportIssueDraftEnvironmentId,
+  getReportIssueDraftEnvironmentId,
+  type ReportIssuePrivateDiagnostics,
+} from "@/lib/report-issue-draft-context";
+import {
+  clearSupportBoundDraftEnvironment,
+  setSupportBoundDraftEnvironment,
   setSupportReportedRotations,
   useSupportContextRegistry,
+  type CapturedField,
   type SupportReportedEnvironment,
 } from "@/lib/support-context-registry";
 import {
   supportEnvironmentRotations,
   type SupportEnvironmentRotationRead,
+  type SupportEnvironmentSection,
 } from "@/lib/support-environment-section";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 
 /**
  * Reads the state of the reported computer's replaced secrets while a report
  * that carries its environment is open. The report takes what has arrived when
- * it is sent and never waits for the rest, which stops as it closes.
+ * it is sent and never waits for the rest, which stops as it closes or if the
+ * computer moves to another environment.
  */
 export function SupportRotationsRead(): ReactNode {
   const draftId = useDesktopDialogStore((state) => state.reportIssueDraftId);
-  const reportedHostId = useDesktopDialogStore((state) =>
+  const diagnostics = useDesktopDialogStore((state) =>
     state.activeDialog === "report-issue" &&
     state.reportIssueDraftContext !== null &&
     state.reportIssueDraftContext.privateDiagnostics.environment.status !==
       "unavailable"
-      ? state.reportIssueDraftContext.privateDiagnostics.environment.value
-          .hostId
+      ? state.reportIssueDraftContext.privateDiagnostics
       : null,
   );
+  if (
+    diagnostics === null ||
+    diagnostics.environment.status === "unavailable"
+  ) {
+    return null;
+  }
+  return (
+    <ReportRotationsSession
+      key={draftId}
+      draftId={draftId}
+      diagnostics={diagnostics}
+      captured={diagnostics.environment.value}
+    />
+  );
+}
+
+function sameCapturedEnvironment(
+  current: CapturedField<SupportEnvironmentSection>,
+  captured: SupportEnvironmentSection,
+): boolean {
+  return (
+    current.status !== "unavailable" &&
+    current.value.hostId === captured.hostId &&
+    current.value.principal === captured.principal &&
+    current.value.bindingGeneration === captured.bindingGeneration
+  );
+}
+
+function ReportRotationsSession(props: {
+  readonly draftId: number;
+  readonly diagnostics: ReportIssuePrivateDiagnostics;
+  readonly captured: SupportEnvironmentSection;
+}): ReactNode {
+  const { draftId, diagnostics, captured } = props;
   const reported = useSupportContextRegistry(
     (state) => state.reportedEnvironment,
   );
-  return reported !== null && reported.hostId === reportedHostId ? (
-    <OpenReportRotations key={draftId} draftId={draftId} reported={reported} />
-  ) : null;
+  const currentEnvironment = useSupportContextRegistry(
+    (state) => state.environment,
+  );
+  const boundForDraft = useSupportContextRegistry((state) =>
+    state.boundDraftEnvironment?.draftId === draftId
+      ? state.boundDraftEnvironment.environmentId
+      : null,
+  );
+  const capturedAtOpen = getReportIssueDraftEnvironmentId(diagnostics);
+  const targetEnvironmentId = capturedAtOpen ?? boundForDraft;
+
+  useEffect(() => {
+    if (
+      targetEnvironmentId !== null ||
+      reported === null ||
+      reported.hostId !== captured.hostId ||
+      !sameCapturedEnvironment(currentEnvironment, captured)
+    ) {
+      return;
+    }
+    bindReportIssueDraftEnvironmentId(diagnostics, reported.environmentId);
+    setSupportBoundDraftEnvironment({
+      draftId,
+      environmentId: reported.environmentId,
+    });
+  }, [
+    targetEnvironmentId,
+    reported,
+    captured,
+    currentEnvironment,
+    diagnostics,
+    draftId,
+  ]);
+
+  useEffect(() => () => clearSupportBoundDraftEnvironment(draftId), [draftId]);
+
+  if (
+    targetEnvironmentId === null ||
+    reported === null ||
+    reported.hostId !== captured.hostId ||
+    reported.environmentId !== targetEnvironmentId
+  ) {
+    return null;
+  }
+  return <OpenReportRotations draftId={draftId} reported={reported} />;
 }
 
 function OpenReportRotations(props: {
@@ -76,11 +161,13 @@ async function readRotations(
 ): Promise<true> {
   const { environmentId, hostId } = reported;
   const { secrets } = await askSecretsList(cloud, environmentId, signal);
+  if (signal.aborted) return true;
   const newestFirst = secrets.toSorted((a, b) => b.updatedAt - a.updatedAt);
   const waiting = [...newestFirst];
   const tell = (): void =>
     setSupportReportedRotations({
       hostId,
+      environmentId,
       rotations: supportEnvironmentRotations(
         newestFirst.map(({ secretId, name }) => ({
           secretName: name,

@@ -161,7 +161,7 @@ function heldRotations(): {
 }
 
 interface AuthnSecrets {
-  list: () => Response | Promise<Response>;
+  list: (environmentId: string) => Response | Promise<Response>;
   rotation: (secretId: string) => Response | Promise<Response>;
   hosts: (environmentId: string) => Response;
 }
@@ -199,7 +199,9 @@ function route(
   if (path.endsWith("/members")) {
     return jsonResponse(200, { viewer: { effectiveRole: "editor" } });
   }
-  if (path.endsWith("/secrets")) return authn.list();
+  if (path.endsWith("/secrets")) {
+    return authn.list(path.split("/").at(-2) ?? "");
+  }
   if (path.endsWith("/rotation")) {
     return authn.rotation(path.split("/").at(-2) ?? "");
   }
@@ -513,7 +515,7 @@ describe("a support report's replaced secrets", () => {
   it("asks for no more states once the report closes, and the next one starts from nothing", async () => {
     const held = heldRotations();
     authn.list = () =>
-      listAnswer([1, 2, 3, 4, 5].map((at) => secret(`sec-${at}`, at)));
+      listAnswer([1, 2, 3, 4, 5, 6].map((at) => secret(`sec-${at}`, at)));
     authn.rotation = held.answer;
     mount("team");
     await computerAnswered();
@@ -521,7 +523,7 @@ describe("a support report's replaced secrets", () => {
     await waitFor(() => {
       expect(asked()).toHaveLength(4);
     });
-    held.release("sec-5", rotationAnswer("enforced"));
+    held.release("sec-6", rotationAnswer("enforced"));
     await waitFor(() => {
       expect(rows(first)).toHaveLength(1);
       expect(asked()).toHaveLength(5);
@@ -532,8 +534,9 @@ describe("a support report's replaced secrets", () => {
     authn.list = () => list.promise;
     const second = openReport();
     expect(rows(second)).toBeNull();
-    held.release("sec-4", rotationAnswer("enforced"));
-    held.release("sec-3", rotationAnswer("enforced"));
+    for (const id of ["sec-5", "sec-4", "sec-3", "sec-2"]) {
+      held.release(id, rotationAnswer("enforced"));
+    }
     list.resolve(listAnswer([secret("sec-9", 9)]));
 
     await waitFor(() => {
@@ -590,6 +593,76 @@ describe("a support report's replaced secrets", () => {
       status: "known",
       value: { hostId: "host-other", rotations: null },
     });
+  });
+
+  it("omits rotations from a moved computer's new environment on an earlier report", async () => {
+    const movedEnvId = "env-team-moved";
+    useAuthStore.setState({
+      shareableTeams: [
+        { teamId: "team-1", slug: "acme", avatarUrl: null },
+        { teamId: "team-2", slug: "moved", avatarUrl: null },
+      ],
+    });
+    authnTransport.restore();
+    authnTransport = installOwnEnvironmentTransport(route, {
+      environments: [
+        {
+          environmentId: TEAM_ENV_ID,
+          ownerKind: "organization",
+          ownerId: "team-1",
+          roomId: "room-team",
+          label: "Acme",
+        },
+        {
+          environmentId: movedEnvId,
+          ownerKind: "organization",
+          ownerId: "team-2",
+          roomId: "room-moved",
+          label: "Moved",
+        },
+      ],
+    });
+    let currentEnvId = TEAM_ENV_ID;
+    authn.hosts = (environmentId) =>
+      jsonResponse(200, {
+        hosts: environmentId === currentEnvId ? [AUTHN_HOST] : [],
+      });
+    authn.list = (environmentId) =>
+      listAnswer([
+        secret(environmentId === movedEnvId ? "sec-moved" : "sec-old", 1),
+      ]);
+    const { queryClient } = mount("team");
+    await computerAnswered();
+    await environmentNamed();
+    const first = openReport();
+    await waitFor(() => {
+      expect(rows(first)).toEqual([["NAME_sec-old", "enforced"]]);
+    });
+
+    currentEnvId = movedEnvId;
+    await act(() =>
+      queryClient.refetchQueries({
+        predicate: (query) => query.queryKey.includes("environment.host.list"),
+      }),
+    );
+    await waitFor(() => {
+      expect(useSupportContextRegistry.getState().reportedEnvironment).toEqual({
+        hostId: HOST_ID,
+        environmentId: movedEnvId,
+      });
+    });
+    await readsSettled(queryClient);
+
+    expect(
+      secretPaths().some((path) => path.startsWith(`${movedEnvId}/`)),
+    ).toBe(false);
+    expect(rows(first)).toBeNull();
+
+    const second = openReport();
+    await waitFor(() => {
+      expect(rows(second)).toEqual([["NAME_sec-moved", "enforced"]]);
+    });
+    expect(rows(first)).toBeNull();
   });
 
   it("keeps each answer until a new one replaces it when the list is read again", async () => {
