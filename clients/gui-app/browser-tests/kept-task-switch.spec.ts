@@ -37,6 +37,8 @@ import {
 const RECORD = '[data-testid^="stable-tile-surface-record-"]';
 const BOX = '[data-chat-composer] [contenteditable="true"]';
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
+const MODEL_PICKER_SHORTCUT =
+  process.platform === "darwin" ? "Control+Alt+m" : "Alt+Shift+M";
 /** Subpixel layout only: two layouts of one box can round a top differently. */
 const HELD_PX = 1;
 /**
@@ -436,6 +438,31 @@ test("undo in a task shown again takes back that task's last typing and no other
   await page.keyboard.press("ControlOrMeta+Z");
   await expect(first.box).toHaveText("one two three");
   await expect(second.box).toHaveText("beta");
+});
+
+test("a task left with its suggestions or its model picker open comes back with them closed", async () => {
+  const suggestions = page.getByRole("option");
+  await page.keyboard.type("@");
+  await expect(suggestions).not.toHaveCount(0);
+  await show(second);
+  await expect(suggestions).toHaveCount(0);
+  await show(first);
+  await expect(first.box).toHaveText("@");
+  await expect(suggestions).toHaveCount(0);
+
+  const openIn = (task: Task): Locator =>
+    task.record.locator('[aria-haspopup="dialog"][aria-expanded="true"]');
+  await page.keyboard.press(MODEL_PICKER_SHORTCUT);
+  await expect(openIn(first)).toHaveCount(1);
+  await show(second);
+  await expect(openIn(first)).toHaveCount(0);
+  await page.keyboard.press(MODEL_PICKER_SHORTCUT);
+  await expect(openIn(second)).toHaveCount(1);
+  await expect(openIn(first)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(openIn(second)).toHaveCount(0);
+  await show(first);
+  await expect(openIn(first)).toHaveCount(0);
 });
 
 test("a click and a wheel reach the shown task and nothing of the hidden one", async () => {

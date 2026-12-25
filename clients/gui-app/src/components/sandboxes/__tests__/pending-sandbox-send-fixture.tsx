@@ -735,6 +735,7 @@ vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
 }));
 
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
+  useGuiHarnessCommandsQuery: () => ({ data: undefined }),
   useGuiHarnessesQueryForClient: (
     client: FakeClient | null,
     activity: { readonly enabled: boolean },
