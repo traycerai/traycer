@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import type { NegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
-import { useRegisteredHostEnvironmentStatuses } from "@/hooks/environment/use-registered-host-environment-statuses";
+import { useRegisteredHostEnvironmentAnswers } from "@/hooks/environment/use-registered-host-environment-statuses";
 import {
   isEnvironmentComputer,
   hostRunsPersonal,
@@ -36,7 +36,7 @@ export function usePersonalComputers(enabled: boolean): PersonalComputers {
     () => computers.map((host) => host.hostId),
     [computers],
   );
-  const statuses = useRegisteredHostEnvironmentStatuses(computers).statuses;
+  const statuses = useRegisteredHostEnvironmentAnswers(computers);
   const versions = useHostNegotiatedMethodVersions(
     hostIds,
     "environment.status",

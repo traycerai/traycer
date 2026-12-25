@@ -52,6 +52,7 @@ import {
   type EnvironmentStatusResponseV11,
 } from "@traycer/protocol/host/environment-schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type {
   SandboxCatalogueFetchResult,
   SandboxListFetchResult,
@@ -512,7 +513,7 @@ describe("replacing a composer sandbox choice", () => {
     );
     const stop = vi.spyOn(auth, "runSandboxVerb");
     const store = useStagedSandboxStore.getState();
-    store.stage(surfaceKey, PERSONAL_NEW);
+    store.stage(surfaceKey, TEAM_NEW);
     await run(false, deps);
     const previousRequestId = stageOf().clientRequestId;
     expect(stageOf()).toMatchObject({
@@ -521,22 +522,22 @@ describe("replacing a composer sandbox choice", () => {
     });
 
     const preflight = Promise.withResolvers<void>();
-    const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
-    const catalogueAnswer: SandboxCatalogueFetchResult = {
-      kind: "ok",
-      catalogue: { providers: [] },
+    const environment = Promise.withResolvers<TeamEnvironmentFetchResult>();
+    const environmentAnswer = {
+      kind: "ok" as const,
+      environmentId: "env-acme",
     };
-    onTestFinished(() => catalogue.resolve(catalogueAnswer));
-    vi.spyOn(auth, "getSandboxCatalogue").mockImplementationOnce(() => {
+    onTestFinished(() => environment.resolve(environmentAnswer));
+    vi.spyOn(auth, "getTeamEnvironment").mockImplementationOnce(() => {
       preflight.resolve();
-      return catalogue.promise;
+      return environment.promise;
     });
     const running = run(true, deps);
     await preflight.promise;
     expect(stageOf().clientRequestId).not.toBe(previousRequestId);
 
     const discarded = store.pick(surfaceKey, RESTING, RESTING.hostId);
-    catalogue.resolve(catalogueAnswer);
+    environment.resolve(environmentAnswer);
     await Promise.all([discarded, running]);
 
     expect(auth.requests.map((request) => request.clientRequestId)).toEqual([
@@ -2792,7 +2793,7 @@ describe("runStagedSandbox settling", () => {
       "error",
     ],
   ] as const)(
-    "bounds a stalled catalogue preflight at 2000 ms, then creates on the 360 second floor while the shared query still %s",
+    "sends the create at once beside a stalled catalogue read, on the stored 360 second floor, while the shared query still %s",
     async (_name, settle, queryStatus) => {
       vi.useFakeTimers();
       const unhandled: unknown[] = [];
@@ -2800,8 +2801,15 @@ describe("runStagedSandbox settling", () => {
       process.on("unhandledRejection", onUnhandled);
       try {
         useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+        let attemptAtCreate: StagedSandbox["createAttempt"] = null;
         const { auth, deps, clock } = harness(
-          { lists: [listOf(row({ state: "creating" }))] },
+          {
+            createSandbox: () => {
+              attemptAtCreate = stageOf().createAttempt;
+              return created;
+            },
+            lists: [listOf(row({ state: "creating" }))],
+          },
           true,
         );
         let release: (result: SandboxCatalogueFetchResult) => void = () =>
@@ -2813,24 +2821,29 @@ describe("runStagedSandbox settling", () => {
         );
 
         const running = run(false, deps);
-        await vi.advanceTimersByTimeAsync(1_999);
+        await vi.advanceTimersByTimeAsync(0);
         expect(preflight).toHaveBeenCalledTimes(1);
-        expect(auth.requests).toEqual([]);
-        await vi.advanceTimersByTimeAsync(1);
         expect(auth.requests).toHaveLength(1);
+        const floor = {
+          budgetMs: STAGED_CREATE_BUDGET_MS,
+          startedAt: 1_000_000,
+        };
+        expect(attemptAtCreate).toEqual(floor);
         await running;
 
         expect(clock.now - 1_000_000).toBe(STAGED_CREATE_BUDGET_MS);
-        expect(stageOf().createAttempt).toEqual({
-          budgetMs: STAGED_CREATE_BUDGET_MS,
-          startedAt: 1_000_000,
+        expect(stageOf().failure).toEqual({
+          kind: "timed-out",
+          step: "booting",
         });
 
-        // The query was not cancelled: the late answer still lands in it.
+        // The query was not cancelled: the late answer still lands in it, and
+        // leaves the ended run's wait as the run left it.
         settle(release);
         await vi.advanceTimersByTimeAsync(0);
         const [query] = deps.queryClient.getQueryCache().getAll();
         expect(query.state.status).toBe(queryStatus);
+        expect(stageOf().createAttempt).toEqual(floor);
         expect(unhandled).toEqual([]);
       } finally {
         process.off("unhandledRejection", onUnhandled);
@@ -2838,6 +2851,230 @@ describe("runStagedSandbox settling", () => {
       }
     },
   );
+
+  describe("a catalogue answer that lands after the create left", () => {
+    /** A run whose catalogue answer lands `when`, its sandbox never ready. */
+    async function runWithLateAnswer(
+      when: "before the create answers" | "while the sandbox boots",
+      answer: SandboxCatalogueFetchResult,
+    ) {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
+      onTestFinished(() => catalogue.resolve(answer));
+      const answersAt = 1_000_000 + 100_000;
+      const { auth, deps, clock } = harness(
+        {
+          createSandbox: () => {
+            if (when === "before the create answers") catalogue.resolve(answer);
+            return created;
+          },
+          lists: [listOf(row({ state: "creating" }))],
+        },
+        true,
+      );
+      vi.spyOn(auth, "getSandboxCatalogue").mockReturnValue(catalogue.promise);
+      const { sleep } = deps;
+      let phaseAtFloor: string | null = null;
+      await run(false, {
+        ...deps,
+        sleep: async (ms) => {
+          await sleep(ms);
+          if (clock.now === answersAt) catalogue.resolve(answer);
+          if (clock.now === 1_000_000 + STAGED_CREATE_BUDGET_MS)
+            phaseAtFloor =
+              stageOf().failure === null ? stageOf().phase : "failed";
+        },
+      });
+      expect(phaseAtFloor).toBe("creating");
+      expect(stageOf().failure).toEqual({ kind: "timed-out", step: "booting" });
+      return {
+        waitedMs: clock.now - 1_000_000,
+        attempt: stageOf().createAttempt,
+      };
+    }
+
+    it.each(["before the create answers", "while the sandbox boots"] as const)(
+      "raises the stored wait and the time the run gives up %s",
+      async (when) => {
+        expect(
+          await runWithLateAnswer(when, {
+            kind: "ok",
+            catalogue: budgetCatalogue(480_000),
+          }),
+        ).toEqual({
+          waitedMs: 480_000,
+          attempt: { budgetMs: 480_000, startedAt: 1_000_000 },
+        });
+      },
+    );
+
+    it.each([
+      [
+        "a lower bound",
+        { kind: "ok" as const, catalogue: budgetCatalogue(120_000) },
+      ],
+      ["no answer", { kind: "network-error" as const, detail: "offline" }],
+    ])("keeps the stored wait on %s", async (_name, answer) => {
+      expect(
+        await runWithLateAnswer("while the sandbox boots", answer),
+      ).toEqual({
+        waitedMs: STAGED_CREATE_BUDGET_MS,
+        attempt: { budgetMs: STAGED_CREATE_BUDGET_MS, startedAt: 1_000_000 },
+      });
+    });
+
+    it("raises the wait of a cancelled run that a later send takes up again", async () => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, PERSONAL_NEW);
+      const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
+      const createAnswer = Promise.withResolvers<SandboxCreateFetchResult>();
+      const answer = {
+        kind: "ok" as const,
+        catalogue: budgetCatalogue(480_000),
+      };
+      onTestFinished(() => {
+        catalogue.resolve(answer);
+        createAnswer.resolve(created);
+      });
+      const { auth, deps, clock } = harness(
+        {
+          createSandbox: () => createAnswer.promise,
+          lists: [listOf(row({ state: "creating" }))],
+        },
+        true,
+      );
+      vi.spyOn(auth, "getSandboxCatalogue").mockReturnValue(catalogue.promise);
+      const cancelled = run(false, deps);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(auth.requests).toHaveLength(1);
+
+      store.cancel(surfaceKey);
+      catalogue.resolve(answer);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stageOf().phase).toBe("staged");
+      const again = run(false, deps);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stageOf().phase).toBe("creating");
+      createAnswer.resolve(created);
+      await Promise.all([cancelled, again]);
+
+      expect(auth.requests).toHaveLength(1);
+      expect(stageOf().failure).toEqual({ kind: "timed-out", step: "booting" });
+      expect({
+        waitedMs: clock.now - 1_000_000,
+        attempt: stageOf().createAttempt,
+      }).toEqual({
+        waitedMs: 480_000,
+        attempt: { budgetMs: 480_000, startedAt: 1_000_000 },
+      });
+    });
+
+    it("leaves the wait once the account that asked has signed in anew", async () => {
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
+      const answer = {
+        kind: "ok" as const,
+        catalogue: budgetCatalogue(600_000),
+      };
+      onTestFinished(() => catalogue.resolve(answer));
+      const { auth, deps } = harness(
+        {
+          createSandbox: () => {
+            generation.mockReturnValue(2);
+            catalogue.resolve(answer);
+            return created;
+          },
+          lists: [listOf(row({ state: "creating" }))],
+        },
+        true,
+      );
+      const generation = vi
+        .spyOn(auth, "getAccountGeneration")
+        .mockReturnValue(1);
+      vi.spyOn(auth, "getSandboxCatalogue").mockReturnValue(catalogue.promise);
+
+      await run(false, deps);
+
+      expect(auth.requests).toHaveLength(1);
+      expect(stageOf().createAttempt).toEqual({
+        budgetMs: STAGED_CREATE_BUDGET_MS,
+        startedAt: 1_000_000,
+      });
+    });
+
+    it("leaves the wait of the run that replaced the one that asked", async () => {
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, PERSONAL_NEW);
+      const firstCatalogue =
+        Promise.withResolvers<SandboxCatalogueFetchResult>();
+      const firstCreate = Promise.withResolvers<SandboxCreateFetchResult>();
+      const firstLeft = Promise.withResolvers<void>();
+      const answer = {
+        kind: "ok" as const,
+        catalogue: budgetCatalogue(600_000),
+      };
+      const lost = { kind: "network-error" as const, detail: "offline" };
+      onTestFinished(() => {
+        firstCatalogue.resolve(answer);
+        firstCreate.resolve(lost);
+      });
+      const { auth, deps, clock } = harness(
+        {
+          createSandbox: () => {
+            if (auth.requests.length > 1) return created;
+            firstLeft.resolve();
+            return firstCreate.promise;
+          },
+          lists: [listOf(row({ state: "creating" }))],
+        },
+        true,
+      );
+      vi.spyOn(auth, "getSandboxCatalogue")
+        .mockReturnValueOnce(firstCatalogue.promise)
+        .mockResolvedValue(lost);
+      const replaced = run(false, deps);
+      await firstLeft.promise;
+
+      // Another shape, so its catalogue read is its own.
+      await store.pick(
+        surfaceKey,
+        {
+          kind: "new",
+          configuration: { kind: "personal" },
+          shape: { ...SHAPE, cpus: 4, memoryMb: 8_192 },
+          name: "",
+          wakeString: null,
+        },
+        null,
+      );
+      const { sleep } = deps;
+      await run(false, {
+        ...deps,
+        sleep: async (ms) => {
+          await sleep(ms);
+          if (clock.now === 1_000_000 + 100_000) {
+            firstCatalogue.resolve(answer);
+            firstCreate.resolve(lost);
+            await replaced;
+          }
+        },
+      });
+
+      expect(auth.requests).toHaveLength(2);
+      expect(auth.requests[1].clientRequestId).not.toBe(
+        auth.requests[0].clientRequestId,
+      );
+      expect(clock.now - 1_000_000).toBe(STAGED_CREATE_BUDGET_MS);
+      expect(stageOf().createAttempt).toEqual({
+        budgetMs: STAGED_CREATE_BUDGET_MS,
+        startedAt: 1_000_000,
+      });
+    });
+  });
 
   it("times out when the budget runs out with the sandbox still on its way", async () => {
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
@@ -3995,21 +4232,21 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
     async (change) => {
       await pendingOwnerWith(false);
       const store = useStagedSandboxStore.getState();
-      store.stage(surfaceKey, PERSONAL_NEW);
+      store.stage(surfaceKey, TEAM_NEW);
       const preflight = Promise.withResolvers<void>();
-      const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
-      const catalogueAnswer: SandboxCatalogueFetchResult = {
-        kind: "ok",
-        catalogue: { providers: [] },
+      const environment = Promise.withResolvers<TeamEnvironmentFetchResult>();
+      const environmentAnswer = {
+        kind: "ok" as const,
+        environmentId: "env-acme",
       };
-      onTestFinished(() => catalogue.resolve(catalogueAnswer));
+      onTestFinished(() => environment.resolve(environmentAnswer));
       const { auth, deps } = harness({}, true);
       const generation = vi
         .spyOn(auth, "getAccountGeneration")
         .mockReturnValue(1);
-      vi.spyOn(auth, "getSandboxCatalogue").mockImplementationOnce(() => {
+      vi.spyOn(auth, "getTeamEnvironment").mockImplementationOnce(() => {
         preflight.resolve();
-        return catalogue.promise;
+        return environment.promise;
       });
       const running = run(false, { ...deps, userId: "user-1" });
       await preflight.promise;
@@ -4028,7 +4265,7 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
         generation.mockReturnValue(2);
       }
       store.clearAll();
-      catalogue.resolve(catalogueAnswer);
+      environment.resolve(environmentAnswer);
       await running;
 
       expect(stageOf().clientRequestId).toBe(requestId);
@@ -4335,6 +4572,26 @@ describe("settleVerdict", () => {
 });
 
 describe("retained create attempt", () => {
+  /** Puts the case on a pending send of the signed-in owner, held by this window. */
+  async function holdPendingSendSurface(sendId: string): Promise<void> {
+    surfaceKey = pendingSendSurfaceKey(sendId);
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
+    usePendingSandboxSendStore.getState().add(pendingSend({ id: sendId }));
+    onTestFinished(() => {
+      usePendingSandboxSendStore.setState({ sends: {} });
+    });
+    const ownership = holdPendingSandboxSendOwnership(sendId);
+    onTestFinished(ownership.release);
+    await ownership.ready;
+  }
+
   it("waits for a known created row through catalogue outage under the retained bound", async () => {
     retainStartedAttempt(480_000);
     useStagedSandboxStore.getState().setTarget(surfaceKey, TEAM_NEW);
@@ -4380,23 +4637,7 @@ describe("retained create attempt", () => {
   });
 
   it("persists the post-preflight origin through the pending-stage serialized reload path", async () => {
-    const sendId = "attempt-origin";
-    surfaceKey = pendingSendSurfaceKey(sendId);
-    useAuthStore
-      .getState()
-      .setSignedIn(
-        { userId: "user-1", userName: "U", email: "u@example.com" },
-        { userId: "user-1", username: "U" },
-        [],
-      );
-    onTestFinished(() => useAuthStore.getState().setSignedOut());
-    usePendingSandboxSendStore.getState().add(pendingSend({ id: sendId }));
-    onTestFinished(() => {
-      usePendingSandboxSendStore.setState({ sends: {} });
-    });
-    const ownership = holdPendingSandboxSendOwnership(sendId);
-    onTestFinished(ownership.release);
-    await ownership.ready;
+    await holdPendingSendSurface("attempt-origin");
     retainStartedAttempt(480_000);
     const storage = createPendingStageStorage();
     const name = persistKey(STORE_KEYS.stagedSandboxSend);
@@ -4428,6 +4669,66 @@ describe("retained create attempt", () => {
       startedAt: 1_000_000,
     });
   });
+
+  it.each([
+    ["before the catalogue answered", 50_000, STAGED_CREATE_BUDGET_MS],
+    ["after the catalogue raised it", 200_000, 480_000],
+  ])(
+    "a reload %s waits out the stored bound without asking again",
+    async (_name, reloadsAfterMs, storedMs) => {
+      const sendId = `attempt-reload-${storedMs}`;
+      await holdPendingSendSurface(sendId);
+      useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
+      const catalogue = Promise.withResolvers<SandboxCatalogueFetchResult>();
+      const answer = {
+        kind: "ok" as const,
+        catalogue: budgetCatalogue(480_000),
+      };
+      onTestFinished(() => catalogue.resolve(answer));
+      const { auth, deps, clock } = harness(
+        { lists: [listOf(row({ state: "creating" }))] },
+        true,
+      );
+      const read = vi
+        .spyOn(auth, "getSandboxCatalogue")
+        .mockReturnValue(catalogue.promise);
+      const storage = createPendingStageStorage();
+      const name = persistKey(STORE_KEYS.stagedSandboxSend);
+      const atReload: string[] = [];
+      const { sleep } = deps;
+      await run(false, {
+        ...deps,
+        userId: "user-1",
+        sleep: async (ms) => {
+          await sleep(ms);
+          if (clock.now === 1_000_000 + 100_000) catalogue.resolve(answer);
+          if (clock.now !== 1_000_000 + reloadsAfterMs) return;
+          const stored = storage.getItem(name);
+          if (typeof stored === "string") atReload.push(stored);
+        },
+      });
+      expect(atReload).toHaveLength(1);
+
+      useStagedSandboxStore.setState({
+        bySurface: { [surfaceKey]: { ...stageOf(), createAttempt: null } },
+      });
+      createPendingStageStorage().setItem(name, atReload[0]);
+      await useStagedSandboxStore.persist.rehydrate();
+      const attempt = { budgetMs: storedMs, startedAt: 1_000_000 };
+      expect(stageOf()).toMatchObject({
+        phase: "creating",
+        failure: null,
+        createAttempt: attempt,
+      });
+      clock.now = 1_000_000 + reloadsAfterMs;
+      await resumeRetained({ ...deps, userId: "user-1" });
+
+      expect(clock.now - 1_000_000).toBe(storedMs);
+      expect(stageOf().createAttempt).toEqual(attempt);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(auth.requests).toHaveLength(1);
+    },
+  );
 
   it("Keep waiting resets only the driver origin while retaining the original create bound", async () => {
     retainStartedAttempt(480_000);
