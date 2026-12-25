@@ -35,7 +35,7 @@ export const CONNECTOR_LIST_SERVICES: readonly ConnectorListService[] =
     entry.id === "slack"
       ? [
           entry,
-          { id: "teams", name: "Microsoft Teams", category: "Productivity" },
+          { id: "teams", name: "Teams", category: "Productivity" },
           ...CONNECTOR_SERVICE_ONLY_CATALOGUE.filter(
             ({ id }) => id === "discord",
           ),

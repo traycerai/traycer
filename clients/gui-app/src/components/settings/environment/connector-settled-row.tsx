@@ -39,6 +39,7 @@ import type {
 import { GitlabProjects } from "./gitlab-projects";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { useRowPanel } from "./use-row-panel";
+import type { TeamsListing } from "./use-teams-listing";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 
 /** What every row of the list takes from the page. */
@@ -70,6 +71,8 @@ export interface ConnectorListPage extends ConnectorRowPage {
     opener: HTMLElement,
   ) => void;
   readonly onAddToTeam: () => void;
+  /** Bots' own apps in Teams. Null where Teams is the shared app's. */
+  readonly teams: TeamsListing | null;
 }
 
 interface SettledRowProps {
@@ -436,7 +439,11 @@ function rowExtras(
         ? page.differences.get(server.serverId)
         : undefined,
     addToTeam:
-      page.canEdit && service !== undefined && "teamsAddUrl" in service
+      page.canEdit &&
+      // No team gets the shared app where a bot can have its own.
+      page.teams === null &&
+      service !== undefined &&
+      "teamsAddUrl" in service
         ? service.teamsAddUrl
         : undefined,
   };

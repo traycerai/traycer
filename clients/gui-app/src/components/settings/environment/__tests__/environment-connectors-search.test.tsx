@@ -87,7 +87,7 @@ describe("searching Connectors by a workspace name", () => {
     {
       row: "a service with no tools",
       catalogueId: "teams",
-      name: "Microsoft Teams",
+      name: "Teams",
       listed: false,
       tools: null,
       shows: true,

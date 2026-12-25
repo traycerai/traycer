@@ -294,6 +294,8 @@ describe("Settings return evidence for a trigger proposal", () => {
         harness.queryClient
           .getQueriesData({
             queryKey: ["environment", "connector-services"],
+            // Teams' own read lies under the same key.
+            predicate: ({ queryKey }) => !queryKey.includes("teams-connection"),
           })
           .map(([, data]) => data),
       ).toMatchObject([{ value: { connectors: [trip.toolsOnly] } }]),

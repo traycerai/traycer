@@ -112,7 +112,15 @@ export function ConnectorRowPanel(props: {
   );
 }
 
-export type ConnectorTone = "plain" | "done" | "busy" | "waiting" | "failed";
+export type ConnectorTone =
+  | "plain"
+  | "done"
+  | "busy"
+  /** Somebody outside Traycer was asked, and nothing is wrong. */
+  | "asked"
+  | "waiting"
+  | "attention"
+  | "failed";
 
 interface ConnectorToneLook {
   readonly Icon: LucideIcon | null;
@@ -130,7 +138,9 @@ const TONES: Readonly<Record<ConnectorTone, ConnectorToneLook>> = {
   plain: PLAIN,
   busy: PLAIN,
   done: { ...PLAIN, Icon: Check, icon: "text-success-foreground" },
+  asked: { ...PLAIN, Icon: Clock },
   waiting: { Icon: Clock, line: "text-warning-foreground", icon: "" },
+  attention: { Icon: CircleAlert, line: "text-warning-foreground", icon: "" },
   failed: { Icon: CircleAlert, line: "text-destructive", icon: "" },
 };
 

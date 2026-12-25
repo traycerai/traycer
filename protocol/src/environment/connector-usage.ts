@@ -1,12 +1,33 @@
 import type { ConnectorUsageResponse } from "./connector-bindings";
 import { connectorCatalogueProvider } from "./connector-catalogue";
 import type { EnvironmentConnectorSummary } from "./connector-installs";
+import { TEAMS_OWN_APPS_USAGE_KEY } from "./connector-teams-app";
 
 export type ConnectorUsageBot =
   ConnectorUsageResponse["installs"][number]["bots"][number];
 
 export function usageBotKey(bot: ConnectorUsageBot): string {
   return JSON.stringify([bot.taskId, bot.botOwnerKey, bot.botChatId]);
+}
+
+/**
+ * The bots in Teams, through the shared app or one of their own. Null where
+ * they can't all be told, or none can have an app of its own.
+ */
+export function teamsUsageBots(
+  usage: ConnectorUsageResponse,
+): readonly ConnectorUsageBot[] | null {
+  const rows = usage.installs.filter(({ provider }) => provider === "teams");
+  if (
+    !rows.some(({ installKey }) => installKey === TEAMS_OWN_APPS_USAGE_KEY) ||
+    rows.some(({ complete }) => !complete)
+  )
+    return null;
+  return [
+    ...new Map(
+      rows.flatMap(({ bots }) => bots.map((bot) => [usageBotKey(bot), bot])),
+    ).values(),
+  ];
 }
 
 /**
@@ -31,6 +52,9 @@ export function connectorUsageBots(
       current.id !== snapshot?.installKey)
   )
     return null;
+  // No install that the list names counts the bots with apps of their own.
+  const teams = provider === "teams" ? teamsUsageBots(usage) : null;
+  if (teams !== null) return teams;
   const rows = usage.installs.filter(
     (row) =>
       row.provider === provider &&

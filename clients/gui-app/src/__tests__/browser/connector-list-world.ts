@@ -3,6 +3,10 @@ import type { ConnectorUsageResponse } from "@traycer/protocol/environment/conne
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
+import {
+  TEAMS_OWN_APPS_USAGE_KEY,
+  type TeamsConnection,
+} from "@traycer/protocol/environment/connector-teams-app";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
@@ -14,6 +18,7 @@ export const HOST_ID = "connector-list-host";
 const ENVIRONMENT_PATH = `/api/v3/environments/${ENVIRONMENT_ID}/`;
 const GENERATION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PHASE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb";
+const TEAMS_CONNECTION = "connector-installs/teams/connection";
 const HOUR = 3_600_000;
 const SAVED_AT = "2026-12-12T08:30:00.000Z";
 
@@ -94,6 +99,11 @@ export function githubAccount(
   };
 }
 
+export const TEAMS_REQUEST = {
+  ask: "full",
+  link: "https://platform.traycer.ai/connect/teams/fixture",
+} as const;
+
 /** The environment as the server holds it. A scene moves it as the server would. */
 export class ConnectorListWorld {
   private readonly services = new Map<string, ServiceState>();
@@ -109,6 +119,8 @@ export class ConnectorListWorld {
   /** Whether one browser trip can collect a service's two approvals. */
   oneTrip = true;
   differs: string | null = null;
+  /** The connection of bots' own Teams apps. Null: a server without them. */
+  teams: TeamsConnection | null = null;
   readonly requests: string[] = [];
 
   constructor() {
@@ -178,8 +190,8 @@ export class ConnectorListWorld {
   usage(): ConnectorUsageResponse {
     return {
       environmentId: ENVIRONMENT_ID,
-      installs: [...this.bots].flatMap(([id, count]) => [
-        {
+      installs: [
+        ...[...this.bots].map(([id, count]) => ({
           provider: EVENTS[id] ?? "github",
           installKey: this.installKey(id),
           ...(id in EVENTS && { ownershipGeneration: GENERATION }),
@@ -191,8 +203,19 @@ export class ConnectorListWorld {
             botChatId: `chat-${String(bot)}`,
             title: ["Release bot", "Triage bot", "Support bot"][bot % 3],
           })),
-        },
-      ]),
+        })),
+        ...(this.teams === null
+          ? []
+          : [
+              {
+                provider: "teams" as const,
+                installKey: TEAMS_OWN_APPS_USAGE_KEY,
+                complete: true as const,
+                total: 0,
+                bots: [],
+              },
+            ]),
+      ],
     };
   }
 
@@ -204,6 +227,7 @@ export class ConnectorListWorld {
     const route = pathname.slice(ENVIRONMENT_PATH.length);
     if (route.startsWith("connector-returns/"))
       return this.respondToReturn(route.split("/").slice(1), request);
+    if (route === TEAMS_CONNECTION) return this.respondToTeams(request);
     if (request.method === "GET") return this.read(route);
     this.requests.push(`${request.method} ${route}`);
     if (route === "mcp-servers") return this.saveServer(request.body);
@@ -214,6 +238,16 @@ export class ConnectorListWorld {
         revision: 1,
       });
     return new Promise(() => undefined);
+  }
+
+  /** A change of the connection is always the end of its request. */
+  private respondToTeams(
+    request: EnvironmentTransportRequest,
+  ): EnvironmentTransportAnswer {
+    if (this.teams === null) return { status: 404, text: "{}" };
+    if (request.method === "POST")
+      this.teams = { state: "not_connected", askName: null };
+    return jsonEnvironmentAnswer({ teams: this.teams });
   }
 
   /** A tools service's server is saved before the browser opens. */
@@ -465,6 +499,7 @@ export class ConnectorListWorld {
           (entry) => entry.signIn === "browser_fixed_client",
         ).map((entry) => entry.id),
         continuesToEvents: this.oneTrip,
+        teamsOwnApps: this.teams !== null,
       });
     const [subject, operation] = route;
     this.requests.push(operation);

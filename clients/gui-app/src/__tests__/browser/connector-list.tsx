@@ -7,6 +7,7 @@ import type {
   ConnectorReturnStore,
 } from "@traycer-clients/shared/platform/connector-return";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import type { TeamsConnection } from "@traycer/protocol/environment/connector-teams-app";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
@@ -17,6 +18,7 @@ import {
   ConnectorListWorld,
   ENVIRONMENT_ID,
   HOST_ID,
+  TEAMS_REQUEST,
   githubAccount,
   type AttemptAnswer,
 } from "./connector-list-world";
@@ -75,8 +77,36 @@ const ACME_FILES = {
   authType: "NO_AUTH",
 } as const;
 
+/** Bots with apps of their own in Teams, beside two other connectors. */
+function teams(connection: TeamsConnection): void {
+  world.connect("linear", "Acme", 3);
+  world.connect("slack", "Acme", 1);
+  world.teams = connection;
+}
+
+const TEAMS_CONNECTED = {
+  state: "connected",
+  access: "full",
+  organization: "acme.com",
+  fullAsked: null,
+  signIn: null,
+} as const;
+
 /** What is connected, by the name the page's address gives. */
 const SCENES: Readonly<Record<string, () => void>> = {
+  teamsAsked: () =>
+    teams({ state: "asked", answer: "waiting", request: TEAMS_REQUEST }),
+  teamsFullAsked: () =>
+    teams({
+      ...TEAMS_CONNECTED,
+      access: "each",
+      fullAsked: { answer: "waiting", request: TEAMS_REQUEST },
+    }),
+  teamsSignInEnded: () =>
+    teams({
+      ...TEAMS_CONNECTED,
+      signIn: { reason: "ended", name: "Sam Lee", request: TEAMS_REQUEST },
+    }),
   empty: () => undefined,
   settled: () => {
     world.addCustom({ ...ACME_OAUTH, signedIn: false, on: true });

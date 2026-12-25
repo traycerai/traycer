@@ -449,11 +449,11 @@ describe("a partly connected row's buttons", () => {
       </ConfigurationSourceContext.Provider>,
       { wrapper: harness.Wrapper },
     );
-    await waitFor(() => connectorNamed("Microsoft Teams"));
+    await waitFor(() => connectorNamed("Teams"));
     await settled(harness);
 
     expect(
-      ["Slack", "Microsoft Teams"].map((name) => ({
+      ["Slack", "Teams"].map((name) => ({
         actions: offeredBy(connectorNamed(name)),
         notConnected: within(connectorNamed(name)).queryByText("Not connected"),
       })),

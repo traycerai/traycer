@@ -233,6 +233,52 @@ describe("connector usage projection", () => {
     ).toBeNull();
   });
 
+  const other = { ...BOT, botChatId: "chat-b", title: "Other bot" };
+  const sharedRow = (installKey: string, bots: (typeof BOT)[]) => ({
+    provider: "teams",
+    installKey,
+    ownershipGeneration: OWNERSHIP_GENERATION,
+    complete: true,
+    total: bots.length,
+    bots,
+  });
+
+  it.each([
+    [
+      "gives each bot of the own apps and a shared app once",
+      { complete: true, total: 1, bots: [BOT] },
+      [BOT, other],
+    ],
+    [
+      "stays unknown while the own apps' row is incomplete",
+      { complete: false, total: null, bots: [] },
+      null,
+    ],
+  ])(
+    "for Teams under an install no row names, %s",
+    (_label, ownApps, expected) => {
+      const answer = usage([
+        { provider: "teams", installKey: "own-apps", ...ownApps },
+        sharedRow("shared-install", [BOT, other]),
+      ]);
+
+      expect(connectorUsageBots(service("teams", "connected"), answer)).toEqual(
+        expected,
+      );
+    },
+  );
+
+  it("gives a shared Teams app only its current install's bots where no bot has its own app", () => {
+    const answer = usage([
+      sharedRow(INSTALL_KEY, [BOT]),
+      sharedRow("old-install", [other]),
+    ]);
+
+    expect(connectorUsageBots(service("teams", "connected"), answer)).toEqual([
+      BOT,
+    ]);
+  });
+
   it("treats an empty complete current install as zero bots", () => {
     const answer = usage([
       {

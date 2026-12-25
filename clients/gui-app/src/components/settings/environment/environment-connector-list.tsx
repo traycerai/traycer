@@ -44,6 +44,12 @@ import {
   type ConnectorRowPage,
 } from "./connector-settled-row";
 import { GithubListRow } from "./github-list-row";
+import {
+  ownTeamsConnection,
+  type TeamsRowConnection,
+} from "./teams-connection-model";
+import { TeamsConnectionRow } from "./teams-connection-row";
+import type { TeamsListing } from "./use-teams-listing";
 
 const NO_RETURNS: readonly ReturnView[] = [];
 const GITHUB = "github";
@@ -257,13 +263,31 @@ function listingAttempt(
   );
 }
 
+/** Teams as its bots' own apps have it, whatever the shared app's row says. */
+interface OwnTeams {
+  readonly teams: TeamsListing;
+  readonly connection: TeamsRowConnection;
+}
+
+function ownTeams(
+  { key }: ConnectorListing,
+  { teams }: ConnectorListPage,
+): OwnTeams | null {
+  const connection = ownTeamsConnection(teams, key);
+  return teams === null || connection === null ? null : { teams, connection };
+}
+
 function listingEntry(
   listing: ConnectorListing,
   page: ConnectorListPage,
   now: { readonly attempt: ReturnView | null; readonly adding: boolean },
 ): Entry {
   const { key, name, catalogueId, standing } = listing;
-  const connected = standing === "connected";
+  const own = ownTeams(listing, page);
+  const connected =
+    own === null
+      ? standing === "connected"
+      : own.connection.state === "connected";
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";
   // A failed attempt took nothing from a connector that is still connected.
@@ -301,11 +325,28 @@ function listingEntry(
         content: failed ? (
           <ConnectorAttemptFailed {...identity} />
         ) : (
-          <ConnectorAttempt {...identity} onCopyRequest={null} />
+          <ConnectorAttempt
+            {...identity}
+            onCopyRequest={
+              key === "teams" ? (page.teams?.connect.copyRequest ?? null) : null
+            }
+          />
         ),
       },
     };
   }
+  if (own !== null)
+    return {
+      ...entry,
+      words: [...entry.words, ...teamsWords(own.connection)],
+      row: {
+        rank: teamsRank(own.connection),
+        connecting: false,
+        connected,
+        attempted: false,
+        content: <TeamsConnectionRow listing={listing} page={page} {...own} />,
+      },
+    };
   if (standing === "absent") return { ...entry, row: null };
   return {
     ...entry,
@@ -322,6 +363,19 @@ function listingEntry(
 function standingRank(standing: ConnectorListing["standing"]): number {
   if (standing === "unfinished") return NEEDS_THE_PERSON;
   return standing === "signed-out" ? NEEDS_A_LOGIN : SETTLED;
+}
+
+function teamsRank(connection: TeamsRowConnection): number {
+  return connection.state === "connected" && connection.signIn === null
+    ? SETTLED
+    : NEEDS_THE_PERSON;
+}
+
+/** The organization is found by its name while the row shows it. */
+function teamsWords(connection: TeamsRowConnection): readonly string[] {
+  return connection.state === "connected" && connection.organization !== null
+    ? [connection.organization]
+    : [];
 }
 
 function serviceCategory(catalogueId: string | null): string | null {
