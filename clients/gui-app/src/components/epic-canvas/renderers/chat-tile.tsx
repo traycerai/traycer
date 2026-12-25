@@ -697,6 +697,8 @@ import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transp
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import type { NextStepSend } from "@/components/chat/segments/next-steps-action-group";
 import { promptWithFileContent } from "@/lib/composer/file-attachments";
+import { withFileOnDevice } from "@/lib/composer/landing-image-store";
+import { appLogger, describeLogError } from "@/lib/logger";
 import {
   messageFiles,
   NO_FILES,
@@ -708,7 +710,11 @@ import {
   useSupplyMessageFiles,
   type ChatFilesSupply,
 } from "@/hooks/composer/use-supply-message-files";
-import { useWritePress } from "@/hooks/use-write-press";
+import {
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import type { ComposerFilesSupply } from "@/components/chat/composer/use-chat-composer-submit";
 import {
   AGENT_CHAT_NOTICE,
@@ -7237,7 +7243,7 @@ function useChatTileSessionViewModel(
       if (!canSendNextStep) return false;
       if (userMessageSenderForProfile(profile) === null) return false;
       const content = buildSubmittedChatJSONContent(
-        promptWithFileContent(step.prompt, step.file ?? null),
+        promptWithFileContent(step.prompt, step.file?.attrs ?? null),
         slashCatalog,
       );
       const submit: ChatComposerSubmitInput = {
@@ -7250,7 +7256,8 @@ function useChatTileSessionViewModel(
         restore: { content, browserAnnotations: [] },
         restartConfirmed: false,
       };
-      if (sendsHeld) return submitHeldMessage(submit);
+      const { file } = step;
+      if (sendsHeld && file === undefined) return submitHeldMessage(submit);
       // An armed send is not yet a send: the dialog's confirm dispatches it.
       const send = (files: SuppliedFiles): boolean | Promise<boolean> =>
         submitThroughRebindGate({
@@ -7260,8 +7267,9 @@ function useChatTileSessionViewModel(
           fromEviction: false,
           folders: STAGED_SEND_FOLDERS,
         }).accepted;
-      if (step.file === undefined) return send(NO_FILES);
-      return supplyChatFiles(content, takeWritePress()).then((outcome) => {
+      if (file === undefined) return send(NO_FILES);
+      const supplyAndSend = async (press: WritePress): Promise<boolean> => {
+        const outcome = await supplyChatFiles(content, press);
         const files = suppliedOrTold(outcome, "message");
         if (files === null) return false;
         const refusal = nextStepSendRefusal();
@@ -7269,6 +7277,19 @@ function useChatTileSessionViewModel(
         // The press has long returned, so a refusal is told here.
         if (sent === false) toast(refusal ?? "Message not sent. Try again.");
         return sent;
+      };
+      const press = takeWritePress();
+      // The computer is given the file from this device, now or once it wakes.
+      return withFileOnDevice(file.attrs.hash, file.bytes, () =>
+        sendsHeld
+          ? Promise.resolve(submitHeldMessage(submit))
+          : supplyAndSend(press),
+      ).catch((error: unknown) => {
+        appLogger.warn("[chat-tile] keeping a step's file failed", {
+          error: describeLogError(error),
+        });
+        if (!writePressEnded(press)) toast("Message not sent. Try again.");
+        return false;
       });
     },
     [

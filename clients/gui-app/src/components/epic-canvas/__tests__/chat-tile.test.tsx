@@ -841,7 +841,7 @@ vi.mock("@/components/sandbox-setup/stamped-sandbox-setup-proposal", () => ({
         setupAsk.answer = props.nextStepActions?.onSend({
           id: "fix",
           prompt: "Fix the setup.",
-          file: SETUP_BUILD_LOG,
+          file: { attrs: SETUP_BUILD_LOG, bytes: SETUP_BUILD_LOG_BYTES },
         });
       }}
     >
@@ -1780,6 +1780,7 @@ import {
   group as canvasGroup,
   pane as canvasPane,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { messageFiles, readDeviceFile } from "@/lib/composer/message-files";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   deviceFile,
@@ -3148,12 +3149,13 @@ function sendToPersonAssistantMessage(): Message {
   };
 }
 
+const SETUP_BUILD_LOG_BYTES = new TextEncoder().encode("npm ci\n");
 const SETUP_BUILD_LOG = {
   id: "setup-build-log",
   hash: "a".repeat(64),
   fileName: "build-log.txt",
   mediaType: "text/plain",
-  size: 129,
+  size: SETUP_BUILD_LOG_BYTES.length,
   uploadState: null,
 };
 
@@ -12109,6 +12111,36 @@ describe("<ChatTile />", () => {
       expect(screen.queryByRole("button", { name: "React" })).toBeNull();
     });
 
+    it("holds a setup card's ask with its log on this device, and asks no computer for it", async () => {
+      installFreshIndexedDb();
+      const askForFiles = vi.fn(() =>
+        Promise.resolve({ missing: [], unread: [] }),
+      );
+      workspaceRpcTestState.answerFindFiles = askForFiles;
+      onTestFinished(() => {
+        workspaceRpcTestState.answerFindFiles = null;
+      });
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const tile = await liveTile(
+        [hostUserMessage(), setupProposalAssistantMessage()],
+        true,
+      );
+      await tile.fallAsleep();
+
+      fireEvent.click(getButtonContainingText("Ask with a file"));
+
+      await expect(setupAsk.answer).resolves.toBe(true);
+      expect(CHAT_SENDS()).toHaveLength(1);
+      expect(
+        messageFiles(CHAT_SENDS()[0].content).map(({ hash }) => hash),
+      ).toEqual([SETUP_BUILD_LOG.hash]);
+      expect(await readDeviceFile(SETUP_BUILD_LOG.hash)).toEqual(
+        SETUP_BUILD_LOG_BYTES,
+      );
+      expect(askForFiles).not.toHaveBeenCalled();
+      expect(chatHarness.sent).toHaveLength(0);
+    });
+
     it("starts the sandbox for a Send with a folder change staged, and sends the text once from the next press", async () => {
       const text: JsonContent = {
         type: "doc",
@@ -15791,6 +15823,7 @@ describe("<ChatTile />", () => {
   });
 
   it("sends the file a step carries after its prompt", async () => {
+    installFreshIndexedDb();
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     renderChatTile();
     await waitForChatTileLoaded();
@@ -15838,6 +15871,7 @@ describe("<ChatTile />", () => {
   ] as const)(
     "sends nothing and toasts the reason when $arrival arrives while checking a step's file",
     async ({ arrival, reason }) => {
+      installFreshIndexedDb();
       const asked = Promise.withResolvers<void>();
       const answer = Promise.withResolvers<{
         readonly missing: string[];
@@ -20926,6 +20960,7 @@ describe("<ChatTile />", () => {
   });
 
   it("answers a setup card's ask once the person has confirmed the send", async () => {
+    installFreshIndexedDb();
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     stageChatWorktreeDraft("/wt/a");
     renderChatTile();
