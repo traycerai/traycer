@@ -14,6 +14,8 @@ import {
   endCall,
   endTurn,
   engine,
+  hearVoiceWithLevelDetection,
+  remoteSpeaking,
   appendedTexts,
   callbacksOf,
   chatStreamClient,
@@ -696,6 +698,45 @@ describe("words said while the chat reconnects", () => {
     await comeBack(server);
 
     expect(sentTexts(server)).toEqual(["first", "first", "second"]);
+  });
+
+  it("keeps the order when the call ends before the new connection has shown the chat", async () => {
+    await dialLive(CALL);
+    const server = chat(CALL.chatId);
+    await say("first");
+    disconnect(server);
+    await say("second");
+    act(() => callbacksOf(server).onConnectionStatus("open", null, null, null));
+
+    await endCall();
+    expect(sentTexts(server)).toEqual(["first"]);
+    publish(server);
+
+    expect(sentTexts(server)).toEqual(["first", "first", "second"]);
+    expect(sentMessages(server).at(-1)).toMatchObject({ spoken: true });
+  });
+
+  it("drops a hold line the voice has not been given when the chat is gone for good", async () => {
+    await dialLive(CALL);
+    hearVoiceWithLevelDetection();
+    const server = chat(CALL.chatId);
+    botSays(server, "long", "A long report");
+    await readAll();
+    remoteSpeaking(true);
+    disconnect(server);
+    await say("deploy it");
+    await advance(CALL_HOLD_DELAY_MS);
+    expect(appendedTexts()).toEqual(["A long report"]);
+
+    closeForGood(server);
+    remoteSpeaking(false);
+
+    expect(await spoken()).toEqual(["A long report", UNREACHABLE]);
+    voiceSays(UNREACHABLE);
+    await untilQuiet();
+    expect(appendedTexts()).toEqual(["A long report", UNREACHABLE]);
+    expect(phase()).toBe("idle");
+    expect(useVoiceSessionStore.getState().endReason).toBe("unreachable");
   });
 
   it("closes at once, keeping the words, when the stream closes for good", async () => {

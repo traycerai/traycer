@@ -422,7 +422,9 @@ export function createCallConversation(
       const state = store.getState();
       const message = messageOf(state, said, speaker);
       if (message === null) return false;
-      const action = state.sendMessage(message);
+      // A chat that has not shown its new connection yet still has to send
+      // again what the last one left unconfirmed: what is kept goes after it.
+      const action = showsNow(state) ? state.sendMessage(message) : null;
       if (action === null) {
         state.keepSpokenMessage(message);
         return false;

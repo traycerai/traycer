@@ -394,11 +394,10 @@ export function CallController(): ReactNode {
         awayTimerRef.current = null;
         return;
       }
-      awayTimerRef.current = window.setTimeout(() => {
-        // A hold line still unsaid would promise what the next line takes back.
-        followWait("chat", false);
-        unreachableRef.current();
-      }, CALL_AWAY_LIMIT_MS);
+      awayTimerRef.current = window.setTimeout(
+        () => unreachableRef.current(),
+        CALL_AWAY_LIMIT_MS,
+      );
     },
     [followWait],
   );
@@ -442,7 +441,8 @@ export function CallController(): ReactNode {
     const opened = createCallConversation({
       onReady: () => pumpRef.current(),
       onReply: sayReply,
-      onWaiting: (waiting) => followWait("reply", waiting),
+      onWaiting: (waiting) =>
+        followWait("reply", waiting && !closingRef.current),
       onTurnFailed: () => {
         sayLine("failed", callFailureLine(calledName()), null);
       },
@@ -728,6 +728,9 @@ export function CallController(): ReactNode {
     unreachableRef.current = () => {
       if (closingRef.current) return;
       closingRef.current = true;
+      // A hold line still unsaid would promise what the next line takes back.
+      followWait("reply", false);
+      followAway(false);
       applyCapture();
       const token = useVoiceSessionStore.getState().sessionToken;
       sayLine("unreachable", callUnreachableLine(calledName()), () => {
@@ -743,7 +746,7 @@ export function CallController(): ReactNode {
       outboxRef.current.push(said);
       pumpRef.current();
     };
-  }, [applyCapture, sayLine]);
+  }, [applyCapture, followAway, followWait, sayLine]);
 
   /**
    * Why a call whose session was lost ends: its sign-in session changing,

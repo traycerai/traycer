@@ -7457,7 +7457,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
     };
 
-    /** What was said while the chat was away, by message id. */
+    /**
+     * What was said while the chat was away, by message id: until the
+     * connection it now has delivers its snapshot.
+     */
     const spokenWhileAway = new Map<string, SendableContent>();
     const keepSpokenMessage = (input: SendChatSessionMessageInput): void => {
       const messageId = uuidv4();
@@ -7476,7 +7479,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         sentAt: Date.now(),
         reason: null,
       });
-      if (!canSendAction(get)) spokenWhileAway.set(messageId, input.content);
+      const { transcriptBaselineEpoch, connectionEpoch } = get();
+      if (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch) {
+        spokenWhileAway.set(messageId, input.content);
+      }
     };
     const sendSpokenWhileAway = (): void => {
       for (const [messageId, content] of spokenWhileAway) {
