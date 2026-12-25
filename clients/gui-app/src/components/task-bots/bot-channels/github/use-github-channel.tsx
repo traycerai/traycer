@@ -25,6 +25,7 @@ import {
   type GithubBotReach,
   type GithubBotStanding,
 } from "./github-bot-row-model";
+import type { GithubGiveUpFailure } from "./github-bot-row";
 import type { GithubChosenReach } from "./github-repositories-menu";
 import {
   githubBotNames,
@@ -126,8 +127,7 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
       press: pressFor(view.connected, asks),
     });
   }
-  // It is there after all, so a later Remove isn't followed by an old failure.
-  if (add.failed && !add.pending) add.forget();
+  forgetSettled(add, stored);
   return {
     row: (
       <GithubChannel
@@ -145,12 +145,15 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
         leave={leave}
         onReach={reachSave.save}
         onPanelClosed={reachSave.forget}
-        onRetry={environment.retry}
+        onRetry={() => {
+          environment.retry();
+          void reread();
+        }}
         // Connecting an account never puts back a bot that was removed.
         onConnect={() => connect(() => void reread())}
         onPage={accounts.open}
         onGiveUp={accounts.giveUp}
-        notice={accounts.notice}
+        notGivenUp={accounts.notGivenUp}
       />
     ),
     add: null,
@@ -190,6 +193,14 @@ function useGithubAdd(bot: ConnectorBotKey, botId: string): GithubAdd {
   };
 }
 
+/**
+ * A bot that is on GitHub after all has no failed Add to tell about: a later
+ * Remove would bring it back up.
+ */
+function forgetSettled(add: GithubAdd, stored: GithubBotReach): void {
+  if (add.failed && !add.pending && stored.kind !== "removed") add.forget();
+}
+
 /** What a press does with one account. The connect window makes the trips. */
 function useGithubAccountActs(
   { services, canConnect }: GithubInEnvironment,
@@ -200,9 +211,9 @@ function useGithubAccountActs(
   readonly open: (linkId: string, url: string) => void;
   /** Null while something else of GitHub's is under way. */
   readonly giveUp: ((linkId: string) => void) | null;
-  /** Why the last request wasn't given up. */
-  readonly notice: string | null;
+  readonly notGivenUp: GithubGiveUpFailure | null;
 } {
+  const [pressed, setPressed] = useState<string | null>(null);
   const connection = useGithubConnect(
     services,
     canConnect,
@@ -221,9 +232,14 @@ function useGithubAccountActs(
       ? null
       : (linkId) => {
           const account = accountOf(linkId);
-          if (account !== undefined) connection.disconnect(account);
+          if (account === undefined) return;
+          setPressed(linkId);
+          void connection.disconnect(account).then(reread);
         },
-    notice: connection.message,
+    notGivenUp:
+      pressed === null || connection.message === null
+        ? null
+        : { linkId: pressed, reason: connection.message },
   };
 }
 
@@ -332,8 +348,10 @@ function reachShown(
     readonly saving: GithubChosenReach | null;
   },
 ): GithubBotReach {
-  if (writes.adding && stored.kind === "removed") return { kind: "everywhere" };
-  return writes.saving ?? stored;
+  if (writes.saving !== null) return writes.saving;
+  return writes.adding && stored.kind === "removed"
+    ? { kind: "everywhere" }
+    : stored;
 }
 
 /** GitHub for a bot that isn't there: the press that adds it, or what came of one. */

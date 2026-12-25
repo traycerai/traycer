@@ -249,6 +249,12 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
     ] as const,
   updateChannel: channelWrites,
+  /** Everything that is written about one bot on GitHub. */
+  githubWrites: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.githubWrites",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
+    ] as const,
   githubReach: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
       "bot-connector-settings.githubReach",

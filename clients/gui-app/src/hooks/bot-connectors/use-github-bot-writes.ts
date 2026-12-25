@@ -32,6 +32,17 @@ function useCapture(bot: ConnectorBotKey): () => Pressed {
   return () => ({ client, viewer, bot });
 }
 
+/**
+ * What is written about a bot on GitHub goes out in the order of the presses,
+ * whichever they are, so the last press is the one that stands.
+ */
+function inPressOrder(
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+): { readonly id: string } {
+  return { id: botConnectorMutationKeys.githubWrites(viewer, bot).join(":") };
+}
+
 /** A write that was refused or lost its answer may still have been stored. */
 function reread({ client, viewer, bot }: Pressed): Promise<void> {
   return refreshBotConnectorReads(client, botConnectorReadsOf(viewer, bot));
@@ -53,22 +64,19 @@ export interface GithubReachWrite<Reach> {
   readonly reach: Reach;
 }
 
-/** Where the bot's name works. The latest press is the one that stands. */
+/** Where the bot's name works. Each write replaces the whole choice. */
 export function useGithubBotReachSave<Reach>(
   bot: ConnectorBotKey,
 ): UseMutationResult<void, Error, GithubReachWrite<Reach>> {
   const viewer = useBotConnectorViewer();
-  const key = botConnectorMutationKeys.githubReach(viewer, bot);
   return usePressCapturedMutation<
     void,
     Error,
     GithubReachWrite<Reach>,
     Pressed
   >(useCapture(bot), {
-    mutationKey: key,
-    // Each write replaces the whole choice, so an earlier one never lands
-    // after a later one.
-    scope: { id: key.join(":") },
+    mutationKey: botConnectorMutationKeys.githubReach(viewer, bot),
+    scope: inPressOrder(viewer, bot),
     mutationFn: async ({ write }, pressed) => {
       try {
         await sendBotConnectorRead(pressed.viewer, {
@@ -92,6 +100,7 @@ export function useGithubBotAdd(
   const viewer = useBotConnectorViewer();
   return usePressCapturedMutation<void, Error, void, Pressed>(useCapture(bot), {
     mutationKey: botConnectorMutationKeys.githubAdd(viewer, bot),
+    scope: inPressOrder(viewer, bot),
     mutationFn: async (_none, pressed) => {
       try {
         await addToGithub(pressed);
@@ -130,6 +139,7 @@ export function useGithubBotRemove(
   const viewer = useBotConnectorViewer();
   return usePressCapturedMutation<void, Error, void, Pressed>(useCapture(bot), {
     mutationKey: botConnectorMutationKeys.githubRemove(viewer, bot),
+    scope: inPressOrder(viewer, bot),
     mutationFn: async (_none, pressed) => {
       try {
         await sendBotConnectorRead(pressed.viewer, {
@@ -225,6 +235,7 @@ export function useGithubBotRename(bot: ConnectorBotKey): UseMutationResult<
   const viewer = useBotConnectorViewer();
   return usePressCapturedMutation(useCapture(bot), {
     mutationKey: botConnectorMutationKeys.githubRename(viewer, bot),
+    scope: inPressOrder(viewer, bot),
     mutationFn: async ({ name, targets }, pressed: Pressed) => {
       try {
         await sendNames(pressed, name, targets);

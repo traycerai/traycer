@@ -36,6 +36,12 @@ export interface GithubBotRowActs {
   readonly page: (linkId: string, url: string) => void;
 }
 
+/** Why the request for an account wasn't given up. */
+export interface GithubGiveUpFailure {
+  readonly linkId: string;
+  readonly reason: string;
+}
+
 /** GitHub's row with its one button: beside the line, on a phone under it. */
 export function GithubStatusRow(props: {
   readonly status: ServiceRowStatus;
@@ -82,35 +88,28 @@ export function GithubBotRow(props: {
   /** Its computer is gone: it can only be copied or removed. */
   readonly removalsOnly: boolean;
   readonly busy: boolean;
-  /** What went wrong with the last press. */
-  readonly notice: string | null;
+  readonly notGivenUp: GithubGiveUpFailure | null;
 }): ReactNode {
   const { view, addresses, acts, canEdit, canConnect, removalsOnly, busy } =
     props;
-  const stopped = view.kind === "stopped" ? view.stopped : null;
   const answers = view.kind !== "stopped" || view.answers;
-  const giveUp =
-    canConnect && !removalsOnly && !answers ? (stopped?.giveUp ?? null) : null;
+  const exit = canConnect && !removalsOnly ? rowExit(view) : null;
   return (
     <GithubStatusRow
       status={view.status}
       menu={answers ? props.menu : null}
-      notice={props.notice}
+      notice={reasonBeside(exit, props.notGivenUp)}
       button={
         !removalsOnly && (canConnect || view.kind === "unread") ? (
           <RowButton view={view} acts={acts} busy={busy} />
         ) : null
       }
     >
-      {stopped !== null && giveUp !== null ? (
+      {exit !== null ? (
         <GithubRowExit
-          label={
-            giveUp === "dismiss"
-              ? CONNECTOR_LIST_COPY.dismiss
-              : GITHUB_ACCOUNT_COPY.stopWaiting
-          }
+          label={exit.label}
           disabled={busy || acts.giveUp === null}
-          onPress={() => acts.giveUp?.(stopped.linkId)}
+          onPress={() => acts.giveUp?.(exit.linkId)}
         />
       ) : (
         <ServiceRowActions
@@ -125,6 +124,35 @@ export function GithubBotRow(props: {
       )}
     </GithubStatusRow>
   );
+}
+
+interface RowExit {
+  readonly linkId: string;
+  readonly label: string;
+}
+
+/** The ✕ of a row that only tells about a request, in place of its "⋯". */
+function rowExit(view: GithubDrawnRow): RowExit | null {
+  if (view.kind !== "stopped" || view.answers) return null;
+  const { linkId, giveUp } = view.stopped;
+  if (giveUp === null) return null;
+  return {
+    linkId,
+    label:
+      giveUp === "dismiss"
+        ? CONNECTOR_LIST_COPY.dismiss
+        : GITHUB_ACCOUNT_COPY.stopWaiting,
+  };
+}
+
+/** The reason stands only beside the ✕ that can be pressed again. */
+function reasonBeside(
+  exit: RowExit | null,
+  failure: GithubGiveUpFailure | null,
+): string | null {
+  return failure !== null && failure.linkId === exit?.linkId
+    ? failure.reason
+    : null;
 }
 
 function rowActions(

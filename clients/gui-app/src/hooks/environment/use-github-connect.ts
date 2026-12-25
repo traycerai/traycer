@@ -112,7 +112,8 @@ export interface GithubConnection {
   ) => void;
   readonly dismissConnect: (installationId: string) => void;
   readonly closeList: () => void;
-  readonly disconnect: (account: GithubConnectorAccount) => void;
+  /** Settles once what came of it is shown. */
+  readonly disconnect: (account: GithubConnectorAccount) => Promise<void>;
   /** Puts what became of a write where `message` is shown. Null clears it. */
   readonly say: (message: string | null) => void;
 }
@@ -336,7 +337,7 @@ export function useGithubConnect(
     if (started) dismissConnect(installationId);
   }
 
-  function disconnect(account: GithubConnectorAccount): void {
+  async function disconnect(account: GithubConnectorAccount): Promise<void> {
     if (
       waiting ||
       held.current !== null ||
@@ -352,7 +353,7 @@ export function useGithubConnect(
     });
     if (!read) {
       setNotice(COPY.changed);
-      void services.refetch();
+      await services.refetch();
       return;
     }
     const lifetime = captureConnectorServicesContinuation({
@@ -369,7 +370,7 @@ export function useGithubConnect(
     setNotice(null);
     if (attempt) dismissFailedReturn(attempt);
     setDisconnecting(account.linkId);
-    void runConnectorOperation(read.client, async () => {
+    await runConnectorOperation(read.client, async () => {
       if (!ownsView() || !read.current()) {
         if (ownsView()) setNotice(COPY.changed);
         return;

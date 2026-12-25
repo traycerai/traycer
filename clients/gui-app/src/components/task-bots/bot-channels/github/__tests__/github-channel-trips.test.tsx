@@ -16,9 +16,11 @@ import {
   ACME,
   ADDRESS,
   addPress,
+  descriptor,
   githubServer,
   holdingNotifications,
   installKeyOf,
+  OFF,
   onGithub,
   rowSaying,
   setupGithubWorld,
@@ -93,6 +95,56 @@ describe("the ✕ of a request that never connected", () => {
       "Couldn't disconnect. Try again.",
     );
     await rowSaying("Waiting for a GitHub owner");
+  });
+});
+
+describe("what the row reads after a press that didn't get through", () => {
+  const FAILED = "Couldn't disconnect. Try again.";
+
+  it.each([
+    { bot: "was removed", mentions: OFF, removed: true },
+    { bot: "is still there", mentions: [onGithub([ACME])], removed: false },
+  ])(
+    "drops why Stop waiting failed once the account works and the bot $bot",
+    async ({ mentions, removed }) => {
+      world.state.accounts = [WAITING];
+      world.state.disconnectFails = true;
+      const server = githubServer([], {});
+      const user = userEvent.setup();
+      world.mount(server, {});
+      const row = await rowSaying("Waiting for a GitHub owner");
+      // An owner approved it meanwhile.
+      world.state.accounts = [ACME];
+      server.state.descriptors = [descriptor([ACME])];
+      server.state.mentions = mentions;
+      const reads = opsOf(server, "mentions.list").length;
+
+      await user.click(
+        within(row).getByRole("button", { name: "Stop waiting" }),
+      );
+
+      // The settings are read once what came of the press is known.
+      await waitFor(() =>
+        expect(opsOf(server, "mentions.list").length).toBeGreaterThan(reads),
+      );
+      if (removed) await addPress();
+      else await rowSaying(ADDRESS);
+      expect(screen.queryByText(FAILED)).toBeNull();
+    },
+  );
+
+  it("reads the bot's settings again on Try again", async () => {
+    world.state.down = true;
+    const server = githubServer([ACME], {});
+    const user = userEvent.setup();
+    world.mount(server, {});
+    const row = await rowSaying("GitHub didn’t answer");
+    world.state.down = false;
+    server.state.mentions = OFF;
+
+    await user.click(within(row).getByRole("button", { name: "Try again" }));
+
+    await addPress();
   });
 });
 

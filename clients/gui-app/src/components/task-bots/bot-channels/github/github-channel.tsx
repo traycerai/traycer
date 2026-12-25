@@ -18,7 +18,12 @@ import {
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { ServiceRowButton } from "../service-row";
-import { GithubBotRow, GithubRowExit, GithubStatusRow } from "./github-bot-row";
+import {
+  GithubBotRow,
+  GithubRowExit,
+  GithubStatusRow,
+  type GithubGiveUpFailure,
+} from "./github-bot-row";
 import {
   githubBotAddresses,
   type GithubBotStanding,
@@ -68,8 +73,7 @@ export function GithubChannel(props: {
   readonly onPage: (linkId: string, url: string) => void;
   /** Null while something else of GitHub's is under way. */
   readonly onGiveUp: ((linkId: string) => void) | null;
-  /** Why the last request wasn't given up. */
-  readonly notice: string | null;
+  readonly notGivenUp: GithubGiveUpFailure | null;
 }): ReactNode {
   const { bot, standing, locked, canEdit, removalsOnly } = props;
   const [listening, setListening] = useState(false);
@@ -113,7 +117,7 @@ export function GithubChannel(props: {
         canConnect={props.canConnect}
         removalsOnly={removalsOnly}
         busy={removingNow || locked}
-        notice={props.notice}
+        notGivenUp={props.notGivenUp}
         acts={{
           copy,
           changeName:

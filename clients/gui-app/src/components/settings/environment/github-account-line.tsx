@@ -352,7 +352,7 @@ function SettledLine(
               nameId={nameId}
               disabled={connection.busy}
               removing={removing}
-              onPress={() => connection.disconnect(account)}
+              onPress={() => void connection.disconnect(account)}
             />
             <ConnectorMenu
               name={name}
@@ -488,7 +488,7 @@ function AccountWindows(
           onClose={onClose}
           onConfirm={() => {
             onClose();
-            connection.disconnect(pressed);
+            void connection.disconnect(pressed);
           }}
         />
       );
