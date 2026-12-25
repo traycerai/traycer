@@ -13,7 +13,7 @@ import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import type { ProjectedArtifactFile } from "@/lib/artifacts/projected-artifact-file";
 import type { SpriteSheetDraft } from "@/lib/task-bots/sprite-sheet-draft";
-import { reloadSpriteSheetImage } from "@/lib/task-bots/sprite-sheet-images";
+import { TASK_MOVING_REASON } from "@/lib/task-move/task-move-progress";
 import { useTaskSpriteSheetSource } from "./use-task-sprite-sheet-source";
 
 /** What a drafted sheet's menu offers, and the confirmation it asks through. */
@@ -67,30 +67,29 @@ export function useSpriteSheetDraftMenu(input: {
     return null;
   }
   const busy = addition.isPending;
+  const disabled = !canEdit || moving || busy;
   const run = (
     replace: boolean,
     useFor: SpriteSheetDraftAddition["useFor"],
   ): void => {
-    addition.mutate(
-      { environmentId, draft, file: input.file(), replace, useFor },
-      {
-        onSuccess: (saved) => {
-          // Marks drawing this sheet's old image, or none, read it again now.
-          if (saved) {
-            void reloadSpriteSheetImage(
-              environmentId,
-              draft.fileName,
-              readHosts,
-            );
-          }
-        },
-      },
-    );
+    if (disabled) return;
+    addition.mutate({
+      environmentId,
+      draft,
+      file: input.file(),
+      replace,
+      useFor,
+      readHosts,
+    });
   };
+  // The confirmation outlives the menu, so it holds to what the menu does now.
+  let replaceRefusal: string | null = null;
+  if (moving) replaceRefusal = TASK_MOVING_REASON;
+  else if (!canEdit) replaceRefusal = "";
   return {
     exists: list.data.sheets.some((sheet) => sheet.fileName === draft.fileName),
     canUse,
-    disabled: !canEdit || moving || busy,
+    disabled,
     busy,
     add: (useFor) => run(false, useFor),
     askReplace: () => setConfirming(true),
@@ -102,8 +101,8 @@ export function useSpriteSheetDraftMenu(input: {
         description="Bots using this sheet will show the new icons."
         cascadeSummary={null}
         actionLabel="Replace"
-        isPending={false}
-        blockedReason={null}
+        isPending={busy}
+        blockedReason={replaceRefusal}
         onConfirm={() => {
           setConfirming(false);
           run(true, null);

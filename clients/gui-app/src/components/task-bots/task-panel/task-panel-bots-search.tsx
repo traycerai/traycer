@@ -648,7 +648,7 @@ function OwnResultRow(
   return (
     <ResultRowView
       {...props}
-      lead={ownLead(subject, powers)}
+      lead={ownLead(subject, powers, props.epicId)}
       title={props.title}
       kindLabel={ownKindLabel(subject)}
       line={
@@ -670,13 +670,14 @@ function ownLead(
     { readonly kind: "bot" | "thread" | "agent" }
   >,
   powers: ChatPowers,
+  epicId: string,
 ): ReactNode {
   if (subject.kind === "bot") {
     return (
       <BotMascot
         chatId={subject.chat.id}
         appearance={subject.chat.appearance ?? null}
-        taskId={null}
+        taskId={epicId}
         size="sm"
       />
     );

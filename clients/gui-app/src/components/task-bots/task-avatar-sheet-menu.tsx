@@ -73,17 +73,17 @@ export function TaskAvatarSheetMenu(props: {
     return null;
   }
   const { sheets, defaults } = list.data;
-  const listed = (fileName: string | null | undefined): string | null =>
-    sheets.some((sheet) => sheet.fileName === fileName)
-      ? (fileName ?? null)
-      : null;
+  const listed = (fileName: string | null): string | null =>
+    sheets.some((sheet) => sheet.fileName === fileName) ? fileName : null;
   const environmentDefault = listed(defaults.environment);
   const busy = setDefault.isPending;
+  const stored = defaults.tasks[taskId] ?? null;
   return (
     <AvatarSheetEntry taskId={taskId} dropdown={props.dropdown} busy={busy}>
       <AvatarSheetChoices
         sheets={sheets}
-        chosen={listed(defaults.tasks[taskId]) ?? ENVIRONMENT_DEFAULT}
+        chosen={listed(stored) ?? ENVIRONMENT_DEFAULT}
+        stored={stored}
         environmentDefault={environmentDefault}
         disabled={!props.canEdit || moving || busy}
         dropdown={props.dropdown}
@@ -151,6 +151,11 @@ function AvatarSheetEntry(props: {
 function AvatarSheetChoices(props: {
   readonly sheets: readonly EnvironmentSpriteSheet[];
   readonly chosen: string;
+  /**
+   * The sheet saved for the task, listed or not; `null` when none is. One
+   * that is gone draws as "Same as other tasks", which then clears it.
+   */
+  readonly stored: string | null;
   /** The environment's own sheet, named beside "Same as other tasks". */
   readonly environmentDefault: string | null;
   readonly disabled: boolean;
@@ -158,6 +163,7 @@ function AvatarSheetChoices(props: {
   readonly onChoose: (fileName: string) => void;
 }): ReactNode {
   const { chosen, disabled, environmentDefault, onChoose } = props;
+  const saved = props.stored ?? ENVIRONMENT_DEFAULT;
   const RadioGroup = props.dropdown
     ? DropdownMenuRadioGroup
     : ContextMenuRadioGroup;
@@ -168,7 +174,7 @@ function AvatarSheetChoices(props: {
     <RadioGroup
       value={chosen}
       onValueChange={(fileName) => {
-        if (!disabled && fileName !== chosen) onChoose(fileName);
+        if (!disabled && fileName !== saved) onChoose(fileName);
       }}
     >
       <RadioItem value={ENVIRONMENT_DEFAULT} disabled={disabled}>

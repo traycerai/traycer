@@ -82,6 +82,8 @@ interface Mounted {
   /** Whether the list the menu drew from is marked to be read again. */
   readonly listIsStale: () => boolean;
   readonly saved: SetDefaultRequest[];
+  /** How many saves have been started, counted as a press starts one. */
+  readonly savesStarted: () => number;
 }
 
 let mounted: Mounted | null = null;
@@ -158,6 +160,7 @@ async function openMenu(defaults: Defaults): Promise<Mounted> {
         .findAll({ predicate: (query) => query.queryKey.includes(LIST) })
         .every((query) => query.state.isInvalidated),
     saved,
+    savesStarted: () => queryClient.getMutationCache().getAll().length,
   };
 }
 
@@ -222,5 +225,35 @@ describe("a task's avatar sheet for new bots", () => {
         { environmentId: ENVIRONMENT_ID, taskId: TASK_ID, fileName: CATS },
       ]),
     );
+  });
+
+  it("clears an entry naming a sheet that is gone when the default is picked", async () => {
+    mounted = await openMenu({
+      environment: null,
+      tasks: { [TASK_ID]: "gone.avatars-2x2.png" },
+    });
+    const held = mounted;
+
+    fireEvent.click(
+      screen.getByRole("menuitemradio", { name: "Same as other tasks" }),
+    );
+
+    expect(held.savesStarted()).toBe(1);
+    await waitFor(() =>
+      expect(held.saved).toEqual([
+        { environmentId: ENVIRONMENT_ID, taskId: TASK_ID, fileName: null },
+      ]),
+    );
+  });
+
+  it("saves nothing when the default is picked for a task with no entry", async () => {
+    mounted = await openMenu({ environment: null, tasks: {} });
+    const held = mounted;
+
+    fireEvent.click(
+      screen.getByRole("menuitemradio", { name: "Same as other tasks" }),
+    );
+
+    expect(held.savesStarted()).toBe(0);
   });
 });

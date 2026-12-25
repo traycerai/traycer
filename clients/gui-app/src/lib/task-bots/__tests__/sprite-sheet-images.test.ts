@@ -45,12 +45,20 @@ interface Computer {
 
 /** A computer of its own that gives `answer` to every sheet read. */
 function computerAnswering(answer: () => Promise<ReadAnswer>): Computer {
+  return computerNamed(mockRemoteHostEntry.hostId, answer);
+}
+
+/** {@link computerAnswering}, as the computer `hostId`. */
+function computerNamed(
+  hostId: string,
+  answer: () => Promise<ReadAnswer>,
+): Computer {
   const asked: ReadRequest[] = [];
+  const entry = { ...mockRemoteHostEntry, hostId };
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(new QueryClient()),
-    findHostById: (hostId) =>
-      hostId === mockRemoteHostEntry.hostId ? mockRemoteHostEntry : null,
+    findHostById: (wanted) => (wanted === hostId ? entry : null),
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => "sprite-sheet",
@@ -65,7 +73,7 @@ function computerAnswering(answer: () => Promise<ReadAnswer>): Computer {
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  return { client: spine.createRequester(mockRemoteHostEntry), asked };
+  return { client: spine.createRequester(entry), asked };
 }
 
 function sheetOf(text: string, sha256: string): ReadAnswer {
@@ -238,6 +246,77 @@ describe("a sheet kept on the device", () => {
 
     await reloadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
     expect(computer.asked).toHaveLength(2);
+    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)?.sha256).toBe(
+      "b".repeat(64),
+    );
+  });
+
+  it("asks again once another computer comes first, and then keeps that answer", async () => {
+    const fallback = computerNamed("fallback", () =>
+      Promise.resolve(sheetOf("fallback", "a".repeat(64))),
+    );
+    const own = computerNamed("own", () =>
+      Promise.resolve(sheetOf("own", "b".repeat(64))),
+    );
+    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [fallback.client]);
+
+    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [
+      own.client,
+      fallback.client,
+    ]);
+    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)?.sha256).toBe(
+      "b".repeat(64),
+    );
+
+    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [
+      own.client,
+      fallback.client,
+    ]);
+    expect(own.asked).toHaveLength(1);
+    expect(fallback.asked).toHaveLength(1);
+  });
+
+  it("forgets the copy once a computer says the sheet is gone, and keeps it while none answers", async () => {
+    let answer: ReadAnswer = sheetOf("first", "a".repeat(64));
+    const computer = computerAnswering(() => Promise.resolve(answer));
+    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
+
+    answer = { outcome: "not_served" };
+    await reloadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
+    // A restart: the copy is what is left to draw.
+    clearSpriteSheetImages();
+    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, []);
+    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)).not.toBeNull();
+
+    answer = { outcome: "not_found" };
+    await reloadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [computer.client]);
+    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)).toBeNull();
+    clearSpriteSheetImages();
+    await loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, []);
+    expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)).toBeNull();
+  });
+
+  it("asks once for callers naming the same computers, and other computers after it", async () => {
+    let release: (answer: ReadAnswer) => void = () => undefined;
+    const held = new Promise<ReadAnswer>((resolve) => {
+      release = resolve;
+    });
+    const own = computerNamed("own", () => held);
+    const other = computerNamed("other", () =>
+      Promise.resolve(sheetOf("other", "b".repeat(64))),
+    );
+
+    const loads = [
+      loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [own.client]),
+      loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [own.client]),
+      loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [own.client]),
+      loadSpriteSheetImage(ENVIRONMENT_ID, SHEET, [other.client]),
+    ];
+    release({ outcome: "not_served" });
+    await Promise.all(loads);
+
+    expect(own.asked).toHaveLength(1);
+    expect(other.asked).toHaveLength(1);
     expect(readSpriteSheetImage(ENVIRONMENT_ID, SHEET)?.sha256).toBe(
       "b".repeat(64),
     );

@@ -2,6 +2,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { EnvironmentSpriteSheetsReadResponse } from "@traycer/protocol/host/environment/sprite-sheets";
 import {
   readTranscriptImageBytes,
+  removeTranscriptImageBytes,
   writeTranscriptImageBytes,
 } from "@/lib/attachments/transcript-image-bytes-store";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -34,11 +35,19 @@ export interface SpriteSheetReadHost {
   readonly supported: boolean;
 }
 
+/** A question that is out, and the computers it went to, in order. */
+interface PendingCheck {
+  readonly done: Promise<void>;
+  readonly hostIds: readonly (string | null)[];
+}
+
 interface HeldSheet {
   image: SpriteSheetImage | null;
   restored: Promise<void> | null;
-  check: Promise<void> | null;
+  check: PendingCheck | null;
   checkedAt: number | null;
+  /** The computer asked first for the answer `checkedAt` times. */
+  checkedFirst: string | null;
 }
 
 const held = new Map<string, HeldSheet>();
@@ -58,6 +67,7 @@ function heldSheet(key: string): HeldSheet {
     restored: null,
     check: null,
     checkedAt: null,
+    checkedFirst: null,
   };
   held.set(key, created);
   return created;
@@ -147,6 +157,12 @@ export async function readSpriteSheetFromHosts(
   return { outcome: "not_served" };
 }
 
+/**
+ * An answer stands for {@link RECHECK_AFTER_MS} while the computer asked
+ * first is the one it was asked of: a sheet answered by a later computer is
+ * asked again once another comes first. A sheet no computer has is dropped
+ * from this device too; one that went unanswered keeps its copy.
+ */
 async function check(
   hosts: readonly HostClient<HostRpcRegistry>[],
   environmentId: string,
@@ -155,10 +171,12 @@ async function check(
   const key = keyOf(environmentId, fileName);
   const sheet = heldSheet(key);
   const started = generation;
+  const first = hosts.at(0)?.getActiveHostId() ?? null;
   await restore(key, sheet);
   if (started !== generation) return;
   if (
     sheet.checkedAt !== null &&
+    sheet.checkedFirst === first &&
     Date.now() - sheet.checkedAt < RECHECK_AFTER_MS
   ) {
     return;
@@ -166,8 +184,10 @@ async function check(
   const answer = await readSpriteSheetFromHosts(hosts, environmentId, fileName);
   if (started !== generation || answer.outcome === "not_served") return;
   sheet.checkedAt = Date.now();
+  sheet.checkedFirst = first;
   if (answer.outcome === "not_found") {
     if (sheet.image !== null) setImage(sheet, null);
+    await removeTranscriptImageBytes(key);
     return;
   }
   if (sheet.image?.sha256 === answer.sha256) return;
@@ -187,8 +207,9 @@ async function check(
 /**
  * Holds sheet `fileName` of `environmentId`: first the copy kept on this
  * device, then what `hosts` answer, which replaces the copy when it differs.
- * Every caller for one sheet shares one question; hosts named while one is
- * out are asked after it, if it went unanswered.
+ * Callers naming the same computers in the same order share one question;
+ * other computers named while one is out are asked after it, if it went
+ * unanswered.
  */
 export function loadSpriteSheetImage(
   environmentId: string,
@@ -198,16 +219,26 @@ export function loadSpriteSheetImage(
   const key = keyOf(environmentId, fileName);
   const sheet = heldSheet(key);
   if (hosts.length === 0) return restore(key, sheet);
-  if (sheet.check !== null) {
-    return sheet.check.then(() =>
-      loadSpriteSheetImage(environmentId, fileName, hosts),
-    );
+  const hostIds = hosts.map((host) => host.getActiveHostId());
+  const pending = sheet.check;
+  if (pending !== null) {
+    const sameHosts =
+      pending.hostIds.length === hostIds.length &&
+      pending.hostIds.every((hostId, index) => hostId === hostIds[index]);
+    return sameHosts
+      ? pending.done
+      : pending.done.then(() =>
+          loadSpriteSheetImage(environmentId, fileName, hosts),
+        );
   }
-  const running = check(hosts, environmentId, fileName).finally(() => {
-    if (sheet.check === running) sheet.check = null;
-  });
+  const running: PendingCheck = {
+    done: check(hosts, environmentId, fileName).finally(() => {
+      if (sheet.check === running) sheet.check = null;
+    }),
+    hostIds,
+  };
   sheet.check = running;
-  return running;
+  return running.done;
 }
 
 /**
@@ -221,7 +252,7 @@ export function reloadSpriteSheetImage(
   hosts: readonly HostClient<HostRpcRegistry>[],
 ): Promise<void> {
   const sheet = heldSheet(keyOf(environmentId, fileName));
-  return (sheet.check ?? Promise.resolve()).then(() => {
+  return (sheet.check?.done ?? Promise.resolve()).then(() => {
     sheet.checkedAt = null;
     return loadSpriteSheetImage(environmentId, fileName, hosts);
   });

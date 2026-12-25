@@ -45,19 +45,21 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 const LIST = "environment.configuration.spriteSheets.list";
 const REMOVE = "environment.configuration.spriteSheets.remove";
+const READ = "environment.configuration.spriteSheets.read";
 const ENVIRONMENT_ID = "env-1";
 const ROBOTS = "robots.avatars-4x2.png";
 const CATS = "cats.avatars-2x2.webp";
 
 type RemoveRequest = RequestOfMethod<HostRpcRegistry, typeof REMOVE>;
 type RemoveAnswer = ResponseOfMethod<HostRpcRegistry, typeof REMOVE>;
+type ReadRequest = RequestOfMethod<HostRpcRegistry, typeof READ>;
 
 const bound = vi.hoisted(
   (): {
     binding: RealSignInBinding["binding"] | null;
     source: TaskSpriteSheetSource | null;
     images: Map<string, LoadedSpriteSheet>;
-    readHosts: readonly never[];
+    readHosts: readonly HostClient<HostRpcRegistry>[];
   } => ({ binding: null, source: null, images: new Map(), readHosts: [] }),
 );
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
@@ -78,6 +80,8 @@ vi.mock("@/hooks/environment/use-sprite-sheet-read-hosts", () => ({
 interface Mounted {
   readonly signIn: RealSignInBinding;
   readonly removed: RemoveRequest[];
+  /** The sheets whose image was read from the computer again. */
+  readonly imagesRead: ReadRequest[];
   /** How many times the environment's sheets have been read. */
   readonly listReads: () => number;
 }
@@ -103,6 +107,7 @@ async function renderSection(options: {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const removed: RemoveRequest[] = [];
+  const imagesRead: ReadRequest[] = [];
   let listReads = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -124,6 +129,10 @@ async function renderSection(options: {
         removed.push(request);
         return Promise.resolve(options.answer);
       },
+      [READ]: (request) => {
+        imagesRead.push(request);
+        return Promise.resolve({ outcome: "not_found" });
+      },
     },
   });
   const spine = new HostClient<HostRpcRegistry>({
@@ -140,8 +149,10 @@ async function renderSection(options: {
     [LIST]: { major: 1, minor: 0 },
     [REMOVE]: { major: 1, minor: 0 },
   });
+  const client = spine.createRequester(mockRemoteHostEntry);
+  bound.readHosts = [client];
   bound.source = {
-    client: spine.createRequester(mockRemoteHostEntry),
+    client,
     hostId: mockRemoteHostEntry.hostId,
     environmentId: null,
     supported: false,
@@ -164,7 +175,7 @@ async function renderSection(options: {
   );
   render(<EnvironmentAvatarSheets />, { wrapper });
   await screen.findByRole("heading", { name: "Avatar sheets" });
-  return { signIn, removed, listReads: () => listReads };
+  return { signIn, removed, imagesRead, listReads: () => listReads };
 }
 
 const TWO_SHEETS = [
@@ -185,6 +196,7 @@ afterEach(() => {
   bound.binding = null;
   bound.source = null;
   bound.images.clear();
+  bound.readHosts = [];
   clearSpriteSheetImages();
   installTranscriptImageBytesBackend(null);
   useAuthStore.getState().setSignedOut();
@@ -261,6 +273,27 @@ describe("an environment's avatar sheets in settings", () => {
     await waitFor(() => expect(held.listReads()).toBe(2));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
+
+  it.each(["removed", "not_found"] as const)(
+    "reads the sheet's image again after a removal answered %s",
+    async (outcome) => {
+      mounted = await renderSection({
+        role: "editor",
+        sheets: TWO_SHEETS,
+        answer: { outcome },
+      });
+      const held = mounted;
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove cats" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+
+      await waitFor(() =>
+        expect(held.imagesRead).toEqual([
+          { environmentId: ENVIRONMENT_ID, fileName: CATS },
+        ]),
+      );
+    },
+  );
 
   it("says a removal the computer did not make", async () => {
     mounted = await renderSection({

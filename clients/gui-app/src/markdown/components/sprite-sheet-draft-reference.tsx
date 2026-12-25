@@ -34,10 +34,11 @@ export function SpriteSheetDraftReference(props: {
         <DropdownMenuTrigger asChild>
           <button
             type="button"
+            disabled={menu.busy}
             aria-label={`${action} avatar sheet ${draft.title}`}
             // An interactive control inside quotable prose, as the chip is.
             data-quote-exclude=""
-            className="mx-px inline-flex items-center gap-0.5 rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 align-baseline text-ui-sm font-medium text-foreground/90 transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+            className="mx-px inline-flex items-center gap-0.5 rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 align-baseline text-ui-sm font-medium text-foreground/90 transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none"
           >
             {action}
             {menu.busy ? (

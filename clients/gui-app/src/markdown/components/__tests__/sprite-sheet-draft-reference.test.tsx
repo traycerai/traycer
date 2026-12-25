@@ -6,9 +6,11 @@
 import { type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -27,6 +29,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
+import { useSpriteSheetDraftMenu } from "@/components/task-bots/use-sprite-sheet-draft-menu";
 import type { TaskSpriteSheetSource } from "@/components/task-bots/use-task-sprite-sheet-source";
 import {
   createRealSignInBinding,
@@ -42,10 +45,12 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { clearSpriteSheetImages } from "@/lib/task-bots/sprite-sheet-images";
 import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 
 const LIST = "environment.configuration.spriteSheets.list";
 const ADD = "environment.configuration.spriteSheets.add";
 const SET_DEFAULT = "environment.configuration.spriteSheets.setDefault";
+const READ = "environment.configuration.spriteSheets.read";
 const TASK_ID = "4f14b1e2-9c3a-4b7d-8e21-7a2c5d6f9b10";
 const OTHER_TASK_ID = "9b6f0c1d-2e3f-4a5b-8c7d-6e5f4a3b2c1d";
 const ENVIRONMENT_ID = "env-1";
@@ -57,15 +62,40 @@ const CONTENT = "sheet-bytes";
 type AddRequest = RequestOfMethod<HostRpcRegistry, typeof ADD>;
 type AddAnswer = ResponseOfMethod<HostRpcRegistry, typeof ADD>;
 type SetDefaultRequest = RequestOfMethod<HostRpcRegistry, typeof SET_DEFAULT>;
+type ReadRequest = RequestOfMethod<HostRpcRegistry, typeof READ>;
 
 const bound = vi.hoisted(
   (): {
     binding: RealSignInBinding["binding"] | null;
     source: TaskSpriteSheetSource | null;
     canEdit: boolean;
-    readHosts: readonly never[];
+    readHosts: readonly HostClient<HostRpcRegistry>[];
   } => ({ binding: null, source: null, canEdit: true, readHosts: [] }),
 );
+
+/**
+ * What the task's file holds at each read, by how many came before it, and
+ * what an addition waits for before the computer answers it.
+ */
+const pace: {
+  content: (earlierReads: number) => Promise<string>;
+  additionAnswered: Promise<void>;
+} = {
+  content: () => Promise.resolve(CONTENT),
+  additionAnswered: Promise.resolve(),
+};
+
+/** A promise and the call that resolves it. */
+function gate<T>(): {
+  readonly held: Promise<T>;
+  readonly release: (value: T) => void;
+} {
+  let release: (value: T) => void = () => undefined;
+  const held = new Promise<T>((resolve) => {
+    release = resolve;
+  });
+  return { held, release };
+}
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostBinding: () => bound.binding,
@@ -87,21 +117,23 @@ interface Mounted {
   readonly signIn: RealSignInBinding;
   readonly added: AddRequest[];
   readonly defaults: SetDefaultRequest[];
+  /** The sheets whose image was read from the task's computer. */
+  readonly imagesRead: ReadRequest[];
   /** The artifact paths whose file a press asked the task for. */
   readonly filesAsked: string[];
   /** How many times the environment's sheets have been read. */
   readonly listReads: () => number;
+  readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
 let mounted: Mounted | null = null;
 
 /**
- * `markdown` as a reply in task `TASK_ID`, whose environment holds the sheets
- * `held` and whose computer gives `answer` to an addition. The task shows a
- * file of `byteLength` bytes at every path asked.
+ * Task `TASK_ID`, whose environment holds the sheets `held` and whose
+ * computer gives `answer` to an addition. The task shows a file of
+ * `byteLength` bytes at every path asked.
  */
-async function renderReply(options: {
-  readonly markdown: string;
+async function mountTask(options: {
   readonly held: readonly string[];
   readonly answer: AddAnswer;
   readonly byteLength: number;
@@ -114,7 +146,9 @@ async function renderReply(options: {
   const added: AddRequest[] = [];
   const defaults: SetDefaultRequest[] = [];
   const filesAsked: string[] = [];
+  const imagesRead: ReadRequest[] = [];
   let listReads = 0;
+  let fileReads = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "sheet-draft",
@@ -133,9 +167,14 @@ async function renderReply(options: {
           defaults: { environment: null, tasks: {} },
         });
       },
-      [ADD]: (request) => {
+      [ADD]: async (request) => {
         added.push(request);
-        return Promise.resolve(options.answer);
+        await pace.additionAnswered;
+        return options.answer;
+      },
+      [READ]: (request) => {
+        imagesRead.push(request);
+        return Promise.resolve({ outcome: "not_found" });
       },
       [SET_DEFAULT]: (request) => {
         defaults.push(request);
@@ -158,15 +197,18 @@ async function renderReply(options: {
     [ADD]: { major: 1, minor: 0 },
     [SET_DEFAULT]: { major: 1, minor: 0 },
   });
+  const client = spine.createRequester(mockRemoteHostEntry);
+  bound.readHosts = [client];
   bound.source = {
-    client: spine.createRequester(mockRemoteHostEntry),
+    client,
     hostId: mockRemoteHostEntry.hostId,
     environmentId: ENVIRONMENT_ID,
     supported: true,
   };
   const file: ProjectedArtifactFile = {
     byteLength: options.byteLength,
-    read: () => Promise.resolve(new Blob([CONTENT], { type: "image/png" })),
+    read: async () =>
+      new Blob([await pace.content(fileReads++)], { type: "image/png" }),
   };
   const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>
@@ -187,6 +229,25 @@ async function renderReply(options: {
       </MarkdownLinkContext.Provider>
     </QueryClientProvider>
   );
+  return {
+    signIn,
+    added,
+    defaults,
+    imagesRead,
+    filesAsked,
+    listReads: () => listReads,
+    wrapper,
+  };
+}
+
+/** `markdown` as a reply in the task {@link mountTask} mounts. */
+async function renderReply(options: {
+  readonly markdown: string;
+  readonly held: readonly string[];
+  readonly answer: AddAnswer;
+  readonly byteLength: number;
+}): Promise<Mounted> {
+  const task = await mountTask(options);
   render(
     <AgentReferenceMarkdown
       isStreaming={false}
@@ -195,15 +256,9 @@ async function renderReply(options: {
       quotable={false}
       components={null}
     />,
-    { wrapper },
+    { wrapper: task.wrapper },
   );
-  return {
-    signIn,
-    added,
-    defaults,
-    filesAsked,
-    listReads: () => listReads,
-  };
+  return task;
 }
 
 /** The reply naming the drafted sheet in a link, with its menu open. */
@@ -250,6 +305,13 @@ afterEach(() => {
   bound.binding = null;
   bound.source = null;
   bound.canEdit = true;
+  bound.readHosts = [];
+  pace.content = () => Promise.resolve(CONTENT);
+  pace.additionAnswered = Promise.resolve();
+  useTaskMoveDialogStore.setState(
+    useTaskMoveDialogStore.getInitialState(),
+    true,
+  );
   clearSpriteSheetImages();
   installTranscriptImageBytesBackend(null);
   useAuthStore.getState().setSignedOut();
@@ -437,4 +499,152 @@ describe("a drafted sheet's menu", () => {
       ["Add and use for new bots in every task", "true"],
     ]);
   });
+
+  it("sends nothing for a person who cannot change the environment", async () => {
+    bound.canEdit = false;
+    mounted = await mountTask({
+      held: [],
+      answer: { outcome: "saved" },
+      byteLength: CONTENT.length,
+    });
+    const held = mounted;
+    let asked = 0;
+    const menu = renderHook(
+      () =>
+        useSpriteSheetDraftMenu({
+          taskId: TASK_ID,
+          draft: { fileName: CREW, title: "Space Crew" },
+          file: () => {
+            asked += 1;
+            return null;
+          },
+        }),
+      { wrapper: held.wrapper },
+    );
+    await waitFor(() => expect(menu.result.current?.disabled).toBe(true));
+
+    act(() => menu.result.current?.add(null));
+
+    // The file is asked for at a press that goes on to send.
+    expect(asked).toBe(0);
+  });
+
+  it("holds an open Replace confirmation back once the task starts moving", async () => {
+    mounted = await openCrewMenu({
+      held: [CREW],
+      answer: { outcome: "saved" },
+      byteLength: CONTENT.length,
+    });
+    const held = mounted;
+    choose("Replace the avatar sheet");
+    const dialog = await screen.findByRole("dialog");
+
+    act(() => {
+      useTaskMoveDialogStore.getState().setFrozenTask(TASK_ID, {
+        moveId: "move-1",
+        toName: "Another team",
+        line: "Moving",
+      });
+    });
+
+    expect(dialog.textContent).toContain("This task is moving");
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    expect(held.filesAsked).toEqual([]);
+  });
+
+  it("reads the saved sheet's image again after the reply is gone", async () => {
+    const answered = gate<void>();
+    pace.additionAnswered = answered.held;
+    mounted = await openCrewMenu({
+      held: [],
+      answer: { outcome: "saved" },
+      byteLength: CONTENT.length,
+    });
+    const held = mounted;
+    choose("Add as an avatar sheet");
+    await waitFor(() => expect(held.added).toHaveLength(1));
+
+    cleanup();
+    answered.release();
+
+    await waitFor(() =>
+      expect(held.imagesRead).toEqual([
+        { environmentId: ENVIRONMENT_ID, fileName: CREW },
+      ]),
+    );
+  });
+
+  it("reads a second replacement's file only once the first has reached the computer", async () => {
+    const first = gate<string>();
+    const sentAtEachRead: number[] = [];
+    mounted = await renderReply({
+      held: [CREW],
+      answer: { outcome: "saved" },
+      byteLength: CONTENT.length,
+      markdown: `A link: [the crew sheet](<${CREW_PATH}>)\n\nIn code: \`${CREW_PATH}\``,
+    });
+    const held = mounted;
+    pace.content = (earlierReads) => {
+      sentAtEachRead.push(held.added.length);
+      return earlierReads === 0 ? first.held : Promise.resolve("second");
+    };
+    const menus = await screen.findAllByRole("button", {
+      name: "Replace avatar sheet Space Crew",
+    });
+    for (const menu of menus) {
+      fireEvent.keyDown(menu, { key: "Enter" });
+      fireEvent.click(
+        await screen.findByRole("menuitem", {
+          name: "Replace the avatar sheet",
+        }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "Replace" }));
+    }
+
+    first.release("first");
+
+    await waitFor(() =>
+      expect(held.added.map((addition) => atob(addition.bytesBase64))).toEqual([
+        "first",
+        "second",
+      ]),
+    );
+    expect(sentAtEachRead).toEqual([0, 1]);
+  });
+
+  it.each([
+    ["the file is read", "Add as an avatar sheet"],
+    ["the sheet is saved", "Add and use for new bots in this task"],
+  ] as const)(
+    "sends nothing more once another account signs in while %s",
+    async (_step, choice) => {
+      const read = gate<string>();
+      const answered = gate<void>();
+      const savesFirst = choice !== "Add as an avatar sheet";
+      if (savesFirst) pace.additionAnswered = answered.held;
+      else pace.content = () => read.held;
+      mounted = await openCrewMenu({
+        held: [],
+        answer: { outcome: "saved" },
+        byteLength: CONTENT.length,
+      });
+      const held = mounted;
+      // Hidden from the tree while its own menu is open.
+      const menu = screen.getByRole("button", {
+        name: "Add avatar sheet Space Crew",
+        hidden: true,
+      });
+      choose(choice);
+      await waitFor(() => expect(menu).toHaveProperty("disabled", true));
+      if (savesFirst) await waitFor(() => expect(held.added).toHaveLength(1));
+
+      await held.signIn.switchTo("user-b");
+      read.release(CONTENT);
+      answered.release();
+
+      await waitFor(() => expect(menu).toHaveProperty("disabled", false));
+      expect(held.added).toHaveLength(savesFirst ? 1 : 0);
+      expect(held.defaults).toEqual([]);
+    },
+  );
 });

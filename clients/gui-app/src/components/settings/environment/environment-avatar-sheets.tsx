@@ -124,8 +124,12 @@ export function EnvironmentAvatarSheets(): ReactNode {
             {
               onSettled: () => setRemoving(null),
               onSuccess: (answer) => {
-                // Marks still drawing the sheet read that it is gone now.
-                if (answer.outcome === "removed") {
+                // Marks still drawing the sheet read that it is gone now,
+                // whoever removed it.
+                if (
+                  answer.outcome === "removed" ||
+                  answer.outcome === "not_found"
+                ) {
                   void reloadSpriteSheetImage(
                     environmentId,
                     fileName,
