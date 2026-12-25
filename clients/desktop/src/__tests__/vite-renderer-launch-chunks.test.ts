@@ -64,12 +64,19 @@ describe("desktop renderer launch chunks", () => {
   it("groups app startup dependencies and keeps sibling imports lazy", async () => {
     const entry = file("entry.ts");
     const preferences = file("preferences.ts");
-    // Use one real group root and one ordinary module. The two lazy
-    // features share different dependencies with the startup app.
+    // Use two real group roots and one ordinary module. The two lazy
+    // features share different dependencies with the startup app, which gets
+    // one of the roots only through the other.
     const sharedA = normalizePath(
       path.resolve(
         DESKTOP_ROOT,
         "../gui-app/src/components/chat/composer/chat-composer.tsx",
+      ),
+    );
+    const throughA = normalizePath(
+      path.resolve(
+        DESKTOP_ROOT,
+        "../gui-app/src/markdown/traycer-markdown.tsx",
       ),
     );
     const sharedB = file("shared-b.ts");
@@ -95,7 +102,11 @@ void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
       [preferences, 'Reflect.set(globalThis, "preference", "ready");'],
       [
         sharedA,
-        `import ${JSON.stringify(preferences)}; export const a = "a"; Reflect.set(globalThis, "sharedA", a);`,
+        `import ${JSON.stringify(preferences)}; import { through } from ${JSON.stringify(throughA)}; export const a = "a"; Reflect.set(globalThis, "sharedA", [a, through]);`,
+      ],
+      [
+        throughA,
+        'export const through = "through"; Reflect.set(globalThis, "throughA", through);',
       ],
       [
         sharedB,
@@ -222,9 +233,13 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
         (id) => inClosure(appClosure, id),
       ),
     ).toBe(false);
-    const startup = new Set([appChunk, chunkFor(sharedA), chunkFor(sharedB)]);
-    expect(startup.size).toBe(2);
-    expect(chunkFor(sharedA)).not.toBe(appChunk);
+    // What the start needs beyond the entry's own files, read from the build.
+    const startup = [...appClosure].filter((chunk) => !entryClosure.has(chunk));
+    expect(new Set(startup)).toEqual(
+      new Set([appChunk, chunkFor(sharedA), chunkFor(throughA)]),
+    );
+    expect(startup).toHaveLength(3);
+    expect(chunkFor(sharedB)).toBe(appChunk);
 
     const index = outputs.find((output) => output.fileName === "index.html");
     if (index?.type !== "asset") throw new Error("Missing renderer HTML");
@@ -233,15 +248,18 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
         /<link\b[^>]*rel="modulepreload"[^>]*href="\.\/([^"]+)"[^>]*>/g,
       ),
     ].map((match) => match[1]);
-    // The app first, then the pages a window can start on: each file once, and
-    // nothing that only another lazy feature needs.
+    // Every file the start needs first, then the pages a window can start on:
+    // each file once, and nothing that only another lazy feature needs.
     const pages = [TASK_PAGE, START_PAGE, START_PAGE_PROVIDER];
     expect(pages.filter((id) => !existsSync(id))).toEqual([]);
     expect(hints[0]).toBe(appChunk.fileName);
-    const linked = [RENDERER_APP, ...pages, pagePart].map(
-      (id) => chunkFor(id).fileName,
-    );
+    const app = startup.map((chunk) => chunk.fileName);
+    const linked = [
+      ...app,
+      ...[...pages, pagePart].map((id) => chunkFor(id).fileName),
+    ];
     expect(new Set(linked).size).toBe(linked.length);
+    expect(hints.slice(0, app.length).toSorted()).toEqual(app.toSorted());
     expect(hints.toSorted()).toEqual(linked.toSorted());
 
     const styles = outputs

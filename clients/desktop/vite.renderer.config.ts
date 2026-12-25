@@ -29,15 +29,12 @@ const rendererEnvPrefix = [
 
 type OutputBundle = Rolldown.OutputBundle;
 
-function chunkOf(
-  bundle: OutputBundle,
-  module: string,
-): Rolldown.OutputChunk | null {
+function chunkOf(bundle: OutputBundle, module: string): Rolldown.OutputChunk {
   for (const output of Object.values(bundle)) {
     if (output.type === "chunk" && output.moduleIds.includes(module))
       return output;
   }
-  return null;
+  throw new Error(`No renderer file holds ${module}, which the page preloads`);
 }
 
 /**
@@ -150,21 +147,27 @@ export default defineConfig((): UserConfig => {
           order: "post",
           handler(_html, { bundle }): HtmlTagDescriptor[] {
             if (bundle === undefined) return [];
-            const app = chunkOf(bundle, rendererApp);
-            if (app === null) return [];
-            // Fetch and parse alongside preference IPC. The dynamic import
-            // still evaluates the app only after the preference store opens.
-            // First in the list: the first picture waits for it.
-            const files = new Set([app.fileName]);
-            // The page in front is wanted as soon as its tab is drawn:
-            // fetched only then, it queues behind everything the starting
-            // window does. These files too run only when the app imports them.
-            const appFiles = staticFiles(bundle, app);
-            for (const module of firstPages) {
-              const page = chunkOf(bundle, module);
-              if (page === null) continue;
-              for (const fileName of staticFiles(bundle, page))
-                if (!appFiles.has(fileName)) files.add(fileName);
+            // The page has its own script and what that imports already.
+            const entry = Object.values(bundle).find(
+              (output) => output.type === "chunk" && output.isEntry,
+            );
+            const onPage =
+              entry?.type === "chunk"
+                ? staticFiles(bundle, entry)
+                : new Set<string>();
+            // Fetched and compiled alongside preference IPC, each file run only
+            // when it is imported. The app with all it imports comes first, as
+            // the first picture waits for it: a file missing here is asked for
+            // only once the preferences are open. Then the pages: fetched when
+            // its tab is drawn, the one in front would queue behind everything
+            // the starting window does.
+            const files = new Set<string>();
+            for (const module of [rendererApp, ...firstPages]) {
+              for (const fileName of staticFiles(
+                bundle,
+                chunkOf(bundle, module),
+              ))
+                if (!onPage.has(fileName)) files.add(fileName);
             }
             return [...files].map((fileName) => ({
               tag: "link",
