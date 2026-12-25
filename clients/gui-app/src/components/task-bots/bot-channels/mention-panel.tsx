@@ -17,7 +17,6 @@ import { ChannelSubmenu } from "./channel-submenu";
 import {
   PROJECT_OFF_NOTE,
   mentionAccount,
-  mentionCopy,
   mentionText,
   sameScope,
   takesMentions,
@@ -138,7 +137,7 @@ function MentionCopy(
       {failed || !text ? (
         <span className="min-w-0 text-ui-xs">Name unavailable</span>
       ) : (
-        <TypedText text={text} copy={mentionCopy(service.provider, text)} />
+        <TypedText text={text} />
       )}
       {workspace.workspaceKey && (name !== profile || failed) ? (
         <Button
@@ -415,7 +414,7 @@ export function MentionDetails(props: ServiceProps) {
   return (
     <>
       {[...texts].map((text) => (
-        <TypedText key={text} text={text} copy={mentionCopy(provider, text)} />
+        <TypedText key={text} text={text} />
       ))}
       {where === null || choice?.state !== "narrowed" ? null : (
         <>

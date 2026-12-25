@@ -23,9 +23,7 @@ import type {
 import {
   BOT,
   EDITABLE,
-  UNCONNECTED_GITHUB,
   buttonNamed,
-  chatMention,
   createServer,
   inputNamed,
   mount,
@@ -953,24 +951,6 @@ describe("reading Discord", () => {
     await user.click(buttonNamed("Retry"));
 
     await screen.findByText("@Triage Bot · Alpha");
-    expect(screen.queryByText("Couldn't load Discord.")).toBeNull();
-  });
-
-  it("draws the older Discord row on a server without the routes", async () => {
-    const server = createServer({
-      channels: [],
-      // The mentions are read only where a service takes them.
-      descriptors: [UNCONNECTED_GITHUB],
-      chatMentions: [chatMention("discord")],
-    });
-    mount(server, EDITABLE);
-
-    await screen.findByRole("switch", { name: "Discord" });
-    await waitFor(() =>
-      expect(opsOf(server, "discord.servers")).toHaveLength(1),
-    );
-    // Still there once the server has answered that it has no routes.
-    expect(screen.getByRole("switch", { name: "Discord" })).not.toBeNull();
     expect(screen.queryByText("Couldn't load Discord.")).toBeNull();
   });
 });

@@ -1163,23 +1163,23 @@ const EVERY_CHANNEL: BotChannel[] = [
     enabled: false,
   },
 ];
-const EVERY_CHAT_MENTION: ConnectorChatMention[] = (
-  ["discord", "teams"] as const
-).map((provider) => ({
-  provider,
-  installKey: `${provider}-1`,
-  state: "everywhere",
-  names: [
-    {
-      installKey: `${provider}-1`,
-      scopeKey: null,
-      mentionName: "Release helper",
-      workspaceKey: (provider === "discord" ? "d" : "e").repeat(64),
-      workspaceLabel: "Traycer",
-      followsDisplayName: true,
-    },
-  ],
-}));
+const EVERY_CHAT_MENTION: ConnectorChatMention[] = [
+  {
+    provider: "teams",
+    installKey: "teams-1",
+    state: "everywhere",
+    names: [
+      {
+        installKey: "teams-1",
+        scopeKey: null,
+        mentionName: "Release helper",
+        workspaceKey: "e".repeat(64),
+        workspaceLabel: "Traycer",
+        followsDisplayName: true,
+      },
+    ],
+  },
+];
 const EVERY_GITLAB_PROJECT: ConnectorGitlabConnected[] = [
   {
     installKey: GITLAB_INSTALL_KEY,
