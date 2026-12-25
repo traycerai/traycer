@@ -11,6 +11,7 @@
  * EXCLUSION_TAIL) is adapted from `chat-find-index-backed.test.tsx`; see that
  * file's header for its description.
  */
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
@@ -547,11 +548,8 @@ function mountRow(
   support: boolean | null,
 ): string {
   const [row] = buildChatFindRows([message], TILE_INSTANCE_ID, EMPTY_PROMOTED, {
-    hideReasoning: false,
+    ...PLAIN_FIND_RENDERING,
     queuePauseReasonProtocolSupported: support,
-    splitLongTurns: true,
-    drawnReplyQuote: null,
-    isBotConversationRow: () => false,
   });
   const element = document.createElement("div");
   element.dataset.messageId = message.id;
@@ -2536,13 +2534,7 @@ describe("chat find: census of text the host reads that the transcript does not 
       [SUBAGENT_NESTED_TOOL_MODEL],
       TILE_INSTANCE_ID,
       EMPTY_PROMOTED,
-      {
-        hideReasoning: false,
-        queuePauseReasonProtocolSupported: null,
-        splitLongTurns: true,
-        drawnReplyQuote: null,
-        isBotConversationRow: () => false,
-      },
+      PLAIN_FIND_RENDERING,
     ).flatMap((projectedRow) => projectedRow.units);
     expect(
       units.some((unit) =>
@@ -2565,13 +2557,7 @@ describe("chat find: census of text the host reads that the transcript does not 
         [row.hydratedModel],
         TILE_INSTANCE_ID,
         EMPTY_PROMOTED,
-        {
-          hideReasoning: false,
-          queuePauseReasonProtocolSupported: null,
-          splitLongTurns: true,
-          drawnReplyQuote: null,
-          isBotConversationRow: () => false,
-        },
+        PLAIN_FIND_RENDERING,
       ).flatMap((projectedRow) => projectedRow.units);
       const anyUnitMatches = hydratedUnits.some(
         (unit) => findTextMatches(unit.text, row.query, false).length > 0,
