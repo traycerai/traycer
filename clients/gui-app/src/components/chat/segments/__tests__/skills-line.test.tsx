@@ -303,8 +303,84 @@ describe("what a skills line says", () => {
 
     await waitFor(() =>
       expect(saidBy(region("line"))).toBe(
-        "Updated 1 skill, declined a change to 2",
+        "Updated 1 skill, declined changes to 2",
       ),
+    );
+  });
+
+  it("claims nothing of what the bot settled until History answers", async () => {
+    const shell = new SkillStoreShell();
+    settleInStore(shell, "notes", "declined");
+    const release = shell.hold("history");
+    // A decline of a skill that was never shared is stamped as a removal.
+    const declined = cardOf(
+      "traycer_reconcile_skill",
+      change({
+        skillId: "notes",
+        operation: "delete",
+        version: "notes-settled",
+      }),
+    );
+    mountInChat(
+      shell,
+      <>
+        {lineOf("alone", drawnTurn([declined]))}
+        {lineOf("with its proposal", drawnTurn([proposed, declined]))}
+      </>,
+    );
+    await waitFor(() => expect(shell.callsTo("history")).not.toHaveLength(0));
+
+    expect(saidBy(region("alone"))).toBe("Reviewed a change to notes");
+    expect(saidBy(region("with its proposal"))).toBe(
+      "Proposed a change to notes",
+    );
+
+    release();
+    await waitFor(() =>
+      expect(saidBy(region("alone"))).toBe("Declined a change to notes"),
+    );
+  });
+
+  it("reads History again for a later decision on a skill whose History it has read", async () => {
+    const shell = new SkillStoreShell();
+    settleInStore(shell, "notes", "accepted");
+    const harness = prepareHarness(shell);
+    const chat = (cards: readonly ToolSegment[]): ReactNode => (
+      <harness.Wrapper>{lineOf("line", drawnTurn(cards))}</harness.Wrapper>
+    );
+    const first = [proposed, settling("notes")];
+    const view = render(chat(first));
+    await waitFor(() => expect(shell.callsTo("history")).not.toHaveLength(0));
+    await waitFor(() => expect(saidBy(region("line"))).toBe("Updated notes"));
+
+    shell.histories.get("notes")?.push(
+      historyVersion({
+        version: "notes-proposed-2",
+        shared: false,
+        decided: "accepted",
+      }),
+      historyVersion({ version: "notes-settled-2", settled: SETTLED.accepted }),
+    );
+    view.rerender(
+      chat([
+        ...first,
+        cardOf(
+          "traycer_save_skill",
+          change({
+            skillId: "notes",
+            version: "notes-proposed-2",
+            waiting: true,
+          }),
+        ),
+        cardOf(
+          "traycer_reconcile_skill",
+          change({ skillId: "notes", version: "notes-settled-2" }),
+        ),
+      ]),
+    );
+
+    await waitFor(() =>
+      expect(saidBy(region("line"))).toBe("Updated notes 2 times"),
     );
   });
 
