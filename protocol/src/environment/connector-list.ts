@@ -55,6 +55,16 @@ export const CONNECTOR_LIST_COPY = {
   addAsCustom: (text: string) => `Add “${text}” as custom`,
   more: (name: string) => `More for ${name}`,
   connected: (place: string | null) => withPlace("Connected", place),
+  /** The bots in Jira under their own names. */
+  jiraConnected: (siteUrls: readonly string[], bots: number) =>
+    withPlace(
+      withPlace(
+        "Jira connected",
+        siteUrls.map(jiraSiteName).join(", ") || null,
+      ),
+      bots === 1 ? "1 bot" : `${bots} bots`,
+    ),
+  openJira: "Open Jira",
   notConnected: "Not connected",
   notLoggedIn: (address: string) => `Not logged in · ${address}`,
   off: (address: string | null) => withPlace("Off", address),
@@ -101,6 +111,11 @@ export const CONNECTOR_LIST_COPY = {
 
 function withPlace(line: string, place: string | null): string {
   return place === null ? line : `${line} · ${place}`;
+}
+
+/** A Jira site as people know it: "acme" of acme.atlassian.net. */
+export function jiraSiteName(siteUrl: string): string {
+  return new URL(siteUrl).hostname.replace(/\.atlassian\.net$/, "");
 }
 
 /** A catalogue name as a tile splits it: "Atlassian" and "Jira, Confluence". */

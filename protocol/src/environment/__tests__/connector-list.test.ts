@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   connectorAddress,
   connectorFailureLine,
+  jiraSiteName,
   shownCommandLine,
   type ConnectorFailure,
   type ConnectorFailureLine,
@@ -550,5 +551,15 @@ describe("connectorAddress", () => {
 
   it("is empty for a server with no address", () => {
     expect(http(null)).toBe("");
+  });
+});
+
+describe("jiraSiteName", () => {
+  it.each([
+    ["https://acme.atlassian.net", "acme"],
+    ["https://jira.acme.example", "jira.acme.example"],
+    ["https://atlassian.net.acme.example", "atlassian.net.acme.example"],
+  ])("names the site at %s as %s", (siteUrl, name) => {
+    expect(jiraSiteName(siteUrl)).toBe(name);
   });
 });
