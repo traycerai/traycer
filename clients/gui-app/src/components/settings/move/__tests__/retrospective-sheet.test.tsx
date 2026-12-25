@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -320,14 +321,25 @@ describe("RetrospectiveSheet", () => {
     });
     renderSharing(SHARED_BY_PAGE);
 
-    for (const label of ["1 secret", "1 setup script"]) {
-      expect(screen.getByText(label)).toBeTruthy();
-      expect(screen.queryByRole("button", { name: label })).toBeNull();
+    for (const label of ["1 secret", "1 setup script", "1 MCP server"]) {
+      fireEvent.click(screen.getByText(label));
     }
-    fireEvent.click(screen.getByRole("button", { name: "1 MCP server" }));
 
     expect(navigateMock.mock.calls).toEqual([["providers"]]);
     expect(useProvidersFocusStore.getState().focusTab).toBe("mcp");
+  });
+
+  it("shows a plain group's names to the keyboard under a Local pick", async () => {
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "host-old", hostName: "Old laptop" },
+    });
+    renderSharing(SHARED_BY_PAGE);
+
+    act(() => screen.getByText("1 secret").focus());
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "NOTIFICATION_SMTP_PASSWORD",
+    );
   });
 
   it("opens the Connectors and setup script pages under a Personal pick", () => {

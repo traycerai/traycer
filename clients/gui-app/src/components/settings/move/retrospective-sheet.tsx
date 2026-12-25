@@ -287,7 +287,14 @@ function SharedInUseLink(props: {
           {label}
         </Button>
       ) : (
-        <span data-testid={`retrospective-item-${props.item.id}`}>{label}</span>
+        // A button with no action: a keyboard reaches the names in the tooltip.
+        <button
+          type="button"
+          data-testid={`retrospective-item-${props.item.id}`}
+          className="cursor-default rounded-sm bg-transparent text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          {label}
+        </button>
       )}
     </TooltipWrapper>
   );
