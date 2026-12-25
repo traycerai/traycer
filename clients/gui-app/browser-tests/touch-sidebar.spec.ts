@@ -120,7 +120,6 @@ test("an iPad on its side starts with the sidebar open and keeps the choice to h
 for (const { name, shell, viewport } of [
   { name: "ipad-upright", shell: "touch", viewport: IPAD_PORTRAIT },
   { name: "iphone-side", shell: "touch", viewport: PHONE_LANDSCAPE },
-  { name: "duo", shell: "duo", viewport: DUO_LANDSCAPE },
 ] as const) {
   test(`${name} starts with the sidebar hidden and the three buttons stay put as it opens`, async ({
     page,
@@ -142,6 +141,59 @@ for (const { name, shell, viewport } of [
     await expect(strip(page)).not.toBeInViewport();
   });
 }
+
+test("the open Duo keeps the bell on its rail, and the other two together, as the sidebar opens", async ({
+  page,
+}, testInfo) => {
+  await open(page, "duo", DUO_LANDSCAPE);
+  const rail = page.locator("[data-mobile-status-rail]");
+  const pair = async (toggle: string) => {
+    const places = await trio(page, [
+      toggle,
+      "history-button",
+      "notifications-bell",
+    ]);
+    return { leading: places.slice(0, 2), bell: places[2] };
+  };
+  const hidden = await pair("mobile-sidebar-button");
+  expectTogether(hidden.leading);
+  await expect(rail.getByRole("button").first()).toHaveAttribute(
+    "data-testid",
+    "notifications-bell",
+  );
+  expect(hidden.bell[0]).toBeGreaterThanOrEqual(868);
+  expect(hidden.bell[1]).toBeGreaterThanOrEqual(108);
+  expect(hidden.bell[2]).toBe(44);
+  await page.screenshot({ path: testInfo.outputPath("duo-hidden.png") });
+
+  await showButton(page).tap();
+  await expect(hideButton(page)).toBeInViewport();
+  expect(await pair("side-tab-strip-collapse")).toEqual(hidden);
+
+  await page.evaluate(notificationSeedRows);
+  await bell(page).tap();
+  const center = page.getByTestId("notifications-popover");
+  await expect(center).toBeInViewport({ ratio: 1 });
+  const box = await center.boundingBox();
+  if (box === null) throw new Error("the center has no box");
+  // Beside the bell, toward the content, not under it down the rail.
+  expect(box.x + box.width).toBeLessThanOrEqual(hidden.bell[0]);
+  await page.screenshot({ path: testInfo.outputPath("duo-center.png") });
+  await page.touchscreen.tap(700, 600);
+  await expect(center).toBeHidden();
+
+  // Upright, the clock is in a bar at the top: no rail, so the bell is back
+  // between the sidebar's button and History.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty(
+      "--safe-area-inset-right",
+      "0px",
+    );
+  });
+  await page.setViewportSize({ width: 669, height: 952 });
+  await expect(rail).toHaveCount(0);
+  expectTogether(await trio(page, SIDEBAR_TRIO));
+});
 
 test("the hidden sidebar's bell opens the center under itself", async ({
   page,
