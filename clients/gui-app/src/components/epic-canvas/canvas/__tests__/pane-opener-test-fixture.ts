@@ -93,6 +93,7 @@ function chatRow(
     openerChatRow: {
       kind: meta.kind,
       chatId: id,
+      taskId: null,
       appearance: null,
       ownerLabel: null,
       archived: meta.archived,

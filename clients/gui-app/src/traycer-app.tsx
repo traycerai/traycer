@@ -55,6 +55,7 @@ import { LandingTerminalTombstoneRecoveryBridge } from "@/providers/landing-term
 import { EpicTabExistenceReconciler } from "@/providers/epic-tab-existence-reconciler";
 import { PoolSessionMount } from "@/providers/pool-session-mount";
 import { ChatServingWitnessProvider } from "@/providers/chat-serving-witness-provider";
+import { CloudDraftChangesMount } from "@/providers/cloud-draft-changes-mount";
 import { EnvironmentArmScopeMount } from "@/providers/environment-arm-scope-mount";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
@@ -369,6 +370,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                   <HostStreamProvider>
                     <ProfileUsageRetirementsMount />
                     <PoolDraftsIngestMount />
+                    <CloudDraftChangesMount />
                     <HostScopeReady scope="default-host">
                       <WorktreeChangedStreamMount />
                       <ProvidersChangedDefaultHostMount />

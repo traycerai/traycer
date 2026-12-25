@@ -33,6 +33,7 @@ import type {
 import { landingPlacementHostId } from "@/lib/drafts/draft-local-edits";
 import { deliverStartPageOpening } from "@/lib/sandboxes/start-page-opening";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { readStartPageOpening } from "@/stores/sandboxes/opening-send-store";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
@@ -206,9 +207,16 @@ function disabledSignIn(): ProviderCliState["profiles"][number] {
 
 describe("a draft of a computer that is off, sent to a new sandbox", () => {
   it("is sent once the sandbox is ready, and the typed text reaches the new chat", async () => {
-    const page = await mountStartPage(WITH_DRAFT_MIRROR);
+    const page = await mountStartPage({
+      ...WITH_DRAFT_MIRROR,
+      accountChosen: false,
+    });
     adoptOnComputerThatIsOff();
     await pressSend();
+    // Sent with no chosen account: what is typed next is kept under that.
+    expect(readStartPageOpening(DRAFT_ID)).toMatchObject({
+      accountFollowsDefault: true,
+    });
     typeInto(editableIn(chat()), TYPED);
 
     await act(() => page.sandboxReady());

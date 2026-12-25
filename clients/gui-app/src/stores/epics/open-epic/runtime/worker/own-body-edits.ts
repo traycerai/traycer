@@ -24,16 +24,25 @@ export type OwnEditPlacement =
       /** The document took the edit exactly as it was typed. */
       readonly kind: "native";
       readonly placedIn: string;
+      readonly earlier?: true;
     }
   | {
       readonly kind: "translated";
       readonly placedIn: string;
       readonly update: Uint8Array;
+      readonly earlier?: true;
     }
   | {
       /** The words were there already. Whose they are is not known. */
       readonly kind: "recognised";
       readonly placedIn: string;
+      readonly earlier?: true;
+    }
+  | {
+      /** An earlier run noted it may place other bytes in this document. */
+      readonly kind: "announced";
+      readonly placedIn: string;
+      readonly earlier?: true;
     };
 
 export interface OwnEditId {
@@ -48,6 +57,8 @@ interface OwnEdit {
   readonly typed: Uint8Array | null;
   /** As the edit's source has it. */
   readonly restored: true | undefined;
+  /** Whether this run noted the edit via `typed` or `place`. */
+  readonly noted: boolean;
   readonly placements: readonly OwnEditPlacement[];
 }
 
@@ -75,11 +86,67 @@ function editKey({ binding, docGuid, sequence }: OwnEditId): string {
   return JSON.stringify([binding, docGuid, sequence]);
 }
 
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+  return (
+    left === right ||
+    (left.length === right.length &&
+      left.every((byte, index) => byte === right[index]))
+  );
+}
+
+function samePlacement(
+  left: OwnEditPlacement,
+  right: OwnEditPlacement,
+): boolean {
+  if (left.kind !== right.kind || left.placedIn !== right.placedIn)
+    return false;
+  if (left.kind === "translated" && right.kind === "translated")
+    return sameBytes(left.update, right.update);
+  return true;
+}
+
+function dedupeEarlier(
+  existingEarlier: readonly OwnEditPlacement[],
+  earlier: readonly OwnEditPlacement[],
+): OwnEditPlacement[] {
+  const added: OwnEditPlacement[] = [];
+  for (const raw of earlier) {
+    const entry: OwnEditPlacement = { ...raw, earlier: true };
+    if (
+      existingEarlier.some((have) => samePlacement(have, entry)) ||
+      added.some((have) => samePlacement(have, entry))
+    )
+      continue;
+    added.push(entry);
+  }
+  return added;
+}
+
 function deletedLength({ deletes }: BodyBatchProof): number {
   let length = 0;
   for (const ranges of deletes.clients.values())
     for (const { len } of ranges) length += len;
   return length;
+}
+
+/** Deletions of anything but the edit's own letters. */
+function olderDeleted(edit: BodyBatchProof): number {
+  let own = 0;
+  for (const [client, typed] of edit.structs)
+    for (const { len } of intersectRanges(
+      typed.map(({ clock, end }) => ({ clock, len: end - clock })),
+      edit.deletes.clients.get(client) ?? [],
+    ))
+      own += len;
+  return deletedLength(edit) - own;
+}
+
+/** How much of what the edit typed is still there after it. */
+function left(edit: BodyBatchProof): number {
+  let typed = 0;
+  for (const ranges of edit.structs.values())
+    for (const { clock, end } of ranges) typed += end - clock;
+  return typed - (deletedLength(edit) - olderDeleted(edit));
 }
 
 /**
@@ -168,11 +235,14 @@ function takenBack(
 /** Whether nothing of an edit is left once `leftOut` is. */
 function leavesNothing(
   { typed, placements }: OwnEdit,
-  { deletes }: BodyBatchProof,
+  { structs, deletes }: BodyBatchProof,
   leftOut: readonly ClockRange[],
 ): boolean {
-  if (typed === null || leftOut.length === 0 || deletes.clients.size > 0)
-    return false;
+  if (typed === null || leftOut.length === 0) return false;
+  const leftOutDs: DeletedRanges = {
+    clients: new Map([...structs.keys()].map((client) => [client, leftOut])),
+  };
+  if (!containsDeleteRanges(leftOutDs, deletes)) return false;
   const { text, others } = broughtIn(typed, leftOut);
   return (
     text === "" &&
@@ -206,8 +276,13 @@ function copiesOf(
   const copies: OwnEditCopy[] = [{ ...asTyped, docGuid }];
   for (const placedIn of new Set(placements.map((entry) => entry.placedIn))) {
     const here = placements.filter((entry) => entry.placedIn === placedIn);
-    if (here.some(({ kind }) => kind === "recognised")) continue;
-    const written = here.flatMap((entry) =>
+    const concrete = here.filter(({ kind }) => kind !== "announced");
+    if (
+      concrete.length === 0 ||
+      concrete.some(({ kind }) => kind === "recognised")
+    )
+      continue;
+    const written = concrete.flatMap((entry) =>
       entry.kind === "translated" ? [entry.update] : [],
     );
     if (written.length === 0) {
@@ -222,7 +297,10 @@ function copiesOf(
       docGuid: placedIn,
       update,
       proof: placed,
-      sameDeletions: deletedLength(placed) === deletedLength(proof),
+      sameDeletions:
+        deletedLength(placed) === deletedLength(proof) ||
+        (olderDeleted(placed) === olderDeleted(proof) &&
+          left(placed) === left(proof)),
       leftOut,
     });
   }
@@ -352,6 +430,30 @@ function sessionSnapshot(
     : null;
 }
 
+/** `gone` without the letters a record reaches; null where none is left. */
+function beyondRecords(
+  gone: OwnEditCopy,
+  records: readonly Y.Snapshot[],
+): OwnEditCopy | null {
+  const structs = new Map<number, OwnedRange[]>();
+  const deletes = Y.createDeleteSet();
+  for (const [client, ranges] of gone.proof.structs) {
+    const saved = Math.max(0, ...records.map(({ sv }) => sv.get(client) ?? 0));
+    const beyond = ranges.flatMap(({ clock, end }) =>
+      end > saved ? [{ clock: Math.max(clock, saved), end }] : [],
+    );
+    if (beyond.length === 0) continue;
+    structs.set(client, beyond);
+    deletes.clients.set(
+      client,
+      beyond.map(({ clock, end }) => ({ clock, len: end - clock })),
+    );
+  }
+  return structs.size === 0
+    ? null
+    : { ...gone, proof: { structs, deletes: Y.mergeDeleteSets([deletes]) } };
+}
+
 /**
  * Every edit this window typed and placed again in one artifact, for as long
  * as the task is open: the server that takes over next is told of the edits
@@ -360,17 +462,115 @@ function sessionSnapshot(
 export class OwnBodyEdits {
   private readonly edits = new Map<string, OwnEdit>();
   private readonly refused = new WeakSet<OwnEditPlacement>();
+  private readonly gone = new Map<string, OwnEditCopy>();
+
+  /**
+   * Notes letters this window typed and deleted again in `docGuid` when both
+   * edits were retired by chain position alone, so the statement bridges the
+   * gap without re-placing cancelled text.
+   */
+  noteGone(docGuid: string, updates: readonly Uint8Array[]): void {
+    const proofs = updates.map(readBodyBatchProof);
+    const deleted = Y.mergeDeleteSets(proofs.map(({ deletes }) => deletes));
+    const typed = new Map<number, ClockRange[]>();
+    for (const { structs } of proofs) {
+      // An edit is typed under one Yjs client. Bytes of several are not one edit.
+      if (structs.size > 1) continue;
+      for (const [client, ranges] of structs) {
+        const known = typed.get(client) ?? [];
+        for (const { clock, end } of ranges)
+          known.push({ clock, len: end - clock });
+        typed.set(client, known);
+      }
+    }
+    const both = Y.createDeleteSet();
+    for (const [client, ranges] of typed) {
+      const gone = intersectRanges(
+        ranges.toSorted((left, right) => left.clock - right.clock),
+        deleted.clients.get(client) ?? [],
+      );
+      if (gone.length > 0) both.clients.set(client, gone);
+    }
+    if (both.clients.size === 0) return;
+    const known = this.gone.get(docGuid)?.proof.deletes;
+    const deletes = Y.mergeDeleteSets(
+      known === undefined ? [both] : [known, both],
+    );
+    const structs = new Map(
+      [...deletes.clients].map(([client, ranges]) => [
+        client,
+        ranges.map(({ clock, len }) => ({ clock, end: clock + len })),
+      ]),
+    );
+    this.gone.set(docGuid, {
+      docGuid,
+      update: new Uint8Array(),
+      proof: { structs, deletes },
+      sameDeletions: true,
+      leftOut: [],
+    });
+  }
 
   typed(id: OwnEditId, update: Uint8Array, restored: true | undefined): void {
     const key = editKey(id);
     const known = this.edits.get(key);
-    if (known === undefined || known.typed === null)
+    if (known === undefined || known.typed === null) {
       this.edits.set(key, {
         docGuid: id.docGuid,
         typed: update,
-        restored,
+        restored:
+          known?.restored === true || restored === true ? true : undefined,
+        noted: true,
         placements: known?.placements ?? [],
       });
+    } else if (!known.noted) {
+      // Only an earlier run's journal has named this edit so far: the bytes
+      // this run types stand, as they do without that note.
+      this.edits.set(key, {
+        ...known,
+        typed: update,
+        restored:
+          known.restored === true || restored === true ? true : undefined,
+        noted: true,
+      });
+    }
+  }
+
+  /**
+   * Notes the places an earlier run of the app wrote to the device journal.
+   * Idempotent by value so existing placement identities (and their refused
+   * marks) are preserved; earlier entries stay ahead of this run's placements.
+   */
+  noteEarlier(
+    id: OwnEditId,
+    update: Uint8Array,
+    restored: true | undefined,
+    earlier: readonly OwnEditPlacement[],
+  ): void {
+    if (earlier.length === 0) return;
+    const key = editKey(id);
+    const known = this.edits.get(key);
+    const existing = known?.placements ?? [];
+    const existingEarlier = existing.filter((entry) => entry.earlier === true);
+    const added = dedupeEarlier(existingEarlier, earlier);
+    const nextRestored =
+      known?.restored === true || restored === true ? true : undefined;
+    const nextTyped = known?.typed ?? update;
+    if (
+      known !== undefined &&
+      added.length === 0 &&
+      known.typed === nextTyped &&
+      known.restored === nextRestored
+    )
+      return;
+    const thisRun = existing.filter((entry) => entry.earlier !== true);
+    this.edits.set(key, {
+      docGuid: id.docGuid,
+      typed: nextTyped,
+      restored: nextRestored,
+      noted: known?.noted ?? false,
+      placements: [...existingEarlier, ...added, ...thisRun],
+    });
   }
 
   read(id: OwnEditId): Pick<OwnEdit, "typed" | "restored"> | undefined {
@@ -384,6 +584,7 @@ export class OwnBodyEdits {
       docGuid: id.docGuid,
       typed: known?.typed ?? null,
       restored: known?.restored,
+      noted: true,
       placements: [...(known?.placements ?? []), placement],
     });
   }
@@ -398,13 +599,152 @@ export class OwnBodyEdits {
         if (placement.placedIn === docGuid) this.refused.add(placement);
   }
 
-  /** The documents these edits were typed or placed in, the oldest first. */
+  /**
+   * Whether a server shows all of an edit where it was placed in a later
+   * document. Only for the edit exactly as it was typed, and only where the
+   * placing wrote all of it and deleted as much.
+   */
+  arrivedAsPlaced(
+    id: OwnEditId,
+    typed: Uint8Array,
+    arrived: Pick<ArrivedEdits, "has">,
+  ): boolean {
+    const edit = this.edits.get(editKey(id));
+    if (edit === undefined) return false;
+    const rawTyped = edit.typed;
+    if (rawTyped === null || !sameBytes(rawTyped, typed)) return false;
+    const typedProof = readBodyBatchProof(rawTyped);
+    // An edit is typed under one Yjs client. Bytes of several are not one edit.
+    if (typedProof.structs.size > 1) return false;
+    const typedDeletes = deletedLength(typedProof);
+    const isArrivedCopy = (placedIn: string, update: Uint8Array): boolean => {
+      if (!writesAllOf(update, rawTyped, [])) return false;
+      const proof = readBodyBatchProof(update);
+      return (
+        deletedLength(proof) === typedDeletes &&
+        addsAnything(proof) &&
+        arrived.has(placedIn, proof, () => update)
+      );
+    };
+    for (const placedIn of new Set(
+      edit.placements.map((entry) => entry.placedIn),
+    )) {
+      const concrete = edit.placements.filter(
+        (entry) => entry.placedIn === placedIn && entry.kind !== "announced",
+      );
+      if (
+        concrete.length === 0 ||
+        concrete.some(({ kind }) => kind === "recognised")
+      )
+        continue;
+      // Check each individual concrete placement first so a refused or stale
+      // earlier update in the same document cannot poison a valid one.
+      for (const entry of concrete) {
+        if (entry.kind === "native") {
+          if (
+            addsAnything(typedProof) &&
+            arrived.has(placedIn, typedProof, () => rawTyped)
+          )
+            return true;
+        } else if (entry.kind === "translated") {
+          if (isArrivedCopy(placedIn, entry.update)) return true;
+        }
+      }
+      // Split-interval fallback: keep only translated parts that individually
+      // arrived in `placedIn` before merging them.
+      const arrivedParts = concrete.flatMap((entry) => {
+        if (entry.kind !== "translated") return [];
+        const proof = readBodyBatchProof(entry.update);
+        return addsAnything(proof) &&
+          arrived.has(placedIn, proof, () => entry.update)
+          ? [entry.update]
+          : [];
+      });
+      if (arrivedParts.length > 1) {
+        const merged = Y.mergeUpdates(arrivedParts);
+        if (isArrivedCopy(placedIn, merged)) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Pass 1 of `holdPlaced`: registers held deletions from all surviving placements. */
+  holdPlacedHolds(arrived: Pick<ArrivedEdits, "hold">): void {
+    for (const { typed, placements } of this.edits.values()) {
+      for (const placement of placements) {
+        if (placement.kind === "recognised") continue;
+        if (placement.kind === "translated") {
+          const { update } = placement;
+          arrived.hold({ sourceDocGuid: placement.placedIn }, () =>
+            readBodyBatchProof(update),
+          );
+        } else if (typed !== null) {
+          arrived.hold({ sourceDocGuid: placement.placedIn }, () =>
+            readBodyBatchProof(typed),
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Pass 2 of `holdPlaced`: asks of each edit an earlier run noted places
+   * for what `OwedBodyWork` asks while it follows the edit, so the answer is
+   * the same once that work is dropped. An `announced` place can show the
+   * typed bytes; it can never show that nothing arrived.
+   */
+  settleEarlier(
+    arrived: Pick<
+      ArrivedEdits,
+      "knows" | "showsAll" | "has" | "settle" | "doubt"
+    >,
+  ): void {
+    for (const { docGuid, typed, placements } of this.edits.values()) {
+      if (typed === null) continue;
+      const earlier = placements.filter((entry) => entry.earlier === true);
+      if (earlier.length === 0) continue;
+      const shows = (placedIn: string, update: Uint8Array): boolean => {
+        if (!arrived.knows(placedIn)) return false;
+        const proof = readBodyBatchProof(update);
+        return (
+          addsAnything(proof) && arrived.has(placedIn, proof, () => update)
+        );
+      };
+      if (
+        shows(docGuid, typed) ||
+        earlier.some(
+          (entry) =>
+            entry.kind !== "recognised" &&
+            shows(
+              entry.placedIn,
+              entry.kind === "translated" ? entry.update : typed,
+            ),
+        )
+      ) {
+        arrived.settle(docGuid, readBodyBatchProof(typed));
+      } else if (
+        earlier.some(
+          (entry) =>
+            entry.kind === "announced" || !arrived.showsAll(entry.placedIn),
+        )
+      ) {
+        arrived.doubt(docGuid);
+      }
+    }
+  }
+
+  /** The documents these edits were typed or placed in, earlier runs first. */
   documents(): string[] {
     const documents = new Set<string>();
+    for (const { placements } of this.edits.values())
+      for (const entry of placements)
+        if (entry.earlier === true) documents.add(entry.placedIn);
     for (const { docGuid, placements } of this.edits.values()) {
       documents.add(docGuid);
-      for (const { placedIn } of placements) documents.add(placedIn);
+      for (const entry of placements)
+        if (entry.earlier !== true) documents.add(entry.placedIn);
     }
+    for (const docGuid of this.gone.keys()) documents.add(docGuid);
     return [...documents];
   }
 
@@ -434,13 +774,16 @@ export class OwnBodyEdits {
         snapshotContainsBodyProof(copy, proof),
       );
     };
-    const deletions = deletionsOf(this.edits.values());
-    const edits = [...this.edits].map(([key, edit]) =>
+    const noted = [...this.edits].filter(([, edit]) => edit.noted);
+    const deletions = deletionsOf(noted.map(([, edit]) => edit));
+    const edits = noted.map(([key, edit]) =>
       copiesOf(
         {
           ...edit,
           placements: [
-            ...edit.placements.filter(isTaken),
+            ...edit.placements.filter(
+              (placement) => placement.earlier !== true && isTaken(placement),
+            ),
             ...(offered.get(key) ?? []),
           ],
         },
@@ -486,7 +829,18 @@ export class OwnBodyEdits {
         bySession.set(name.copy.docGuid, session);
       }
     }
-    return [...bySession].flatMap(([session, copies]) => {
+    // First, as the oldest: the statement keeps the latest sessions.
+    const goneOnly = new Map<string, NamedCopy[]>();
+    for (const [session, copy] of this.gone) {
+      if (session === docGuid) continue;
+      const unrecorded = beyondRecords(copy, records.get(session) ?? []);
+      if (unrecorded === null) continue;
+      const name = { copy: unrecorded, deletions: true, leftOut: [] };
+      const named = bySession.get(session);
+      if (named === undefined) goneOnly.set(session, [name]);
+      else named.push(name);
+    }
+    return [...goneOnly, ...bySession].flatMap(([session, copies]) => {
       const snapshot = sessionSnapshot(
         copies,
         lost.filter((copy) => copy.docGuid === session),

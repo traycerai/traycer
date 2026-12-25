@@ -533,7 +533,10 @@ export async function readyTaskSandbox(
         );
       }
       throw sandboxError(
-        sandboxWakeRefusalMessage(answer.failureCode) ??
+        sandboxWakeRefusalMessage(
+          answer.failureCode,
+          answer.filesStillSaving === true,
+        ) ??
           (answer.failureCode === undefined
             ? "couldn't wake the sandbox."
             : `couldn't wake the sandbox (${answer.failureCode}).`),
