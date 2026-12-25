@@ -38,6 +38,8 @@ import { hostHomeDir, hostPidMetadataPath } from "../../../store/paths";
 
 const LABEL = serviceLabelFor("dev");
 const OLD_RUN_ENDS_MS = 2_000;
+// Windows has no unit file: its manifest path is empty.
+const describePosix = describe.skipIf(process.platform === "win32");
 
 /**
  * A user unit that is running its old run. As in systemd, a start of a unit
@@ -114,7 +116,7 @@ async function publishHost(processStartIdentity: string): Promise<void> {
   );
 }
 
-describe("installing over a run of the unit that may be ending", () => {
+describePosix("installing over a run of the unit that may be ending", () => {
   beforeEach(() => {
     time.nowMs = 0;
     time.events.length = 0;
