@@ -4,14 +4,22 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
+import {
+  buildRowSkeleton,
+  transcriptPreviewProjection,
+} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import type { Message } from "@traycer/protocol/persistence/epic/messages";
 import { workerChange } from "@/components/chat/__tests__/worker-skill-change-fixture";
 import { saidBy } from "@/components/chat/segments/__tests__/skill-change-test-support";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { SkillStoreShell } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { windowedSnapshotWith } from "@/stores/chats/__tests__/request-test-support";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { setEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 import {
   CHAT_ARTIFACT,
+  chatHarness,
   cleanUpQueueEditTileTest,
   EPIC_ID,
   hostState,
@@ -24,7 +32,11 @@ import {
   PLAIN,
   publishChat,
 } from "./chat-tile-old-history-harness";
-import { botSend, opening } from "./chat-tile-courier-reactions-fixtures";
+import {
+  assistantRecord,
+  botSend,
+  opening,
+} from "./chat-tile-courier-reactions-fixtures";
 
 /** What the tile's calls to the skill store reach. */
 const store = vi.hoisted(
@@ -68,6 +80,75 @@ async function openBotChat(): Promise<void> {
   });
 }
 
+/**
+ * The chat holds `messages`, each a row of its own, and its host sends the
+ * whole index but only the rows from `tailFrom` on.
+ */
+function emitTail(messages: readonly Message[], tailFrom: number): void {
+  const { callbacks } = chatHarness;
+  const frame = windowedSnapshotWith(
+    { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id, userId: "owner-1" },
+    { role: "owner", canAct: true },
+    [],
+  );
+  const epoch = frame.snapshot.transcriptEpoch;
+  act(() => {
+    callbacks().onWindowedSnapshot({
+      ...frame,
+      snapshot: {
+        ...frame.snapshot,
+        rowCount: messages.length,
+        tail: {
+          fromOrdinal: tailFrom,
+          messages: messages.slice(tailFrom),
+          events: [],
+        },
+      },
+    });
+    callbacks().onSkeletonChunk({
+      kind: "skeletonChunk",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      chunk: {
+        epoch,
+        fromOrdinal: 0,
+        entries: [
+          ...buildRowSkeleton(
+            {
+              messages,
+              events: [],
+              activeTurnId: null,
+              chatId: CHAT_ARTIFACT.id,
+            },
+            transcriptPreviewProjection,
+            null,
+          ),
+        ],
+        isFinal: true,
+      },
+    });
+  });
+}
+
+/** Work of the bot's that the Focused view does not draw. */
+function read(blockId: string, timestamp: number): Record<string, unknown> {
+  return {
+    type: "tool_call",
+    blockId,
+    status: "completed",
+    timestamp,
+    toolName: "Read",
+    error: null,
+  };
+}
+
+/** The row of the chat a skill's name is drawn in. */
+function rowNaming(skill: string): string | undefined {
+  return screen.getByText(skill).closest<HTMLElement>("[data-message-id]")
+    ?.dataset.messageId;
+}
+
 describe("the skill changes of a bot's workers in the bot's tile", () => {
   it("draws a change under the reply it came after, once the read answers", async () => {
     const answer = shell.hold("worker-changes");
@@ -85,6 +166,91 @@ describe("the skill changes of a bot's workers in the bot's tile", () => {
       screen.getByText(REPLY).compareDocumentPosition(line) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).not.toBe(0);
+  });
+
+  it("leaves a change under the bot's last reply while the bot starts to work by itself", async () => {
+    shell.workerChanges = [workerChange("notes", 200)];
+    await openBotChat();
+    await screen.findByText("Updated");
+
+    // The host prepares the turn: it runs, and no message has begun it yet.
+    act(() => {
+      chatHarness.callbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        runStatus: "running",
+        activeTurn: null,
+        turnInProgress: true,
+      });
+    });
+    await settleLegendList();
+
+    expect(rowNaming("notes")).toBe("assistant:turn-message-send");
+  });
+
+  it("leaves a failed turn looking failed when a change stands after its error", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    shell.workerChanges = [workerChange("notes", 200)];
+    await openTile({ version: 1, state: "new" }, PLAIN);
+    emitMessages([
+      opening(),
+      assistantRecord("failed", 100, [
+        {
+          type: "error",
+          blockId: "error-1",
+          status: "completed",
+          timestamp: 100,
+          message: "The provider is overloaded.",
+          recoverable: false,
+          code: "overloaded",
+        },
+      ]),
+    ]);
+    await settleLegendList();
+    await waitFor(() => {
+      expect(rowNaming("notes")).toBe("assistant:turn-failed");
+    });
+
+    expect(screen.queryByTestId("assistant-elapsed-footer")).toBeNull();
+  });
+
+  it("does not draw a change of a turn that is not loaded in the turn before it", async () => {
+    const first = [opening(), botSend()];
+    const later = [
+      assistantRecord("away", 200, [read("read-1", 200)]),
+      assistantRecord("newest", 300, [read("read-2", 300)]),
+    ];
+    shell.workerChanges = [
+      workerChange("notes", 250),
+      workerChange("drafts", 350),
+    ];
+    await openTile({ version: 1, state: "new" }, PLAIN);
+    emitTail(first, 0);
+    await settleLegendList();
+    // The chat went on while this window was away from its host.
+    emitTail([...first, ...later], 3);
+    await settleLegendList();
+
+    await waitFor(() => {
+      expect(rowNaming("drafts")).toBe("assistant:turn-newest");
+    });
+    expect(screen.queryByText("notes")).toBeNull();
+  });
+
+  it("is not read while another tab hides the tile, and is once it shows", async () => {
+    setEvictedTilePaneVisible(false);
+    await openTile({ version: 1, state: "new" }, PLAIN);
+    emitMessages([opening(), botSend()]);
+    await settleLegendList();
+    expect(shell.callsTo("worker-changes")).toEqual([]);
+
+    setEvictedTilePaneVisible(true);
+
+    await waitFor(() => {
+      expect(shell.callsTo("worker-changes")).toHaveLength(1);
+    });
   });
 
   it("leaves the chat as it is, with no notice, when the server has no such read", async () => {
