@@ -17,13 +17,13 @@ import {
   hostNotConnectedLine,
 } from "@/lib/composer/landing-placement";
 import type { NewBotHostAnswer } from "@/lib/composer/new-bot-host";
+import { taskPinStands } from "@/lib/composer/composer-host-snapshot";
 import { useHostBinding } from "@/lib/host";
 import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import {
-  isSurfacePinDeposed,
   newBotSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -36,7 +36,7 @@ import {
 /** What decides the host of a task's New bot tab while nobody picked one. */
 export interface NewBotTabHost {
   readonly answer: NewBotHostAnswer;
-  /** The host chosen for the task's next bot, while it can serve. */
+  /** The host chosen for the task's next bot, also while it is down. */
   readonly taskPin: string | null;
   /** Every host of the account is known: finding none is an answer. */
   readonly hostsKnown: boolean;
@@ -52,7 +52,7 @@ export function useNewBotTabHost(epicId: string): NewBotTabHost {
   );
   return {
     answer,
-    taskPin: pin !== null && !isSurfacePinDeposed(pin, fleet) ? pin : null,
+    taskPin: pin !== null && taskPinStands(pin, fleet) ? pin : null,
     hostsKnown: fleet.authorityAttached && fleet.membership?.complete === true,
     hosts,
   };
@@ -97,7 +97,8 @@ export function draftHostHold(
  * person picks one. A draft with something in it takes the task's pin as the
  * person's pick, or holds the rule's answer once that is settled; an emptied
  * one lets a held host go. Nothing is held while a sandbox the person asked
- * for is on its way to this draft.
+ * for is on its way to this draft, and a draft with something in it waits for
+ * that on the host it is on.
  */
 export function useFollowNewBotHost(input: {
   readonly draft: ChatDraft;
@@ -148,35 +149,56 @@ export function useFollowNewBotHost(input: {
   }, [chosenBy, epicId, lifetime, nextHostId, place]);
 }
 
-function staysPut(
-  current: DraftPlace,
-  occupied: boolean,
-  answer: NewBotHostAnswer,
-): boolean {
-  if (current.chosenBy === "hold")
-    return occupied && current.hostId !== answer.foreignHostId;
-  return current.chosenBy === "person";
-}
-
-/** Where the draft goes by itself now, `null` while it stays as it is. */
-function nextPlace(input: {
+interface PlaceFacts {
   readonly rule: NewBotTabHost;
   readonly current: DraftPlace;
   readonly occupied: boolean;
   /** A folder or a model of the host shown was chosen for it. */
   readonly choseThere: boolean;
   readonly awaitsSandbox: boolean;
-}): DraftPlace | null {
-  const { rule, current, occupied, choseThere, awaitsSandbox } = input;
+}
+
+/** The host shown is a real one, and the task may use it as far as is known. */
+function mayStay(current: DraftPlace, answer: NewBotHostAnswer): boolean {
+  return (
+    current.hostId !== POOL_HOST_ID && current.hostId !== answer.foreignHostId
+  );
+}
+
+function staysPut(facts: PlaceFacts): boolean {
+  const { rule, current, occupied, awaitsSandbox } = facts;
+  if (current.chosenBy === "person") return true;
+  if (!occupied || !mayStay(current, rule.answer)) return false;
+  return (
+    current.chosenBy === "hold" || (awaitsSandbox && rule.taskPin === null)
+  );
+}
+
+/** The host a draft with something in it keeps from now on, once there is one. */
+function hostToHold(facts: PlaceFacts): string | null {
+  const { current, choseThere } = facts;
+  const { answer } = facts.rule;
+  // Its folders and its model are of the host shown.
+  if (
+    choseThere &&
+    answer.hostId !== current.hostId &&
+    mayStay(current, answer)
+  )
+    return current.hostId;
+  return answer.settled || (choseThere && answer.holdable)
+    ? answer.hostId
+    : null;
+}
+
+/** Where the draft goes by itself now, `null` while it stays as it is. */
+function nextPlace(facts: PlaceFacts): DraftPlace | null {
+  if (staysPut(facts)) return null;
+  const { rule, current, occupied, awaitsSandbox } = facts;
   const { answer, taskPin, hostsKnown } = rule;
-  if (staysPut(current, occupied, answer)) return null;
   if (occupied && !awaitsSandbox) {
     if (taskPin !== null) return { hostId: taskPin, chosenBy: "person" };
-    if (
-      answer.hostId !== null &&
-      (answer.settled || (choseThere && answer.holdable))
-    )
-      return { hostId: answer.hostId, chosenBy: "hold" };
+    const heldHostId = hostToHold(facts);
+    if (heldHostId !== null) return { hostId: heldHostId, chosenBy: "hold" };
   }
   const hostId =
     taskPin ?? answer.hostId ?? (hostsKnown ? POOL_HOST_ID : current.hostId);

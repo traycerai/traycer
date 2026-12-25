@@ -106,10 +106,7 @@ export function newBotHost(facts: NewBotHostFacts): NewBotHostAnswer {
 
 function firstInOrder(facts: NewBotHostFacts): NewBotHostAnswer {
   const machine = thisComputerFacts(facts);
-  // The app can name the computer that serves before the list has its row.
-  const servingUnlisted =
-    facts.servingHostId !== null &&
-    !facts.hosts.some((host) => host.hostId === facts.servingHostId);
+  const servingUnlisted = servesUnlisted(facts);
   const read = facts.chatsRead && facts.sandboxList !== "pending";
   let waitsForTeam = false;
   for (const { host, tier } of candidatesInOrder(facts)) {
@@ -137,7 +134,7 @@ function firstInOrder(facts: NewBotHostFacts): NewBotHostAnswer {
     settled: false,
     onSandbox: false,
   };
-  if (servingUnlisted)
+  if (servingUnlisted || newTaskStaysOnServing(facts))
     return {
       ...unanswered,
       hostId: facts.servingHostId,
@@ -152,6 +149,22 @@ function firstInOrder(facts: NewBotHostFacts): NewBotHostAnswer {
     ownerRead: true,
     none: facts.sandboxList === "read" && !waitsForTeam,
   };
+}
+
+/** The app can name the computer that serves before the list has its row. */
+function servesUnlisted(facts: NewBotHostFacts): boolean {
+  return (
+    facts.servingHostId !== null &&
+    !facts.hosts.some((host) => host.hostId === facts.servingHostId)
+  );
+}
+
+/**
+ * With no other host for it, a new task stays on the computer that serves the
+ * app, also when that one must be updated first: Send says so there.
+ */
+function newTaskStaysOnServing(facts: NewBotHostFacts): boolean {
+  return facts.team === null && facts.servingHostId !== null;
 }
 
 function thisComputerFacts(

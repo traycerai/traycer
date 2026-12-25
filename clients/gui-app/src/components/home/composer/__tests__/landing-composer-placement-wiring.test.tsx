@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import { LANDING_COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
@@ -21,6 +21,9 @@ import {
   useWorktreeIntentStagingStore,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 
 /**
@@ -104,6 +107,8 @@ const testState = vi.hoisted(() => ({
   actionsTarget: null as { readonly hostLabel: string } | null,
   /** The host picked on the Start page, or `null` while the rule answers. */
   pickedHostId: null as string | null,
+  /** The hosts the directory has a row for. */
+  listedHostIds: new Set<string>(),
   // `pin.isPinned` varies INDEPENDENTLY of `followsEffective` - a deposed pin
   // is the case where both are `true` at once (the pin survives death;
   // `honoredSelection` going null is what makes it follow). Fixed `true` by
@@ -203,6 +208,11 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
       placedByRule: false,
     };
   },
+}));
+
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string | null) =>
+    hostId !== null && testState.listedHostIds.has(hostId) ? { hostId } : null,
 }));
 
 vi.mock("@/hooks/host/use-pool-computer-unavailable", () => ({
@@ -602,6 +612,8 @@ afterEach(() => {
   testState.installEditor = null;
   testState.snapshot = null;
   testState.pickedHostId = null;
+  testState.listedHostIds = new Set();
+  useStagedSandboxStore.setState({ bySurface: {} });
   testState.composerIsPinned = true;
   testState.namedDraftHostId = null;
   testState.poolUnavailable = false;
@@ -871,6 +883,83 @@ describe("landing composer G4 re-point", () => {
 
     expect(readStagedWorktreeIntent(PREVIOUS_HOST_SLOT)).toEqual(STAGED_INTENT);
     expect(toastMocks.toastRepointedStagingReset).not.toHaveBeenCalled();
+  });
+});
+
+describe("landing composer tells its draft where it is", () => {
+  const draftId = "draft-1";
+  const ownKey = landingDraftOwnSurfaceKey(draftId);
+  const settle = () => useLandingDraftStore.getState().settleDraftPlacement;
+
+  function mount() {
+    const element = () => (
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId="pending-1"
+        initialSettings={null}
+        workspaceControls={() => null}
+      />
+    );
+    const view = render(element());
+    return { redraw: () => act(() => view.rerender(element())) };
+  }
+
+  function stageSandbox(): void {
+    act(() => {
+      useStagedSandboxStore.getState().stage(ownKey, {
+        kind: "new",
+        configuration: { kind: "personal" },
+        shape: {
+          os: "linux",
+          cpus: 2,
+          memoryMb: 4_096,
+          diskMb: 51_200,
+          region: "us-east",
+          idleMinutes: 30,
+          destroyAfterRestingMinutes: 10_080,
+        },
+        name: "sandbox-test",
+        wakeString: null,
+      });
+    });
+  }
+
+  beforeEach(() => {
+    vi.mocked(settle()).mockClear();
+    testState.listedHostIds = new Set(["host-a"]);
+  });
+
+  it("tells it once the host is listed", () => {
+    mount();
+
+    expect(settle()).toHaveBeenCalledTimes(1);
+    expect(settle()).toHaveBeenCalledWith(draftId, {
+      hostId: "host-a",
+      byRule: false,
+    });
+  });
+
+  it("waits while a sandbox is staged on the draft, and tells it when the stage ends", () => {
+    stageSandbox();
+    mount();
+    expect(settle()).not.toHaveBeenCalled();
+
+    act(() => {
+      useStagedSandboxStore.getState().clear(ownKey);
+    });
+
+    expect(settle()).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits while the host has no directory row, and tells it when the row arrives", () => {
+    testState.listedHostIds = new Set();
+    const page = mount();
+    expect(settle()).not.toHaveBeenCalled();
+
+    testState.listedHostIds = new Set(["host-a"]);
+    page.redraw();
+
+    expect(settle()).toHaveBeenCalledTimes(1);
   });
 });
 

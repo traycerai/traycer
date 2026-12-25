@@ -55,12 +55,16 @@ export function letGoOfStagedNewBotHost(surfaceKey: string): void {
   const epicId = newBotTaskOfStage(surfaceKey);
   const target = readStagedSandbox(surfaceKey)?.target;
   if (epicId === null || target?.kind !== "existing") return;
-  const chosen =
-    draftOf(epicId)?.placedHost?.hostId ??
-    useSurfaceHostSelectionStore.getState().selections[
-      newBotSurfaceKey(epicId)
-    ];
-  if (chosen === target.hostId) releaseNewBotHost(epicId);
+  const pinKey = newBotSurfaceKey(epicId);
+  const pin = useSurfaceHostSelectionStore.getState().selections[pinKey];
+  const placed = draftOf(epicId)?.placedHost?.hostId;
+  if ((placed ?? pin) !== target.hostId) return;
+  if (pin === undefined || pin === target.hostId) {
+    releaseNewBotHost(epicId);
+    return;
+  }
+  // The pin is on another host: the draft goes there.
+  useNewConversationModalStore.getState().setPlacedHost(epicId, null);
 }
 
 /** A held host gives way to a sandbox started from a chat; a pick does not. */
@@ -90,8 +94,9 @@ export function dropDeliveredNewBotPin(epicId: string, hostId: string): void {
 }
 
 /**
- * Read at a create, called once the host accepted the bot: the pin the task
- * had by then has done its work, and one set since belongs to the next bot.
+ * Read at the press that makes a bot, called once the host accepted it: the
+ * pin the task had at the press has done its work, and one set since belongs
+ * to the next bot.
  */
 export function capturedTaskPin(epicId: string): () => void {
   const pinKey = newBotSurfaceKey(epicId);

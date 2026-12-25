@@ -87,7 +87,10 @@ import {
   surfaceHostKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
+  isNewConversationDraftOccupied,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
@@ -1832,6 +1835,17 @@ export function settleVerdict(
   }
 }
 
+/** Whether the person picked another host for what the draft now holds. */
+function draftPickedOther(epicId: string, hostId: string): boolean {
+  const draft =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  return (
+    draft?.placedHost?.chosenBy === "person" &&
+    draft.placedHost.hostId !== hostId &&
+    isNewConversationDraftOccupied(draft, signedInUserId())
+  );
+}
+
 /**
  * The surface is pinned to the new host and the stage moves to `handoff`;
  * its pending driver delivers there, or its composer resubmits there. A
@@ -1840,7 +1854,8 @@ export function settleVerdict(
  * panel if one was: one only an explicit terminal ask started, or one whose
  * sending draft is gone (its modal's tab or its start page closed meanwhile)
  * with no other send claiming it since. A setup draft's own stage pins the
- * window instead, which places that draft (`stagedSandboxPinSurfaceKey`).
+ * window instead, which places that draft (`stagedSandboxPinSurfaceKey`). A
+ * New bot draft whose host the person picked meanwhile stays there, unsent.
  */
 function handOff(
   surfaceKey: string,
@@ -1869,7 +1884,9 @@ function handOff(
   markStagedSandboxInUse(surfaceKey, hostId);
   retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
   const epicId = newBotTaskOfStage(surfaceKey);
+  const pickedSince = epicId !== null && draftPickedOther(epicId, hostId);
   applyAccountWrite(lifetime, () => {
+    if (pickedSince) return;
     // The draft reads the pin only while it has no host of its own.
     if (epicId !== null)
       useNewConversationModalStore.getState().setPlacedHost(epicId, null);
@@ -1878,7 +1895,8 @@ function handOff(
   const stage = readStagedSandbox(surfaceKey);
   if (
     stage !== null &&
-    ((!stage.sendTaken && !preparingDraft(stage)) ||
+    (pickedSince ||
+      (!stage.sendTaken && !preparingDraft(stage)) ||
       !handoffOwnerLive(surfaceKey, stage.ownerId))
   ) {
     if (stage.openTerminal) {

@@ -146,6 +146,7 @@ import {
 import { useReopenedLandingDraftsStore } from "@/stores/home/reopened-landing-drafts-store";
 import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useOnAutomaticHostMove } from "@/hooks/composer/use-staging-reset-on-move";
 import { toastRepointedStagingReset } from "@/lib/composer/repointed-staging-toast";
 import {
@@ -200,6 +201,7 @@ import {
   stagedSandboxMoveInFlight,
   stagedSandboxLineage,
   stagedSandboxLaunchToken,
+  useStagedSandbox,
   useStagedSandboxStore,
   type HandoffOwnerWatch,
   type StagedSandbox,
@@ -860,20 +862,29 @@ function useWriteAdmissionAuth() {
   return useWriteHostBinding()?.auth ?? null;
 }
 
-/** Tells the draft which host its composer resolved to. */
+/**
+ * Tells the draft which host its composer resolved to, once that host is
+ * listed. A staged sandbox takes the send, so the host shown under it is not
+ * where the draft is.
+ */
 function useSettleDraftPlacement(
   draftId: string | null,
   placement: LandingComposerPlacement,
+  surfaceKey: string,
 ): void {
   const { named, placedByRule } = placement;
   const { resolvedHostId } = placement.target;
+  const listed = useHostDirectoryEntry(resolvedHostId) !== null;
+  const stage = useStagedSandbox(surfaceKey);
+  const stagedAhead = stage !== null && stage.phase !== "handoff";
   useEffect(() => {
     if (draftId === null || named || resolvedHostId === null) return;
+    if (!listed || stagedAhead) return;
     useLandingDraftStore.getState().settleDraftPlacement(draftId, {
       hostId: resolvedHostId,
       byRule: placedByRule,
     });
-  }, [draftId, named, placedByRule, resolvedHostId]);
+  }, [draftId, listed, named, placedByRule, resolvedHostId, stagedAhead]);
 }
 
 function ComputerLandingComposer(
@@ -1023,7 +1034,7 @@ function ComputerLandingComposer(
   }, [landingEditMark, noteEdit]);
   // Before the draft is seeded and before a staged branch is let go: both go
   // by where the draft is now.
-  useSettleDraftPlacement(draftId, placement);
+  useSettleDraftPlacement(draftId, placement, props.composerSurfaceKey);
   // The target, account settings and device folders can arrive independently.
   // The draft store stops seeding a workspace after the first folder choice.
   const seedUnseededDraft = useLandingDraftStore(

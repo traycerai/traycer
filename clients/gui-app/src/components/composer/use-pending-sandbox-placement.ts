@@ -67,6 +67,7 @@ export function useMessageSandboxOnItsWay(epicId: string): boolean {
   const staged =
     stage?.target.kind === "new" &&
     stage.phase !== "staged" &&
+    stage.phase !== "handoff" &&
     stage.failure === null;
   return pending !== null || staged;
 }

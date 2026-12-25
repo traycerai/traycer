@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  readHostDirectoryEntry,
+  subscribeHostRowChanged,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   draftAwaitsSandbox,
   subscribeSandboxStarts,
@@ -15,7 +18,10 @@ import {
 } from "@/hooks/host/use-surface-host-pin";
 import type { NewBotDraftHost } from "@/lib/composer/new-bot-draft-host";
 import type { NewBotHostAnswer } from "@/lib/composer/new-bot-host";
-import { composerHonorsPin } from "@/lib/composer/composer-host-snapshot";
+import {
+  composerHonorsPin,
+  taskPinStands,
+} from "@/lib/composer/composer-host-snapshot";
 import { pickNewBotHost } from "@/lib/composer/new-bot-pick";
 import { useHostBinding } from "@/lib/host";
 import { useServedByCloud } from "@/lib/host/serving-decision";
@@ -36,7 +42,6 @@ import {
   type NewConversationModalDraftPatch,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
-  isSurfacePinDeposed,
   newBotSurfaceKey,
   newConversationSurfaceKey,
   surfacePinFleetMissing,
@@ -135,7 +140,7 @@ export function readNextBotHostId(epicId: string): string | null {
     useSurfaceHostSelectionStore.getState().selections[
       newBotSurfaceKey(epicId)
     ];
-  return pin !== undefined && !isSurfacePinDeposed(pin, readSurfacePinFleet())
+  return pin !== undefined && taskPinStands(pin, readSurfacePinFleet())
     ? pin
     : readNewBotHost(epicId, false).hostId;
 }
@@ -354,6 +359,20 @@ function useDraftHost(
   ]);
 }
 
+/** Without its row, whether a host is a sandbox is not known. */
+function useHostListed(hostId: string | null): boolean {
+  return useSyncExternalStore(
+    useCallback(
+      (onChange: () => void) =>
+        hostId === null
+          ? () => undefined
+          : subscribeHostRowChanged(hostId, onChange),
+      [hostId],
+    ),
+    () => hostId !== null && readHostDirectoryEntry(hostId) !== null,
+  );
+}
+
 /** Folders set aside are the draft's again once it is on a computer. */
 function useFoldersBack(
   epicId: string,
@@ -364,14 +383,15 @@ function useFoldersBack(
   },
 ): void {
   const { onSandbox, resolvedHostId } = place;
+  const listed = useHostListed(resolvedHostId);
   useEffect(() => {
     if (
       foldersKept &&
       !onSandbox &&
       resolvedHostId !== null &&
-      readHostDirectoryEntry(resolvedHostId) !== null &&
+      listed &&
       !isSandboxHostId(resolvedHostId)
     )
       useNewConversationModalStore.getState().restoreKeptWorkspace(epicId);
-  }, [epicId, foldersKept, onSandbox, resolvedHostId]);
+  }, [epicId, foldersKept, listed, onSandbox, resolvedHostId]);
 }

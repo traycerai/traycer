@@ -8,6 +8,7 @@ import {
   composerSurfaceKey,
   isSurfacePinDeposed,
   landingDraftOwnSurfaceKey,
+  surfacePinFleetMissing,
   useSurfaceHostSelectionStore,
   type SurfacePinFleetView,
 } from "@/stores/host/surface-host-selection-store";
@@ -42,6 +43,20 @@ export function composerHonorsPin(
   }
   // Before the authority speaks for this account, no pin can be judged.
   return fleet.authorityAttached || !isSurfacePinDeposed(pinnedHostId, fleet);
+}
+
+/**
+ * Whether a task's pin still names the host of its next bot. As on a composer,
+ * one that is down keeps it; one that left the account does not.
+ */
+export function taskPinStands(
+  pinnedHostId: string,
+  fleet: SurfacePinFleetView,
+): boolean {
+  return (
+    (fleet.authorityAttached || !isSurfacePinDeposed(pinnedHostId, fleet)) &&
+    !surfacePinFleetMissing(fleet, pinnedHostId)
+  );
 }
 
 function windowSurfaceKey(): string {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  TEAM,
   computerOption,
   newTaskFacts,
   sandboxOption,
@@ -166,5 +167,64 @@ describe("the host a new task starts on", () => {
     );
 
     expect(answer).toMatchObject({ hostId: null, tier: null });
+  });
+
+  describe("when the serving computer runs an older Traycer", () => {
+    const serving = computerOption("old-mac", "me", true);
+    const older = { olderHostIds: new Set(["old-mac"]) };
+
+    it("stays on it when nothing else is ready, for Send to say it must be updated", () => {
+      const answer = newBotHost(
+        newTaskFacts({
+          hosts: [serving],
+          servingHostId: "old-mac",
+          unleased: [],
+          overrides: older,
+        }),
+      );
+
+      expect(answer).toMatchObject({
+        hostId: "old-mac",
+        tier: "effective",
+        none: false,
+      });
+    });
+
+    it.each([
+      [
+        "another own computer",
+        computerOption("new-mac", "me", false),
+        "computer",
+      ],
+      [
+        "an awake sandbox",
+        sandboxOption("my-sbx", "awake", "me", false),
+        "sandbox",
+      ],
+    ] as const)("gives way to %s that is ready", (_name, other, tier) => {
+      const answer = newBotHost(
+        newTaskFacts({
+          hosts: [serving, other],
+          servingHostId: "old-mac",
+          unleased: [],
+          overrides: older,
+        }),
+      );
+
+      expect(answer).toMatchObject({ hostId: other.hostId, tier });
+    });
+
+    it("names no host for a task with a team and nothing else", () => {
+      const answer = newBotHost(
+        newTaskFacts({
+          hosts: [serving],
+          servingHostId: "old-mac",
+          unleased: [],
+          overrides: { ...older, team: { kind: "read", teamId: TEAM } },
+        }),
+      );
+
+      expect(answer.hostId).toBeNull();
+    });
   });
 });

@@ -939,18 +939,22 @@ function useDraftHostSelection(
     [draftId, epicId, saveFailed, userId],
   );
   const followsRule = rule !== null;
+  const followsTask = placed.chosenBy === "rule";
   const pickHost = useCallback(
     (nextHostId: string): void => {
       if (followsRule) {
         const pinKey = newBotSurfaceKey(epicId);
-        useSurfaceHostSelectionStore.getState().setSelection(pinKey, null);
+        // A draft with a host of its own never took the task's pin, which is
+        // then for a later bot.
+        if (followsTask)
+          useSurfaceHostSelectionStore.getState().setSelection(pinKey, null);
         // Ends a sandbox start that would place its sandbox here later.
         announceSurfaceHostPick(pinKey);
         announceSurfaceHostPick(draftId);
       } else if (nextHostId === leavesRef.current.activeHostId) return;
       moveHost(nextHostId, "person");
     },
-    [draftId, epicId, followsRule, moveHost],
+    [draftId, epicId, followsRule, followsTask, moveHost],
   );
   const readHostSwitchSeq = useCallback(
     (): number => hostSwitchSeqRef.current,
@@ -2622,7 +2626,7 @@ function DraftEditor(props: {
                 draft={draft}
                 rule={rule}
                 hostId={activeHostId}
-                follows={chosenBy === "rule"}
+                follows={chosenBy === "rule" && rule?.taskPin === null}
                 unavailable={poolUnavailable}
                 onPick={pickHost}
                 onSandboxReady={(hostId) => {

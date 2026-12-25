@@ -1145,6 +1145,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       ultracode: toolbar.ultracode,
     });
     const submittedBy = useAuthStore.getState().profile?.userId ?? null;
+    const releaseTaskPin = capturedTaskPin(epicId);
     const createForkChat = (): void => {
       // A fork of the viewer's bot, or of a thread of it, on the bot's own
       // host is a thread of that bot. Such a fork attaches no team: that host
@@ -1168,7 +1169,6 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
         },
       );
       if (!decision.effects.includes("handoff")) return;
-      const releaseTaskPin = capturedTaskPin(epicId);
       createChat.mutate(
         {
           epicId,

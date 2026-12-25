@@ -5,6 +5,8 @@
  * leftover choice would hold Send.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { DraftDocument } from "@traycer/protocol/host";
+import { chatRunSettingsSchemaPreUltracode } from "@traycer/protocol/persistence/epic/foundation";
 import {
   installHostDirectoryRows,
   plainHostEntry,
@@ -14,6 +16,9 @@ import {
 import { landingDraftKey } from "@/lib/persist";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  applyLandingHostDocument,
+  collectLandingDirtyWrites,
+  landingDocumentWorkspace,
   emptyLandingDraftWorkspaceSnapshot,
   projectLandingDraftForDesktop,
   useLandingDraftStore,
@@ -225,5 +230,174 @@ describe("what the desktop is handed for a draft the order moved", () => {
     expect(back).not.toHaveProperty("ruleHostId");
     expect(back).not.toHaveProperty("keptWorkspace");
     expect(back).toMatchObject({ workspace: { folders: [REPO.path] } });
+  });
+});
+
+const HOST_DRAFT = "from-host";
+
+function textOf(text: string) {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+/** What the draft's host says: its own draft, adopted there, with these folders. */
+function hostDocument(
+  revision: number,
+  text: string,
+  workspace: LandingDraftWorkspaceSnapshot | null,
+): DraftDocument {
+  return {
+    draftId: HOST_DRAFT,
+    kind: "landing",
+    target: { epicId: null, chatId: null, blockId: null },
+    revision,
+    lastTouchedAt: revision,
+    workspace:
+      workspace === null
+        ? null
+        : {
+            folders: [...workspace.folders],
+            folderInfoByPath: { ...workspace.folderInfoByPath },
+            primaryPath: workspace.primaryPath,
+          },
+    supersedes: null,
+    ownerHostId: MAC,
+    origin: "own",
+    adoption: { state: "adopted", hostId: MAC },
+    publication: {
+      status: "unpublished",
+      lastPublishedAt: null,
+      publishedRevision: null,
+      halted: null,
+    },
+    portable: {
+      content: textOf(text),
+      selection: null,
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
+}
+
+function land(
+  revision: number,
+  text: string,
+  workspace: LandingDraftWorkspaceSnapshot | null,
+): void {
+  const document = hostDocument(revision, text, workspace);
+  if (document.kind !== "landing") throw new Error("a landing document");
+  applyLandingHostDocument(document, document.portable.content);
+}
+
+function expectClean(id: string): void {
+  const draft = draftOf(id);
+  expect(draft.generation).toBe(draft.syncedGeneration);
+  expect(collectLandingDirtyWrites(MAC)).toEqual([]);
+}
+
+describe("a draft the order moves by itself is nobody's edit", () => {
+  it("lets newer text from the host win over the draft it moved", () => {
+    land(1, "old text", foldersOf(REPO));
+    expectClean(HOST_DRAFT);
+    const store = useLandingDraftStore.getState();
+
+    store.settleDraftPlacement(HOST_DRAFT, { hostId: SANDBOX, byRule: true });
+    expectClean(HOST_DRAFT);
+
+    land(2, "newer text", foldersOf(REPO));
+    store.settleDraftPlacement(HOST_DRAFT, { hostId: MAC, byRule: false });
+
+    expect(JSON.stringify(draftOf(HOST_DRAFT).content)).toContain("newer text");
+    expect(draftOf(HOST_DRAFT).workspace).toEqual(foldersOf(REPO));
+    expectClean(HOST_DRAFT);
+  });
+
+  it("keeps the sandbox's folders and sets the host's other folders aside", () => {
+    land(1, "text", foldersOf(REPO));
+    const store = useLandingDraftStore.getState();
+    store.settleDraftPlacement(HOST_DRAFT, { hostId: SANDBOX, byRule: true });
+
+    land(2, "text", foldersOf(OTHER));
+
+    expect(draftOf(HOST_DRAFT).workspace).toEqual(
+      emptyLandingDraftWorkspaceSnapshot(),
+    );
+    expect(draftOf(HOST_DRAFT).keptWorkspace).toEqual(foldersOf(OTHER));
+    store.settleDraftPlacement(HOST_DRAFT, { hostId: MAC, byRule: false });
+    expect(draftOf(HOST_DRAFT).workspace).toEqual(foldersOf(OTHER));
+  });
+
+  it("writes the computer's folders to the host while typed in on the sandbox", () => {
+    land(1, "text", foldersOf(REPO));
+    useLandingDraftStore
+      .getState()
+      .settleDraftPlacement(HOST_DRAFT, { hostId: SANDBOX, byRule: true });
+
+    expect(landingDocumentWorkspace(draftOf(HOST_DRAFT))).toEqual(
+      foldersOf(REPO),
+    );
+    expect(draftOf(HOST_DRAFT).workspace.folders).toEqual([]);
+  });
+
+  it("does not count the sandbox's remembered folders as an edit of a draft with settings", () => {
+    useWorkspaceFoldersStore.setState({
+      byHost: {
+        [SANDBOX]: {
+          folders: [OTHER.path],
+          folderInfoByPath: { [OTHER.path]: OTHER },
+          primaryPath: OTHER.path,
+        },
+      },
+    });
+    install("with-settings", {
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      workspaceSeedPending: true,
+      ruleHostId: SANDBOX,
+      settings: {
+        ...chatRunSettingsSchemaPreUltracode.parse({
+          harnessId: "claude",
+          model: "claude-opus-4-7",
+          permissionMode: "supervised",
+          reasoningEffort: "high",
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        }),
+        ultracode: false,
+      },
+    });
+    const before = draftOf("with-settings").generation;
+
+    useLandingDraftStore.getState().seedUnseededDraft("with-settings", SANDBOX);
+
+    expect(draftOf("with-settings").workspace.folders).toEqual([OTHER.path]);
+    expect(draftOf("with-settings").generation).toBe(before);
+  });
+
+  it("changes nothing for a host with no directory row, and does once it is listed", () => {
+    install("typed", {});
+    const store = useLandingDraftStore.getState();
+    const before = draftOf("typed");
+
+    store.settleDraftPlacement("typed", {
+      hostId: "host-unlisted",
+      byRule: true,
+    });
+    expect(draftOf("typed")).toEqual(before);
+
+    installHostDirectoryRows([
+      plainHostEntry(MAC),
+      sandboxHostEntry(SANDBOX, null),
+      sandboxHostEntry("host-unlisted", null),
+    ]);
+    store.settleDraftPlacement("typed", {
+      hostId: "host-unlisted",
+      byRule: true,
+    });
+    expect(draftOf("typed").keptWorkspace).toEqual(foldersOf(REPO));
   });
 });

@@ -81,6 +81,7 @@ import {
   applyNewChatHostDelete,
   applyNewChatHostDocumentForOwner,
   findNewChatByDraftId,
+  newChatDocumentWorkspace,
   recordNewChatAuthoredEdit,
   useNewConversationModalStore,
   type NewConversationModalDraftPatch,
@@ -527,15 +528,16 @@ function poolDraftMirrorHasPublishedContent(
   }
   if (!("settings" in mirror)) return true;
   const { workspace, portable } = row.poolDraft;
+  const held = newChatDocumentWorkspace(mirror);
   return (
     sameNullableChatRunSettings(
       mirror.settings,
       runSettingsFromDraftEcho(portable.runSettings, mirror.settings),
     ) &&
-    (mirror.workspace === workspace ||
-      (mirror.workspace !== null &&
+    (held === workspace ||
+      (held !== null &&
         workspace !== null &&
-        sameLandingDraftWorkspace(mirror.workspace, workspace)))
+        sameLandingDraftWorkspace(held, workspace)))
   );
 }
 
@@ -926,7 +928,7 @@ function restoreNewChatDraft(
       content: after.content,
       selection: after.selection,
       runSettings: after.settings,
-      workspace: after.workspace,
+      workspace: newChatDocumentWorkspace(after),
       closed: false,
       // New-chat drafts live on the epic's host and are never forked.
       supersedes: null,
