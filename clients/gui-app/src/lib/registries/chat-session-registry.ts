@@ -1320,7 +1320,7 @@ function selectChatSessionRoute(input: {
   if (input.hostCannotOpen && phase !== "no-copy")
     return { usePool: true, nextPhase: "refused" };
   if (ownerProven) return { usePool: false, nextPhase: "owner" };
-  return { usePool: false, nextPhase: refusedForGood ? "initial" : phase };
+  return { usePool: false, nextPhase: refusedForGood ? "owner" : phase };
 }
 
 function holdsPoolView(phase: ChatRoutePhase, owner: ChatPeerState): boolean {

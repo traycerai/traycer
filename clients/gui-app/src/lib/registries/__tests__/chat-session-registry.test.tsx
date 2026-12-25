@@ -3533,6 +3533,62 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
       },
     );
 
+    it.each([
+      { history: "had shown from it", shownFirst: true },
+      { history: "had never shown from it", shownFirst: false },
+    ])(
+      "stays with the host through a reconnect after its final close, for a chat the tile $history",
+      async ({ shownFirst }) => {
+        composing.value = false;
+        const opened = servePoolAndOwner();
+        openTile(INSTANCE);
+        const tile = mountTile(INSTANCE, OWNER_USER_ID, "ready");
+        await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+        if (shownFirst) {
+          act(() => {
+            hostSession()?.store.setState((state) => ({
+              connectionStatus: "open",
+              snapshotLoaded: true,
+              transcriptBaselineEpoch: state.connectionEpoch,
+              access: {
+                role: "owner",
+                ownerUserId: OWNER_USER_ID,
+                canAct: true,
+              },
+            }));
+          });
+          // A changed transport rebuilds the session under the mounted tile,
+          // and the new one has to ask anew.
+          const rotated: RemoteHostDirectoryEntry = {
+            ...ownableTeamSandbox(),
+            publicKey: "rotated-key",
+          };
+          hostEntryRef.value = rotated;
+          tile.rerender({ state: "ready" });
+          await waitFor(() =>
+            expect(
+              opened.filter((open) => open.hostId === OWNER_HOST_ID),
+            ).toHaveLength(2),
+          );
+          expect(hostSession()?.store.getState().snapshotLoaded).toBe(false);
+        }
+        await act(async () => {
+          opened
+            .findLast((open) => open.hostId === OWNER_HOST_ID)
+            ?.session.emitRetriedRefusal("CHAT_OPEN_FAILED");
+          await Promise.resolve();
+        });
+        await waitFor(() => expect(tile.result.current.address).toEqual(OWN));
+        closeForGood(opened);
+        await waitFor(() => expect(tile.result.current.address).toBe(CHAT_ID));
+
+        tile.rerender({ state: "connecting" });
+        expect(tile.result.current.address).toBe(CHAT_ID);
+        tile.rerender({ state: "ready" });
+        expect(tile.result.current.address).toBe(CHAT_ID);
+      },
+    );
+
     it("stays with the host in a tile that knows no owner of the chat", async () => {
       const { opened, tile } = await refusedTile("CHAT_OPEN_FAILED", undefined);
 
