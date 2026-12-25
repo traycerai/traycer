@@ -912,6 +912,28 @@ export function recordNewChatAuthoredEdit(epicId: string): void {
     }));
 }
 
+/**
+ * Call it before main is asked to put a message back: main decides by the
+ * draft it holds, and the last keys and picks here may not be in it. This
+ * window can still show the draft the message left in, `sentDraftId`, which
+ * must not be saved again.
+ */
+export function recordNewChatEditsSinceSend(
+  epicId: string,
+  userId: string | null,
+  sentDraftId: string | null,
+): void {
+  const draft =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  if (draft === undefined || draft.draftId === sentDraftId) return;
+  if (
+    isNewConversationDraftBegun(draft, userId) ||
+    draft.keptWorkspace !== undefined ||
+    draft.placedHost !== undefined
+  )
+    recordNewChatAuthoredEdit(epicId);
+}
+
 function persistedPatch(
   patch: NewConversationModalDraftPatch,
 ): PersistedDraftPatch {

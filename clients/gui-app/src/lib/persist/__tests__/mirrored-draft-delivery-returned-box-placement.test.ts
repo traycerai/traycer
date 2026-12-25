@@ -144,3 +144,21 @@ it.each([
     }
   },
 );
+
+it("keeps a model and a computer main has not heard of when the send is stopped onto its sandbox", async () => {
+  const o = await openBoxSend();
+  const picked = { ...PICKED_SETTINGS, model: "picked-after-send" };
+  const placedHost = { hostId: "picked-host", chosenBy: "person" as const };
+  o.newBot.getState().setSettings(address.epicId, picked);
+  o.newBot.getState().setPlacedHost(address.epicId, placedHost);
+
+  stopOntoSandbox(o);
+  await mainCopyArrives(o);
+
+  expect(boxDraft(o)).toMatchObject({
+    content: MESSAGE_CONTENT,
+    settings: picked,
+    placedHost,
+  });
+  expect(boxDraft(o)?.returnedSandbox ?? null).toBeNull();
+});

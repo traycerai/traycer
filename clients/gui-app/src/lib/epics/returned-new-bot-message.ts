@@ -1,7 +1,4 @@
-import {
-  chatRecoveryDraftId,
-  type ChatDraftSendScope,
-} from "@traycer-clients/shared/landing-send-operations";
+import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-operations";
 import {
   consumeMainDraftHandBack,
   returnDesktopDraftTake,
@@ -10,11 +7,7 @@ import {
   type ReturnedNewBotMessage,
   showReturnedNewBotMessage,
 } from "@/lib/sandboxes/pending-sandbox-send";
-import {
-  isNewConversationDraftOccupied,
-  recordNewChatAuthoredEdit,
-  useNewConversationModalStore,
-} from "@/stores/epics/new-conversation-modal-store";
+import { recordNewChatEditsSinceSend } from "@/stores/epics/new-conversation-modal-store";
 import { redrawNewBotBoxes } from "@/stores/sandboxes/opening-send-store";
 
 /** By the action that sent them, the creates this window heard a refusal of. */
@@ -38,17 +31,10 @@ export function returnRefusedNewBotMessage(
 ): void {
   const { epicId, userId, messageId, clientActionId } = message;
   refusedCreates.add(clientActionId);
-  const box =
-    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
-  // Main decides by the draft it holds, and the last keys here may not be in it.
-  if (
-    box?.draftId !== sentDraftId &&
-    isNewConversationDraftOccupied(box, userId)
-  )
-    recordNewChatAuthoredEdit(epicId);
+  recordNewChatEditsSinceSend(epicId, userId, sentDraftId);
   if (returnDesktopDraftTake(scope, messageId, { clientActionId }) !== "slot")
     return;
-  consumeMainDraftHandBack(messageId, clientActionId);
-  showReturnedNewBotMessage(message, null, chatRecoveryDraftId(clientActionId));
+  const handBack = consumeMainDraftHandBack(messageId, clientActionId);
+  showReturnedNewBotMessage(message, null, handBack?.returnedTo?.draftId);
   redrawNewBotBoxes(epicId);
 }

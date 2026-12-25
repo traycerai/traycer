@@ -153,6 +153,7 @@ import {
   giveBackToNewChat,
   restorePhoneNewChat,
   recordNewChatAuthoredEdit,
+  recordNewChatEditsSinceSend,
   setNewConversationAnnotations,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
@@ -4007,11 +4008,7 @@ function restorePendingMessage(
   const toOpening = returnsToOpeningTask(send);
   const saveRecoveryDraft = !toOpening && keptInDrafts(send, saveInDrafts);
   const putAway = saveRecoveryDraft || !canRestoreToNewChat(send);
-  const back = prepareDesktopSandboxDraftReturn(
-    send.id,
-    send.userId,
-    putAway ? null : { kind: "new-chat", key: send.epicId },
-  );
+  const back = prepareReturn(send, putAway);
   if (back.outcome === "held") return null;
   if (back.outcome === "cleared") return { kind: "none" };
   if (toOpening) closeEmptyNewBotBox(send.epicId, send.userId);
@@ -4046,6 +4043,21 @@ function restorePendingMessage(
     parentId: request.parentId,
     placement: request.placement,
   };
+}
+
+/** Asks main to put the message back into the New bot box, unless it is `putAway`. */
+function prepareReturn(
+  send: PendingSandboxSend,
+  putAway: boolean,
+): PreparedSandboxDraftReturn {
+  const { id, epicId, userId, draftDeliveries } = send;
+  if (putAway) return prepareDesktopSandboxDraftReturn(id, userId, null);
+  const sentDraftId = draftDeliveries?.[0]?.draftId ?? null;
+  recordNewChatEditsSinceSend(epicId, userId, sentDraftId);
+  return prepareDesktopSandboxDraftReturn(id, userId, {
+    kind: "new-chat",
+    key: epicId,
+  });
 }
 
 /** `recovery` or an opening finds the message again by the id that comes from its send. */
