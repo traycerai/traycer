@@ -59,6 +59,7 @@ import { isComputerNeeded } from "@/hooks/host/use-computer-needed";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { HostRuntimeContext } from "@/lib/host/runtime";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { readHostServingDecision } from "@/lib/host/serving-decision";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -179,9 +180,11 @@ async function mountWorld(computers: ReadonlyArray<string>): Promise<World> {
   };
   const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <HostRuntimeContext.Provider value={binding}>
-      <QueryClientProvider client={queryClient}>
-        {props.children}
-      </QueryClientProvider>
+      <RunnerHostContext.Provider value={runnerHost}>
+        <QueryClientProvider client={queryClient}>
+          {props.children}
+        </QueryClientProvider>
+      </RunnerHostContext.Provider>
     </HostRuntimeContext.Provider>
   );
   onWorldDispose.push(() => {
@@ -381,7 +384,7 @@ describe("a failover where one computer serves while another is the target", () 
         effective: useEffectiveHostId(),
         derived: useDerivedEffectiveHostId(),
         query: useProvidersQuery(),
-        placement: useComposerPlacement(null),
+        placement: useComposerPlacement(null, null),
       }),
       { wrapper: Wrapper },
     );

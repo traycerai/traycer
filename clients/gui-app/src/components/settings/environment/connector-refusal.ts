@@ -4,7 +4,7 @@ import {
   githubAccountRefusalLine,
   type GithubRefusalLogins,
 } from "@traycer/protocol/environment/connector-installs";
-import type { ConnectorReturnResult } from "@traycer/protocol/environment/connector-returns";
+import type { ConnectorFailure } from "@traycer/protocol/environment/connector-list";
 
 export const CONNECT_FAILED = "Couldn't connect. Try again.";
 
@@ -112,7 +112,7 @@ const teamsConsentRefusals = new Map([
 ]);
 
 export function teamsRefusalLine(
-  refusal: Extract<ConnectorReturnResult, { kind: "refused" }>,
+  refusal: Pick<ConnectorFailure, "code" | "reason">,
 ): string {
   const line =
     refusal.code === "connector_consent_changed" && refusal.reason !== null

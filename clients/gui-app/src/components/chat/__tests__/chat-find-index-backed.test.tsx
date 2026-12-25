@@ -510,6 +510,7 @@ function renderFind(input: {
       requestIndexRead: input.requestIndexRead,
       rowIndexByKeyRef,
       getTopVisibleMessageId: () => null,
+      visible: true,
       getFirstRowKey: () => null,
       revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
       openFoldOverRow: () => undefined,

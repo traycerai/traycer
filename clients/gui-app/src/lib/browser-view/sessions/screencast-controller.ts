@@ -6902,6 +6902,14 @@ export function createScreencastController(options: {
     return true;
   };
 
+  /** On the window: a finger the page has lost can lift anywhere in the app. */
+  const onPageFingerLifted = (event: PointerEvent): void => {
+    fingersOnPage.delete(event.pointerId);
+    if (fingersOnPage.size > 0) return;
+    window.removeEventListener("pointerup", onPageFingerLifted, true);
+    window.removeEventListener("pointercancel", onPageFingerLifted, true);
+  };
+
   const noteFingerDown = (
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
@@ -6909,6 +6917,8 @@ export function createScreencastController(options: {
     // A primary finger is alone on the screen: any other's lift was missed.
     if (event.isPrimary) fingersOnPage.clear();
     fingersOnPage.add(event.pointerId);
+    window.addEventListener("pointerup", onPageFingerLifted, true);
+    window.addEventListener("pointercancel", onPageFingerLifted, true);
   };
 
   /**
@@ -8765,7 +8775,6 @@ export function createScreencastController(options: {
         onPointerMove(event);
       },
       onPointerUp: (event) => {
-        fingersOnPage.delete(event.pointerId);
         if (retiredTouches.delete(event.pointerId)) return;
         if (endRefusedTouch(event, false)) return;
         if (!inputEnabled) return;
@@ -8788,7 +8797,6 @@ export function createScreencastController(options: {
         settlePressWaiters();
       },
       onPointerCancel: (event) => {
-        fingersOnPage.delete(event.pointerId);
         if (retiredTouches.delete(event.pointerId)) return;
         if (endRefusedTouch(event, true)) return;
         if (!inputEnabled) return;
@@ -8812,8 +8820,6 @@ export function createScreencastController(options: {
       },
       onLostPointerCapture: (event) => {
         if (!nativeTouches.has(event.pointerId)) return;
-        // Something else in the app took the finger and hears its lift.
-        fingersOnPage.delete(event.pointerId);
         onNativeTouchEnd(event, true);
         settlePressWaiters();
       },

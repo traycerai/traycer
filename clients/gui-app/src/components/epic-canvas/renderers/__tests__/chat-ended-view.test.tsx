@@ -106,6 +106,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatOpeningTileRef } from "@/stores/epics/canvas/types";
 import {
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -193,6 +194,7 @@ vi.mock(
 const CHAT_ID = pendingSandboxSendChatId(SEND_ID);
 const INSTANCE_ID = "opening-tile";
 const TASK_KEY = newConversationSurfaceKey("epic-1");
+const PIN_KEY = newBotSurfaceKey("epic-1");
 const TYPED = "and then the tests";
 
 const NODE: ChatOpeningTileRef = {
@@ -433,7 +435,7 @@ describe("the tile once the start ended with no chat", () => {
     act(() =>
       useSurfaceHostSelectionStore
         .getState()
-        .setSelection(TASK_KEY, SANDBOX_HOST),
+        .setSelection(PIN_KEY, SANDBOX_HOST),
     );
 
     expect(screen.getAllByTestId("sandbox-stopped-line")).toHaveLength(1);
@@ -696,9 +698,11 @@ describe("the control a button that ended the start leaves open", () => {
     noPick();
     const box = await endedEditor();
 
-    expect(useSurfaceHostSelectionStore.getState().selections[TASK_KEY]).toBe(
-      TASK_PIN_HOST,
-    );
+    // The message that came back occupies the draft, so the pick is the draft's.
+    expect(
+      useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
+        ?.placedHost,
+    ).toEqual({ hostId: TASK_PIN_HOST, chosenBy: "person" });
     await waitFor(() => expect(document.activeElement).toBe(box));
     expect(screen.queryByTestId("settings-host-switcher-list")).toBeNull();
   });
@@ -723,7 +727,7 @@ describe("the control a button that ended the start leaves open", () => {
     await endedEditor();
 
     expect(
-      useSurfaceHostSelectionStore.getState().selections[TASK_KEY],
+      useSurfaceHostSelectionStore.getState().selections[PIN_KEY],
     ).toBeUndefined();
     await closeHostList();
   });

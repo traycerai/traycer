@@ -173,6 +173,7 @@ import {
 } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
 
 import {
+  newBotSurfaceKey,
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -2444,7 +2445,9 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
     });
     expect(readStagedSandbox(taskSurface)).toBeNull();
     expect(
-      useSurfaceHostSelectionStore.getState().selections[taskSurface],
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey("epic-1")
+      ],
     ).toBe(TASK_PIN_HOST);
     // A rest is nobody's gesture: nothing opens on its own.
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
@@ -2568,7 +2571,7 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
       useStagedSandboxStore.getState().stage(taskSurface, otherSandbox);
       useSurfaceHostSelectionStore
         .getState()
-        .setSelection(taskSurface, "other-sbx-host");
+        .setSelection(newBotSurfaceKey("epic-1"), "other-sbx-host");
     });
 
     answerSandboxRows([rowIn("suspended")], FRESH + 1);
@@ -2581,7 +2584,9 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
       target: otherSandbox,
     });
     expect(
-      useSurfaceHostSelectionStore.getState().selections[taskSurface],
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey("epic-1")
+      ],
     ).toBe("other-sbx-host");
     expect(
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
@@ -2679,7 +2684,9 @@ describe("a send held on settings that didn't apply, once its sandbox leaves awa
       useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
     ).toMatchObject({ content: MESSAGE_CONTENT, settings: PICKED_SETTINGS });
     expect(
-      useSurfaceHostSelectionStore.getState().selections[taskSurface],
+      useSurfaceHostSelectionStore.getState().selections[
+        newBotSurfaceKey("epic-1")
+      ],
     ).toBe(SANDBOX_HOST);
     // Awake: the pick is the host itself, as the picker makes it, and the
     // task draft records the sandbox for its composer to decide on.

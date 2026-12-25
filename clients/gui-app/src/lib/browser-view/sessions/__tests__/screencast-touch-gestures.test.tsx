@@ -884,6 +884,65 @@ describe("a finger beside others still on the page", () => {
     expect(pointerTypes(mounted)).toEqual(["touchStart", "touchCancel"]);
   });
 
+  /** A lift the overlay does not hear: the finger is over another element. */
+  function liftElsewhere(
+    ending: "pointerUp" | "pointerCancel",
+    pointerId: number,
+  ): void {
+    const elsewhere = document.body.appendChild(document.createElement("div"));
+    fireEvent[ending](elsewhere, { pointerId, pointerType: "touch" });
+    elsewhere.remove();
+  }
+
+  it.each(["pointerUp", "pointerCancel"] as const)(
+    "begins a gesture once a lost finger has ended with %s elsewhere in the app",
+    (ending) => {
+      const mounted = mountPhone();
+      fingerDown(mounted, 1, START);
+      holdInputAwhile(mounted);
+      liftElsewhere(ending, 1);
+      secondFingerDown(mounted, 2);
+
+      expect(pointerTypes(mounted)).toEqual([
+        "touchStart",
+        "touchCancel",
+        "touchStart",
+      ]);
+    },
+  );
+
+  it("still counts a lost finger when another finger lifts elsewhere", () => {
+    const mounted = mountPhone();
+    fingerDown(mounted, 1, START);
+    holdInputAwhile(mounted);
+    liftElsewhere("pointerUp", 9);
+    secondFingerDown(mounted, 2);
+
+    expect(pointerTypes(mounted)).toEqual(["touchStart", "touchCancel"]);
+  });
+
+  it("listens on the window for lifts only while a finger is down", () => {
+    const mounted = mountPhone();
+    // Ids no earlier test leaves down: its controller still listens too.
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
+    const liftListeners = (calls: typeof added.mock.calls) =>
+      calls.filter(
+        ([type]) => type === "pointerup" || type === "pointercancel",
+      );
+    fingerDown(mounted, 91, START);
+    secondFingerDown(mounted, 92);
+
+    fingerUp(mounted, 92, START);
+    expect(liftListeners(removed.mock.calls)).toEqual([]);
+
+    fingerUp(mounted, 91, START);
+    // The second finger's adds repeat the first's, which the window drops.
+    expect(liftListeners(removed.mock.calls)).toEqual(
+      liftListeners(added.mock.calls).slice(0, 2),
+    );
+  });
+
   it("is not noted as a lost press when it joins a lost gesture while the page takes no input", () => {
     const mounted = mountPhone();
     fingerDown(mounted, 1, START);
