@@ -1,8 +1,9 @@
-import { act } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ProviderAuth } from "@traycer/protocol/host/provider-schemas";
 import {
   answerHost,
+  CODEX_DOWNLOADING,
   CODEX_READY,
   createChatCalls,
   deferred,
@@ -17,8 +18,15 @@ import {
   type HostAnswers,
 } from "@/components/sandboxes/__tests__/pending-sandbox-send-fixture";
 import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
-import { DEFAULT_ACCOUNT_SETTLE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
-import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  DEFAULT_ACCOUNT_SETTLE_WAIT_MS,
+  useDeferredDefaultProfileId,
+} from "@/hooks/providers/use-signed-out-terminal-default-account";
+import {
+  PICKED_SETTINGS,
+  providerRow,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 
 const WORK_PROFILE = pinProfile({
@@ -171,5 +179,212 @@ describe("a waiting message with no account picked, at delivery", () => {
 
     await waitForCreateChats(1);
     expect(sentProfileIds()).toEqual([null, null]);
+  });
+});
+
+const PERSONAL_PROFILE = pinProfile({
+  profileId: "personal",
+  label: "Personal",
+  kind: "managed",
+  enabled: true,
+  authStatus: "authenticated",
+  aliases: [],
+  personNotice: null,
+  terminalOnThisComputer: false,
+  otherNames: [],
+});
+
+/** A message whose box had filled `profileId` in by itself. */
+function filledIn(profileId: string) {
+  return {
+    ...SEEDED,
+    send: {
+      accountFollowsDefault: true as const,
+      settings: { ...PICKED_SETTINGS, profileId },
+    },
+  };
+}
+
+/** No time passes: what goes out here did not wait. */
+async function expectSentAtOnce(profileId: string | null): Promise<void> {
+  await advance(0);
+  expect(createChatCalls()).toHaveLength(1);
+  expect(sentProfileIds()).toEqual([profileId, profileId]);
+}
+
+describe("a waiting message carrying the account its box filled in", () => {
+  it("takes the sandbox's usable profile when the sandbox does not list that one", async () => {
+    seed(filledIn("mac-only"));
+    answerHost(SANDBOX_HOST, SIGNED_OUT_WITH_PROFILE);
+    mount();
+
+    await waitForCreateChats(1);
+    expect(sentProfileIds()).toEqual(["work", "work"]);
+  });
+
+  it("keeps that account when the sandbox has it, ahead of an earlier usable one", async () => {
+    seed(filledIn("personal"));
+    answerHost(
+      SANDBOX_HOST,
+      codexAccounts({
+        ownLogin: "unauthenticated",
+        authPending: false,
+        profiles: [WORK_PROFILE, PERSONAL_PROFILE],
+      }),
+    );
+    mount();
+
+    await waitForCreateChats(1);
+    expect(sentProfileIds()).toEqual(["personal", "personal"]);
+  });
+
+  it("goes out at once on the own login when the sandbox lacks that account", async () => {
+    seed(filledIn("mac-only"));
+    answerHost(
+      SANDBOX_HOST,
+      codexAccounts({
+        ownLogin: "authenticated",
+        authPending: false,
+        profiles: [WORK_PROFILE],
+      }),
+    );
+    mount();
+
+    await expectSentAtOnce(null);
+  });
+
+  it("waits for that account while its folder is still arriving", async () => {
+    seed(filledIn("personal"));
+    const answer = (profile: typeof PERSONAL_PROFILE): HostAnswers =>
+      codexAccounts({
+        ownLogin: "authenticated",
+        authPending: false,
+        profiles: [profile],
+      });
+    answerHost(
+      SANDBOX_HOST,
+      answer({
+        ...PERSONAL_PROFILE,
+        auth: { ...PERSONAL_PROFILE.auth, status: "unknown" },
+        presence: { kind: "no-home" },
+      }),
+    );
+    mount();
+
+    await advance(1_000);
+    expect(createChatCalls()).toEqual([]);
+
+    answerHost(SANDBOX_HOST, answer(PERSONAL_PROFILE));
+    await waitForCreateChats(1);
+    expect(sentProfileIds()).toEqual(["personal", "personal"]);
+  });
+});
+
+describe("a waiting message on a sandbox whose own login is signed in", () => {
+  it("does not wait for another account's first check", async () => {
+    seed(FOLLOWING_DEFAULT);
+    answerHost(
+      SANDBOX_HOST,
+      codexAccounts({
+        ownLogin: "authenticated",
+        authPending: true,
+        profiles: [
+          {
+            ...WORK_PROFILE,
+            auth: { ...WORK_PROFILE.auth, status: "unknown" },
+          },
+        ],
+      }),
+    );
+    mount();
+
+    await expectSentAtOnce(null);
+  });
+
+  it("does not wait for the last picked account, listed as unavailable", async () => {
+    useComposerHarnessMemoryStore.getState().resetForTests();
+    onTestFinished(() => {
+      useComposerHarnessMemoryStore.getState().resetForTests();
+    });
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("codex", "work");
+    seed(FOLLOWING_DEFAULT);
+    answerHost(
+      SANDBOX_HOST,
+      codexAccounts({
+        ownLogin: "authenticated",
+        authPending: false,
+        profiles: [
+          {
+            ...WORK_PROFILE,
+            auth: { ...WORK_PROFILE.auth, status: "unavailable" },
+          },
+        ],
+      }),
+    );
+    mount();
+
+    await expectSentAtOnce(null);
+  });
+});
+
+describe("the one wait a message has", () => {
+  const nothingUsable = codexAccounts({
+    ownLogin: "unauthenticated",
+    authPending: false,
+    profiles: [],
+  });
+
+  it("is not restarted by a pause while the agent is not ready", async () => {
+    seed(FOLLOWING_DEFAULT);
+    answerHost(SANDBOX_HOST, nothingUsable);
+    mount();
+
+    await advance(DEFAULT_ACCOUNT_SETTLE_WAIT_MS - 1_000);
+    answerHost(SANDBOX_HOST, {
+      harnesses: CODEX_DOWNLOADING.harnesses,
+      providers: nothingUsable.providers?.map((provider) => ({
+        ...provider,
+        managedInstallState: { status: "downloading" as const, percent: 40 },
+      })),
+    });
+    await advance(1_000);
+    expect(createChatCalls()).toEqual([]);
+
+    answerHost(SANDBOX_HOST, nothingUsable);
+    await expectSentAtOnce(null);
+  });
+
+  it("is each message's own on the same box", async () => {
+    const providers = {
+      native: null,
+      providers: [...(nothingUsable.providers ?? [])],
+    };
+    const hook = renderHook(
+      (requestId: string) =>
+        useDeferredDefaultProfileId({
+          requestId,
+          active: true,
+          hostId: SANDBOX_HOST,
+          harnessId: "codex",
+          profileId: null,
+          accountFollowsDefault: true,
+          providers,
+          providerUpdatedAt: 0,
+          harnesses: nothingUsable.harnesses,
+          catalogUpdatedAt: 0,
+        }),
+      { initialProps: "first" },
+    );
+    await advance(DEFAULT_ACCOUNT_SETTLE_WAIT_MS);
+    expect(hook.result.current.waiting).toBe(false);
+
+    hook.rerender("second");
+    await advance(DEFAULT_ACCOUNT_SETTLE_WAIT_MS - 1);
+    expect(hook.result.current.waiting).toBe(true);
+
+    await advance(1);
+    expect(hook.result.current.waiting).toBe(false);
   });
 });

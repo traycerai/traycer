@@ -424,8 +424,25 @@ describe("a claim for a message sent with no account chosen", () => {
   });
   const filled = { ...PICKED_SETTINGS, profileId: "work" };
 
-  it("may fill in the account the delivery picked", () => {
-    expect(read({ ...marked, dispatch: claim(filled) }, stage)?.state).toBe(
+  const sentWithAccount = {
+    ...PICKED_SETTINGS,
+    profileId: "personal",
+  };
+
+  it.each([
+    { change: "fill in the account", sent: marked, settings: filled },
+    {
+      change: "replace a filled-in account",
+      sent: { ...marked, settings: sentWithAccount },
+      settings: filled,
+    },
+    {
+      change: "drop a filled-in account",
+      sent: { ...marked, settings: sentWithAccount },
+      settings: PICKED_SETTINGS,
+    },
+  ])("may $change", ({ sent, settings }) => {
+    expect(read({ ...sent, dispatch: claim(settings) }, stage)?.state).toBe(
       "claimed",
     );
   });
@@ -437,12 +454,14 @@ describe("a claim for a message sent with no account chosen", () => {
       settings: filled,
     },
     {
-      claimed: "another account than the one sent",
-      record: {
-        ...marked,
-        settings: { ...PICKED_SETTINGS, profileId: "personal" },
-      },
+      claimed: "another account than the one sent, without the mark",
+      record: { ...pending, settings: sentWithAccount },
       settings: filled,
+    },
+    {
+      claimed: "no account where one was sent, without the mark",
+      record: { ...pending, settings: sentWithAccount },
+      settings: PICKED_SETTINGS,
     },
     {
       claimed: "a different model too",
