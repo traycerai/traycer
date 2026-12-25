@@ -67,6 +67,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 
 const EPIC_ID = "epic-bulk-toolbar";
 const TAB_ID = "tab-bulk-toolbar";
+const OTHER_TAB_ID = "tab-bulk-toolbar-other";
 const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
 
 const NONE: ArtifactDescendantCounts = {
@@ -139,6 +140,31 @@ function renderArtifactSection(): void {
   );
 }
 
+function renderArtifactSections(): void {
+  if (handle === null) throw new Error("no store");
+  render(
+    <EpicSessionContext.Provider value={handle}>
+      <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
+        <section data-testid="artifact-view-a">
+          <EpicLeftPanelLoneSection
+            epicId={EPIC_ID}
+            tabId={TAB_ID}
+            panelId="artifacts"
+          />
+        </section>
+        <section data-testid="artifact-view-b">
+          <EpicLeftPanelLoneSection
+            epicId={EPIC_ID}
+            tabId={OTHER_TAB_ID}
+            panelId="artifacts"
+          />
+        </section>
+      </SnapshotLoadingProvider>
+    </EpicSessionContext.Provider>,
+    { wrapper: rig.Wrapper },
+  );
+}
+
 function openMoreMenu(): void {
   fireEvent.pointerDown(
     screen.getByRole("button", { name: "More artifact actions" }),
@@ -165,6 +191,7 @@ function isDisabled(element: HTMLElement): boolean {
 const CHECKED_COMPUTER = ["epic.index.deleteSubtree", "epic.deleteArtifact"];
 
 beforeEach(() => {
+  window.innerWidth = 1024;
   useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
   usePanelHeaderMenuStore.setState(
     usePanelHeaderMenuStore.getInitialState(),
@@ -176,6 +203,7 @@ beforeEach(() => {
   );
   handle = openSeededArtifactStore(EPIC_ID, [], null);
   useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
+  useLeftPanelStore.getState().setActivePanelId(OTHER_TAB_ID, "artifacts");
   rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
   recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
   rig.lane.upsert([
@@ -196,6 +224,74 @@ afterEach(() => {
 });
 
 describe("the Artifacts header's Delete on the index lane", () => {
+  it("keeps Select all disabled when another tab filters the task's tree", async () => {
+    const user = userEvent.setup();
+    renderArtifactSections();
+    const viewA = within(screen.getByTestId("artifact-view-a"));
+    const viewB = within(screen.getByTestId("artifact-view-b"));
+
+    fireEvent.pointerDown(
+      viewA.getByRole("button", { name: "More artifact actions" }),
+      { button: 0, ctrlKey: false },
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Search artifacts" }),
+    );
+    const search = viewA.getByLabelText("Search artifacts");
+    fireEvent.pointerDown(
+      viewA.getByRole("button", { name: "More artifact actions" }),
+      { button: 0, ctrlKey: false },
+    );
+    await user.click(
+      screen.getByRole("menuitem", { name: "Select artifacts" }),
+    );
+
+    await user.type(search, "no-matching-artifact-title");
+    expect(
+      viewA
+        .getByRole("button", { name: "Select all" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    window.innerWidth = 400;
+    fireEvent.pointerDown(
+      viewB.getByRole("button", { name: "Filter artifacts" }),
+      { button: 0, ctrlKey: false },
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Type/u }));
+    fireEvent.click(
+      await screen.findByRole("menuitemcheckbox", { name: "File" }),
+    );
+    await user.keyboard("{Escape}");
+    window.innerWidth = 1024;
+
+    await user.click(search);
+    await user.clear(search);
+    expect(
+      viewA
+        .getByRole("button", { name: "Select all" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      viewA.getByTestId("epic-sidebar-artifact-selection-count").textContent,
+    ).toBe("0 selected");
+
+    fireEvent.pointerDown(
+      viewB.getByRole("button", { name: "Filter artifacts, 1 filter active" }),
+      { button: 0, ctrlKey: false },
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Type/u }));
+    fireEvent.click(
+      await screen.findByRole("menuitemcheckbox", { name: "File" }),
+    );
+    await user.keyboard("{Escape}");
+    expect(
+      viewA
+        .getByRole("button", { name: "Select all" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
   it("disables selection of hidden rows while artifact search has text", async () => {
     const user = userEvent.setup();
     renderArtifactSection();
