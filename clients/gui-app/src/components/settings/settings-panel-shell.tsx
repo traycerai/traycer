@@ -18,6 +18,11 @@ interface SettingsPanelShellProps {
   /** Optional control rendered at the top-right of the header (e.g. refresh). */
   headerAction?: ReactNode;
   /**
+   * Several controls beside the title, each placed on the header's own line, so
+   * a narrow page can wrap one of them under the title and keep the rest there.
+   */
+  headerControls?: ReactNode;
+  /**
    * The page's own tab row, between the header and the body card. A page that
    * has one is the container `settings-page`, as wide as its card, and a narrow
    * one (under 37.75rem) lets go of `fillHeight`: its header, tabs and card take
@@ -54,6 +59,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
     titleInfo,
     description,
     headerAction,
+    headerControls,
     tabs,
     fillHeight,
     growWithContent,
@@ -72,7 +78,12 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           hasTabs && (compact ? "mb-2" : "mb-6"),
         )}
       >
-        <div className="min-w-0 space-y-2">
+        <div
+          className={cn(
+            "min-w-0 space-y-2",
+            headerControls !== undefined && "mr-auto",
+          )}
+        >
           <div className="flex items-center gap-2">
             <h1
               className={cn(
@@ -98,6 +109,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
         {headerAction === undefined ? null : (
           <div className="shrink-0">{headerAction}</div>
         )}
+        {headerControls}
       </header>
       {hasTabs ? (
         <div className={cn("shrink-0 pt-2", compact ? "mb-4" : "mb-5")}>

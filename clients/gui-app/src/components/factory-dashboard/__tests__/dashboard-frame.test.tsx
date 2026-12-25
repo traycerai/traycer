@@ -1,0 +1,352 @@
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { FactoryDashboardTab } from "@traycer/protocol/host/factory-dashboard";
+import {
+  BUILT_IN_TABS,
+  builtInTab,
+  ownTab,
+} from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
+import {
+  DASHBOARD_DEFAULTS,
+  renderTaskDashboard,
+  resetTaskDashboard,
+  type RenderedTaskDashboard,
+} from "@/components/factory-dashboard/__tests__/render-task-dashboard";
+
+afterEach(resetTaskDashboard);
+
+const RELEASES = ownTab("releases", "Releases", []);
+
+function open(
+  tabs: readonly FactoryDashboardTab[],
+  initialTabId: string | null,
+) {
+  return renderTaskDashboard({
+    ...DASHBOARD_DEFAULTS,
+    tabs,
+    surface: { kind: "dialog", initialTabId },
+  });
+}
+
+const openTab = () =>
+  screen.getByRole("tab", { selected: true }).textContent.trim();
+const tabTitles = () =>
+  screen.getAllByRole("tab").map((tab) => tab.textContent.trim());
+
+async function openMenu(dashboard: RenderedTaskDashboard): Promise<void> {
+  await dashboard.user.click(screen.getByTestId("dashboard-menu"));
+}
+
+async function choose(
+  dashboard: RenderedTaskDashboard,
+  name: string,
+): Promise<void> {
+  await openMenu(dashboard);
+  await dashboard.user.click(screen.getByRole("menuitem", { name }));
+}
+
+/** The edits sent to the computer, one list per request. */
+function watchEdits(dashboard: RenderedTaskDashboard) {
+  const edit = vi.spyOn(dashboard.host.handlers, "host.factory.dashboard.edit");
+  return () => edit.mock.calls.map(([request]) => request);
+}
+
+describe("the dashboard's tabs", () => {
+  it.each([
+    { initialTabId: null, title: "Overview" },
+    { initialTabId: "usage", title: "Usage" },
+  ])("opens on $title when asked for $initialTabId", async (input) => {
+    await open(BUILT_IN_TABS, input.initialTabId);
+
+    expect(openTab()).toContain(input.title);
+  });
+
+  it("falls back to the first tab once an agent removes the open one, and stays there", async () => {
+    const dashboard = await open(BUILT_IN_TABS, "work");
+
+    await dashboard.agentChanges((current) => ({
+      ...current,
+      tabs: current.tabs.filter((tab) => tab.tabId !== "work"),
+    }));
+    await waitFor(() => expect(openTab()).toContain("Overview"));
+    await dashboard.agentChanges((current) => ({
+      ...current,
+      tabs: [...BUILT_IN_TABS],
+    }));
+
+    await screen.findByRole("tab", { name: "Work" });
+    expect(openTab()).toContain("Overview");
+  });
+
+  it("keeps a half-typed name while an agent removes another tab", async () => {
+    const dashboard = await open(BUILT_IN_TABS, "work");
+    await choose(dashboard, "Rename tab");
+    const field = screen.getByRole("textbox", { name: "Tab name" });
+    await dashboard.user.keyboard("Shipped");
+
+    await dashboard.agentChanges((current) => ({
+      ...current,
+      tabs: current.tabs.filter((tab) => tab.tabId !== "overview"),
+    }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("tab", { name: "Overview" })).toBeNull(),
+    );
+    expect(screen.getByDisplayValue("Shipped")).toBe(field);
+  });
+
+  it("offers no new tab once there are twelve", async () => {
+    const own = Array.from({ length: 9 }, (_, index) =>
+      ownTab(`own${String(index)}`, `Own ${String(index)}`, []),
+    );
+    const dashboard = await open([...BUILT_IN_TABS, ...own], null);
+    expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
+
+    await dashboard.agentChanges((current) => ({
+      ...current,
+      tabs: current.tabs.slice(0, 11),
+    }));
+
+    expect(
+      await screen.findByRole("button", { name: "New tab" }),
+    ).toBeDefined();
+  });
+});
+
+describe("the dashboard menu", () => {
+  const entries = () =>
+    within(screen.getByRole("menu"))
+      .getAllByRole("menuitem")
+      .map((entry) => entry.textContent);
+
+  it("lists a default tab's entries in order, and no tab reset on an agent's tab", async () => {
+    const dashboard = await open([builtInTab("work"), RELEASES], "work");
+    await openMenu(dashboard);
+    expect(entries()).toEqual([
+      "Filter by label",
+      "Rename tab",
+      "Move tab",
+      "Remove tab",
+      "Reset this tab to default",
+      "Reset all tabs to default",
+      "Copy image",
+      "Download image",
+      "Open as tile",
+      "Account usage",
+    ]);
+    await dashboard.user.keyboard("{Escape}");
+
+    await dashboard.user.click(screen.getByRole("tab", { name: "Releases" }));
+    await openMenu(dashboard);
+
+    expect(entries()).toEqual([
+      "Rename tab",
+      "Move tab",
+      "Remove tab",
+      "Reset all tabs to default",
+      "Copy image",
+      "Download image",
+      "Open as tile",
+      "Account usage",
+    ]);
+  });
+
+  it("turns off Move left on the first tab, and sends the new place for Right", async () => {
+    const dashboard = await open(BUILT_IN_TABS, null);
+    const sent = watchEdits(dashboard);
+    await openMenu(dashboard);
+    await dashboard.user.click(
+      screen.getByRole("menuitem", { name: "Move tab" }),
+    );
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Left" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Right" }));
+
+    await waitFor(() =>
+      expect(tabTitles()).toEqual(["Work", "Overview", "Usage"]),
+    );
+    expect(sent()).toMatchObject([
+      {
+        versions: { layout: 1, tabs: { overview: 0 } },
+        edits: [{ op: "moveTab", tabId: "overview", index: 1 }],
+      },
+    ]);
+  });
+
+  it("turns off Remove on the last tab", async () => {
+    const dashboard = await open([RELEASES], null);
+    await openMenu(dashboard);
+
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Remove tab" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it("saves a new name on Enter and not on Escape", async () => {
+    const dashboard = await open(BUILT_IN_TABS, "work");
+    const sent = watchEdits(dashboard);
+    await choose(dashboard, "Rename tab");
+    await dashboard.user.keyboard("Dropped{Escape}");
+    expect(screen.getByRole("tab", { name: "Work" })).toBeDefined();
+    expect(sent()).toEqual([]);
+
+    await choose(dashboard, "Rename tab");
+    await dashboard.user.keyboard("Shipped{Enter}");
+
+    expect(await screen.findByRole("tab", { name: "Shipped" })).toBeDefined();
+    expect(sent()).toMatchObject([
+      { edits: [{ op: "renameTab", tabId: "work", title: "Shipped" }] },
+    ]);
+  });
+
+  it("keeps the field open and says why a taken name is refused", async () => {
+    const dashboard = await open(BUILT_IN_TABS, "work");
+    const sent = watchEdits(dashboard);
+    await choose(dashboard, "Rename tab");
+
+    await dashboard.user.keyboard("usage{Enter}");
+
+    expect((await screen.findByRole("tooltip")).textContent).toContain(
+      "Another tab has this name.",
+    );
+    expect(
+      screen
+        .getByRole("textbox", { name: "Tab name" })
+        .getAttribute("aria-invalid"),
+    ).toBe("true");
+    expect(sent()).toEqual([]);
+  });
+});
+
+describe("removing a tab", () => {
+  const remove = () => screen.getByTestId("dashboard-remove-tab");
+
+  it("asks for a second press, then removes with no Undo offered", async () => {
+    const dashboard = await open(BUILT_IN_TABS, "work");
+    const sent = watchEdits(dashboard);
+    await openMenu(dashboard);
+
+    await dashboard.user.click(remove());
+
+    expect(remove().textContent).toBe("Click again to remove");
+    expect(sent()).toEqual([]);
+    await dashboard.user.click(remove());
+    await waitFor(() => expect(tabTitles()).toEqual(["Overview", "Usage"]));
+    expect(sent()).toMatchObject([
+      { edits: [{ op: "removeTab", tabId: "work" }] },
+    ]);
+    expect(screen.queryByRole("button", { name: /undo/i })).toBeNull();
+  });
+
+  it("does not remove on a double click", async () => {
+    const dashboard = await open(BUILT_IN_TABS, "work");
+    const sent = watchEdits(dashboard);
+    await openMenu(dashboard);
+
+    await dashboard.user.dblClick(remove());
+
+    expect(remove().textContent).toBe("Click again to remove");
+    expect(sent()).toEqual([]);
+  });
+
+  it.each([
+    {
+      how: "the menu closes",
+      leave: async (dashboard: RenderedTaskDashboard) => {
+        await dashboard.user.keyboard("{Escape}");
+        await openMenu(dashboard);
+      },
+    },
+    {
+      how: "focus moves to another entry",
+      leave: () => {
+        act(() => screen.getByRole("menuitem", { name: "Rename tab" }).focus());
+      },
+    },
+    {
+      how: "an agent removes the tab and the menu is another one's",
+      leave: async (dashboard: RenderedTaskDashboard) => {
+        await dashboard.agentChanges((current) => ({
+          ...current,
+          tabs: current.tabs.filter((tab) => tab.tabId !== "work"),
+        }));
+        await screen.findByRole("tab", {
+          name: "Overview",
+          selected: true,
+          hidden: true,
+        });
+      },
+    },
+  ])("forgets the first press once $how", async ({ leave }) => {
+    const dashboard = await open(BUILT_IN_TABS, "work");
+    await openMenu(dashboard);
+    await dashboard.user.click(remove());
+
+    await leave(dashboard);
+
+    expect(remove().textContent).toBe("Remove tab");
+  });
+});
+
+describe("Reset all tabs", () => {
+  const description = () =>
+    within(
+      screen.getByRole("dialog", { name: "Reset all tabs to default?" }),
+    ).getByText(/^Brings back/).textContent;
+
+  it("names what comes back and what goes, and sends the versions read", async () => {
+    const dashboard = await open([...BUILT_IN_TABS, RELEASES], null);
+    const reset = vi.spyOn(
+      dashboard.host.handlers,
+      "host.factory.dashboard.reset",
+    );
+    await choose(dashboard, "Reset all tabs to default");
+    expect(description()).toBe(
+      "Brings back Overview, Work and Usage as they are in a new task, and removes Releases. To get Releases back later, ask an agent.",
+    );
+
+    await dashboard.user.click(
+      screen.getByRole("button", { name: "Reset all tabs" }),
+    );
+
+    await waitFor(() =>
+      expect(tabTitles()).toEqual(["Overview", "Work", "Usage"]),
+    );
+    expect(reset.mock.calls[0]?.[0]).toMatchObject({
+      tabId: null,
+      versions: {
+        layout: 1,
+        tabs: { overview: 0, work: 0, usage: 0, releases: 1 },
+      },
+    });
+  });
+
+  it("shows the newer tabs when they changed since they were read", async () => {
+    const dashboard = await open(BUILT_IN_TABS, null);
+    await choose(dashboard, "Reset all tabs to default");
+    // An agent adds a tab the open dashboard has not read.
+    dashboard.host.change((current) => ({
+      ...current,
+      layoutVersion: current.layoutVersion + 1,
+      tabs: [...current.tabs, RELEASES],
+    }));
+
+    await dashboard.user.click(
+      screen.getByRole("button", { name: "Reset all tabs" }),
+    );
+
+    expect(await screen.findByRole("tab", { name: "Releases" })).toBeDefined();
+  });
+});

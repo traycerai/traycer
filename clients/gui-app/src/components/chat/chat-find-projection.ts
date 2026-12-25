@@ -1,3 +1,4 @@
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import {
@@ -48,6 +49,7 @@ import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-c
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
 import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   externalSenderName,
@@ -89,7 +91,24 @@ import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { answeredQuestionFindTexts } from "@/components/courier/courier-answered-question";
+import {
+  courierExchangeOf,
+  namedExchangePeers,
+} from "@/components/courier/courier-bot-exchanges";
+import { courierDocumentsOf } from "@/components/courier/courier-documents";
+import {
+  courierDocumentsLayout,
+  documentsNamedIn,
+} from "@/components/courier/courier-documents-rows";
+import {
+  courierDocumentsListFindUnitId,
+  courierLineFindUnitId,
+  courierThreadFindUnitId,
+  THREAD_OPENING_FIND_ID,
+} from "@/components/courier/courier-find-units";
 import { isCourierLine } from "@/components/courier/courier-lines";
+import type { CourierNames } from "@/components/courier/use-courier-names";
+import type { ThreadOpening } from "@/components/courier/use-thread-opening";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import {
   questionBodyFindUnitId,
@@ -158,6 +177,7 @@ export interface ChatFindUnitReading {
   readonly markdownText: (markdown: string) => string;
   /** A file's path as a permission card shows it, under the chat's folder. */
   readonly shownPath: (path: string) => string;
+  readonly courierNames: CourierNames;
 }
 
 /**
@@ -238,9 +258,42 @@ export function buildChatFindRows(
   });
 }
 
+/** The top of a thread's conversation, above its `firstRowKey`. */
+export function threadOpeningFindRow(
+  opening: ThreadOpening,
+  firstRowKey: string,
+  reading: ChatFindUnitReading,
+): ChatFindRow {
+  const { title, message } = opening;
+  return {
+    messageId: THREAD_OPENING_FIND_ID,
+    recordIds: [],
+    units: compactUnits([
+      chatFindUnit({
+        unitId: THREAD_OPENING_FIND_ID,
+        text: [title, ...threadStartMessageText(message, reading)].join("\n"),
+        owningChain: [],
+      }),
+    ]).map((unit) => ({ ...unit, rowKey: firstRowKey })),
+  };
+}
+
+function threadStartMessageText(
+  message: ThreadStartMessage | null,
+  reading: ChatFindUnitReading,
+): ReadonlyArray<string> {
+  if (message === null) return [];
+  return message.from === "bot"
+    ? textSegmentSearchText(
+        { markdown: message.text, isStreaming: false },
+        reading,
+      )
+    : [message.text];
+}
+
 /** What `TextSegment` paints of Markdown: its next-step blocks' prose and steps, and the rest as rendered. */
 function textSegmentSearchText(
-  segment: Extract<MessageSegment, { kind: "text" }>,
+  segment: { readonly markdown: string; readonly isStreaming: boolean },
   reading: ChatFindUnitReading,
 ): ReadonlyArray<string> {
   return parseTraycerNextStepsMarkdown(
@@ -402,7 +455,7 @@ function chatFindUnitsForMessage(
   rendering: ChatFindReading,
 ): ReadonlyArray<ChatFindUnit> {
   // A message a bot or a thread sent this chat, drawn as a line naming it.
-  if (isCourierLine(message)) return [];
+  if (isCourierLine(message)) return courierLineUnits(message, rendering);
   if (message.role === "assistant") {
     const turnState = message.runState === null ? "complete" : "active";
     const settled = settledCardSegmentIds(message);
@@ -444,9 +497,17 @@ function chatFindUnitsForMessage(
           return foldingCardUnits(card, rendering, []);
         }
       }
-      return settled !== null && item.kind === "segment"
-        ? settledCardSearchUnits(item.segment, settled, rendering)
-        : timelineItemSearchUnits(item, rendering);
+      const units =
+        settled !== null && item.kind === "segment"
+          ? settledCardSearchUnits(item.segment, settled, rendering)
+          : timelineItemSearchUnits(item, rendering);
+      const isBotBubble =
+        botConversation &&
+        item.kind === "segment" &&
+        item.segment.kind === "text";
+      return isBotBubble
+        ? [...units, ...threadChipUnits(item.segment.id, rendering)]
+        : units;
     };
     const cuts = rendering.splitLongTurns
       ? assistantTurnPartCuts(message.segments)
@@ -500,7 +561,76 @@ function chatFindUnitsForMessage(
     return segmentSearchUnits(specialSegment, rendering, []);
   }
 
-  return personMessageSearchUnits(message, rendering);
+  return rendering.isBotConversationRow(message)
+    ? [
+        ...personMessageSearchUnits(message, rendering),
+        ...threadChipUnits(message.id, rendering),
+      ]
+    : personMessageSearchUnits(message, rendering);
+}
+
+/** The names on a quiet line of a bot's conversation. */
+function courierLineUnits(
+  item: { readonly id: string },
+  reading: ChatFindUnitReading,
+): ReadonlyArray<ChatFindUnit> {
+  const { ofChat, ofDocument } = reading.courierNames;
+  const lineUnit = (names: ReadonlyArray<string>): ChatFindUnit | null =>
+    chatFindUnit({
+      unitId: courierLineFindUnitId(item.id),
+      text: names.map(searchableLine).join("\n"),
+      owningChain: [],
+    });
+  const exchange = courierExchangeOf(item);
+  if (exchange !== null)
+    return compactUnits([lineUnit(namedExchangePeers(exchange).map(ofChat))]);
+  const documents = courierDocumentsOf(item)?.documents ?? null;
+  if (documents !== null) {
+    const { rows, list } = courierDocumentsLayout(documents);
+    const onlyInList = list
+      .filter(({ namedInLine }) => !namedInLine)
+      .map(({ document }) => searchableLine(ofDocument(document)));
+    // A match on a document the line only counts opens its list.
+    const card = {
+      cardId: item.id,
+      texts: [
+        {
+          unitId: courierDocumentsListFindUnitId(item.id),
+          text: onlyInList.join("\n"),
+        },
+      ],
+    };
+    return [
+      ...compactUnits([lineUnit(documentsNamedIn(rows).map(ofDocument))]),
+      ...foldingCardUnits(card, reading, []),
+    ];
+  }
+  const skillChanges = courierSkillChangesOf(item);
+  return compactUnits([
+    skillChanges === null
+      ? null
+      : chatFindUnit({
+          unitId: chatFindSegmentUnitId(item.id),
+          text: skillsLineFindText(skillChanges),
+          owningChain: [],
+        }),
+  ]);
+}
+
+/** The chips of the threads started from a message or bubble, under it. */
+function threadChipUnits(
+  anchorId: string,
+  reading: ChatFindUnitReading,
+): ReadonlyArray<ChatFindUnit> {
+  return compactUnits(
+    reading.courierNames.threadsFrom(anchorId).map((thread) =>
+      chatFindUnit({
+        unitId: courierThreadFindUnitId(thread.threadId),
+        text: [thread.title, thread.newest].map(searchableLine).join("\n"),
+        owningChain: [],
+      }),
+    ),
+  );
 }
 
 /** A card that folds its words away. A match opens it by `cardId` (`useCardFind`). */
@@ -954,18 +1084,7 @@ function segmentSearchUnits(
   reading: ChatFindUnitReading,
   parentChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ReadonlyArray<ChatFindUnit> {
-  const skillChanges = courierSkillChangesOf(segment);
-  if (skillChanges !== null) {
-    return compactUnits([
-      chatFindUnit({
-        unitId: chatFindSegmentUnitId(segment.id),
-        text: skillsLineFindText(skillChanges),
-        owningChain: parentChain,
-      }),
-    ]);
-  }
-  // Any other line names chats or documents, not what was sent or written.
-  if (isCourierLine(segment)) return [];
+  if (isCourierLine(segment)) return courierLineUnits(segment, reading);
   if (segment.kind === "interview") {
     return interviewSearchUnits(segment, reading);
   }
@@ -1286,6 +1405,8 @@ function toolSegmentSearchText(segment: ToolSegment): ReadonlyArray<string> {
     segment.request !== undefined
   )
     return [];
+  // So does a dashboard preview: what it says is read live.
+  if (dashboardPreviewRequestId(segment) !== null) return [];
   // A page row paints nothing find can reach: its document is inside a
   // sandboxed frame, and the row's own chrome is `data-find-skip`.
   if (segment.artifact !== null) return [];
