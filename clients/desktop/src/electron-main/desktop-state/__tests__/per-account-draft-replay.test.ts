@@ -23,6 +23,7 @@ import {
 } from "../landing-send-store";
 import { nodeUndeliveredSendsFs } from "../undelivered-sends-store";
 import { FakeClock } from "./desktop-state-test-support";
+import { savedLandingSends } from "./saved-landing-sends";
 
 /**
  * Pre-update rows and saved takes and receipts, on the unstamped keys of the
@@ -226,9 +227,7 @@ describe("replay of pre-update drafts and saved takes", () => {
   }
 
   async function landingBody(): Promise<Record<string, unknown>> {
-    const parsed: unknown = JSON.parse(
-      await readFile(join(directory, LANDING_FILE), "utf8"),
-    );
+    const parsed: unknown = JSON.parse(savedLandingSends(directory));
     return isFieldRecord(parsed) && isFieldRecord(parsed.body)
       ? parsed.body
       : {};

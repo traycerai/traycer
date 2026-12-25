@@ -316,10 +316,14 @@ function EntryPointInSession(): ReactNode {
       />
       <DropdownMenu open>
         <DropdownMenuContent>
-          <EpicUsageMenuItem onSelect={() => setUsageOpen(true)} />
+          <EpicUsageMenuItem
+            epicId={EPIC_ID}
+            onSelect={() => setUsageOpen(true)}
+          />
         </DropdownMenuContent>
       </DropdownMenu>
       <EpicUsageMenuDialog
+        viewTabId="view-tab"
         epicId={EPIC_ID}
         open={usageOpen}
         onOpenChange={setUsageOpen}
@@ -378,7 +382,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
@@ -429,7 +433,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
@@ -462,7 +466,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
@@ -499,7 +503,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>

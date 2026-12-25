@@ -51,6 +51,7 @@ import {
   parkComposerProjection,
   target,
 } from "./mirrored-draft-delivery-test-support";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 it.each([
   ["present", "bound"],
@@ -156,11 +157,9 @@ it.each([
     expect(reopened.view().deliveries).toMatchObject([
       { draftId, deleteTarget: target },
     ]);
-    expect(
-      JSON.parse(
-        await readFile(join(restarted.directory, "landing-sends.json"), "utf8"),
-      ),
-    ).toMatchObject({ body: { chatSends: [] } });
+    expect(JSON.parse(savedLandingSends(restarted.directory))).toMatchObject({
+      body: { chatSends: [] },
+    });
     const replacement = reader.composer.readComposerDraftSnapshot(address);
     if (evidence === "present") {
       expect(replacement.draftId).toBeNull();
@@ -211,9 +210,7 @@ it("returns a refused sandbox fallback to its chat composer and owes the origina
   expect(ledger.view().deliveries).toMatchObject([
     { draftId, deleteTarget: target },
   ]);
-  expect(
-    await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-  ).not.toContain(messageId);
+  expect(savedLandingSends(main.directory)).not.toContain(messageId);
 });
 
 it.each(["closed", "open", "occupied", "redirected"] as const)(
@@ -534,9 +531,7 @@ it("keeps a bound sandbox take and mailbox until the composer batch is durable",
       timeout: 1_000,
     });
     expect(ledger.view().deliveries).toEqual([]);
-    expect(
-      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-    ).toContain(sandboxSendId);
+    expect(savedLandingSends(main.directory)).toContain(sandboxSendId);
     expect(
       await readFile(join(main.directory, "undelivered-sends.json"), "utf8"),
     ).toContain(sandboxSendId);
@@ -686,9 +681,7 @@ it.each([
     const stop = startHeldChatDraftTakes({ clientFor: () => null });
     cleanup.push(stop);
     if (order === "while the return write is held") {
-      const write = vi.spyOn(ledger.fs, "writeFile").mockImplementation(() => {
-        throw new Error("temporary Send ledger write fault");
-      });
+      ledger.fs.refusesSave = () => true;
       try {
         refuse();
         await occupySlot();
@@ -696,7 +689,7 @@ it.each([
           { actionId: clientActionId, returned: false },
         ]);
       } finally {
-        write.mockRestore();
+        ledger.fs.refusesSave = () => false;
       }
       ledger.clock.advance(1_000);
     } else {

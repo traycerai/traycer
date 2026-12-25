@@ -54,15 +54,13 @@ import {
   type ShellAdmissionRefusal,
 } from "@/hooks/auth/use-shell-local-plane-admission";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useOnboardingDue } from "@/stores/onboarding/onboarding-store";
 import { VisibleScreenPublisher } from "@/components/layout/bridges/visible-screen-publisher";
 import { standaloneScreenOf } from "@/lib/visible-screen";
 
 export function RootComponent() {
   const authStatus = useAuthStore((state) => state.status);
-  const onboardingCompletedAt = useOnboardingStore(
-    (state) => state.completedAt,
-  );
+  const onboardingDue = useOnboardingDue();
   const isOnboardingRoute = useRouterState({
     select: (state) => state.location.pathname === "/onboarding",
   });
@@ -80,8 +78,7 @@ export function RootComponent() {
   // account-backed setup, so an unverified session has no business starting it
   // (and a user with no stored credentials at all is `signed-out`, never
   // `unverified`, so nobody loses their first-run tour to this).
-  const showOnboarding =
-    authStatus === "signed-in" && onboardingCompletedAt === null;
+  const showOnboarding = authStatus === "signed-in" && onboardingDue;
   // Sign-in and the tour render bare, without the app shell. This is the
   // structural half of renderer admission - `RootLandingPage` decides what the
   // route BODY renders, this decides whether the shell exists around it at all

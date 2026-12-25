@@ -692,6 +692,7 @@ function TaskPanelMoreMenuBody(props: {
               />
               {pinnableRow("dashboard")}
               <EpicUsageMenuItem
+                epicId={epicId}
                 onSelect={() => {
                   chosenDialog.current = "usage";
                 }}
@@ -718,6 +719,7 @@ function TaskPanelMoreMenuBody(props: {
           ) : null}
           <EpicUsageMenuDialog
             epicId={epicId}
+            viewTabId={tabId}
             open={dialog === "usage"}
             onOpenChange={closeDialog}
           />
