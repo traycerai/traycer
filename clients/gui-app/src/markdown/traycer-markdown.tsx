@@ -30,10 +30,10 @@ import {
   TRAYCER_TICKET_TAG,
   TRAYCER_WIREFRAME_TAG,
 } from "./plugins/const";
-import { PRODUCT_REHYPE_PLUGINS } from "./plugins/product-rehype-plugins";
+import { markdownRehypePlugins } from "./plugins/product-rehype-plugins";
 import {
-  extendAssistantImageSanitizeSchema,
-  extendTraycerSanitizeSchema,
+  markdownSanitizeSchema,
+  type MarkdownImageRendering,
 } from "./plugins/rehype-sanitize-schema";
 // Product custom tags (mermaid + traycer references) are not on react-markdown's
 // `Components` keyof surface; cast after building the map so StreamingMarkdown
@@ -71,7 +71,7 @@ export interface TraycerMarkdownProps {
   proseSize: "compact" | "normal";
   components: Record<string, ComponentType<Record<string, unknown>>> | null;
   /** Relaxed image sources are reserved for assistant-owned markdown. */
-  imageRendering?: "assistant" | "standard";
+  imageRendering?: MarkdownImageRendering;
   remarkPlugins: PluggableList | null;
   rehypePlugins: PluggableList | null;
   quotable: boolean;
@@ -109,12 +109,10 @@ export function TraycerMarkdown({
     [remarkPlugins],
   );
 
-  const effectiveRehypePlugins = useMemo<PluggableList>(() => {
-    if (!rehypePlugins || rehypePlugins.length === 0) {
-      return PRODUCT_REHYPE_PLUGINS;
-    }
-    return [...PRODUCT_REHYPE_PLUGINS, ...rehypePlugins];
-  }, [rehypePlugins]);
+  const effectiveRehypePlugins = useMemo(
+    () => markdownRehypePlugins(rehypePlugins),
+    [rehypePlugins],
+  );
 
   return (
     <div
@@ -127,11 +125,7 @@ export function TraycerMarkdown({
     >
       <StreamingMarkdown
         isStreaming={isStreaming}
-        sanitizeSchema={
-          imageRendering === "assistant"
-            ? extendAssistantImageSanitizeSchema
-            : extendTraycerSanitizeSchema
-        }
+        sanitizeSchema={markdownSanitizeSchema(imageRendering)}
         urlTransform={
           imageRendering === "assistant"
             ? assistantMarkdownUrlTransform

@@ -90,6 +90,7 @@ import {
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
 import "@/lib/window-controls-overlay";
+import { installCaretRest } from "@/lib/dom/caret-rest";
 import { installOpenSelection } from "@/lib/perf/open-selection";
 import { startMainThreadBlockProbe } from "@/lib/perf/main-thread-block-probe";
 import { markStartupFirstPaint } from "@/lib/perf/startup-marks";
@@ -187,6 +188,7 @@ export interface TraycerAppProps {
  */
 export function TraycerApp(props: TraycerAppProps): ReactNode {
   useEffect(installOpenSelection, []);
+  useEffect(installCaretRest, []);
   const desktopWindowId = readDesktopWindowId(props.runnerHost);
   const router = useMemo(
     () => createAppRouter(props.initialRoute ?? null, desktopWindowId),

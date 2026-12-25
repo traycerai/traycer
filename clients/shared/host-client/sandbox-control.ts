@@ -1161,7 +1161,9 @@ export async function runSandboxVerbViaHttpWithSignal(
     {
       method: "POST",
       body: JSON.stringify({
-        ...(verb === "suspend" && force === true ? { force: true } : {}),
+        ...((verb === "suspend" || verb === "stop") && force === true
+          ? { force: true }
+          : {}),
         ...(gesture === null ? {} : { gesture }),
         ...(waitForCapacity === true && (verb === "start" || verb === "resume")
           ? { waitForCapacity: true }

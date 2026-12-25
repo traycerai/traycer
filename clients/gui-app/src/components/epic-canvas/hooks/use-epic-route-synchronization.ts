@@ -125,6 +125,11 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { displayTitle } from "@/lib/display-title";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { useHostBinding } from "@/lib/host";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -390,6 +395,7 @@ export function useEpicRouteSynchronization(
     poolLandingAnswered: poolLanding?.answered,
   });
   const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
+  const directory = useLandingDirectory();
   // A chat a member creates on a team host is environment-owned, so its row
   // reaches this client only as the arm's published cloud row - never as a
   // record that would retire the stand-in filed under the creator. The arm
@@ -978,7 +984,7 @@ export function useEpicRouteSynchronization(
         epicId,
         tabId,
         handle,
-        session: { epicId, sessionHostId, servingWitnessPresent },
+        session: { epicId, sessionHostId, servingWitnessPresent, directory },
         spendKey: () => {
           lastAutoOpenKey.current = key;
         },
@@ -1016,8 +1022,10 @@ export function useEpicRouteSynchronization(
       session: {
         epicId,
         chats: epicState.chats,
+        chatRecordHeads: epicState.chatRecordHeads,
         sessionHostId,
         servingWitnessPresent,
+        directory,
       },
     });
     // The person acted while this request was waiting, so it is theirs to lose
@@ -1213,6 +1221,7 @@ export function useEpicRouteSynchronization(
     cloudChatList,
     sessionHostId,
     servingWitnessPresent,
+    directory,
     census,
   ]);
 
@@ -1817,14 +1826,18 @@ function holdForLandingBotTabs(args: {
   readonly epicId: string;
   readonly tabId: string;
   readonly handle: OpenEpicStoreHandle;
-  readonly session: Omit<LandingSession, "chats">;
+  readonly session: Omit<LandingSession, "chats" | "chatRecordHeads">;
   readonly spendKey: () => void;
 }): boolean {
   if (args.hasExplicitFocus || !args.landingAwaitsFirstRecords) return false;
   if (args.chatRecordListFailed) return false;
   if (!args.chatRecordsAnswered) return true;
   const epicState = args.handle.store.getState();
-  const session = { ...args.session, chats: epicState.chats };
+  const session = {
+    ...args.session,
+    chats: epicState.chats,
+    chatRecordHeads: epicState.chatRecordHeads,
+  };
   // In a pool-served task a bot opens as the landing opens any chat there:
   // its published copy while its owner is not live here.
   const nodes = landingBotTiles({
@@ -2124,12 +2137,19 @@ function landingChats(
   return { recencyByNodeId: epicNodeRecency(state), cloudChat };
 }
 
+function useLandingDirectory(): HostDirectoryService | null {
+  return useHostBinding()?.directory ?? null;
+}
+
 /** What a landing reads to choose how a chat opens. */
 interface LandingSession {
   readonly epicId: string;
   readonly chats: OpenEpicState["chats"];
   readonly sessionHostId: string | null;
   readonly servingWitnessPresent: boolean;
+  readonly directory: HostDirectoryService | null;
+  /** The chats with a published copy; see `OpenEpicState.chatRecordHeads`. */
+  readonly chatRecordHeads: OpenEpicState["chatRecordHeads"];
 }
 
 /**
@@ -2163,6 +2183,12 @@ function poolChatLandingTileRef(
         session.servingWitnessPresent,
       ),
     ownerRefusesStore: false,
+    ownerPoolState: Object.hasOwn(
+      session.chatRecordHeads,
+      chatRecordKey(ownerUserId, record.hostId, record.id),
+    )
+      ? readChatOwnerPoolState(record.hostId, session.directory)
+      : "legacy",
     name: record.name,
     sessionHostId: POOL_HOST_ID,
   });
@@ -2193,19 +2219,30 @@ function landingTileRef(
     };
   }
   const { chat } = landing;
-  return makeCloudChatOpenTileRef({
-    chat,
-    name: displayTitle(chat.title ?? "", statedChatTitleKind(chat)),
-    // Read as the landing opens: the owner can come or go while the lists
-    // are still answering.
-    opensLive:
-      chat.ownerHostId !== POOL_HOST_ID &&
-      cloudChatOpensLive(
-        readHostDirectoryEntry(chat.ownerHostId),
-        session.servingWitnessPresent,
-      ),
-    sessionHostId: session.sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER,
-  });
+  const name = displayTitle(chat.title ?? "", statedChatTitleKind(chat));
+  const sessionHostId = session.sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER;
+  // Read as the landing opens: the owner can come or go while the lists are
+  // still answering.
+  return (
+    poolChatOpenerRef({
+      chat,
+      name,
+      directory: session.directory,
+      readingHostId: sessionHostId,
+      servingWitnessPresent: session.servingWitnessPresent,
+    }) ??
+    makeCloudChatOpenTileRef({
+      chat,
+      name,
+      opensLive:
+        chat.ownerHostId !== POOL_HOST_ID &&
+        cloudChatOpensLive(
+          readHostDirectoryEntry(chat.ownerHostId),
+          session.servingWitnessPresent,
+        ),
+      sessionHostId,
+    })
+  );
 }
 
 /**
@@ -2603,12 +2640,7 @@ function routeAutoOpenTarget(args: {
   readonly focusBoundHostId: string | null;
   readonly persistedFocus: string | null;
   readonly chats: AutoOpenLandingChats<CloudChatSummary> | null;
-  readonly session: {
-    readonly epicId: string;
-    readonly chats: OpenEpicState["chats"];
-    readonly sessionHostId: string | null;
-    readonly servingWitnessPresent: boolean;
-  };
+  readonly session: LandingSession;
 }): EpicCanvasTileRef | AutoOpenAwaitingIndex | null {
   if (args.agentTarget !== null) {
     return { ...args.agentTarget, instanceId: uuidv4() };
