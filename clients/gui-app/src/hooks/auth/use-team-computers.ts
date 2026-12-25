@@ -14,7 +14,11 @@ import {
 } from "@/lib/environment/settings-save-follow";
 import { useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
-import { authMutationKeys, authQueryKeys } from "@/lib/query-keys";
+import {
+  authMutationKeys,
+  authQueryKeys,
+  environmentQueryKeys,
+} from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { noteOwnClaim } from "@/stores/hosts/claimed-computer-notice-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -132,6 +136,9 @@ export function useTeamComputerClaim(
           queryKey: hostEnvironmentBindingQueryKey(hostId, userId),
         });
       }
+      void queryClient.invalidateQueries({
+        queryKey: environmentQueryKeys.removalPreviews(environmentId),
+      });
       refreshComputerPlacementReads(queryClient, hostId);
       void binding?.directory.refresh();
       requestFleetRefresh(runnerHost);

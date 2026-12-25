@@ -1,7 +1,7 @@
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { knownFeedPayload } from "./feed-payload";
 import type {
-  HostNotificationCloudEntryV214,
+  HostNotificationCloudEntryV215,
   HostNotificationsEntityRef,
   HostNotificationsPresenceEntity,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -15,7 +15,7 @@ import type {
  * only, whose payloads are renderer-typed.
  */
 export function notificationEntityFromHostEntry(
-  entry: HostNotificationCloudEntryV214,
+  entry: HostNotificationCloudEntryV215,
 ): HostNotificationsEntityRef | null {
   if (entry.epicId === null) return null;
   if (entry.chatId === null) return { epicId: entry.epicId };
@@ -30,7 +30,7 @@ export function notificationEntityFromHostEntry(
 
 /** Cloud snapshot admission already decoded the chat column. */
 export function acceptedNotificationEntity(
-  entry: HostNotificationCloudEntryV214,
+  entry: HostNotificationCloudEntryV215,
 ): HostNotificationsEntityRef | null {
   if (entry.epicId === null) return null;
   return entry.chatId === null

@@ -1,11 +1,14 @@
+import { nothingCanBeSent } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import {
   deferred,
   triggerInput,
   OWNER_ID,
   dialogState,
   openDialogAtTab,
-  saveButton,
+  addTriggerButton,
   setupDialogChannelsHooks,
+  saveTriggersButton,
+  writesSettled,
 } from "./bot-settings-dialog-channels-support";
 import {
   GITHUB_DESCRIPTOR,
@@ -100,7 +103,7 @@ describe("bot settings dialog trigger drafts", () => {
         fireEvent.change(within(g1).getByRole("textbox", { name: "Branch" }), {
           target: { value: "g1-branch" },
         });
-        expect(saveButton().disabled).toBe(false);
+        expect(addTriggerButton(g2).disabled).toBe(false);
         server.state.optionsClosed = ["G1"];
         await act(async () => {
           await dialogState.queryClient.invalidateQueries({
@@ -109,7 +112,7 @@ describe("bot settings dialog trigger drafts", () => {
         });
       }
       await within(g1).findByTestId("bot-trigger-connectors-github");
-      expect(saveButton().disabled).toBe(true);
+      expect(nothingCanBeSent()).toBe(true);
       expect(opsOf(server, "bindings.create")).toHaveLength(0);
 
       await chooseScope(user, g2Scope, "Repo One");
@@ -117,9 +120,9 @@ describe("bot settings dialog trigger drafts", () => {
       fireEvent.change(within(g2).getByRole("textbox", { name: "Branch" }), {
         target: { value: "g2-branch" },
       });
-      await user.click(saveButton());
+      await user.click(addTriggerButton(g2));
       await within(dialog).findByText(
-        "Couldn't save Triggers. Save again to retry.",
+        "Couldn't save Triggers. Add again to retry.",
       );
       expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
       const g2Write = {
@@ -129,7 +132,8 @@ describe("bot settings dialog trigger drafts", () => {
         },
       };
       expect(opsOf(server, "bindings.create")).toMatchObject([g2Write]);
-      expect(saveButton().disabled).toBe(true);
+      await writesSettled();
+      expect(nothingCanBeSent()).toBe(true);
 
       server.state.optionsClosed = [];
       await act(async () => {
@@ -154,12 +158,13 @@ describe("bot settings dialog trigger drafts", () => {
         expect(await within(g1).findByDisplayValue("g1-branch")).toBeTruthy();
       }
       await waitFor(() => {
-        expect(saveButton().disabled).toBe(false);
+        expect(addTriggerButton(g1).disabled).toBe(false);
       });
-      await user.click(saveButton());
+      await user.click(addTriggerButton(g1));
       await waitFor(() => {
-        expect(useBotSettingsDialogStore.getState().target).toBeNull();
+        expect(opsOf(server, "bindings.create")).toHaveLength(2);
       });
+      await writesSettled();
       expect(opsOf(server, "bindings.create")).toMatchObject([
         g2Write,
         {
@@ -211,12 +216,13 @@ describe("bot settings dialog trigger drafts", () => {
     expect(triggerInput("bot-trigger-param-g2-push-branch").value).toBe(
       "g2-hotfix",
     );
-    await user.click(saveButton());
+    await user.click(saveTriggersButton());
     await within(dialog).findByText(
       "Couldn't save Triggers. Save again to retry.",
     );
+    await writesSettled();
     expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     const g2Write = {
       binding: {
         id: "g2",
@@ -246,12 +252,13 @@ describe("bot settings dialog trigger drafts", () => {
     );
     expect(await within(dialog).findByDisplayValue("g1-release")).toBeTruthy();
     await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
+      expect(saveTriggersButton().disabled).toBe(false);
     });
-    await user.click(saveButton());
+    await user.click(saveTriggersButton());
     await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+      expect(opsOf(server, "bindings.update")).toHaveLength(2);
     });
+    await writesSettled();
     expect(opsOf(server, "bindings.update")).toMatchObject([
       g2Write,
       {
@@ -264,7 +271,7 @@ describe("bot settings dialog trigger drafts", () => {
     ]);
   });
 
-  it("keeps Save disabled for a checked event without a scope while a bindings read is pending or fails", async () => {
+  it("keeps Add off for a checked event without a scope while a bindings read is pending or fails", async () => {
     const held = deferred();
     const server = createServer({
       channels: [DISABLED_SLACK],
@@ -284,7 +291,7 @@ describe("bot settings dialog trigger drafts", () => {
     });
     await within(card).findByRole("combobox", { name: "Scope" });
     await user.click(within(card).getByRole("checkbox", { name: "Push" }));
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
 
     const reads = opsOf(server, "bindings.list").length;
@@ -298,11 +305,11 @@ describe("bot settings dialog trigger drafts", () => {
     await waitFor(() => {
       expect(opsOf(server, "bindings.list")).toHaveLength(reads + 1);
     });
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     held.resolve();
     server.state.bindingsGate = null;
     await within(dialog).findByText("Couldn't load Triggers.");
-    expect(saveButton().disabled).toBe(true);
+    expect(nothingCanBeSent()).toBe(true);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);
@@ -326,21 +333,21 @@ describe("bot settings dialog trigger drafts", () => {
     const scope = await within(card).findByRole("combobox", { name: "Scope" });
     await chooseScope(user, scope, "Inbox");
     expect(scope.textContent).toContain("Inbox");
-    expect(saveButton().disabled).toBe(false);
+    expect(nothingCanBeSent()).toBe(true);
 
     const event = within(card).getByRole("checkbox", {
       name: "Issue resolved",
     });
     await user.click(event);
     expect(event.getAttribute("aria-checked")).toBe("true");
+    expect(addTriggerButton(card).disabled).toBe(false);
     await user.click(event);
     expect(event.getAttribute("aria-checked")).toBe("false");
-    expect(saveButton().disabled).toBe(false);
-    await user.click(saveButton());
+    expect(nothingCanBeSent()).toBe(true);
+    // Nothing is held: the window closes without asking.
+    await user.keyboard("{Escape}");
 
-    await waitFor(() => {
-      expect(useBotSettingsDialogStore.getState().target).toBeNull();
-    });
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);

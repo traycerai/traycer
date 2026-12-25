@@ -1,6 +1,7 @@
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-panel-resize";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { inHiddenChatRecord } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { cn } from "@/lib/utils";
 import {
   use,
@@ -763,7 +764,7 @@ function useEmptiedListMovesOn(
  * layout, whose wrapper is inert while it is, or in a tile that is not shown.
  */
 function isHidden(dock: HTMLElement): boolean {
-  return dock.closest("[inert]") !== null;
+  return dock.closest("[inert]") !== null || inHiddenChatRecord(dock);
 }
 
 /** What draws over the chat and keeps its own taps. */

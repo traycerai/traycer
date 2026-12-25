@@ -182,6 +182,21 @@ describe("analytics", () => {
     expect(rejected).toEqual([]);
   });
 
+  it("accepts a usage image exported from every surface that offers it", async () => {
+    const { AnalyticsEvent, sanitizeAnalyticsProperties } =
+      await import("@/lib/analytics");
+
+    for (const source of ["epic_dialog", "settings", "task_dashboard"]) {
+      const exported = { action: "copy", source };
+      expect(
+        sanitizeAnalyticsProperties(
+          AnalyticsEvent.UsageImageExported,
+          exported,
+        ),
+      ).toEqual(exported);
+    }
+  });
+
   it("rejects an allowed key with a value outside its event taxonomy", async () => {
     const { AnalyticsEvent, sanitizeAnalyticsProperties } =
       await import("@/lib/analytics");

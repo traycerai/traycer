@@ -63,6 +63,7 @@ import {
 import { useTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import { settleFileNodeInContent } from "@/lib/composer/file-attachments";
+import type { SuppliedFiles } from "@/lib/composer/message-files";
 import type { FileNodeSettle } from "@/lib/composer/file-attachment-upload";
 import {
   EMPTY_COMPOSER_DRAFT,
@@ -133,6 +134,7 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useRestingSandboxAgentGate } from "@/hooks/sandboxes/use-sandbox-agent-gate";
 import { useBoundSandboxRemedies } from "@/hooks/sandboxes/use-bound-sandbox-remedies";
+import type { ChatSandboxStart } from "@/hooks/sandboxes/use-chat-sandbox-start";
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { ChatBoxSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
@@ -149,6 +151,7 @@ import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import { takeComposerFocusHandover } from "@/lib/composer/composer-focus-handover";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
@@ -198,6 +201,7 @@ import { useComposerReingestOnReplacement } from "./use-composer-reingest-on-rep
 import {
   useChatComposerSubmit,
   type ChatComposerSideChatInput,
+  type ComposerFilesSupply,
 } from "./use-chat-composer-submit";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { sideChatSlashCommands } from "@/lib/chats/side-chat-command";
@@ -356,6 +360,7 @@ export interface ChatComposerProps {
    * read, so the flag is the chat's own, never an app-wide one.
    */
   readonly getDraftBlobBridgeSupported: () => boolean;
+  readonly supplyFiles: ComposerFilesSupply;
   readonly getQueuedSteerRestartConfirmationSupported?: () => boolean;
   /** Reads the live session: a steer with other settings ends the turn. */
   readonly getSteerWithOtherSettingsEndsTurn?: () => boolean;
@@ -401,7 +406,7 @@ export interface ChatComposerProps {
   /** Why nobody sends from this box now because of its sandbox. */
   readonly sandboxSendRefusal?: string | null;
   /** Starts the resting sandbox with no message to hold. */
-  readonly onStartSandbox?: () => void;
+  readonly onStartSandbox?: ChatSandboxStart["start"];
   /**
    * The sandbox this chat is bound to, while it rests and the next message
    * wakes it, or while it is on its way and nobody sends; `null` otherwise.
@@ -426,6 +431,8 @@ export interface ChatComposerKeptPicks {
 
 export interface ChatComposerSubmitInput {
   readonly content: JsonContent;
+  /** The files the chat's computer was given; none for a message to be held. */
+  readonly files: SuppliedFiles;
   readonly contentText: string;
   readonly attachments: ReadonlyArray<Attachment>;
   readonly settings: ChatRunSettings;
@@ -799,6 +806,12 @@ function queueEditNoteFor(input: {
     : null;
 }
 
+/** Starts the sandbox this box stands over, when it rests. */
+function useStartAsleepSandbox(): () => void {
+  const asleep = use(AsleepSandboxContext);
+  return useCallback(() => asleep?.start?.(), [asleep]);
+}
+
 function ChatComposerImpl(
   props: ChatComposerProps & { readonly sandboxSendRefusal: string | null },
 ) {
@@ -838,6 +851,7 @@ function ChatComposerImpl(
     topSpacing,
     topSlot,
     getDraftBlobBridgeSupported,
+    supplyFiles,
     getQueuedSteerRestartConfirmationSupported,
     getSteerWithOtherSettingsEndsTurn,
     restingSandbox,
@@ -903,6 +917,7 @@ function ChatComposerImpl(
   const fileRoute = useComposerFileRoute({
     hostId: filesHost.hostId,
     client: filesHost.client,
+    runsElsewhere: resting,
     putFileBlob,
     settleDraft: settleDraftFile,
     uploadAdmission:
@@ -986,6 +1001,12 @@ function ChatComposerImpl(
     editorRef.current?.dismissActiveSuggestion();
     pickerStore.getState().close();
   }, [focused, pickerStore]);
+  useEffect(() => {
+    const editor = editorRef.current;
+    // An editor torn down before this ran is rebuilt, and that one asks.
+    if (editor === null || !editor.isReady()) return;
+    if (takeComposerFocusHandover(taskId) && focused) editor.focus();
+  }, [editorReadyTick, focused, taskId]);
   const textOnlyBox = useTextOnlyBox(pickerStore, editorRef, focused, guideRef);
 
   // Display snapshots for the drafts list, recorded on this chat's draft row
@@ -1315,10 +1336,12 @@ function ChatComposerImpl(
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
+  const startAsleepSandbox = useStartAsleepSandbox();
   const handleAuthoredDocumentChange = useCallback(() => {
+    startAsleepSandbox();
     if (restoredDraft !== undefined) return;
     recordComposerAuthoredEdit(draftAddress);
-  }, [draftAddress, restoredDraft]);
+  }, [draftAddress, restoredDraft, startAsleepSandbox]);
   const handleDocumentChangeNotingEdit = useCallback(
     (content: JsonContent, selection: { from: number; to: number }): void => {
       if (restoredDraft?.mayEdit() === false) return;
@@ -1430,6 +1453,7 @@ function ChatComposerImpl(
       imagesUnsupported,
       attachmentPreparationPending: pastePending,
       getDraftBlobBridgeSupported,
+      supplyFiles,
       getQueuedSteerRestartConfirmationSupported,
       getSteerWithOtherSettingsEndsTurn,
       onSubmitMessage: submitWithGuide,
@@ -1527,7 +1551,7 @@ function ChatComposerImpl(
     (source: ChatComposerSubmitSource): void => {
       if (repeatsRefusal()) return;
       if (startsSandboxOnly && maySubmit) {
-        onStartSandbox?.();
+        onStartSandbox?.("send");
         return;
       }
       submitDraft(source);
@@ -1735,7 +1759,10 @@ function ChatComposerImpl(
                           onSelectionChange={saveEditorSelection}
                           onSubmit={handleSubmitDraft}
                           steerHintActive={steerHintActive}
-                          introPlaceholder={introPlaceholder}
+                          introPlaceholder={emptyBoxWords(
+                            restoredDraft,
+                            introPlaceholder,
+                          )}
                           onPaste={onPaste}
                           onDragOver={onDragOver}
                           onDrop={onDrop}
@@ -1748,6 +1775,7 @@ function ChatComposerImpl(
                   toolbar={
                     <ComposerSendNoticeContext value={sendNotice}>
                       <ChatComposerToolbarSlot
+                        sendOnly={drawsSendOnly(restoredDraft)}
                         store={toolbarStore}
                         onAttachImages={attachImageFiles}
                         onAttachFiles={attachFiles}
@@ -1922,6 +1950,18 @@ function restoredSettingsPending(
   return restoredDraft !== undefined && restoredDraft.unsent === undefined;
 }
 
+/** What the empty box says: an unsent chat's own words, where it has any. */
+function emptyBoxWords(
+  restoredDraft: RestoredChatDraft | undefined,
+  introPlaceholder: string | null,
+): string | null {
+  return restoredDraft?.unsent?.placeholder ?? introPlaceholder;
+}
+
+function drawsSendOnly(restoredDraft: RestoredChatDraft | undefined): boolean {
+  return restoredDraft?.unsent?.sendOnly === true;
+}
+
 /**
  * An unsent chat's box (`RestoredChatDraft.unsent`): where it starts, whether
  * it holds a message, which no stored row says for it, and where its edits
@@ -2028,10 +2068,17 @@ export const ChatComposer = memo(function ChatComposer(
   props: ChatComposerProps,
 ) {
   const tabHostId = useTabHostId();
-  const { restingSandbox } = props;
+  const { restingSandbox, onStartSandbox } = props;
   const hostId = restingSandbox?.sandbox.hostId ?? null;
   const name = restingSandbox?.sandbox.displayName ?? "";
-  const nextMessageWakes = restingSandbox?.kind === "resting";
+  const rests = restingSandbox?.kind === "resting";
+  const start = useMemo(
+    () =>
+      rests && onStartSandbox !== undefined
+        ? () => onStartSandbox("use")
+        : null,
+    [onStartSandbox, rests],
+  );
   const connected = useRemoteSessionPollReadiness(hostId ?? tabHostId);
   const answers =
     connected &&
@@ -2041,8 +2088,8 @@ export const ChatComposer = memo(function ChatComposer(
     () =>
       hostId === null || answers
         ? null
-        : { hostId, name, listsFromIt: hostId === tabHostId, nextMessageWakes },
-    [hostId, answers, name, nextMessageWakes, tabHostId],
+        : { hostId, name, listsFromIt: hostId === tabHostId, start },
+    [hostId, answers, name, start, tabHostId],
   );
   return (
     <AsleepSandboxContext value={asleep}>

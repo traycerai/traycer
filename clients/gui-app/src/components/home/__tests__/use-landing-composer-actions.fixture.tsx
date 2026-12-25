@@ -79,7 +79,7 @@ const landingMocks = vi.hoisted(() => ({
       ): Promise<HostOwnershipResult>;
     };
   } | null,
-  navigate: vi.fn<(options: CapturedNavigation) => void>(),
+  navigate: vi.fn<(options: CapturedNavigation) => void | Promise<void>>(),
   getActiveHostId: vi.fn(() => "host-landing"),
   getRequestContextUserId: vi.fn<() => string | null>(() => "user-landing"),
   // The directory's LOCAL host id - the machine the user is typing on,

@@ -1,5 +1,6 @@
 import type { DeferredTriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { beforeEach, describe, expect, it } from "vitest";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   focusedEncodedBytes,
   neutralToolCallCopy,
@@ -55,6 +56,7 @@ const CONNECTOR_PROPOSAL_STAMP = {
   catalogueId: "github",
   reason: "PRIVATE-CONNECTOR-REASON",
   dismissed: true,
+  place: { name: "Launch team", state: "added" },
 };
 
 const TRIGGER_PROPOSAL_STAMP = {
@@ -435,7 +437,7 @@ describe("focused-copies tool calls", () => {
     expect(copiedAnswerValue.optionIds).toEqual(["opt-1"]);
   });
 
-  it("neutralizes arbitrary tool names while keeping image_generation", () => {
+  it("neutralizes arbitrary tool names while keeping those the app reads", () => {
     const pathNamed = toolCallCopy(
       parseTool({
         blockId: "t-path-name",
@@ -445,13 +447,11 @@ describe("focused-copies tool calls", () => {
     expect(pathNamed.toolName).toBe("tool");
     expect(JSON.stringify(pathNamed)).not.toContain("src/editor.ts");
 
-    const imageGen = toolCallCopy(
-      parseTool({
-        blockId: "t-img-gen",
-        toolName: "image_generation",
-      }),
-    );
-    expect(imageGen.toolName).toBe("image_generation");
+    for (const toolName of ["image_generation", "traycer_reconcile_skill"])
+      expect(
+        toolCallCopy(parseTool({ blockId: `t-${toolName}`, toolName }))
+          .toolName,
+      ).toBe(toolName);
   });
 
   it("drops displaced stamps and private text on mixed-stamp tool calls, and replaces artifact originChatId", () => {
@@ -1043,6 +1043,28 @@ describe("focused-copies tool calls", () => {
     });
     expect(artifactWins.sandbox).toBeNull();
     expect(artifactWins.sandboxSetupProposal).toBeUndefined();
+  });
+
+  it("copies a dashboard preview as the request it answers and nothing else of the call", () => {
+    const preview = parseTool({
+      blockId: "t-dashboard-preview",
+      toolName: "mcp__traycer_a2a__traycer_dashboard",
+      inputSummary: "PRIVATE-RAW-SUMMARY",
+      inputDetail: {
+        kind: "fields",
+        entries: [
+          { key: "action", label: "Action", value: "change" },
+          { key: "requestId", label: "Request", value: "request-1" },
+          { key: "edits", label: "Edits", value: "PRIVATE-EDITS" },
+        ],
+      },
+    });
+
+    const copy = toolCallCopy(preview);
+
+    expect(JSON.stringify(copy)).not.toContain("PRIVATE-");
+    expect(dashboardPreviewRequestId(copy)).toBe("request-1");
+    expect(singleSliceModel(copy).drawnIds).toEqual(["t-dashboard-preview"]);
   });
 
   it("emits only the exact allowed top-level keys", () => {

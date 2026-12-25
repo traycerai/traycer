@@ -65,6 +65,12 @@ export const CONNECTOR_LIST_COPY = {
   connecting: (name: string) => `Connecting ${name}`,
   oneMoreApproval: (place: string | null) =>
     withPlace("One more approval in your browser", place),
+  waitingForAdmin: (name: string, place: string | null) =>
+    withPlace(`Waiting for a ${name} admin`, place),
+  linkEnded: (place: string | null) => withPlace("The link has ended", place),
+  adminApproved: (name: string, place: string | null) =>
+    `A ${name} admin approved ${place ?? "Traycer"}`,
+  approvalEnded: (name: string) => `${name} approval ended`,
   notAnAdmin: "Not an admin?",
   havingTrouble: "Having trouble?",
   openAgain: "Open again",
@@ -88,6 +94,7 @@ export const CONNECTOR_LIST_COPY = {
   refresh: "Refresh",
   dismiss: "Dismiss",
   copyMessage: "Copy message",
+  copyNewMessage: "Copy new message",
   edit: "Edit",
   tools: "Tools",
   turnOn: "Turn on",
@@ -238,12 +245,14 @@ const RELATIVE_PATH = /^[A-Z]?[a-z][a-z.-]*(?:\/[A-Z]?[a-z][a-z\d._-]*)+\/?$/;
 
 /**
  * Whether a one-letter option is followed by a password. Nearly anything can be
- * one after `-p`. The other letters often stand before a plain name.
+ * one after `-p`. The other letters often stand before a plain name. A separate
+ * word that starts with `-` is the next option; one in the option's own word,
+ * `-p=-x`, is its value.
  */
-function isPasswordOf(option: string, value: string): boolean {
+function isPasswordOf(option: string, value: string, inline: boolean): boolean {
   if (
     value === "" ||
-    value.startsWith("-") ||
+    (!inline && value.startsWith("-")) ||
     NOT_A_PASSWORD.test(value) ||
     RELATIVE_PATH.test(value) ||
     isPath(value)
@@ -254,9 +263,14 @@ function isPasswordOf(option: string, value: string): boolean {
   );
 }
 
-function shownValue(option: string, value: string, hide: Hide): string {
+function shownValue(
+  option: string,
+  value: string,
+  hide: Hide,
+  inline: boolean,
+): string {
   const bare = value.replace(/^["']|["']$/g, "");
-  return isPasswordOf(option, bare) ? hide(bare) : value;
+  return isPasswordOf(option, bare, inline) ? hide(bare) : value;
 }
 
 /** `npx --call=<script>`, the script in the option's own word. */
@@ -276,8 +290,8 @@ function shownWord(before: string, word: string, hide: Hide): string {
   const [, option = "", value = ""] =
     /^(-[akpPsw]=|-[pP](?![a-z-]+(?:=|$)))(.+)$/s.exec(word) ?? [];
   return option === ""
-    ? shownValue(before, word, hide)
-    : option + shownValue(option.slice(0, 2), value, hide);
+    ? shownValue(before, word, hide, false)
+    : option + shownValue(option.slice(0, 2), value, hide, true);
 }
 
 /** A shell's script, which is one word of the command and holds several. */
@@ -328,6 +342,8 @@ export interface ConnectorFailure extends GithubRefusalLogins {
   readonly reason: string | null;
   /** Where a service's own admin can approve Traycer. */
   readonly approvalUrl: string | null;
+  /** The workspace or organization that was refused. */
+  readonly workspaceLabel?: string | undefined;
 }
 
 export interface ConnectorFailureLine {
@@ -396,12 +412,23 @@ export function connectorFailureLine(
         : failed(`${name} refused the connection`);
     case "connector_scope_conflict":
       return failed(`${name} didn't give every permission Traycer asked for`);
+    case "connector_organisation_install":
+      return final(
+        "This Slack is part of an organisation-wide install, which isn't supported",
+      );
     case "connector_account_taken":
       return failed(`This ${name} ${noun} is connected in another environment`);
+    case "connector_identity_taken":
+      return failed(
+        `This ${name} account is linked to another Traycer account`,
+      );
+    case "connector_account_mismatch":
+      return failed(`Choose the ${noun} that is already connected`);
     case "jira_no_site":
       return failed("Your Jira account has no site you can connect");
     case "jira_site_unavailable":
     case "connector_install_changed":
+    case "connector_link_unavailable":
     case "revision_conflict":
       return changed;
     case "teams_admin_consent_required":
@@ -438,8 +465,20 @@ export function connectorFailureLine(
             ? "You can't change connectors here"
             : `You can't change connectors in ${environment}`,
         ),
-        message: `Can you connect ${name} in Traycer${environment === null ? "" : ` for ${environment}`}?`,
+        message: connectRequestMessage(name, environment),
       };
+    case "sentry_admin_required":
+      return {
+        ...failed("Your Sentry role can't add apps"),
+        message: sentryAdminMessage(
+          failure.workspaceLabel ?? null,
+          failure.approvalUrl,
+        ),
+      };
+    case "sentry_not_member":
+      return failed(
+        `This Sentry account isn't in ${failure.workspaceLabel ?? "that organization"}`,
+      );
     case "connector_install_exists":
     case "name_taken":
       return final(`${name} is already connected`);
@@ -461,6 +500,28 @@ export function connectorFailureLine(
   }
   // A code this build doesn't know is no proof that the service refused.
   return failed("Something went wrong in Traycer");
+}
+
+/** What a person who can't change connectors sends to one who can. */
+export function connectRequestMessage(
+  name: string,
+  environment: string | null,
+): string {
+  return environment === null
+    ? `Can you connect ${name} in Traycer?`
+    : `Can you connect ${name} to ${environment} in Traycer?`;
+}
+
+/**
+ * What a person sends to someone who can approve Traycer in Sentry. The link
+ * stands on a line of its own. Only an owner or a manager can approve.
+ */
+export function sentryAdminMessage(
+  organization: string | null,
+  url: string | null,
+): string {
+  const request = `Can you approve Traycer for ${organization ?? "our organization"} in Sentry? It takes an owner or manager there.`;
+  return url === null ? request : `${request}\n${url}`;
 }
 
 /** What a person sends to the owner a GitHub request waits for. */

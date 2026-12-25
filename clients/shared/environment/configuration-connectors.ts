@@ -13,7 +13,9 @@ import {
   githubPersonLinkResponseReaderSchema,
   githubConnectorDisconnectBodySchema,
   githubConnectorDisconnectResponseReaderSchema,
+  sentryRequestRenewResponseReaderSchema,
   slackConnectorInstallStartResponseReaderSchema,
+  type ConnectorApproval,
   type ConnectorInstallListResponse,
   type ConnectorInstallProvidersResponse,
   type ConnectorServiceActionSnapshot,
@@ -21,6 +23,10 @@ import {
   type GithubConnectorAccount,
   type GithubPersonLink,
 } from "@traycer/protocol/environment/connector-installs";
+import {
+  slackServiceResponseReaderSchema,
+  type SlackServiceResponse,
+} from "@traycer/protocol/environment/slack-service";
 import {
   EnvironmentCloudError,
   environmentPath,
@@ -38,6 +44,7 @@ import {
 
 const CONNECT_FAILED = "Couldn't connect. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
+const CANCEL_FAILED = "Couldn't cancel. Try again.";
 
 const DIRECT_AUTHORIZATION_ORIGINS = {
   slack: "https://slack.com",
@@ -126,6 +133,21 @@ export async function listConfigurationConnectors(
   return response;
 }
 
+/** What Slack's row adds to the list. Null from a server that has no such read. */
+export async function readConfigurationSlackService(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<SlackServiceResponse | null> {
+  const answer = await readSettings(
+    cloud,
+    `${environmentPath(environmentId)}/connector-services/slack`,
+    [],
+    null,
+  );
+  if (answer.status === 404) return null;
+  return parseSettings(answer, slackServiceResponseReaderSchema);
+}
+
 /** Start an enabled direct install and validate its authorization destination. */
 export async function startConfigurationConnectorInstall(
   cloud: EnvironmentCloud,
@@ -158,6 +180,45 @@ export async function startConfigurationConnectorInstall(
     throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
   }
   return parsed;
+}
+
+/** A new link for the Sentry admin. The one before it stops working. */
+export async function renewSentryAdminRequest(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<ConnectorApproval> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-installs/sentry/request/renew`,
+    {},
+  );
+  requireOriginSignIn(cloud);
+  return parseSettings(answer, sentryRequestRenewResponseReaderSchema).approval;
+}
+
+/**
+ * Ends the open request to a Sentry admin, and only that: a connection stays
+ * as it is. No open request is a success. An older server answers 404, which
+ * is a cancel that failed; the caller must not disconnect in its place.
+ */
+export async function cancelSentryAdminRequest(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<void> {
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-installs/sentry/request/cancel`,
+    {},
+  );
+  if (!cloud.onOriginSignIn())
+    throw new EnvironmentCloudError("no_response", CANCEL_FAILED);
+  if (isSuccess(answer)) return;
+  const refusal = settingsRefusal(answer);
+  throw refusal.kind === "invalid"
+    ? new EnvironmentCloudError("invalid", CANCEL_FAILED)
+    : refusal;
 }
 
 function requireOriginSignIn(cloud: EnvironmentCloud): void {
