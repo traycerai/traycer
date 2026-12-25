@@ -1,3 +1,4 @@
+import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
@@ -39,6 +40,17 @@ export function outsideTurnEvents(
   return events;
 }
 
+/**
+ * Whether the bot is done with an outside message: its computer says so, or a
+ * webhook request's turn ended by itself.
+ */
+export function isFinishedOutside(message: ChatMessage): boolean {
+  return (
+    message.externalMessage?.ended === true ||
+    message.finishedInTurn !== undefined
+  );
+}
+
 /** The id of the outside message a segment's own stamp names, `null` for none. */
 export function stampedEvent(segment: MessageSegment): string | null {
   return eventStampOf(segment)?.messageId ?? null;
@@ -66,36 +78,77 @@ function eventStampOf(
  * The bot's last words on each outside message it is done with and wrote
  * nothing there for, by segment id: nobody outside got them. A post that names
  * no message counts for every one its turn holds.
+ *
+ * Nobody stands behind a webhook's request, so a message to the person counts
+ * as its answer too, and the words that name no message are on every request
+ * their turn took in before them.
  */
 export function unpostedOutsideTexts(
   messages: ReadonlyArray<ChatMessage>,
 ): ReadonlySet<string> {
-  const unposted = new Set(
-    messages
-      .filter(({ externalMessage }) => externalMessage?.ended === true)
-      .map(({ id }) => id),
+  const finished = messages.filter(isFinishedOutside);
+  if (finished.length === 0) return NO_TEXTS;
+  const unposted = new Set(finished.map(({ id }) => id));
+  const webhookRequests = new Set(
+    finished.flatMap(({ id, externalMessage }) =>
+      externalMessage?.webhook === undefined ? [] : [id],
+    ),
   );
-  if (unposted.size === 0) return NO_TEXTS;
   const turnEvents = outsideTurnEvents(messages);
+  const turnRequests = finishedTurnRequests(messages);
   const lastTexts = new Map<string, string>();
   for (const message of messages) {
     if (message.role !== "assistant") continue;
+    const rowEvents = turnEvents.get(message.id) ?? NO_EVENTS;
+    const requests = turnRequests.get(message.id) ?? NO_EVENTS;
+    const webhookIds = [
+      ...requests,
+      ...rowEvents.filter((id) => webhookRequests.has(id)),
+    ];
+    const held = [...rowEvents, ...requests];
     for (const segment of message.segments) {
-      const event = stampedEvent(segment);
-      if (segment.kind === "text" && event !== null) {
-        lastTexts.set(event, segment.id);
+      if (segment.kind === "text") {
+        for (const id of answeredBy([segment], webhookIds)) {
+          lastTexts.set(id, segment.id);
+        }
       }
-      for (const post of postsIn(segment)) {
-        const named = stampedEvent(post);
-        const answered =
-          named === null ? (turnEvents.get(message.id) ?? NO_EVENTS) : [named];
-        for (const id of answered) unposted.delete(id);
+      for (const id of answeredBy(postsIn(segment), held)) unposted.delete(id);
+      for (const id of answeredBy(personSendsIn(segment), held)) {
+        if (webhookRequests.has(id)) unposted.delete(id);
       }
     }
   }
   return new Set(
     [...lastTexts].flatMap(([event, id]) => (unposted.has(event) ? [id] : [])),
   );
+}
+
+/** The finished webhook requests each turn took in before a row of it, by the row's id. */
+function finishedTurnRequests(
+  messages: ReadonlyArray<ChatMessage>,
+): OutsideTurnEvents {
+  const byTurn = new Map<string, ReadonlyArray<string>>();
+  const byRow = new Map<string, ReadonlyArray<string>>();
+  for (const { id, role, finishedInTurn } of messages) {
+    if (finishedInTurn !== undefined) {
+      const before = byTurn.get(finishedInTurn) ?? NO_EVENTS;
+      byTurn.set(finishedInTurn, [...before, id]);
+    }
+    const turnKey = role === "assistant" ? assistantRowTurnKey(id) : null;
+    if (turnKey !== null) byRow.set(id, byTurn.get(turnKey) ?? NO_EVENTS);
+  }
+  return byRow;
+}
+
+/** The outside messages `segments` are on: the ones they name, else `held`. */
+function answeredBy(
+  segments: ReadonlyArray<MessageSegment>,
+  held: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  return segments.flatMap((segment) => {
+    const named = stampedEvent(segment);
+    return named === null ? held : [named];
+  });
 }
 
 /** What a segment wrote into a service outside, its subagents' posts included. */
@@ -106,6 +159,15 @@ function postsIn(segment: MessageSegment): ReadonlyArray<MessageSegment> {
   }
   return segment.kind === "tool" &&
     (segment.connectorPost ?? segment.externalReply) !== undefined
+    ? [segment]
+    : [];
+}
+
+/** The messages a segment sent the person that reached them, its subagents' included. */
+function personSendsIn(segment: MessageSegment): ReadonlyArray<MessageSegment> {
+  if (segment.kind === "subagent")
+    return segment.children.flatMap(personSendsIn);
+  return segment.kind === "tool" && personMessageOf(segment)?.reached === true
     ? [segment]
     : [];
 }

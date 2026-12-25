@@ -169,6 +169,7 @@ export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   questionAnswers: (a, b) => a.questionAnswers === b.questionAnswers,
   slackMessage: (a, b) => a.slackMessage === b.slackMessage,
   externalMessage: (a, b) => a.externalMessage === b.externalMessage,
+  finishedInTurn: (a, b) => a.finishedInTurn === b.finishedInTurn,
   announcement: (a, b) => a.announcement === b.announcement,
   options: (a, b) => a.options === b.options,
   // A settlement arrives as a new question object on the same row.
