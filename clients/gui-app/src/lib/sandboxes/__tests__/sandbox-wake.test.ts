@@ -1984,20 +1984,32 @@ describe("a wake answered awake", () => {
     expect(invalidations()).toBe(QUICK_READS + 1);
   });
 
-  it("is not ended among its quick reads by a directory that still lists the sandbox suspended", async () => {
+  it("goes on past its quick reads while the directory still lists the sandbox suspended from before the wake, until it is reachable", async () => {
     const binding = answeringBinding(null);
     binding.directory.findById.mockReturnValue(
       directoryEntry(HOST_ID, "suspended", null),
     );
+    const invalidations = hostListInvalidations();
 
     await wake(HOST_ID);
     await vi.advanceTimersByTimeAsync(7_499);
     expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS);
-    binding.directory.findById.mockReturnValue(resuming(HOST_ID));
     await vi.advanceTimersByTimeAsync(1);
-
-    expect(catchUps(HOST_ID)).toBe(1);
     expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 2);
+    expect(catchUps(HOST_ID)).toBe(1);
+    expect(invalidations()).toBe(QUICK_READS);
+
+    binding.directory.findById.mockReturnValue(
+      directoryEntry(HOST_ID, "awake", "wss://relay.invalid/attach"),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(catchUps(HOST_ID)).toBe(0);
+    await vi.advanceTimersByTimeAsync(PAST_CATCH_UP_MS);
+    expect(binding.directory.refresh).toHaveBeenCalledTimes(QUICK_READS + 2);
+    expect(invalidations()).toBe(QUICK_READS + 1);
   });
 
   it("lets a read of the sandbox list that is under way during the 2 s reads finish, and its answer is stored", async () => {

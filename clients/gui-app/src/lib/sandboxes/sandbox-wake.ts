@@ -626,10 +626,14 @@ function catchUpHostLists(input: {
         await sleep(pauseMs);
         if (ended() || hostListsCaughtUp(directory, hostId)) return;
       }
+      let seenListedUp = false;
       while (Date.now() < until && !ended()) {
         if (hostListsCaughtUp(directory, hostId)) break;
-        // Nothing here reads its row, so only the directory says it rests.
-        if (isSandboxAsleep(listedHostState(directory, hostId))) break;
+        // Nothing here reads its row, so only the directory says it rests. A
+        // listing from before the wake says so too, while its reads fail.
+        const listed = listedHostState(directory, hostId);
+        if (seenListedUp && isSandboxAsleep(listed)) break;
+        seenListedUp ||= listed !== null && !isSandboxAsleep(listed);
         refreshDirectoryPaced(directory, Date.now());
         await sleep(DIRECTORY_REFRESH_PACE_MS);
       }
