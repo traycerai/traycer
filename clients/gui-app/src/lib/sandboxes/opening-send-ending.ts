@@ -57,8 +57,8 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import {
   isSurfacePinDeposed,
   newConversationSurfaceKey,
-  useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
+import { pickNewBotHost } from "@/lib/composer/new-bot-pick";
 import {
   dropOpeningSend,
   markOpeningReturning,
@@ -414,7 +414,7 @@ function showNewBot(
   const { epicId } = opening;
   // A box without the message is not the one the button was about.
   const choice = place === "new-bot" ? pressedChoice(opening) : null;
-  askForChoice(newConversationSurfaceKey(epicId), choice);
+  askForChoice(epicId, choice);
   const request: Omit<NewConversationModalOpenRequest, "tabId"> = {
     epicId,
     ...newBotPlace(send),
@@ -524,15 +524,13 @@ function sayWhereMessageIs(
   );
 }
 
-function askForChoice(surfaceKey: string, choice: OpeningChoice | null): void {
+function askForChoice(epicId: string, choice: OpeningChoice | null): void {
+  const surfaceKey = newConversationSurfaceKey(epicId);
   if (choice?.kind === "host") {
     // Never another computer than the one named: the person picks again.
     if (choice.hostId === null || !canPickHost(choice.hostId))
       openHostList(surfaceKey);
-    else
-      useSurfaceHostSelectionStore
-        .getState()
-        .setSelection(surfaceKey, choice.hostId);
+    else pickNewBotHost(epicId, choice.hostId);
   }
   if (choice?.kind !== "shape") return;
   useStagedSandboxStore.getState().stage(surfaceKey, choice.target);
