@@ -2524,6 +2524,12 @@ test.describe("the sidebar's draft across a fullscreen exit and reenter", () => 
       .locator('[contenteditable="true"]')
       .first();
     await expect(editDraft).toContainText("about boards/a.html");
+    // Once the closing menu has had its turn with the focus, typing goes on
+    // behind the text.
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(editDraft).toBeFocused();
+    await page.keyboard.type(", typed");
+    await expect(editDraft).toHaveText("about boards/a.html, typed");
     await editDraft.fill("about boards/a.html, edited in fullscreen");
     await expect(editDraft).toHaveText(
       "about boards/a.html, edited in fullscreen",
