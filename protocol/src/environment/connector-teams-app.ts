@@ -80,7 +80,8 @@ const askedSchema = lazySchema(() =>
     state: z.literal("asked"),
     /** The link still works after `refused`. */
     answer: z.enum(["waiting", "refused"]),
-    request: teamsRequestSchema,
+    /** Null for a reader who can't copy it. */
+    request: teamsRequestSchema.nullable(),
   }),
 );
 /**
@@ -94,6 +95,14 @@ const signInSchema = lazySchema(() =>
     name: personName.nullable(),
     request: teamsRequestSchema.nullable(),
   }),
+);
+/**
+ * The bot's app sign_in also carries how much access there is, as `none` does,
+ * so the row says "Sign in to choose teams" for full access and "Sign in to
+ * add …" for less.
+ */
+const appSignInSchema = lazySchema(() =>
+  signInSchema.extend({ access: teamsAccessSchema }),
 );
 
 /** Connected, and this bot has no app yet. */
@@ -117,7 +126,8 @@ const submittedSchema = lazySchema(() =>
     state: z.literal("submitted"),
     installKey,
     answer: z.enum(["waiting", "refused"]),
-    request: teamsRequestSchema,
+    /** Null for a reader who can't copy it: no Copy request and no Cancel. */
+    request: teamsRequestSchema.nullable(),
   }),
 );
 export const teamsAppTeamSchema = lazySchema(() =>
@@ -161,7 +171,7 @@ export const teamsAppStateSchema = lazySchema(() =>
     unavailableSchema,
     notConnectedSchema,
     askedSchema,
-    signInSchema,
+    appSignInSchema,
     noneSchema,
     creatingSchema,
     submittedSchema,
@@ -174,6 +184,9 @@ export type TeamsAppState = z.infer<typeof teamsAppStateSchema>;
 export const teamsAppResponseSchema = lazySchema(() =>
   z.strictObject({
     teamsApp: teamsAppStateSchema,
+    /** The environment Teams is connected for. Null only for a server with no
+     * teams-app routes, whose 404 the client reads as `unavailable`. */
+    environmentId: z.string().min(1).nullable(),
     /** What a trip or a request begun on the bot's row names it by. */
     botAddress: connectorBotAddressSchema.nullable(),
   }),
@@ -186,16 +199,21 @@ export const teamsAppResponseReaderSchema = lazySchema(() =>
     teamsApp: z.discriminatedUnion("state", [
       unavailableSchema.strip(),
       notConnectedSchema.strip(),
-      askedSchema.strip().extend({ request: requestReaderSchema }),
-      signInSchema.strip().extend({ request: requestReaderSchema.nullable() }),
+      askedSchema.strip().extend({ request: requestReaderSchema.nullable() }),
+      appSignInSchema
+        .strip()
+        .extend({ request: requestReaderSchema.nullable() }),
       noneSchema.strip().extend({ request: requestReaderSchema.nullable() }),
       creatingSchema.strip(),
-      submittedSchema.strip().extend({ request: requestReaderSchema }),
+      submittedSchema
+        .strip()
+        .extend({ request: requestReaderSchema.nullable() }),
       connectedSchema.strip().extend({
         teams: z.array(teamsAppTeamSchema.strip()).max(1_000),
         request: requestReaderSchema.nullable(),
       }),
     ]),
+    environmentId: z.string().min(1).nullable(),
     botAddress: connectorBotAddressSchema.nullable(),
   }),
 );
@@ -284,13 +302,13 @@ export const teamsConnectionResponseReaderSchema = lazySchema(() =>
     teams: z.discriminatedUnion("state", [
       unavailableSchema.strip(),
       notConnectedSchema.strip(),
-      askedSchema.strip().extend({ request: requestReaderSchema }),
+      askedSchema.strip().extend({ request: requestReaderSchema.nullable() }),
       signInSchema.strip().extend({ request: requestReaderSchema.nullable() }),
       environmentConnectedSchema.strip().extend({
         fullAsked: askedSchema
           .omit({ state: true })
           .strip()
-          .extend({ request: requestReaderSchema })
+          .extend({ request: requestReaderSchema.nullable() })
           .nullable(),
         signIn: signInSchema
           .omit({ state: true })

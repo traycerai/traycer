@@ -10,6 +10,7 @@ import {
 const installKey = "22222222-2222-4222-8222-222222222222";
 const teamId = "33333333-3333-4333-8333-333333333333";
 const botAddress = "44444444-4444-4444-8444-444444444444";
+const environmentId = "env-1";
 const request = { ask: "add", link: "https://teams.microsoft.com/l/app/a" };
 const connected = {
   state: "connected",
@@ -34,11 +35,13 @@ describe("a bot's own Teams app", () => {
         teams: [{ ...connected.teams[0], later: 1 }],
         request: { ...request, later: 1 },
       },
+      environmentId,
       botAddress,
       later: 1,
     };
     expect(teamsAppResponseReaderSchema.parse(later)).toEqual({
       teamsApp: connected,
+      environmentId,
       botAddress,
     });
     expect(teamsAppResponseSchema.safeParse(later).success).toBe(false);
@@ -47,7 +50,11 @@ describe("a bot's own Teams app", () => {
   it.each(["http://teams.microsoft.com/l/app/a", "javascript:alert(1)", ""])(
     "refuses %j as an address to open",
     (openUrl) => {
-      const answer = { teamsApp: { ...connected, openUrl }, botAddress };
+      const answer = {
+        teamsApp: { ...connected, openUrl },
+        environmentId,
+        botAddress,
+      };
       expect(teamsAppResponseSchema.safeParse(answer).success).toBe(false);
       expect(teamsAppResponseReaderSchema.safeParse(answer).success).toBe(
         false,
@@ -63,9 +70,47 @@ describe("a bot's own Teams app", () => {
       refusalName: "Acme",
       request: { ask: "custom_apps", link: request.link },
     };
-    const answer = { teamsApp, botAddress };
+    const answer = { teamsApp, environmentId, botAddress };
     expect(teamsAppResponseSchema.parse(answer)).toEqual(answer);
     expect(teamsAppResponseReaderSchema.parse(answer)).toEqual(answer);
+  });
+
+  it.each([
+    ["asked", { state: "asked", answer: "waiting", request: null }],
+    [
+      "submitted",
+      { state: "submitted", installKey, answer: "refused", request: null },
+    ],
+  ])("allows a %s state without a request to copy", (_label, teamsApp) => {
+    const answer = { teamsApp, environmentId, botAddress };
+    expect(teamsAppResponseSchema.parse(answer)).toEqual(answer);
+    expect(teamsAppResponseReaderSchema.parse(answer)).toEqual(answer);
+  });
+
+  it("requires access on the bot app's sign_in state", () => {
+    const withoutAccess = {
+      state: "sign_in",
+      reason: "approved",
+      name: null,
+      request: null,
+    };
+    const withAccess = {
+      teamsApp: { ...withoutAccess, access: "each" },
+      environmentId,
+      botAddress,
+    };
+    expect(teamsAppResponseSchema.parse(withAccess)).toEqual(withAccess);
+    expect(teamsAppResponseReaderSchema.parse(withAccess)).toEqual(withAccess);
+
+    const missingAccess = {
+      teamsApp: withoutAccess,
+      environmentId,
+      botAddress,
+    };
+    expect(teamsAppResponseSchema.safeParse(missingAccess).success).toBe(false);
+    expect(teamsAppResponseReaderSchema.safeParse(missingAccess).success).toBe(
+      false,
+    );
   });
 });
 
@@ -86,6 +131,47 @@ it("reads an environment's connection that a later server extends", () => {
   };
   expect(teamsConnectionResponseReaderSchema.parse(later)).toEqual({ teams });
   expect(teamsConnectionResponseSchema.safeParse(later).success).toBe(false);
+});
+
+it("allows null requests on an environment's asked and fullAsked states", () => {
+  for (const teams of [
+    { state: "asked", answer: "waiting", request: null },
+    {
+      state: "connected",
+      access: "each",
+      organization: "Acme",
+      fullAsked: { answer: "refused", request: null },
+      signIn: null,
+    },
+  ]) {
+    expect(teamsConnectionResponseSchema.parse({ teams })).toEqual({ teams });
+    expect(teamsConnectionResponseReaderSchema.parse({ teams })).toEqual({
+      teams,
+    });
+  }
+});
+
+it("keeps an environment's sign_in state without access", () => {
+  const signIn = {
+    state: "sign_in",
+    reason: "ended",
+    name: "Priya Shah",
+    request: null,
+  };
+  expect(teamsConnectionResponseSchema.parse({ teams: signIn })).toEqual({
+    teams: signIn,
+  });
+  expect(teamsConnectionResponseReaderSchema.parse({ teams: signIn })).toEqual({
+    teams: signIn,
+  });
+
+  const withAccess = { teams: { ...signIn, access: "full" } };
+  expect(teamsConnectionResponseSchema.safeParse(withAccess).success).toBe(
+    false,
+  );
+  expect(teamsConnectionResponseReaderSchema.parse(withAccess)).toEqual({
+    teams: signIn,
+  });
 });
 
 it("lets a request to an administrator name the bot, and nothing else", () => {
