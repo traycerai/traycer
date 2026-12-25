@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
-import { createElement } from "react";
+import { createElement, Fragment, type ReactNode } from "react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
   BotConnectorSettingsFailure,
@@ -39,6 +39,13 @@ import type {
   SlackConnectedChannel,
   ConnectedBotChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  NO_PLACES,
+  answerPlaces,
+  isPlacesRequest,
+  type PlacesState,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
 import type { BotChannelConnectOptions } from "@/components/task-bots/bot-channels/slack-app-channel";
 import {
@@ -48,6 +55,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 export const BOT = {
   taskId: "task-1",
@@ -171,7 +179,7 @@ export function storedPicture(
   };
 }
 
-interface ServerState {
+interface ServerState extends PlacesState {
   channels: BotChannel[];
   bindings: Array<
     ConnectorBindingWrite &
@@ -1119,6 +1127,7 @@ function answerSettings(
   if (isWhoCanMessageRequest(request))
     return answerWhoCanMessage(state, request);
   if (isWebhookRequest(request)) return answerWebhook(state, request.op);
+  if (isPlacesRequest(request)) return answerPlaces(state, request);
   return { kind: "unavailable" };
 }
 
@@ -1210,6 +1219,7 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    ...NO_PLACES,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -1247,7 +1257,10 @@ export function createServer(init: Partial<ServerState>): Server {
       await state.bindingUpdateGate;
       return committed;
     }
-    const gate = gateFor(state, request);
+    const gate =
+      request.op === "places.update"
+        ? state.placeUpdateGate
+        : gateFor(state, request);
     if (gate !== null) await gate;
     if (request.op === "bindings.remove") {
       state.removalAnsweredAt = requests.length;
@@ -1353,6 +1366,25 @@ export function withoutPictureRoutes(server: Server): void {
 }
 
 export function mount(server: Server, options: HarnessOptions): Mounted {
+  return mountUnder(server, options, Fragment);
+}
+
+/** Mounts the section inside a task's session, as the open task does. */
+export function mountInTask(
+  server: Server,
+  options: HarnessOptions,
+  task: OpenEpicStoreHandle,
+): Mounted {
+  return mountUnder(server, options, (props) =>
+    createElement(MarkTask, { handle: task, children: props.children }),
+  );
+}
+
+function mountUnder(
+  server: Server,
+  options: HarnessOptions,
+  wrapper: (props: { readonly children: ReactNode }) => ReactNode,
+): Mounted {
   if (!options.pictureRoutes) withoutPictureRoutes(server);
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -1370,6 +1402,7 @@ export function mount(server: Server, options: HarnessOptions): Mounted {
   });
   const view = render(
     createElement(HarnessTree, { queryClient, server, options, runnerHost }),
+    { wrapper },
   );
   return {
     queryClient,
