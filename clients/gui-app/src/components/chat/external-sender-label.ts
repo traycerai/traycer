@@ -75,6 +75,13 @@ function timeSpan(firstAt: number, lastAt: number): string {
   return first === last ? first : `${first} to ${last}`;
 }
 
+/** Whether a row draws what a trigger brought, which no person here wrote. */
+export function drawsExternalEvent(message: ChatMessage): boolean {
+  return (
+    drawnExternalEvent(message) !== null || externalBatchLine(message) !== null
+  );
+}
+
 /** The two lines an event's card shows, each on one line of plain text. */
 export function externalEventLines(event: ExternalEvent): {
   readonly title: string;
