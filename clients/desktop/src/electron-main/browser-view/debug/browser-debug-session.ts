@@ -2466,7 +2466,10 @@ export class BrowserDebugSession {
     if (this.viewportDensityPending?.override === override)
       return this.viewportDensityPending.promise;
     if (this.viewportDensityApplied === override) return Promise.resolve();
-    return this.sendViewportDensity(override);
+    return Promise.all([
+      this.sendViewportDensity(override),
+      this.undoFit(),
+    ]).then(() => undefined);
   }
 
   private sendViewportDensity(
@@ -2523,7 +2526,13 @@ export class BrowserDebugSession {
     ]);
     const scale = recordValue(metrics?.["cssVisualViewport"])?.["scale"];
     const ownScale = recordValue(tag?.["result"])?.["value"];
-    if (typeof scale !== "number" || typeof ownScale !== "number") return;
+    if (
+      typeof scale !== "number" ||
+      !Number.isFinite(scale) ||
+      typeof ownScale !== "number" ||
+      !Number.isFinite(ownScale)
+    )
+      return;
     if (scale > ownScale - 0.01) return;
     // The phone can have left while a busy page still owed its answers.
     if (this.viewportDensityOverride === null) return;
