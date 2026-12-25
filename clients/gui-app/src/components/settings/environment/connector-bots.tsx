@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { useNavigate, useRouter } from "@tanstack/react-router";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
@@ -7,16 +6,14 @@ import {
   usageBotKey,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import {
-  settleUsageBotSettings,
-  openUsageBotSettings,
+  openBotOverSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
-import { closeSystemOverlay } from "@/lib/settings-navigation";
-import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
 import type { ConnectorBots } from "./connector-list-model";
 
 /** Opens the list of the bots that use a connector. */
@@ -75,42 +72,13 @@ export function ConnectorBotList(props: {
   readonly bots: readonly ConnectorUsageBot[];
   readonly catalogueId: string | null;
 }): ReactNode {
-  const navigate = useNavigate();
-  const router = useRouter();
-  const busy = useBotSettingsDialogStore((state) => state.target !== null);
+  const opened = useBotSettingsDialogStore((state) => state.target);
   const provider = connectorCatalogueProvider(props.catalogueId ?? "");
   const channels =
     provider === "slack" ||
     provider === "discord" ||
     provider === "teams" ||
     connectorMentionProviderSchema.safeParse(provider).success;
-  function edit(bot: ConnectorUsageBot, opener: HTMLElement): void {
-    if (!openUsageBotSettings(bot, channels ? "channels" : "triggers", opener))
-      return;
-    const pending = useBotSettingsDialogStore.getState().pendingUsage;
-    if (!pending) return;
-    const cancel = () => settleUsageBotSettings(pending, null);
-    closeSystemOverlay();
-    activateTabIntent(
-      async (options) => {
-        try {
-          await navigate(options);
-          const match = router.state.matches.at(-1);
-          if (
-            match?.routeId !== "/epics/$epicId/$tabId" ||
-            match.params.epicId !== bot.taskId ||
-            match.status !== "success"
-          )
-            cancel();
-        } catch (error) {
-          cancel();
-          throw error;
-        }
-      },
-      openEpicTabIntent({ epicId: bot.taskId, focus: undefined }),
-      { onRejected: cancel },
-    );
-  }
   return (
     <ul className="min-w-0 divide-y border-t">
       {props.bots.map((bot) => (
@@ -126,10 +94,21 @@ export function ConnectorBotList(props: {
             type="button"
             size="sm"
             variant="outline"
-            disabled={busy}
-            onClick={(event) => edit(bot, event.currentTarget)}
+            disabled={opened !== null}
+            onClick={(event) =>
+              openBotOverSettings({
+                bot,
+                initialTab: channels ? "channels" : "triggers",
+                triggersOn: null,
+                opener: event.currentTarget,
+              })
+            }
           >
             Edit bot
+            {opened?.taskId === bot.taskId &&
+            opened.botChatId === bot.botChatId ? (
+              <MutedAgentSpinner />
+            ) : null}
           </Button>
         </li>
       ))}

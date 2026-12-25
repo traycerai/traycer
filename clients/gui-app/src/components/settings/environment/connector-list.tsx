@@ -16,6 +16,7 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group";
+import { BotOverSettings } from "./bot-over-settings";
 import { useConnectorFocus } from "./use-connector-focus";
 
 export type ConnectorCategory = (typeof CONNECTOR_CATEGORIES)[number] | null;
@@ -119,6 +120,7 @@ export function ConnectorList(props: {
         {props.children}
       </section>
       <ConnectorAnnouncements section={section} />
+      <BotOverSettings />
     </>
   );
 }
