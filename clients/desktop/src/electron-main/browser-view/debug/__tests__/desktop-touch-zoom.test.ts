@@ -2665,6 +2665,96 @@ describe("DesktopTouchZoom on an embedded page", () => {
   });
 
   it.each([
+    {
+      refused: "while the move still waits for its own answer",
+      moveHeldAt: "question",
+      applied: [],
+      cancels: [],
+      outcome: {},
+      told: [],
+    },
+    {
+      refused: "while the move reads the viewport again, after its cancel",
+      moveHeldAt: "read",
+      applied: [],
+      cancels: [SESSION],
+      outcome: {},
+      told: [],
+    },
+    {
+      refused: "while the move's scale is being applied",
+      moveHeldAt: "scale",
+      applied: [2],
+      cancels: [SESSION],
+      outcome: { pageScaleFactor: 2 },
+      told: [{ pageScaleFactor: 2, ended: false }],
+    },
+  ])(
+    "takes the landing's refusal, given $refused, only for a zoom not yet made",
+    async ({ moveHeldAt, applied, cancels, outcome, told }) => {
+      const { commands, port } = makeZoomPort();
+      const answers: Array<(allowed: boolean) => void> = [];
+      const held = makeAnswerHold();
+      const zoom = new DesktopTouchZoom({
+        ...port,
+        sendCommand: (method, params, sessionId) => {
+          const sent = port.sendCommand(method, params, sessionId);
+          if (String(params["expression"]).includes("?.pinchPolicy(")) {
+            const answer = Promise.withResolvers<Record<string, unknown>>();
+            answers.push((allowed) =>
+              answer.resolve({
+                result: { value: { allowed, minScale: 1, maxScale: 5 } },
+              }),
+            );
+            return answer.promise;
+          }
+          return moveHeldAt === "scale" &&
+            method === "Emulation.setPageScaleFactor"
+            ? held.hold(sent)
+            : sent;
+        },
+        readViewportMetrics: () => {
+          const read = port.readViewportMetrics();
+          return moveHeldAt === "read" && cancelSessions(commands).length > 0
+            ? held.hold(read)
+            : read;
+        },
+      });
+      const reports: unknown[] = [];
+      zoom.subscribe({
+        pageScale: (pageScaleFactor, ended) =>
+          reports.push({ pageScaleFactor, ended }),
+        tapSettled: () => undefined,
+      });
+      const spread = await fingersDown(zoom);
+      const move = spread();
+      // The landing's question, then the move's.
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      const [answerLanding, answerMove] = answers;
+      const refuseLanding = async () => {
+        answerLanding?.(false);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      };
+
+      if (moveHeldAt === "question") {
+        await refuseLanding();
+        answerMove?.(true);
+      } else {
+        answerMove?.(true);
+        await held.reached;
+        await refuseLanding();
+        held.release();
+      }
+
+      expect((await move).outcome).toEqual(outcome);
+      expect(appliedScales(commands)).toEqual(applied);
+      expect(cancelSessions(commands)).toEqual(cancels);
+      expect(reports).toEqual(told);
+      zoom.dispose();
+    },
+  );
+
+  it.each([
     { pinch: "on the tab's page", isEmbedded: false, allowed: false },
     { pinch: "on an embedded page", isEmbedded: true, allowed: true },
   ])(

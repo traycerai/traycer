@@ -804,6 +804,9 @@ export class DesktopTouchZoom {
           const gesture = this.gestureGeneration;
           const stepCurrent = (): boolean =>
             this.pinch === activePinch && this.gestureCurrent(gesture);
+          // The landing's refusal can come while this step waits for an answer.
+          const mayZoom = (): boolean =>
+            !activePinch.disallowed && stepCurrent();
           const isEmbedded = plan.recipient.kind === "oopif";
           if (!activePinch.zoomed && contacts === 2) {
             if (
@@ -850,7 +853,7 @@ export class DesktopTouchZoom {
             activePinch.minScale = policy.minScale;
             activePinch.maxScale = policy.maxScale;
           }
-          if (!stepCurrent()) return {};
+          if (!mayZoom()) return {};
           const nextScale = scaleAt(
             activePinch,
             contacts === 1 ? activePinch.spanDip : span,
@@ -882,7 +885,7 @@ export class DesktopTouchZoom {
               activePinch.scroll.currentScale = freshVp.scale;
             }
           }
-          if (!stepCurrent()) return {};
+          if (!mayZoom()) return {};
           const applied = await this.applyScaleWithFocalPoint(
             nextScale,
             activePinch.focalDocX,
