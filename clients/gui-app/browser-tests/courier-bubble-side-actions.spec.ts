@@ -1150,10 +1150,18 @@ test.describe("the hover area, desktop 1280x900", () => {
   }) => {
     await openSide(page, "&extra=1");
     const subject = await subjectOf(page, "Linked: read");
-    const link = await boxOf(subject.bubble.getByRole("link"));
+    const link = subject.bubble.getByRole("link");
+    await link.evaluate((element) => {
+      for (const type of ["dragstart", "dragend"]) {
+        element.addEventListener(type, () => {
+          element.setAttribute("data-drag", type);
+        });
+      }
+    });
+    const linkBox = await boxOf(link);
     const onLink = {
-      x: (link.left + link.right) / 2,
-      y: (link.top + link.bottom) / 2,
+      x: (linkBox.left + linkBox.right) / 2,
+      y: (linkBox.top + linkBox.bottom) / 2,
     };
     await page.mouse.move(onLink.x, onLink.y);
     await expectActionsShown(subject.actions);
@@ -1161,11 +1169,18 @@ test.describe("the hover area, desktop 1280x900", () => {
     await page.mouse.down();
     await page.mouse.move(onLink.x + 30, onLink.y + 6, { steps: 4 });
     await nextFrames(page, 20);
+    await expect(link).toHaveAttribute("data-drag", "dragstart");
+    expect(await hiddenNow(subject.actions)).toBe("1|auto");
+
+    // Off the row, and still not dropped.
+    await page.mouse.move(1, 1, { steps: 4 });
+    await nextFrames(page, 20);
+    await expect(link).toHaveAttribute("data-drag", "dragstart");
     expect(await hiddenNow(subject.actions)).toBe("1|auto");
 
     // Dropped with no move of the pointer after it.
-    await page.mouse.move(1, 1, { steps: 4 });
     await page.mouse.up();
+    await expect(link).toHaveAttribute("data-drag", "dragend");
     await expectHidden(subject.actions);
 
     await page.mouse.move(onLink.x, onLink.y);
