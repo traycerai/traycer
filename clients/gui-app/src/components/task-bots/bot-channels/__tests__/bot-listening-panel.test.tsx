@@ -463,6 +463,20 @@ describe("picking a level", () => {
     },
   );
 
+  it("saves nothing for a letter typed on the closed list", async () => {
+    const server = slackServer([ENG]);
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await loadedPanel(user);
+    const shown = levelOf("#eng").textContent;
+
+    levelOf("#eng").focus();
+    await user.keyboard("m");
+
+    expect(levelOf("#eng").textContent).toBe(shown);
+    expect(opsOf(server, "places.update")).toEqual([]);
+  });
+
   it("sends one write for two quick picks", async () => {
     const server = slackServer([ENG]);
     const user = userEvent.setup();
@@ -874,7 +888,7 @@ describe("who can message", () => {
   }
 
   function choices(panel: HTMLElement): HTMLElement | null {
-    return within(panel).queryByRole("radiogroup", { name: "Who can message" });
+    return within(panel).queryByRole("combobox", { name: "Who can message" });
   }
 
   function removeDan(panel: HTMLElement): HTMLElement | null {
@@ -896,7 +910,7 @@ describe("who can message", () => {
     mount(server, EDITABLE);
     const panel = await loadedPanel(user);
 
-    const group = await within(panel).findByRole("radiogroup", {
+    const group = await within(panel).findByRole("combobox", {
       name: "Who can message",
     });
 
@@ -915,7 +929,10 @@ describe("who can message", () => {
     await within(panel).findByRole("button", { name: "Remove Dan Kim" });
 
     await user.click(
-      await within(panel).findByRole("radio", {
+      await within(panel).findByRole("combobox", { name: "Who can message" }),
+    );
+    await user.click(
+      await screen.findByRole("option", {
         name: "Only people you said yes to",
       }),
     );

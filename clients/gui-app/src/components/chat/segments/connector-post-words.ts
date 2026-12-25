@@ -9,6 +9,16 @@ export function postPlaceName({ place, provider }: ConnectorPostStamp): string {
   return name.length === 0 ? connectorProviderLabel(provider) : name;
 }
 
+/** Nobody adds a bot to a team in Linear. A place with no name can have its id there. */
+function notInLinear(
+  { id, name, kind }: ConnectorPostStamp["place"],
+  botName: string,
+): string {
+  const unnamed = kind === "issue" ? "this issue" : "this team";
+  const place = name === "" || name === id ? unnamed : name;
+  return `${capitalized(botName)} can’t post in ${place}.`;
+}
+
 /** Why a post did not go out, as its line says it. */
 export function postFailureText(
   post: ConnectorPostStamp,
@@ -18,6 +28,7 @@ export function postFailureText(
   const { name, kind } = post.place;
   switch (post.cause) {
     case "not_in_place":
+      if (post.provider === "linear") return notInLinear(post.place, botName);
       return `Not in ${placeName(name, kind)}. Add ${botName} there in ${service}.`;
     case "place_archived":
       return `${name || capitalized(placeName(name, kind))} is archived`;

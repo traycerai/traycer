@@ -29,6 +29,7 @@ import {
   triggerServiceForm,
   withKnownChoices,
 } from "@/hooks/bot-triggers/trigger-form-services";
+import { storedIdsOf } from "@/hooks/bot-triggers/trigger-words";
 import type {
   BotTriggerScopeOption,
   BotTriggerScopeOptions,
@@ -242,6 +243,9 @@ function TriggerEvents(props: {
                         kind={kind}
                         parameterKey={parameter.key}
                         parameterType={parameter.type}
+                        filled={definition.parameters
+                          .filter(isFilledParameter)
+                          .map(({ key }) => key)}
                         source={source}
                         value={value}
                         disabled={props.disabled}
@@ -286,6 +290,8 @@ function ParameterField(props: {
   readonly kind: string;
   readonly parameterKey: string;
   readonly parameterType: "string" | "number" | "boolean" | "string-list";
+  /** The keys of the event's parameters that Traycer fills in by itself. */
+  readonly filled: readonly string[];
   readonly source: TriggerCountSource;
   readonly value: TriggerFormValue;
   readonly disabled: boolean;
@@ -297,9 +303,11 @@ function ParameterField(props: {
   const { triggers, scopeKey } = props.value;
   const label = triggerParameterLabel(parameterKey);
   const testId = `bot-trigger-param-${props.idPrefix}-${kind}-${parameterKey}`;
-  const current = triggers.find((trigger) => trigger.kind === kind)?.parameters[
-    parameterKey
-  ];
+  const parameters =
+    triggers.find((trigger) => trigger.kind === kind)?.parameters ?? {};
+  const current = Object.hasOwn(parameters, parameterKey)
+    ? parameters[parameterKey]
+    : undefined;
   const setValue = (
     value: string | number | boolean | readonly string[] | undefined,
   ) => {
@@ -359,8 +367,26 @@ function ParameterField(props: {
       <ListedChoiceField
         {...field}
         choices={choices}
+        storedIds={storedIdsOf(choices, parameters)}
         source={source}
         scopeKey={scopeKey}
+        onStored={(stored) => {
+          const named = withParameter(
+            triggers,
+            kind,
+            parameterKey,
+            stored ?? undefined,
+          );
+          // What Traycer filled in stood behind the names before this change.
+          props.onTriggers(
+            choices.idsIn === undefined
+              ? named
+              : props.filled.reduce(
+                  (left, key) => withParameter(left, kind, key, undefined),
+                  named,
+                ),
+          );
+        }}
       />
     );
   }

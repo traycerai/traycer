@@ -216,12 +216,10 @@ function inSlack(name: string, facts: SlackRowFacts): SlackRowState {
   if (pressFailed && outdated)
     return state(failed("Couldn't ask Slack. Try again."), buttons);
   if (service?.permissionsTurnedDown === true)
-    return state(
-      failed("A Slack admin turned down the new permissions."),
-      canEdit
-        ? [...copyRequest(service), button("permissions", "Try again", "other")]
-        : buttons,
-    );
+    return state(failed("A Slack admin turned down the new permissions."), [
+      ...copyRequest(service),
+      ...(canEdit ? [button("permissions", "Try again", "other")] : buttons),
+    ]);
   if (outdated) return state(plain("Needs new permissions in Slack"), buttons);
   return state(inSlackStatus(name, permissions, service), buttons);
 }

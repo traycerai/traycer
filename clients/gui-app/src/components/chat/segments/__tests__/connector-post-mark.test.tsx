@@ -179,6 +179,37 @@ describe("ConnectorPostMark", () => {
     expect(screen.getByRole("alert").textContent).toBe(line);
   });
 
+  it.each<{
+    readonly line: string;
+    readonly place: ConnectorPostStamp["place"];
+  }>([
+    {
+      line: "Reviewer can’t post in Platform.",
+      place: { id: "team:1", name: "Platform", kind: "team" },
+    },
+    {
+      line: "Reviewer can’t post in this team.",
+      place: { id: "team:1", name: "team:1", kind: "team" },
+    },
+    {
+      line: "Reviewer can’t post in this team.",
+      place: { id: "team:1", name: "", kind: "team" },
+    },
+    {
+      line: "Reviewer can’t post in this issue.",
+      place: { id: "issue:1", name: "issue:1", kind: "issue" },
+    },
+  ])("says in Linear that the bot may not post: $line", ({ line, place }) => {
+    renderInBotChat(
+      <ConnectorPostMark
+        blockId="block-1"
+        post={{ ...FAILED, provider: "linear", cause: "not_in_place", place }}
+      />,
+    );
+
+    expect(screen.getByRole("alert").textContent).toBe(line);
+  });
+
   it.each([
     { status: "posted" as const, words: "Sent to Slack" },
     { status: "checking" as const, words: "Checking that Slack got this" },

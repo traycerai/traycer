@@ -48,6 +48,11 @@ export type ListedChoices = {
   };
   /** What to call an option whose name isn't known, by its key. */
   readonly unnamed: (key: string) => string;
+  /**
+   * The parameter in which the server keeps the ids behind the stored names.
+   * They find a choice the service has renamed.
+   */
+  readonly idsIn?: string;
 };
 
 export type TriggerParameterChoices = FixedChoices | ListedChoices;
@@ -86,6 +91,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
           // The server lists a status under its name in lower case.
           read: (entry) => ({ key: entry.trim().toLowerCase(), label: entry }),
           unnamed: (key) => key,
+          idsIn: "stateIds",
         },
       },
       counted: null,

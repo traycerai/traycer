@@ -105,14 +105,14 @@ describe("a connected bot's channels", () => {
     bindings: [MENTION_ONLY, BUSY],
   };
 
-  it("shows each binding as a row with what starts the bot, naming a channel by its id when the install's list does not", async () => {
+  it("shows each binding as a row with what starts the bot, counting a channel the install's list does not name, never by its id", async () => {
     const user = userEvent.setup();
     mount(createServer(enabled), EDITABLE);
     const region = await sectionLoaded();
     await user.click(within(region).getByRole("button", { name: "Slack" }));
     const service = await screen.findByRole("dialog", { name: "Slack" });
     await within(service).findByText("#general");
-    expect(within(service).getByText("#C9")).not.toBeNull();
+    expect(within(service).getByText("1 channel")).not.toBeNull();
     await user.click(
       screen.getByRole("button", { name: /Starts on for #general/ }),
     );
@@ -124,8 +124,12 @@ describe("a connected bot's channels", () => {
         .getByRole("checkbox", { name: "Mention" })
         .getAttribute("aria-checked"),
     ).toBe("true");
-    await user.click(screen.getByRole("button", { name: /Starts on for #C9/ }));
-    const c9 = screen.getByRole("group", { name: "Starts on for #C9" });
+    await user.click(
+      screen.getByRole("button", { name: /Starts on for a Slack channel/ }),
+    );
+    const c9 = screen.getByRole("group", {
+      name: "Starts on for a Slack channel",
+    });
     expect(
       within(c9)
         .getByRole("checkbox", { name: "Every message" })
@@ -254,8 +258,12 @@ describe("a connected bot's channels", () => {
     const region = await sectionLoaded();
     await user.click(within(region).getByRole("button", { name: "Slack" }));
     await screen.findByRole("dialog", { name: "Slack" });
-    await user.click(screen.getByRole("button", { name: /Starts on for #C9/ }));
-    const c9 = screen.getByRole("group", { name: "Starts on for #C9" });
+    await user.click(
+      screen.getByRole("button", { name: /Starts on for a Slack channel/ }),
+    );
+    const c9 = screen.getByRole("group", {
+      name: "Starts on for a Slack channel",
+    });
     await user.click(
       within(c9).getByRole("checkbox", { name: "Every message" }),
     );
@@ -346,7 +354,9 @@ describe("a connected bot's channels", () => {
     await within(service).findByRole("button", {
       name: /Starts on for #general:/,
     });
-    await within(service).findByRole("button", { name: /Starts on for #C9:/ });
+    await within(service).findByRole("button", {
+      name: /Starts on for a Slack channel:/,
+    });
     await user.click(
       within(service).getByRole("button", { name: "Remove #general" }),
     );

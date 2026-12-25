@@ -41,6 +41,8 @@ export type BotTriggerScopeOption = {
   readonly projects?:
     | readonly { readonly key: string; readonly name: string }[]
     | undefined;
+  /** The service's ids behind a choice listed by its name. */
+  readonly ids?: readonly string[] | undefined;
 };
 
 export type BotTriggerScopeOptions = {

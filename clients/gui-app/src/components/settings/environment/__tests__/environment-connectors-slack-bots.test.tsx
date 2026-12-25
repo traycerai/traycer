@@ -33,6 +33,7 @@ import {
 } from "./connector-list-test-support";
 import {
   ADD,
+  ADD_ENTRY,
   REVIEWER,
   TRIAGE,
   HELPER,
@@ -278,7 +279,7 @@ describe("Disconnect", () => {
 
   it.each<[string, SlackServer["waiting"], string[]]>([
     ["can't be read", "unread", ["Disconnect for Acme"]],
-    ["aren't known to the server", null, [ADD, "Disconnect for Acme"]],
+    ["aren't known to the server", null, [ADD_ENTRY, "Disconnect for Acme"]],
   ])(
     "asks its general question when the waiting bots %s",
     async (_case, waiting, entries) => {
@@ -413,6 +414,26 @@ describe("Slack's row while bots wait for the workspace", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     },
   );
+
+  it("ends the wait from the row's own Cancel", async () => {
+    const server = new SlackServer();
+    waitingBots(server);
+    const { harness } = await mountPage(server, ASKING);
+    await slackSays(WAITING);
+
+    await userEvent.click(
+      await within(slack()).findByRole("button", { name: "Cancel" }),
+    );
+    await settled(harness);
+
+    expect(server.writes).toEqual(
+      ["chat-one", "chat-two"].map((botChatId) => ({
+        botChatId,
+        provider: "slack",
+        action: "dismiss",
+      })),
+    );
+  });
 
   it("says so when the write is refused", async () => {
     const server = new SlackServer();
