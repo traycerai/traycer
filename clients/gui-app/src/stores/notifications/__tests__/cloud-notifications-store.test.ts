@@ -17,7 +17,7 @@ import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV114,
+  HostNotificationsCloudFeedRowV115,
   HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -105,7 +105,7 @@ function cloudFailureRow(
 /** A team's waiting review count: ended only by the cloud, never by a client. */
 function cloudReviewPendingRow(
   entryId: string,
-): HostNotificationsCloudFeedRowV114 {
+): HostNotificationsCloudFeedRowV115 {
   return {
     entryId,
     originHostId: "00000000-0000-0000-0000-000000000000",
@@ -887,7 +887,7 @@ describe("cloud notifications store", () => {
   });
 
   describe("a team's waiting review count under an optimistic read", () => {
-    function seed(rows: HostNotificationsCloudFeedRowV114[]): number {
+    function seed(rows: HostNotificationsCloudFeedRowV115[]): number {
       useCloudNotificationsStore.getState().applySnapshot({
         rows,
         summary: {
@@ -1009,7 +1009,7 @@ describe("cloud notifications store", () => {
       entryId: string,
       pendingCount: number,
       updatedAt: number,
-    ): HostNotificationsCloudFeedRowV114 => ({
+    ): HostNotificationsCloudFeedRowV115 => ({
       entryId,
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -1889,7 +1889,7 @@ describe("cloud notifications store", () => {
     it("keeps a team's waiting review count in rows and counts through a confirmed clear-all, while ordinary rows are hidden", () => {
       const store = useCloudNotificationsStore.getState();
       const rowA = cloudFailureRow("entry-a", 10);
-      const reviewPending: HostNotificationsCloudFeedRowV114 = {
+      const reviewPending: HostNotificationsCloudFeedRowV115 = {
         entryId: "review-pending-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "a2a-review-queue:env-1",

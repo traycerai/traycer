@@ -66,6 +66,7 @@ function notificationChatTargetOf(
     case "a2aReviewQueue":
     case "taskMoveRequest":
     case "sandboxSetup":
+    case "connectorsPage":
       return null;
   }
 }

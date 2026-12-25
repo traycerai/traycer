@@ -22,6 +22,10 @@ import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-naviga
 import { isOpenEpicChatPendingMove } from "@/lib/canvas/tile-open/open-tile";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
+import {
+  pickForConfiguration,
+  type ConfigurationId,
+} from "@/lib/settings-environment-pages";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
   findOpenArtifactInTab,
@@ -48,6 +52,7 @@ import {
   requestSandboxesPageConfiguration,
   sandboxSetupBuildAnchor,
 } from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
@@ -64,7 +69,8 @@ export type NotificationPayloadKind =
   | "hostSurface"
   | "a2aReviewQueue"
   | "taskMoveRequest"
-  | "sandboxSetup";
+  | "sandboxSetup"
+  | "connectorsPage";
 
 export interface SessionNotificationPayload {
   readonly kind: "session";
@@ -176,6 +182,17 @@ export interface SandboxSetupNotificationPayload {
   readonly anchor: string;
 }
 
+/**
+ * A configuration's Connectors page in Settings. `service` is the connector
+ * the notice is about, whose mark it wears. Like the review queue it comes
+ * from the cloud and names no host.
+ */
+export interface ConnectorsPageNotificationPayload {
+  readonly kind: "connectorsPage";
+  readonly configurationId: ConfigurationId;
+  readonly service: string;
+}
+
 export interface TerminalNotificationPayload {
   readonly kind: "terminal";
   readonly epicId: string;
@@ -255,7 +272,8 @@ export type NotificationPayload =
   | HostSurfaceNotificationPayload
   | A2aReviewQueueNotificationPayload
   | TaskMoveRequestNotificationPayload
-  | SandboxSetupNotificationPayload;
+  | SandboxSetupNotificationPayload
+  | ConnectorsPageNotificationPayload;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
@@ -402,6 +420,16 @@ function parseSandboxSetupAnchor(
   return os.success
     ? sandboxSetupBuildAnchor(os.data)
     : readString(value.anchor);
+}
+
+function parseConnectorsPagePayload(
+  value: Record<string, unknown>,
+): ConnectorsPageNotificationPayload | null {
+  const configurationId = readString(value.configurationId);
+  const service = readString(value.service);
+  return configurationId === null || service === null
+    ? null
+    : { kind: "connectorsPage", configurationId, service };
 }
 
 function parseTaskMoveRequestPayload(
@@ -609,6 +637,8 @@ export function parseNotificationPayload(
       return parseFeedbackDraftPayload(value);
     case "taskMoveRequest":
       return parseTaskMoveRequestPayload(value);
+    case "connectorsPage":
+      return parseConnectorsPagePayload(value);
     default:
       return parseEnvironmentPayload(value);
   }
@@ -640,6 +670,7 @@ export function isNotificationPayloadRoutable(
     case "a2aReviewQueue":
     case "taskMoveRequest":
     case "sandboxSetup":
+    case "connectorsPage":
       return true;
     case "approval":
       return payload.epicId !== undefined && payload.chatId !== undefined;
@@ -763,26 +794,8 @@ export function routeNotificationForHost(
           confirmedChat: false,
         },
       );
-    case "artifact": {
-      if (payload.epicId === undefined) {
-        return false;
-      }
-      navigateToTabIntent(
-        navigate,
-        openOrFocusEpicIntent({
-          epicId: payload.epicId,
-          focus: {
-            focusedAt: receivedAt,
-            focusArtifactId: payload.artifactId,
-            focusAgentPublicId: undefined,
-            focusThreadId: payload.threadId,
-            migrationSource: undefined,
-          },
-        }),
-        undefined,
-      );
-      return true;
-    }
+    case "artifact":
+      return routeArtifactNotification(navigate, payload, receivedAt);
     case "hostSurface":
       routeHostSurfaceNotification(navigate, payload);
       return true;
@@ -816,6 +829,16 @@ export function routeNotificationForHost(
       navigateToTabIntent(
         navigate,
         ensureSettingsTab({ subSection: "sandboxes", resetToGeneral: false }),
+        undefined,
+      );
+      return true;
+    case "connectorsPage":
+      useSettingsEnvironmentPickStore
+        .getState()
+        .setPick(pickForConfiguration(payload.configurationId));
+      navigateToTabIntent(
+        navigate,
+        ensureSettingsTab({ subSection: "mcp-servers", resetToGeneral: false }),
         undefined,
       );
       return true;
@@ -945,6 +968,29 @@ function findPlacedBrowserSessionTile(
     return { tabId, hostId: tile.hostId };
   }
   return null;
+}
+
+function routeArtifactNotification(
+  navigate: NotificationNavigate,
+  payload: ArtifactNotificationPayload,
+  receivedAt: number,
+): boolean {
+  if (payload.epicId === undefined) return false;
+  navigateToTabIntent(
+    navigate,
+    openOrFocusEpicIntent({
+      epicId: payload.epicId,
+      focus: {
+        focusedAt: receivedAt,
+        focusArtifactId: payload.artifactId,
+        focusAgentPublicId: undefined,
+        focusThreadId: payload.threadId,
+        migrationSource: undefined,
+      },
+    }),
+    undefined,
+  );
+  return true;
 }
 
 /**

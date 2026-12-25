@@ -160,7 +160,7 @@ describe("visibility of the five environments-redesign kinds", () => {
       // feed @1.7, `feedback.drafted` arrives at list @2.6 / feed @1.8 /
       // cloudFeed @1.7, and `request.opened` at list @2.7 / feed @1.11 /
       // cloudFeed @1.10. Retirement notices (@1.8) and collaboration notices
-      // (@1.9) are cloud-only, as are `a2a.review.decided` (cloudFeed @1.11) and `a2a.review.pending` (cloudFeed @1.12) and the task move kinds (cloudFeed @1.13) and the sandbox setup kinds (cloudFeed @1.14), so these older cloud buckets and every local
+      // (@1.9) are cloud-only, as are `a2a.review.decided` (cloudFeed @1.11) and `a2a.review.pending` (cloudFeed @1.12) and the task move kinds (cloudFeed @1.13) and the sandbox setup kinds (cloudFeed @1.14) and `connector.request.ended` (cloudFeed @1.15), so these older cloud buckets and every local
       // read still hide them.
       expect(
         hidden.filter(
@@ -174,7 +174,8 @@ describe("visibility of the five environments-redesign kinds", () => {
             kind !== "task.move.requested" &&
             kind !== "task.move.ended" &&
             kind !== "setup.image.failed" &&
-            kind !== "setup.proposal.sent",
+            kind !== "setup.proposal.sent" &&
+            kind !== "connector.request.ended",
         ),
       ).toEqual([
         "access.readonly.retired",

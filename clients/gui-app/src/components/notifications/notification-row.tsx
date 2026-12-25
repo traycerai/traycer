@@ -42,6 +42,7 @@ import {
   NotificationMarkDot,
   type NotificationMarkDotTone,
 } from "@/components/notifications/notification-chat-mark";
+import { NotificationServiceMark } from "@/components/notifications/notification-service-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { useHeadingFocusOnRemoval } from "@/components/notifications/use-heading-focus-on-removal";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -406,7 +407,12 @@ export const NotificationRow = memo(function NotificationRow(
           badge={
             markDot === null ? null : <NotificationMarkDot tone={markDot} />
           }
-          fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
+          fallback={
+            <NotificationServiceMark
+              payload={row.payload}
+              fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
+            />
+          }
         />
       </span>
       <NotificationRowWithInlineControls
@@ -882,6 +888,8 @@ const HOST_KIND_GLYPHS: Record<
   "setup.image.failed": FAILED_CHAT,
   // Waits for the reader to save it, as an invitation waits for an answer.
   "setup.proposal.sent": { icon: Package, colorClassName: INVITE_COLOR },
+  // Drawn only for a service this build has no mark for.
+  "connector.request.ended": NEUTRAL_BELL,
   // Never rendered: the merged rows drop the kind.
   "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,

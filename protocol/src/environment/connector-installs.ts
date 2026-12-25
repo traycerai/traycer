@@ -752,6 +752,7 @@ export const GITHUB_ACCOUNT_COPY = {
 
   /** The notification when a request to an owner ends, and its second line. */
   notifyConnected: (account: string) => `${account} is connected`,
+  notifyApproved: (account: string) => `${account} was approved`,
   notifyDeclined: (account: string) => `${account} wasn’t approved`,
   notifyPlace: (environment: string) => `GitHub · ${environment}`,
 

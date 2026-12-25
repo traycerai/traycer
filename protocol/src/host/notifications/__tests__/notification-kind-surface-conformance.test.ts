@@ -550,6 +550,22 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       repositories: ["web"],
     },
   },
+  "connector.request.ended": {
+    ...ENTRY_BASE,
+    kind: "connector.request.ended",
+    epicId: null,
+    chatId: null,
+    severity: "done",
+    outcome: "completed",
+    payload: {
+      kind: "connector_request_ended",
+      environmentId: "environment-1",
+      teamName: "Acme",
+      service: "github",
+      accountName: "globex",
+      outcome: "approved",
+    },
+  },
 };
 
 // ---- per-method wire embedding ------------------------------------------ //
