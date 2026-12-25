@@ -272,6 +272,14 @@ export class RelaySocket {
   private awaitingResponse = false;
   /** When the current unanswered-send run began; the fast deadline's origin. */
   private awaitingSince = 0;
+  /**
+   * {@link lastInboundAt} and {@link awaitingSince} with every sleep left in.
+   * They say whether a sleep would have ended this leg. The other two can't:
+   * the wake signal or a turn may have taken the sleep out of them before the
+   * turn that would have ended it.
+   */
+  private lastInboundByTheClock: number;
+  private awaitingSinceByTheClock = 0;
   private lastPingSentAt = 0;
   /** When the keepalive last had its scheduled turn; see {@link discountClockJumps}. */
   private lastTickAt = 0;
@@ -295,6 +303,7 @@ export class RelaySocket {
         ? { onText: options.onText, sendPing: options.sendPing }
         : null;
     this.lastInboundAt = Date.now();
+    this.lastInboundByTheClock = this.lastInboundAt;
     // Before the URL is built, let alone dialed: the grant goes into the query
     // string below. `beginConnectGuarded` catches a synchronous throw out of
     // this constructor and re-arms the backoff loop. A direct leg carries no
@@ -578,6 +587,7 @@ export class RelaySocket {
       }
       const now = Date.now();
       this.lastInboundAt = now;
+      this.lastInboundByTheClock = now;
       this.awaitingResponse = false;
       this.awaitingSince = 0;
       this.lastPingSentAt = now;
@@ -706,6 +716,7 @@ export class RelaySocket {
     }
     this.awaitingResponse = true;
     this.awaitingSince = Date.now();
+    this.awaitingSinceByTheClock = this.awaitingSince;
   }
 
   /**
@@ -717,6 +728,7 @@ export class RelaySocket {
    */
   private noteInbound(): void {
     this.lastInboundAt = Date.now();
+    this.lastInboundByTheClock = this.lastInboundAt;
     this.awaitingResponse = false;
     // Any inbound frame is the liveness proof a wake-time probe is waiting
     // for - a pong carries no more evidence than a data frame does.
@@ -744,10 +756,16 @@ export class RelaySocket {
    * Whether the host has been silent too long, by `tooLong`. A sleep of the
    * computer is no part of that silence on a leg that survives it.
    */
-  private missedDeadline(now: number, tooLong: () => boolean): boolean {
-    const byTheClock = tooLong();
+  private missedDeadline(
+    now: number,
+    tooLong: (lastInboundAt: number, awaitingSince: number) => boolean,
+  ): boolean {
+    const byTheClock = tooLong(
+      this.lastInboundByTheClock,
+      this.awaitingSinceByTheClock,
+    );
     this.discountClockJumps(now);
-    if (!byTheClock || tooLong()) {
+    if (!byTheClock || tooLong(this.lastInboundAt, this.awaitingSince)) {
       return byTheClock;
     }
     this.sleptThrough = true;
@@ -778,6 +796,8 @@ export class RelaySocket {
     }
     this.lastInboundAt = Math.min(this.lastInboundAt, now);
     this.awaitingSince = Math.min(this.awaitingSince, now);
+    this.lastInboundByTheClock = Math.min(this.lastInboundByTheClock, now);
+    this.awaitingSinceByTheClock = Math.min(this.awaitingSinceByTheClock, now);
     this.lastPingSentAt = Math.min(this.lastPingSentAt, now);
     const lateMs = now - this.lastTickAt - RELAY_PING_TICK_MS;
     if (lateMs < RELAY_PING_TICK_MS) {
@@ -814,12 +834,15 @@ export class RelaySocket {
       const timeoutMs = awaiting
         ? Math.min(derivedMs, RELAY_AWAITING_DEADLINE_CAP_MULTIPLE * floorMs)
         : derivedMs;
-      const missed = this.missedDeadline(now, () => {
-        const silentSince = awaiting
-          ? Math.max(this.lastInboundAt, this.awaitingSince)
-          : this.lastInboundAt;
-        return now - silentSince >= timeoutMs;
-      });
+      const missed = this.missedDeadline(
+        now,
+        (lastInboundAt, awaitingSince) => {
+          const silentSince = awaiting
+            ? Math.max(lastInboundAt, awaitingSince)
+            : lastInboundAt;
+          return now - silentSince >= timeoutMs;
+        },
+      );
       this.lastTickAt = now;
       if (missed) {
         this.fail(4004, RELAY_MISSED_PONGS_CLOSE_REASON);
@@ -865,8 +888,8 @@ export class RelaySocket {
     const now = Date.now();
     const missed = this.missedDeadline(
       now,
-      () =>
-        now - this.lastInboundAt >= this.path.deadlineMs(RELAY_PONG_TIMEOUT_MS),
+      (lastInboundAt) =>
+        now - lastInboundAt >= this.path.deadlineMs(RELAY_PONG_TIMEOUT_MS),
     );
     if (missed) {
       this.fail(4004, RELAY_MISSED_PONGS_CLOSE_REASON);

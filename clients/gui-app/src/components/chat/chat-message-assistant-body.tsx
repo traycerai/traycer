@@ -2456,7 +2456,12 @@ export function AssistantSegment({
       );
     case "provider_notice":
       if (isUncheckedCommandNotice(segment.id)) {
-        return <UncheckedCommandLine message={segment.message} />;
+        return (
+          <UncheckedCommandLine
+            message={segment.message}
+            findUnitId={findUnitId}
+          />
+        );
       }
       // Every notice kind is the one hairline divider, `fallback_wait_resumed`
       // included (clutter cuts, 2026-09-27): "Resumed on Surya 2 after the

@@ -12,6 +12,7 @@ import {
 import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
 import { useMessageTime } from "@/lib/relative-time";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
+import type { CardFind } from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
 
 /**
@@ -58,6 +59,7 @@ export function ProposalRequestShell({
     verdict === "Paused";
   return (
     <RequestShell
+      find={null}
       readOnly={readOnly}
       label={kind === "Trigger" ? "Proposed trigger" : "Proposed connector"}
       kind={kind}
@@ -122,6 +124,11 @@ export function RequestShell(props: {
   readonly children: ReactNode;
   readonly footer: ReactNode;
   readonly settled: RequestSettledHead | null;
+  /**
+   * How find reaches the units its body marks, `null` for a card whose body
+   * marks none. The row and the footer around the body are never searched.
+   */
+  readonly find: CardFind | null;
 }): ReactNode {
   if (props.settled !== null) {
     return <SettledShell {...props} settled={props.settled} />;
@@ -129,7 +136,7 @@ export function RequestShell(props: {
   return (
     <section
       aria-label={props.label}
-      data-find-skip=""
+      data-find-skip={props.find === null ? "" : undefined}
       data-request-card=""
       // A request is the agent speaking: it is a bot bubble, in both views,
       // as wide as the column. The bottom scroll margin clears the "Jump to
@@ -140,7 +147,10 @@ export function RequestShell(props: {
         COURIER_BOT_BUBBLE,
       )}
     >
-      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground [&>time]:ml-auto [&>time]:max-w-full [&>time]:text-right [&>time]:whitespace-normal">
+      <div
+        data-find-skip=""
+        className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground [&>time]:ml-auto [&>time]:max-w-full [&>time]:text-right [&>time]:whitespace-normal"
+      >
         {props.readOnly ? null : (
           <span className="inline-flex shrink-0 items-center gap-2 font-medium text-warning-foreground">
             <span
@@ -171,7 +181,10 @@ function RequestBody(props: {
     <>
       <div className="flex min-w-0 flex-col gap-2">{props.children}</div>
       {props.footer === null ? null : (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 pt-1">
+        <div
+          data-find-skip=""
+          className="flex min-w-0 flex-wrap items-center gap-2 pt-1"
+        >
           {props.footer}
         </div>
       )}
@@ -193,15 +206,18 @@ function SettledShell(props: {
   readonly children: ReactNode;
   readonly footer: ReactNode;
   readonly settled: RequestSettledHead;
+  readonly find: CardFind | null;
 }): ReactNode {
-  const { settled } = props;
+  const { find, settled } = props;
   const [open, setOpen] = useState(false);
+  // A match opens the card as a press would, so it stays open after find.
+  if (find?.forcedOpen === true && !open) setOpen(true);
   const bodyId = useId();
   const Icon = settled.icon;
   return (
     <section
       aria-label={props.label}
-      data-find-skip=""
+      data-find-skip={find === null ? "" : undefined}
       data-request-card=""
       data-settled=""
       data-open={open}
@@ -212,13 +228,19 @@ function SettledShell(props: {
         !open && "border-input/60 pointer-fine:hover:border-input",
       )}
     >
-      <div className="relative flex min-h-6 min-w-0 items-center gap-2">
+      <div
+        data-find-skip=""
+        className="relative flex min-h-6 min-w-0 items-center gap-2"
+      >
         <button
           type="button"
           data-settled-toggle=""
           aria-expanded={open}
           aria-controls={bodyId}
-          onClick={() => setOpen(!open)}
+          onClick={() => {
+            if (open) find?.release();
+            setOpen(!open);
+          }}
           // The hit area is the whole row; the answer link sits above it.
           className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none after:absolute after:inset-0 after:content-['']"
         >

@@ -70,7 +70,6 @@ import {
 import { HostOverviewUpdateAction } from "@/components/settings/panels/host-overview-updates";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
-import { useMayChangeSandbox } from "@/hooks/sandboxes/use-may-change-sandbox";
 import { sandboxWakeIdentity } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { HostOverviewUpdateRow } from "@/components/settings/panels/host-overview-update-row";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
@@ -292,8 +291,9 @@ export function HostOverviewPanel(props: {
   const host = scope.host;
   const sandbox = host?.sandbox ?? null;
   const mayChangeConfiguration = useCanEditConfiguration();
-  // A computer, which is no sandbox, follows the page's configuration alone.
-  const canEdit = useMayChangeSandbox(sandbox?.ownerKind ?? "unknown");
+  // Whoever may use a sandbox may stop and destroy it, so restarting and
+  // renaming it ask no role either.
+  const canEdit = sandbox !== null || mayChangeConfiguration;
   const canEditNow = useLiveFlag(canEdit);
   // Another host the account lists as offline is not asked for its held plan: the
   // read needs only an address, which an offline host keeps, so it would dial it.
@@ -526,11 +526,9 @@ export function HostOverviewPanel(props: {
   // ONE verdict for every update control on this host: for a team's sandbox
   // it is the server's (the rule its stop and destroy use), so the switch,
   // Update now, Install and Apply now are enabled together or not at all.
-  const rawPolicyWritable = hostPolicyWritable(
+  const policyWritable = hostPolicyWritable(
     useHostPolicyWriteRoute(scope.hostId),
   );
-  // Any member of its team may update a sandbox.
-  const policyWritable = (sandbox !== null || canEdit) && rawPolicyWritable;
 
   // The status read's HEALTH, carried beside its value to every consumer
   // that DISPATCHES on it: the drain count (`liveBusySessionCount`), the
@@ -1618,6 +1616,7 @@ export function HostOverviewPanel(props: {
   // withheld rather than simply lose its controls.
   const legacyDebtRestart =
     !statusLive ||
+    !canEdit ||
     !policyWritable ||
     capabilityRestartDegrade !== null ||
     anyPending ||
@@ -1716,6 +1715,7 @@ export function HostOverviewPanel(props: {
   // offered only when no stage waits; see the card's `onForceRestart`.
   const parkForceRestart =
     statusLive &&
+    canEdit &&
     policyWritable &&
     capabilityRestartDegrade === null &&
     !anyPending &&

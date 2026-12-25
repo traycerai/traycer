@@ -176,7 +176,7 @@ function baseInput(
     persistChatRunSettings: () => undefined,
     onEditedRowLeftQueue: () => undefined,
     personWriteRefusal: () => null,
-    agentInstallRefusal: () => null,
+    sendWaitsRefusal: () => null,
     ...overrides,
   };
 }

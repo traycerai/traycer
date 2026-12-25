@@ -24,10 +24,15 @@ import { isMac } from "@/lib/keybindings/platform";
  *   composition start or a dead key ends keeping. That key is not kept and
  *   goes wherever focus is. What is delivered is therefore always an unbroken
  *   prefix of what was typed.
+ * - Once the person opens something else before the window has restored its
+ *   tabs, keeping ends and the text is dropped: it was not meant for that.
  * - Delivered only into the composer of the chat tile the window restored
  *   with focus, only when that composer is what mounts there, and only for
  *   the account the restored tab was bound under. Anything else drops the
  *   kept text. Nothing is ever sent.
+ * - The message box can take the text before the chat has answered. Should that
+ *   box go while the chat is still awaited, keeping starts again, for the
+ *   chat's own box (`keepStartupKeysAgain`).
  * - Once the text is delivered or dropped, a key still held from before does
  *   not repeat into the app: it acts again only when pressed again, so a held
  *   Enter cannot send what was delivered.
@@ -66,7 +71,7 @@ type Binding =
 interface Keeper {
   text: string;
   keeping: boolean;
-  /** Delivered or dropped: nothing is kept or delivered again. */
+  /** Delivered or dropped: nothing is kept until keeping starts again. */
   finished: boolean;
   binding: Binding;
   /** The account the window was first seen signed in as. */
@@ -76,6 +81,7 @@ interface Keeper {
    * still down. Their auto-repeats are swallowed once it has finished.
    */
   readonly held: Set<string>;
+  readonly startListening: () => void;
   readonly stopKeeping: () => void;
   readonly stopGuarding: () => void;
 }
@@ -162,12 +168,15 @@ export function keepStartupKeys(win: Window): void {
     current.held.clear();
     if (current.finished) current.stopGuarding();
   };
-  win.addEventListener("keydown", onGuardKeyDown, { capture: true });
-  win.addEventListener("keyup", onGuardKeyUp, { capture: true });
-  win.addEventListener("blur", onGuardBlur);
-  win.addEventListener("keydown", onKeyDown, { capture: true });
-  win.addEventListener("pointerdown", onEnd, { capture: true });
-  win.addEventListener("compositionstart", onEnd, { capture: true });
+  const startListening = (): void => {
+    win.addEventListener("keydown", onGuardKeyDown, { capture: true });
+    win.addEventListener("keyup", onGuardKeyUp, { capture: true });
+    win.addEventListener("blur", onGuardBlur);
+    win.addEventListener("keydown", onKeyDown, { capture: true });
+    win.addEventListener("pointerdown", onEnd, { capture: true });
+    win.addEventListener("compositionstart", onEnd, { capture: true });
+  };
+  startListening();
   keeper = {
     text: "",
     keeping: true,
@@ -175,6 +184,7 @@ export function keepStartupKeys(win: Window): void {
     binding: { kind: "unbound" },
     userId: null,
     held: new Set(),
+    startListening,
     stopKeeping: () => {
       win.removeEventListener("keydown", onKeyDown, { capture: true });
       win.removeEventListener("pointerdown", onEnd, { capture: true });
@@ -186,6 +196,24 @@ export function keepStartupKeys(win: Window): void {
       win.removeEventListener("blur", onGuardBlur);
     },
   };
+}
+
+/**
+ * Starts keeping again for `tile`, signed in as `userId`: its message box took
+ * what was typed so far and then went, with the chat still to come. Changes
+ * nothing while text is still kept.
+ */
+export function keepStartupKeysAgain(
+  tile: StartupChatTile,
+  userId: string,
+): void {
+  const current = keeper;
+  if (current === null || current.keeping || current.text.length > 0) return;
+  current.keeping = true;
+  current.finished = false;
+  current.binding = { kind: "chat", tile };
+  current.userId = userId;
+  current.startListening();
 }
 
 /** Ends keeping and forgets the kept text. Nothing is shown. */
@@ -226,7 +254,10 @@ export function bindStartupKeysToAccount(userId: string): void {
   if (current.userId !== userId) finish(current);
 }
 
-/** Drops the kept text: the window signed out. */
+/**
+ * Drops the kept text: the window signed out, or the person opened something
+ * else while it was starting.
+ */
 export function dropStartupKeys(): void {
   const current = live();
   if (current !== null) finish(current);

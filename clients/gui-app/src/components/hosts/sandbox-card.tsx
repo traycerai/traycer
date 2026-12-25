@@ -70,7 +70,6 @@ import { useRefreshSandboxCosts } from "@/hooks/sandboxes/use-refresh-sandbox-co
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
-import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxDetails } from "@/hooks/sandboxes/use-sandbox-details";
 import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-warning";
@@ -152,7 +151,6 @@ import { openEnvironmentPage } from "@/components/settings/environment/open-envi
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
-import { useMayChangeSandbox } from "@/hooks/sandboxes/use-may-change-sandbox";
 
 /**
  * Who and what the sandbox is for, its size and region, its idle rules, its
@@ -191,7 +189,6 @@ export function SandboxInstallationGroup(props: {
               props.sandbox.cachedListOnly === true
             }
             state={state}
-            ownerKind={props.sandbox.ownerKind}
           />
           {summary.os === "windows" ? (
             <p className="text-ui-xs text-muted-foreground">
@@ -512,7 +509,6 @@ function SandboxFactAction(props: {
   readonly label: string;
   /** The visible label and what it acts on, where the label alone is ambiguous. */
   readonly ariaLabel: string | undefined;
-  readonly disabled: boolean;
   readonly onClick: () => void;
 }): ReactNode {
   return (
@@ -521,7 +517,6 @@ function SandboxFactAction(props: {
       variant="link"
       size="inline-xs"
       aria-label={props.ariaLabel}
-      disabled={props.disabled}
       onClick={props.onClick}
     >
       {props.label}
@@ -535,7 +530,6 @@ function SandboxFacts(props: {
   readonly idleKnown: boolean;
   readonly summaryStale: boolean;
   readonly state: HostSandboxState | null;
-  readonly ownerKind: HostScopeSandbox["ownerKind"];
 }): ReactNode {
   const { summary, state } = props;
   const now = useSampledNow();
@@ -558,7 +552,6 @@ function SandboxFacts(props: {
           state={state}
           frozen={props.frozen}
           summaryStale={props.summaryStale}
-          ownerKind={props.ownerKind}
         />
       ) : null}
       <SandboxFact
@@ -582,14 +575,12 @@ function SandboxIdleFacts(props: {
   readonly state: HostSandboxState | null;
   readonly frozen: boolean;
   readonly summaryStale: boolean;
-  readonly ownerKind: HostScopeSandbox["ownerKind"];
 }): ReactNode {
   const { summary, state } = props;
-  const canEdit = useMayChangeSandbox(props.ownerKind);
   const offered = sandboxCardIdleSettingsOffered(summary, state, props.frozen);
   const [changing, setChanging] = useState(false);
   // Closed once Change is gone, as the header's dialogs are with their actions.
-  if (changing && !(canEdit && offered)) setChanging(false);
+  if (changing && !offered) setChanging(false);
   const catalogue = useSandboxCatalogue(true).data ?? null;
   const provider =
     catalogue?.providers.find(
@@ -612,7 +603,6 @@ function SandboxIdleFacts(props: {
       <SandboxFactAction
         label="Change"
         ariaLabel={`Change ${when}`}
-        disabled={!canEdit}
         onClick={() => setChanging(true)}
       />
     ) : null;
@@ -669,7 +659,7 @@ function SandboxSettingsFact(props: {
     useSandboxList(false).isError,
   );
   const awake = props.state === "awake" && setup?.state === "awake";
-  const status = useSandboxSettingsStatus(awake ? setup : null).data;
+  const status = useSandboxSettingsStatus(awake ? setup : null, true).data;
   if (!awake) {
     return summary.guestConfigured === false ? (
       <SandboxFact
@@ -723,7 +713,6 @@ function SandboxSupportReference(props: {
         <SandboxFactAction
           label={clipboard.copied ? "Copied" : "Copy"}
           ariaLabel={undefined}
-          disabled={false}
           onClick={() => clipboard.copy(reference)}
         />
       }
@@ -819,7 +808,6 @@ function OpenTaskAction(props: { readonly taskId: string }): ReactNode {
     <SandboxFactAction
       label="Open task"
       ariaLabel={undefined}
-      disabled={false}
       onClick={() =>
         navigateToTabIntent(
           navigate,
@@ -1668,7 +1656,6 @@ function buildSandboxMenuItems(input: {
   readonly actions: readonly SandboxCardAction[];
   readonly primary: SandboxRowVerb | null;
   readonly keepOffered: boolean;
-  readonly mayKeep: boolean;
   readonly pendingVerb: SandboxRowVerb | null;
   readonly onKeep: () => void;
   readonly onRun: (action: SandboxCardAction) => void;
@@ -1691,7 +1678,7 @@ function buildSandboxMenuItems(input: {
     <>
       {input.keepOffered ? (
         <DropdownMenuItem
-          disabled={!input.mayKeep || pendingVerb !== null}
+          disabled={pendingVerb !== null}
           data-testid="sandbox-card-keep"
           onSelect={input.onKeep}
         >
@@ -1757,7 +1744,6 @@ function SandboxHeaderActionSet(props: {
     props.summary,
     useSandboxList(false).isError,
   );
-  const mayKeep = useMayChangeSandbox(sandbox.ownerKind);
   const mounted = useLiveFlag(true);
   const actions = sandboxCardActions(
     sandbox.state,
@@ -1773,14 +1759,13 @@ function SandboxHeaderActionSet(props: {
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
   const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
   const verb = useSandboxVerb(summary);
-  const destroy = useSandboxDestroy(summary);
   const keepOffered = sandboxCardKeepOffered(
     summary,
     sandbox.state,
     sandbox.frozen,
   );
   const [dialog, setDialog] = useHeaderDialog((confirmed) =>
-    confirmed === "keep" ? keepOffered && mayKeep : actions.includes(confirmed),
+    confirmed === "keep" ? keepOffered : actions.includes(confirmed),
   );
   const repairSupported = useHostSupportsMethod(
     summary.hostId,
@@ -1820,7 +1805,6 @@ function SandboxHeaderActionSet(props: {
     actions,
     primary,
     keepOffered,
-    mayKeep,
     pendingVerb,
     onKeep: () => setDialog("keep"),
     onRun: run,
@@ -1851,23 +1835,16 @@ function SandboxHeaderActionSet(props: {
         onDetails={null}
         onRetry={(pressed) => {
           if (!mounted()) return;
-          const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
-          if (confirmation !== null) setDialog(confirmation);
-          else if (pressed === "destroy")
-            destroy.mutate(
-              operation?.kind === "failed"
-                ? operation.destroyRequest
-                : undefined,
-              {
-                onSuccess: (gone) => {
-                  if (gone) props.onDestroyed?.();
-                },
-              },
-            );
+          const retry = sandboxRetryConfirmation(summary.kind, pressed);
+          if (retry.asks !== null) setDialog(retry.asks);
           else
-            verb.mutate(pressed, {
+            verb.mutate(retry.run, {
               onSuccess: (outcome) =>
-                toastSandboxVerbOutcome(pressed, outcome, summary.displayName),
+                toastSandboxVerbOutcome(
+                  retry.run,
+                  outcome,
+                  summary.displayName,
+                ),
             });
         }}
       />

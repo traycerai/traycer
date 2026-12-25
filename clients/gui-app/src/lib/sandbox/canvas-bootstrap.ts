@@ -524,6 +524,15 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       covered = params.covered;
       return {};
     },
+    "traycer/canvas/scroll-position": () => ({
+      x: window.scrollX,
+      y: window.scrollY,
+    }),
+    "traycer/canvas/scroll-to": ({ x, y }) => {
+      if (typeof x !== "number" || typeof y !== "number") return null;
+      window.scrollTo({ left: x, top: y, behavior: "instant" });
+      return {};
+    },
   };
   const answer = (
     method: unknown,
@@ -1086,6 +1095,13 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       for (const error of startupErrors.splice(0))
         notify("traycer/canvas/page-error", { ...error });
       selectionObserver.observe(document.documentElement);
+      // A board that waits out of sight paints nothing. The browser hands out
+      // this entry once the first paint is on the screen, however long a large
+      // board takes to draw, which no animation frame can tell.
+      new PerformanceObserver((_entries, observer) => {
+        observer.disconnect();
+        notify("traycer/canvas/painted", {});
+      }).observe({ type: "paint", buffered: true });
     },
     { once: true },
   );

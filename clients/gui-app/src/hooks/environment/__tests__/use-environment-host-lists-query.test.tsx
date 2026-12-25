@@ -21,6 +21,10 @@ import {
   useEnvironmentHostLists,
   type EnvironmentHostLists,
 } from "@/hooks/environment/use-environment-host-lists-query";
+import {
+  confirmInitialConfiguration,
+  invalidateConfigurationReads,
+} from "@/hooks/environment/environment-host-list-key";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 // The lists are the signed-in viewer's, and are not read without one.
@@ -76,7 +80,7 @@ function mountLists(flakyAnswersFromStart: boolean): {
     <harness.Wrapper>{props.children}</harness.Wrapper>
   );
   const { result } = renderHook(
-    () => useEnvironmentHostLists([FLAKY, STEADY], true),
+    () => useEnvironmentHostLists([FLAKY, STEADY], true, "listed"),
     { wrapper },
   );
   return {
@@ -182,5 +186,90 @@ describe("useEnvironmentHostLists", () => {
     expect(mounted.lists().failedEnvironmentIds.size).toBe(0);
     expect(mounted.lists().hostsByEnvironmentId.has(STEADY)).toBe(true);
     expect(mounted.reads()).toEqual({ [FLAKY]: 3, [STEADY]: 1 });
+  });
+});
+
+function mountBothVariants() {
+  let reads = 0;
+  const harness = mountTeamPage(personalPoolSource(), {
+    "environment.host.list": () => {
+      reads += 1;
+      return { hosts: [machine(`host-read-${reads}`)] };
+    },
+  });
+  const view = renderHook(
+    (props: { readonly leftOutIds: ReadonlyArray<string> }) => ({
+      listed: useEnvironmentHostLists([STEADY], true, "listed"),
+      leftOut: useEnvironmentHostLists(props.leftOutIds, true, "left-out"),
+    }),
+    {
+      wrapper: harness.Wrapper,
+      initialProps: { leftOutIds: [] as ReadonlyArray<string> },
+    },
+  );
+  const answered = (variant: "listed" | "leftOut") =>
+    view.result.current[variant].hostsByEnvironmentId
+      .get(STEADY)
+      ?.map((host) => host.hostId);
+  return {
+    harness,
+    answered,
+    reads: () => reads,
+    showLeftOut: () => view.rerender({ leftOutIds: [STEADY] }),
+  };
+}
+
+describe("an environment's two host lists", () => {
+  it("are two cache entries and two requests, neither answering for the other", async () => {
+    const mounted = mountBothVariants();
+    await waitFor(() => {
+      expect(mounted.answered("listed")).toEqual(["host-read-1"]);
+    });
+
+    mounted.showLeftOut();
+    expect(mounted.answered("leftOut")).toBeUndefined();
+
+    await waitFor(() => {
+      expect(mounted.answered("leftOut")).toEqual(["host-read-2"]);
+    });
+    expect(mounted.answered("listed")).toEqual(["host-read-1"]);
+    expect(
+      mounted.harness.queryClient.getQueryCache().findAll({
+        predicate: ({ queryKey }) =>
+          hostQueryKeys.matchesMethodOnAnyHost(
+            queryKey,
+            "environment.host.list",
+          ),
+      }),
+    ).toHaveLength(2);
+    expect(
+      mounted.harness.cloudRequests
+        .map((request) => new URL(request.url))
+        .filter((url) => url.pathname.endsWith("/hosts"))
+        .map((url) => url.searchParams.get("omit")),
+    ).toEqual([null, "idleSandboxes"]);
+  });
+
+  it("are both left alone by a first configuration revision", async () => {
+    const mounted = mountBothVariants();
+    mounted.showLeftOut();
+    await waitFor(() => {
+      expect(mounted.answered("listed")).toBeDefined();
+      expect(mounted.answered("leftOut")).toBeDefined();
+    });
+
+    act(() => {
+      confirmInitialConfiguration(mounted.harness.queryClient, STEADY);
+    });
+    expect(mounted.harness.queryClient.isFetching()).toBe(0);
+    expect(mounted.reads()).toBe(2);
+
+    // A later move of the revision does read both again.
+    act(() => {
+      invalidateConfigurationReads(mounted.harness.queryClient, STEADY, []);
+    });
+    await waitFor(() => {
+      expect(mounted.reads()).toBe(4);
+    });
   });
 });

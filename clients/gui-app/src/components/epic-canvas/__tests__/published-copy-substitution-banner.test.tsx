@@ -236,6 +236,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
     // the tile renderer's import of it resolves.
     ChatTile: () => null,
     ChatTileSessionView: () => <div data-testid="chat-tile-session-view" />,
+    SandboxEndActions: () => null,
     ChatDeadTileBannerContainer: (props: {
       readonly hostLabel: string;
       readonly reason: ChatDeadTileBannerReason;
@@ -252,7 +253,6 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
         environmentOwned={false}
         showsPublishedCopy={props.showsPublishedCopy}
         onAction={() => undefined}
-        continueTargetLabel={null}
         actionPending={false}
         className={undefined}
         testId={props.testId}

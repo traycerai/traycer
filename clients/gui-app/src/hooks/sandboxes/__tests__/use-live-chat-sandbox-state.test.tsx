@@ -131,6 +131,7 @@ function setup(response: SandboxListResponse) {
           reachable: live.reachable,
           ownedByViewer: true,
           environmentOwned: false,
+          startAsked: false,
         }),
         // A second list observer must receive the shared lifecycle answer.
         listedState: useSandboxList().data?.sandboxes[0]?.state,
