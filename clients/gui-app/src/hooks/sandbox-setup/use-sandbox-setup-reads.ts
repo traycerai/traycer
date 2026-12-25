@@ -16,6 +16,7 @@ import {
   readSandboxSetupDecline,
   readSandboxSetupSettings,
   readSandboxSetupVersion,
+  SandboxSetupAccountError,
   type SandboxSetupRepository,
   type SandboxSetupSettings,
   type SandboxSetupTarget,
@@ -57,17 +58,59 @@ type SetupAnswerStanding = "no-route" | "off" | "poll" | "settled";
  */
 const errorCountAtStreakStart = new WeakMap<object, number>();
 
+/** The account service refused the request itself, not what it asked for. */
+function isInvalidRequest(error: unknown): boolean {
+  return error instanceof SandboxSetupAccountError && error.status === 400;
+}
+
+interface SetupReadOutcome {
+  readonly state: { readonly data: unknown; readonly error: unknown };
+}
+
+/**
+ * Whether a read has no answer because its request is invalid. Sent again, it
+ * is refused again, so only "Try again" and a setup write send it. A read that
+ * holds an answer sent a valid request, so a later 400 is a failure like any
+ * other, and its surface says so only once more than one fetch has failed.
+ */
+function isRefusedRead({ state }: SetupReadOutcome): boolean {
+  return state.data === undefined && isInvalidRequest(state.error);
+}
+
+/**
+ * What sends an account read again besides its interval: the client's own
+ * retry, except after a 400, and mount and window focus, except for a refused
+ * read.
+ */
+function useAccountReadRepeats() {
+  const queryClient = useQueryClient();
+  const unlessRefused = (query: SetupReadOutcome) => !isRefusedRead(query);
+  return {
+    retry: (failureCount: number, error: Error) => {
+      const retry = queryClient.getDefaultOptions().queries?.retry;
+      return (
+        !isInvalidRequest(error) &&
+        typeof retry === "function" &&
+        retry(failureCount, error)
+      );
+    },
+    retryOnMount: unlessRefused,
+    refetchOnWindowFocus: unlessRefused,
+  };
+}
+
 /**
  * The interval of every setup read that polls, from the query's state alone.
  * A held answer whose `standing` is `no-route`: no interval, whatever the
- * last fetch did. A failed last fetch, whatever the failure, and whether or
- * not an answer is held: 5 s, doubling for each further failed fetch in the
- * streak up to 60 s, so every failure recovers on its own within a minute of
- * the service answering again. A good fetch or "Try again" ends the streak.
+ * last fetch did. A refused read: none. Any other failed last fetch, whether
+ * or not an answer is held: 5 s, doubling for each further failed fetch in the
+ * streak up to 60 s, so every such failure recovers on its own within a minute
+ * of the service answering again. A good fetch or "Try again" ends the streak.
  * No answer yet: 5 s. Otherwise the held answer's standing decides: `off`
  * every 60 s, `poll` every 5 s, `settled` none. Mount and window focus read
- * again in every case. A fetch is a request and the app's one query retry, so
- * the error shows only after both failed.
+ * again in every case but a refused read. A fetch is a request and, except
+ * after a 400, the app's one query retry, so the error shows only after both
+ * failed.
  */
 function sandboxSetupReadInterval<Answer>(
   query: {
@@ -88,6 +131,7 @@ function sandboxSetupReadInterval<Answer>(
   else if (data !== undefined && error === null)
     errorCountAtStreakStart.set(query, errorUpdateCount);
   if (data !== undefined && standing(data) === "no-route") return false;
+  if (isRefusedRead(query)) return false;
   if (error !== null) {
     // A failure raises the count past a streak's start, so a start not below it
     // was recorded before `Query.reset()` restarted the count: the streak then
@@ -145,6 +189,7 @@ export function useSandboxSetupIdentity() {
 
 export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
   const { auth, userId, reads } = useSandboxSetupIdentity();
+  const repeats = useAccountReadRepeats();
   return useQuery(
     queryOptions({
       queryKey: sandboxSetupQueryKeys.settings(auth, userId, target),
@@ -158,7 +203,7 @@ export function useSandboxSetupSettings(target: SandboxSetupTarget | null) {
         sandboxSetupReadInterval(query, (settings) =>
           switchStanding(settings, () => "poll"),
         ),
-      refetchOnWindowFocus: true,
+      ...repeats,
     }),
   );
 }
@@ -308,6 +353,7 @@ function useVersionRead(
   settingsTurnOnCount: number | null,
 ) {
   const { auth, userId, reads } = useSandboxSetupIdentity();
+  const repeats = useAccountReadRepeats();
   return useQuery(
     queryOptions({
       queryKey: sandboxSetupQueryKeys.version(
@@ -339,7 +385,7 @@ function useVersionRead(
               : "settled",
           ),
         ),
-      refetchOnWindowFocus: true,
+      ...repeats,
     }),
   );
 }
@@ -355,6 +401,7 @@ export function useSandboxSetupDecline(
   turnOnCount: number,
 ) {
   const { auth, userId, reads } = useSandboxSetupIdentity();
+  const repeats = useAccountReadRepeats();
   return useQuery(
     queryOptions({
       queryKey: sandboxSetupQueryKeys.offer(auth, userId, {
@@ -377,7 +424,7 @@ export function useSandboxSetupDecline(
       // focus and a setup write read it again.
       refetchInterval: (query) =>
         sandboxSetupReadInterval(query, () => "settled"),
-      refetchOnWindowFocus: true,
+      ...repeats,
     }),
   );
 }
