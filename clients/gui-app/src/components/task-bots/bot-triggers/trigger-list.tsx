@@ -1,0 +1,117 @@
+import type { ReactNode } from "react";
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
+import { TriggerRow } from "@/components/task-bots/bot-triggers/trigger-row";
+import { Button } from "@/components/ui/button";
+import {
+  serviceLabels,
+  serviceOf,
+} from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  serviceDraftKey,
+  type BotTriggersController,
+} from "@/hooks/bot-triggers/use-bot-triggers";
+import type { ListedTrigger } from "@/hooks/bot-triggers/use-listed-triggers";
+import type { TriggerChange } from "@/hooks/bot-triggers/use-trigger-changes";
+import { useMayChangeConnectors } from "@/hooks/environment/use-may-change-connectors";
+
+/** The bot's triggers, those of every service in one list. */
+export function TriggerList(props: {
+  readonly bot: ConnectorBotKey;
+  /** The bot's computer. */
+  readonly hostId: string;
+  readonly controller: BotTriggersController;
+  readonly triggers: readonly ListedTrigger[];
+  /** Whether the list is on the screen. */
+  readonly shown: boolean;
+  /** The server refuses this person every change, so nothing offers one. */
+  readonly readOnly: boolean;
+  /** Keeps out the reads of the names. */
+  readonly readsHeld: boolean;
+  /** Only removing still works once the bot's sandbox is gone. */
+  readonly sandboxRemoved: boolean;
+  readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
+  readonly stacked: boolean;
+  readonly onChange: (
+    binding: ConnectorBindingDetails,
+    change: TriggerChange,
+  ) => void;
+  readonly onReconnect: (provider: ConnectorProviderId) => void;
+  /** The row that had the focus is about to go. */
+  readonly onFocusLost: () => void;
+}): ReactNode {
+  const { controller, triggers, sandboxRemoved } = props;
+  const { services, accessEnded } = controller;
+  const disabled = controller.saving || !controller.canEdit;
+  const rows = triggers.flatMap((item) => {
+    const service = serviceOf(services, item.binding);
+    return service === undefined ? [] : [{ item, service }];
+  });
+  const ended = services.filter(
+    (service) =>
+      accessEnded(service) &&
+      rows.some((row) => row.service === service && !row.item.removed),
+  );
+  const mayReconnect = useMayChangeConnectors(
+    props.hostId,
+    ended.length > 0 && !sandboxRemoved && !props.readOnly,
+  );
+  if (rows.length === 0) return null;
+  return (
+    <>
+      {ended.map((service) => {
+        const { serviceName } = serviceLabels(service);
+        return (
+          <div
+            key={serviceDraftKey(service.provider, service.installKey ?? "")}
+            className="flex min-w-0 items-center justify-between gap-2"
+          >
+            <FailedLine
+              text={`${serviceName} access ended`}
+              className={undefined}
+            />
+            {mayReconnect && !props.readOnly ? (
+              <Button
+                type="button"
+                size="sm"
+                className="shrink-0 pointer-coarse:min-h-11"
+                aria-label={`Reconnect ${serviceName}`}
+                disabled={disabled}
+                onClick={() => props.onReconnect(service.provider)}
+              >
+                Reconnect
+              </Button>
+            ) : null}
+          </div>
+        );
+      })}
+      <ul
+        aria-label="Event triggers"
+        className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60"
+      >
+        {rows.map(({ item, service }) => (
+          <TriggerRow
+            key={item.binding.id}
+            bot={props.bot}
+            item={item}
+            service={service}
+            live={!sandboxRemoved && !accessEnded(service)}
+            shown={props.shown && !props.readsHeld}
+            readOnly={props.readOnly}
+            supportsPause={controller.supportsPause}
+            projectOff={props.projectOff(item.binding)}
+            disabled={disabled}
+            stacked={props.stacked}
+            onChange={(change) => props.onChange(item.binding, change)}
+            onEdit={() => controller.setEditing(item.binding.id)}
+            onFocusLost={props.onFocusLost}
+          />
+        ))}
+      </ul>
+    </>
+  );
+}

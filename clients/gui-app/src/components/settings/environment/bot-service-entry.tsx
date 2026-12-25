@@ -1,13 +1,17 @@
 import type { ReactNode } from "react";
-import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
-import { AddToBotPicker } from "./add-to-bot-picker";
+import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import { BotServicePicker } from "./bot-service-picker";
 import type { BotService } from "./bot-service";
-import { ConnectorBotCount } from "./connector-bot-count";
+import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
+import type { ConnectorUse } from "./connector-list-model";
 import {
   ConnectorMenuButton,
   ConnectorRowHead,
+  ConnectorRowPanel,
+  ConnectorStatus,
   ConnectorTileButton,
 } from "./connector-list-row";
+import { useRowPanel } from "./use-row-panel";
 
 interface BotServicePicking {
   /** Whether the bots it can be added to are open. */
@@ -28,7 +32,7 @@ export function BotServiceTile(
   const open = props.picking && canEdit;
   return (
     <li data-connector={service.id} className="min-w-0">
-      <AddToBotPicker
+      <BotServicePicker
         service={service}
         heading="task"
         align="start"
@@ -42,7 +46,7 @@ export function BotServiceTile(
           disabled={!canEdit}
           aria-disabled={held || undefined}
         />
-      </AddToBotPicker>
+      </BotServicePicker>
     </li>
   );
 }
@@ -51,35 +55,63 @@ export function BotServiceTile(
 export function BotServiceRow(
   props: BotServicePicking & {
     readonly service: BotService;
-    readonly bots: readonly ConnectorUsageBot[];
+    readonly usedBy: ConnectorUse;
     readonly canEdit: boolean;
   },
 ): ReactNode {
-  const { service, held } = props;
+  const { service, usedBy, held } = props;
+  const [open, setOpen] = useRowPanel(usedBy);
   return (
-    <ConnectorRowHead
-      name={service.name}
-      catalogueId={service.id}
-      wraps={false}
-      status={<ConnectorBotCount service={service} count={props.bots.length} />}
-      actions={
-        props.canEdit ? (
-          <AddToBotPicker
-            service={service}
-            heading="service"
-            align="end"
-            open={props.picking}
-            onOpenChange={props.onPicking}
-            disabled={held}
+    <>
+      <ConnectorRowHead
+        name={service.name}
+        catalogueId={service.id}
+        wraps={false}
+        status={
+          <ConnectorStatus
+            name={service.name}
+            tone="done"
+            line={COPY.connected(null)}
           >
-            <ConnectorMenuButton
-              name={service.name}
-              pending={false}
-              inert={held}
+            {null}
+          </ConnectorStatus>
+        }
+        actions={
+          <>
+            <ConnectorBotsButton
+              usedBy={usedBy}
+              whenNone={null}
+              expanded={open === "bots"}
+              onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
-          </AddToBotPicker>
-        ) : null
-      }
-    />
+            {props.canEdit ? (
+              <BotServicePicker
+                service={service}
+                heading="service"
+                align="end"
+                open={props.picking}
+                onOpenChange={props.onPicking}
+                disabled={held}
+              >
+                <ConnectorMenuButton
+                  name={service.name}
+                  pending={false}
+                  inert={held}
+                />
+              </BotServicePicker>
+            ) : null}
+          </>
+        }
+      />
+      {open === "bots" ? (
+        <ConnectorRowPanel>
+          <ConnectorBotList
+            usedBy={usedBy}
+            catalogueId={service.id}
+            canEdit={false}
+          />
+        </ConnectorRowPanel>
+      ) : null}
+    </>
   );
 }

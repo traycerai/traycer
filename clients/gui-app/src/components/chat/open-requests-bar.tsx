@@ -121,7 +121,8 @@ function requestTitle(
         KIND_NOUN.input.label
       );
     case "permission": {
-      const { approval, listening } = request.payload;
+      const { approval, change, listening } = request.payload;
+      if (change !== undefined) return change.question;
       if (listening !== undefined)
         return (
           askedPost(approval.card.toolName, approval.card.description)

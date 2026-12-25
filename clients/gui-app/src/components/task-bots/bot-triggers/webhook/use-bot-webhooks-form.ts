@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { webhookOutcomeOf } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
@@ -70,6 +70,8 @@ export function useBotWebhooksForm(args: {
   readonly removalsOnly: boolean;
   /** What the settings were opened at, or null for the list. */
   readonly opening: BotWebhookOpening | null;
+  /** A webhook whose add got no answer is in the list after all. */
+  readonly onLostFound: () => void;
 }): BotWebhooksForm {
   const { bot, canEdit, opening } = args;
   const query = useBotWebhooksQuery(bot, true);
@@ -79,9 +81,13 @@ export function useBotWebhooksForm(args: {
   const [view, setView] = useState<WebhookView>(() => openingView(opening));
   const text = useWebhookDraft(webhooks, canEdit);
   const { leave } = text;
-  const adding = useAddWebhook(bot, webhooks, (bindingId) =>
-    setView({ openId: bindingId, requestsId: null, focusId: bindingId }),
-  );
+  const adding = useAddWebhook({
+    bot,
+    webhooks,
+    onAdded: (bindingId) =>
+      setView({ openId: bindingId, requestsId: null, focusId: bindingId }),
+    onLostFound: args.onLostFound,
+  });
   // A refresh that failed keeps the list, and with it what can be added.
   const offered = canEdit && !args.removalsOnly && query.data !== undefined;
   // The press that opened the settings waits, so a refused person adds nothing.
@@ -143,15 +149,17 @@ function openingView(opening: BotWebhookOpening | null): WebhookView {
 }
 
 /** Adds a webhook by hand. A press after a lost answer asks for the same one. */
-function useAddWebhook(
-  bot: ConnectorBotKey,
-  webhooks: ReadonlyArray<ConnectorWebhook>,
-  onAdded: (bindingId: string) => void,
-): {
+function useAddWebhook(args: {
+  readonly bot: ConnectorBotKey;
+  readonly webhooks: ReadonlyArray<ConnectorWebhook>;
+  readonly onAdded: (bindingId: string) => void;
+  readonly onLostFound: () => void;
+}): {
   readonly busy: boolean;
   readonly failure: string | null;
   readonly add: (added: () => void) => void;
 } {
+  const { bot, webhooks, onAdded } = args;
   const { mutateAsync } = useBotWebhookWriteMutation(bot);
   const slot = useWriteSlot<"add">();
   const [failed, setFailed] = useState<{
@@ -160,9 +168,16 @@ function useAddWebhook(
     readonly lostId: string | null;
   } | null>(null);
   const offerNew = useWebhookPressStore((state) => state.offerNew);
-  if (webhooks.some((webhook) => webhook.bindingId === failed?.lostId)) {
+  const [foundId, setFoundId] = useState<string | null>(null);
+  const lost = webhooks.find(({ bindingId }) => bindingId === failed?.lostId);
+  if (lost !== undefined) {
     setFailed(null);
+    setFoundId(lost.bindingId);
   }
+  const lostFound = useEffectEvent(args.onLostFound);
+  useEffect(() => {
+    if (foundId !== null) lostFound();
+  }, [foundId]);
   return {
     busy: slot.holder !== null,
     failure: failed?.text ?? null,

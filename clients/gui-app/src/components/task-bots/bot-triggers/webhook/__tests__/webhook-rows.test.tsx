@@ -43,6 +43,10 @@ import {
   WEBHOOK_KEY_VALUE,
   webhookServer,
 } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
+import {
+  cancelForm,
+  openService,
+} from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 import {
@@ -128,6 +132,28 @@ describe("adding a webhook by hand", () => {
     expect(ids).toHaveLength(2);
     expect(ids[1]).toBe(ids[0]);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the new webhook open, with its address, after another service's form was opened and closed", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITHUB_DESCRIPTOR],
+      webhooks: webhookServer([]),
+    });
+    const user = open(server);
+    await pressAddWebhook(user);
+    await rowNamed("Webhook");
+    const [{ address }] = server.state.webhooks.webhooks;
+    if (address === null) throw new Error("the new webhook has no address");
+    await settled();
+
+    await openService("GitHub (acme-org)");
+    expect(screen.queryByRole("region", { name: "Webhook" })).toBeNull();
+    await cancelForm(user);
+
+    const row = await rowNamed("Webhook");
+    expect(expanded(row, "Webhook")).toBe("true");
+    expect(textbox(row, "Address").value).toBe(address.replace("https://", ""));
   });
 });
 
@@ -345,7 +371,7 @@ describe("a webhook's text", () => {
     expect(off("Ask in chat")).toBe(false);
   });
 
-  it("leaves a row usable while the other triggers save, with what was typed in it", async () => {
+  it("keeps what was typed in a row while another trigger's form is open, saves and closes", async () => {
     const held = deferred();
     const server = createServer({
       channels: [],
@@ -356,14 +382,18 @@ describe("a webhook's text", () => {
     });
     const user = open(server);
     const row = await openRow(user, "Alerts");
-    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(textbox(row, "What to do"), {
+      target: { value: "Half typed" },
+    });
+    await user.click(
+      await screen.findByRole("button", { name: /^Edit GitHub / }),
+    );
+    // The list, webhooks and all, is out of sight while the form is open.
+    expect(screen.queryByRole("region", { name: "Alerts" })).toBeNull();
     fireEvent.change(
       await screen.findByTestId("bot-trigger-param-g1-push-branch"),
       { target: { value: "hotfix" } },
     );
-    fireEvent.change(textbox(row, "What to do"), {
-      target: { value: "Half typed" },
-    });
     await waitFor(() => expect(triggersSave(row).disabled).toBe(false));
 
     await user.click(triggersSave(row));
@@ -371,13 +401,11 @@ describe("a webhook's text", () => {
       expect(opsOf(server, "bindings.update")).toHaveLength(1),
     );
 
-    expect(within(row).getByRole("switch").hasAttribute("disabled")).toBe(
-      false,
-    );
-    expect(textbox(row, "What to do").readOnly).toBe(false);
     held.resolve();
     await settled();
-    expect(textbox(row, "What to do").value).toBe("Half typed");
+    const kept = await rowNamed("Alerts");
+    expect(expanded(kept, "Alerts")).toBe("true");
+    expect(textbox(kept, "What to do").value).toBe("Half typed");
     expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
   });
 });

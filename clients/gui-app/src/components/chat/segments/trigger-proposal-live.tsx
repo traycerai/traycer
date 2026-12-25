@@ -4,6 +4,11 @@ import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { githubChoiceMatches } from "@/hooks/environment/use-github-connect";
 import { use, useLayoutEffect, useRef, useState } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import {
+  CONNECTOR_SET_UP_ACTION,
+  type ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
@@ -28,6 +33,7 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import { useBotStanding } from "@/hooks/bot-triggers/use-bot-standing";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -43,12 +49,13 @@ import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
 } from "@/lib/query-keys";
-import { REQUEST_PRIMARY_TARGET } from "./request-look";
+import { REQUEST_PROPOSAL_TARGET } from "./request-look";
 import type { RenderProposalRequest } from "./request-shell";
 import { TriggerProposalCard, DeclineProposal } from "./trigger-proposal-card";
 import {
   NEW_PROPOSAL_NEEDED,
   proposedEventLabel,
+  resumesTrigger,
   SCOPE_UNAVAILABLE,
   triggerProposalView,
   type ProposalView,
@@ -301,6 +308,10 @@ function useProposalWrites(
               scopeKey,
               eventKind,
               filters,
+              to:
+                proposal.to === undefined || proposal.to === "bot"
+                  ? undefined
+                  : { chatId: proposal.to.chatId },
             },
           },
           origin,
@@ -328,7 +339,41 @@ function useProposalWrites(
     dismissFailed: dismiss.isError || dismiss.data?.kind === "error",
     canDismiss: client !== null && dismissSupported,
     inFlight: () => queries.isMutating({ mutationKey }) > 0,
+    /** Whether the trigger is there, whoever added it. */
+    isAdded: async () => {
+      const list = await sendBotConnectorRead(viewer, {
+        op: "bindings.list",
+        bot: reference,
+      });
+      return list.proposalDecision?.state === "bound";
+    },
   };
+}
+
+/**
+ * Lets the bot set up triggers of this service without asking. `null` where
+ * that isn't what the bot waits for, where it may already, and on a server
+ * that keeps no such list.
+ */
+function useAlwaysAllow(
+  bot: ConnectorBotKey,
+  proposal: TriggerProposalStamp,
+): (() => Promise<void>) | null {
+  const provider =
+    proposal.heldBecause === "allow"
+      ? connectorCatalogueProvider(proposal.catalogueId)
+      : null;
+  const standing = useBotStanding(provider === null ? null : bot);
+  if (
+    provider === null ||
+    standing.status !== "ready" ||
+    standing.rows.some(
+      (row) =>
+        row.provider === provider && row.action === CONNECTOR_SET_UP_ACTION,
+    )
+  )
+    return null;
+  return () => standing.allow({ provider, action: CONNECTOR_SET_UP_ACTION });
 }
 
 function proposalStatus(
@@ -338,15 +383,18 @@ function proposalStatus(
     readonly dismissFailed: boolean;
     readonly allowFailed: boolean;
     readonly scopeGone: boolean;
+    readonly resumes: boolean;
   },
 ) {
-  const { loading, dismissFailed, allowFailed, scopeGone } = flags;
+  const { loading, dismissFailed, allowFailed, scopeGone, resumes } = flags;
   const pending = view.action === "allow" || view.action === "connect";
   let status = view.status;
   if (status === "Unavailable" && loading) status = "Checking…";
   if (pending && dismissFailed) status = "Couldn’t dismiss";
-  if (view.action === "allow" && allowFailed)
-    status = scopeGone ? SCOPE_UNAVAILABLE : "Couldn’t add trigger";
+  if (view.action === "allow" && allowFailed) {
+    const failed = resumes ? "Couldn’t resume trigger" : "Couldn’t add trigger";
+    status = scopeGone ? SCOPE_UNAVAILABLE : failed;
+  }
 
   return status;
 }
@@ -391,6 +439,7 @@ function EditableCard(props: EditableProps) {
     dismissFailed,
     canDismiss,
     inFlight,
+    isAdded,
   } = useProposalWrites(props, client, confirmed);
   const changed =
     allow.error instanceof ConnectionChanged &&
@@ -400,6 +449,7 @@ function EditableCard(props: EditableProps) {
     changed ? { ...confirmed, installKey: null, github: null } : confirmed,
     duplicate,
   );
+  const allowLater = useAlwaysAllow(bot, proposal);
   const [selection, select] = useState("");
   if (dismissed) {
     return (
@@ -416,14 +466,27 @@ function EditableCard(props: EditableProps) {
   }
   const canPress = !busy && viewer.ready && !loading;
   const chosen = selectedAccount(view, selection);
-  function approve() {
+  function approve(always: (() => Promise<void>) | null) {
     if (!canPress || !mayWrite() || !chosen || scopeGone || inFlight()) return;
     const release = slot.take("allow");
-    if (release)
-      void allow
-        .mutateAsync(chosen.installKey)
-        .catch(() => undefined)
-        .finally(release);
+    if (release) void add(chosen.installKey, always).finally(release);
+  }
+  async function add(
+    installKey: string,
+    always: (() => Promise<void>) | null,
+  ): Promise<void> {
+    // The card says itself that a trigger wasn't added.
+    const answered = await allow.mutateAsync(installKey).then(
+      (added) => added !== null,
+      () => false,
+    );
+    if (always === null) return;
+    try {
+      // It is there too when the answer was lost or someone else was first.
+      if (answered || (await isAdded())) await always();
+    } catch {
+      toast.error("Couldn’t save Always allow");
+    }
   }
   function decline() {
     if (!canPress || !mayWrite() || !canDismiss || inFlight()) return;
@@ -445,6 +508,7 @@ function EditableCard(props: EditableProps) {
     dismissFailed,
     allowFailed: allow.isError && !(allow.error instanceof ConnectionChanged),
     scopeGone,
+    resumes: resumesTrigger(proposal),
   });
   const retry =
     status === "Unavailable" || (view.action === "connect" && placement.failed);
@@ -466,7 +530,7 @@ function EditableCard(props: EditableProps) {
           select={select}
           canPress={canPress}
           manage={(opener) =>
-            openBotTriggers(bot.taskId, bot.botChatId, opener)
+            openBotTriggers(bot.taskId, bot.botChatId, opener, null)
           }
           decline={showDismiss ? decline : null}
           connect={
@@ -478,7 +542,8 @@ function EditableCard(props: EditableProps) {
                   session.connect(connect);
                 }
           }
-          approve={scopeGone ? null : approve}
+          approve={scopeGone ? null : () => approve(null)}
+          always={allowLater === null ? null : () => approve(allowLater)}
           retry={
             retry
               ? () => {
@@ -493,6 +558,41 @@ function EditableCard(props: EditableProps) {
   );
 }
 
+function AllowButtons(props: {
+  readonly className: string | undefined;
+  readonly disabled: boolean;
+  readonly approve: () => void;
+  /** Allows this trigger, and the bot's later ones of the service with it. */
+  readonly always: (() => void) | null;
+}) {
+  const { className, disabled, approve, always } = props;
+  return (
+    <>
+      {always === null ? null : (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className={className}
+          disabled={disabled}
+          onClick={always}
+        >
+          Always allow
+        </Button>
+      )}
+      <Button
+        type="button"
+        size="sm"
+        className={className}
+        disabled={disabled}
+        onClick={approve}
+      >
+        Allow
+      </Button>
+    </>
+  );
+}
+
 function ProposalActions({
   focused,
   view,
@@ -503,6 +603,7 @@ function ProposalActions({
   decline,
   connect,
   approve,
+  always,
   retry,
 }: {
   readonly focused: boolean;
@@ -514,17 +615,10 @@ function ProposalActions({
   readonly decline: (() => void) | null;
   readonly connect: (() => void) | null;
   readonly approve: (() => void) | null;
+  readonly always: (() => void) | null;
   readonly retry: (() => void) | null;
 }) {
-  const primaryTarget = focused ? REQUEST_PRIMARY_TARGET : undefined;
-  const declineButton =
-    decline === null ? null : (
-      <DeclineProposal
-        focused={focused}
-        canPress={canPress}
-        decline={decline}
-      />
-    );
+  const target = focused ? REQUEST_PROPOSAL_TARGET : undefined;
   return (
     <>
       <ProposalAccount
@@ -544,41 +638,46 @@ function ProposalActions({
           Manage
         </Button>
       ) : null}
-      {focused ? null : declineButton}
-      {view.action === "connect" && retry === null ? (
-        <Button
-          type="button"
-          size="sm"
-          className={primaryTarget}
-          disabled={!canPress || connect === null}
-          onClick={connect ?? undefined}
-        >
-          Connect
-        </Button>
-      ) : null}
-      {view.action === "allow" && approve !== null ? (
-        <Button
-          type="button"
-          size="sm"
-          className={primaryTarget}
-          disabled={!canPress || chosen === undefined}
-          onClick={approve}
-        >
-          Allow
-        </Button>
-      ) : null}
-      {retry !== null ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={!canPress}
-          onClick={retry}
-        >
-          Retry
-        </Button>
-      ) : null}
-      {focused ? declineButton : null}
+      {/* One group: beside a status they wrap to a new row together. */}
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+        {decline === null ? null : (
+          <DeclineProposal
+            focused={focused}
+            canPress={canPress}
+            decline={decline}
+          />
+        )}
+        {view.action === "connect" && retry === null ? (
+          <Button
+            type="button"
+            size="sm"
+            className={target}
+            disabled={!canPress || connect === null}
+            onClick={connect ?? undefined}
+          >
+            Connect
+          </Button>
+        ) : null}
+        {view.action === "allow" && approve !== null ? (
+          <AllowButtons
+            className={target}
+            disabled={!canPress || chosen === undefined}
+            approve={approve}
+            always={always}
+          />
+        ) : null}
+        {retry !== null ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!canPress}
+            onClick={retry}
+          >
+            Retry
+          </Button>
+        ) : null}
+      </div>
     </>
   );
 }

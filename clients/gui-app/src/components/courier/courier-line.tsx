@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
+import { CourierConnectorLine } from "@/components/courier/courier-connector-line";
+import { courierConnectorLineOf } from "@/components/courier/courier-connector-lines";
 import { CourierDocumentsLine } from "@/components/courier/courier-documents-line";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
@@ -29,6 +31,11 @@ export function CourierLine(props: {
     );
   const place = courierPlaceOf(props.item);
   if (place !== null) return <ConnectorPlaceLine line={place} />;
+  const connectorLine = courierConnectorLineOf(props.item);
+  if (connectorLine !== null)
+    return (
+      <CourierConnectorLine segmentId={props.item.id} line={connectorLine} />
+    );
   const skillChanges = courierSkillChangesOf(props.item);
   return skillChanges === null ? null : (
     <SkillsLine lineId={props.item.id} changes={skillChanges} />
