@@ -1023,7 +1023,8 @@ export const {
   waitForCreateChats,
 } = fixture;
 export const { NEW_TARGET, TEAM_TARGET } = fixture;
-export const { deliveryLines, expectDeliveredLine } = fixture;
+export const { deliveryLines, expectDeliveredLine, readListAnsweringAfter } =
+  fixture;
 const { installImmediateExclusiveLocks, queueBehindForeignHolder } = fixture;
 export const { pendingDispatchInFlight } = dispatchModule;
 export const { AGENT_CHAT_NOTICE } = chatSurfaces;
@@ -1050,7 +1051,7 @@ export const { usePendingSandboxSendStore, pendingSendSurfaceKey } = sendStore;
 export const { readStagedSandbox, useStagedSandboxStore } = stageStore;
 
 /** The desktop landing source every marked row carries. */
-const LANDING_SOURCE = {
+export const LANDING_SOURCE = {
   draftId: "draft-1",
   windowId: "window-1",
   ownershipEpoch: null,

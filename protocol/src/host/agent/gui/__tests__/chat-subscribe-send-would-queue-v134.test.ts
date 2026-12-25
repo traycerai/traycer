@@ -170,7 +170,7 @@ function withBit(
 
 describe("chat.subscribe@1.34 registration", () => {
   it("binds chatSubscribeV134 above the frozen 1.33, below the current head", () => {
-    expect(line.latestMinor).toBe(71);
+    expect(line.latestMinor).toBe(72);
     expect(line.versions[34].contract).toBe(chatSubscribeV134);
     expect(line.versions[33].contract).toBe(chatSubscribeV133);
     expect(chatSubscribeV134.schemaVersion).toEqual({ major: 1, minor: 34 });

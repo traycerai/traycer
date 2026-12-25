@@ -8,6 +8,24 @@ export interface PendingLandingSourceRef {
   readonly clearRevision: number;
 }
 
+let sourceHeld: (draftId: string) => boolean = () => false;
+
+/** The pending sends say which drafts they took; a window without them holds none. */
+export function registerLandingSourceHolder(
+  held: (draftId: string) => boolean,
+): void {
+  sourceHeld = held;
+}
+
+/**
+ * Whether a send that took the Start page draft `draftId` as its message is
+ * still on record. Delivery does not end the record, and main has retired the
+ * draft by then.
+ */
+export function landingDraftHeldBySend(draftId: string): boolean {
+  return sourceHeld(draftId);
+}
+
 const SOURCE_KEYS = [
   "draftId",
   "windowId",

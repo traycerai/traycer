@@ -211,6 +211,7 @@ const ATTACHMENT_SCOPE: ChatAttachmentScopeValue = {
   hostId: HOST_ID,
   servingHostId: HOST_ID,
   computerOutOfReach: false,
+  imageWaitsFor: null,
   hostVersion: null,
   client: null,
 };

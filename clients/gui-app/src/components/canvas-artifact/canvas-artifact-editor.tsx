@@ -50,6 +50,7 @@ import {
   boardFrame,
   canvasDrawnItems,
   canvasNoteQuote,
+  canvasItemPage,
   canvasPageItems,
   canvasToolForKey,
   createCursorThrottle,
@@ -1329,7 +1330,7 @@ function CanvasEditorSurface({
     boards: snapshot.boards,
     notes: snapshot.notes,
     page,
-    firstPage: snapshot.pages.at(0)?.id ?? "",
+    pages: snapshot.pages,
     size,
     fullscreen: presentation.fullscreen,
     shownViewport,
@@ -1371,7 +1372,7 @@ function CanvasEditorSurface({
     (path: string): void => {
       const board = snapshot.boards[path];
       if (!Object.hasOwn(snapshot.boards, path)) return;
-      const boardPage = board.page ?? snapshot.pages.at(0)?.id ?? "";
+      const boardPage = canvasItemPage(snapshot.pages, board);
       cancelWheelSettlement();
       const current = viewportRef.current;
       pageViews.moveTo(boardPage, current);
@@ -1457,11 +1458,10 @@ function CanvasEditorSurface({
     ],
   );
   const notePages = useMemo(() => {
-    const first = snapshot.pages.at(0)?.id ?? "";
     return new Map(
       Object.entries(snapshot.notes).map(([id, note]) => [
         id,
-        note.page ?? first,
+        canvasItemPage(snapshot.pages, note),
       ]),
     );
   }, [snapshot]);
@@ -1485,7 +1485,7 @@ function CanvasEditorSurface({
         setFullscreen(path);
         return true;
       }
-      const boardPage = board.page ?? snapshot.pages.at(0)?.id ?? "";
+      const boardPage = canvasItemPage(snapshot.pages, board);
       cancelWheelSettlement();
       pageViews.moveTo(boardPage, viewportRef.current);
       // A page switch stops play, here as everywhere.
@@ -1667,7 +1667,7 @@ function CanvasEditorSurface({
         if (bridge !== null && Object.hasOwn(snapshot.boards, path))
           frameEvents?.onBoardPage?.(
             path,
-            snapshot.boards[path].page ?? snapshot.pages.at(0)?.id ?? null,
+            canvasItemPage(snapshot.pages, snapshot.boards[path]) || null,
           );
         frameEvents?.onBridge(path, bridge);
       },
@@ -2194,7 +2194,12 @@ function CanvasEditorSurface({
                   // Clip, not hidden: a hidden box still scrolls when a
                   // board scrolls something of its own into view, and
                   // nothing would scroll the canvas back.
-                  activeFullscreen === null ? "overflow-clip" : "overflow-auto",
+                  // On touch, the scroll bar has its place from the start: the
+                  // width it took as a comment box opened read as a turned
+                  // phone, and the board shrank to what the box left.
+                  activeFullscreen === null
+                    ? "overflow-clip"
+                    : "overflow-auto pointer-coarse:[scrollbar-gutter:stable]",
                 )}
                 onPointerMove={(event) =>
                   pointer.publish(

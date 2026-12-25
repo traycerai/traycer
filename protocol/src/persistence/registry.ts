@@ -185,11 +185,12 @@ const epicUpgradeV400ToV500 = defineRecordUpgradePath<
 
 /**
  * Epic 4.0 and older require an assignee on a ticket and on a story, and 4.0
- * also in the scalars of a markdown head that names one of the two.
+ * also in the scalars of a markdown head that names one of the two. Each gets
+ * an empty one.
  */
 function artifactsForOlderLines(
   artifacts: Readonly<Record<string, EpicArtifact>>,
-): Record<string, EpicArtifact> {
+): Record<string, object> {
   return Object.fromEntries(
     Object.entries(artifacts).map(([id, artifact]) => [
       id,
@@ -198,14 +199,14 @@ function artifactsForOlderLines(
   );
 }
 
-function artifactForOlderLines(artifact: EpicArtifact): EpicArtifact {
+function artifactForOlderLines(artifact: EpicArtifact): object {
   switch (artifact.kind) {
     case "ticket":
     case "story":
       return {
         ...artifact,
         ...(artifact.head && { head: headForOlderLines(artifact.head) }),
-        assignee: artifact.assignee ?? "",
+        assignee: "",
       };
     case "spec":
     case "review":
@@ -220,10 +221,10 @@ function artifactForOlderLines(artifact: EpicArtifact): EpicArtifact {
   }
 }
 
-function headForOlderLines(head: MarkdownArtifactHead): MarkdownArtifactHead {
+function headForOlderLines(head: MarkdownArtifactHead): object {
   const file = head.files[MARKDOWN_REVISION_HEAD_PATH];
   const scalars = file[MARKDOWN_REVISION_HEAD_SCALARS_FIELD];
-  if (!("status" in scalars) || scalars.assignee !== undefined) return head;
+  if (!("status" in scalars)) return head;
   return {
     ...head,
     files: {

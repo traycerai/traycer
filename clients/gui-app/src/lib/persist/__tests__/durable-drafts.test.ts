@@ -323,7 +323,7 @@ it("applies a published chat draft after renderer reload without replaying the s
     firstRow.draftId,
     3,
     firstRow.generation,
-    OWNER_HOST_ID,
+    { ownerHostId: OWNER_HOST_ID },
   );
   await firstMain.flush();
   await firstMain.quit();

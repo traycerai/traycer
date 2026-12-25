@@ -3,11 +3,12 @@ import { sendToPerson } from "@/components/courier/__tests__/courier-send-fixtur
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 /**
- * What a bot's chat holds once it answered a dashboard request with a preview:
+ * What a bot's chat holds once it changed the dashboard as a person asked:
  * the person's message, and the turn with the bot's word and its call.
  */
 export function dashboardPreviewConversation(
-  requestId: string,
+  /** What the call says beside its action, such as the request it answers. */
+  input: Readonly<Record<string, string>>,
   at: number,
 ): readonly ChatMessage[] {
   const send = sendToPerson({
@@ -32,10 +33,9 @@ export function dashboardPreviewConversation(
           agentMessageSend: null,
           inputDetail: {
             kind: "fields",
-            entries: [
-              { key: "action", label: "Action", value: "change" },
-              { key: "requestId", label: "Request", value: requestId },
-            ],
+            entries: Object.entries({ action: "change", ...input }).map(
+              ([key, value]) => ({ key, label: key, value }),
+            ),
           },
           startedAt: at + 70_000,
         },

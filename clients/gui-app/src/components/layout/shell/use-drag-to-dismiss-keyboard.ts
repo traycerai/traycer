@@ -9,7 +9,7 @@ import {
   verticalScrollTargetForDownwardDrag,
   type DirectionalCommitLimits,
 } from "@/components/layout/shell/shell-gestures";
-import { blurUnmarked } from "@/lib/dom/blur-unmarked";
+import { blurUnmarked, clearMark } from "@/lib/dom/blur-unmarked";
 import { isMobileApp } from "@/lib/mobile-app";
 
 /**
@@ -45,6 +45,13 @@ const DISMISS_DRAG_COMMIT: DirectionalCommitLimits = {
  * of a scroll are never mistaken for one.
  */
 const TAP_SLOP_PX = 8;
+
+/**
+ * How long a tap waits for its click before it puts the keyboard away without
+ * one. A click follows its touch within about a tenth of a second, and a tap on
+ * something that takes no clicks sends none.
+ */
+const CLICK_LANDS_WITHIN_MS = 200;
 
 interface TapTracking {
   readonly x: number;
@@ -126,6 +133,7 @@ export function useDragToDismissKeyboard(): void {
      */
     let touchedNode: Node | null = null;
     let focusedAtStart: Element | null = null;
+    let forgetTapsClick = (): void => {};
 
     const handleScroll = (event: Event): void => {
       const node = event.target instanceof Element ? event.target : null;
@@ -157,6 +165,7 @@ export function useDragToDismissKeyboard(): void {
     };
 
     const handleTouchStart = (event: TouchEvent): void => {
+      forgetTapsClick();
       tap = null;
       drag = null;
       scroll = null;
@@ -232,25 +241,17 @@ export function useDragToDismissKeyboard(): void {
       }
       if (!commitsDirectionalGesture(gesture, DISMISS_DRAG_COMMIT)) return;
       drag = null;
-      dismiss();
+      dismiss(focusedAtStart);
     };
 
-    const releaseDismisses = (
-      tapped: TapTracking | null,
-      sampled: ScrollSample | null,
-    ): boolean => {
-      if (tapped !== null && !tapped.cancelled) {
-        // A tap INSIDE the field being edited is a caret move, and a tap on
-        // one of its popups (a picker row, the picker's own chrome) is part of
-        // editing it; neither is a request to put the keyboard away. Every
-        // other tap dismisses, buttons and links included, and their own click
-        // runs regardless, because these listeners are passive and never
-        // cancel anything.
-        return (
-          !isWithinFocusedTextEntry(tapped.target) &&
-          !isWithinTextEntryPopup(tapped.target)
-        );
-      }
+    // A tap INSIDE the field being edited is a caret move, and a tap on one of
+    // its popups (a picker row, the picker's own chrome) is part of editing it;
+    // neither is a request to put the keyboard away. Every other tap dismisses,
+    // buttons and links included.
+    const tapDismisses = (target: EventTarget | null): boolean =>
+      !isWithinFocusedTextEntry(target) && !isWithinTextEntryPopup(target);
+
+    const flickDismisses = (sampled: ScrollSample | null): boolean => {
       if (sampled === null) return false;
       const elapsedMs = sampled.at - sampled.previousAt;
       if (elapsedMs <= 0) return false;
@@ -263,28 +264,50 @@ export function useDragToDismissKeyboard(): void {
     const handleTouchEnd = (): void => {
       const tapped = tap;
       const sampled = scroll;
+      const entry = focusedAtStart;
       tap = null;
       drag = null;
       scroll = null;
-      if (releaseDismisses(tapped, sampled)) dismiss();
-      // After the arms, never before: both read the gesture's pinned focus.
       // Cleared here so the momentum scrolling that follows a flick cannot go
       // on feeding the sampler once the finger is gone.
       touchedNode = null;
       focusedAtStart = null;
+      if (tapped !== null && !tapped.cancelled) {
+        if (tapDismisses(tapped.target)) dismissOnceClicked(entry);
+      } else if (flickDismisses(sampled)) {
+        dismiss(entry);
+      }
     };
 
-    const dismiss = (): void => {
-      // Compared, not merely re-checked. "Some text entry is still focused" is
-      // satisfied by a DIFFERENT one, so a picker or route change that
-      // autofocuses its own field mid-gesture would have its field blurred by a
-      // gesture aimed at the field before it. Only the entry this gesture
-      // started on may be dismissed, and only while it still holds focus.
-      const entry = focusedAtStart;
-      if (entry === null) return;
-      if (document.activeElement !== entry) return;
-      if (entry instanceof HTMLElement) blurUnmarked(entry);
+    // The keyboard going moves the app's layout. iOS looks again at what is
+    // under the finger before it sends a tap's click, and sends none when that
+    // has moved, so the button that was tapped would do nothing.
+    const dismissOnceClicked = (entry: Element | null): void => {
+      // Before the wait: Android takes the focus itself just ahead of the click.
+      if (stillFocused(entry)) clearMark(entry);
+      const landed = (): void => {
+        forgetTapsClick();
+        dismiss(entry);
+      };
+      const timer = window.setTimeout(landed, CLICK_LANDS_WITHIN_MS);
+      document.addEventListener("click", landed, true);
+      forgetTapsClick = () => {
+        window.clearTimeout(timer);
+        document.removeEventListener("click", landed, true);
+      };
     };
+
+    const dismiss = (entry: Element | null): void => {
+      if (stillFocused(entry)) blurUnmarked(entry);
+    };
+
+    // Compared, not merely re-checked. "Some text entry is still focused" is
+    // satisfied by a DIFFERENT one, so a picker or route change that
+    // autofocuses its own field mid-gesture would have its field blurred by a
+    // gesture aimed at the field before it. Only the entry this gesture
+    // started on may be dismissed, and only while it still holds focus.
+    const stillFocused = (entry: Element | null): entry is HTMLElement =>
+      entry instanceof HTMLElement && document.activeElement === entry;
 
     const handleTouchCancel = (): void => {
       tap = null;
@@ -301,6 +324,7 @@ export function useDragToDismissKeyboard(): void {
     document.addEventListener("touchend", handleTouchEnd, options);
     document.addEventListener("touchcancel", handleTouchCancel, options);
     return () => {
+      forgetTapsClick();
       document.removeEventListener("scroll", handleScroll, { capture: true });
       document.removeEventListener("touchstart", handleTouchStart, {
         capture: true,

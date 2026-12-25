@@ -1,4 +1,5 @@
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import { spritesEqual } from "@/lib/task-bots/sprite-sheet";
 
 /**
  * A bot's mascot: a pixel figure drawn straight on the page, with nothing
@@ -994,10 +995,11 @@ export function savedChatAppearance(
     eyewear: appearance?.eyewear ?? ownMascotEyewear(chatId),
     accessory: appearance?.accessory ?? ownMascotAccessory(chatId),
     createdColor: appearance?.createdColor ?? ownMascotColor(chatId),
+    sprite: appearance?.sprite ?? null,
   };
 }
 
-/** Whether two appearances draw `chatId`'s mascot the same. */
+/** Whether two appearances draw `chatId` the same: its mascot, colour and icon. */
 export function drawsSameMascot(
   chatId: string,
   one: ChatAppearance | null,
@@ -1009,7 +1011,8 @@ export function drawsSameMascot(
     a.shape === b.shape &&
     a.eyewear === b.eyewear &&
     a.accessory === b.accessory &&
-    chatMascotColor(chatId, one) === chatMascotColor(chatId, other)
+    chatMascotColor(chatId, one) === chatMascotColor(chatId, other) &&
+    spritesEqual(one?.sprite, other?.sprite)
   );
 }
 

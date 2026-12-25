@@ -84,6 +84,16 @@ describe("gettingStartedGuideIsComplete", () => {
     ).not.toContain("move");
   });
 
+  it("leaves the secret out on a computer in no environment, and is complete without it", () => {
+    const inNone = facts({ ...ALL_BUT_CREDITS, hasSecret: null });
+    expect(gettingStartedVisibleCards(inNone).map((card) => card.id)).toEqual([
+      "provider",
+      "task",
+      "install",
+    ]);
+    expect(gettingStartedGuideIsComplete(inNone)).toBe(true);
+  });
+
   it("is complete once a staged sandbox's credits balance is above zero and every other step is done", () => {
     expect(
       gettingStartedGuideIsComplete(

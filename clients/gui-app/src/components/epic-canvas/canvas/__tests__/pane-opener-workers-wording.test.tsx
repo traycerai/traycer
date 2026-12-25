@@ -60,6 +60,7 @@ function workerRow(
     openerChatRow: {
       kind: "worker",
       chatId: id,
+      taskId: null,
       appearance: null,
       ownerLabel: null,
       archived: false,

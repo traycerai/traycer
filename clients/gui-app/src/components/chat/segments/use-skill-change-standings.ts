@@ -4,7 +4,6 @@ import {
   useQueries,
   useQueryClient,
   type QueryClient,
-  type UseQueryResult,
 } from "@tanstack/react-query";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -28,6 +27,7 @@ import {
   listTells,
   standingOf,
   type AgentSkillChange,
+  type HistoryRead,
   type SkillChangeStanding,
   type SkillHome,
 } from "./skill-change-standing";
@@ -107,7 +107,9 @@ export function useSkillChangeStandings(
 ): readonly SkillChangeStanding[] {
   const environmentId = home?.environment.environmentId ?? null;
   const skillsFor = useListAnsweredSinceShown(environmentId, changes);
-  const histories = useHistoriesOfDecided(
+  // A home that is still to be found can have a History that tells.
+  const findingHome = isFirstRead(useEnvironmentListQuery(true));
+  const historyFor = useHistoriesOfDecided(
     environmentId,
     changes.filter(
       (change) =>
@@ -119,20 +121,28 @@ export function useSkillChangeStandings(
       change,
       home,
       skillsFor(change),
-      histories.get(change.skillId)?.data ?? null,
+      home === null && findingHome
+        ? { history: null, reading: true }
+        : historyFor(change),
     ),
   );
 }
 
+/** Nothing has come of `read` yet, neither an answer nor a failure: it is on its way, or waits for the sign-in. */
+function isFirstRead(read: { readonly isFetched: boolean }): boolean {
+  return !read.isFetched;
+}
+
 /**
- * The History of each skill of `decided`, by skill id, read until it tells them
- * all. A read sent before a decision can land after it without holding it, so
- * for each change that what has landed does not tell, it is read once more.
+ * What the History of each skill of `decided` tells of a change, read until it
+ * tells them all. A read sent before a decision can land after it without
+ * holding it, so for each change that what has landed does not tell, it is read
+ * once more.
  */
 function useHistoriesOfDecided(
   environmentId: string | null,
   decided: readonly AgentSkillChange[],
-): ReadonlyMap<string, UseQueryResult<SkillHistory | null>> {
+): (change: AgentSkillChange) => HistoryRead {
   const histories = useSkillHistoriesQuery(
     environmentId,
     [...new Set(decided.map(({ skillId }) => skillId))],
@@ -142,6 +152,10 @@ function useHistoriesOfDecided(
         .every((change) => tellsDecision(history, change)),
   );
   const askedAgainFor = useRef(new Set<string>());
+  const queryClient = useQueryClient();
+  const [answeredTwice, setAnsweredTwice] = useState(
+    () => toldNoMore.get(queryClient) ?? NONE_ANSWERED,
+  );
   useEffect(() => {
     for (const change of decided) {
       const read = histories.get(change.skillId);
@@ -155,10 +169,30 @@ function useHistoriesOfDecided(
         continue;
       askedAgainFor.current.add(change.version);
       // One read answers every change of the skill asked for here.
-      void read?.refetch({ cancelRefetch: false });
+      void read?.refetch({ cancelRefetch: false }).then(() => {
+        const next = new Set([
+          ...(toldNoMore.get(queryClient) ?? NONE_ANSWERED),
+          change.version,
+        ]);
+        toldNoMore.set(queryClient, next);
+        setAnsweredTwice(next);
+      });
     }
   });
-  return histories;
+  return (change) => {
+    const read = histories.get(change.skillId);
+    if (read === undefined) return { history: null, reading: false };
+    const history = read.data ?? null;
+    return {
+      history,
+      reading:
+        history === null
+          ? isFirstRead(read)
+          : // Held from before the decision, it shows a proposal as undecided.
+            (change.waiting && read.isError) ||
+            !answeredTwice.has(change.version),
+    };
+  };
 }
 
 /** Whether `history` tells the decision on `change`, or the one it made: neither changes later. */
@@ -179,6 +213,12 @@ function tellsDecision(
  */
 const answeredChanges = new WeakMap<QueryClient, ReadonlySet<string>>();
 const NONE_ANSWERED: ReadonlySet<string> = new Set();
+
+/**
+ * The changes that two answers of History did not tell of, for the window's
+ * life too: a line that scrolls away and back does not wait for them again.
+ */
+const toldNoMore = new WeakMap<QueryClient, ReadonlySet<string>>();
 
 /**
  * The environment's skills for each of `changes`, or null for one until a read

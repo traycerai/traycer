@@ -84,6 +84,7 @@ interface Metrics {
 
 declare global {
   interface Window {
+    __jumpedFrom?: number;
     __capture?: (spec: AnchorSpec) => unknown;
     __retire?: () => boolean;
     __setPaneHeight?: (height: number) => void;
@@ -1199,6 +1200,53 @@ test.describe("the hold and the list's other writes", () => {
       await expectAtEnd(page);
     });
   }
+
+  test("a jump to the start the app makes while the first paint to the end is finishing keeps the view there", async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("legend-list-reader-anchor")}?initial=end&estimate=90&jump=0`,
+    );
+    await expect(page.locator("[data-reading]").first()).toBeAttached();
+    await nextFrames(page, 20);
+
+    // A list that never left the start stands there without the jump, too.
+    const jumpedFrom = await page.evaluate(() => window.__jumpedFrom ?? 0);
+    expect(jumpedFrom).toBeGreaterThan(0);
+    expect((await metrics(page)).scrollTop).toBe(0);
+    // The first row stands under the 40px header.
+    expect(await page.evaluate(() => window.__rowTop?.("c0") ?? null)).toBe(40);
+  });
+
+  test("a reader who takes the view before a first paint to the end has run stays where they are", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("legend-list-reader-anchor")}?initial=end`);
+    await expectAtEnd(page);
+    await place(page, "c30", 300);
+    await capture(page, { generation: 1, contentIds: ["c30"], withNode: true });
+    await page.evaluate(() => window.__refuseHold?.());
+    await nextFrames(page, 4);
+    const { scrollTop } = await metrics(page);
+    const start = await logLength(page);
+    await page.evaluate(() => {
+      if (window.__refill === undefined || window.__retire === undefined)
+        throw new Error("no fixture");
+      // Fresh data arms the first paint to the end; the reader's input comes
+      // before it has written.
+      window.__refill();
+      window.__retire();
+    });
+    await nextFrames(page, 20);
+    const view = await metrics(page);
+    const end = view.scrollHeight - view.clientHeight;
+    // The offset, not the row under it: fresh data drops the measured heights,
+    // so the rows above are laid out anew and nothing is anchored for a reader.
+    expect(view.scrollTop).toBe(scrollTop);
+    for (const write of await writesSince(page, start)) {
+      expect(write.to).toBeLessThan(end - 1000);
+    }
+  });
 
   test("a generation retired before any anchor of it is supplied is never held, and the next generation is", async ({
     page,

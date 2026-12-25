@@ -509,7 +509,10 @@ function toastWakeOutcome(
       });
       return;
     case "failed": {
-      const message = sandboxWakeRefusalMessage(outcome.failureCode);
+      const message = sandboxWakeRefusalMessage(
+        outcome.failureCode,
+        outcome.filesStillSaving === true,
+      );
       if (message === null) toastWakeFailed();
       else toast.error(message);
       return;

@@ -400,7 +400,12 @@ export function stageBodyObligation(
     const raw =
       frames.length === 0 && prior === null ? source.workerUpdate : undefined;
     const hasArrived =
-      input.work?.hasArrived(input.binding, replay, raw, arrived) === true;
+      input.work?.hasArrived(
+        input.binding,
+        replay,
+        { raw, typed: undefined },
+        arrived,
+      ) === true;
     const wrote =
       !hasArrived &&
       stageSingleCut(input, replay, sourcePass, {
@@ -422,7 +427,14 @@ export function stageBodyObligation(
   /** What was typed since a refused placing was typed on the edits in it. */
   function placeRefused(): void {
     for (const { binding, source, raw } of refused) {
-      if (input.work?.hasArrived(binding, source, raw, arrived) === true)
+      if (
+        input.work?.hasArrived(
+          binding,
+          source,
+          { raw, typed: raw },
+          arrived,
+        ) === true
+      )
         continue;
       const staged = stageSingleCut(input, source, editPass, {
         raw,
@@ -445,7 +457,15 @@ export function stageBodyObligation(
       throw new Error("The renderer's body edit is no longer owed");
     const { binding } = edit.cut;
     input.work.noteTyped(binding, capture, edit.update);
-    if (input.work.hasArrived(binding, capture, edit.update, arrived)) return;
+    if (
+      input.work.hasArrived(
+        binding,
+        capture,
+        { raw: edit.update, typed: edit.update },
+        arrived,
+      )
+    )
+      return;
     if (capture instanceof SequentialRendererCut) read.inspect([capture]);
     const staged = stageSingleCut(input, capture, editPass, {
       raw: edit.update,

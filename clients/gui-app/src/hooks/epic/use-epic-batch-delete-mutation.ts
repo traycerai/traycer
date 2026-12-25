@@ -92,6 +92,7 @@ import {
   removeDeletedEpicsFromCloudTaskCaches,
   type CloudEpicTasksCacheScope,
 } from "@/lib/cloud-epic-tasks-query/cache";
+import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
 import { publishDeletedEpicNotification } from "@/lib/epics/deleted-epic-events";
 import {
   clearDeletedEpicRunSettings,
@@ -1147,7 +1148,14 @@ function settleDeletedEpics(input: {
     input.activePathname,
     new Set(lostIds),
   );
-  applyAccountWrite(input.lifetime, () => clearDeletedEpicRunSettings(scopes));
+  applyAccountWrite(input.lifetime, () => {
+    clearDeletedEpicRunSettings(scopes);
+    notifyDraftTargetsGone({
+      hostId: null,
+      includes: ({ epicId }) =>
+        epicId !== null && accountWideIds.includes(epicId),
+    });
+  });
   tabCommandCoordinator.handleEpicAccessLoss(lostIds, userId);
   if (userId !== null) {
     // Tombstone each success in the scope its deletion actually had.

@@ -149,9 +149,7 @@ export function interviewDraftWrite(input: {
     revision: input.revision,
     lastTouchedAt: input.lastTouchedAt,
     workspace: null,
-    // Interview drafts are never forked: they are answered on the chat's
-    // own host, so there is no ancestor to retract.
-    supersedes: null,
+    supersedes: input.draft.supersedes ?? null,
     portable: {
       pageIndex: input.draft.pageIndex,
       // Labels alone are a LEGACY answer, whose settlement must stay

@@ -44,6 +44,7 @@ import {
   type ChatFindIndexHit,
   type ChatFindSearch,
 } from "@/components/chat/chat-find-index";
+import { useCourierNames } from "@/components/courier/use-courier-names";
 import { CHAT_SEARCH_QUERY_OPTIONS } from "@/hooks/chats/use-chat-search-query";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -132,19 +133,27 @@ export function useChatFindIndexHits(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly corpus: ChatFindCorpus;
+  readonly drawsNames: boolean;
   /** `null` while there is nothing to ask: no query, or nothing unhydrated. */
   readonly demand: ChatFindIndexDemand | null;
 }): ChatFindIndexAnswer {
-  const { chatId, client, corpus, demand, epicId, hostId } = args;
+  const { chatId, client, corpus, demand, drawsNames, epicId, hostId } = args;
   const served = useHostMethodSupport(hostId, "chat.find") === true;
   const { canExecute } = useReactiveHostReadiness(client);
   const search = demand === null ? null : demand.search;
+  const readNames = useCourierNames();
   const base = useMemo<ChatFindBaseRequest | null>(
     () =>
       search === null || !served || !canExecute || !askable(search)
         ? null
-        : { epicId, chatId, corpus, ...search },
-    [canExecute, chatId, corpus, epicId, search, served],
+        : {
+            epicId,
+            chatId,
+            corpus,
+            ...search,
+            ids: drawsNames ? readNames().idsNamed(search) : [],
+          },
+    [canExecute, chatId, corpus, drawsNames, epicId, readNames, search, served],
   );
 
   // The host is part of the walk's identity: a cursor is the answering host's.
@@ -184,11 +193,10 @@ export function useChatFindIndexHits(args: {
     return {
       kind: "ready",
       search,
-      corpus,
       hits: pages.hits,
       pages: pages.pagesRead,
       more: pages.loadingMore || pages.nextCursor !== null,
       loadingMore: pages.loadingMore,
     };
-  }, [corpus, pages, search]);
+  }, [pages, search]);
 }

@@ -15,7 +15,6 @@
  * aborts as its own transaction; a "flush" here would be this module claiming
  * a guarantee the store already owns and stating it in a second, weaker place.
  */
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import type { RetainedChatCreation } from "../../pending-chat-creations";
 import {
@@ -98,7 +97,7 @@ export interface EpicRuntimeCorePorts {
     ): Promise<ArtifactBodyTakeoverSeed | null>;
     readSessionRecords?(
       input: RuntimeWorkerCallRequest<"body/session-records">,
-    ): Promise<readonly ArtifactSeedCoverage[]>;
+    ): Promise<RuntimeWorkerCallResponse<"body/session-records">>;
     acceptCarry?(
       input: RuntimeWorkerCallRequest<"body/accept-carry">,
     ): Promise<boolean>;
@@ -440,7 +439,7 @@ export function createEpicRuntimeWorkerCore(
     readBodySessionRecords(input) {
       return (
         (serving ? ports.bodies.readSessionRecords?.(input) : undefined) ??
-        Promise.resolve([])
+        Promise.resolve({ records: [] })
       );
     },
     acceptBodyCarry(input) {

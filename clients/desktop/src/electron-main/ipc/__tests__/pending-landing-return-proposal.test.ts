@@ -18,6 +18,7 @@ import {
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import { pendingLandingReturnProposal } from "../pending-landing-return-proposal";
 import { pendingLandingRowMatch } from "../pending-landing-row-match";
+import { pendingLandingRunExpectation } from "../pending-landing-run-match";
 import { pendingLandingSourceMatch } from "../pending-landing-source-match";
 
 const hash = "a".repeat(64);
@@ -542,4 +543,26 @@ describe("pending landing return proposal", () => {
     );
     expect(proposal(attachmentOnly)).not.toBeNull();
   });
+});
+
+describe("the run selection a returned send is matched against", () => {
+  it.each([
+    { send: { settings, accountFollowsDefault: true }, followsDefault: true },
+    { send: { settings }, followsDefault: false },
+  ])(
+    "follows the default account: $followsDefault",
+    ({ send, followsDefault }) => {
+      const expected = pendingLandingRunExpectation(send);
+      if (expected === null) throw new Error("the settings were refused");
+
+      expect(expected.selection.followsDefault).toBe(followsDefault);
+      expect(expected.matches(expected.selection)).toBe(true);
+      expect(
+        expected.matches({
+          ...expected.selection,
+          followsDefault: !followsDefault,
+        }),
+      ).toBe(false);
+    },
+  );
 });

@@ -4,6 +4,7 @@ import type {
 } from "@traycer/protocol/host/epic/index-subscribe";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { OpenEpicState } from "./store";
+import type { ArtifactsSlice } from "./types";
 
 /**
  * What a session says of one artifact's record: it holds it, of a kind
@@ -98,4 +99,41 @@ export function sameArtifactRecord(
 /** Whether two records both stand live, of different kinds. */
 export function liveKindsDiffer(a: ArtifactRecord, b: ArtifactRecord): boolean {
   return a.state === "live" && b.state === "live" && a.kind !== b.kind;
+}
+
+/**
+ * `rootId` together with every live descendant artifact beneath it in `artifacts`.
+ *
+ * Used to mark the entire deleted subtree as self-deleted before dispatching
+ * `epic.deleteArtifact` so nested open tabs do not trigger false removal notices.
+ */
+export function artifactSubtreeIds(
+  artifacts: ArtifactsSlice | null | undefined,
+  rootId: string,
+): readonly string[] {
+  if (artifacts === null || artifacts === undefined) return [rootId];
+  const childrenByParent = new Map<string, string[]>();
+  for (const id of artifacts.allIds) {
+    if (!Object.hasOwn(artifacts.byId, id)) continue;
+    const row = artifacts.byId[id];
+    if (row.parentId === null) continue;
+    const list = childrenByParent.get(row.parentId);
+    if (list === undefined) {
+      childrenByParent.set(row.parentId, [id]);
+    } else {
+      list.push(id);
+    }
+  }
+  const visited = new Set<string>([rootId]);
+  const ordered = [rootId];
+  for (let index = 0; index < ordered.length; index += 1) {
+    const children = childrenByParent.get(ordered[index]);
+    if (children === undefined) continue;
+    for (const childId of children) {
+      if (visited.has(childId)) continue;
+      visited.add(childId);
+      ordered.push(childId);
+    }
+  }
+  return ordered;
 }

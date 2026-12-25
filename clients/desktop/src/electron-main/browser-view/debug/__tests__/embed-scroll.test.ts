@@ -1,10 +1,11 @@
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopTouchPoint } from "../desktop-touch-frames";
 import { EmbedScroll } from "../embed-scroll";
 
 const PAGE = "session-embed";
 const BINDING = "traycerEmbedScrollReport";
+const HALF_TURN = "matrix(-1, 0, 0, -1, 0, 0)";
 
 interface Sent {
   readonly method: string;
@@ -42,7 +43,7 @@ const at = (id: number, x: number, y: number): DesktopTouchPoint => ({
 /** A finger down and moved once in `PAGE`, before any report. */
 function fingerDown(platform: NodeJS.Platform): EmbedScroll {
   const scroll = embedScroll(platform);
-  scroll.begin(PAGE);
+  scroll.begin(PAGE, null);
   scroll.tell("touchStart", [at(0, 100, 200)], 1, 2);
   scroll.tell("touchMove", [at(0, 110, 220)], 1.01, 2);
   return scroll;
@@ -108,7 +109,7 @@ describe("EmbedScroll", () => {
     "tells a 10 ms gap of a scroll as $gap s on $platform at density $density, and jumps to the real time after 80 ms",
     ({ platform, density, gap }) => {
       const scroll = embedScroll(platform);
-      scroll.begin(PAGE);
+      scroll.begin(PAGE, null);
       const told = (seconds: number | null) =>
         scroll.tell("touchMove", [at(0, 0, 0)], seconds, density).seconds;
       told(0);
@@ -125,7 +126,7 @@ describe("EmbedScroll", () => {
 
   it("takes a rest of exactly 80 ms between two real times for a rest", () => {
     const scroll = embedScroll("linux");
-    scroll.begin(PAGE);
+    scroll.begin(PAGE, null);
     scroll.tell("touchMove", [at(0, 0, 0)], 1_700_000_000, 2);
     report(scroll, SCROLLED);
 
@@ -146,7 +147,7 @@ describe("EmbedScroll", () => {
     "takes $reported for a pair of fingers taken: $isPair",
     ({ reported, isPair }) => {
       const scroll = embedScroll("linux");
-      scroll.begin(PAGE);
+      scroll.begin(PAGE, null);
 
       report(scroll, reported);
 
@@ -155,25 +156,76 @@ describe("EmbedScroll", () => {
   );
 
   it.each([
-    { reported: ["landed", "joined", "kept"], isKept: true },
-    { reported: ["landed", "kept"], isKept: false },
-    { reported: ["landed", "joined", "kept", "landed"], isKept: false },
+    { reported: ["landed", "joined", "kept"], isKept: true, isRefused: false },
+    {
+      reported: ["landed", "joined", "refused"],
+      isKept: true,
+      isRefused: true,
+    },
+    { reported: ["landed", "kept"], isKept: false, isRefused: false },
+    { reported: ["landed", "refused"], isKept: false, isRefused: false },
+    {
+      reported: ["landed", "joined", "kept", "landed"],
+      isKept: false,
+      isRefused: false,
+    },
+    {
+      reported: ["landed", "joined", "refused", "landed"],
+      isKept: false,
+      isRefused: false,
+    },
+    {
+      reported: ["landed", "joined", "refused", "taken"],
+      isKept: true,
+      isRefused: false,
+    },
+    {
+      reported: ["landed", "taken", "joined", "refused"],
+      isKept: true,
+      isRefused: false,
+    },
+    {
+      reported: ["landed", "joined", "fingerKept"],
+      isKept: false,
+      isRefused: false,
+    },
+    {
+      reported: ["landed", "fingerKept", "joined"],
+      isKept: false,
+      isRefused: false,
+    },
+    {
+      reported: ["landed", "fingerKept", "joined", "kept"],
+      isKept: true,
+      isRefused: false,
+    },
+    {
+      reported: ["landed 1000 0", "joined 1000 0", "kept"],
+      isKept: true,
+      isRefused: false,
+    },
+    {
+      reported: ["landed 1000 0", "joined 999 0", "kept"],
+      isKept: false,
+      isRefused: false,
+    },
   ])(
-    "takes $reported for a pinch the page keeps: $isKept",
-    ({ reported, isKept }) => {
+    "takes $reported for a pinch the page keeps: $isKept, and its style refuses: $isRefused",
+    ({ reported, isKept, isRefused }) => {
       const scroll = embedScroll("linux");
-      scroll.begin(PAGE);
+      scroll.begin(PAGE, null);
 
       report(scroll, reported);
 
       expect(scroll.hasKept()).toBe(isKept);
+      expect(scroll.hasRefused()).toBe(isRefused);
     },
   );
 
   it.each([
     {
       what: "the next gesture",
-      forget: (scroll: EmbedScroll) => scroll.begin(PAGE),
+      forget: (scroll: EmbedScroll) => scroll.begin(PAGE, null),
     },
     {
       what: "fingers landing anew",
@@ -181,7 +233,7 @@ describe("EmbedScroll", () => {
     },
   ])("forgets the pair, and its fingers, at $what", ({ forget }) => {
     const scroll = embedScroll("linux");
-    scroll.begin(PAGE);
+    scroll.begin(PAGE, null);
     report(scroll, ["landed", "joined", "taken", "kept"]);
 
     forget(scroll);
@@ -192,6 +244,25 @@ describe("EmbedScroll", () => {
     expect(scroll.hasTakenPair()).toBe(false);
     // The same page is still heard.
     expect(scroll.hasTaken()).toBe(true);
+  });
+
+  it.each([
+    {
+      what: "the next gesture",
+      forget: (scroll: EmbedScroll) => scroll.begin(PAGE, null),
+    },
+    {
+      what: "fingers landing anew",
+      forget: (scroll: EmbedScroll) => scroll.landAnew(),
+    },
+  ])("forgets that the style refused the pinch at $what", ({ forget }) => {
+    const scroll = embedScroll("linux");
+    scroll.begin(PAGE, null);
+    report(scroll, ["landed", "joined", "refused"]);
+
+    forget(scroll);
+
+    expect(scroll.hasRefused()).toBe(false);
   });
 
   it("tells a finger that lands during the scroll truly first, also one that lifted before", () => {
@@ -220,7 +291,7 @@ describe("EmbedScroll", () => {
   it("forgets the scroll, and that the finger landed, at the next gesture", () => {
     const scroll = scrolling();
 
-    scroll.begin(PAGE);
+    scroll.begin(PAGE, null);
     scroll.tell("touchStart", [at(0, 110, 220)], 1.015, 2);
     report(scroll, ["taken", "scroll"]);
 
@@ -230,7 +301,7 @@ describe("EmbedScroll", () => {
   it("changes nothing for a gesture in the tab's own page, whatever the embedded page reports", () => {
     const scroll = scrolling();
 
-    scroll.begin(undefined);
+    scroll.begin(undefined, null);
     scroll.tell("touchStart", [at(0, 110, 220)], 1.015, 2);
     report(scroll, SCROLLED);
 
@@ -326,8 +397,10 @@ interface PageEvent {
     readonly clientY: number;
   }>;
   readonly target: unknown;
+  readonly timeStamp: number;
+  /** Set by a listener of the page's own. */
+  defaultPrevented: boolean;
   readonly composedPath: () => readonly unknown[];
-  readonly defaultPrevented: boolean;
 }
 
 const EVENT: PageEvent = {
@@ -335,8 +408,9 @@ const EVENT: PageEvent = {
   pointerType: "touch",
   touches: [],
   target: null,
-  composedPath: () => [],
+  timeStamp: 500,
   defaultPrevented: false,
+  composedPath: () => [],
 };
 
 class Listeners {
@@ -357,7 +431,14 @@ class Listeners {
   }
 }
 
-class FakeShadowRoot extends Listeners {}
+class FakeShadowRoot extends Listeners {
+  host: object | null = null;
+  slots: readonly object[] = [];
+
+  querySelectorAll(): readonly object[] {
+    return this.slots;
+  }
+}
 
 class FakeElement {
   scrollLeft = 100;
@@ -365,6 +446,7 @@ class FakeElement {
   overflowX = "auto";
   overflowY = "auto";
   touchAction = "auto";
+  parentNode: object | null = null;
 
   constructor(private readonly holdsFrame: boolean) {}
 
@@ -374,6 +456,22 @@ class FakeElement {
 }
 
 const box = () => new FakeElement(false);
+
+function boxIn(parentNode: object): FakeElement {
+  const element = box();
+  element.parentNode = parentNode;
+  return element;
+}
+
+class FakeSlot extends FakeElement {
+  constructor(private readonly assigned: readonly object[]) {
+    super(false);
+  }
+
+  assignedNodes(): readonly object[] {
+    return this.assigned;
+  }
+}
 
 function boxWithTouchAction(touchAction: string): FakeElement {
   const element = box();
@@ -400,6 +498,7 @@ function embeddedPage(frames: number, runs: number) {
     MessageChannel: FakeMessageChannel,
     parent: tabPage,
     top: tabPage,
+    performance: { timeOrigin: 1000 },
     [BINDING]: (payload: string) => reports.push(payload),
     addEventListener: window.addEventListener,
     Element: FakeElement,
@@ -412,8 +511,11 @@ function embeddedPage(frames: number, runs: number) {
   };
   const source = pageScript();
   for (let run = 0; run < runs; run += 1) runInNewContext(source, context);
-  const emit = (type: string, event: Partial<PageEvent>): void =>
-    window.emit(type, { ...EVENT, ...event });
+  const emit = (type: string, event: Partial<PageEvent>): PageEvent => {
+    const emitted = { ...EVENT, ...event };
+    window.emit(type, emitted);
+    return emitted;
+  };
   /** The turn after an event, in which the script reads what became of it. */
   const turn = (): void => {
     for (const run of turns.splice(0)) run();
@@ -428,12 +530,13 @@ function embeddedPage(frames: number, runs: number) {
     emit("touchmove", { touches: finger(way) });
   };
   /** A second finger lands on `path`, and the page may refuse it. */
-  const join = (path: readonly unknown[], defaultPrevented: boolean): void =>
+  const join = (path: readonly unknown[], defaultPrevented: boolean): void => {
     emit("touchstart", {
       touches: [...finger(UP), ...finger(ON)],
       composedPath: () => path,
       defaultPrevented,
     });
+  };
   /** `node` scrolls by `by`, and says so. */
   const scroll = (node: unknown, by: Place): void => {
     if (node instanceof FakeElement) {
@@ -449,8 +552,35 @@ function embeddedPage(frames: number, runs: number) {
   const nest = (): void => {
     context.parent = {};
   };
-  return { reports, document, emit, turn, finger, swipe, join, scroll, nest };
+  /** What the app tells the script of the finger's node, once it looked. */
+  const lookedUp = (
+    under: object,
+    closedRoots: readonly FakeShadowRoot[],
+  ): void => {
+    const hear: unknown = runInNewContext("traycerEmbedScroll", context);
+    if (typeof hear !== "function") throw new Error("expected a function");
+    Reflect.apply(hear, undefined, [under, closedRoots]);
+  };
+  return {
+    reports,
+    document,
+    emit,
+    turn,
+    finger,
+    swipe,
+    join,
+    scroll,
+    nest,
+    lookedUp,
+  };
 }
+
+/** A report of the finger that landed at the events' time. */
+const told = (what: string) => `${what} 1000 500`;
+const LANDED = told("landed");
+const TAKEN_AT = told("taken");
+const SCROLL = told("scroll");
+const JOINED = told("joined");
 
 const UP = { x: 0, y: -50 };
 /** Where a scroll under a finger going up goes. */
@@ -479,7 +609,7 @@ describe("the script of an embedded page", () => {
 
     page.scroll(scroller, by);
 
-    expect(page.reports).toEqual(["landed", "scroll"]);
+    expect(page.reports).toEqual([LANDED, SCROLL]);
   });
 
   it("reports a scroll of its document against the finger", () => {
@@ -488,7 +618,7 @@ describe("the script of an embedded page", () => {
 
     page.scroll(page.document, ON);
 
-    expect(page.reports).toEqual(["landed", "scroll"]);
+    expect(page.reports).toEqual([LANDED, SCROLL]);
   });
 
   it.each([
@@ -524,7 +654,7 @@ describe("the script of an embedded page", () => {
 
     page.scroll(scroller, by);
 
-    expect(page.reports).toEqual(["landed"]);
+    expect(page.reports).toEqual([LANDED]);
   });
 
   it("reports no scroll of a box beside the finger", () => {
@@ -533,7 +663,7 @@ describe("the script of an embedded page", () => {
 
     page.scroll(new FakeElement(true), ON);
 
-    expect(page.reports).toEqual(["landed"]);
+    expect(page.reports).toEqual([LANDED]);
   });
 
   it.each([
@@ -563,21 +693,21 @@ describe("the script of an embedded page", () => {
 
     page.scroll(scroller, ON);
 
-    expect(page.reports).toEqual(["landed", "joined", "scroll"]);
+    expect(page.reports).toEqual([LANDED, JOINED, SCROLL]);
   });
 
   it.each([
-    { touchAction: "none", isKept: true },
-    { touchAction: "pan-x", isKept: true },
-    { touchAction: "pan-y", isKept: true },
-    { touchAction: "pan-x pan-y", isKept: true },
-    { touchAction: "auto", isKept: false },
-    { touchAction: "manipulation", isKept: false },
-    { touchAction: "pinch-zoom", isKept: false },
-    { touchAction: "pan-y pinch-zoom", isKept: false },
+    { touchAction: "none", word: "refused" },
+    { touchAction: "pan-x", word: "refused" },
+    { touchAction: "pan-y", word: "refused" },
+    { touchAction: "pan-x pan-y", word: "refused" },
+    { touchAction: "auto", word: null },
+    { touchAction: "manipulation", word: null },
+    { touchAction: "pinch-zoom", word: null },
+    { touchAction: "pan-y pinch-zoom", word: null },
   ])(
-    "says at a second finger whether touch-action: $touchAction keeps the pinch from Chromium: $isKept",
-    ({ touchAction, isKept }) => {
+    "says at a second finger whether touch-action: $touchAction keeps the pinch from Chromium: $word",
+    ({ touchAction, word }) => {
       const page = embeddedPage(0, 1);
       page.swipe([box()], UP);
 
@@ -585,7 +715,7 @@ describe("the script of an embedded page", () => {
       page.turn();
 
       expect(page.reports).toEqual(
-        isKept ? ["landed", "joined", "kept"] : ["landed", "joined"],
+        word === null ? [LANDED, JOINED] : [LANDED, JOINED, word],
       );
     },
   );
@@ -596,28 +726,34 @@ describe("the script of an embedded page", () => {
 
     page.join([box()], false);
 
-    expect(page.reports).toEqual(["landed", "joined", "kept"]);
+    expect(page.reports).toEqual([LANDED, JOINED, "refused"]);
   });
 
-  it("says that the pinch is kept in a frame inside the embedded page, which can't see the style around it", () => {
-    const page = embeddedPage(0, 1);
-    page.nest();
-    page.swipe([box()], UP);
+  it.each([
+    { touchAction: "auto", word: "unseen" },
+    { touchAction: "none", word: "refused" },
+  ])(
+    "says $word in a frame inside the embedded page, which can't see the style around it, over its own touch-action: $touchAction",
+    ({ touchAction, word }) => {
+      const page = embeddedPage(0, 1);
+      page.nest();
+      page.swipe([box()], UP);
 
-    page.join([box()], false);
+      page.join([boxWithTouchAction(touchAction)], false);
 
-    expect(page.reports).toEqual(["landed", "joined", "kept"]);
-  });
+      expect(page.reports).toEqual([LANDED, JOINED, word]);
+    },
+  );
 
   it("says that the pinch is kept once the page has refused the second finger", () => {
     const page = embeddedPage(0, 1);
     page.swipe([box()], UP);
 
     page.join([box()], true);
-    expect(page.reports).toEqual(["landed", "joined"]);
+    expect(page.reports).toEqual([LANDED, JOINED]);
     page.turn();
 
-    expect(page.reports).toEqual(["landed", "joined", "kept"]);
+    expect(page.reports).toEqual([LANDED, JOINED, "kept"]);
   });
 
   it("says that the pinch is kept when the page refused only the first finger, and not in the next touch", () => {
@@ -634,10 +770,10 @@ describe("the script of an embedded page", () => {
     };
 
     pinch(true);
-    expect(page.reports).toEqual(["landed", "joined", "kept"]);
+    expect(page.reports).toEqual([LANDED, JOINED, "kept", told("fingerKept")]);
     pinch(false);
 
-    expect(page.reports.slice(3)).toEqual(["landed", "joined"]);
+    expect(page.reports.slice(4)).toEqual([LANDED, JOINED]);
   });
 
   it("says nothing of the gesture before, whose refused move it looks at only after the next landing", () => {
@@ -657,7 +793,7 @@ describe("the script of an embedded page", () => {
     pinch();
     page.turn();
 
-    expect(page.reports).toEqual(["landed", "joined", "landed", "joined"]);
+    expect(page.reports).toEqual([LANDED, JOINED, LANDED, JOINED]);
   });
 
   it("says again at a third finger that the page refused the second", () => {
@@ -669,16 +805,10 @@ describe("the script of an embedded page", () => {
     page.join([box()], false);
     page.turn();
 
-    expect(page.reports).toEqual([
-      "landed",
-      "joined",
-      "kept",
-      "joined",
-      "kept",
-    ]);
+    expect(page.reports).toEqual([LANDED, JOINED, "kept", JOINED, "kept"]);
   });
 
-  it("says once for each landing that the page refused a move of two fingers, and never of one", () => {
+  it("says once for each landing that the page refused a move of two fingers, and once that it refused one of a lone finger", () => {
     const page = embeddedPage(0, 1);
     const move = (count: number): void => {
       page.emit("touchmove", {
@@ -689,7 +819,7 @@ describe("the script of an embedded page", () => {
     };
     page.swipe([box()], UP);
     move(1);
-    expect(page.reports).toEqual(["landed"]);
+    expect(page.reports).toEqual([LANDED, told("fingerKept")]);
 
     for (let landing = 0; landing < 2; landing += 1) {
       page.join([box()], false);
@@ -697,9 +827,40 @@ describe("the script of an embedded page", () => {
       move(2);
     }
 
-    const once = ["joined", "kept"];
-    expect(page.reports).toEqual(["landed", ...once, ...once]);
+    const once = [JOINED, "kept"];
+    expect(page.reports).toEqual([
+      LANDED,
+      told("fingerKept"),
+      ...once,
+      ...once,
+    ]);
   });
+
+  it.each([
+    { second: "nothing refuses", refused: false, pinch: [] },
+    { second: "the page refuses too", refused: true, pinch: ["kept"] },
+  ])(
+    "after a refused move of the lone finger, reports $pinch for the pinch of a second one that $second",
+    ({ refused, pinch }) => {
+      const page = embeddedPage(0, 1);
+      page.emit("touchstart", { touches: page.finger({ x: 0, y: 0 }) });
+      page.emit("touchmove", {
+        touches: page.finger(UP),
+        defaultPrevented: true,
+      });
+      page.turn();
+
+      page.join([box()], refused);
+      page.turn();
+
+      expect(page.reports).toEqual([
+        LANDED,
+        told("fingerKept"),
+        JOINED,
+        ...pinch,
+      ]);
+    },
+  );
 
   it.each(["touchend", "touchcancel"])(
     "has its finger until a %s leaves none",
@@ -714,7 +875,7 @@ describe("the script of an embedded page", () => {
       page.emit(type, { touches: [] });
       page.scroll(second, ON);
 
-      expect(page.reports).toEqual(["landed", "scroll"]);
+      expect(page.reports).toEqual([LANDED, SCROLL]);
     },
   );
 
@@ -740,7 +901,7 @@ describe("the script of an embedded page", () => {
     page.scroll(scroller, ON);
     page.emit("pointercancel", {});
 
-    expect(page.reports).toEqual(["landed", "scroll", "taken"]);
+    expect(page.reports).toEqual([LANDED, SCROLL, TAKEN_AT]);
   });
 
   it("reports a scroll once, and again after it ended, a finger was taken or one landed", () => {
@@ -759,13 +920,13 @@ describe("the script of an embedded page", () => {
     page.scroll(scroller, ON);
 
     expect(page.reports).toEqual([
-      "landed",
-      "scroll",
-      "scroll",
-      "taken",
-      "scroll",
-      "landed",
-      "scroll",
+      LANDED,
+      SCROLL,
+      SCROLL,
+      TAKEN_AT,
+      SCROLL,
+      LANDED,
+      SCROLL,
     ]);
   });
 
@@ -790,7 +951,7 @@ describe("the script of an embedded page", () => {
 
     page.scroll(scroller, ON);
 
-    expect(page.reports).toEqual(["landed", "taken", "scroll"]);
+    expect(page.reports).toEqual([LANDED, TAKEN_AT, SCROLL]);
   });
 
   it("hears a scroll inside a shadow root the finger went down in", () => {
@@ -802,7 +963,71 @@ describe("the script of an embedded page", () => {
     scroller.scrollTop += ON.y;
     root.emit("scroll", { ...EVENT, target: scroller });
 
-    expect(page.reports).toEqual(["landed", "scroll"]);
+    expect(page.reports).toEqual([LANDED, SCROLL]);
+  });
+
+  /**
+   * A closed root around a finger: no event path names what is in it, and no
+   * scroll in it is heard outside.
+   */
+  function closedRoot() {
+    const host = box();
+    const root = new FakeShadowRoot();
+    root.host = host;
+    return { host, root };
+  }
+
+  /** A finger on a box in the root itself. */
+  function onOwnContent() {
+    const { host, root } = closedRoot();
+    const list = boxIn(root);
+    return { host, root, list, under: boxIn(list), closedRoots: [] };
+  }
+
+  /** A finger on text of the host, which a list in the root shows. */
+  function onSlottedText() {
+    const { host, root } = closedRoot();
+    const list = boxIn(root);
+    const under = { parentNode: host };
+    const slot = new FakeSlot([under]);
+    slot.parentNode = list;
+    root.slots = [slot];
+    return { host, root, list, under, closedRoots: [root] };
+  }
+
+  it.each([
+    { on: "content of the root", arrange: onOwnContent },
+    { on: "text slotted into a list in the root", arrange: onSlottedText },
+  ])(
+    "hears a scroll inside a closed root under a finger on $on, once it was told the node",
+    ({ arrange }) => {
+      const scrolledUnder = (isLookedUp: boolean): string[] => {
+        const page = embeddedPage(0, 1);
+        const { host, root, list, under, closedRoots } = arrange();
+        page.swipe([host, page.document], UP);
+        if (isLookedUp) page.lookedUp(under, closedRoots);
+        list.scrollTop += ON.y;
+        root.emit("scroll", { ...EVENT, target: list });
+        return page.reports;
+      };
+
+      expect(scrolledUnder(false)).toEqual([LANDED]);
+      expect(scrolledUnder(true)).toEqual([LANDED, SCROLL]);
+    },
+  );
+
+  it("counts no scroll in a closed root for the finger after the one there lifted", () => {
+    const page = embeddedPage(0, 1);
+    const { host, root, list, under, closedRoots } = onSlottedText();
+    page.swipe([host, page.document], UP);
+    page.lookedUp(under, closedRoots);
+    page.emit("touchend", { touches: [] });
+    page.swipe([box(), page.document], UP);
+
+    list.scrollTop += ON.y;
+    root.emit("scroll", { ...EVENT, target: list });
+
+    expect(page.reports).toEqual([LANDED, LANDED]);
   });
 
   it("listens once when it runs twice in a document", () => {
@@ -811,6 +1036,345 @@ describe("the script of an embedded page", () => {
     page.swipe([], UP);
     page.emit("pointercancel", {});
 
-    expect(page.reports).toEqual(["landed", "taken"]);
+    expect(page.reports).toEqual([LANDED, TAKEN_AT]);
   });
+
+  it.each([
+    {
+      when: "at the landing",
+      on: "touchstart",
+      reports: [LANDED, told("fingerKept")],
+    },
+    {
+      when: "at a move",
+      on: "touchmove",
+      reports: [LANDED, told("fingerKept")],
+    },
+    { when: "never", on: null, reports: [LANDED] },
+  ])(
+    "reports the finger as kept when a page listener prevented it $when",
+    ({ on, reports }) => {
+      const page = embeddedPage(0, 1);
+      const events = [
+        page.emit("touchstart", { touches: page.finger({ x: 0, y: 0 }) }),
+        page.emit("touchmove", { touches: page.finger(UP) }),
+      ];
+      for (const [index, type] of ["touchstart", "touchmove"].entries()) {
+        const event = events[index];
+        if (event !== undefined) event.defaultPrevented = type === on;
+      }
+
+      page.turn();
+
+      expect(page.reports).toEqual(reports);
+    },
+  );
+});
+
+/** A finger's node, and what becomes of the page once it was looked up. */
+interface Looked {
+  readonly under: Node;
+  readonly listed: () => void;
+}
+
+/** A shadow root no script is shown, of which the debugger tells. */
+interface HiddenRoot {
+  readonly type: "closed" | "user-agent";
+  readonly root: object;
+}
+
+/**
+ * The debugger of a page, which runs the app's page scripts for real. It tells
+ * of the shadow roots of `hidden`, by their host, and notes in `handed` what the
+ * embedded page's script is given.
+ */
+function pageDebugger(
+  looked: Looked,
+  hidden: ReadonlyMap<object, HiddenRoot>,
+  handed: unknown[][],
+) {
+  const objects: unknown[] = [];
+  const keep = (value: unknown) => ({
+    objectId: String(objects.push(value) - 1),
+  });
+  const object = (id: unknown): unknown => objects[Number(id)];
+  /** The finger's node is 1, and the roots follow. */
+  const roots = () => [...hidden.values()].map(({ root }) => root);
+  const traycerEmbedScroll = (
+    _under: unknown,
+    closedRoots: readonly unknown[],
+  ): void => {
+    handed.push([...closedRoots]);
+  };
+  const answer = (method: string, params: Record<string, unknown>): unknown => {
+    switch (method) {
+      case "Page.createIsolatedWorld":
+        return { executionContextId: 3 };
+      case "DOM.resolveNode": {
+        const id = Number(params["backendNodeId"]);
+        return { object: keep(id === 1 ? looked.under : roots()[id - 2]) };
+      }
+      case "Runtime.callFunctionOn": {
+        const run: unknown = runInNewContext(
+          `(${String(params["functionDeclaration"])})`,
+          { traycerEmbedScroll },
+        );
+        if (typeof run !== "function") throw new Error("expected a function");
+        const args = params["arguments"];
+        if (!Array.isArray(args))
+          return { result: keep(Reflect.apply(run, looked.under, [])) };
+        const values = args.map(
+          (argument: {
+            readonly value: unknown;
+            readonly objectId: string | undefined;
+          }) =>
+            argument.objectId === undefined
+              ? argument.value
+              : object(argument.objectId),
+        );
+        const value: unknown = Reflect.apply(run, looked.under, values);
+        return { result: { value } };
+      }
+      case "Runtime.getProperties": {
+        const hosts = object(params["objectId"]);
+        if (!Array.isArray(hosts)) throw new Error("expected a list");
+        looked.listed();
+        return {
+          result: hosts.map((host: unknown, index) => ({
+            name: String(index),
+            value: keep(host),
+          })),
+        };
+      }
+      case "DOM.describeNode": {
+        const element = object(params["objectId"]);
+        const shadowRoots = [...hidden].flatMap(([host, { type }], index) =>
+          host === element
+            ? [{ backendNodeId: index + 2, shadowRootType: type }]
+            : [],
+        );
+        // Of a root element the debugger also names the frame.
+        return {
+          node: {
+            ...(shadowRoots.length === 0 ? {} : { shadowRoots }),
+            ...(element === document.documentElement
+              ? { frameId: "sub-frame" }
+              : {}),
+          },
+        };
+      }
+      default:
+        return {};
+    }
+  };
+  return (method: string, params: Record<string, unknown>) =>
+    Promise.resolve(answer(method, params));
+}
+
+/** A finger lands on the looked up node, and the app learns the ways there. */
+async function landedOver(
+  looked: Looked,
+  hidden: ReadonlyMap<object, HiddenRoot>,
+  handed: unknown[][],
+): Promise<EmbedScroll> {
+  const scroll = new EmbedScroll(pageDebugger(looked, hidden, handed), "linux");
+  scroll.begin(PAGE, { backendNodeId: 1, frameId: "frame" });
+  scroll.tell("touchStart", [at(0, 100, 200)], 1, 2);
+  report(scroll, ["landed 1000 0"]);
+  await vi.advanceTimersByTimeAsync(0);
+  return scroll;
+}
+
+/** The ways on which the app sends a finger's place ahead over that node. */
+async function openWaysOver(
+  arrange: (hidden: Map<object, HiddenRoot>) => Looked,
+): Promise<string[]> {
+  const open: string[] = [];
+  for (const [way, x, y] of [
+    ["up", 0, -30],
+    ["down", 0, 30],
+    ["left", -30, 0],
+    ["right", 30, 0],
+  ] as const) {
+    document.body.innerHTML = "";
+    const hidden = new Map<object, HiddenRoot>();
+    const scroll = await landedOver(arrange(hidden), hidden, []);
+    if (scroll.shareAhead(x, y, 30, 0) !== null) open.push(way);
+  }
+  return open;
+}
+
+/** A `<div>` in `parent` with 400px more than its 100px, up and down. */
+function scroller(parent: Element, style: string, scrolledTo: number): Element {
+  const element = parent.appendChild(document.createElement("div"));
+  element.setAttribute("style", `overflow-y: auto; ${style}`);
+  Object.defineProperties(element, {
+    clientHeight: { value: 100 },
+    scrollHeight: { value: 500 },
+    scrollTop: { value: scrolledTo },
+    clientWidth: { value: 100 },
+    scrollWidth: { configurable: true, value: 100 },
+    scrollLeft: { value: 0 },
+  });
+  return element;
+}
+
+const child = (parent: Element): Element =>
+  parent.appendChild(document.createElement("div"));
+
+/** The finger's node, in a page that stays as it is. */
+const still = (under: Node): Looked => ({ under, listed: () => undefined });
+
+describe("the ways an embedded page is asked about", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.innerHTML = "";
+  });
+
+  it.each([
+    {
+      where: "a list in its middle",
+      open: ["up", "down"],
+      arrange: () => still(child(scroller(document.body, "", 100))),
+    },
+    {
+      where: "a list at its start",
+      open: ["up"],
+      arrange: () => still(child(scroller(document.body, "", 0))),
+    },
+    {
+      where: "a list at its end",
+      open: ["down"],
+      arrange: () => still(child(scroller(document.body, "", 400))),
+    },
+    {
+      where: "a contained list at its end, in a list with room",
+      open: ["down"],
+      arrange: () =>
+        still(
+          child(
+            scroller(
+              scroller(document.body, "", 100),
+              "overscroll-behavior-y: contain",
+              400,
+            ),
+          ),
+        ),
+    },
+    {
+      where: "a list turned by 180 degrees",
+      open: [],
+      arrange: () =>
+        still(child(scroller(document.body, `transform: ${HALF_TURN}`, 100))),
+    },
+    {
+      where: "a list in a turned box",
+      open: [],
+      arrange: () => {
+        const turned = child(document.body);
+        turned.setAttribute("style", `transform: ${HALF_TURN}`);
+        return still(child(scroller(turned, "", 100)));
+      },
+    },
+    {
+      where: "text slotted into a closed root in a list",
+      open: [],
+      arrange: (hidden: Map<object, HiddenRoot>) => {
+        const host = child(scroller(document.body, "", 100));
+        const root = host.attachShadow({ mode: "closed" });
+        root.appendChild(document.createElement("slot"));
+        hidden.set(host, { type: "closed", root });
+        return still(host.appendChild(document.createTextNode("words")));
+      },
+    },
+    {
+      where: "an `<iframe>` in a list",
+      open: [],
+      arrange: () =>
+        still(
+          scroller(document.body, "", 100).appendChild(
+            document.createElement("iframe"),
+          ),
+        ),
+    },
+    {
+      where: "a slider in a list",
+      open: [],
+      arrange: () => {
+        const slider = scroller(document.body, "", 100).appendChild(
+          document.createElement("input"),
+        );
+        slider.type = "range";
+        return still(slider);
+      },
+    },
+    {
+      where: "a box that only pans sideways, in a list",
+      open: [],
+      arrange: () => {
+        const sideways = child(scroller(document.body, "", 100));
+        sideways.setAttribute("style", "touch-action: pan-x");
+        return still(sideways);
+      },
+    },
+    {
+      where: "a list, once a box was put on the way after it was looked up",
+      open: [],
+      arrange: () => {
+        const list = scroller(document.body, "", 100);
+        const under = child(list);
+        return { under, listed: () => child(list).appendChild(under) };
+      },
+    },
+    {
+      where: "an `rtl` list with room both ways",
+      open: ["up", "down"],
+      arrange: () => {
+        const list = scroller(
+          document.body,
+          "overflow-x: auto; direction: rtl",
+          100,
+        );
+        Object.defineProperty(list, "scrollWidth", { value: 500 });
+        return still(child(list));
+      },
+    },
+    {
+      // As a frame of `sub.b.test` in a page of `b.test`: neither the node's
+      // frame nor the session's outermost is where its script's walk ends.
+      where: "a list in a frame, the walk ending short of the session's frame",
+      open: ["up", "down"],
+      arrange: () => {
+        const inner = document.body.appendChild(
+          document.createElement("iframe"),
+        ).contentDocument;
+        if (inner === null) throw new Error("expected a frame page");
+        return still(child(scroller(inner.body, "", 100)));
+      },
+    },
+  ])("are $open over $where", async ({ arrange, open }) => {
+    await expect(openWaysOver(arrange)).resolves.toEqual(open);
+  });
+
+  it.each([
+    { type: "closed", isHanded: true },
+    { type: "user-agent", isHanded: false },
+  ] as const)(
+    "hands the page's script a $type root around the finger: $isHanded",
+    async ({ type, isHanded }) => {
+      const host = child(document.body);
+      // A stand-in: no script can make a root of Chromium's own.
+      const root = host.attachShadow({ mode: "closed" });
+      const under = host.appendChild(document.createTextNode("words"));
+      const handed: unknown[][] = [];
+
+      await landedOver(still(under), new Map([[host, { type, root }]]), handed);
+
+      expect(handed).toEqual([isHanded ? [root] : []]);
+    },
+  );
 });

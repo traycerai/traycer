@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import type { ProjectedArtifactFile } from "@/lib/artifacts/projected-artifact-file";
 
 /**
  * A file the user clicked inside rendered markdown.
@@ -33,9 +34,21 @@ export interface MarkdownFileLink {
  */
 export type MarkdownFileLinkHandler = (link: MarkdownFileLink) => boolean;
 
+/** The files of the task a surface is in, for a reference that acts on one. */
+export interface MarkdownTaskArtifactFiles {
+  readonly taskId: string;
+  /**
+   * The file the task shows at an artifact path as it is when asked, or
+   * `null` when the task shows no file there.
+   */
+  readonly find: (path: string) => ProjectedArtifactFile | null;
+}
+
 export interface MarkdownLinkPolicy {
   readonly openFileLink: MarkdownFileLinkHandler;
   readonly supersedePendingFileLink: () => void;
+  /** Absent on a surface that is in no task, or reads no task files. */
+  readonly taskArtifactFiles?: MarkdownTaskArtifactFiles | null;
 }
 
 export const MarkdownLinkContext = createContext<MarkdownLinkPolicy | null>(

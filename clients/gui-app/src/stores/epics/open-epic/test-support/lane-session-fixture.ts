@@ -135,7 +135,7 @@ export function laneArtifactRecord(spec: LaneArtifactSpec): EpicArtifactRecord {
   };
   return epicArtifactRecordSchema.parse(
     spec.kind === "ticket" || spec.kind === "story"
-      ? { ...base, kind: spec.kind, assignee: "", status: spec.status }
+      ? { ...base, kind: spec.kind, status: spec.status }
       : { ...base, kind: spec.kind },
   );
 }

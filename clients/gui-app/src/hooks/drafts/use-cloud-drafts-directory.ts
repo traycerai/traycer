@@ -62,11 +62,13 @@ function useDraftsCloudScopeId(hostId: string | null): string | null {
 /**
  * Whether the personal-drafts cloud directory may render. Hidden when
  * the connected host cannot list published drafts — never a failure
- * surface.
+ * surface. `peerHostId` answers on `client`: `hostId`, or the pool while the
+ * drafts for that computer are kept in the cloud.
  */
 export function useCloudDraftsDirectory(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
+  peerHostId: string | null,
 ): CloudDraftsDirectory {
   const viewerUserId = useCloudChatViewerId();
   const scopeId = useDraftsCloudScopeId(hostId);
@@ -82,11 +84,12 @@ export function useCloudDraftsDirectory(
     params: { taskId: scopeId ?? "" },
     poolDraftsScopeId: () => {
       const viewer = useAuthStore.getState();
-      return hostId === POOL_HOST_ID &&
+      return hostId !== null &&
+        peerHostId === POOL_HOST_ID &&
         authorizesCloudCapability(viewer.status) &&
         viewer.contextMetadata?.userId === viewerUserId &&
         client?.getRequestContextUserId() === viewerUserId
-        ? draftsCloudScopeId(POOL_HOST_ID)
+        ? draftsCloudScopeId(hostId)
         : null;
     },
     captureRequestContext: cloudDraftIngestSeq,

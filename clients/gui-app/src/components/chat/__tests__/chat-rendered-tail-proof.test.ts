@@ -272,7 +272,7 @@ describe("rendered tail proof", () => {
     const { rows, list, elements } = fixture();
     const loading = render(
       createElement(AttachmentImageLoading, {
-        label: "Waiting for image sync",
+        label: "Loading image…",
         fullWidth: false,
         width: null,
         height: null,
@@ -280,13 +280,11 @@ describe("rendered tail proof", () => {
       { container: elements[2] },
     );
     onTestFinished(loading.unmount);
-    expect(loading.getByRole("status").textContent).toBe(
-      "Waiting for image sync",
-    );
+    expect(loading.getByRole("status").textContent).toBe("Loading image…");
     expect(renderedTailIsCurrent(list, rows, "reader", () => true)).toBe(false);
     loading.rerender(
       createElement(AttachmentImageLoading, {
-        label: "Waiting for image sync",
+        label: "Loading image…",
         fullWidth: false,
         width: 400,
         height: 200,

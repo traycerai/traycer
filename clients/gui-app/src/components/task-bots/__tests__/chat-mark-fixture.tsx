@@ -129,7 +129,12 @@ export function mascotMarkup(
   size: BotMascotSize,
 ): string {
   const drawn = render(
-    <BotMascot chatId={chatId} appearance={appearance} size={size} />,
+    <BotMascot
+      chatId={chatId}
+      appearance={appearance}
+      taskId={null}
+      size={size}
+    />,
   );
   const markup =
     drawn.container.querySelector('svg[data-slot="bot-mascot"]')?.innerHTML ??

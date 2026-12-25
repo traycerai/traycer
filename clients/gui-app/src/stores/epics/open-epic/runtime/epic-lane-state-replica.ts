@@ -50,7 +50,7 @@
  */
 import type {
   EpicArtifactRecord,
-  EpicDeletedArtifactRecord,
+  EpicDeletedArtifactRecordV19,
   EpicMeta,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
@@ -290,7 +290,7 @@ function laneSlicesEq(a: EpicLaneStateSlices, b: EpicLaneStateSlices): boolean {
  * rather than merely null.
  */
 function projectTombstone(
-  record: EpicDeletedArtifactRecord,
+  record: EpicDeletedArtifactRecordV19,
 ): DeletedArtifactProjection {
   return {
     id: record.id,
@@ -305,6 +305,10 @@ function projectTombstone(
       record.kind === "ticket" || record.kind === "story"
         ? (record.status ?? null)
         : null,
+    ...(record.removedBy === undefined ? {} : { removedBy: record.removedBy }),
+    ...(record.takenOverByArtifactId === undefined
+      ? {}
+      : { takenOverByArtifactId: record.takenOverByArtifactId }),
   };
 }
 

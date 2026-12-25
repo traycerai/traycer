@@ -279,6 +279,7 @@ describe("a sent message's attached files", () => {
         hostId,
         servingHostId: hostId,
         computerOutOfReach: false,
+        imageWaitsFor: null,
         hostVersion: null,
         client: null,
       },

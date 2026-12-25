@@ -17,7 +17,6 @@ vi.mock("@traycer-clients/shared/environment/configuration-settings", () => {
     putA2aScreeningPolicy: fn,
     putConfigurationItem: fn,
     putConfigurationPolicy: fn,
-    readConfigurationItems: () => Promise.resolve({ items: [] }),
     readConfigurationRevision: fn,
     setConfigurationMcpServerEnabled: fn,
     unlinkConfigurationPlan: fn,
@@ -54,7 +53,6 @@ vi.mock("@traycer-clients/shared/environment/configuration-secrets", () => {
 
 const methods: Record<EnvironmentCloudMethod, "read" | "write"> = {
   "environment.configuration.revision": "read",
-  "environment.configuration.items": "read",
   "environment.configuration.mcpServers.list": "read",
   "environment.members.seats": "read",
   "environment.plans.list": "read",

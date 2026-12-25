@@ -43,13 +43,17 @@ import type {
   ArtifactStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes";
 import { createArtifactLaneAdapter } from "@traycer-clients/shared/epic-lanes";
-import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactPublishedSeqDemand,
+  RuntimeWorkerCallResponse,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type {
   ArtifactSeedCoverage,
   ArtifactSubscribeSeedOffer,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
+  ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
   MAX_ARTIFACT_SESSION_RECORDS,
   type ArtifactPlacing,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
@@ -187,7 +191,7 @@ export interface EpicArtifactBodyLanes {
     artifactId: string,
     docGuid: string,
     sessions: readonly string[],
-  ): Promise<readonly ArtifactSeedCoverage[]>;
+  ): Promise<RuntimeWorkerCallResponse<"body/session-records">>;
   detachAll(reason: AdapterDetachReason): void;
   closeTransport(): void;
   openTransport(): void;
@@ -211,6 +215,7 @@ interface OpenBodyLane {
    */
   docGuid: string | null;
   readOnly: boolean;
+  servedMinor: number | null;
   sentMinPublishedSeq: number | null;
 }
 
@@ -222,12 +227,14 @@ function bindBodySeed(
   lane: OpenBodyLane,
   docGuid: string,
   readOnly: boolean,
+  servedMinor: number | undefined,
 ): void {
   if (lane.docGuid !== docGuid || lane.readOnly !== readOnly) {
     lane.sentMinPublishedSeq = null;
   }
   lane.docGuid = docGuid;
   lane.readOnly = readOnly;
+  lane.servedMinor = servedMinor ?? null;
 }
 
 export function createEpicArtifactBodyLanes(
@@ -403,6 +410,7 @@ export function createEpicArtifactBodyLanes(
       offerHeldRetry,
       docGuid: null,
       readOnly: false,
+      servedMinor: null,
       sentMinPublishedSeq: null,
       transport: "unobserved",
       notifyOnOpen: servedBodies.has(artifactId),
@@ -424,7 +432,12 @@ export function createEpicArtifactBodyLanes(
         // needs it to name the document it is writing to, and the snapshot is
         // the only frame that carries it.
         if (event.kind === "doc-snapshot") {
-          bindBodySeed(lane, event.docGuid, event.readOnly === true);
+          bindBodySeed(
+            lane,
+            event.docGuid,
+            event.readOnly === true,
+            event.servedMinor,
+          );
           servedBodies.add(artifactId);
         }
         if (event.kind === "doc-unavailable") {
@@ -741,17 +754,50 @@ export function createEpicArtifactBodyLanes(
 
     async readSessionRecords(artifactId, docGuid, sessions) {
       const lane = open.get(artifactId);
-      if (lane?.docGuid !== docGuid || sessions.length === 0) return [];
+      if (lane?.docGuid !== docGuid || sessions.length === 0) {
+        return { records: [] };
+      }
+      const asked = sessions.slice(-MAX_ARTIFACT_SESSION_RECORDS);
+      const askedSet = new Set(asked);
       const answer = await lane.adapter.readSessionRecords({
         docGuid,
-        sessions: sessions.slice(-MAX_ARTIFACT_SESSION_RECORDS),
+        sessions: asked,
         waitMs: SESSION_RECORDS_WAIT_MS,
       });
-      return answer.flatMap((record) =>
-        record?.result === "record"
-          ? [{ docGuid: record.docGuid, snapshotBase64: record.snapshotBase64 }]
-          : [],
-      );
+      const records: ArtifactSeedCoverage[] = [];
+      const named = new Set<string>();
+      let askAgain = false;
+      let unreadableEntry = false;
+      for (const entry of answer) {
+        if (entry === null) {
+          unreadableEntry = true;
+          continue;
+        }
+        named.add(entry.docGuid);
+        if (entry.result === "record") {
+          records.push({
+            docGuid: entry.docGuid,
+            snapshotBase64: entry.snapshotBase64,
+          });
+        } else if (
+          entry.result === "unread" &&
+          entry.askAgain &&
+          askedSet.has(entry.docGuid)
+        ) {
+          askAgain = true;
+        }
+      }
+      const missingAsked =
+        lane.servedMinor !== null &&
+        lane.servedMinor >= ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR &&
+        answer.length > 0 &&
+        asked.some((session) => !named.has(session));
+      return {
+        records,
+        ...(askAgain ? { askAgain: true as const } : {}),
+        ...(unreadableEntry ? { unreadableEntry: true as const } : {}),
+        ...(missingAsked ? { missingAsked: true as const } : {}),
+      };
     },
 
     sendAwareness(artifactId, frame): SendOutcome {

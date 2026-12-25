@@ -590,6 +590,36 @@ function worktreeIntentFor(branchName: string): WorktreeIntent {
 }
 
 /**
+ * The host refuses every send so far but the last, which it accepts. The first
+ * refusal holds the restoration slot, so an accepted send that a later
+ * connection's snapshot does not show is stated instead.
+ */
+function acceptLastSend(harness: Harness): void {
+  const { pendingActions } = harness.handle.store.getState();
+  const sends = harness.sent.flatMap((frame) =>
+    frame.kind === "send" && Object.hasOwn(pendingActions, frame.clientActionId)
+      ? [frame]
+      : [],
+  );
+  sends.forEach((frame, index) => {
+    const accepted = index === sends.length - 1;
+    harness.callbacks().onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      clientActionId: frame.clientActionId,
+      action: "send",
+      status: accepted ? "accepted" : "rejected",
+      reason: accepted ? null : "Refused.",
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+  });
+}
+
+/**
  * Drive a send that loses the restoration race while carrying `intent`, and
  * return the statement it earned.
  */
@@ -621,6 +651,7 @@ function statedNoticeWithIntent(intent: WorktreeIntent): ChatErrorNotice {
   );
   const second = harness.sent[1];
   if (second.kind !== "send") throw new Error("Expected a send frame");
+  acceptLastSend(harness);
   callbacks.onConnectionStatus("reconnecting", null, null, null);
   emitSnapshot(callbacks, "owner");
   return noticeFor(harness, second.clientActionId);
@@ -3546,6 +3577,7 @@ describe("createChatSessionStore", () => {
     );
 
     // A second send finds the slot empty and is refused locally.
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     expect(
       sendTestMessage(
@@ -4037,6 +4069,7 @@ describe("createChatSessionStore", () => {
     if (frame.kind !== "send") throw new Error("Expected a send frame");
 
     // The snapshot pass restores it and hands the binding back.
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
     expect(
@@ -4220,6 +4253,7 @@ describe("createChatSessionStore", () => {
       .setIntent(key, { entries: [standingPick] });
 
     // A reconnect restoration arrives carrying a worktree intent...
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
     expect(
@@ -4947,6 +4981,7 @@ describe("createChatSessionStore", () => {
     harness.handle.store
       .getState()
       .setCurrentComposerSettings({ ...SETTINGS, model: "gpt-5.6" });
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
     harness.handle.store
@@ -5018,6 +5053,7 @@ describe("createChatSessionStore", () => {
     harness.handle.store
       .getState()
       .setCurrentComposerSettings({ ...SETTINGS, model: "gpt-5.6" });
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -5417,40 +5453,6 @@ describe("createChatSessionStore", () => {
     ).toBe(false);
   });
 
-  it("restores an unconfirmed send when a reconnect snapshot omits it", () => {
-    const harness = createHarness();
-    const callbacks = harness.callbacks();
-    emitSnapshot(callbacks, "owner");
-
-    const sendLifetime = captureAccountWriteLifetime();
-    sendTestMessage(
-      harness.handle.store,
-      CONTENT,
-      { type: "user", userId: OWNER_ID },
-      { settings: SETTINGS, deliveryPolicy: "auto" },
-    );
-    const frame = harness.sent[0];
-    if (frame.kind !== "send") throw new Error("Expected send frame");
-
-    callbacks.onConnectionStatus("reconnecting", null, null, null);
-    emitSnapshot(callbacks, "owner");
-
-    expect(harness.handle.store.getState().pendingActions).toEqual({});
-    expect(harness.handle.store.getState().pendingUserMessages).toEqual([]);
-    expect(harness.handle.store.getState().failedSendRestoration).toEqual({
-      clientActionId: frame.clientActionId,
-      messageId: frame.messageId,
-      content: CONTENT,
-      browserAnnotations: [],
-      lifetime: sendLifetime,
-      reason: "Message was not confirmed after reconnect.",
-      displacedReason: "Message was not confirmed after reconnect.",
-      worktreeIntent: null,
-      reasonIsRemovedProfile: false,
-      stated: false,
-    });
-  });
-
   // The restoration slot is a single slot, first-writer-wins. A send that
   // loses it is DEAD - its ack died with the connection and this snapshot is
   // authoritative - so it is settled here and now rather than left pending.
@@ -5481,6 +5483,7 @@ describe("createChatSessionStore", () => {
       throw new Error("Expected two send frames");
     }
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -5499,11 +5502,11 @@ describe("createChatSessionStore", () => {
       content: CONTENT,
       browserAnnotations: [],
       lifetime: sendLifetime,
-      reason: "Message was not confirmed after reconnect.",
-      displacedReason: "Message was not confirmed after reconnect.",
+      reason: "Refused.",
+      displacedReason: "Refused.",
       worktreeIntent: null,
       reasonIsRemovedProfile: false,
-      stated: false,
+      stated: true,
     });
     // The displaced send is stated, and the statement carries its text - the
     // row is gone, so nothing else holds it.
@@ -5551,6 +5554,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
     expect(
@@ -5703,6 +5707,7 @@ describe("createChatSessionStore", () => {
       { settings: SETTINGS, deliveryPolicy: "auto" },
     );
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -5769,6 +5774,7 @@ describe("createChatSessionStore", () => {
 
     // Both die. The sweep restores the edit first, then the reconcile hands
     // the send's prompt back.
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -5933,6 +5939,7 @@ describe("createChatSessionStore", () => {
 
     // Both die; send 1's prompt wins the restoration slot, so its binding is
     // what the arbiter tries to stage - and that worktree is gone.
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -6519,6 +6526,7 @@ describe("createChatSessionStore", () => {
 
     // Billing moves; the seeded send's own context must be what is reported.
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -6555,6 +6563,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -6570,6 +6579,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -6604,6 +6614,7 @@ describe("createChatSessionStore", () => {
     useAccountContextStore.setState({
       accountContext: { type: "TEAM", teamId: "team-9" },
     });
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -6693,6 +6704,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -6774,6 +6786,7 @@ describe("createChatSessionStore", () => {
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
     // The chat's settings change while both sends are in flight.
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshotFrame({
       callbacks,
@@ -6880,6 +6893,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -6938,6 +6952,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -6958,6 +6973,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -7002,6 +7018,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -7021,6 +7038,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -7039,6 +7057,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -7301,6 +7320,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -7342,6 +7362,7 @@ describe("createChatSessionStore", () => {
     const second = harness.sent[1];
     if (second.kind !== "send") throw new Error("Expected a send frame");
 
+    acceptLastSend(harness);
     callbacks.onConnectionStatus("reconnecting", null, null, null);
     emitSnapshot(callbacks, "owner");
 
@@ -8243,7 +8264,7 @@ describe("createChatSessionStore", () => {
   // a different id is another send, never this one's confirmation (the retired
   // content-equality fallback). A local send the reconnect snapshot does not
   // name is recovered to the composer, not silently erased.
-  it("recovers an active-turn pending send to the composer when the reconnect snapshot names a different message id with the same content", () => {
+  it("resends an active-turn pending send when the reconnect snapshot names a different message id with the same content", () => {
     const harness = createHarness();
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, "owner");
@@ -8301,18 +8322,14 @@ describe("createChatSessionStore", () => {
     });
 
     const state = harness.handle.store.getState();
-    expect(state.pendingActions).toEqual({});
-    expect(state.pendingUserMessages).toEqual([]);
-    expect(state.failedSendRestoration?.messageId).toBe(frame.messageId);
-    expect(state.failedSendRestoration?.clientActionId).toBe(
-      frame.clientActionId,
-    );
-    expect(state.failedSendRestoration?.content).toEqual(CONTENT);
+    expect(harness.sent).toEqual([frame, frame]);
+    expect(Object.keys(state.pendingActions)).toEqual([frame.clientActionId]);
+    expect(state.failedSendRestoration).toBeNull();
     expect(
       state.queue.items.map((item) =>
         item.kind === "prompt" ? item.messageId : null,
       ),
-    ).toEqual(["reminted-message"]);
+    ).toEqual(["reminted-message", frame.messageId]);
   });
 
   it("keeps active-turn sends out of optimistic transcript rows", () => {

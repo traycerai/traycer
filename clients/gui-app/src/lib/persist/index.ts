@@ -21,6 +21,7 @@ export {
   githubMentionFiltersKey,
   historySearchKey,
   landingDraftKey,
+  draftPlaceKey,
   lastLocalHostIdKey,
   interviewDraftKey,
   interviewDraftKeyPrefix,

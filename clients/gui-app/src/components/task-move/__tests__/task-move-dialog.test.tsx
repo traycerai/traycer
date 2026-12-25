@@ -574,6 +574,7 @@ describe("the setup details of a move", () => {
       <Dialog open>
         <DialogContent>
           <TaskMoveSetupDetailsView
+            taskId="task-1"
             breadcrumbLabel="Move to Acme"
             destinationLabel="Acme"
             setup={buildPreMoveSetup({

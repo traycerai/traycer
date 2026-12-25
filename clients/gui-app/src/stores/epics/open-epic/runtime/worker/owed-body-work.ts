@@ -161,15 +161,37 @@ export class PassOutput {
     return this.chunks.length;
   }
 
-  /** An authority difference contained in a later one adds nothing to it. */
-  merged(extra: readonly Uint8Array[]): Uint8Array {
+  /**
+   * The bytes one by one, with `extra` after them. An authority difference
+   * contained in a later one adds nothing to it.
+   */
+  parts(extra: readonly Uint8Array[]): Uint8Array[] {
     const kept = this.chunks.flatMap((chunk) =>
       chunk instanceof AuthorityDiff && this.covered.has(chunk)
         ? []
         : [chunkBytes(chunk)],
     );
     kept.push(...extra);
+    return kept;
+  }
+
+  merged(extra: readonly Uint8Array[]): Uint8Array {
+    const kept = this.parts(extra);
     return kept.length === 1 ? kept[0] : Y.mergeUpdates(kept);
+  }
+
+  /**
+   * The last of `parts` that holds any of the first `received` chunks, or -1
+   * for none. A difference left out of the parts is held by another one,
+   * wherever that stands, so every chunk is counted then.
+   */
+  lastPart(received: number): number {
+    const left = (chunk: Chunk) =>
+      chunk instanceof AuthorityDiff && this.covered.has(chunk);
+    const head = this.chunks.slice(0, received);
+    return head.some(left)
+      ? this.chunks.filter((chunk) => !left(chunk)).length - 1
+      : head.length - 1;
   }
 
   private add(chunk: Chunk): void {
@@ -968,6 +990,46 @@ function arrivedAt(
   });
 }
 
+function asOwnPlacement(place: EditPlacement): OwnEditPlacement {
+  if (place.as === "typed")
+    return { kind: "native", placedIn: place.docGuid, earlier: true };
+  if (place.as === "announced")
+    return { kind: "announced", placedIn: place.docGuid, earlier: true };
+  return {
+    kind: "translated",
+    placedIn: place.docGuid,
+    update: place.as,
+    earlier: true,
+  };
+}
+
+function arrivedInWrites(
+  work: BindingWork | undefined,
+  source: ArtifactBodyReplaySource,
+  arrived: ArrivedEdits,
+): boolean {
+  const { baseUpdate, localUpdate, sourceDocGuid } = source;
+  const placed = (work?.writes ?? []).filter(
+    (write) =>
+      write.sequence === source.includedLocalSequence &&
+      write.sourceGuid === sourceDocGuid &&
+      namesContent(write.proof) &&
+      arrived.has(write.placedIn, write.proof, () => write.bytes),
+  );
+  if (placed.length === 0) return false;
+  const before = completeSnapshot(baseUpdate);
+  const after = completeSnapshot(localUpdate);
+  return (
+    before !== null &&
+    after !== null &&
+    placed.some(
+      (write) =>
+        Y.equalSnapshots(write.before, before) &&
+        Y.equalSnapshots(write.after, after),
+    )
+  );
+}
+
 function placedBytes({ as }: EditPlacement, typed: Uint8Array): Uint8Array {
   return as instanceof Uint8Array ? as : typed;
 }
@@ -1012,6 +1074,14 @@ export class OwedBodyWork {
   }
 
   /**
+   * Notes position-retired edits whose typed letters were also deleted by
+   * position-retired edits of the same document, for {@link readPlaced}.
+   */
+  noteGone(docGuid: string, updates: readonly Uint8Array[]): void {
+    this.own.noteGone(docGuid, updates);
+  }
+
+  /**
    * The edits whose placing in `docGuid` the server refused and that were not
    * placed there again, in the order they were placed.
    */
@@ -1047,10 +1117,16 @@ export class OwedBodyWork {
     {
       records,
       attempt,
-    }: { records: SessionRecords; attempt: BodyCarryAttempt | undefined },
+      holds,
+    }: {
+      records: SessionRecords;
+      attempt: BodyCarryAttempt | undefined;
+      /** The target's copy to state for, where that is not all of `doc`. */
+      holds?: Y.Snapshot;
+    },
   ): PlacedSessions {
     return this.own.readPlaced(
-      { docGuid, holds: Y.snapshot(doc), records },
+      { docGuid, holds: holds ?? Y.snapshot(doc), records },
       attempt?.reserved() ?? [],
     );
   }
@@ -1102,6 +1178,15 @@ export class OwedBodyWork {
   /** From now on the device keeps where `cut` is placed. */
   follow(cut: RendererBodyCutRef, notes: PlacedEditNotes): void {
     this.retainBinding(cut.binding).followed.set(cut.sequence, { cut, notes });
+    const held = cut.readHeld?.();
+    if (held && notes.earlier.length > 0) {
+      this.own.noteEarlier(
+        { binding: cut.binding, docGuid: held.docGuid, sequence: cut.sequence },
+        held.update,
+        held.basis.restored,
+        notes.earlier.map(asOwnPlacement),
+      );
+    }
   }
 
   /** What an earlier run of the app noted of the edits still owed. */
@@ -1143,6 +1228,7 @@ export class OwedBodyWork {
         arrived.hold({ sourceDocGuid: place.docGuid }, () =>
           readBodyBatchProof(placedBytes(place, held.update)),
         );
+    this.own.holdPlacedHolds(arrived);
     for (const { held, places } of noted)
       if (
         arrivedAt(
@@ -1153,6 +1239,7 @@ export class OwedBodyWork {
       )
         arrived.settle(held.docGuid, readBodyBatchProof(held.update));
       else if (!showsArrivals(places, arrived)) arrived.doubt(held.docGuid);
+    this.own.settleEarlier(arrived);
     for (const { followed } of this.bindings.values())
       for (const { cut, notes } of followed.values()) {
         const held = notes.areLost() ? cut.readHeld?.() : null;
@@ -1167,10 +1254,14 @@ export class OwedBodyWork {
   hasArrived(
     binding: string | undefined,
     source: ArtifactBodyReplaySource,
-    raw: Uint8Array | undefined,
+    bytes: {
+      readonly raw: Uint8Array | undefined;
+      readonly typed: Uint8Array | undefined;
+    },
     arrived: ArrivedEdits,
   ): boolean {
-    const { baseUpdate, localUpdate, sourceDocGuid } = source;
+    const { raw, typed } = bytes;
+    const { sourceDocGuid } = source;
     if (arrived.knows(sourceDocGuid)) {
       const authored = authoredUpdate(source, raw);
       if (
@@ -1188,23 +1279,18 @@ export class OwedBodyWork {
       arrivedAt(followed.notes.earlier, held.update, arrived)
     )
       return true;
-    const placed = (work?.writes ?? []).filter(
-      (write) =>
-        write.sequence === source.includedLocalSequence &&
-        write.sourceGuid === sourceDocGuid &&
-        namesContent(write.proof) &&
-        arrived.has(write.placedIn, write.proof, () => write.bytes),
-    );
-    if (placed.length === 0) return false;
-    const before = completeSnapshot(baseUpdate);
-    const after = completeSnapshot(localUpdate);
+    if (arrivedInWrites(work, source, arrived)) return true;
+    const typedAs = typed ?? raw;
     return (
-      before !== null &&
-      after !== null &&
-      placed.some(
-        (write) =>
-          Y.equalSnapshots(write.before, before) &&
-          Y.equalSnapshots(write.after, after),
+      typedAs !== undefined &&
+      this.own.arrivedAsPlaced(
+        {
+          binding,
+          docGuid: sourceDocGuid,
+          sequence: source.includedLocalSequence,
+        },
+        typedAs,
+        arrived,
       )
     );
   }

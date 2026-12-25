@@ -286,7 +286,10 @@ describe("<CanvasBoardFrame /> reloads", () => {
     // and is already where the navigation asks. Ahead of them is the scroll
     // position sent to the document it replaced.
     expect(asked(again)).toEqual([
-      { method: "traycer/canvas/scroll-to", params: { x: 0, y: 0 } },
+      {
+        method: "traycer/canvas/scroll-to",
+        params: { x: 0, y: 0, lists: [] },
+      },
       { method: "traycer/canvas/set-mode", params: { mode: "play" } },
       { method: "traycer/canvas/set-covered", params: { covered: true } },
     ]);
@@ -413,7 +416,11 @@ describe("<CanvasBoardFrame /> reloads", () => {
     expect(onScreen(TITLE)).toBe(next.iframe);
   });
 
-  const SCROLLED = { x: 0, y: 240 };
+  const SCROLLED = {
+    x: 0,
+    y: 240,
+    lists: [{ selector: "#list", x: 0, y: 80 }],
+  };
 
   function scrollAsked(requests: readonly PageRequest[]): unknown[] {
     return asked(

@@ -58,7 +58,6 @@ describe("epic artifact schema metadata-only contract", () => {
     const valid = ticketArtifactSchema.safeParse({
       kind: "ticket",
       ...BASE_ARTIFACT_FIELDS,
-      assignee: "user-1",
       status: 0,
     });
     expect(valid.success).toBe(true);
@@ -72,7 +71,6 @@ describe("epic artifact schema metadata-only contract", () => {
       updatedAt: 1000,
       createdManually: false,
       parentId: null,
-      assignee: "user-1",
       status: 0,
     });
     expect(missingArtifactRoom.success).toBe(false);
@@ -82,7 +80,6 @@ describe("epic artifact schema metadata-only contract", () => {
     const valid = storyArtifactSchema.safeParse({
       kind: "story",
       ...BASE_ARTIFACT_FIELDS,
-      assignee: "user-1",
       status: 0,
     });
     expect(valid.success).toBe(true);
@@ -92,16 +89,23 @@ describe("epic artifact schema metadata-only contract", () => {
     { kind: "ticket", schema: ticketArtifactSchema },
     { kind: "story", schema: storyArtifactSchema },
   ])(
-    "a $kind without an assignee parses, stays without one, and tombstones as null",
+    "a $kind row and tombstone that name somebody parse without the name",
     ({ kind, schema }) => {
       const entry = { kind, ...BASE_ARTIFACT_FIELDS, status: 0 };
 
-      const parsed = schema.parse(entry);
+      const parsed = schema.parse({ ...entry, assignee: "user-1" });
 
       expect(parsed).toStrictEqual({ ...entry, layout: "folder" });
+      // As a host delete passes it: the row as stored, name and all.
+      const stored = { ...parsed, assignee: "user-1" };
+      const tombstone = buildDeletedEpicArtifact(
+        stored,
+        "2026-08-14T00:00:00.000Z",
+      );
+      expect(tombstone).not.toHaveProperty("assignee");
       expect(
-        buildDeletedEpicArtifact(parsed, "2026-08-14T00:00:00.000Z"),
-      ).toMatchObject({ kind, assignee: null });
+        deletedEpicArtifactSchema.parse({ ...tombstone, assignee: "user-1" }),
+      ).not.toHaveProperty("assignee");
     },
   );
 
@@ -169,7 +173,6 @@ describe("epic artifact schema metadata-only contract", () => {
     const ticket = ticketArtifactSchema.parse({
       kind: "ticket",
       ...BASE_ARTIFACT_FIELDS,
-      assignee: "user-1",
       status: 2,
     });
     expect(
@@ -184,7 +187,6 @@ describe("epic artifact schema metadata-only contract", () => {
       parentId: null,
       createdAt: 1000,
       createdManually: false,
-      assignee: "user-1",
       status: 2,
     });
 
@@ -197,21 +199,18 @@ describe("epic artifact schema metadata-only contract", () => {
       buildDeletedEpicArtifact(spec, "2026-08-14T00:00:00.000Z"),
     ).toMatchObject({
       artifactRoomId: null,
-      assignee: null,
       status: null,
     });
 
     const story = storyArtifactSchema.parse({
       kind: "story",
       ...BASE_ARTIFACT_FIELDS,
-      assignee: "user-2",
       status: 1,
     });
     expect(
       buildDeletedEpicArtifact(story, "2026-08-14T00:00:00.000Z"),
     ).toMatchObject({
       kind: "story",
-      assignee: "user-2",
       status: 1,
     });
   });

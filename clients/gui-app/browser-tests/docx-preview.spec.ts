@@ -136,14 +136,14 @@ async function searchAndType(
 ): Promise<void> {
   await tile(page, id).locator('[aria-label="Search document"]').click();
   await expect(
-    tile(page, id).locator('input[aria-label="Find in document"]'),
+    tile(page, id).locator('input[aria-label="Find in tile"]'),
     `${id} search input`,
   ).toBeVisible();
   await page.keyboard.insertText(query);
   await expect(
-    tile(page, id).locator('[aria-live="polite"]').first(),
+    tile(page, id).locator('[data-testid="tile-find-bar"] [data-status]'),
     `${id} search result`,
-  ).toHaveText("1 / 1");
+  ).toHaveText("1 of 1");
 }
 
 /** The highlight registry names that hold a range inside this viewer's shadow root. */
@@ -362,9 +362,9 @@ test("closing one viewer's search leaves the other's highlights registered", asy
 }) => {
   const { alpha } = await openBothSearches(page);
 
-  await tile(page, "beta").locator('[aria-label="Close search"]').click();
+  await tile(page, "beta").locator('[aria-label="Close find"]').click();
   await expect(
-    tile(page, "beta").locator('input[aria-label="Find in document"]'),
+    tile(page, "beta").locator('input[aria-label="Find in tile"]'),
     "beta search to close",
   ).toHaveCount(0);
   expect(

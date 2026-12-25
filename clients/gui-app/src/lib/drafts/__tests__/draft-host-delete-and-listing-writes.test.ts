@@ -456,7 +456,7 @@ describe("a listing of several live composer rows", () => {
         document.draftId,
         document.revision,
         Number.POSITIVE_INFINITY,
-        document.ownerHostId,
+        { ownerHostId: document.ownerHostId },
       );
     }
 

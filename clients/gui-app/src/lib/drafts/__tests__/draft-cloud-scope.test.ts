@@ -29,6 +29,10 @@ import {
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  forgetDraftComputers,
+  registerPersonalDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
 import { EMPTY_LANDING_DRAFT_CONTENT } from "@/stores/home/landing-draft-content";
 
 const HOST_ID = "host-scope";
@@ -39,12 +43,21 @@ beforeEach(() => {
     status: "signed-in",
     contextMetadata: { userId: "user-1", username: "user-1" },
   });
+  registerPersonalDraftComputers("user-1", [
+    "host-a",
+    "host-b",
+    "host-other",
+    "host-unmounted",
+    "a",
+    "a\u0000b",
+  ]);
 });
 
 afterEach(() => {
   resetDraftMirrorCoordinatorForTests();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useAuthStore.getState().setSignedOut();
+  forgetDraftComputers();
 });
 
 function streamHarness(): {

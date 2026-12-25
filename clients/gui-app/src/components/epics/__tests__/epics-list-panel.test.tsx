@@ -535,6 +535,7 @@ vi.mock("@/hooks/home/use-history-query", async () => {
         currentUserId: history.currentUserId,
         localContextMatchKey: testState.localContextMatchKey,
         refetch: testState.refetch,
+        refetchOnScreen: () => Promise.resolve(),
         refetchTasks: testState.refetch,
         fetchNextPage: testState.fetchNextPage,
         fetchAllItems: testState.fetchAllItems,

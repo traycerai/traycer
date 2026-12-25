@@ -38,11 +38,20 @@ const BACKGROUND_TIMER_THROTTLES = [
 ] as const;
 
 /**
+ * With this feature on, Chromium keeps a finger's move until the next scroll
+ * step and sends the two together. A tiny last move of two fingers can make a
+ * zoom step and no scroll step, and a page at its end none at all, so the lift
+ * overtakes the move. The page then gets it with the next gesture's first
+ * scroll step and lists a finger that has lifted.
+ */
+const HELD_TOUCH_MOVES = "SendEmptyGestureScrollUpdate";
+
+/**
  * Chromium features switched off before start: the ones the app never uses
- * (less RSS and CPU for subsystems that would otherwise sit idle) and
- * {@link BACKGROUND_TIMER_THROTTLES}. One switch, because a second
- * `disable-features` would replace the first. Must be called before
- * `app.whenReady()` - command-line switches are read at Chromium init.
+ * (less RSS and CPU for subsystems that would otherwise sit idle),
+ * {@link BACKGROUND_TIMER_THROTTLES} and {@link HELD_TOUCH_MOVES}. One switch,
+ * because a second `disable-features` would replace the first. Must be called
+ * before `app.whenReady()` - command-line switches are read at Chromium init.
  */
 export function trimUnusedChromiumFeatures(): void {
   app.commandLine.appendSwitch(
@@ -55,6 +64,7 @@ export function trimUnusedChromiumFeatures(): void {
       "InterestFeedContentSuggestions",
       "AutofillServerCommunication",
       ...BACKGROUND_TIMER_THROTTLES,
+      HELD_TOUCH_MOVES,
     ].join(","),
   );
   // Cap Chromium's HTTP/code disk cache. Without a cap it grows to a

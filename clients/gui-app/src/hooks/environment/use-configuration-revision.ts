@@ -9,7 +9,7 @@ import { hostQueryKeys } from "@/lib/query-keys";
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
   environmentCloudQuery,
-  useEnvironmentCloudOperation,
+  useEnvironmentCloudRead,
   useEnvironmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
 import { confirmInitialConfiguration } from "./environment-host-list-key";
@@ -101,7 +101,7 @@ export function useConfigurationRevisionCheck(): (
 ) => void {
   const viewerId = useCloudChatViewerId();
   const queries = useQueryClient();
-  const begin = useEnvironmentCloudOperation();
+  const ask = useEnvironmentCloudRead();
   return useCallback(
     (environmentId) => {
       const params = { environmentId };
@@ -112,7 +112,7 @@ export function useConfigurationRevisionCheck(): (
         const { revision } = await queries.fetchQuery(
           queryOptions({
             ...read,
-            queryFn: () => begin()(METHOD, params),
+            queryFn: (query) => ask(METHOD, params, query),
             staleTime: 0,
           }),
         );
@@ -123,6 +123,6 @@ export function useConfigurationRevisionCheck(): (
         rereadUnchecked(queries, environmentId);
       });
     },
-    [begin, queries, viewerId],
+    [ask, queries, viewerId],
   );
 }

@@ -66,6 +66,14 @@ export const SCROLL_ROOM = String.raw`
     if (at <= -1) return forward || most + at >= 1;
     return forward || !startsAtZero(el, view, vertical);
   };
+  /** What such an element shows is not in this page. */
+  const isFrame = (node) => ["iframe", "frame", "embed", "object", "fencedframe"].includes(node.localName);
+  /** Whether a drag that comes to this box is certain to scroll it. */
+  const isSureToScroll = (el, view, vertical, forward) =>
+    takesPan(view.getComputedStyle(el), vertical, forward) &&
+    ["auto", "scroll"].includes(flowOf(el, view, vertical)) &&
+    hasRoom(el, view, vertical, forward) &&
+    startsAtZero(el, view, vertical);
   /** Whether a drag that comes to this box, and is the browser's, may end here. */
   const mayKeep = (el, view, vertical, forward) => {
     const style = view.getComputedStyle(el);
@@ -114,7 +122,11 @@ const listSchema = z.object({
 });
 const describedSchema = z.object({
   node: z.object({
-    shadowRoots: z.array(z.unknown()).optional(),
+    shadowRoots: z
+      .array(
+        z.object({ backendNodeId: z.number(), shadowRootType: z.string() }),
+      )
+      .optional(),
     frameId: z.string().optional(),
   }),
 });
@@ -123,6 +135,12 @@ export interface SureWay {
   readonly sessionId: string | undefined;
   readonly nodeId: string;
   readonly hostsId: string;
+}
+
+/** Any way outward, with the closed shadow roots around what is slotted there. */
+export interface OutwardWay extends SureWay {
+  readonly isSure: boolean;
+  readonly closedRoots: readonly number[];
 }
 
 /** Null when the page doesn't answer. */
@@ -140,12 +158,19 @@ type AskPage = (
  * hold the page around it too. With `rootFrameId` the way has to end there.
  */
 export async function sureWay(
+  ...asked: Parameters<typeof wayOutward>
+): Promise<SureWay | null> {
+  const way = await wayOutward(...asked);
+  return way?.isSure === true ? way : null;
+}
+
+export async function wayOutward(
   ask: AskPage,
   node: Record<string, unknown>,
   sessionId: string | undefined,
   rootFrameId: string | null,
   objectGroup: string,
-): Promise<SureWay | null> {
+): Promise<OutwardWay | null> {
   // What the finger before this one was asked about.
   void ask("Runtime.releaseObjectGroup", { objectGroup }, sessionId);
   const nodeId = objectIdOf(
@@ -188,13 +213,19 @@ export async function sureWay(
       ),
   );
   const hosts = described.map((answer) => describedSchema.safeParse(answer));
-  const isSure = hosts.every(
-    ({ data }) =>
-      data !== undefined && (data.node.shadowRoots ?? []).length === 0,
-  );
+  if (!hosts.every(({ success }) => success)) return null;
+  const roots = hosts.flatMap(({ data }) => data?.node.shadowRoots ?? []);
   const endsIn = hosts.at(-1)?.data?.node.frameId;
   if (rootFrameId !== null && endsIn !== rootFrameId) return null;
-  return isSure ? { sessionId, nodeId, hostsId } : null;
+  return {
+    sessionId,
+    nodeId,
+    hostsId,
+    isSure: roots.length === 0,
+    closedRoots: roots
+      .filter(({ shadowRootType }) => shadowRootType === "closed")
+      .map(({ backendNodeId: id }) => id),
+  };
 }
 
 function objectIdOf(remote: unknown): string | null {

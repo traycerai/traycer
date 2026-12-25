@@ -153,12 +153,14 @@ import {
   giveBackToNewChat,
   restorePhoneNewChat,
   recordNewChatAuthoredEdit,
+  recordNewChatEditsSinceSend,
   setNewConversationAnnotations,
   useNewConversationModalStore,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   flushLandingDraftProjection,
+  type LandingDraftWorkspaceSnapshot,
   landingDraftsUseDesktopProjection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -378,8 +380,13 @@ export interface PendingSandboxSendInput {
   readonly sandboxSetupOrigin?: PendingSandboxSend["sandboxSetupOrigin"];
   readonly sandboxSetupStage?: PendingSandboxSend["sandboxSetupStage"];
   readonly text: string;
-  /** The person's pick, captured as it stands: never re-resolved on the sandbox. */
+  /**
+   * What the box showed, captured as it stands. Only the account is chosen
+   * again on the sandbox, and only with `accountFollowsDefault`.
+   */
   readonly settings: ChatRunSettings;
+  /** As {@link PendingSandboxSend.accountFollowsDefault}. */
+  readonly accountFollowsDefault?: PendingSandboxSend["accountFollowsDefault"];
   /** Whether the task already exists (`PendingSandboxSend.epicConfirmed`). */
   readonly epicConfirmed: boolean;
   readonly now: number;
@@ -756,6 +763,9 @@ function handedSendRecord(context: HandContext): PendingSandboxSend {
     ...context.draftSource,
     text: input.text,
     settings: input.settings,
+    ...(input.accountFollowsDefault === true
+      ? { accountFollowsDefault: true as const }
+      : {}),
     createdAt: input.now,
     epicConfirmed: input.epicConfirmed,
     delivery: null,
@@ -3414,7 +3424,12 @@ async function stashPendingMessage(
       : boundMessageHostId(send),
   );
   const outcome = await buildUnrecordedPromptHandoff({
-    recovery: { draftId: recoveryId, settings: send.settings },
+    recovery: {
+      draftId: recoveryId,
+      settings: send.settings,
+      accountFollowsDefault: send.accountFollowsDefault,
+      workspace: null,
+    },
     ...prompt,
     // `boundMessageReturnReason` is the app's own sentence.
     reasonIsRemovedProfile: false,
@@ -3575,13 +3590,16 @@ function onceMainPutBack(
   then: (replaced: NewConversationModalDraftPatch | undefined) => void,
 ): void {
   const lifetime = readDraftOwnerLifetimeSnapshot();
+  const owner = lifetime?.owner ?? null;
+  // Main can have taken this window's edit into its own row already.
+  const ownSlotId = newChatDraftSlotId(owner, epicId, own);
   const draftNow = (): NewConversationModalDraftPatch | undefined =>
     useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
   const shown = (): boolean => {
     const draft = draftNow();
     return (
-      draftId === newChatDraftSlotId(lifetime?.owner ?? null, epicId, draft) &&
-      (own?.draftId !== draftId || own.draftEditId !== draft?.draftEditId)
+      draftId === newChatDraftSlotId(owner, epicId, draft) &&
+      (ownSlotId !== draftId || own?.draftEditId !== draft?.draftEditId)
     );
   };
   if (shown()) {
@@ -3733,13 +3751,11 @@ async function installPhoneReturn(
         draftId,
         content: send.restoreContent ?? send.content,
         settings: send.settings,
+        ...(send.accountFollowsDefault === true
+          ? { accountFollowsDefault: true as const }
+          : {}),
         picked: current,
-        destination: placementPickedSince(
-          newConversationSurfaceKey(epicId),
-          send.createdAt,
-        )
-          ? null
-          : destination,
+        destination: placePickedSince(send, current) ? null : destination,
         captures: records.length ? { userId, records } : undefined,
       }),
     );
@@ -3978,6 +3994,9 @@ function installReturnedLandingDraft(
     selection: null,
     lastTouchedAt: Date.now(),
     settings: send.settings,
+    ...(send.accountFollowsDefault === true
+      ? { accountFollowsDefault: true as const }
+      : {}),
     // The task's sandbox started empty: the message named no folder here.
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: true,
@@ -4007,11 +4026,7 @@ function restorePendingMessage(
   const toOpening = returnsToOpeningTask(send);
   const saveRecoveryDraft = !toOpening && keptInDrafts(send, saveInDrafts);
   const putAway = saveRecoveryDraft || !canRestoreToNewChat(send);
-  const back = prepareDesktopSandboxDraftReturn(
-    send.id,
-    send.userId,
-    putAway ? null : { kind: "new-chat", key: send.epicId },
-  );
+  const back = prepareReturn(send, putAway);
   if (back.outcome === "held") return null;
   if (back.outcome === "cleared") return { kind: "none" };
   if (toOpening) closeEmptyNewBotBox(send.epicId, send.userId);
@@ -4046,6 +4061,21 @@ function restorePendingMessage(
     parentId: request.parentId,
     placement: request.placement,
   };
+}
+
+/** Asks main to put the message back into the New bot box, unless it is `putAway`. */
+function prepareReturn(
+  send: PendingSandboxSend,
+  putAway: boolean,
+): PreparedSandboxDraftReturn {
+  const { id, epicId, userId, draftDeliveries } = send;
+  if (putAway) return prepareDesktopSandboxDraftReturn(id, userId, null);
+  const sentDraftId = draftDeliveries?.[0]?.draftId ?? null;
+  recordNewChatEditsSinceSend(epicId, userId, sentDraftId);
+  return prepareDesktopSandboxDraftReturn(id, userId, {
+    kind: "new-chat",
+    key: epicId,
+  });
 }
 
 /** `recovery` or an opening finds the message again by the id that comes from its send. */
@@ -4104,66 +4134,138 @@ function displacedFromTaskDraft(
   );
 }
 
-/**
- * `slot`: the desktop's main process put the draft back as it was at Send. That
- * draft has neither the cards, nor settings the person left as they were, nor
- * the sandbox, and it replaces what this window holds once the window hears of
- * it. The message goes in here at once all the same: the first key in a box
- * without it would take its place.
- */
 function restorePendingModal(
   send: PendingSandboxSend,
   request: ChatReturnRequest,
   destination: ReturnedSandbox | null,
   back: PreparedSandboxDraftReturn,
 ): void {
-  const { epicId, userId } = send;
-  const modal = useNewConversationModalStore.getState();
-  const own = modal.draftPatchesByEpicId[epicId];
-  // Drafts lists the draft by the computer that keeps it, also while the box
-  // is closed.
-  const keeper = send.draftDeliveries?.[0]?.target.hostId ?? null;
-  const addChoices = (): void => {
-    addMessageChoices(send, destination);
-    const draft =
-      useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
-    if ((draft?.ownerHostId ?? null) === null && keeper !== null)
-      modal.setNewChatOwnerHostId(epicId, keeper);
+  const message = {
+    ...send,
+    content: send.restoreContent ?? send.content,
+    browserAnnotations: request.browserAnnotations ?? [],
+    workspace: null,
   };
-  if (back.outcome !== "slot") {
-    addChoices();
+  if (back.outcome === "slot") {
+    showReturnedNewBotMessage(message, destination, back.draftId);
     return;
   }
-  const placed = send.restoreContent ?? send.content;
-  modal.setContent(epicId, placed);
-  if (userId !== null && request.browserAnnotations?.length)
-    setNewConversationAnnotations(epicId, userId, request.browserAnnotations);
-  addChoices();
-  if (back.draftId === undefined) return;
-  onceMainPutBack(epicId, back.draftId, own, (replaced) => {
+  const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
+  const own = draftPatchesByEpicId[send.epicId];
+  addReturnedChoices(message, destination, own);
+}
+
+/** A message that goes back into its task's New bot box, as it was sent. */
+export type ReturnedNewBotMessage = Pick<
+  PendingSandboxSend,
+  | "epicId"
+  | "userId"
+  | "createdAt"
+  | "settings"
+  | "accountFollowsDefault"
+  | "content"
+  | "draftDeliveries"
+> & {
+  readonly browserAnnotations: readonly BrowserAnnotationRecord[];
+  /** The box's own folders at Send, `null` where it showed its host's. */
+  readonly workspace: LandingDraftWorkspaceSnapshot | null;
+};
+
+/**
+ * The desktop's main process put the draft back as it was at Send. That draft
+ * has neither the cards, nor settings the person left as they were, nor the
+ * sandbox, and it replaces what this window holds once the window hears of it.
+ * The message goes in here at once all the same: the first key in a box without
+ * it would take its place.
+ */
+export function showReturnedNewBotMessage(
+  message: ReturnedNewBotMessage,
+  destination: ReturnedSandbox | null,
+  draftId: string | undefined,
+): void {
+  const { epicId, userId, content, browserAnnotations } = message;
+  const modal = useNewConversationModalStore.getState();
+  const own = modal.draftPatchesByEpicId[epicId];
+  modal.setContent(epicId, content);
+  if (userId !== null && browserAnnotations.length > 0)
+    setNewConversationAnnotations(epicId, userId, browserAnnotations);
+  addReturnedChoices(message, destination, own);
+  if (draftId === undefined) return;
+  onceMainPutBack(epicId, draftId, own, (replaced) => {
     // What was typed here since is on its way back from main, with the choices.
     // An edit of this copy, which does not have it yet, would take its place.
-    if (!jsonValuesEqual(replaced?.content, placed)) return;
-    addChoices();
+    if (!jsonValuesEqual(replaced?.content, content)) return;
+    addReturnedChoices(message, destination, own);
     recordNewChatAuthoredEdit(epicId);
   });
 }
 
+/** Drafts lists the draft by the computer that keeps it, also while the box is closed. */
+function addReturnedChoices(
+  message: ReturnedNewBotMessage,
+  destination: ReturnedSandbox | null,
+  own: NewConversationModalDraftPatch | undefined,
+): void {
+  addMessageChoices(message, destination, own);
+  const { epicId, draftDeliveries, workspace } = message;
+  const keeper = draftDeliveries?.[0]?.target.hostId ?? null;
+  const { draftPatchesByEpicId, setNewChatOwnerHostId, setWorkspace } =
+    useNewConversationModalStore.getState();
+  const draft = draftPatchesByEpicId[epicId];
+  if (
+    workspace !== null &&
+    (draft?.workspace ?? null) === null &&
+    draft?.keptWorkspace === undefined
+  )
+    setWorkspace(epicId, workspace);
+  if (
+    (draftPatchesByEpicId[epicId]?.ownerHostId ?? null) === null &&
+    keeper !== null
+  )
+    setNewChatOwnerHostId(epicId, keeper);
+}
+
 /**
  * Gives the New bot draft a returned message's settings and sandbox, each only
- * where the person has not picked another in that box since the Send.
+ * where the person has not picked another in that box since the Send. `own` is
+ * what the box held before the message.
  */
 export function addMessageChoices(
-  message: Pick<PendingSandboxSend, "epicId" | "createdAt" | "settings">,
+  message: Pick<
+    PendingSandboxSend,
+    "epicId" | "createdAt" | "settings" | "accountFollowsDefault"
+  >,
   destination: ReturnedSandbox | null,
+  own: NewConversationModalDraftPatch | undefined,
 ): void {
-  const { epicId, createdAt, settings } = message;
+  const { epicId, settings } = message;
   const modal = useNewConversationModalStore.getState();
-  if ((modal.draftPatchesByEpicId[epicId]?.settings ?? null) === null)
+  if ((modal.draftPatchesByEpicId[epicId]?.settings ?? null) === null) {
     modal.setSettings(epicId, settings);
+    if (message.accountFollowsDefault === true)
+      modal.setAccountFollowsDefault(epicId, true);
+  }
   modal.clearSelection(epicId);
-  if (!placementPickedSince(newConversationSurfaceKey(epicId), createdAt))
+  if (!placePickedSince(message, own))
     modal.setReturnedSandbox(epicId, destination);
+}
+
+/**
+ * Whether the person chose where the task's next bot goes since the message
+ * was sent. Only the box's own draft tells of a pick made in another window or
+ * before a reload.
+ */
+function placePickedSince(
+  message: Pick<PendingSandboxSend, "epicId" | "createdAt">,
+  own: NewConversationModalDraftPatch | undefined,
+): boolean {
+  return (
+    own?.placedHost?.chosenBy === "person" ||
+    placementPickedSince(
+      newConversationSurfaceKey(message.epicId),
+      message.createdAt,
+    )
+  );
 }
 
 /**

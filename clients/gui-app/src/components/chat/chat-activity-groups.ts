@@ -11,7 +11,7 @@ import {
   toolUseIdFromInterviewBlockId,
 } from "@traycer/protocol/host/agent/gui/interview-tools";
 import { drawnConnectorLine } from "@/components/courier/courier-connector-lines";
-import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { filePathFromInputDetail } from "@/lib/segment-summary";
 import {
   deniedCommandAttemptIds,
@@ -624,7 +624,7 @@ function shouldPromoteToolSegment(
   if (isHostMadeCard(segment)) return true;
   if (hasServiceLine(segment)) return true;
   // So does a dashboard preview, for its Keep and Discard.
-  if (dashboardPreviewRequestId(segment) !== null) return true;
+  if (dashboardPreviewCall(segment) !== null) return true;
   // So does a question the agent raised.
   if (segment.request !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;

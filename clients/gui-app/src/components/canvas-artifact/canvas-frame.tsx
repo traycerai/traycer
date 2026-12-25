@@ -152,7 +152,7 @@ function sameBoardSourceIdentity(
   );
 }
 
-/** Scrolls a page that waits to where the page on screen is. */
+/** Scrolls a page that waits, and its lists, to where the page on screen is. */
 async function scrollAlike(
   onScreen: SandboxBridgeHost | null,
   waiting: SandboxBridgeHost,

@@ -761,22 +761,18 @@
   animation: none;
 }
 
+/*
+ * The words a new comment is about, marked in the color a page's or canvas's
+ * chosen item is outlined in. They can stand among words that have comments
+ * already, so the wash is full height where theirs is shallow.
+ */
 .thread-anchor-draft {
-  background:
-    linear-gradient(
-      to top,
-      color-mix(in oklab, var(--color-ring, hsl(46 70% 74%)) 76%, transparent) 0
-        0.06em,
-      transparent 0.06em
-    ),
-    linear-gradient(
-      to top,
-      transparent 0 0.18em,
-      color-mix(in oklab, var(--color-ring, hsl(46 70% 74%)) 18%, transparent)
-        0.18em 62%,
-      transparent 62%
-    );
-  background-repeat: no-repeat;
+  background: color-mix(
+    in oklab,
+    var(--color-primary, hsl(221 83% 53%)) 32%,
+    transparent
+  );
+  box-shadow: inset 0 -0.125rem 0 var(--color-primary, hsl(221 83% 53%));
   /* Room above and below it when a docked comment box brings it into view. */
   scroll-margin-block: 0.75rem;
 }

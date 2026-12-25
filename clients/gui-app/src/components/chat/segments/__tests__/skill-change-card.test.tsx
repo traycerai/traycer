@@ -534,6 +534,41 @@ describe("the card of a skill an agent changed", () => {
     expect(within(region("accepted")).getByText("Updated")).toBeTruthy();
   });
 
+  it("reads a replaced proposal as the update it is stamped as, and names nobody on a declined one", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = ["replaced", "declined"].map((skillId) =>
+      listedSkill({ skillId }),
+    );
+    shell.histories.set("replaced", [
+      historyVersion({ version: "r1", shared: false }),
+      historyVersion({ version: "r2", shared: false }),
+    ]);
+    shell.histories.set("declined", [
+      historyVersion({ version: "d1", shared: false, decided: "declined" }),
+      historyVersion({ version: "d2", settled: { took: "nothing" } }),
+    ]);
+    const harness = mountInChat(
+      shell,
+      <>
+        {card(
+          "replaced",
+          change({ skillId: "replaced", version: "r1", waiting: true }),
+        )}
+        {card(
+          "declined",
+          change({ skillId: "declined", version: "d1", waiting: true }),
+        )}
+      </>,
+    );
+
+    expect(
+      await within(region("declined")).findByText("Skill · Declined"),
+    ).toBeTruthy();
+    await settled(harness);
+    expect(within(region("replaced")).getByText("Skill")).toBeTruthy();
+    expect(within(region("replaced")).getByText("Updated")).toBeTruthy();
+  });
+
   it("reads the agent's own decline of a proposal as the update it is stamped as, whatever History says of it", async () => {
     const shell = new SkillStoreShell();
     shell.histories.set("notes", [

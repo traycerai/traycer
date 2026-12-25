@@ -690,6 +690,26 @@ async function hideWithCollapsedScrollBox(
   await settleLegendList();
 }
 
+/**
+ * Saves the reading place again without the rows around it. The app notes them
+ * once the list stands at the place, and one of them would answer for the saved
+ * row when that row is gone.
+ */
+function forgetRowsAroundSavedPlace(
+  identity: Parameters<typeof peekSavedChatTabState>[0],
+): void {
+  const saved = peekSavedChatTabState(identity);
+  if (saved === null) throw new Error("no place was saved");
+  saveChatTabState({
+    identity,
+    mode: saved.mode,
+    anchorMessageId: saved.anchorMessageId,
+    anchorRowKey: saved.anchorMessageId,
+    anchorIndex: saved.anchorIndex,
+    offset: saved.offset,
+  });
+}
+
 /** Holds a list command's promise open until the test settles it, so the
  *  test - not real timing - decides when the command's own settle loop
  *  continues. Module scope: both the "list still holds a command" tests
@@ -15897,6 +15917,7 @@ describe("ChatMessages scroll policy", () => {
         });
         await settleLegendList();
         await hideWithCollapsedScrollBox(view.rerenderWith);
+        forgetRowsAroundSavedPlace(identity);
         const list = requireList();
         const placeRow = list.scrollToIndex.bind(list);
         const restoreHeld = holdListCommands();
@@ -16788,6 +16809,7 @@ describe("ChatMessages scroll policy", () => {
         });
         await settleLegendList();
         await hideWithCollapsedScrollBox(view.rerenderWith);
+        forgetRowsAroundSavedPlace(identity);
         const list = requireList();
         const placeRow = list.scrollToIndex.bind(list);
         const restoreHeld = holdListCommands();
@@ -17062,7 +17084,7 @@ describe("ChatMessages scroll policy", () => {
               expect(currentSliceKeys()).toContain(messages.at(-1)?.id);
               expect(reveal).not.toHaveBeenCalled();
               setLegendListScrollContainerScrollHeightOverride(
-                list.getState().contentLength + LEGEND_LIST_HEADER_PX,
+                list.getState().contentLength,
               );
               await advanceLegendListFrames(10);
               expect(getScrollNode().scrollTop).toBe(

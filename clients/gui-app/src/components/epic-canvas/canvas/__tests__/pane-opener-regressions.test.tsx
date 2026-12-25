@@ -86,6 +86,7 @@ function makeChatItem(args: {
     openerChatRow: {
       kind,
       chatId,
+      taskId: null,
       appearance: null,
       ownerLabel,
       archived,

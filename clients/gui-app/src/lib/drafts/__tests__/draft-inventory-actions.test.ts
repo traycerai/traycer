@@ -98,6 +98,10 @@ import {
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  forgetDraftComputers,
+  registerPersonalDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
@@ -333,6 +337,7 @@ beforeEach(() => {
       email: "user-1@example.test",
     },
   });
+  registerPersonalDraftComputers("user-1", [HOST_ID, OTHER_HOST_ID]);
 });
 
 afterEach(() => {
@@ -351,6 +356,7 @@ afterEach(() => {
   useNewConversationModalStore.getState().resetForTests();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   window.localStorage.clear();
+  forgetDraftComputers();
 });
 
 describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)", () => {

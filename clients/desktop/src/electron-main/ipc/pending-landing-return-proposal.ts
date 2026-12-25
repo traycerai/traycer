@@ -21,7 +21,7 @@ export function pendingLandingReturnProposal(
   if (
     !Number.isFinite(now) ||
     !pendingLandingIntroAdmitted(record.raw.intro, record.accountId) ||
-    pendingLandingRunExpectation(record.settings) === null
+    pendingLandingRunExpectation(record.raw) === null
   )
     return null;
   const content = parseJsonValue(record.content);

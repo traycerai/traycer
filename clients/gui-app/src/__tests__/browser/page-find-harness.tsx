@@ -21,6 +21,7 @@ import type {
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { TileFindOwnerBridge } from "@/components/epic-canvas/tile-find/tile-find-owner-bridge";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useTileFindStore } from "@/stores/tile-find";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
@@ -175,6 +176,15 @@ export function mountFindFixture(
     { sandboxArtifacts: artifactBridge },
   );
 
+  /**
+   * Marks the page while a tile is Find's target. The find key does nothing
+   * before then, and is not kept for later.
+   */
+  function FindTargetMark(): ReactNode {
+    const hasTarget = useTileFindStore((state) => state.activeOwner !== null);
+    return hasTarget ? <span data-find-target="" /> : null;
+  }
+
   function Fixture(): ReactNode {
     const router = useRouter();
     const [manifest, setManifest] = useState<FixtureManifest | null>(null);
@@ -187,6 +197,7 @@ export function mountFindFixture(
     return (
       <KeybindingProvider router={router as never}>
         <TileFindOwnerBridge />
+        <FindTargetMark />
         <button type="button" id="outside">
           Outside the tile
         </button>

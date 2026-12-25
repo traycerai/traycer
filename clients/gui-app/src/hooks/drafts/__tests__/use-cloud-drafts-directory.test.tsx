@@ -93,7 +93,12 @@ describe("useCloudDraftsDirectory snapshot fence", () => {
     const fixture = createFixture();
 
     const view = renderHook(
-      () => useCloudDraftsDirectory(fixture.client, mockLocalHostEntry.hostId),
+      () =>
+        useCloudDraftsDirectory(
+          fixture.client,
+          mockLocalHostEntry.hostId,
+          mockLocalHostEntry.hostId,
+        ),
       { wrapper: fixture.Wrapper },
     );
 

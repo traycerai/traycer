@@ -260,7 +260,12 @@ describe("a task draft the host replaces with another line while its composer sh
     expect(readStagedSandbox(SURFACE)?.clientRequestId).toBe("key-1");
 
     act(() => {
-      applyNewChatHostDocument(newLineDocument("draft-other-line"));
+      applyNewChatHostDocument({
+        ...newLineDocument("draft-other-line"),
+        supersedes:
+          useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+            ?.draftId ?? null,
+      });
     });
 
     expect(returnedOnDraft()).toBeUndefined();

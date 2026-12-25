@@ -349,9 +349,13 @@ export class BrowserViewEntryFactory {
             case "touchEnd":
               if (!isFromDebugger(input)) releasePress("touch");
               break;
-            // `touchScrollStarted` can stay away in a pinch.
+            // `touchScrollStarted` can stay away in a pinch, but this one also
+            // comes for a scroll that a style then refuses.
             case "gestureScrollBegin":
               entry.debugSession?.notifyTouchScrollStarted();
+              break;
+            case "touchScrollStarted":
+              entry.debugSession?.notifyTouchScrollStepped();
               break;
             case "touchCancel":
               if (pressed === "touch") cancelPress();

@@ -10,8 +10,8 @@ import {
   parseCanvasElement,
   parseCanvasPageActivity,
   parseCanvasPageError,
-  parseCanvasPoint,
   parseCanvasRelativeLink,
+  parseCanvasScroll,
   parseCanvasTextSelection,
   type CanvasBox,
   type CanvasElement,
@@ -19,7 +19,7 @@ import {
   type CanvasMode,
   type CanvasPageActivity,
   type CanvasPageError,
-  type CanvasPoint,
+  type CanvasScroll,
   type CanvasTextSelection,
 } from "./canvas-bridge";
 import type { ResolvedTheme } from "@/lib/theme-applier";
@@ -800,16 +800,19 @@ export class SandboxBridgeHost {
     );
   }
 
-  /** How far the page itself is scrolled, `null` when it does not answer. */
-  scrollPosition(): Promise<CanvasPoint | null> {
+  /**
+   * How far the page and the lists inside it are scrolled, `null` when it does
+   * not answer.
+   */
+  scrollPosition(): Promise<CanvasScroll | null> {
     return this.canvasRequestWithin(
       "scroll-position",
       {},
       SCROLL_POSITION_TIMEOUT_MS,
-    ).then(parseCanvasPoint);
+    ).then(parseCanvasScroll);
   }
 
-  scrollTo(position: CanvasPoint): Promise<boolean> {
+  scrollTo(position: CanvasScroll): Promise<boolean> {
     return this.canvasRequest("scroll-to", position).then(
       (result) => result !== null,
     );

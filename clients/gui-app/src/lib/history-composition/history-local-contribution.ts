@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ViewReplicaAddress } from "@traycer-clients/shared/view-replica/identity";
 import {
@@ -102,6 +103,13 @@ function scopeKey(
   return JSON.stringify([accountId, hostId, filters]);
 }
 
+function isEqualDeep(
+  held: HistoryHostContribution,
+  next: HistoryHostContribution,
+): boolean {
+  return replaceEqualDeep(held, next) === held;
+}
+
 function notify(): void {
   for (const listener of [...listeners]) listener();
 }
@@ -155,7 +163,14 @@ export function noteHistoryContribution(
   const key = scopeKey(accountId, hostId, filters);
   const held = settled.get(key);
   if (held !== undefined && readStartedAt <= held.readStartedAt) return false;
-  settled.set(key, { contribution, readStartedAt });
+  settled.set(key, {
+    // An equal answer keeps its identity, so it wakes no list.
+    contribution:
+      held !== undefined && isEqualDeep(held.contribution, contribution)
+        ? held.contribution
+        : contribution,
+    readStartedAt,
+  });
   holds.delete(key);
   notify();
   return true;
@@ -199,6 +214,15 @@ export function historyContribution(
 ): HistoryHostContributionState | undefined {
   const key = scopeKey(accountId, hostId, filters);
   return holds.has(key) ? PENDING : settled.get(key)?.contribution;
+}
+
+/** What the computer last contributed, whatever is being read since. */
+export function lastHistoryContribution(
+  accountId: string,
+  hostId: string,
+  filters: TaskFilters | null,
+): HistoryHostContribution | undefined {
+  return settled.get(scopeKey(accountId, hostId, filters))?.contribution;
 }
 
 /** The answer to hand to another window; `null` while there is none to give. */

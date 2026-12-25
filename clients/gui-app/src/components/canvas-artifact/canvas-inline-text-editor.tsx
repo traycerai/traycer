@@ -65,6 +65,8 @@ export function CanvasInlineTextEditor(props: {
   // the file may hold the text that was sent.
   const reversal = useRef<CanvasRetypeChange | null>(null);
   const cancelled = useRef(false);
+  // Set once Escape has asked about the text as it is now.
+  const asked = useRef(false);
   const active = useRef(true);
   const isActive = (): boolean => active.current && !cancelled.current;
   // Only a still-mounted field can hold a newer draft than the one being
@@ -168,10 +170,17 @@ export function CanvasInlineTextEditor(props: {
       inputRef={input}
       onChange={(value) => {
         if (sent.current) return;
+        asked.current = false;
         draft.change(value);
         props.onKeep();
       }}
       onBlur={() => {
+        // The question takes the keyboard from the whole page, before or after
+        // its answer. The field stays the page's focused element then, and the
+        // person has not left it.
+        const field = input.current;
+        if (asked.current && field?.ownerDocument.activeElement === field)
+          return;
         void commit();
       }}
       onKeyDown={(event) => {
@@ -180,6 +189,18 @@ export function CanvasInlineTextEditor(props: {
           event.preventDefault();
           // Too late to take back, and a refusal must still be seen.
           if (sent.current && !saved) return;
+          // A text that could not be saved is nowhere but in this field.
+          if (
+            !saved &&
+            (props.detached || action.message !== null) &&
+            draft.value !== props.target.text
+          ) {
+            asked.current = true;
+            if (
+              !window.confirm("Discard this text? Unsaved text will be lost.")
+            )
+              return;
+          }
           cancelled.current = true;
           props.onClose();
         }

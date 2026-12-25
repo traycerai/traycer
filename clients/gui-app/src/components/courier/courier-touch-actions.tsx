@@ -174,13 +174,17 @@ export function CourierTouchLayer(props: {
         pressedAt !== null && event.timeStamp - pressedAt > LONG_PRESS_MS;
       pressedAt = null;
       if (!(target instanceof Element) || held) return;
+      // While an open waits for the keyboard the chat is moving, and a second
+      // tap lands on whatever has come under the finger: the message tapped
+      // first keeps its open.
+      if (cancelOpen !== null) return;
       if (target.closest(INTERACTIVE) !== null) return;
       const box = target.closest(BUBBLE_BOX);
-      const key = box === null ? null : selection.keyOf(box);
+      if (box === null) return;
+      const key = selection.keyOf(box);
       if (key === null) return;
       const text = window.getSelection();
       if (text !== null && !text.isCollapsed) return;
-      cancelOpen?.();
       if (!pressed || !keyboardAtPress || selection.selected() === key) {
         toggle(selection, key);
         return;
@@ -194,7 +198,7 @@ export function CourierTouchLayer(props: {
       const onFocusIn = (): void => {
         if (isTextEntryFocused()) cancelOpen?.();
       };
-      const stopSettling = afterKeyboardSettles(root, () => {
+      const stopSettling = afterKeyboardSettles(box, () => {
         cancelOpen?.();
         if (selection.drawn(key)) toggle(selection, key);
       });
@@ -237,7 +241,7 @@ export function CourierTouchLayer(props: {
   );
 }
 
-/** Frames the chat must hold still before the actions open on it. */
+/** Frames the message must hold still before its actions open on it. */
 const SETTLE_FRAMES = 3;
 
 /** The longest the actions wait for the keyboard to go. */
@@ -249,10 +253,12 @@ function keyboardUp(): boolean {
 }
 
 /**
- * Runs `run` once the keyboard has gone and the chat (`root`) has stopped
- * resizing for it, or after `SETTLE_CAP_MS` at most. Returns the cancel.
+ * Runs `run` once the keyboard has gone and `message` has come to rest where
+ * the chat has taken back its room, or after `SETTLE_CAP_MS` at most. Returns
+ * the cancel.
  */
-function afterKeyboardSettles(root: HTMLElement, run: () => void): () => void {
+function afterKeyboardSettles(message: Element, run: () => void): () => void {
+  const transcript = message.closest("[data-chat-transcript]");
   const started = performance.now();
   let last = "";
   let still = 0;
@@ -264,7 +270,10 @@ function afterKeyboardSettles(root: HTMLElement, run: () => void): () => void {
       viewport?.height,
       viewport?.offsetTop,
       readNativeKeyboardInsetPx(),
-      root.getBoundingClientRect().height,
+      message.getBoundingClientRect().top,
+      // A message cut off at the chat's foot can stand still while more of it
+      // comes into view.
+      transcript?.getBoundingClientRect().bottom,
     ].join("|");
     still = measure === last ? still + 1 : 0;
     last = measure;

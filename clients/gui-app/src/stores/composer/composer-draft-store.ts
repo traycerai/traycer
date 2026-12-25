@@ -107,6 +107,19 @@ import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budge
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { DraftIdIndex } from "@/lib/drafts/draft-id-index";
+import {
+  continuesDraftNumbering,
+  givesWayToDraft,
+  heldCloudRevision,
+  parseDraftNumbering,
+  parseSupersedesRevision,
+  renumberedDraftFields,
+  sameDraftNumbering,
+  unsavedDraftFields,
+  type DraftNumbering,
+  type DraftNumberingLine,
+  type DraftRenumbering,
+} from "@/lib/drafts/draft-numbering";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import {
   type CanvasAnnotationsByDraft,
@@ -183,6 +196,8 @@ export interface DraftState {
   readonly draftId: string | null;
   /** Last host revision we applied or upserted; 0 if never synced. */
   readonly hostRevision: number;
+  /** Who counts `hostRevision` ({@link DraftNumbering}). */
+  readonly numberedBy?: "cloud" | undefined;
   readonly lastTouchedAt: number;
   readonly generation: number;
   readonly syncedGeneration: number;
@@ -196,6 +211,8 @@ export interface DraftState {
    * row. Cleared on that ACK so no later write repeats it.
    */
   readonly supersedes: string | null;
+  /** The cloud's revision of `supersedes` that was copied, if known. */
+  readonly supersedesRevision?: number | undefined;
   readonly publication: DraftPublication | null;
   /**
    * Display snapshots for the drafts list, recorded by the mounted composer
@@ -1962,6 +1979,7 @@ function parsePersistedComposerDrafts(
       draftEditId:
         typeof value.draftEditId === "string" ? value.draftEditId : undefined,
       hostRevision,
+      ...parseDraftNumbering(value.numberedBy),
       lastTouchedAt: normalizedNonNegative(value.lastTouchedAt),
       generation: 1,
       // A cleared row owes no write. A saved, acknowledged row must take a
@@ -1971,6 +1989,7 @@ function parsePersistedComposerDrafts(
       ownerHostId: normalizedNullableId(value.ownerHostId),
       origin: normalizedOrigin(value.origin),
       supersedes: migratedNullableId(normalizedNullableId(value.supersedes)),
+      ...parseSupersedesRevision(value.supersedesRevision),
       publication: null,
       chatTitle: normalizedTitle(value.chatTitle),
       epicTitle: normalizedTitle(value.epicTitle),
@@ -2228,6 +2247,7 @@ function forkedDraft(
     ownerHostId: null,
     origin: null,
     supersedes: previousId,
+    supersedesRevision: heldCloudRevision(current),
     publication: null,
     generation: current.generation + 1,
   };
@@ -2510,23 +2530,42 @@ export function submittedDraftReceiptsForHost(
 }
 
 /** One host acknowledgement of a composer draft, as `rememberSynced` takes it. */
-interface ComposerDraftSync {
+interface ComposerDraftSync extends DraftNumberingLine {
   readonly confirmedOwn?: boolean;
   readonly draftId: string;
   readonly hostRevision: number;
   readonly collectedGeneration: number;
-  readonly ownerHostId: string | null;
 }
 
 export function composerDraftRememberSynced(
   draftId: string,
   hostRevision: number,
   collectedGeneration: number,
-  ownerHostId: string | null,
+  { ownerHostId, numberedBy }: DraftNumberingLine,
 ): void {
   composerDraftsRememberSynced(
-    [{ draftId, hostRevision, collectedGeneration, ownerHostId }],
+    [{ draftId, hostRevision, collectedGeneration, ownerHostId, numberedBy }],
     new Map(),
+  );
+}
+
+/** Puts the draft into a place's numbering, with this device's text kept. */
+export function renumberComposerDraft(
+  draftId: string,
+  renumbering: DraftRenumbering,
+): void {
+  const { drafts } = useComposerDraftStore.getState();
+  const key = rowKeyIndex.find(drafts, draftId);
+  const current = key === undefined ? undefined : drafts[key];
+  if (key === undefined || current === undefined) return;
+  withPhoneComposerWrite("host", () =>
+    useComposerDraftStore.setState({
+      drafts: withRowAt(drafts, key, {
+        ...current,
+        ...renumberedDraftFields(renumbering),
+        ...unsavedDraftFields(current, renumbering),
+      }),
+    }),
   );
 }
 
@@ -2578,6 +2617,7 @@ function draftsWithSync(
     collectedGeneration,
     ownerHostId,
     confirmedOwn,
+    numberedBy,
   }: ComposerDraftSync,
   installedAt: string | undefined,
 ): Partial<Record<string, DraftState>> {
@@ -2601,11 +2641,13 @@ function draftsWithSync(
   // line the ACK names; clamping is safe within it and only within it. A
   // different owner is a different numbering and replaces rather than
   // clamps, exactly as landing does, and a null on either side is
-  // "not known to be different" - which clamps, the safe half.
+  // "not known to be different" - which clamps, the safe half. So is the
+  // cloud's count against the computer's own.
   const sameLine =
-    ownerHostId === null ||
-    current.ownerHostId === null ||
-    current.ownerHostId === ownerHostId;
+    continuesDraftNumbering(current, { numberedBy }) &&
+    (ownerHostId === null ||
+      current.ownerHostId === null ||
+      current.ownerHostId === ownerHostId);
   return withRowAt(drafts, found, {
     ...current,
     origin: syncedOrigin(
@@ -2628,6 +2670,7 @@ function draftsWithSync(
     hostRevision: sameLine
       ? Math.max(current.hostRevision, hostRevision)
       : hostRevision,
+    numberedBy,
     // Record whose revision it is: this is the ONLY thing that ever
     // sets an owner on a draft that was published but never sent a
     // host document, and the fence is keyed on owner equality.
@@ -2847,7 +2890,7 @@ function replacesSelectedRevision(
  */
 function draftsWithHostDocument(
   drafts: Partial<Record<string, DraftState>>,
-  document: Extract<DraftDocument, { kind: "chat-composer" }>,
+  document: Extract<DraftDocument, { kind: "chat-composer" }> & DraftNumbering,
   source: ComposerSource,
 ): {
   readonly drafts: Partial<Record<string, DraftState>>;
@@ -2868,8 +2911,7 @@ function draftsWithHostDocument(
   const current = ensureDraft(drafts, key);
   if (
     current.draftId !== null &&
-    current.draftId !== document.draftId &&
-    document.supersedes !== current.draftId
+    !givesWayToDraft({ ...current, draftId: current.draftId }, document)
   ) {
     return null;
   }
@@ -2890,6 +2932,7 @@ function draftsWithHostDocument(
   if (
     current.draftId === document.draftId &&
     current.ownerHostId === document.ownerHostId &&
+    sameDraftNumbering(current, document) &&
     document.revision > 0 &&
     current.hostRevision > document.revision &&
     !replacesSelectedRevision(current, key, source)
@@ -2911,6 +2954,7 @@ function draftsWithHostDocument(
         ...current,
         draftId: document.draftId,
         hostRevision: document.revision,
+        numberedBy: document.numberedBy,
         ownerHostId: document.ownerHostId,
         origin: document.origin,
         publication: document.publication,
@@ -2926,6 +2970,7 @@ function draftsWithHostDocument(
       selection: document.portable.selection,
       draftId: document.draftId,
       hostRevision: document.revision,
+      numberedBy: document.numberedBy,
       lastTouchedAt: document.lastTouchedAt,
       resetEpoch: current.resetEpoch + 1,
       [COMPOSER_HOST_REFRESH_EPOCH]:

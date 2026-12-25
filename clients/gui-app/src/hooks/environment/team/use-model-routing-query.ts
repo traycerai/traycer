@@ -4,14 +4,18 @@ import {
   createDefaultFallbackPolicy,
   fallbackPolicySchema,
 } from "@traycer/protocol/host/fallback-policy";
-import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import type { ItemsPage } from "@/hooks/environment/use-environment-items-query";
 import {
+  configurationItemsQueryKey,
   useConfigurationItemsQuery,
   type ConfigurationItem,
 } from "./use-configuration-items-query";
 import { configurationProfileValueSchema } from "./configuration-item-values";
 
-const PAGE = "model-routing";
+const PAGE: ItemsPage = {
+  name: "model-routing",
+  kinds: ["fallback_policy", "managed_profile"],
+};
 
 const valueSchema = z.object({ document: fallbackPolicySchema });
 
@@ -20,12 +24,7 @@ export function configurationModelRoutingKey(
   environmentId: string,
   viewerId: string,
 ): QueryKey {
-  return environmentCloudQuery(
-    "environment.configuration.items",
-    { environmentId },
-    viewerId,
-    [PAGE],
-  ).queryKey;
+  return configurationItemsQueryKey(PAGE, environmentId, viewerId);
 }
 
 export function useConfigurationModelRoutingQuery() {

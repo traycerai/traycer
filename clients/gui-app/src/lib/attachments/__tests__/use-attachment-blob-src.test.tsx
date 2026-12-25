@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  IMAGE_UNAVAILABLE_GRACE_MS,
   resetArtifactAttachmentHostSupport,
   resetEpicImageFetcherIdentity,
   useAttachmentBlobSrc,
@@ -17,11 +18,9 @@ import {
   ArtifactAttachmentScopeContext,
   type ArtifactAttachmentReadClient,
 } from "@/lib/attachments/artifact-attachment-scope-context";
+import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
-import {
-  IMAGE_FETCH_RETRY_BASE_MS,
-  IMAGE_UNAVAILABLE_GRACE_MS,
-} from "@/lib/attachments/use-image-blob-url";
+import { IMAGE_FETCH_RETRY_BASE_MS } from "@/lib/attachments/use-image-blob-url";
 import { ARTIFACT_OBJECT_DOWNLOADING_POLL_LANE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -31,6 +30,14 @@ import {
   scopeWith,
   wrapperFor,
 } from "./artifact-attachment-fixtures";
+
+const UNREACHABLE = new HostTransportFailureError({
+  code: "RPC_ERROR",
+  message: "The computer is offline.",
+  requestId: "request-1",
+  method: "epic.fetchArtifactAttachment",
+  fatalDetails: null,
+});
 
 const mocks = vi.hoisted(() => ({
   hasOpenEpic: true,
@@ -189,6 +196,50 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
     },
   );
 
+  it.each<[string, () => Promise<never>]>([
+    ["runs", () => new Promise(() => undefined)],
+    ["can't reach the host", () => Promise.reject(UNREACHABLE)],
+  ])("reads as loading for as long as the read %s", async (_name, answer) => {
+    const { result } = renderArtifactImage("6".repeat(64), answer);
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+    expect(result.current).toEqual({ status: "loading", src: null });
+  });
+
+  it("shows the image by itself once the host can be reached again", async () => {
+    const request = vi
+      .fn<ArtifactAttachmentReadClient["requestWithSignal"]>()
+      .mockRejectedValue(UNREACHABLE);
+    const { result } = renderArtifactImage("7".repeat(64), request);
+    await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
+    request.mockResolvedValue(FOUND_ANSWER);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(result.current.status).toBe("ready");
+  });
+
+  it("says that the computer is offline until that computer answers", async () => {
+    const message =
+      "The computer is offline. This image loads when it's back online.";
+    const request = vi
+      .fn<ArtifactAttachmentReadClient["requestWithSignal"]>()
+      .mockRejectedValue(UNREACHABLE);
+    const { result } = renderHook(
+      () => useAttachmentBlobSrc("8".repeat(64), "image/png", null),
+      {
+        wrapper: wrapperFor({ ...scopeWith(request), imageWaitsFor: message }),
+      },
+    );
+    expect(result.current).toEqual({
+      status: "computer-offline",
+      src: null,
+      message,
+    });
+    request.mockResolvedValue(MISSING_ANSWER);
+    await act(() =>
+      vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS + 1_000),
+    );
+    expect(result.current).toEqual({ status: "unavailable", src: null });
+  });
+
   it("gives a later mount its grace window once the download is over", async () => {
     const hash = "b".repeat(64);
     const downloadsThenFinds = vi
@@ -201,16 +252,16 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
     first.unmount();
     imageBlobCache.clear();
 
-    const neverAnswers = vi.fn<
-      ArtifactAttachmentReadClient["requestWithSignal"]
-    >(() => new Promise(() => undefined));
-    const second = renderArtifactImage(hash, neverAnswers);
+    const missing = vi
+      .fn<ArtifactAttachmentReadClient["requestWithSignal"]>()
+      .mockResolvedValue(MISSING_ANSWER);
+    const second = renderArtifactImage(hash, missing);
     await act(() =>
-      vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS + 1_000),
+      vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS - 1_000),
     );
+    expect(second.result.current.status).toBe("loading");
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
 
-    // Asked, so neither the blob cache nor the stored bytes answered for it.
-    expect(neverAnswers).toHaveBeenCalledTimes(1);
     expect(second.result.current).toEqual({
       status: "unavailable",
       src: null,
@@ -395,13 +446,10 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
   it("gives an image a new grace window when a view returns to it", async () => {
     const left = "7".repeat(64);
     const visited = "8".repeat(64);
-    let returned = false;
     const requestWithSignal: ArtifactAttachmentReadClient["requestWithSignal"] =
       (_method, params) => {
         if (params.hash === visited) return Promise.resolve(FOUND_ANSWER);
-        return returned
-          ? new Promise(() => undefined)
-          : Promise.resolve(MISSING_ANSWER);
+        return Promise.resolve(MISSING_ANSWER);
       };
     const { result, rerender } = renderHook(
       ({ hash }: { hash: string }) =>
@@ -421,7 +469,6 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
 
     // Back well inside the visited image's window, so nothing replaced the
     // record the first image left.
-    returned = true;
     rerender({ hash: left });
     expect(result.current).toEqual({ status: "loading", src: null });
     await act(() =>

@@ -76,6 +76,8 @@ export async function takeReturnedDraft(message: {
   readonly parentId: string | null;
   readonly placement: ExplicitTilePlacement | null;
   readonly settings: ChatRunSettings;
+  /** As `PendingSandboxSend.accountFollowsDefault`. */
+  readonly accountFollowsDefault?: true;
   /** When it was sent: a sandbox picked in the box since then stays. */
   readonly createdAt: number;
 }): Promise<ReturnedDraftMove> {
@@ -90,9 +92,10 @@ export async function takeReturnedDraft(message: {
     return "occupied";
   // It can have been opened during the wait for the Start-page draft.
   closeEmptyNewBotBox(epicId, message.userId);
+  const own = newChatDraft(epicId);
   if (!giveBackToNewChat(epicId, draft.content, undefined)) return "occupied";
   const modal = useNewConversationModalStore.getState();
-  addMessageChoices(message, draft.returnedSandbox);
+  addMessageChoices(message, draft.returnedSandbox, own);
   recordNewChatAuthoredEdit(epicId);
   const placed = newChatDraft(epicId);
   const source =

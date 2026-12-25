@@ -77,13 +77,27 @@ it("keeps a folder added after the Send and brings the message, settings and san
   });
 });
 
-it("leaves the returned sandbox out once another host was picked after the Send", async () => {
+it.each([
+  {
+    dropped: false,
+    outcome:
+      "leaves the returned sandbox out once another host was picked after the Send",
+  },
+  {
+    dropped: true,
+    outcome: "keeps the returned sandbox once an empty box's pick was dropped",
+  },
+])("$outcome", async ({ dropped }) => {
   const o = await openBoxSend();
-  const { supersedeReturnedSandbox } =
+  const { forgetPlacementPick, supersedeReturnedSandbox } =
     await import("@/lib/sandboxes/returned-sandbox");
+  const { dropEmptyNewBotPick } = await import("@/lib/composer/new-bot-pick");
   const { newConversationSurfaceKey } =
     await import("@/stores/host/surface-host-selection-store");
-  supersedeReturnedSandbox(newConversationSurfaceKey(address.epicId));
+  const surfaceKey = newConversationSurfaceKey(address.epicId);
+  cleanup.push(() => forgetPlacementPick(surfaceKey));
+  supersedeReturnedSandbox(surfaceKey);
+  if (dropped) dropEmptyNewBotPick(address.epicId);
 
   stopOntoSandbox(o);
   await mainCopyArrives(o);
@@ -93,7 +107,8 @@ it("leaves the returned sandbox out once another host was picked after the Send"
     content: MESSAGE_CONTENT,
     settings: PICKED_SETTINGS,
   });
-  expect(box?.returnedSandbox ?? null).toBeNull();
+  if (dropped) expect(box?.returnedSandbox).toMatchObject(SANDBOX);
+  else expect(box?.returnedSandbox ?? null).toBeNull();
 });
 
 it("keeps what the person types before main's copy arrives, after the message", async () => {

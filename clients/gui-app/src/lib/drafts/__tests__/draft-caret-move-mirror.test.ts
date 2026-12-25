@@ -536,23 +536,22 @@ function markStoreContentSynced(store: MirroredStore): void {
   const hostRevision = local.hostRevision ?? ROW.revision;
   switch (store.document.kind) {
     case "landing":
-      landingDraftRememberSynced(
-        DRAFT_ID,
-        hostRevision,
-        local.generation,
-        HOST_ID,
-      );
+      landingDraftRememberSynced(DRAFT_ID, hostRevision, local.generation, {
+        ownerHostId: HOST_ID,
+      });
       return;
     case "chat-composer":
-      composerDraftRememberSynced(
+      composerDraftRememberSynced(DRAFT_ID, hostRevision, local.generation, {
+        ownerHostId: HOST_ID,
+      });
+      return;
+    case "new-chat":
+      newChatDraftRememberSynced(
         DRAFT_ID,
         hostRevision,
         local.generation,
-        HOST_ID,
+        undefined,
       );
-      return;
-    case "new-chat":
-      newChatDraftRememberSynced(DRAFT_ID, hostRevision, local.generation);
       return;
     default:
       throw new Error("expected a mirrored composer draft");

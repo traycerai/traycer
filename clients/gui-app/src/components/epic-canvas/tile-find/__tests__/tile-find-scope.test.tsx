@@ -5,9 +5,9 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { useCallback, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { useRegisterTileFindOpener } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { useSilenceTileFind } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { openActiveTileFind } from "@/lib/commands/tile-find";
@@ -25,27 +25,22 @@ function makeBlankNode(instanceId: string): BlankTileRef {
   };
 }
 
-/** Tile content that can answer Find itself, showing what each ask handed it. */
-function AnsweringContent(props: { readonly answers: boolean }): ReactNode {
-  const [asks, setAsks] = useState<ReadonlyArray<string>>([]);
-  const open = useCallback(
-    (typedWords: string) => setAsks((before) => [...before, typedWords]),
-    [],
-  );
-  useRegisterTileFindOpener(props.answers ? open : null);
-  return <output aria-label="Asked to find">{JSON.stringify(asks)}</output>;
+/** Tile content with nothing to search while `silent`, as a canvas overview has. */
+function SilencingContent(props: { readonly silent: boolean }): ReactNode {
+  useSilenceTileFind(props.silent);
+  return null;
 }
 
-function answeringTile(answers: boolean): ReactNode {
+function silencingTile(silent: boolean): ReactNode {
   return (
     <TileFindScope
-      node={makeBlankNode("answering-tile")}
+      node={makeBlankNode("silencing-tile")}
       viewTabId="view-1"
       tileId="pane-1"
       epicId="epic-1"
       isActive
     >
-      <AnsweringContent answers={answers} />
+      <SilencingContent silent={silent} />
     </TileFindScope>
   );
 }
@@ -54,11 +49,6 @@ function pressFind(): void {
   act(() => {
     openActiveTileFind();
   });
-}
-
-/** The words handed over at each ask so far, as JSON. */
-function asks(): string | null {
-  return screen.getByRole("status", { name: "Asked to find" }).textContent;
 }
 
 function appBar(): HTMLInputElement | null {
@@ -138,37 +128,26 @@ describe("<TileFindScope />", () => {
     );
   });
 
-  it("lets the tile's content answer Find in place of the bar, until it stops answering", () => {
-    const view = render(answeringTile(true));
-    expect(asks()).toBe("[]");
-
+  it("does nothing at Find while the tile's content is silent", () => {
+    const view = render(silencingTile(true));
     pressFind();
-    expect(asks()).toBe('[""]');
     expect(appBar()).toBeNull();
 
-    view.rerender(answeringTile(false));
+    view.rerender(silencingTile(false));
+    expect(appBar()).toBeNull();
     pressFind();
     expect(appBar()).not.toBeNull();
-    expect(asks()).toBe('[""]');
   });
 
-  it("hands a bar that is already up, with its words, to content that starts answering Find, only once", () => {
-    const view = render(answeringTile(false));
+  it("closes a bar that is up when the content goes silent, and keeps its words", () => {
+    const view = render(silencingTile(false));
     pressFind();
-    typeInBar("typed early");
-
-    view.rerender(answeringTile(true));
-    expect(appBar()).toBeNull();
-    expect(asks()).toBe('["typed early"]');
-
-    // The words are the content's now, so the bar comes back without them.
-    view.rerender(answeringTile(false));
-    pressFind();
-    expect(appBar()?.value).toBe("");
-
-    // Closed by the reader, it still remembers what was typed.
     typeInBar("kept");
-    fireEvent.click(screen.getByRole("button", { name: "Close find" }));
+
+    view.rerender(silencingTile(true));
+    expect(appBar()).toBeNull();
+
+    view.rerender(silencingTile(false));
     pressFind();
     expect(appBar()?.value).toBe("kept");
   });

@@ -2609,6 +2609,23 @@ export function useEpicArtifactBodySyncing(artifactId: string | null): boolean {
 }
 
 /**
+ * Whether `artifactId` holds words typed in this window that its server has not
+ * confirmed yet. `false` for a session that does not report it.
+ */
+export function useEpicArtifactBodyUnsaved(
+  artifactId: string,
+  heldSource: OpenEpicStoreHandle | undefined,
+): boolean {
+  const active = useOpenEpicHandle();
+  const handle = heldSource ?? active;
+  return useSyncExternalStore(
+    (listener) => handle.observeBodyDelivery?.(listener) ?? noopSubscribe,
+    () => handle.readBodyDelivery?.(artifactId).owed === true,
+    () => false,
+  );
+}
+
+/**
  * Whether the body plane has said ANYTHING about `artifactId` yet.
  *
  * ## Why this is not the same question as `useEpicArtifactBodyAvailability`

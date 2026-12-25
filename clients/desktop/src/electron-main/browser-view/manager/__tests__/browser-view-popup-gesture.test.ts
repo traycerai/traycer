@@ -39,6 +39,22 @@ describe("trackBrowserViewPopupGesture", () => {
     expect(gesture.consume()).toBe(false);
   });
 
+  it("does not count a character sent alone as a press", () => {
+    const opener = new FakeOpener();
+    const gesture = trackBrowserViewPopupGesture(opener, () => 1_000);
+    opener.gesture("char");
+    expect(gesture.consume()).toBe(false);
+  });
+
+  it("does not let a character open a second popup after the press was used", () => {
+    const opener = new FakeOpener();
+    const gesture = trackBrowserViewPopupGesture(opener, () => 1_000);
+    opener.gesture("rawKeyDown");
+    expect(gesture.consume()).toBe(true);
+    opener.gesture("char");
+    expect(gesture.consume()).toBe(false);
+  });
+
   it("peek reports a recent gesture without consuming it", () => {
     let now = 1_000;
     const opener = new FakeOpener();

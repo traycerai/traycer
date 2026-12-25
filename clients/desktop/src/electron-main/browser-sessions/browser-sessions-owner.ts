@@ -1428,6 +1428,7 @@ class BrowserSessionsStream {
           this.remoteDesktopAcceptance.accepted),
       tabs: this.deps.tabs,
       connectionId: () => this.connectionId,
+      sendsFingerPairs: () => this.client?.sendsFingerPairs() ?? false,
       forgetLedgerAcked: () =>
         this.connectionId === null
           ? 0

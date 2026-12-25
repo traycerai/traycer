@@ -1,3 +1,4 @@
+import { PluginKey } from "@tiptap/pm/state";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -26,7 +27,7 @@ function openedMentionRender() {
     kind: "mention",
     slashTrigger: null,
     slashScopeForProps: null,
-    suggestionPluginKey: null,
+    suggestionPluginKey: new PluginKey("test-mention"),
   })();
   pickerStore.getState().openPicker({
     sessionId: 1,

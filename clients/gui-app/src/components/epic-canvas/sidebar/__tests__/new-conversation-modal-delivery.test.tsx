@@ -19,9 +19,15 @@ import {
   UndeliveredSendsTestMain,
 } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import { openModalWindow } from "./new-conversation-modal-desktop-window";
-// The first load of this module's graph can outlast a case's time limit on a
+// The first load of these modules' graphs can outlast a case's time limit on a
 // busy machine. Loaded here, it counts against no case.
 import "@/lib/epics/held-landing-sends";
+import "../new-conversation-modal";
+
+// Keep the query policy's symbol identity through the two renderer imports.
+vi.mock("@/lib/query/condition-poll-episode-coordinator", (importOriginal) =>
+  importOriginal(),
+);
 
 const USER = "user-1";
 const EPIC = "epic-1";
@@ -153,6 +159,10 @@ it("keeps a refused modal Send, then retires its owning host's draft on delivery
     (dispose) => cleanup.push(dispose),
   );
   const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+  const { registerPersonalDraftComputers, forgetDraftComputers } =
+    await import("@/lib/drafts/__tests__/draft-computers");
+  registerPersonalDraftComputers(USER, [OWNER]);
+  cleanup.push(forgetDraftComputers);
   expect(modal.draftText()).toBe("send this once");
   await main.flush();
   const record = join(main.directory, "new-conversation-drafts.json");

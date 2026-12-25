@@ -4,6 +4,7 @@ import type { ClaimedBody } from "@/lib/persist/held-body-journal";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
   BodyEdit,
+  FirstServer,
   ReleaseRig,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import type { RecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
@@ -35,6 +36,7 @@ export const line = (...words: readonly string[]): readonly string[] => [
 
 export interface WorldOptions {
   readonly startsOnPool?: true;
+  readonly staysOnComputer?: true;
   /** The servers serve other documents than those of the run before. */
   readonly afterRestart?: true;
   readonly name: string;
@@ -49,6 +51,11 @@ export interface WorldOptions {
   readonly sessionRecords?: ReadonlyMap<string, Y.Snapshot>;
   /** Gets the delivery of each answer about that, which is otherwise made at once. */
   readonly deliverSessionRecords?: (deliver: () => void) => void;
+  readonly minors?: { readonly pool: number; readonly computer: number };
+  readonly unreadRecords?: {
+    readonly askAgain: boolean;
+    readonly of: "all";
+  };
   readonly typeOnceShown?: BodyEdit;
   /** What the mounted editor's hand-off answers to `drain`; true when absent. */
   readonly editorDrain?: () => boolean;
@@ -56,6 +63,8 @@ export interface WorldOptions {
   readonly onEditorHandoff?: (editor: RecordingBodyEditorHandoff) => void;
   /** The computer's body is not served until this settles: its first install waits. */
   readonly seedGate?: Promise<void>;
+  /** Gets the first server before its document is served. */
+  readonly beforeFirstDocument?: (server: FirstServer) => void;
   /** The rig reports the runtime workers' fatals. */
   readonly tapWorkerFatals?: true;
   /** Observes the real journal read promise for this task. */
@@ -89,6 +98,8 @@ export interface World {
   readonly closeTab: () => void;
   /** The controller's Retry for the task, in this world. */
   readonly retryTask: () => void;
+  /** The device copy has written, or deleted, all it was told to so far. */
+  readonly journalSettles: () => Promise<void>;
   readonly bindAccount: (accountId: string | null) => void;
   readonly Bridge: BridgeModule["EpicSessionLifecycleBridge"];
   readonly authStore: AuthModule["useAuthStore"];
@@ -108,9 +119,9 @@ export async function startWorld(options: WorldOptions): Promise<World> {
   const controllerModule =
     await import("@/lib/registries/epic-session-controller");
   const preferencesModule = await import("@/lib/persist/preference-storage");
+  const journalModule = await import("@/lib/persist/held-body-journal");
   if (options.observeHeldBodyTake !== undefined) {
     const observeHeldBodyTake = options.observeHeldBodyTake;
-    const journalModule = await import("@/lib/persist/held-body-journal");
     const take = journalModule.heldBodyJournal.take.bind(
       journalModule.heldBodyJournal,
     );
@@ -129,8 +140,11 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       ...(options.companionParagraphs === undefined
         ? {}
         : { companionParagraphs: options.companionParagraphs }),
-      minors: MINORS,
-      staysOnComputer: false,
+      minors: options.minors ?? MINORS,
+      staysOnComputer: options.staysOnComputer === true,
+      ...(options.unreadRecords === undefined
+        ? {}
+        : { unreadRecords: options.unreadRecords }),
       ...(options.startsOnPool === true ? { startsOnPool: true } : {}),
       ...(options.afterRestart === true ? { afterRestart: true } : {}),
       userId: options.userId,
@@ -151,6 +165,9 @@ export async function startWorld(options: WorldOptions): Promise<World> {
         ? {}
         : { onEditorHandoff: options.onEditorHandoff }),
       ...(options.seedGate === undefined ? {} : { seedGate: options.seedGate }),
+      ...(options.beforeFirstDocument === undefined
+        ? {}
+        : { beforeFirstDocument: options.beforeFirstDocument }),
       ...(options.tapWorkerFatals === undefined
         ? {}
         : { tapWorkerFatals: options.tapWorkerFatals }),
@@ -175,6 +192,7 @@ export async function startWorld(options: WorldOptions): Promise<World> {
       registryModule.__getOpenEpicRegistryForTests().peek(epicId),
     retryTask: () =>
       controllerModule.getEpicSessionController().retry(`epic-${options.name}`),
+    journalSettles: () => journalModule.heldBodyJournal.flush(),
     closeTab: () => tabsModule.closeTestEpicTab(`tab-${options.name}`),
     bindAccount: (accountId) =>
       preferencesModule.bindAccountPreferences(

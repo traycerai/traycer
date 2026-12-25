@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture } from "./support/fixtures.ts";
 import { notificationSeedRows } from "./support/notification-seed-rows.ts";
+import { swipeHorizontally } from "./support/touch.ts";
 
 /**
  * The sidebar on touch screens: open or hidden, never a strip of icons, with
@@ -13,6 +14,7 @@ const IPAD_PORTRAIT = { width: 820, height: 1180 };
 const PHONE_LANDSCAPE = { width: 844, height: 402 };
 const PHONE_PORTRAIT = { width: 402, height: 844 };
 const DUO_LANDSCAPE = { width: 952, height: 669 };
+const DUO_CLOSED = { width: 466, height: 669 };
 
 const drawer = (page: Page) => page.getByTestId("mobile-nav-drawer");
 const strip = (page: Page) => page.getByTestId("side-tab-strip");
@@ -178,6 +180,17 @@ test("the open Duo keeps the bell on its rail, and the sidebar's button in place
   await page.setViewportSize({ width: 669, height: 952 });
   await expect(rail).toHaveCount(0);
   expectTogether(await places(page, SIDEBAR_PAIR));
+});
+
+test("the closed Duo has no menu button, and a swipe from the edge opens the menu", async ({
+  page,
+}) => {
+  await open(page, "duo", DUO_CLOSED);
+  const header = page.getByTestId("app-header");
+  await expect(header.getByTestId("mobile-notifications-button")).toBeVisible();
+  await expect(page.getByTestId("mobile-nav-trigger")).toHaveCount(0);
+  await swipeHorizontally(page, 8, 200, 400);
+  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
 });
 
 test("the hidden sidebar's bell opens the center under itself", async ({

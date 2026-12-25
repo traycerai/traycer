@@ -144,6 +144,7 @@ function draw(body: ReactNode, isBotConversation: boolean): void {
                 hostId: "host-a",
                 servingHostId: "host-a",
                 computerOutOfReach: false,
+                imageWaitsFor: null,
                 hostVersion: null,
                 client: null,
               }}

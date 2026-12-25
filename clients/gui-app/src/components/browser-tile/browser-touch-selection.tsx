@@ -166,7 +166,7 @@ export function BrowserTouchLayer(props: {
   const { selection, drag } = gestures;
   const pageMenu = pageMenuOf(gestures.menu);
   const bar =
-    pageMenu !== null || held.active || hidden
+    pageMenu !== null || held.active || gestures.heldText || hidden
       ? null
       : barOf(gestures, props.fieldCaret);
   return (

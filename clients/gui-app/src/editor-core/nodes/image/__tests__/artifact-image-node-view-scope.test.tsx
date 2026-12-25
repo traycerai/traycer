@@ -48,6 +48,7 @@ const SCOPE: ArtifactAttachmentScopeValue = {
   artifactId: "artifact-1",
   hostId: "host-1",
   hostVersion: "1.2.3",
+  imageWaitsFor: null,
   client: null,
 };
 
@@ -98,7 +99,7 @@ describe("ArtifactImageNodeView - attachment scope", () => {
       </QueryClientProvider>,
     );
 
-    await screen.findByText(/image is unavailable/i);
+    await screen.findByText("Image unavailable");
 
     // Not "was called" - what it SAW. A node view rendered outside the
     // provider's tree would still run and still be recorded, holding `null`.
@@ -117,7 +118,7 @@ describe("ArtifactImageNodeView - attachment scope", () => {
       </QueryClientProvider>,
     );
 
-    await screen.findByText(/image is unavailable/i);
+    await screen.findByText("Image unavailable");
 
     // The control: this is what a BROKEN propagation would look like above, so
     // the pin can only pass by the two states genuinely differing.

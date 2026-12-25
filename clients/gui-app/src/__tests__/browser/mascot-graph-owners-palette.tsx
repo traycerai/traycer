@@ -650,7 +650,7 @@ function botItem(
     actionId: null,
     run: () => undefined,
     subpage: null,
-    botMark: { chatId, appearance },
+    botMark: { taskId: EPIC_ID, chatId, appearance },
   };
 }
 

@@ -3906,26 +3906,24 @@ describe("execute()'s complete() closure - fault points around the terminal writ
     if (onDisk.kind === "valid") expect(onDisk.value.phase).toBe("verifying");
   });
 
-  /**
-   * The C/R collision, as a genuine fixture: the install record names catalog
-   * version V but stamps a DIFFERENT `runtimeVersion`, and a healthy host
-   * reports V. Every version string the completion gate compares reads equal
-   * to the target - which is exactly why this fixture exists.
-   */
-  async function seedGenuineCollisionProofAt(
+  /** A healthy host at `runningVersion`, over a record of another install. */
+  async function seedGenuineProofOverInstall(
     hostHomeDir: string,
-    version: string,
-    runtimeVersion: string,
+    runningVersion: string,
+    installed: {
+      readonly version: string;
+      readonly runtimeVersion: string | null;
+    },
   ): Promise<void> {
-    await seedGenuineVerifiedProofAt(hostHomeDir, version);
+    await seedGenuineVerifiedProofAt(hostHomeDir, runningVersion);
     await writeHostInstallRecord("production", {
       installId: "install-1",
-      version,
-      runtimeVersion,
+      version: installed.version,
+      runtimeVersion: installed.runtimeVersion,
       platform: "linux",
       arch: "x64",
       installedAt: "2026-01-01T00:00:00.000Z",
-      source: { kind: "registry", value: version },
+      source: { kind: "registry", value: installed.version },
       archiveSha256: "a".repeat(64),
       executableSha256: createHash("sha256")
         .update("binary-bytes")
@@ -3937,6 +3935,44 @@ describe("execute()'s complete() closure - fault points around the terminal writ
     });
   }
 
+  it.each([
+    { wrong: "installed", installed: "9.9.9", running: "1.2.3" },
+    { wrong: "running", installed: "1.2.3", running: "9.9.9" },
+  ])(
+    "answers host-not-verified (never writes) when only the $wrong version is wrong",
+    async ({ installed, running }) => {
+      const hostHomeDir = await freshHome();
+      await seedGenuineProofOverInstall(hostHomeDir, running, {
+        version: installed,
+        runtimeVersion: null,
+      });
+
+      const outcome = await runToVerifyingThenComplete(
+        hostHomeDir,
+        "complete-one-wrong-version",
+        NO_UPDATE_EXECUTOR_FAULTS,
+        "1.2.3",
+      );
+
+      expect(outcome).toMatchObject({
+        kind: "executed",
+        result: {
+          kind: "host-not-verified",
+          observation: {
+            evidence: {
+              installed: { kind: "verified", version: installed },
+              running: { kind: "verified", version: running },
+            },
+          },
+        },
+      });
+      expect(await readUpdateAttemptRecord(hostHomeDir)).toMatchObject({
+        kind: "valid",
+        value: { phase: "verifying" },
+      });
+    },
+  );
+
   it("a `foreign` running leg never completes: the C/R collision is answered host-not-verified (never writes), even though the host reports the exact target version", async () => {
     const hostHomeDir = await freshHome();
     // The installed leg genuinely verifies 1.2.3 and the live host genuinely
@@ -3944,11 +3980,10 @@ describe("execute()'s complete() closure - fault points around the terminal writ
     // The install record names a different runtime stamp, so the process is
     // NOT running the archive this record vouches for: `foreign`, which no
     // equality in the completion gate accepts.
-    await seedGenuineCollisionProofAt(
-      hostHomeDir,
-      "1.2.3",
-      "staging.1700000000.abc123",
-    );
+    await seedGenuineProofOverInstall(hostHomeDir, "1.2.3", {
+      version: "1.2.3",
+      runtimeVersion: "staging.1700000000.abc123",
+    });
 
     const outcome = await runToVerifyingThenComplete(
       hostHomeDir,

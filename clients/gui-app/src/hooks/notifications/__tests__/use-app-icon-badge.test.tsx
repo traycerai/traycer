@@ -92,6 +92,8 @@ vi.mock("@/hooks/home/use-history-query", () => ({
     error: null,
     refetch: () => Promise.resolve(),
     refetchTasks: () => Promise.resolve(),
+    refetchOnScreen: () => Promise.resolve(),
+    pageIdentity: "badge-page",
     fetchNextPage: () => undefined,
     hasNextPage: false,
     isFetchingNextPage: false,

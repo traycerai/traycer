@@ -8,11 +8,15 @@ import { ownValue } from "@/lib/own-value";
 const PAGE_ITEM_KINDS: Readonly<
   Partial<Record<SettingsSectionId, ReadonlySet<string>>>
 > = {
-  providers: new Set(["managed_profile", "env_override", "pack_policy"]),
+  providers: new Set([
+    "managed_profile",
+    "env_override",
+    "pack_policy",
+    "mcp_server",
+  ]),
   fallback: new Set(["fallback_policy"]),
   shell: new Set(["variable", "shell"]),
   agents: new Set(["agent_selection_guide"]),
-  "mcp-servers": new Set(["mcp_server"]),
   "machine-setup": new Set(["setup_script"]),
 };
 

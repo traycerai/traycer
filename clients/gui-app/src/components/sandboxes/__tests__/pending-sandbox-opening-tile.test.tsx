@@ -33,7 +33,12 @@ import {
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
+  resetLandingDraftsForTests,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
   clearOpeningSends,
+  holdOpeningText,
   recordOpeningSend,
 } from "@/stores/sandboxes/opening-send-store";
 
@@ -111,6 +116,7 @@ beforeEach(() => {
 afterEach(() => {
   reportChatTileComposing(INSTANCE_ID, false);
   clearOpeningSends();
+  resetLandingDraftsForTests();
   useEpicCanvasStore.setState({ tabsById: {}, canvasByTabId: {} });
 });
 
@@ -139,6 +145,25 @@ describe("the strip while an opening tile holds the message", () => {
 
     expect(screen.getByTestId("pending-sandbox-send")).toBeTruthy();
   });
+});
+
+it("the driver leaves text typed in the tile in Drafts as it unmounts", () => {
+  const typed = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "and then" }] },
+    ],
+  };
+  record();
+  holdTiles([OPENING_TILE]);
+  const { unmount } = mount();
+  act(() => holdOpeningText(CHAT_ID, typed));
+
+  unmount();
+
+  expect(
+    useLandingDraftStore.getState().drafts.map(({ content }) => content),
+  ).toEqual([typed]);
 });
 
 describe("delivery of a message an opening tile draws", () => {

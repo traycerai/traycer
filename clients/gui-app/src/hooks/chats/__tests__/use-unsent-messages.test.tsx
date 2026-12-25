@@ -1,0 +1,535 @@
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { useStore } from "zustand";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  ChatQueueState,
+  ChatRunSettings,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
+import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
+import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { ChatMessage } from "@/components/chat/chat-message";
+import {
+  UnsentSendContext,
+  type UnsentSend,
+} from "@/components/chat/waiting-send-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
+import {
+  useUnsentMessages,
+  useUnsentSends,
+} from "@/hooks/chats/use-unsent-messages";
+import {
+  NO_FILES,
+  type MessageFilesOutcome,
+} from "@/lib/composer/message-files";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import {
+  persistKey,
+  recordMapStorageKey,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+  type LegacyChatSessionHarness,
+} from "@/stores/chats/__tests__/chat-session-test-support";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import {
+  readStagedWorktreeIntent,
+  useWorktreeIntentStagingStore,
+  type WorktreeStagingKey,
+} from "@/stores/worktree/worktree-intent-staging-store";
+
+const IDENTITY = {
+  epicId: "epic-unsent",
+  chatId: "chat-unsent",
+  hostId: "host-a",
+  snapshotHostId: "host-a",
+  userId: "user-1",
+};
+const ADDRESS = { epicId: IDENTITY.epicId, chatId: IDENTITY.chatId };
+const STAGING_KEY: WorktreeStagingKey = {
+  surface: "owner",
+  hostId: IDENTITY.hostId,
+  epicId: IDENTITY.epicId,
+  ownerKind: "chat",
+  ownerId: IDENTITY.chatId,
+};
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "codex",
+  model: "gpt-5-codex",
+  permissionMode: "supervised",
+  reasoningEffort: "high",
+  serviceTier: null,
+  agentMode: "epic",
+  profileId: null,
+};
+const INTENT: WorktreeIntent = {
+  entries: [
+    {
+      kind: "local",
+      workspacePath: "/repo",
+      repoIdentifier: null,
+      isPrimary: true,
+    },
+  ],
+};
+
+function textDoc(...lines: readonly string[]): JsonContent {
+  return {
+    type: "doc",
+    content: lines.map((text) => ({
+      type: "paragraph",
+      content: [{ type: "text", text }],
+    })),
+  };
+}
+
+const TYPED = textDoc("fix the login bug");
+/** What submission made of `TYPED`: the host is given this, not the draft. */
+const WIRE = textDoc("fix the login bug", "converted");
+
+let harness: LegacyChatSessionHarness;
+
+beforeEach(() => {
+  globalThis.ResizeObserver = DeliverableResizeObserver;
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+    profile: {
+      userId: "user-1",
+      userName: "user-1",
+      email: "user-1@example.test",
+    },
+  });
+  harness = createLegacyChatSessionHarness(IDENTITY);
+  snapshot({ status: "idle", items: [] });
+});
+
+afterEach(() => {
+  cleanup();
+  harness.handle.dispose();
+  toast.dismiss();
+  localStorage.clear();
+  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+  useComposerDraftStore.setState({ drafts: {} });
+  useWorktreeIntentStagingStore.getState().clear(STAGING_KEY);
+});
+
+function snapshot(queue: ChatQueueState): void {
+  act(() =>
+    emitLegacySnapshot(harness.callbacks(), IDENTITY, {
+      queue,
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    }),
+  );
+}
+
+function reconnect(): void {
+  act(() =>
+    harness.callbacks().onConnectionStatus("reconnecting", null, null, null),
+  );
+  snapshot({ status: "idle", items: [] });
+}
+
+function sends() {
+  return harness.sent.flatMap((frame) =>
+    frame.kind === "send" ? [frame] : [],
+  );
+}
+
+function lastSend() {
+  const frame = sends().at(-1);
+  if (frame === undefined) throw new Error("expected a send");
+  return frame;
+}
+
+function send(): string {
+  harness.handle.store.getState().sendMessage({
+    content: sendable(WIRE),
+    sender: { type: "user", userId: "user-1" },
+    settings: SETTINGS,
+    attachments: [],
+    deliveryPolicy: "auto",
+    restore: { content: TYPED, browserAnnotations: [] },
+  });
+  return lastSend().messageId;
+}
+
+function answer(status: "accepted" | "rejected", reason: string | null): void {
+  act(() =>
+    harness.callbacks().onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: IDENTITY.epicId,
+      chatId: IDENTITY.chatId,
+      clientActionId: lastSend().clientActionId,
+      action: "send",
+      status,
+      reason,
+      code: status === "rejected" ? "SEND_REFUSED" : null,
+      backgroundStopTaskIds: [],
+      token: null,
+    }),
+  );
+}
+
+/** Sends a message and loses it, and the automatic resend, to reconnects. */
+function loseTwice(): string {
+  const messageId = send();
+  reconnect();
+  reconnect();
+  return messageId;
+}
+
+interface MountedUnsent {
+  readonly result: {
+    readonly current: {
+      readonly ids: readonly string[];
+      readonly offers: ReadonlyMap<string, UnsentSend> | null;
+    };
+  };
+}
+
+const suppliedNow = (): Promise<MessageFilesOutcome> =>
+  Promise.resolve({ kind: "supplied", files: NO_FILES });
+
+function mountUnsent(canAct: boolean): MountedUnsent {
+  return mountUnsentWith(canAct, () => false, suppliedNow);
+}
+
+function mountUnsentWith(
+  canAct: boolean,
+  isQueueEditOpen: () => boolean,
+  supplyFiles: () => Promise<MessageFilesOutcome>,
+): MountedUnsent {
+  const draftTarget = plainRestoreTarget(IDENTITY.epicId, IDENTITY.chatId);
+  return renderHook(() => {
+    const state = useStore(harness.handle.store);
+    const messages = useUnsentMessages({ state, userId: "user-1", ...ADDRESS });
+    const offers = useUnsentSends({
+      messages,
+      handle: harness.handle,
+      hostId: IDENTITY.hostId,
+      ...ADDRESS,
+      canAct,
+      draftTarget,
+      isQueueEditOpen,
+      supplyFiles,
+      send: ({ messageId }, content) =>
+        harness.handle.store.getState().retryUnsentMessage(messageId, content),
+    });
+    return { ids: messages.map(({ messageId }) => messageId), offers };
+  });
+}
+
+function offerFor(hook: MountedUnsent, messageId: string): UnsentSend {
+  const offer = hook.result.current.offers?.get(messageId);
+  if (offer === undefined) throw new Error("expected an unsent message");
+  return offer;
+}
+
+async function retry(hook: MountedUnsent, messageId: string): Promise<void> {
+  const before = sends().length;
+  act(() => offerFor(hook, messageId).retry?.());
+  await waitFor(() => expect(sends()).toHaveLength(before + 1));
+}
+
+describe("a send lost to a reconnect", () => {
+  it("goes out again once, unchanged, and stays on screen as sending", () => {
+    const messageId = send();
+    const [first] = sends();
+    reconnect();
+
+    expect(sends()).toEqual([first, first]);
+    snapshot({ status: "idle", items: [] });
+    expect(sends()).toHaveLength(2);
+    const state = harness.handle.store.getState();
+    expect(state.pendingUserMessages.map((row) => row.messageId)).toEqual([
+      messageId,
+    ]);
+    expect(state.failedSendRestoration).toBeNull();
+    expect(mountUnsent(true).result.current.ids).toEqual([]);
+  });
+
+  it("stays in the chat as unsent when the resend is lost too, with no notice and nothing put in the composer", () => {
+    const messageId = loseTwice();
+
+    const hook = mountUnsent(true);
+    expect(hook.result.current.ids).toEqual([messageId]);
+    expect(offerFor(hook, messageId).reason).toBeNull();
+    const state = harness.handle.store.getState();
+    expect(state.pendingActions).toEqual({});
+    expect(state.pendingUserMessages).toEqual([]);
+    expect(state.failedSendRestoration).toBeNull();
+    expect(state.errorNotices).toEqual([]);
+    expect(sends()).toHaveLength(2);
+  });
+
+  it("keeps several, oldest first", () => {
+    const first = send();
+    const second = send();
+    reconnect();
+    reconnect();
+    expect(mountUnsent(true).result.current.ids).toEqual([first, second]);
+  });
+
+  it("says why when the host refuses the resend", () => {
+    const messageId = send();
+    reconnect();
+    answer("rejected", "The folder is gone.");
+
+    const hook = mountUnsent(true);
+    expect(offerFor(hook, messageId).reason).toBe("The folder is gone.");
+    const state = harness.handle.store.getState();
+    expect(state.failedSendRestoration).toBeNull();
+    expect(state.errorNotices).toEqual([]);
+  });
+
+  it("is saved, and comes back after a restart", async () => {
+    const messageId = loseTwice();
+    const saved = localStorage.getItem(
+      recordMapStorageKey(persistKey(STORE_KEYS.unsentMessages), messageId),
+    );
+    expect(saved).not.toBeNull();
+    // A window that has not read storage yet, without writing over it.
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => undefined);
+    useUnsentMessageStore.setState({ messages: {} });
+    setItem.mockRestore();
+    await useUnsentMessageStore.persist.rehydrate();
+    expect(mountUnsent(true).result.current.ids).toEqual([messageId]);
+  });
+
+  it("stays in this window when storage refuses it", () => {
+    const setItem = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+    const messageId = loseTwice();
+    const hook = mountUnsent(true);
+    expect(hook.result.current.ids).toEqual([messageId]);
+    act(() => offerFor(hook, messageId).remove());
+    expect(hook.result.current.ids).toEqual([]);
+    setItem.mockRestore();
+  });
+
+  it("is dropped once the host shows the message after all", () => {
+    const messageId = loseTwice();
+    const hook = mountUnsent(true);
+    const { sender, settings, accountContext } = lastSend();
+    snapshot({
+      status: "running",
+      items: [
+        {
+          kind: "prompt",
+          queueItemId: "queue-1",
+          messageId,
+          message: { kind: "user", content: WIRE, browserAnnotations: [] },
+          sender,
+          settings,
+          accountContext,
+          sentFromHostId: null,
+          delivery: "next_turn",
+          status: "pending",
+          targetTurnId: null,
+          steerRequest: null,
+          fallbackReason: null,
+          createdAt: 4,
+          updatedAt: 4,
+        },
+      ],
+    });
+    expect(hook.result.current.ids).toEqual([]);
+  });
+});
+
+describe("Retry", () => {
+  it("sends the same message under a new action, and keeps the saved copy until the host has it", async () => {
+    const messageId = loseTwice();
+    const [original] = sends();
+    const hook = mountUnsent(true);
+    await retry(hook, messageId);
+
+    expect(sends()).toHaveLength(3);
+    const { clientActionId, ...retried } = lastSend();
+    expect(clientActionId).not.toBe(original.clientActionId);
+    expect(retried).toEqual({
+      ...retried,
+      messageId,
+      content: WIRE,
+      settings: SETTINGS,
+      accountContext: original.accountContext,
+    });
+    // The pending send draws it now.
+    expect(hook.result.current.ids).toEqual([]);
+    expect(Object.keys(useUnsentMessageStore.getState().messages)).toEqual([
+      messageId,
+    ]);
+
+    answer("accepted", null);
+    expect(useUnsentMessageStore.getState().messages).toEqual({});
+  });
+
+  it.each([
+    { hostId: IDENTITY.hostId, folders: INTENT },
+    { hostId: "host-before-the-move", folders: null },
+  ])(
+    "carries its folders only on the computer they are on ($hostId)",
+    async ({ hostId, folders }) => {
+      useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, INTENT);
+      const messageId = loseTwice();
+      useUnsentMessageStore.setState(({ messages }) => ({
+        messages: { [messageId]: { ...messages[messageId], hostId } },
+      }));
+      await retry(mountUnsent(true), messageId);
+      expect(lastSend().worktreeIntent).toEqual(folders);
+    },
+  );
+
+  it("goes back to unsent when its connection drops, without another resend", async () => {
+    const messageId = loseTwice();
+    const hook = mountUnsent(true);
+    await retry(hook, messageId);
+    reconnect();
+
+    expect(sends()).toHaveLength(3);
+    expect(hook.result.current.ids).toEqual([messageId]);
+  });
+
+  it("shows it is working while the message's files are read, and sends once", async () => {
+    const messageId = loseTwice();
+    const files = Promise.withResolvers<MessageFilesOutcome>();
+    const hook = mountUnsentWith(
+      true,
+      () => false,
+      () => files.promise,
+    );
+    act(() => offerFor(hook, messageId).retry?.());
+    expect(offerFor(hook, messageId).retrying).toBe(true);
+    act(() => offerFor(hook, messageId).retry?.());
+
+    await act(async () => {
+      files.resolve({ kind: "supplied", files: NO_FILES });
+      await files.promise;
+    });
+    await waitFor(() => expect(sends()).toHaveLength(3));
+    answer("rejected", "The folder is gone.");
+    await waitFor(() => expect(offerFor(hook, messageId).retrying).toBe(false));
+    expect(sends()).toHaveLength(3);
+  });
+
+  it("is not offered while the chat cannot send", () => {
+    const messageId = loseTwice();
+    expect(offerFor(mountUnsent(false), messageId).retry).toBeNull();
+  });
+});
+
+describe("Edit", () => {
+  it("puts the typed text ahead of a newer draft, with the message's folders", () => {
+    useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, INTENT);
+    const messageId = loseTwice();
+    expect(readStagedWorktreeIntent(STAGING_KEY)).toBeNull();
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(ADDRESS, textDoc("newer draft"), null);
+    const hook = mountUnsent(true);
+    act(() => offerFor(hook, messageId).edit());
+
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
+      textDoc("fix the login bug", "newer draft"),
+    );
+    expect(readStagedWorktreeIntent(STAGING_KEY)).toEqual(INTENT);
+    expect(hook.result.current.ids).toEqual([]);
+  });
+
+  it("keeps the message, and says why, while a queued message is being edited", () => {
+    const messageId = loseTwice();
+    const hook = mountUnsentWith(true, () => true, suppliedNow);
+    act(() => offerFor(hook, messageId).edit());
+
+    expect(hook.result.current.ids).toEqual([messageId]);
+    expect(toast.getToasts()).toMatchObject([
+      { title: "Finish editing the queued message first." },
+    ]);
+  });
+
+  it.each([
+    { draft: null, model: "gpt-5-codex" },
+    { draft: textDoc("newer draft"), model: "newer-model" },
+  ])("leaves the composer on $model", ({ draft, model }) => {
+    const messageId = loseTwice();
+    if (draft !== null)
+      useComposerDraftStore.getState().replaceDraft(ADDRESS, draft, null);
+    harness.handle.store
+      .getState()
+      .setCurrentComposerSettings({ ...SETTINGS, model: "newer-model" });
+    const hook = mountUnsent(true);
+    act(() => offerFor(hook, messageId).edit());
+    expect(harness.handle.store.getState().currentComposerSettings?.model).toBe(
+      model,
+    );
+  });
+});
+
+describe("the unsent row", () => {
+  it("shows the reason and its three actions, and Delete removes it", async () => {
+    const messageId = send();
+    reconnect();
+    answer("rejected", "The folder is gone.");
+    const hook = mountUnsent(false);
+    const view = () => (
+      <TooltipProvider delayDuration={0}>
+        <ChatExpansionTestProviders tileInstanceId="unsent-row">
+          <TabHostProvider hostId="host-a">
+            <UnsentSendContext value={hook.result.current.offers}>
+              <ChatMessage
+                message={{
+                  ...makeMessage(1, "user"),
+                  id: messageId,
+                  statusLabel: "Sending",
+                }}
+                actions={null}
+                backgroundToolBlockIds={new Set()}
+                nextStepActions={null}
+              />
+            </UnsentSendContext>
+          </TabHostProvider>
+        </ChatExpansionTestProviders>
+      </TooltipProvider>
+    );
+    render(view());
+
+    expect(screen.getByRole("status").textContent).toBe("Not sent");
+    expect(screen.getByText("Not sent: The folder is gone.")).not.toBeNull();
+    const retry = screen.getByRole("button", { name: "Retry unsent message" });
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    screen.getByRole("button", { name: "Edit unsent message" });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Delete unsent message" }),
+    );
+    expect(hook.result.current.ids).toEqual([]);
+  });
+});

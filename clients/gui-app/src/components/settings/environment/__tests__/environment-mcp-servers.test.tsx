@@ -895,7 +895,9 @@ describe("The MCP servers page", () => {
       },
     ]);
     expect(standingOf(connectorNamed("github"))).toBe("github.invalid");
-    expect(offeredBy(connectorNamed("github"))).toContain("Turn off");
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed("github"))).toContain("Turn off"),
+    );
     expect(toast.error).not.toHaveBeenCalled();
   });
 

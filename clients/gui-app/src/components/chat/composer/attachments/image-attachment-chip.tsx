@@ -5,9 +5,13 @@ import {
   ExpandedImageBody,
   type ExpandedImageState,
 } from "@/components/chat/expanded-image-dialog";
+import { imageStateLabel } from "@/components/chat/image-state-label";
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import type { ComposerImageAtom } from "@/lib/composer/image-atoms";
 import { type ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
+import { chatImageWaitsFor } from "@/lib/attachments/use-chat-image-fetcher";
 import { useImageBlobUrlState } from "@/lib/attachments/use-image-blob-url";
+import { cn } from "@/lib/utils";
 import type { ImageAttachmentDisplayLabel } from "@/lib/composer/image-attachment-labels";
 import { fallbackImageAttachmentDisplayLabel } from "@/lib/composer/image-attachment-labels";
 
@@ -45,7 +49,8 @@ function useComposerImage(source: ComposerImageSource): ExpandedImageState {
   // called unconditionally; for a base64-only atom (`hash === null`) it returns
   // null, so the `dataUrl` fallback keeps chat paste instant.
   const sessionUrl = atom.hash === null ? null : sessionObjectUrl(atom.hash);
-  const blob = useImageBlobUrlState(atom.hash, atom.mimeType, fetcher, null);
+  const scope = useChatAttachmentScope();
+  const blob = useImageBlobUrlState(atom.hash, atom.mimeType, fetcher);
   const src = sessionUrl ?? blob.url ?? dataUrl;
   // A restored hash's bytes are typed by the serving host's sniff, which can
   // disagree with the stored claim and decides whether Copy is offered at all.
@@ -56,6 +61,8 @@ function useComposerImage(source: ComposerImageSource): ExpandedImageState {
       ? blob.mediaType
       : atom.mimeType;
   if (src !== null) return { status: "ready", src, mediaType };
+  const message = chatImageWaitsFor(scope, blob.status);
+  if (message !== null) return { status: "computer-offline", message };
   return blob.status === "unavailable"
     ? { status: "unavailable" }
     : { status: "loading" };
@@ -89,7 +96,7 @@ export function ImageAttachmentChip(props: ImageAttachmentChipProps) {
       >
         <button
           type="button"
-          aria-label={`Open ${label.ariaLabel}`}
+          aria-label={`Open ${label.ariaLabel}${imageStateLabel(image)}`}
           aria-haspopup="dialog"
           onClick={onOpen}
           className="block size-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -103,7 +110,10 @@ export function ImageAttachmentChip(props: ImageAttachmentChipProps) {
             />
           ) : (
             <div
-              className="size-full animate-pulse bg-foreground/10"
+              className={cn(
+                "size-full bg-foreground/10",
+                image.status === "loading" && "animate-pulse",
+              )}
               aria-hidden
             />
           )}

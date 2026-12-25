@@ -1,3 +1,4 @@
+import { PAPER_HIGHLIGHT } from "@/lib/find-engine/range-highlighter";
 import { createPageFinder, type PageFindPosition } from "./page-finder";
 
 /** What the app asks of the finder in a served page (`traycer/find`). */
@@ -71,8 +72,8 @@ function pageFindBootstrap(createFinder: typeof createPageFinder): void {
  * nothing to the page.
  */
 const HIGHLIGHT_STYLE = `<style>
-::highlight(traycer-find-match) { background-color: rgb(250 204 21 / 45%); }
-::highlight(traycer-find-current) { background-color: rgb(249 115 22); color: rgb(0 0 0); }
+::highlight(traycer-find-match) { ${PAPER_HIGHLIGHT.match} }
+::highlight(traycer-find-current) { ${PAPER_HIGHLIGHT.active} }
 </style>`;
 
 export function buildPageFindPrelude(): string {

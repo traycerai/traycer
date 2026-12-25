@@ -2174,6 +2174,25 @@ export class TabCommandCoordinator {
     epicIds: ReadonlyArray<string>,
     userId: string | null,
   ): void {
+    this.closeLostEpics(epicIds, userId, "discard");
+  }
+
+  /**
+   * Close tabs for computer-side access loss while keeping retained buffers
+   * intact until a person-scoped cloud denial confirms removal.
+   */
+  handleEpicAccessLossKeepingDrafts(
+    epicIds: ReadonlyArray<string>,
+    userId: string | null,
+  ): void {
+    this.closeLostEpics(epicIds, userId, "keep");
+  }
+
+  private closeLostEpics(
+    epicIds: ReadonlyArray<string>,
+    userId: string | null,
+    retainedBuffers: "discard" | "keep",
+  ): void {
     if (
       userId !== null &&
       (useAuthStore.getState().profile?.userId ?? null) !== userId
@@ -2218,12 +2237,11 @@ export class TabCommandCoordinator {
           useEpicCanvasStore.getState().closeTabsForEpics(epicIds);
         });
         // Not point-free: `forEach` would hand the ARRAY INDEX to the
-        // retention argument. `"discard"` preserves this path's existing
-        // behaviour and is not a fresh adjudication of it.
+        // retention argument. Callers default to `"discard"` for confirmed
+        // deletion/pool loss, and pass `"keep"` when computer-side access loss
+        // still awaits person-scoped denial.
         epicIds.forEach((epicId) =>
-          // `null` for the same reason as `"discard"`: the user answered for
-          // these edits, live handle included.
-          releaseOpenEpicSessionIfUnused(epicId, "discard", null),
+          releaseOpenEpicSessionIfUnused(epicId, retainedBuffers, null),
         );
       },
     });

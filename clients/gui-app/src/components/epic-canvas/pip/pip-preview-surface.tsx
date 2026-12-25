@@ -6,6 +6,7 @@ import {
   decodedVideoGeometry,
   type DecodedVideoGeometry,
 } from "@/lib/browser-view/sessions/decoded-video-geometry";
+import { COUNTED_PAGE_PICTURE } from "@/lib/browser-view/sessions/video-page-marks";
 import { startPlayback } from "@/lib/browser-view/sessions/video-plane-session";
 
 /**
@@ -66,6 +67,11 @@ export function PipPreviewSurface(props: {
           return undefined;
         return current.logicalViewport;
       },
+      // The host names pictures for the tile's subscription only. This one
+      // takes no input, so counting is enough.
+      pagePicture: () => COUNTED_PAGE_PICTURE,
+      drawn: () => element.ownerDocument.visibilityState === "visible",
+      onHeld: () => undefined,
       onUsable: () => setDecoded(stream),
       onMismatch: () => setDecoded(null),
     });

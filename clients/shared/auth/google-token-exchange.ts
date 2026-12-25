@@ -21,6 +21,9 @@ const REFRESH_LEEWAY_MS = 5 * 60 * 1000;
 /** Bounds one acquisition, as the host does, so a wedged endpoint cannot hold the cache. */
 export const ACQUISITION_TIMEOUT_MS = 15_000;
 
+/** Fixed pause after a failed acquisition so callers do not hammer the token endpoint. */
+const FAILURE_PAUSE_MS = 5_000;
+
 /** The assertion's own lifetime, Google's maximum. */
 const ASSERTION_LIFETIME_S = 3600;
 
@@ -65,30 +68,54 @@ interface CachedToken {
   readonly expiresAt: number;
 }
 
+type AcquireResult =
+  | { readonly kind: "ok"; readonly token: string }
+  | {
+      readonly kind: "failed";
+      readonly failureKind: string;
+      readonly message: string;
+    };
+
 /**
  * A cached provider: one acquisition at a time, reused until five minutes
- * before its expiry. A failed acquisition answers `null` and is not cached, so
- * the next call tries again.
+ * before its expiry. A failed acquisition answers `null`, pauses further
+ * attempts for five seconds, and warns once per failure kind until the kind
+ * changes or an acquisition succeeds.
  */
 export function createCachedGoogleTokenExchange(
   options: GoogleTokenExchangeOptions,
 ): GoogleTokenProvider {
   let cached: CachedToken | null = null;
   let inflight: Promise<string | null> | null = null;
+  let retryAfter: number | null = null;
+  let lastFailureKind: string | null = null;
   return async () => {
-    if (
-      cached !== null &&
-      cached.expiresAt - REFRESH_LEEWAY_MS > options.now()
-    ) {
+    const now = options.now();
+    if (cached !== null && cached.expiresAt - REFRESH_LEEWAY_MS > now) {
       return cached.token;
     }
     if (inflight === null) {
+      if (retryAfter !== null && now < retryAfter) {
+        return null;
+      }
       inflight = acquire(options)
-        .then((token) => {
-          if (token !== null) {
-            cached = { token, expiresAt: options.now() + TOKEN_TTL_MS };
+        .then((result) => {
+          const settledAt = options.now();
+          if (result.kind === "ok") {
+            cached = {
+              token: result.token,
+              expiresAt: settledAt + TOKEN_TTL_MS,
+            };
+            retryAfter = null;
+            lastFailureKind = null;
+            return result.token;
           }
-          return token;
+          retryAfter = settledAt + FAILURE_PAUSE_MS;
+          if (lastFailureKind !== result.failureKind) {
+            lastFailureKind = result.failureKind;
+            options.warn(result.message);
+          }
+          return null;
         })
         .finally(() => {
           inflight = null;
@@ -100,7 +127,7 @@ export function createCachedGoogleTokenExchange(
 
 async function acquire(
   options: GoogleTokenExchangeOptions,
-): Promise<string | null> {
+): Promise<AcquireResult> {
   const { label } = options;
   let key: ServiceAccountKey | null;
   try {
@@ -109,8 +136,11 @@ async function acquire(
     key = null;
   }
   if (key === null) {
-    options.warn(`${label} unavailable: the key file is unreadable`);
-    return null;
+    return {
+      kind: "failed",
+      failureKind: "unreadable",
+      message: `${label} unavailable: the key file is unreadable`,
+    };
   }
   let assertion: string;
   try {
@@ -121,8 +151,11 @@ async function acquire(
       options.sign,
     );
   } catch {
-    options.warn(`${label} unavailable: the key could not sign`);
-    return null;
+    return {
+      kind: "failed",
+      failureKind: "sign",
+      message: `${label} unavailable: the key could not sign`,
+    };
   }
   // Not `AbortSignal.timeout`, which the phone's iOS WebView floor lacks; see
   // `request-abort.ts`. The deadline bounds the body read too.
@@ -139,7 +172,7 @@ async function exchangeAssertion(
   options: GoogleTokenExchangeOptions,
   assertion: string,
   signal: AbortSignal,
-): Promise<string | null> {
+): Promise<AcquireResult> {
   const { label, tokenField } = options;
   let response: Response;
   try {
@@ -153,24 +186,29 @@ async function exchangeAssertion(
       signal,
     });
   } catch {
-    options.warn(`${label} unavailable: the token request never completed`);
-    return null;
+    return {
+      kind: "failed",
+      failureKind: "network",
+      message: `${label} unavailable: the token request never completed`,
+    };
   }
   if (!response.ok) {
-    options.warn(
-      `${label} unavailable: the token endpoint answered HTTP ${response.status}`,
-    );
-    return null;
+    return {
+      kind: "failed",
+      failureKind: `http:${response.status}`,
+      message: `${label} unavailable: the token endpoint answered HTTP ${response.status}`,
+    };
   }
   let body: unknown;
   try {
     body = await response.json();
   } catch (error) {
     if (abortCauseOf(error) === "timeout") {
-      options.warn(
-        `${label} unavailable: the token endpoint's answer did not arrive within ${ACQUISITION_TIMEOUT_MS / 1000} s`,
-      );
-      return null;
+      return {
+        kind: "failed",
+        failureKind: "timeout",
+        message: `${label} unavailable: the token endpoint's answer did not arrive within ${ACQUISITION_TIMEOUT_MS / 1000} s`,
+      };
     }
     body = null;
   }
@@ -179,10 +217,13 @@ async function exchangeAssertion(
       ? Reflect.get(body, tokenField)
       : null;
   if (typeof token !== "string" || token.length === 0) {
-    options.warn(`${label} unavailable: the answer carried no ${tokenField}`);
-    return null;
+    return {
+      kind: "failed",
+      failureKind: "missing-field",
+      message: `${label} unavailable: the answer carried no ${tokenField}`,
+    };
   }
-  return token;
+  return { kind: "ok", token };
 }
 
 /** The key a service-account JSON names, or `null` when it is not one. */

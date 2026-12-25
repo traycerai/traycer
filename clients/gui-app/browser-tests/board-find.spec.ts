@@ -69,6 +69,28 @@ test("Find does nothing on the canvas overview", async ({ page }) => {
   await expect(findBar(page)).toHaveCount(0);
 });
 
+test("leaving the full view with the bar open closes it, takes the hits off and keeps the words", async ({
+  page,
+}) => {
+  await openTallBoard(page);
+  await find(page, "harbour");
+  await expect(reading(page)).toHaveText("1 of 3");
+  expect(await painted(board(page, "Tall"))).toBe(3);
+
+  await page.getByRole("button", { name: "Back to canvas" }).click();
+  await expect(findBar(page)).toHaveCount(0);
+  await expect.poll(() => painted(board(page, "Tall"))).toBe(0);
+
+  await page.getByRole("button", { name: "Play Tall fullscreen" }).click();
+  await expect(
+    page.getByRole("button", { name: "Back to canvas" }),
+  ).toBeVisible();
+  await nextFrames(page, 2);
+  await expect(findBar(page)).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+f");
+  await expect(findBox(page)).toHaveValue("harbour");
+});
+
 test("a board in full view is searched like a page, from inside it and expanded", async ({
   page,
 }) => {

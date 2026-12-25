@@ -4,7 +4,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type * as ArtifactServing from "@/lib/sandbox/artifact-serving";
-import type { CanvasPoint } from "@/lib/sandbox/canvas-bridge";
+import type { CanvasScroll } from "@/lib/sandbox/canvas-bridge";
 
 const artifactServerCalls: ArtifactServing.ArtifactServerOptions[] = [];
 
@@ -132,7 +132,7 @@ export interface ServedPage {
    * Where the page says it is scrolled to, the top until set. `null` leaves
    * the question unanswered, as a page that hangs does.
    */
-  readonly scrolledTo: (position: CanvasPoint | null) => void;
+  readonly scrolledTo: (position: CanvasScroll | null) => void;
   /** The document's first paint reached the screen. */
   readonly painted: () => void;
 }
@@ -146,7 +146,7 @@ export function pageIn(iframe: HTMLIFrameElement): ServedPage {
   const requests: PageRequest[] = [];
   let answered = 0;
   let url = iframe.src;
-  let scrolled: CanvasPoint | null = { x: 0, y: 0 };
+  let scrolled: CanvasScroll | null = { x: 0, y: 0, lists: [] };
   vi.spyOn(frameWindow, "postMessage").mockImplementation(
     (message: unknown) => {
       if (!isRequest(message)) return;
