@@ -76,7 +76,7 @@ export interface LinearWorld {
 }
 
 /** `added` is a server made for tools that are not signed in yet. */
-function reported(
+export function linearReported(
   environmentId: string,
   state: LinearState | null,
   added: boolean,
@@ -223,7 +223,7 @@ export function prepareLinearPage(
       status: 200,
       text: JSON.stringify({
         connectors: [
-          reported(environmentId, world.state, added),
+          linearReported(environmentId, world.state, added),
           githubRow([], false),
         ],
       }),

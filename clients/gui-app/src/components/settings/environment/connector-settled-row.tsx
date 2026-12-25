@@ -7,10 +7,7 @@ import {
   connectorAddress,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
-import {
-  linearNeedLine,
-  type LinearNeed,
-} from "@traycer/protocol/environment/linear-standing";
+import type { LinearNeed } from "@traycer/protocol/environment/linear-standing";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { SlackServiceResponse } from "@traycer/protocol/environment/slack-service";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -38,6 +35,7 @@ import {
   disconnectRemovesServer,
   endsAdminWait,
   endsOwnLinear,
+  linearStandingLine,
   linearWithoutBots,
   listedBots,
   listingWithEnabled,
@@ -137,14 +135,6 @@ function shownNeed({ standing, need }: ConnectorListing): LinearNeed | null {
 interface StandingLine {
   readonly tone: ConnectorTone;
   readonly line: string;
-}
-
-function needLine(need: LinearNeed, personal: boolean): StandingLine {
-  const asked = need.kind === "admin" && need.asked !== null;
-  return {
-    tone: asked ? "busy" : "waiting",
-    line: linearNeedLine(need, personal),
-  };
 }
 
 interface SettledRowProps extends ListingProps {
@@ -538,7 +528,12 @@ function SettledRow(
               variant={addToTeam === undefined ? "default" : "outline"}
               wait={slackBots?.wait ?? null}
             />
-            <LinearActions listing={listing} need={need} page={page} />
+            <LinearActions
+              listing={listing}
+              need={need}
+              page={page}
+              held={held}
+            />
             <RowMenu
               listing={listing}
               page={page}
@@ -662,7 +657,7 @@ function rowLine(
   slack: SlackStanding,
 ): StandingLine | null {
   const need = shownNeed(listing);
-  if (need !== null) return needLine(need, personal);
+  if (need !== null) return linearStandingLine(need, personal);
   if (linearWithoutBots(listing, usage))
     return {
       tone: "done",

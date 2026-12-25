@@ -26,6 +26,7 @@ import {
 } from "@traycer/protocol/environment/connector-list";
 import {
   linearNeed,
+  linearNeedLine,
   type LinearNeed,
 } from "@traycer/protocol/environment/linear-standing";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
@@ -47,6 +48,7 @@ import {
   connectorApprovalEnded,
   connectorApprovalWait,
 } from "./connector-approval";
+import type { ConnectorTone } from "./connector-list-row";
 import type { ReturnView } from "./connector-return-broker";
 
 export interface ListedConnectorModel {
@@ -926,6 +928,18 @@ export function endsAdminWait(
   personal: boolean,
 ): boolean {
   return need?.kind === "admin" && (need.asked !== null || !personal);
+}
+
+/** What Linear waits for, as its row and its card in a chat say it. */
+export function linearStandingLine(
+  need: LinearNeed,
+  personal: boolean,
+): { readonly tone: ConnectorTone; readonly line: string } {
+  const asked = need.kind === "admin" && need.asked !== null;
+  return {
+    tone: asked ? "busy" : "waiting",
+    line: linearNeedLine(need, personal),
+  };
 }
 
 /** Whether no bot can be asked in Linear yet, once that is known. */

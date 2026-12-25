@@ -794,6 +794,10 @@ export class ConnectorListWorld {
       ...(id === "teams" && {
         teamsAddUrl: "https://teams.microsoft.com/l/app/fixture",
       }),
+      ...(id === "linear" &&
+        service.reason !== null && {
+          linear: { workspaceUrlKey: "acme", adminWait: null },
+        }),
     };
   }
 
