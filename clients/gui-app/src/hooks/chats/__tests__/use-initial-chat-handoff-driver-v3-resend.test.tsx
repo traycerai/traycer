@@ -104,6 +104,8 @@ import type { ChatFilesSupply } from "@/hooks/composer/use-supply-message-files"
 import type { AuthService } from "@/lib/auth/auth-service";
 import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { messageFiles } from "@/lib/composer/message-files";
+import { draftMirrorWriteSignal } from "@/lib/drafts/draft-mirror-write-lifetime";
+import { phoneDraftLifetimeKey } from "@/lib/persist/phone-draft-journal";
 import {
   installHostDirectoryRows,
   sandboxHostEntry,
@@ -2688,14 +2690,15 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
 
   function mountSending(
     handle: ChatSessionStoreHandle,
+    nodeId: string,
     supplyFiles: ChatFilesSupply,
   ): void {
     const getDraftBlobBridgeSupported = (): boolean => false;
-    const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);
+    const draftTarget = plainRestoreTarget(handle.epicId, nodeId);
     renderHook(() => {
       const paused = useInitialChatHandoffDriver({
         handle,
-        nodeId: CHAT_ID,
+        nodeId,
         draftTarget,
         scope: SCOPE,
         profileUserId: USER_ID,
@@ -2729,7 +2732,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     registerWaitingChatHandoff(textWithFile("first message", file));
     const handle = actableHandle();
 
-    mountSending(handle, computer.supply);
+    mountSending(handle, CHAT_ID, computer.supply);
     const content = await dispatchedResendContent(handle);
 
     expect(computer.put).toHaveBeenCalledTimes(1);
@@ -2761,7 +2764,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
       const handle = actableHandle();
       handle.store.setState(state);
 
-      mountSending(handle, supply);
+      mountSending(handle, CHAT_ID, supply);
       expect(supply).not.toHaveBeenCalled();
 
       act(() => markSnapshotLoadedAndActable(handle, false));
@@ -2792,7 +2795,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     registerWaitingChatHandoff(textWithFile("first message", file));
     const handle = actableHandle();
 
-    mountSending(handle, computer.supply);
+    mountSending(handle, CHAT_ID, computer.supply);
     await uploading.promise;
     await act(() => signIn.reenter());
     firstUpload.resolve({ ok: true });
@@ -2804,6 +2807,65 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
         .getState()
         .pendingUserMessages.map((message) => message.messageId),
     ).toEqual(["msg-1"]);
+  });
+
+  it("sends the opening once when another tab clears the drafts during its upload", async () => {
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const uploading = Promise.withResolvers<void>();
+    const firstUpload = Promise.withResolvers<{ readonly ok: true }>();
+    computer.put.mockImplementationOnce(() => {
+      uploading.resolve();
+      return firstUpload.promise;
+    });
+    registerWaitingChatHandoff(textWithFile("first message", file));
+    const handle = actableHandle();
+
+    mountSending(handle, CHAT_ID, computer.supply);
+    await uploading.promise;
+    const before = draftMirrorWriteSignal();
+    act(() => {
+      window.localStorage.setItem(phoneDraftLifetimeKey, "cleared");
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: phoneDraftLifetimeKey }),
+      );
+    });
+    // The next draft write of this window ends those from before the Clear.
+    draftMirrorWriteSignal();
+    expect(before.aborted).toBe(true);
+    firstUpload.resolve({ ok: true });
+
+    await dispatchedResendContent(handle);
+    expect(
+      handle.store
+        .getState()
+        .pendingUserMessages.map((message) => message.messageId),
+    ).toEqual(["msg-1"]);
+  });
+
+  it("asks nothing for the files of another chat's opening", async () => {
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const elsewhere = vi.fn(computer.supply);
+    registerWaitingChatHandoff(textWithFile("first message", file));
+    const other = buildHandle(false, "chat-other");
+    handles.push(other);
+    markSnapshotLoadedAndActable(other, false);
+    const handle = actableHandle();
+
+    mountSending(other, "chat-other", elsewhere);
+    mountSending(handle, CHAT_ID, computer.supply);
+    await dispatchedResendContent(handle);
+
+    expect(elsewhere).not.toHaveBeenCalled();
   });
 
   it("puts a stopped opening and what was queued behind it back in the composer, in order", async () => {
@@ -2820,7 +2882,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     const returned = vi.fn(handle.store.getState().returnSeededUserMessage);
     handle.store.setState({ returnSeededUserMessage: returned });
 
-    mountSending(handle, computer.supply);
+    mountSending(handle, CHAT_ID, computer.supply);
     await waitFor(() => expect(selectFollowUps()).toEqual([]));
 
     expect(returned).toHaveBeenCalledWith(
@@ -2851,7 +2913,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     const handle = actableHandle();
     handle.store.setState({ messageDelivery: openingDelivery(2, STARTED) });
 
-    mountSending(handle, computer.supply);
+    mountSending(handle, CHAT_ID, computer.supply);
     await waitFor(() => expect(draftText()).toContain("queued last"));
 
     expect(
@@ -2884,7 +2946,7 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
       ]);
     const handle = actableHandle();
 
-    mountSending(handle, supply);
+    mountSending(handle, CHAT_ID, supply);
     await dispatchedResendContent(handle);
     await waitFor(() => expect(computer.put).toHaveBeenCalledTimes(1));
 
