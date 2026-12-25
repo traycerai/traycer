@@ -41,7 +41,7 @@ interface ComparedSkill {
 
 /**
  * Two versions of one skill side by side, as History, the review of a change
- * and Activity's View show them: what the later one does besides its files,
+ * and a row of Activity show them: what the later one does besides its files,
  * and the files that differ, one at a time. A move to other places is said in
  * a sentence, or `movedAs: "chips"` draws the old and new place chips. Null
  * says nothing besides the files: History says it on top of the comparison.

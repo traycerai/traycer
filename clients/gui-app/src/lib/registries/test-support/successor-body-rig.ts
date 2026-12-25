@@ -582,6 +582,8 @@ export interface MoveOptions {
   readonly sameAs?: ProofServer;
   /** The seed carries a receipt: a snapshot of this server's copy as it is now. */
   readonly receiptFrom?: ProofServer;
+  /** Runs while the move waits: its session is open, and nothing was sent on it. */
+  readonly beforeReady?: () => void;
 }
 
 export interface ProofScenario {
@@ -777,6 +779,7 @@ export async function openProofScenario(
     readonly receiptFrom: Pick<ProofServer, "guid" | "doc"> | undefined;
     readonly omitArtifactRecord?: boolean;
     readonly deferBodySeed?: boolean;
+    readonly beforeReady?: () => void;
   }
   interface ServerRecord {
     readonly server: ProofServer;
@@ -912,6 +915,7 @@ export async function openProofScenario(
     receiptFrom: move.receiptFrom,
     omitArtifactRecord: move.omitArtifactRecord === true,
     deferBodySeed: move.deferBodySeed === true,
+    beforeReady: move.beforeReady,
   });
 
   // The session for the next server is open and has had its snapshots.
@@ -924,6 +928,7 @@ export async function openProofScenario(
       receiptFrom,
       omitArtifactRecord,
       deferBodySeed,
+      beforeReady,
     }: SessionSeed,
   ): Promise<ServerRecord> => {
     const host = hosts[index];
@@ -940,6 +945,7 @@ export async function openProofScenario(
     const { status, state } = session;
     assertTestFixture(status, "expected the status lane");
     assertTestFixture(state, "expected the state lane");
+    beforeReady?.();
     act(() => {
       status.onConnectionStatus("open", null, null, null);
       state.onConnectionStatus("open", null, null, null);

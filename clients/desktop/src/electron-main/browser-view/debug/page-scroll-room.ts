@@ -130,15 +130,12 @@ const describedSchema = z.object({
     frameId: z.string().optional(),
   }),
 });
-/** The way outward from a node, once nothing on it hides from the page script. */
-export interface SureWay {
+/** A way outward, with the closed shadow roots around what is slotted there. */
+export interface OutwardWay {
   readonly sessionId: string | undefined;
   readonly nodeId: string;
   readonly hostsId: string;
-}
-
-/** Any way outward, with the closed shadow roots around what is slotted there. */
-export interface OutwardWay extends SureWay {
+  /** Whether nothing on it hides from the page script. */
   readonly isSure: boolean;
   readonly closedRoots: readonly number[];
 }
@@ -157,13 +154,6 @@ type AskPage = (
  * Nor does a script get past a frame of another origin, though its process may
  * hold the page around it too. With `rootFrameId` the way has to end there.
  */
-export async function sureWay(
-  ...asked: Parameters<typeof wayOutward>
-): Promise<SureWay | null> {
-  const way = await wayOutward(...asked);
-  return way?.isSure === true ? way : null;
-}
-
 export async function wayOutward(
   ask: AskPage,
   node: Record<string, unknown>,

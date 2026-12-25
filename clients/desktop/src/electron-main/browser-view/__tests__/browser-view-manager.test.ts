@@ -2938,7 +2938,14 @@ describe("BrowserViewManager native tab lifecycle", () => {
             preparedPresses.push(expression);
             prepared.resolve();
             return {
-              result: { value: { allowed: true, clientX: 40, clientY: 55 } },
+              result: {
+                value: {
+                  allowed: true,
+                  clientX: 40,
+                  clientY: 55,
+                  hadFocus: false,
+                },
+              },
             };
           }
           if (expression.includes("?.pinchPolicy(")) {
