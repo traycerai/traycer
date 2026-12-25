@@ -297,6 +297,8 @@ describe("Settings return evidence for a trigger proposal", () => {
         harness.queryClient
           .getQueriesData({
             queryKey: ["environment", "connector-services"],
+            // What Slack's row adds is a read of its own under the same key.
+            predicate: ({ queryKey }) => queryKey.at(-1) !== "slack",
           })
           .map(([, data]) => data),
       ).toMatchObject([{ value: { connectors: [trip.toolsOnly] } }]),

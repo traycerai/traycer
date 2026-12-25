@@ -15,7 +15,7 @@ import { isBotKey } from "@/hooks/bot-triggers/bot-trigger-model";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
-const UNKEYED_BOT: ConnectorBotKey = {
+export const UNKEYED_BOT: ConnectorBotKey = {
   taskId: "unkeyed",
   botOwnerKey: "unkeyed",
   botChatId: "unkeyed",
