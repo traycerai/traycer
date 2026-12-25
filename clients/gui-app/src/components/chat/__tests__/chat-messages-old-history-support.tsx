@@ -44,6 +44,10 @@ export interface SceneProps {
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
+  /** The host a windowed list is bound to; `null` binds none, so it asks none. */
+  readonly windowedHostId: string | null;
+  /** The row find asks to have hydrated, as the tile hands it to the session store. */
+  readonly onFindReadOrdinalChange: (ordinal: number | null) => void;
   readonly transcriptWindow: TranscriptWindow | null;
   readonly scrollRequest: ChatMessageScrollRequest | null;
   readonly oldHistory: ChatOldHistory | null;
@@ -99,13 +103,13 @@ function Scene(props: SceneProps): ReactElement {
                 taskTitle="Old bot"
                 taskId={props.chatId}
                 epicId={props.epicId}
-                hostId={windowed ? null : props.hostId}
+                hostId={windowed ? props.windowedHostId : props.hostId}
                 payerHostId={windowed ? null : props.hostId}
                 messages={props.messages}
                 transcriptWindow={props.transcriptWindow}
                 onVisibleOrdinalRangeChange={props.onVisibleOrdinalRangeChange}
                 onRowsDrawn={props.onRowsDrawn ?? undefined}
-                onFindReadOrdinalChange={() => undefined}
+                onFindReadOrdinalChange={props.onFindReadOrdinalChange}
                 baselineEpoch={0}
                 hydrationSequence={0}
                 coldRewrittenMessageIds={new Set()}

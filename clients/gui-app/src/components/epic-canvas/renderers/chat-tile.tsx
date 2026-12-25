@@ -212,8 +212,10 @@ import {
   type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
 import {
+  ChatHoldDetailedRowContext,
   ChatScrollToBlockContext,
   type ChatScrollCardKind,
+  type HoldDetailedRow,
 } from "@/components/chat/chat-scroll-to-block";
 import { PENDING_CARD_HIGHLIGHT_DURATION_MS } from "@/components/chat/chat-navigation-highlight";
 import {
@@ -393,8 +395,8 @@ import type {
   OrdinalRange,
   TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import { holdDetailedRow } from "@/stores/chats/hold-detailed-row";
 import {
-  chatTranscriptEventRowId,
   chatTranscriptJumpForTile,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
@@ -436,19 +438,22 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { TranscriptRowLocator } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
   coldJumpOrdinal,
+  approvalPlanLanding,
   hostLocatorForJumpTarget,
   messageIdForBlock,
   isStreamingInterviewBlock,
-  landingBlockIdForJumpTarget,
+  landingOfJumpTarget,
+  locatedLanding,
   resolveApprovalJumpLanding,
   resolveRequestJumpTarget,
-  messageIdForTranscriptTarget,
-  sentMessageAnchorId,
+  scrollRequestRowToLoad,
   TRANSCRIPT_JUMP_TTL_MS,
 } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { TranscriptQueuePauseReasonSupportContext } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import {
-  useChatLocateRow,
+  useChatLocateRowAnswer,
+  useFocusedLocate,
+  type ChatLocateRowAnswer,
   type ChatLocateRowArgs,
 } from "@/hooks/chats/use-chat-locate-row";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -2682,17 +2687,20 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
   );
 }
 
-function useChatTileLocate(args: {
+interface ChatTileLocateArgs {
   readonly handle: ChatSessionStoreHandle;
   readonly tileInstanceId: string;
   readonly ownerClient: ChatLocateRowArgs["client"];
   readonly target: ChatLocateRowArgs["target"];
   readonly epoch: number;
-}): {
-  readonly ordinal: number | null;
+  readonly focused: ChatLocateRowArgs["focused"];
+}
+
+function useChatTileLocate(args: ChatTileLocateArgs): {
+  readonly answer: ChatLocateRowAnswer;
   readonly poolStream: ChatLocateRowArgs["poolStream"];
 } {
-  const { handle, tileInstanceId, ownerClient, target, epoch } = args;
+  const { handle, tileInstanceId, ownerClient, target, epoch, focused } = args;
   const fromPool = handle.servingHostId === POOL_HOST_ID;
   const subscriptionId = useStore(handle.store, readOpenPoolSubscription);
   const readCurrent = useCallback(
@@ -2704,18 +2712,19 @@ function useChatTileLocate(args: {
       fromPool ? { tileInstanceId, subscriptionId, readCurrent } : undefined,
     [fromPool, tileInstanceId, subscriptionId, readCurrent],
   );
-  const ordinal = useChatLocateRow({
+  const answer = useChatLocateRowAnswer({
     client: ownerClient,
     epicId: handle.epicId,
     chatId: handle.chatId,
     target,
     epoch,
+    focused,
     ...(poolStream === undefined ? {} : { poolStream }),
     ...(handle.servingHostId === undefined
       ? {}
       : { servingHostId: handle.servingHostId }),
   });
-  return { ordinal, poolStream };
+  return { answer, poolStream };
 }
 
 function readOpenPoolSubscription(state: ChatSessionState): string | null {
@@ -2724,15 +2733,115 @@ function readOpenPoolSubscription(state: ChatSessionState): string | null {
     : null;
 }
 
-function checkedHostLocatedOrdinal(
-  ordinal: number | null,
+const LOCATE_WAITING: ChatLocateRowAnswer = { status: "waiting" };
+
+function checkedLocateAnswer(
+  answer: ChatLocateRowAnswer,
   poolStream: ChatLocateRowArgs["poolStream"],
-): number | null {
-  if (poolStream === undefined) return ordinal;
+): ChatLocateRowAnswer {
+  if (poolStream === undefined) return answer;
   const { subscriptionId, readCurrent } = poolStream;
   return subscriptionId !== null && readCurrent() === subscriptionId
-    ? ordinal
-    : null;
+    ? answer
+    : LOCATE_WAITING;
+}
+
+/** A scroll request, and the session whose view it was made in. */
+interface IssuedScrollRequest {
+  readonly request: ChatMessageScrollRequest;
+  readonly session: StoreApi<ChatSessionState>;
+}
+
+/** A jump from inside the tile to a block the Focused rows do not hold. */
+interface AskedBlockJump {
+  readonly blockId: string;
+  readonly card: ChatScrollCardKind;
+}
+
+/**
+ * Asks the host for the row of `jump`'s block and lands on it, if that row is
+ * loaded. A block no Focused row holds may be one its turn was reduced by, and
+ * a press on it scrolls to the row that held it.
+ */
+function useLandAskedBlock(
+  args: Omit<ChatTileLocateArgs, "target"> & {
+    readonly jump: AskedBlockJump | null;
+    readonly setJump: (jump: AskedBlockJump | null) => void;
+    readonly messagesRef: RefObject<ReadonlyArray<ChatMessageModel>>;
+    readonly scrollToBlock: (
+      blockId: string,
+      card: ChatScrollCardKind,
+      glide: QuoteGlide,
+      locatedRowId: string | null,
+    ) => void;
+  },
+): void {
+  const { focused, jump, messagesRef, scrollToBlock, setJump } = args;
+  const inFocusedIndex = focused !== null;
+  const blockId = jump?.blockId ?? null;
+  const target = useMemo<TranscriptRowLocator | null>(
+    () =>
+      blockId === null || !inFocusedIndex ? null : { kind: "block", blockId },
+    [blockId, inFocusedIndex],
+  );
+  const { answer } = useChatTileLocate({ ...args, target });
+  useEffect(() => {
+    if (jump === null) return;
+    if (inFocusedIndex && answer.status === "waiting") return;
+    const landed = locatedLanding(answer, messagesRef.current);
+    queueMicrotask(() => {
+      setJump(null);
+      if (inFocusedIndex && landed === null) return;
+      // The person switched to Detailed before the host answered: its rows hold
+      // their blocks whole, so the block is looked for in them.
+      scrollToBlock(jump.blockId, jump.card, NO_GLIDE, landed?.rowId ?? null);
+    });
+  }, [answer, inFocusedIndex, jump, messagesRef, scrollToBlock, setJump]);
+}
+
+/** `null` on a copy whose one window serves both views. */
+function useHoldRowInDetailed(
+  handle: ChatSessionStoreHandle,
+): HoldDetailedRow | null {
+  const { transcripts } = handle;
+  return useMemo(
+    () =>
+      transcripts === undefined
+        ? null
+        : (rowId) => holdDetailedRow(transcripts, rowId),
+    [transcripts],
+  );
+}
+
+/**
+ * The scroll request the list on screen gets. One made in the other view waits
+ * until its row is loaded here: each view may have a window of its own, and a
+ * list opens the cards around a row only when it holds the row. A list the
+ * person has left gets none, so the request lands in the view they chose.
+ */
+function useScrollRequestForView(args: {
+  readonly issued: IssuedScrollRequest | null;
+  /** The person chose the other view, which is drawn once it is loaded. */
+  readonly leaving: boolean;
+  readonly session: StoreApi<ChatSessionState>;
+  readonly messages: ReadonlyArray<ChatMessageModel>;
+  readonly transcriptWindow: TranscriptWindow | null;
+  readonly requestTranscriptOrdinal: ChatSessionState["requestTranscriptOrdinal"];
+}): ChatMessageScrollRequest | null {
+  const { issued, leaving, messages, requestTranscriptOrdinal, session } = args;
+  const { transcriptWindow } = args;
+  const toLoad = useMemo(
+    () =>
+      issued === null || issued.session === session
+        ? null
+        : scrollRequestRowToLoad(issued.request, messages, transcriptWindow),
+    [issued, messages, session, transcriptWindow],
+  );
+  const ordinal = toLoad?.ordinal ?? null;
+  useEffect(() => {
+    if (ordinal !== null) requestTranscriptOrdinal(ordinal);
+  }, [ordinal, requestTranscriptOrdinal]);
+  return leaving || toLoad !== null ? null : (issued?.request ?? null);
 }
 
 /**
@@ -3066,9 +3175,28 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   });
   const systemOverlayActive = useAnySystemOverlayActive();
   const { openTile } = useEpicTileNavigation();
-  const [backgroundScrollRequest, setBackgroundScrollRequest] =
-    useState<ChatMessageScrollRequest | null>(null);
+  const [issuedScrollRequest, setIssuedScrollRequest] =
+    useState<IssuedScrollRequest | null>(null);
+  const [askedBlockJump, setAskedBlockJump] = useState<AskedBlockJump | null>(
+    null,
+  );
+  const transcriptEpoch = view.transcriptWindow?.epoch ?? 0;
+  const focusedLocate = useFocusedLocate(
+    view.transcriptWindow,
+    useStore(transcriptSession, (s) => s.transcriptBaselineEpoch),
+  );
+  const inFocusedIndex = focusedLocate !== null;
   const backgroundScrollRequestIdRef = useRef(0);
+  const nextScrollRequestId = useCallback((): number => {
+    backgroundScrollRequestIdRef.current += 1;
+    return backgroundScrollRequestIdRef.current;
+  }, []);
+  const issueScrollRequest = useCallback(
+    (request: ChatMessageScrollRequest): void => {
+      setIssuedScrollRequest({ request, session: transcriptSession });
+    },
+    [transcriptSession],
+  );
   // Open-as-chat: one subagent card's conversation drawn over the transcript.
   // Held here because both halves of the tile follow it - the transcript draws
   // the view, and the lower dock stops offering the PARENT chat's composer,
@@ -3121,8 +3249,15 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   // open-store, and bump the scroll request the messages surface watches. Both
   // the Background panel rows and the autonomous-resume marker route through
   // here so the two navigations behave identically.
+  // `locatedRowId` is the row the host located the block in, for a block the
+  // held rows do not have.
   const scrollToBlock = useCallback(
-    (blockId: string, card: ChatScrollCardKind, glide: QuoteGlide): void => {
+    (
+      blockId: string,
+      card: ChatScrollCardKind,
+      glide: QuoteGlide,
+      locatedRowId: string | null,
+    ): void => {
       const messages = messagesRef.current;
       if (
         pendingComposerInterviewBlockId === blockId ||
@@ -3132,8 +3267,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
         return;
       }
       clearComposerHighlight();
-      const messageId = messageIdForBlock(messages, blockId);
-      if (messageId === null) return;
+      const messageId = messageIdForBlock(messages, blockId) ?? locatedRowId;
+      if (messageId === null) {
+        // A reduced turn leaves out the blocks Focused does not draw, so a miss
+        // among Focused rows is not yet "no loaded row has it".
+        if (inFocusedIndex) setAskedBlockJump({ blockId, card });
+        return;
+      }
       if (card === "subagent") {
         useSubagentOpenStore
           .getState()
@@ -3144,25 +3284,27 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
           .setOpen(props.node.instanceId, blockId, true);
       }
       // `plan`: the inline plan card is already visible; no collapsible to open.
-      backgroundScrollRequestIdRef.current += 1;
-      setBackgroundScrollRequest({
+      issueScrollRequest({
         kind: "message",
         messageId,
         blockId,
-        requestId: backgroundScrollRequestIdRef.current,
+        requestId: nextScrollRequestId(),
         ...glide,
       });
     },
     [
       clearComposerHighlight,
       highlightComposerBlock,
+      inFocusedIndex,
+      issueScrollRequest,
+      nextScrollRequestId,
       pendingComposerInterviewBlockId,
       props.node.instanceId,
     ],
   );
   const scrollToTranscriptBlock = useCallback(
     (blockId: string, card: ChatScrollCardKind): void => {
-      scrollToBlock(blockId, card, NO_GLIDE);
+      scrollToBlock(blockId, card, NO_GLIDE, null);
     },
     [scrollToBlock],
   );
@@ -3172,7 +3314,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
         item,
         view.lower.backgroundItems ?? [],
       );
-      scrollToBlock(target.blockId, target.card, NO_GLIDE);
+      scrollToBlock(target.blockId, target.card, NO_GLIDE, null);
     },
     [scrollToBlock, view.lower.backgroundItems],
   );
@@ -3182,25 +3324,26 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   const scrollToMessage = useCallback(
     (messageId: string, glide: QuoteGlide): void => {
       clearComposerHighlight();
-      backgroundScrollRequestIdRef.current += 1;
-      setBackgroundScrollRequest({
+      issueScrollRequest({
         kind: "message",
         messageId,
         blockId: null,
-        requestId: backgroundScrollRequestIdRef.current,
+        requestId: nextScrollRequestId(),
         ...glide,
       });
     },
-    [clearComposerHighlight],
+    [clearComposerHighlight, issueScrollRequest, nextScrollRequestId],
   );
-  const scrollToTranscriptEnd = useCallback((animated: boolean): void => {
-    backgroundScrollRequestIdRef.current += 1;
-    setBackgroundScrollRequest({
-      kind: "end",
-      requestId: backgroundScrollRequestIdRef.current,
-      animated,
-    });
-  }, []);
+  const scrollToTranscriptEnd = useCallback(
+    (animated: boolean): void => {
+      issueScrollRequest({
+        kind: "end",
+        requestId: nextScrollRequestId(),
+        animated,
+      });
+    },
+    [issueScrollRequest, nextScrollRequestId],
+  );
   const pendingInlineEditMessageId = view.pendingInlineEditMessageId;
   const reopenedInlineEditTargetMessageId =
     view.reopenedInlineEditTargetMessageId;
@@ -3318,15 +3461,16 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   const onSurfaceScrollRequestSettled = useCallback(
     (requestId: number): void => {
       onScrollRequestSettled(requestId);
-      setBackgroundScrollRequest((current) =>
-        current?.requestId === requestId ? null : current,
+      setIssuedScrollRequest((current) =>
+        current?.request.requestId === requestId ? null : current,
       );
     },
     [onScrollRequestSettled],
   );
   // ...and a landing whose surface never reports (unmounted mid-flight, or a
   // request that never found its row) must not hold the ordinal forever.
-  const backgroundScrollRequestId = backgroundScrollRequest?.requestId ?? null;
+  const backgroundScrollRequestId =
+    issuedScrollRequest?.request.requestId ?? null;
   useEffect(() => {
     if (backgroundScrollRequestId === null) return;
     const timer = setTimeout(() => {
@@ -3367,12 +3511,33 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     view.transcriptLoaded,
     view.transcriptWindow,
   ]);
-  const { ordinal: hostLocatedOrdinal, poolStream } = useChatTileLocate({
+  const { answer: locateAnswer, poolStream } = useChatTileLocate({
     handle: viewHandle,
     tileInstanceId: view.node.instanceId,
     ownerClient: tabHostClient,
     target: hostLocatorTarget,
-    epoch: view.transcriptWindow?.epoch ?? 0,
+    epoch: transcriptEpoch,
+    focused: focusedLocate,
+  });
+  useLandAskedBlock({
+    jump: askedBlockJump,
+    setJump: setAskedBlockJump,
+    handle: viewHandle,
+    tileInstanceId: view.node.instanceId,
+    ownerClient: tabHostClient,
+    epoch: transcriptEpoch,
+    focused: focusedLocate,
+    messagesRef,
+    scrollToBlock,
+  });
+  const holdRowInDetailed = useHoldRowInDetailed(viewHandle);
+  const scrollRequest = useScrollRequestForView({
+    issued: issuedScrollRequest,
+    leaving: useCourierChatSkin(view.node.id) !== courierSkin,
+    session: transcriptSession,
+    messages: view.messages,
+    transcriptWindow: view.transcriptWindow,
+    requestTranscriptOrdinal,
   });
   // HOLD UNTIL THE TARGET RESOLVES, not merely until the snapshot loaded. The
   // chat transcript streams independently of the graph stream, so a warm tile
@@ -3385,10 +3550,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   useEffect(() => {
     if (transcriptJump === undefined || transcriptJumpTarget === null) return;
     if (!view.transcriptLoaded) return;
-    const locatedOrdinal = checkedHostLocatedOrdinal(
-      hostLocatedOrdinal,
-      poolStream,
-    );
+    const located = checkedLocateAnswer(locateAnswer, poolStream);
+    const locatedOrdinal = located.status === "found" ? located.ordinal : null;
     const target = transcriptJumpTarget;
     if (
       target.kind === "block" &&
@@ -3409,7 +3572,19 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
         pendingFileEditApprovals: view.lower.approvals.pendingFileEditApprovals,
         messages: view.messages,
       });
-      if (landing.kind === "hold") {
+      if (landing.kind === "composer") {
+        queueMicrotask(() => {
+          highlightComposerBlock(landing.approvalId);
+        });
+        consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
+        requestTranscriptOrdinal(null);
+        return;
+      }
+      const plan = approvalPlanLanding(
+        landing,
+        locatedLanding(located, view.messages),
+      );
+      if (plan === null) {
         // Not in the composer queue and no plan card in the hydrated
         // window: a cold inline plan is the same deadlock as a cold block,
         // so name the ordinal (once the host answers) and retry when the
@@ -3421,16 +3596,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
         );
         return;
       }
-      if (landing.kind === "composer") {
-        queueMicrotask(() => {
-          highlightComposerBlock(landing.approvalId);
-        });
-        consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
-        requestTranscriptOrdinal(null);
-        return;
-      }
       queueMicrotask(() => {
-        scrollToBlock(landing.blockId, "plan", NO_GLIDE);
+        scrollToBlock(plan.blockId, "plan", NO_GLIDE, plan.rowId);
       });
       // The ordinal is released by `onScrollRequestSettled` once the plan
       // card's row has landed, not here.
@@ -3453,49 +3620,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
       requestTranscriptOrdinal(null);
       return;
     }
-    // A block or receipt target names a CARD, not a row: resolved once, up
-    // front, because the landing below scrolls to that card rather than to
-    // its owning row.
-    const landingBlockId = landingBlockIdForJumpTarget(view.messages, target);
-    const resolveTargetMessageId = (): string | null => {
-      if (target.kind === "message") {
-        return messageIdForTranscriptTarget(view.messages, target.messageId);
-      }
-      if (target.kind === "event") {
-        const eventRowId = chatTranscriptEventRowId(target.eventId);
-        return (
-          view.messages.find((message) => message.id === eventRowId)?.id ?? null
-        );
-      }
-      if (target.kind === "sent-message") {
-        return sentMessageAnchorId(view.messages, target);
-      }
-      if (target.kind === "first-message") {
-        // Ordinal 0 of the WHOLE transcript, not the first row this client
-        // happens to hold. On the windowed line `view.messages` is a bounded
-        // slice, so `messages[0]` is the top of the hydrated tail - and "jump
-        // to the first message" then navigated confidently to the middle of
-        // the chat, which is worse than not moving at all.
-        //
-        // Resolved through the skeleton, which is whole-chat: its entry at
-        // ordinal 0 names the real first row. If that row is not hydrated yet
-        // this returns null and the effect re-runs when it is, which is the
-        // same retry every other target kind relies on.
-        const firstRowId =
-          view.transcriptWindow === null
-            ? (view.messages[0]?.id ?? null)
-            : (view.transcriptWindow.skeleton[0]?.rowId ?? null);
-        if (firstRowId === null) return null;
-        return (
-          view.messages.find((message) => message.id === firstRowId)?.id ?? null
-        );
-      }
-      return landingBlockId === null
-        ? null
-        : messageIdForBlock(view.messages, landingBlockId);
-    };
-    const messageId = resolveTargetMessageId();
-    if (messageId === null) {
+    const landing = landingOfJumpTarget({
+      target,
+      messages: view.messages,
+      transcriptWindow: view.transcriptWindow,
+      located,
+    });
+    if (landing === null) {
       // Unresolved, and on the windowed line that is routinely because the
       // target row is COLD rather than because it does not exist yet. Waiting
       // alone deadlocks: the scroll is what moves the viewport, the viewport is
@@ -3518,6 +3649,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
       transcriptJump,
       heldTranscriptJumpIdRef.current === transcriptJump.requestId,
     );
+    const { blockId: landingBlockId, rowId: landingRowId } = landing;
+    // A target that names a CARD scrolls to that card rather than to its
+    // owning row.
     if (landingBlockId !== null) {
       queueMicrotask(() => {
         scrollToBlock(
@@ -3527,12 +3661,13 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
             view.lower.backgroundItems ?? [],
           ),
           glide,
+          landingRowId,
         );
       });
     } else {
       // Row-landing kinds: delivered A2A, user prompts, events, first-message.
       queueMicrotask(() => {
-        scrollToMessage(messageId, glide);
+        scrollToMessage(landingRowId, glide);
       });
     }
     consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
@@ -3546,7 +3681,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     // The host's answer arrives asynchronously, so it is the retry signal for
     // the two target kinds that need it - exactly as `view.messages` is for
     // every other kind.
-    hostLocatedOrdinal,
+    locateAnswer,
     poolStream,
     pendingComposerInterviewBlockId,
     props.node.id,
@@ -3730,6 +3865,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     <ChatAttachmentScopeContext.Provider value={attachmentScope}>
       <ChatDiffTargetContext.Provider value={diffOpener}>
         {restoredVerdict}
+
         <ChatScrollToBlockContext.Provider value={scrollToTranscriptBlock}>
           <SubagentContinueAsChatContext.Provider
             value={subagentContinueAsChat}
@@ -3857,7 +3993,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                                       backgroundItems={
                                         view.lower.backgroundItems
                                       }
-                                      scrollRequest={backgroundScrollRequest}
+                                      scrollRequest={scrollRequest}
                                       onScrollRequestSettled={
                                         onSurfaceScrollRequestSettled
                                       }
@@ -4051,7 +4187,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     <CourierReactionsContext value={view.reactions}>
       <ChatSurfaceAttentionContext value={surfaceAttention}>
         <ChatSendOffReasonContext value={view.sendOffReason}>
-          {tile}
+          <ChatHoldDetailedRowContext value={holdRowInDetailed}>
+            {tile}
+          </ChatHoldDetailedRowContext>
         </ChatSendOffReasonContext>
         <ChatReadReceipt
           chatId={view.node.id}

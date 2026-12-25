@@ -36,6 +36,7 @@ import { isChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import {
   cacheChatSession,
+  createFixtureChatSession,
   holdsCachedChatSession,
 } from "@/lib/registries/__tests__/cached-chat-session-fixture";
 import {
@@ -49,6 +50,17 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  clearNewTaskBots,
+  noteNewTaskBot,
+} from "@/lib/bots-in-tasks/new-task-bot";
+import { createChatTranscriptViews } from "@/stores/chats/chat-transcript-views";
+import { userMessage } from "@/stores/chats/__tests__/held-records-host-fixture";
+import {
+  emptyTranscriptWindow,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { chatMoveClient } from "./chat-move-hosts-fixture";
 
 /**
@@ -369,6 +381,96 @@ describe("a move in flight", () => {
       expect(isChatContinuingOnItsHost(destination)).toBe(true);
     },
   );
+});
+
+describe("the transcript a move carries", () => {
+  const source = {
+    hostId: SOURCE_HOST_ID,
+    epicId: "epic-1",
+    chatId: "chat-1",
+  };
+  const sessionMessage = userMessage("session-row", 1);
+  const sessionWindow: TranscriptWindow = {
+    ...emptyTranscriptWindow(),
+    rowCount: 1,
+  };
+
+  afterEach(() => {
+    clearNewTaskBots();
+  });
+
+  function pressAndReadMove() {
+    harness.client = chatMoveClient(
+      () => Promise.withResolvers<ChatContinueHereResponse>().promise,
+    );
+    const { result } = renderMove();
+    act(() => result.current.move());
+    return getChatLiveMove("epic-1", "chat-1");
+  }
+
+  it("is that of the view on screen, not the session's Focused window", () => {
+    noteNewTaskBot(SOURCE_HOST_ID, "epic-1", "chat-1");
+    setCourierDetailedView("chat-1", true);
+    const session = createFixtureChatSession(source, []);
+    const beside = createFixtureChatSession(source, []);
+    const detailedMessage = userMessage("detailed-row", 2);
+    const detailedWindow: TranscriptWindow = {
+      ...emptyTranscriptWindow(),
+      rowCount: 2,
+    };
+    const owned = createChatTranscriptViews({
+      session: session.store,
+      opensIn: "focused",
+      focusedIndexSupported: () => true,
+      openWindow: () => ({
+        store: beside.store,
+        acceptMessage: () => undefined,
+        setVisible: () => undefined,
+        dispose: beside.dispose,
+      }),
+      onOpenFailed: (cause) => {
+        throw cause;
+      },
+    });
+    getChatSessionRegistry().acquire(
+      { ...source, scopeKey: "transcript-views-fixture" },
+      () => ({ ...session, transcripts: owned.views }),
+    );
+    beside.store.setState({
+      snapshotLoaded: true,
+      messages: [detailedMessage],
+      transcriptWindow: detailedWindow,
+    });
+    session.store.setState({
+      snapshotLoaded: true,
+      connectionStatus: "open",
+      messages: [sessionMessage],
+      transcriptWindow: { ...sessionWindow, focused: { ruleVersion: 1 } },
+    });
+    owned.views.open("detailed");
+
+    const move = pressAndReadMove();
+
+    expect(move?.carriedMessages).toEqual([detailedMessage]);
+    expect(move?.carriedTranscriptWindow).toBe(detailedWindow);
+    owned.dispose();
+  });
+
+  it("is the session's when the session keeps no window per view", () => {
+    cacheChatSession(source, null);
+    getChatSessionRegistry()
+      .peek(source.epicId, source.chatId, source.hostId)
+      ?.store.setState({
+        snapshotLoaded: true,
+        messages: [sessionMessage],
+        transcriptWindow: sessionWindow,
+      });
+
+    const move = pressAndReadMove();
+
+    expect(move?.carriedMessages).toEqual([sessionMessage]);
+    expect(move?.carriedTranscriptWindow).toBe(sessionWindow);
+  });
 });
 
 describe("a move's answer", () => {

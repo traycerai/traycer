@@ -1,0 +1,255 @@
+/**
+ * What a jump does in the Focused view, which lists fewer rows than the
+ * Detailed view and draws less of each.
+ */
+import "./chat-tile-queue-edit-stubs";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act, fireEvent, screen, within } from "@testing-library/react";
+import type { Message } from "@traycer/protocol/persistence/epic/messages";
+import { CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS } from "@/components/chat/chat-navigation-highlight";
+import {
+  advanceLegendListFrames,
+  advanceLegendListTime,
+  setLegendListScrollContainerScrollHeightOverride,
+  settleLegendList,
+} from "@/components/chat/__tests__/legend-list-test-environment";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { useToolOpenStore } from "@/stores/chats/tool-open-store";
+import { evictChatTabStateForEpic } from "@/stores/chats/chat-tab-state-cache";
+import {
+  CHAT_ARTIFACT,
+  chatHarness,
+  cleanUpQueueEditTileTest,
+  emitChatSnapshot,
+  EPIC_ID,
+  hostState,
+  resetQueueEditTileTest,
+} from "./chat-tile-queue-edit-harness";
+import { emitMessages, openTile, PLAIN } from "./chat-tile-old-history-harness";
+import { opening } from "./chat-tile-courier-reactions-fixtures";
+import {
+  around,
+  emitPaged,
+  expectLandedOn,
+  highlighted,
+  HIDDEN_READ,
+  jumpTo,
+  longChat,
+  mixedTurn,
+  mountedRow,
+  openedReads,
+  personTurns,
+  rowOf,
+  scrollTop,
+  sends,
+  serveRanges,
+  showDetailed,
+  silentTurn,
+  skeletonOf,
+  steeredTurn,
+  type PagedChat,
+  type PagedStream,
+} from "./chat-tile-focused-jump-scene";
+
+beforeEach(() => {
+  resetQueueEditTileTest();
+  evictChatTabStateForEpic(EPIC_ID);
+  hostState.turnRunning = false;
+  useToolOpenStore.setState({ openIds: new Set() });
+  setCourierDetailedView(CHAT_ARTIFACT.id, false);
+});
+afterEach(() => {
+  cleanUpQueueEditTileTest();
+});
+
+async function openFocused(messages: ReadonlyArray<Message>): Promise<void> {
+  await openTile({ version: 1, state: "new" }, PLAIN);
+  emitMessages(messages);
+  await settleLegendList();
+  setLegendListScrollContainerScrollHeightOverride(3_000);
+}
+
+/** Whether the view moves when messages arrive below, as one following the end does. */
+async function followsNewMessages(
+  messages: ReadonlyArray<Message>,
+): Promise<boolean> {
+  const before = scrollTop();
+  setLegendListScrollContainerScrollHeightOverride(4_000);
+  emitMessages([...messages, ...sends(90, 3)]);
+  await settleLegendList();
+  return scrollTop() !== before;
+}
+
+describe("a jump in the Focused view", () => {
+  it("lands a loaded message of the person's and stops following the end", async () => {
+    const messages = personTurns();
+    await openFocused(messages);
+
+    jumpTo({ kind: "message", messageId: "message-person" });
+    await settleLegendList();
+
+    expectLandedOn("message-person");
+    expect(highlighted()).toBe(1);
+    expect(await followsNewMessages(messages)).toBe(false);
+  });
+
+  it("asks for a message that is not loaded and lands it when its row arrives", async () => {
+    const messages = longChat();
+    const target = 100;
+    await openTile({ version: 1, state: "new" }, PLAIN);
+    const stream: PagedStream = {
+      callbacks: chatHarness.callbacks(),
+      rangeRequests: chatHarness.rangeRequests,
+    };
+    const rows: PagedChat = {
+      messages,
+      skeleton: skeletonOf(messages),
+      epoch: 1,
+      focused: false,
+    };
+    emitPaged(stream, rows, 190, []);
+    await settleLegendList();
+    // Room for every row of the chat, so no landing is clamped short.
+    setLegendListScrollContainerScrollHeightOverride(40_000);
+    const asksForTarget = () =>
+      chatHarness.rangeRequests.some(
+        (request) =>
+          request.fromOrdinal <= target && request.toOrdinal >= target,
+      );
+    await serveRanges(stream, rows);
+    expect(mountedRow("message-person")).toBeNull();
+
+    jumpTo({ kind: "message", messageId: "message-person" });
+    await settleLegendList();
+    expect(asksForTarget()).toBe(true);
+    await serveRanges(stream, rows);
+
+    expectLandedOn("message-person");
+    expect(highlighted()).toBe(1);
+  });
+
+  it("lands nowhere on a turn the view hides, keeps following, and lands it in Detailed", async () => {
+    const messages = around(silentTurn());
+    await openFocused(messages);
+    const before = scrollTop();
+
+    jumpTo({ kind: "message", messageId: "message-silent" });
+    await settleLegendList();
+
+    expect(mountedRow("assistant:turn-message-silent")).toBeNull();
+    expect(scrollTop()).toBe(before);
+    expect(highlighted()).toBe(0);
+    expect(await followsNewMessages(messages)).toBe(true);
+
+    await showDetailed();
+    expectLandedOn("assistant:turn-message-silent");
+    expect(highlighted()).toBe(1);
+  });
+
+  it("lands a message jump nowhere when the record's last row is hidden, though an earlier row is listed", async () => {
+    const messages = around(steeredTurn());
+    await openFocused(messages);
+    const before = scrollTop();
+
+    jumpTo({ kind: "message", messageId: "message-steered" });
+    await settleLegendList();
+
+    expect(scrollTop()).toBe(before);
+    expect(highlighted()).toBe(0);
+    expect(await followsNewMessages(messages)).toBe(true);
+
+    // The Detailed view lands it on the record's last row, not the earlier one.
+    await showDetailed();
+    expectLandedOn("assistant:turn-message-steered:part:1");
+    expect(highlighted()).toBe(1);
+  });
+
+  it("lands a block jump to a hidden block on its row and opens the block's card", async () => {
+    await openFocused(around(mixedTurn()));
+
+    jumpTo({ kind: "block", blockId: HIDDEN_READ });
+    await settleLegendList();
+
+    expectLandedOn("assistant:turn-message-mixed");
+    expect(openedReads()).toHaveLength(1);
+    expect(
+      document.querySelector(`[data-block-id="${HIDDEN_READ}"]`),
+    ).toBeNull();
+  });
+
+  it("lands a background item on its row and opens the hidden block's card", async () => {
+    await openFocused(around(mixedTurn()));
+    const callbacks = chatHarness.callbacks();
+    act(() => {
+      emitChatSnapshot(
+        {
+          ...callbacks,
+          onSnapshot: (frame) => {
+            callbacks.onSnapshot({
+              ...frame,
+              snapshot: {
+                ...frame.snapshot,
+                chat: { ...frame.snapshot.chat, messages: around(mixedTurn()) },
+                backgroundItems: [
+                  {
+                    taskId: "task-1",
+                    kind: "command",
+                    title: "bun test",
+                    blockId: HIDDEN_READ,
+                    parentTaskId: null,
+                    scheduledFor: null,
+                    individualStopUnavailable: null,
+                  },
+                ],
+              },
+            });
+          },
+        },
+        "owner",
+        [],
+      );
+    });
+    await settleLegendList();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Background.*1 running/ }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /bun test.*Command/ }));
+    await settleLegendList();
+
+    expectLandedOn("assistant:turn-message-mixed");
+    expect(openedReads()).toHaveLength(1);
+  });
+
+  it("opens a bubble far up the transcript on its block in Detailed", async () => {
+    await openFocused([opening(), ...sends(0, 40)]);
+    const scroller = screen.getByTestId("chat-messages-scroll");
+    await act(async () => {
+      fireEvent.wheel(scroller, { deltaY: -120 });
+      scroller.scrollTop = 0;
+      fireEvent.scroll(scroller);
+      await advanceLegendListFrames(1);
+      fireEvent(scroller, new Event("scrollend"));
+    });
+    await settleLegendList();
+    await advanceLegendListTime(CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS);
+
+    fireEvent.click(
+      within(rowOf("assistant:turn-message-send-2")).getByRole("button", {
+        name: "Message details",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open in Detailed view" }),
+    );
+    await settleLegendList();
+
+    expect(screen.queryAllByTestId("courier-bubble-line")).toHaveLength(0);
+    expectLandedOn("assistant:turn-message-send-2");
+    expect(
+      document.querySelector(
+        '[data-block-id="send-2"][data-navigation-highlighted="true"]',
+      ),
+    ).not.toBeNull();
+  });
+});

@@ -14917,7 +14917,7 @@ function buildChatSessionStore(
           storeReady && !disposed ? get().transcriptWindow : null,
           () =>
             expectedPoolOwner === null
-              ? readSkeletonForResume(skeletonCacheKey)
+              ? readSkeletonForResume(skeletonCacheKey, indexToAsk())
               : null,
         ),
       readFocusedIndex: () =>

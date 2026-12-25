@@ -7,6 +7,11 @@ import type {
   MessageSegment,
 } from "@/stores/composer/chat-store";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
+import type { ChatMessageScrollRequest } from "@/components/chat/chat-messages";
+import type {
+  ChatLocateRowAnswer,
+  LocatedRow,
+} from "@/hooks/chats/use-chat-locate-row";
 import type {
   ChatApprovalState,
   ChatFileEditApprovalState,
@@ -103,6 +108,66 @@ export function messageIdForTranscriptTarget(
 }
 
 /**
+ * The row a `message` jump lands on. The rows of a Focused window leave out the
+ * ones Focused hides, so an assistant record's last row THERE need not be its
+ * last row: only the host can say, and a record it does not know is resolved
+ * among the held rows, as in every other window.
+ */
+export function messageJumpRowId(input: {
+  readonly messages: ReadonlyArray<ChatMessageModel>;
+  readonly messageId: string;
+  readonly transcriptWindow: TranscriptWindow | null;
+  readonly located: ChatLocateRowAnswer;
+  readonly landed: LocatedRow | null;
+}): string | null {
+  const { landed, located, messageId, messages, transcriptWindow } = input;
+  if (
+    transcriptWindow === null ||
+    transcriptWindow.focused === null ||
+    located.status === "missing" ||
+    messages.some((message) => message.id === messageId)
+  ) {
+    return messageIdForTranscriptTarget(messages, messageId);
+  }
+  return landed?.rowId ?? null;
+}
+
+/**
+ * The host's answer as somewhere to land, or `null` while its row is still to
+ * be loaded. A row Focused hides is never loaded and is landed on as it is: the
+ * list has no such row, so it leaves the viewport where it stands and keeps the
+ * request for the other view.
+ */
+export function locatedLanding(
+  located: ChatLocateRowAnswer,
+  messages: ReadonlyArray<ChatMessageModel>,
+): LocatedRow | null {
+  if (located.status === "hidden") return located.row;
+  if (located.status !== "found") return null;
+  const { row } = located;
+  return row !== null && messages.some((message) => message.id === row.rowId)
+    ? row
+    : null;
+}
+
+/**
+ * A row known by its id that Focused does not show: its complete index does not
+ * list it, or lists it as one that left the view.
+ */
+function hiddenInFocusedIndex(
+  transcriptWindow: TranscriptWindow | null,
+  rowId: string,
+): boolean {
+  if (transcriptWindow === null || transcriptWindow.focused === null) {
+    return false;
+  }
+  const ordinal = skeletonOrdinalOf(transcriptWindow, rowId);
+  return ordinal === null
+    ? transcriptWindow.skeletonComplete
+    : transcriptWindow.skeleton.at(ordinal)?.focusedClass === "none";
+}
+
+/**
  * Resolves a `sent-message` transcript jump: the message holding this chat's
  * own "Sent message" card for one A2A exchange. Matched on receiver + the
  * VERBATIM text because those are the only identifiers the send block and the
@@ -158,6 +223,89 @@ function sentMessageAnchor(
   return best === null
     ? null
     : { messageId: best.messageId, blockId: best.blockId };
+}
+
+/**
+ * Where a jump that names a row or a card lands: the row, and the card in it
+ * for the kinds that name one. `null` while neither the held rows nor the host
+ * can say, or while the row is still to be loaded.
+ */
+export function landingOfJumpTarget(input: {
+  readonly target: ChatTranscriptJumpTarget;
+  readonly messages: ReadonlyArray<ChatMessageModel>;
+  readonly transcriptWindow: TranscriptWindow | null;
+  readonly located: ChatLocateRowAnswer;
+}): LocatedRow | null {
+  const { located, messages, target } = input;
+  const landed = locatedLanding(located, messages);
+  const blockId =
+    landingBlockIdForJumpTarget(messages, target) ?? landed?.blockId ?? null;
+  const rowId = landingRowIdForJumpTarget({ ...input, landed, blockId });
+  return rowId === null ? null : { rowId, blockId };
+}
+
+function landingRowIdForJumpTarget(input: {
+  readonly target: ChatTranscriptJumpTarget;
+  readonly messages: ReadonlyArray<ChatMessageModel>;
+  readonly transcriptWindow: TranscriptWindow | null;
+  readonly located: ChatLocateRowAnswer;
+  readonly landed: LocatedRow | null;
+  readonly blockId: string | null;
+}): string | null {
+  const { blockId, landed, messages, target, transcriptWindow } = input;
+  const held = (rowId: string): boolean =>
+    messages.some((message) => message.id === rowId);
+  switch (target.kind) {
+    case "message":
+      return messageJumpRowId({ ...input, messageId: target.messageId });
+    case "event": {
+      const rowId = chatTranscriptEventRowId(target.eventId);
+      return held(rowId) || hiddenInFocusedIndex(transcriptWindow, rowId)
+        ? rowId
+        : null;
+    }
+    case "first-message": {
+      const rowId = firstRowIdOf(messages, transcriptWindow);
+      return rowId !== null && held(rowId) ? rowId : null;
+    }
+    default:
+      return blockId === null
+        ? null
+        : (messageIdForBlock(messages, blockId) ?? landed?.rowId ?? null);
+  }
+}
+
+/**
+ * Ordinal 0 of the WHOLE transcript, not the first row this client happens to
+ * hold. On the windowed line the held rows are a bounded slice, so the first of
+ * them is the top of the hydrated tail - and "jump to the first message" then
+ * navigated confidently to the middle of the chat, which is worse than not
+ * moving at all. The skeleton names every row of the view: its entry at ordinal
+ * 0 is the real first one, and a jump waits for that row as every other kind
+ * does.
+ */
+function firstRowIdOf(
+  messages: ReadonlyArray<ChatMessageModel>,
+  transcriptWindow: TranscriptWindow | null,
+): string | null {
+  const first =
+    transcriptWindow === null
+      ? messages.at(0)?.id
+      : transcriptWindow.skeleton.at(0)?.rowId;
+  return first ?? null;
+}
+
+/**
+ * The plan card an `approval` jump lands on: one the held rows draw, else the
+ * one the host located, whose row then has to be named with it.
+ */
+export function approvalPlanLanding(
+  landing: ApprovalJumpLanding,
+  landed: LocatedRow | null,
+): { readonly blockId: string; readonly rowId: string | null } | null {
+  if (landing.kind === "plan") return { blockId: landing.blockId, rowId: null };
+  if (landed === null || landed.blockId === null) return null;
+  return { blockId: landed.blockId, rowId: landed.rowId };
 }
 
 export function sentMessageAnchorId(
@@ -508,6 +656,26 @@ export function skeletonOrdinalOf(
 }
 
 /**
+ * The row a scroll request waits for in `transcriptWindow`, or `null` once it
+ * is held, or when the window shows no such row. `ordinal` is `null` while the
+ * index is still arriving.
+ */
+export function scrollRequestRowToLoad(
+  request: ChatMessageScrollRequest,
+  messages: ReadonlyArray<ChatMessageModel>,
+  transcriptWindow: TranscriptWindow | null,
+): { readonly ordinal: number | null } | null {
+  if (request.kind !== "message" || transcriptWindow === null) return null;
+  const { messageId } = request;
+  if (messages.some((message) => message.id === messageId)) return null;
+  if (hiddenInFocusedIndex(transcriptWindow, messageId)) return null;
+  const ordinal = skeletonOrdinalOf(transcriptWindow, messageId);
+  return ordinal === null && transcriptWindow.skeletonComplete
+    ? null
+    : { ordinal };
+}
+
+/**
  * The locator to ask the host for, or `null` when this client can place the row
  * itself.
  *
@@ -630,10 +798,13 @@ function hostLocatorForMessageTarget(
   // should be spent on. The rendered read covers a HYDRATED assistant row,
   // which carries the durable id as `persistentMessageId`. What is left over
   // is exactly the case the host exists for here: an assistant record whose
-  // turn-keyed rows are cold.
+  // turn-keyed rows are cold. A Focused window's rows place only a record
+  // drawn under its own id (see `messageJumpRowId`).
   const placeable =
     skeletonOrdinalOf(transcriptWindow, messageId) !== null ||
-    messageIdForTranscriptTarget(messages, messageId) !== null;
+    (transcriptWindow.focused === null
+      ? messageIdForTranscriptTarget(messages, messageId) !== null
+      : messages.some((message) => message.id === messageId));
   return placeable ? null : { kind: "message", messageId };
 }
 
