@@ -4,6 +4,12 @@ import {
   isDocumentVisible,
   subscribeDocumentVisibility,
 } from "@/lib/dom/document-visibility";
+import {
+  filterCountsOnScreen,
+  filterCountsState,
+  noteFilterCounts,
+  type FilterCountsState,
+} from "@/lib/cloud-epic-tasks-query/filter-counts";
 import { isListTasksResponse } from "@/lib/cloud-epic-tasks-query/query";
 import type { HistoryHostContribution } from "@/lib/history-composition/compose-history-page";
 import type { SettledHistoryContribution } from "@/lib/history-composition/history-local-contribution";
@@ -40,6 +46,8 @@ interface SharedPageRead {
   /** When the read began, on this computer's clock. */
   readonly beganAt: number;
   readonly page: ListTasksResponse;
+  /** Whether the page's filter counts are as new as its rows. */
+  readonly filterCounts: FilterCountsState;
   /** Under the pool key, the computer's local-history snapshot from that read. */
   readonly localContribution?: SharedLocalContribution;
 }
@@ -137,6 +145,7 @@ export function readPageForActivity(
       )
         return readAndShare(input);
       takenIdentities.add(input.identity);
+      noteFilterCounts(input.identity, recent.filterCounts);
       // Dated by its read, so a change made here since then is never undone by
       // an answer that began before it.
       input.queryClient.setQueryData<ListTasksResponse>(
@@ -186,6 +195,8 @@ function takeable(input: ActivityPageRead): SharedPageRead | null {
   if (!mayTakeNow(input)) return null;
   const recent = recentReads.get(input.identity);
   if (recent === undefined) return null;
+  // A filter menu's rows must not change without their counts.
+  if (recent.filterCounts === "behind" && filterCountsOnScreen()) return null;
   const held = input.queryClient.getQueryState(input.queryKey);
   if (held === undefined) return null;
   const localPeerId = input.expectedLocalPeerId?.() ?? null;
@@ -234,9 +245,10 @@ async function readAndShare(
   );
   if (page === undefined || !isSettledPage(page)) return outcome;
   const localPeerId = input.expectedLocalPeerId?.() ?? null;
+  const filterCounts = filterCountsState(input.identity);
   let read: SharedPageRead;
   if (localPeerId === null) {
-    read = { identity: input.identity, beganAt, page };
+    read = { identity: input.identity, beganAt, page, filterCounts };
   } else {
     const localContribution = input.readLocalContribution?.() ?? null;
     if (
@@ -245,7 +257,13 @@ async function readAndShare(
     ) {
       return outcome;
     }
-    read = { identity: input.identity, beganAt, page, localContribution };
+    read = {
+      identity: input.identity,
+      beganAt,
+      page,
+      filterCounts,
+      localContribution,
+    };
   }
   remember(read);
   channel?.postMessage(read);
@@ -390,7 +408,9 @@ function isSharedPageRead(value: unknown): value is SharedPageRead {
     !("beganAt" in value) ||
     typeof value.beganAt !== "number" ||
     !("page" in value) ||
-    !isListTasksResponse(value.page)
+    !isListTasksResponse(value.page) ||
+    !("filterCounts" in value) ||
+    (value.filterCounts !== "current" && value.filterCounts !== "behind")
   ) {
     return false;
   }

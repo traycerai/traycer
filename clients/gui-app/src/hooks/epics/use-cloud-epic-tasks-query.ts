@@ -68,6 +68,7 @@ import {
   markCloudEpicTasksResettingInvalidationForScope,
   writeCloudEpicTasksLastKnown,
 } from "@/lib/cloud-epic-tasks-query/cache";
+import { noteFilterCounts } from "@/lib/cloud-epic-tasks-query/filter-counts";
 import {
   claimLocalFirstRevalidation,
   isCurrentLocalFirstRevalidation,
@@ -660,6 +661,7 @@ export function useCloudEpicTasksQueryForClient(
                 variables.queryKey,
                 page,
               );
+              noteFilterCounts(variables.pageIdentity, "current");
             }
             if (committed && keptPages !== null) {
               keepCloudEpicTasksRowsLeavingFirstPage(

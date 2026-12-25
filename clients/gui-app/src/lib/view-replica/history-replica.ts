@@ -4,7 +4,6 @@ import {
   type ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
-  clientUnaryCanonicalVersion,
   viewReplicaRequestScope,
   type ViewReplicaAddress,
 } from "@traycer-clients/shared/view-replica/identity";
@@ -24,6 +23,13 @@ import { admitsLocalPlane, type AuthStatus } from "@/stores/auth/auth-store";
 const SERVICE = "epic.listTasks";
 
 /**
+ * The newest `epic.listTasks` version that changed the ANSWER. A version that
+ * only added to the request leaves every page already kept readable, so it
+ * does not move this.
+ */
+export const HISTORY_REPLICA_PAGE_VERSION = { major: 1, minor: 12 } as const;
+
+/**
  * History's first page in the replica tier.
  *
  * A row's scope is read from its own grant: a task the viewer sees through a
@@ -40,7 +46,7 @@ const SERVICE = "epic.listTasks";
  */
 export const historyReplicaService = new ViewReplicaService<ListTasksResponse>({
   service: SERVICE,
-  canonicalVersion: clientUnaryCanonicalVersion(SERVICE),
+  canonicalVersion: `${HISTORY_REPLICA_PAGE_VERSION.major}.${HISTORY_REPLICA_PAGE_VERSION.minor}`,
   split: (page) => {
     const { tasks, ...shell } = page;
     return {

@@ -25,7 +25,12 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { LocalHistoryReadResponse } from "@traycer/protocol/host/epic/local-history";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import { useFilterCountsOnScreen } from "@/hooks/epics/use-filter-counts-on-screen";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import {
+  showFilterCounts,
+  type FilterCountsState,
+} from "@/lib/cloud-epic-tasks-query/filter-counts";
 import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { cloudEpicTasksPageIdentity } from "@/stores/epics/cloud-epic-tasks-pages-store";
 
@@ -100,6 +105,16 @@ describe("a pool page taken from another window, with the computer's answer", ()
     return {
       listed: () => result.current.tasks.map((task) => task.epic?.light?.id),
       refresh: () => result.current.refetchKeepingPages(0),
+      openFilterMenu: () => {
+        renderHook(
+          () =>
+            useFilterCountsOnScreen({
+              hostId: POOL_HOST_ID,
+              userId: USER_ID,
+            }),
+          { wrapper: makeWrapper(queryClient, binding) },
+        );
+      },
       answerLocally: (next: LocalHistoryReadResponse) => {
         answer.local = next;
       },
@@ -112,6 +127,7 @@ describe("a pool page taken from another window, with the computer's answer", ()
   function otherWindowReads(
     local: LocalHistoryReadResponse,
     readStartedAt: number,
+    filterCounts: FilterCountsState,
   ): void {
     otherWindow.postMessage({
       identity: cloudEpicTasksPageIdentity(
@@ -120,6 +136,7 @@ describe("a pool page taken from another window, with the computer's answer", ()
         LIST_CLOUD_TASKS_REQUEST,
       ),
       beganAt: Date.now() + 1,
+      filterCounts,
       page: poolPage(),
       localContribution: {
         peerId: TEAM_HOST_ID,
@@ -133,7 +150,7 @@ describe("a pool page taken from another window, with the computer's answer", ()
     const beforeMount = Date.now() - 1;
     const hidden = await mountHidden(DELETED_HERE);
     expect(hidden.listed()).toEqual(["kept-task"]);
-    otherWindowReads(emptyLocalHistory, beforeMount);
+    otherWindowReads(emptyLocalHistory, beforeMount, "current");
 
     await act(async () => {
       await hidden.refresh();
@@ -148,7 +165,7 @@ describe("a pool page taken from another window, with the computer's answer", ()
     const hidden = await mountHidden(DELETED_HERE);
     const own = settledHistoryContribution(USER_ID, TEAM_HOST_ID, null);
     if (own === null) throw new Error("Expected this window's own answer");
-    otherWindowReads(emptyLocalHistory, own.readStartedAt);
+    otherWindowReads(emptyLocalHistory, own.readStartedAt, "current");
 
     await act(async () => {
       await hidden.refresh();
@@ -171,7 +188,7 @@ describe("a pool page taken from another window, with the computer's answer", ()
     });
     hidden.answerLocally(DELETED_HERE);
     vi.setSystemTime(now + 1_000);
-    otherWindowReads(DELETED_HERE, Date.now() + 1);
+    otherWindowReads(DELETED_HERE, Date.now() + 1, "current");
     await act(async () => {
       await hidden.refresh();
     });
@@ -183,7 +200,7 @@ describe("a pool page taken from another window, with the computer's answer", ()
   it("takes the other window's newer answer with the page", async () => {
     const hidden = await mountHidden(emptyLocalHistory);
     expect(hidden.listed()).toEqual(["kept-task", "deleted-task"]);
-    otherWindowReads(DELETED_HERE, Date.now() + 1);
+    otherWindowReads(DELETED_HERE, Date.now() + 1, "current");
 
     await act(async () => {
       await hidden.refresh();
@@ -191,5 +208,56 @@ describe("a pool page taken from another window, with the computer's answer", ()
 
     expect(hidden.listReads()).toBe(1);
     expect(hidden.listed()).toEqual(["kept-task"]);
+  });
+
+  it("takes a page whose counts are current while a filter menu is on screen", async () => {
+    const hidden = await mountHidden(emptyLocalHistory);
+    const close = showFilterCounts();
+    otherWindowReads(DELETED_HERE, Date.now() + 1, "current");
+
+    try {
+      await act(async () => {
+        await hidden.refresh();
+      });
+
+      expect(hidden.listReads()).toBe(1);
+      expect(hidden.listed()).toEqual(["kept-task"]);
+    } finally {
+      close();
+    }
+  });
+
+  it("reads for itself instead of taking a page whose counts are behind while a filter menu is on screen", async () => {
+    const hidden = await mountHidden(emptyLocalHistory);
+    const close = showFilterCounts();
+    otherWindowReads(DELETED_HERE, Date.now() + 1, "behind");
+
+    try {
+      await act(async () => {
+        await hidden.refresh();
+      });
+
+      expect(hidden.listReads()).toBe(2);
+    } finally {
+      close();
+    }
+  });
+
+  // Opened while still hidden: a window that comes back on screen reads a page
+  // it took for itself, menu or no menu.
+  it("reads the counts for a filter menu that opens on a page taken with them behind", async () => {
+    const hidden = await mountHidden(emptyLocalHistory);
+    otherWindowReads(DELETED_HERE, Date.now() + 1, "behind");
+    await act(async () => {
+      await hidden.refresh();
+    });
+    expect(hidden.listReads()).toBe(1);
+    expect(hidden.listed()).toEqual(["kept-task"]);
+
+    hidden.openFilterMenu();
+
+    await waitFor(() => {
+      expect(hidden.listReads()).toBe(2);
+    });
   });
 });

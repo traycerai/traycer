@@ -24,13 +24,13 @@ import {
  * protocol package.
  */
 describe("epic.listTasks instance identity", () => {
-  // The LATEST installed minor, which `@1.12` now is - bump alongside
+  // The LATEST installed minor, which `@1.13` now is - bump alongside
   // `latestMinor` in the registry. The index is spelled rather than derived
   // because the invariant is about the canonical contract specifically; a
   // derived lookup would keep passing while silently pointing at whatever
   // happened to be last.
   const hostContract =
-    hostRpcRegistry["epic.listTasks"][1].versions[12].contract;
+    hostRpcRegistry["epic.listTasks"][1].versions[13].contract;
 
   it("host request schema is the canonical listTasksRequestSchema instance", () => {
     expect(hostContract.requestSchema).toBe(listTasksRequestSchema);
@@ -42,8 +42,8 @@ describe("epic.listTasks instance identity", () => {
 
   it("adds first-sync ids at @1.12 and leaves the frozen @1.11 response unchanged", () => {
     const line = hostRpcRegistry["epic.listTasks"][1];
-    expect(line.latestMinor).toBe(12);
-    expect(Object.keys(line.versions)).toEqual(["11", "12"]);
+    expect(line.latestMinor).toBe(13);
+    expect(Object.keys(line.versions)).toEqual(["11", "12", "13"]);
     expect(line.versions[11].upgradeFromPreviousVersion).toBeNull();
     expect(line.versions[12].upgradeFromPreviousVersion).not.toBeNull();
     const pending = {
@@ -100,6 +100,46 @@ describe("epic.listTasks instance identity", () => {
     const parsed = listTasksResponseSchema.parse(page);
     expect(parsed.completeness).toEqual(page.completeness);
     expect(parsed.tasks[0]).toEqual(page.tasks[0]);
+  });
+
+  it("takes omitFacets from @1.13, and only as all", () => {
+    const line = hostRpcRegistry["epic.listTasks"][1];
+    const request = {
+      limit: 20,
+      filters: null,
+      extensionPhaseVersion: "1.0.0",
+      extensionEpicVersion: "2.0.0",
+    };
+    const asking = { ...request, omitFacets: "all" };
+
+    expect(line.versions[13].upgradeFromPreviousVersion).not.toBeNull();
+    expect(
+      line.versions[12].contract.requestSchema.parse(asking),
+    ).not.toHaveProperty("omitFacets");
+    expect(
+      line.versions[13].contract.requestSchema.parse(asking).omitFacets,
+    ).toBe("all");
+    expect(
+      line.versions[13].contract.requestSchema.safeParse({
+        ...request,
+        omitFacets: "repos",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("leaves omitFacets out of the newest organization.history request", () => {
+    const line = hostRpcRegistry["organization.history"][1];
+    const parsed = line.versions[line.latestMinor].contract.requestSchema.parse(
+      {
+        limit: 20,
+        filters: null,
+        extensionPhaseVersion: "1.0.0",
+        extensionEpicVersion: "2.0.0",
+        omitFacets: "all",
+      },
+    );
+
+    expect(parsed).not.toHaveProperty("omitFacets");
   });
 
   it("accepts last-viewed sort in the canonical request schema", () => {
