@@ -761,7 +761,10 @@ import {
   ChatTilePreContent,
 } from "./chat-tile-runtime-gate";
 import { PublishedChatNotice } from "./published-chat-notice";
-import { publishedChatLockReason } from "./published-chat-lock-reason";
+import {
+  hostCannotOpenReason,
+  publishedChatLockReason,
+} from "./published-chat-lock-reason";
 import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
@@ -1150,7 +1153,8 @@ function useChatTileTranscript(
     servingHostId,
     retryAcquisition,
     retryOwnerProbe,
-    reopenRefusedHost,
+    hostRefuses,
+    hostCannotOpen,
   } = useChatTileSessionBinding(chatId, hostId, {
     enabled,
     instanceId: node.instanceId,
@@ -1188,11 +1192,15 @@ function useChatTileTranscript(
     handle,
     address,
   });
-  // The message box takes messages for a chat its running host dropped until
-  // the host's own copy is on screen.
-  const opensForDropped =
-    ownerPoolState === "dropped" ||
-    (returnsToHost && handle?.servingHostId === POOL_HOST_ID);
+  // A sandbox on its way to the chat has not had its time to open it yet.
+  const arriving = hostCannotOpen && tile.arrival !== null;
+  const cannotOpen = hostCannotOpen && !arriving;
+  const opensForDropped = boxOpensForDropped({
+    ownerPoolState,
+    returnsToHost,
+    cannotOpen,
+    handle,
+  });
   const streamEvidence = useChatTileStreamEvidence(handle);
   const retryLiveAcquisition = useCallback(
     (beginWait: () => void) => {
@@ -1211,9 +1219,32 @@ function useChatTileTranscript(
     waitingForRecord: !enabled && !tile.parked,
     retryOwnerProbe,
     routingOwnerUserId,
-    eviction: { served: opensForDropped, held: dropHeld, reopenRefusedHost },
+    eviction: {
+      served: opensForDropped,
+      held: dropHeld,
+      hostRefuses: hostRefuses && !arriving,
+    },
+    hostCannotOpen: cannotOpen,
     ...streamEvidence,
   };
+}
+
+/**
+ * The message box takes messages for a chat its running host dropped until the
+ * host's own copy is on screen, or the host says that it cannot open the chat.
+ */
+function boxOpensForDropped(input: {
+  readonly ownerPoolState: ChatPeerState;
+  readonly returnsToHost: boolean;
+  readonly cannotOpen: boolean;
+  readonly handle: ChatSessionStoreHandle | null;
+}): boolean {
+  return (
+    input.ownerPoolState === "dropped" ||
+    (input.returnsToHost &&
+      !input.cannotOpen &&
+      input.handle?.servingHostId === POOL_HOST_ID)
+  );
 }
 
 /**
@@ -1902,6 +1933,7 @@ function LiveChatTile(props: ChatTileProps) {
     retryOwnerProbe,
     routingOwnerUserId,
     eviction,
+    hostCannotOpen,
     identityMismatch,
     snapshotOwnerUserId,
     connectionStatus,
@@ -1933,7 +1965,7 @@ function LiveChatTile(props: ChatTileProps) {
     hostId: tabHostId,
     served: eviction.served,
     held: eviction.held,
-    reopenRefusedHost: eviction.reopenRefusedHost,
+    hostRefuses: eviction.hostRefuses,
   });
   const reachability = useHostReachability(servingHostId);
   const hostLabel = useChatTileHostLabel(reachability, servingHostId);
@@ -1945,6 +1977,7 @@ function LiveChatTile(props: ChatTileProps) {
       snapshotLoaded,
       // A dropped chat is read from the cloud, so nothing arrives for it.
       arrival: eviction.served ? null : arrival,
+      hostCannotOpen,
       tabHostId,
       projectedOwnerUserId: chatRecord?.userId,
     });
@@ -2279,6 +2312,7 @@ function useChatTileSandboxPresentation(input: {
   readonly handle: ChatSessionStoreHandle | null;
   readonly snapshotLoaded: boolean;
   readonly arrival: SandboxArrival;
+  readonly hostCannotOpen: boolean;
   readonly tabHostId: string;
   readonly projectedOwnerUserId: string | null | undefined;
 }) {
@@ -2327,6 +2361,7 @@ function useChatTileSandboxPresentation(input: {
     ownerUserId: clickedPoolOwner,
     ownerHostId: tabHostId,
     ownerReachability,
+    ownerCannotOpen: input.hostCannotOpen,
     copyFacts,
   });
   const { line } = sandbox;
@@ -2403,6 +2438,7 @@ function usePoolChatReadOnlyNotice(input: {
   readonly ownerUserId: string | undefined;
   readonly ownerHostId: string;
   readonly ownerReachability: HostReachability;
+  readonly ownerCannotOpen: boolean;
   readonly copyFacts: {
     readonly ownedByViewer: boolean;
     readonly environmentOwned: boolean;
@@ -2427,7 +2463,14 @@ function usePoolChatReadOnlyNotice(input: {
     chatId: input.chatId,
   });
   const ownerReportsCurrent = useHostReportsCurrentTraycer(ownerHostId);
-  if (ownerUserId === undefined || appHostId === POOL_HOST_ID) return null;
+  if (ownerUserId === undefined) return null;
+  if (input.ownerCannotOpen)
+    return hostCannotOpenReason({
+      hostIsThisHost: appHostId === ownerHostId,
+      hostLabel: ownerLabel ?? "The host",
+      chatKind,
+    });
+  if (appHostId === POOL_HOST_ID) return null;
   return publishedChatLockReason({
     ...copyFacts,
     ownerName,
