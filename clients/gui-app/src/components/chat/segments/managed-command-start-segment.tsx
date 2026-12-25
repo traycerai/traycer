@@ -1,3 +1,8 @@
+import { chatFindStartedCommandUnitId } from "@/components/chat/chat-find";
+import {
+  useCardFind,
+  useOpenedByFind,
+} from "@/stores/chats/chat-find-force-store-context";
 import type { ToolCallManagedCommandStarted } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   ChatManagedCommand,
@@ -251,10 +256,15 @@ export function ManagedCommandStartSegment(
     readStartCard(managedCommand, presence, chatHostId);
   const door = useManagedCommandDoor();
   const openScope = useChatOpenStoreScope();
-  const open = useToolOpenStore((state) =>
+  const chosenOpen = useToolOpenStore((state) =>
     state.openIds.has(scopedChatOpenId(openScope, props.id)),
   );
   const setToolOpen = useToolOpenStore((state) => state.setOpen);
+  const commandFindUnitId = chatFindStartedCommandUnitId(props.id);
+  const [open, setOpen] = useOpenedByFind(useCardFind(commandFindUnitId), [
+    chosenOpen,
+    (next) => setToolOpen(openScope, props.id, next),
+  ]);
 
   const isStarting = live?.starting === true;
 
@@ -317,15 +327,17 @@ export function ManagedCommandStartSegment(
         bodyChrome="framed"
         className={undefined}
       >
-        <pre className="m-0 px-3 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground/90">
-          <span className="text-muted-foreground">$ </span>
+        <pre
+          data-chat-find-unit={commandFindUnitId}
+          className="m-0 px-3 py-2 font-mono text-code-sm whitespace-pre-wrap text-foreground/90"
+        >
+          <span data-find-skip="" className="text-muted-foreground">
+            ${" "}
+          </span>
           {command}
         </pre>
       </SegmentPanel>
     ) : null;
-
-  const setOpen = (next: boolean): void =>
-    setToolOpen(openScope, props.id, next);
 
   if (variant === "row") {
     return (

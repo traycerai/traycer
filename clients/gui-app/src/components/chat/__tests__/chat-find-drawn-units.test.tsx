@@ -1,6 +1,12 @@
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
@@ -12,6 +18,9 @@ import {
   chatFindMessageSenderUnitId,
   chatFindNextStepsUnitId,
   chatFindOmittedFilesUnitId,
+  chatFindSegmentUnitId,
+  chatFindStartedCommandUnitId,
+  type ChatFindUnit,
 } from "@/components/chat/chat-find";
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
@@ -19,8 +28,12 @@ import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
-import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage as ChatMessageModel,
+  MessageSegment,
+} from "@/stores/composer/chat-store";
 import { ChatExpansionTestProviders } from "./chat-expansion-test-providers";
+import { ForceOpenHandle, type ForceOpen } from "./chat-find-drawn-units";
 import { makeMessage } from "./chat-message-fixtures";
 import { sendTool } from "./chat-messages-old-history-helpers";
 import { PLAIN_FIND_RENDERING } from "./chat-find-rendering-fixture";
@@ -32,6 +45,12 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
 }));
 
 const TILE_INSTANCE_ID = "drawn-units-tile";
+
+let forceOpen: ForceOpen;
+
+function holdForceOpen(next: ForceOpen): void {
+  forceOpen = next;
+}
 
 // jsdom lays nothing out. A browser makes each child of a flex column a box of
 // its own, which is what keeps a canvas note's two spans apart.
@@ -58,15 +77,23 @@ function draw(body: ReactNode): void {
   );
 }
 
-/** The words counted for each unit of `message`, by unit id. */
-function countedUnits(message: ChatMessageModel): ReadonlyMap<string, string> {
+function countedRowUnits(
+  message: ChatMessageModel,
+): ReadonlyArray<ChatFindUnit> {
   const [row] = buildChatFindRows(
     [message],
     TILE_INSTANCE_ID,
     new Set(),
     PLAIN_FIND_RENDERING,
   );
-  return new Map(row.units.map((unit) => [unit.unitId, unit.text]));
+  return row.units;
+}
+
+/** The words counted for each unit of `message`, by unit id. */
+function countedUnits(message: ChatMessageModel): ReadonlyMap<string, string> {
+  return new Map(
+    countedRowUnits(message).map((unit) => [unit.unitId, unit.text]),
+  );
 }
 
 function drawnUnit(unitId: string): HTMLElement {
@@ -170,6 +197,159 @@ const CANVAS_NOTE: BrowserAnnotationRecord = {
   imageHash: null,
   droppedElementCount: 0,
 };
+
+function drawAssistant(message: ChatMessageModel): void {
+  draw(
+    <>
+      <ForceOpenHandle onReady={holdForceOpen} />
+      <AssistantMessageBody
+        turnId={null}
+        segments={message.segments}
+        backgroundToolBlockIds={new Set<string>()}
+        runState={null}
+        messageId={message.id}
+        elapsedStartedAt={0}
+        turnHasOnlyAutonomousResumeSegments={false}
+        autonomousResumeOwed={false}
+        foldedBackgroundEvents={undefined}
+        showCompletionFooter={false}
+        pausedDurationMs={0}
+        pausedSinceMs={null}
+        completedAt={5_000}
+        stopped={null}
+        meta={null}
+        manualRungAnchorId={null}
+        nextStepActions={null}
+        forkAction={null}
+        interviewDeliveryRetry={null}
+        routingSettledNoticeId={null}
+      />
+    </>,
+  );
+}
+
+function assistant(segment: MessageSegment): ChatMessageModel {
+  return { ...makeMessage(2, "assistant"), segments: [segment] };
+}
+
+/** The words counted anywhere under the message's units, drawn or not. */
+function drawnInPage(words: string): number {
+  return drawnTextMatches(document.body, words, false).length;
+}
+
+const STARTED_COMMAND: MessageSegment = {
+  ...sendTool("shell-1", ""),
+  agentMessageSend: null,
+  inputSummary: "deploy watcher",
+  inputDetail: { kind: "command", command: "tail -f deploy.log" },
+  managedCommand: {
+    event: "started",
+    commandId: "cmd-1",
+    description: "deploy watcher",
+    monitoring: true,
+    cwd: null,
+  },
+};
+
+const COMPACTION: MessageSegment = {
+  id: "compaction-1",
+  kind: "compaction",
+  status: "completed",
+  trigger: "manual",
+  preTokens: 90_000,
+  postTokens: 9_000,
+  durationMs: 4_000,
+  summary: "We **fixed** the parser",
+  notApplied: false,
+  error: null,
+};
+
+describe("a segment's words, counted and drawn", () => {
+  it.each([
+    {
+      name: "a compaction's summary",
+      segment: COMPACTION,
+      unitId: chatFindSegmentUnitId("compaction-1"),
+      text: "We fixed the parser",
+    },
+    {
+      name: "a started background command",
+      segment: STARTED_COMMAND,
+      unitId: chatFindStartedCommandUnitId("shell-1"),
+      text: "tail -f deploy.log",
+    },
+  ])(
+    "agree on $name, which a match opens for good",
+    ({ segment, unitId, text }) => {
+      const message = assistant(segment);
+      drawAssistant(message);
+      const unit = countedRowUnits(message).find(
+        (candidate) => candidate.unitId === unitId,
+      );
+      if (unit === undefined) throw new Error(`no unit ${unitId}`);
+      const force = (open: boolean): void => {
+        act(() => {
+          for (const key of unit.owningChain) forceOpen(key, open);
+        });
+      };
+      expect(drawnInPage(text)).toBe(0);
+
+      force(true);
+      expectUnit(message, unitId, text);
+
+      force(false);
+      expect(drawnInPage(text)).toBe(1);
+    },
+  );
+
+  it("agree on a skill card's name", () => {
+    const message = assistant({
+      ...sendTool("skill-1", ""),
+      agentMessageSend: null,
+      skillChange: {
+        operation: "create",
+        environmentId: "environment-1",
+        skillId: "00000000-0000-4000-8000-000000000001",
+        name: "release-notes",
+        version: "1",
+        waiting: false,
+      },
+    });
+    drawAssistant(message);
+
+    const unitId = chatFindSegmentUnitId("skill-1");
+    expectUnit(message, unitId, "release-notes");
+    for (const fixed of ["skill", "Created"]) {
+      expect(drawnTextMatches(drawnUnit(unitId), fixed, false)).toHaveLength(0);
+    }
+  });
+
+  it("agree on a provider notice's line, not the details it opens", () => {
+    const message = assistant({
+      id: "notice-1",
+      kind: "provider_notice",
+      receipt: null,
+      status: "completed",
+      noticeKind: "model_rerouted",
+      tone: "warning",
+      title: "Model changed",
+      message: "Switched to the safe model.",
+      details: [{ label: "Reason", value: "highRiskActivity" }],
+      parentId: null,
+    });
+    drawAssistant(message);
+    const unitId = chatFindSegmentUnitId("notice-1");
+    fireEvent.click(within(drawnUnit(unitId)).getByRole("button"));
+    expect(drawnUnit(unitId).textContent).toContain("highRiskActivity");
+
+    expectUnit(message, unitId, "Model changed · Switched to the safe model.");
+    for (const folded of ["Reason", "highRiskActivity"]) {
+      expect(drawnTextMatches(drawnUnit(unitId), folded, false)).toHaveLength(
+        0,
+      );
+    }
+  });
+});
 
 describe("the words around a message, counted and drawn", () => {
   it("agree on a Slack message's sender, text and omitted files", () => {
@@ -287,30 +467,7 @@ describe("the words around a message, counted and drawn", () => {
       ...makeMessage(2, "assistant"),
       segments: [send],
     };
-    draw(
-      <AssistantMessageBody
-        turnId={null}
-        segments={message.segments}
-        backgroundToolBlockIds={new Set<string>()}
-        runState={null}
-        messageId={message.id}
-        elapsedStartedAt={0}
-        turnHasOnlyAutonomousResumeSegments={false}
-        autonomousResumeOwed={false}
-        foldedBackgroundEvents={undefined}
-        showCompletionFooter={false}
-        pausedDurationMs={0}
-        pausedSinceMs={null}
-        completedAt={5_000}
-        stopped={null}
-        meta={null}
-        manualRungAnchorId={null}
-        nextStepActions={null}
-        forkAction={null}
-        interviewDeliveryRetry={null}
-        routingSettledNoticeId={null}
-      />,
-    );
+    drawAssistant(message);
 
     const unitId = chatFindNextStepsUnitId(send.id);
     expectUnit(message, unitId, "Ship it today\nWrite the notes");

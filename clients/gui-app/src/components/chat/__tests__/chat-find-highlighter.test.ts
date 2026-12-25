@@ -3,6 +3,7 @@ import {
   queryMountedChatBlock,
   queryMountedChatFindUnit,
   queryMountedChatMessageRoot,
+  queryTopVisibleChatMessage,
 } from "@/components/chat/chat-find";
 import { ChatFindHighlighter } from "../chat-find-highlighter";
 import {
@@ -80,6 +81,29 @@ describe("queryMountedChatBlock", () => {
     expect(queryMountedChatBlock(messageRoot, trickyId)).toBe(target);
     expect(queryMountedChatBlock(messageRoot, "tool:other")).toBe(decoy);
     expect(queryMountedChatBlock(messageRoot, "missing")).toBeNull();
+  });
+});
+
+describe("queryTopVisibleChatMessage", () => {
+  function placed(element: HTMLElement, top: number, height: number): void {
+    element.getBoundingClientRect = () => new DOMRect(0, top, 400, height);
+  }
+
+  it("names the topmost row that shows, whatever order the rows are in", () => {
+    const scroller = document.createElement("div");
+    placed(scroller, 0, 600);
+    for (const [id, top] of [
+      ["lower", 300],
+      ["scrolled-past", -500],
+      ["topmost", -20],
+    ] as const) {
+      const row = document.createElement("div");
+      row.dataset.messageId = id;
+      placed(row, top, 200);
+      scroller.append(row);
+    }
+
+    expect(queryTopVisibleChatMessage(scroller)).toBe("topmost");
   });
 });
 
@@ -319,6 +343,67 @@ describe("ChatFindHighlighter", () => {
     });
     expect(scroll.mock.contexts[0]).toBe(block);
     highlighter.dispose();
+  });
+
+  it.each([
+    { scrollActiveIntoView: true, opens: true },
+    { scrollActiveIntoView: false, opens: false },
+  ])(
+    "opens the closed folds around a match only where it scrolls: $scrollActiveIntoView",
+    ({ scrollActiveIntoView, opens }) => {
+      vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(
+        () => undefined,
+      );
+      const root = document.createElement("div");
+      root.innerHTML =
+        "<details><summary>outer</summary><details><summary>inner</summary><p>needle</p></details></details>";
+      document.body.append(root);
+      const highlighter = new ChatFindHighlighter();
+
+      highlighter.paint({
+        root,
+        query: "needle",
+        matchCase: false,
+        activeMatchIndex: 0,
+        scrollActiveIntoView,
+      });
+
+      expect(
+        Array.from(root.querySelectorAll("details"), (fold) => fold.open),
+      ).toEqual([opens, opens]);
+      highlighter.dispose();
+    },
+  );
+
+  it("shows a line cut by an ellipsis whole only while the active match is in it", () => {
+    const root = document.createElement("div");
+    const line = document.createElement("div");
+    line.style.textOverflow = "ellipsis";
+    const words = document.createElement("span");
+    words.textContent = "needle in the cut line";
+    line.append(words);
+    const other = document.createElement("p");
+    other.textContent = "needle elsewhere";
+    root.append(line, other);
+    document.body.append(root);
+    const highlighter = new ChatFindHighlighter();
+    const paint = (activeMatchIndex: number): void => {
+      highlighter.paint({
+        root,
+        query: "needle",
+        matchCase: false,
+        activeMatchIndex,
+        scrollActiveIntoView: false,
+      });
+    };
+
+    paint(0);
+    expect(line.hasAttribute("data-find-whole-line")).toBe(true);
+    paint(1);
+    expect(line.hasAttribute("data-find-whole-line")).toBe(false);
+    paint(0);
+    highlighter.clear();
+    expect(line.hasAttribute("data-find-whole-line")).toBe(false);
   });
 
   it("marks only the active of two match blocks as active, the other as match", () => {

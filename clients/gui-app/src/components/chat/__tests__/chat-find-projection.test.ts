@@ -18,6 +18,7 @@ import {
   chatFindActivityGroupSummaryUnitId,
   chatFindMessageContentUnitId,
   chatFindSegmentUnitId,
+  chatFindStartedCommandUnitId,
   chatFindSubagentBodyUnitId,
   chatFindSubagentHeaderUnitId,
   chatFindSubagentResultUnitId,
@@ -1444,7 +1445,61 @@ describe("chat find projection", () => {
     expect(joined).not.toContain(descriptionOnly);
   });
 
-  it("indexes a top-level provider notice's title/message/detail text, ungated by any activity group", () => {
+  it("counts a started background command's command, under its own card, and no header text", () => {
+    const assistant: ChatMessageModel = {
+      ...makeMessage(21, "assistant"),
+      segments: [startedCommand("shell-1", null)],
+    };
+
+    const row = buildChatFindRows(
+      [assistant],
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    )[0];
+    const unitId = chatFindStartedCommandUnitId("shell-1");
+
+    expect(row.units).toEqual([
+      expect.objectContaining({
+        unitId,
+        text: "tail -f deploy.log",
+        owningChain: [deriveInterviewCollapsibleKey(TILE_INSTANCE_ID, unitId)],
+      }),
+    ]);
+  });
+
+  it("counts nothing of a restarted background command", () => {
+    const assistant: ChatMessageModel = {
+      ...makeMessage(21, "assistant"),
+      segments: [
+        {
+          ...startedCommand("shell-2", null),
+          managedCommand: {
+            event: "restarted",
+            commandId: "cmd-1",
+            description: "deploy watcher",
+            monitoring: true,
+            effectiveCommand: "tail -f deploy.log",
+            effectiveCwd: "/work/repo",
+            commandChanged: false,
+            cwdChanged: false,
+            outcome: { state: "running", pid: 4410, startedAtMs: 1 },
+          },
+        },
+      ],
+    };
+
+    const row = buildChatFindRows(
+      [assistant],
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    )[0];
+
+    expect(row.units).toEqual([]);
+  });
+
+  it("indexes a top-level provider notice's line, not the details it folds away, ungated by any activity group", () => {
     const assistant: ChatMessageModel = {
       ...makeMessage(22, "assistant"),
       segments: [
@@ -1473,18 +1528,15 @@ describe("chat find projection", () => {
       (unit) => unit.unitId === chatFindSegmentUnitId("notice-top"),
     );
 
-    expect(noticeUnit?.text).toContain("Model changed");
-    expect(noticeUnit?.text).toContain(
-      "Codex switched from gpt-5 to gpt-5-safe.",
+    expect(noticeUnit?.text).toBe(
+      "Model changed · Codex switched from gpt-5 to gpt-5-safe.",
     );
-    expect(noticeUnit?.text).toContain("Reason");
-    expect(noticeUnit?.text).toContain("highRiskCyberActivity");
     // Not gated behind any collapsible key - it never folds into an activity
     // group's collapse state.
     expect(noticeUnit?.owningChain).toEqual([]);
   });
 
-  it("indexes a fallback_applied notice's title and detail rows but not its message, and keeps another kind's message", () => {
+  it("indexes only the title of a fallback_applied notice, and another kind's message beside it", () => {
     const APPLIED_MESSAGE = "zqroute claude/sonnet to claude/opus";
     const noticeSegment = (
       id: string,
@@ -1519,15 +1571,15 @@ describe("chat find projection", () => {
     const textOf = (id: string): string | undefined =>
       row.units.find((unit) => unit.unitId === chatFindSegmentUnitId(id))?.text;
 
-    const applied = textOf("applied-notice");
-    expect(applied).toContain("Title of applied-notice");
-    expect(applied).toContain("From");
-    expect(applied).toContain("zqdetail-applied-notice");
-    expect(applied).not.toContain("zqroute");
-    // Controls: every other kind still indexes its message, so the negative
-    // above can fail.
-    expect(textOf("settled-notice-null-receipt")).toContain(APPLIED_MESSAGE);
-    expect(textOf("harness-notice")).toContain(APPLIED_MESSAGE);
+    expect(textOf("applied-notice")).toBe("Title of applied-notice");
+    // Controls: every other kind still indexes its message, so the line above
+    // can fail.
+    expect(textOf("settled-notice-null-receipt")).toBe(
+      `Title of settled-notice-null-receipt · ${APPLIED_MESSAGE}`,
+    );
+    expect(textOf("harness-notice")).toBe(
+      `Title of harness-notice · ${APPLIED_MESSAGE}`,
+    );
   });
 
   it("indexes only the visible title for a retry provider notice", () => {
@@ -1543,7 +1595,7 @@ describe("chat find projection", () => {
           presentation: "retry",
           tone: "info",
           title: "Reconnecting 4/5",
-          message: null,
+          message: "Waiting for the provider.",
           details: [
             { label: "Reported by Codex", value: "retry-detail-4-of-5" },
           ],
@@ -1563,8 +1615,6 @@ describe("chat find projection", () => {
     );
 
     expect(retryUnit?.text).toBe("Reconnecting 4/5");
-    expect(retryUnit?.text).not.toContain("Reported by Codex");
-    expect(retryUnit?.text).not.toContain("retry-detail-4-of-5");
   });
 
   it("indexes a nested provider notice inside a sub-agent card, opening the same chain as the sub-agent's own body", () => {
@@ -1623,10 +1673,9 @@ describe("chat find projection", () => {
       (unit) => unit.unitId === chatFindSegmentUnitId("notice-nested"),
     );
 
-    expect(noticeUnit?.text).toContain("Model verification active");
-    expect(noticeUnit?.text).toContain("Trusted access verification enabled.");
-    expect(noticeUnit?.text).toContain("Verifications");
-    expect(noticeUnit?.text).toContain("trustedAccessForCyber");
+    expect(noticeUnit?.text).toBe(
+      "Model verification active · Trusted access verification enabled.",
+    );
     // The nested notice opens with the SAME chain as the sub-agent's own
     // body - expanding the card reveals the notice alongside it.
     expect(noticeUnit?.owningChain).toEqual(bodyUnit?.owningChain);
@@ -1794,6 +1843,12 @@ describe("chat find projection", () => {
         words: "Acme web",
         cardId: "child-trigger",
       },
+      {
+        kind: "a started background command",
+        child: startedCommand("child-shell", CARD_ID),
+        words: "tail -f deploy.log",
+        cardId: chatFindStartedCommandUnitId("child-shell"),
+      },
     ])(
       "opens the card and then $kind inside it for a match there",
       ({ child, words, cardId }) => {
@@ -1897,6 +1952,13 @@ describe("chat find projection", () => {
 
     expect(row.units.map((unit) => unit.unitId)).toEqual([
       chatFindMessageContentUnitId(user.id),
+    ]);
+    // A long message is folded, so a match in it opens it.
+    expect(row.units[0].owningChain).toEqual([
+      deriveInterviewCollapsibleKey(
+        TILE_INSTANCE_ID,
+        chatFindMessageContentUnitId(user.id),
+      ),
     ]);
     // "app" renders once, so the projection must count it exactly once.
     expect(countOccurrences(rowSearchText(row), "app")).toBe(1);
@@ -2110,7 +2172,6 @@ describe("chat find projection", () => {
     const NOTICE_MESSAGE = "Every account said no zqmessage.";
     const ERROR_MESSAGE = "Provider blew up zqerror";
     const ERROR_CODE = "ZQ_ERROR_CODE";
-    const DETAIL_VALUE = "zqdetailvalue";
 
     function settledRow(ids: {
       readonly routingSettledNoticeId: string | null;
@@ -2147,7 +2208,7 @@ describe("chat find projection", () => {
             tone: "warning",
             title: NOTICE_TITLE,
             message: NOTICE_MESSAGE,
-            details: [{ label: "Reported by", value: DETAIL_VALUE }],
+            details: [],
             parentId: null,
           },
         ],
@@ -2163,7 +2224,7 @@ describe("chat find projection", () => {
       };
     }
 
-    it("indexes the notice's title and message under its own unit, and nothing of the error or the notice's details", () => {
+    it("indexes the notice's title and message under its own unit, and nothing of the error", () => {
       const row = buildChatFindRows(
         [
           settledRow({
@@ -2185,7 +2246,6 @@ describe("chat find projection", () => {
       const text = rowSearchText(row);
       expect(text).not.toContain("zqerror");
       expect(text).not.toContain(ERROR_CODE);
-      expect(text).not.toContain(DETAIL_VALUE);
       expect(
         row.units.some(
           (unit) => unit.unitId === chatFindSegmentUnitId("settled-error"),
@@ -2233,11 +2293,9 @@ describe("chat find projection", () => {
         // those negatives can fail.
         expect(text).toContain("zqerror");
         expect(text).toContain(ERROR_CODE);
-        expect(text).toContain(NOTICE_TITLE);
-        expect(text).toContain(DETAIL_VALUE);
         // A settlement divider prints its message inline, so it is indexed;
         // only `fallback_applied` drops it (its own test above).
-        expect(text).toContain(NOTICE_MESSAGE);
+        expect(text).toContain(`${NOTICE_TITLE} · ${NOTICE_MESSAGE}`);
       },
     );
   });
@@ -2480,6 +2538,23 @@ describe("buildChatFindRows - hideReasoning", () => {
   });
 });
 
+function startedCommand(id: string, parentId: string | null): ToolSegment {
+  return {
+    ...sendTool(id, ""),
+    agentMessageSend: null,
+    inputSummary: "deploy watcher",
+    inputDetail: { kind: "command", command: "tail -f deploy.log" },
+    managedCommand: {
+      event: "started",
+      commandId: "cmd-1",
+      description: "deploy watcher",
+      monitoring: true,
+      cwd: null,
+    },
+    parentId,
+  };
+}
+
 function interviewSegment(
   id: string,
   status: InterviewSegment["status"],
@@ -2657,53 +2732,45 @@ describe("buildSubagentChatFindRows", () => {
   });
 });
 
-describe("chat find projection of an unsuccessful compaction", () => {
-  function findTextOf(persisted: Record<string, unknown>): string {
+describe("chat find projection of a compaction", () => {
+  function findUnitsOf(
+    persisted: Record<string, unknown>,
+  ): ReadonlyArray<ChatFindRow["units"][number]> {
     return buildChatFindRows(
       renderedCompactionMessages(persisted),
       TILE_INSTANCE_ID,
       new Set(),
       PLAIN_FIND_RENDERING,
-    )
-      .map((row) => rowSearchText(row))
-      .join("\n");
+    ).flatMap((row) => row.units);
   }
 
-  it("indexes a not-applied manual compaction by the neutral label it paints, not the hidden error", () => {
-    const text = findTextOf(persistedCompaction({ notApplied: true }));
+  it.each(["manual", "auto"])(
+    "counts nothing of a not-applied %s compaction",
+    (trigger) => {
+      expect(
+        findUnitsOf(persistedCompaction({ notApplied: true, trigger })),
+      ).toEqual([]);
+    },
+  );
 
-    expect(text).toContain("Compaction not applied");
-    expect(text).not.toContain(REFUSED_COMPACTION_ERROR);
-    expect(text).not.toContain("errored");
-  });
+  it.each([
+    ["a failed compaction's error", {}, REFUSED_COMPACTION_ERROR],
+    [
+      "a completed compaction's summary as drawn",
+      { status: "completed", summary: "The **folded** context", error: null },
+      "The folded context",
+    ],
+  ])("counts %s, under a card a match opens", (_name, overrides, text) => {
+    const units = findUnitsOf(persistedCompaction(overrides));
 
-  it("indexes a not-applied automatic compaction by the automatic label", () => {
-    const text = findTextOf(
-      persistedCompaction({ notApplied: true, trigger: "auto" }),
-    );
-
-    expect(text).toContain("Auto-compaction not applied");
-    expect(text).not.toContain(REFUSED_COMPACTION_ERROR);
-  });
-
-  it("keeps indexing an ordinary failed compaction's error and status", () => {
-    const text = findTextOf(persistedCompaction({}));
-
-    expect(text).toContain(REFUSED_COMPACTION_ERROR);
-    expect(text).toContain("errored");
-    expect(text).not.toContain("not applied");
-  });
-
-  it("keeps indexing a completed compaction's summary", () => {
-    const text = findTextOf(
-      persistedCompaction({
-        status: "completed",
-        summary: "The folded context",
-        error: null,
+    expect(units).toEqual([
+      expect.objectContaining({
+        text,
+        owningChain: [
+          deriveInterviewCollapsibleKey(TILE_INSTANCE_ID, units[0].unitId),
+        ],
       }),
-    );
-
-    expect(text).toContain("The folded context");
+    ]);
   });
 });
 

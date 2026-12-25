@@ -34,6 +34,8 @@ const FAR_SENTENCE =
 /** Frames sampled per landing check: long enough to both catch the real
  *  settle and give a late, wrong correction room to show up. */
 const LANDING_SAMPLE_FRAMES = 45;
+/** The fixture's `composerOverlayHeight`. */
+const MESSAGE_BOX_HEIGHT = 160;
 
 async function open(page: Page): Promise<void> {
   await page.setViewportSize({ width: 900, height: 700 });
@@ -126,29 +128,62 @@ function assertLandsAndHolds(samples: readonly boolean[]): void {
   ).toBe(true);
 }
 
-test("reveals a matched sentence far below the fold inside the viewport, holds it there, and a find-next hop to a second, farther occurrence does the same", async ({
+/**
+ * Why the current match cannot be read where it stands, or `null` when it can.
+ * Hit testing is what sees the find bar, the button to the latest message, a
+ * fold's edge and an ellipsis alike. The message box is not in the fixture:
+ * `MESSAGE_BOX_HEIGHT` is the room the page leaves for it.
+ */
+async function whatHidesTheMatch(page: Page): Promise<string | null> {
+  return page.evaluate(
+    ({ scrollSelector, boxHeight }) => {
+      const active = [...CSS.highlights].find(([name]) =>
+        name.startsWith("traycer-find-active"),
+      )?.[1];
+      const range = active === undefined ? undefined : [...active][0];
+      if (!(range instanceof Range)) return "no match is painted";
+      const scroller = document.querySelector<HTMLElement>(scrollSelector);
+      const parent = range.startContainer.parentElement;
+      if (scroller === null || parent === null) return "no transcript";
+      const { left, right, top, bottom } = range.getBoundingClientRect();
+      if (right === left) return "the match is not drawn";
+      if (bottom > scroller.getBoundingClientRect().bottom - boxHeight)
+        return "under the message box";
+      for (const x of [left + 1, right - 1]) {
+        const hit = document.elementFromPoint(x, (top + bottom) / 2);
+        if (hit !== parent)
+          return `covered by ${hit?.outerHTML.slice(0, 120) ?? "nothing"}`;
+      }
+      return null;
+    },
+    { scrollSelector: SCROLL, boxHeight: MESSAGE_BOX_HEIGHT },
+  );
+}
+
+test("every match ends where it can be read", async ({ page }) => {
+  await open(page);
+  await openFindAndSearch(page, "emberquill");
+  // The chat opens at its end, with every match above.
+  for (const place of ["4 of 4", "1 of 4", "2 of 4", "3 of 4"]) {
+    await expect(page.getByText(place, { exact: true })).toBeVisible();
+    await expect
+      .poll(() => whatHidesTheMatch(page), { message: place })
+      .toBeNull();
+    await page.locator(FIND_INPUT).press("Enter");
+  }
+});
+
+test("reveals the matched sentence nearest above the reader, holds it there, and a find-next hop to a second, distant occurrence does the same", async ({
   page,
 }) => {
   await open(page);
   const scroll = page.locator(SCROLL);
   await expect(scroll).toBeVisible();
 
-  // Starts at the top: the near occurrence (around turn 5) is off-screen.
-  await expect(page.getByText(NEAR_SENTENCE)).not.toBeInViewport();
+  // The chat opens at its end, with both occurrences above.
+  await expect(page.getByText(FAR_SENTENCE)).not.toBeInViewport();
 
   await openFindAndSearch(page, NEEDLE);
-
-  const nearSamples = await sampleSentenceFullyInsideScroller(
-    page,
-    NEAR_SENTENCE,
-    LANDING_SAMPLE_FRAMES,
-  );
-  assertLandsAndHolds(nearSamples);
-
-  // After the first match lands and holds through the full 45-frame sample,
-  // Enter requests the second occurrence in a different row farther down,
-  // which must issue and land a brand-new real scroll.
-  await page.locator(FIND_INPUT).press("Enter");
 
   const farSamples = await sampleSentenceFullyInsideScroller(
     page,
@@ -157,7 +192,19 @@ test("reveals a matched sentence far below the fold inside the viewport, holds i
   );
   assertLandsAndHolds(farSamples);
 
-  // The near occurrence scrolled out of view behind the hop - proof this is
+  // After the first match lands and holds through the full 45-frame sample,
+  // Enter requests the other occurrence in a different row farther up, which
+  // must issue and land a brand-new real scroll.
+  await page.locator(FIND_INPUT).press("Enter");
+
+  const nearSamples = await sampleSentenceFullyInsideScroller(
+    page,
+    NEAR_SENTENCE,
+    LANDING_SAMPLE_FRAMES,
+  );
+  assertLandsAndHolds(nearSamples);
+
+  // The far occurrence scrolled out of view behind the hop - proof this is
   // a real second navigation, not a stale paint left over from the first.
-  await expect(page.getByText(NEAR_SENTENCE)).not.toBeInViewport();
+  await expect(page.getByText(FAR_SENTENCE)).not.toBeInViewport();
 });

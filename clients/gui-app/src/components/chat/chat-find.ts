@@ -19,6 +19,7 @@ export {
   chatFindAnnotationsUnitId,
   chatFindNextStepsUnitId,
   chatFindSegmentUnitId,
+  chatFindStartedCommandUnitId,
   chatFindToolImageGalleryUnitId,
   chatFindActivityGroupSummaryUnitId,
   chatFindActivityGroupChildHeaderUnitId,
@@ -45,5 +46,6 @@ export {
   queryMountedChatFindUnit,
   queryMountedChatMessageRoot,
   queryMountedChatMessageRoots,
+  queryTopVisibleChatMessage,
   queryMountedChatBlock,
 } from "@/components/chat/chat-find-highlighter";

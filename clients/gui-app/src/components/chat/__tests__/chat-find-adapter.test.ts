@@ -1043,6 +1043,66 @@ describe("chat find adapter", () => {
     expect(adapter.getSnapshot().total).toBe(4);
   });
 
+  it.each([
+    { seen: "row-2", where: "in it", current: 2 },
+    { seen: "row-3", where: "after it", current: 3 },
+    { seen: "row-5", where: "nearest above, with none below", current: 3 },
+  ])(
+    "starts a search at the match $where for a reader at $seen",
+    ({ seen, current }) => {
+      const { adapter, setRows, setTopVisibleMessageId } =
+        createChatFindTestAdapter({
+          tileInstanceId: "chat-tile-from-reader",
+          revealMatch: vi.fn(),
+          reconcileMatch: vi.fn(),
+          clearReveal: vi.fn(),
+          getMountedMessageRoot: () => null,
+          getMountedUnitRoot: () => null,
+        });
+      setRows(ROWS_AROUND_A_READER);
+      setTopVisibleMessageId(seen);
+
+      void adapter.search({ requestId: 1, query: "alpha", matchCase: false });
+
+      expect(adapter.getSnapshot()).toMatchObject({ current, total: 3 });
+    },
+  );
+
+  it("only counts a replayed search, until the reader's next step", () => {
+    const revealMatch = vi.fn();
+    const { adapter, setRows, setTopVisibleMessageId } =
+      createChatFindTestAdapter({
+        tileInstanceId: "chat-tile-count-only",
+        revealMatch,
+        reconcileMatch: vi.fn(),
+        clearReveal: vi.fn(),
+        getMountedMessageRoot: () => null,
+        getMountedUnitRoot: () => null,
+      });
+    setRows(ROWS_AROUND_A_READER);
+    setTopVisibleMessageId("row-2");
+
+    void adapter.countOnly(() =>
+      adapter.search({ requestId: 1, query: "alpha", matchCase: false }),
+    );
+    expect(adapter.getSnapshot()).toMatchObject({ current: 0, total: 3 });
+
+    setRows([...ROWS_AROUND_A_READER, testRow("row-6", "unit-6", "alpha")]);
+    expect(adapter.getSnapshot()).toMatchObject({ current: 0, total: 4 });
+    expect(revealMatch).not.toHaveBeenCalled();
+
+    void adapter.next();
+    expect(adapter.getSnapshot().current).toBe(2);
+    expect(revealMatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ messageId: "row-2" }),
+    );
+    void adapter.next();
+    expect(adapter.getSnapshot().current).toBe(3);
+
+    void adapter.search({ requestId: 2, query: "gamma", matchCase: false });
+    expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 2 });
+  });
+
   it("does not rebuild the projection on message changes while the bar is closed", () => {
     const { adapter, setRows, getRowsCalls } = createChatFindTestAdapter({
       tileInstanceId: "chat-tile-closed-projection",
@@ -1072,6 +1132,14 @@ describe("chat find adapter", () => {
     expect(adapter.getSnapshot().total).toBe(2);
   });
 });
+
+const ROWS_AROUND_A_READER: ReadonlyArray<ChatFindRow> = [
+  testRow("row-1", "unit-1", "alpha"),
+  testRow("row-2", "unit-2", "alpha"),
+  testRow("row-3", "unit-3", "gamma"),
+  testRow("row-4", "unit-4", "alpha"),
+  testRow("row-5", "unit-5", "gamma"),
+];
 
 function activeHighlightParent(
   registry: MockHighlightRegistry,
@@ -1142,6 +1210,7 @@ interface ChatFindTestAdapter {
   // the adapter asks.
   readonly setCoverageMessage: (next: string | null) => void;
   readonly getCoverageCalls: () => number;
+  readonly setTopVisibleMessageId: (next: string) => void;
 }
 
 function createChatFindTestAdapter(
@@ -1152,6 +1221,7 @@ function createChatFindTestAdapter(
   let releaseRowsCalls = 0;
   let coverageMessage: string | null = null;
   let getCoverageCalls = 0;
+  let topVisibleMessageId: string | null = null;
   const adapter = createChatFindAdapter({
     tileInstanceId: callbacks.tileInstanceId,
     getRows: () => {
@@ -1174,6 +1244,7 @@ function createChatFindTestAdapter(
     getPlacement: () => FULLY_LOADED_TRANSCRIPT,
     getQueuePauseReasonSupport: () => null,
     getReaderNavigationGeneration: () => 0,
+    getTopVisibleMessageId: () => topVisibleMessageId,
     indexDemand: new ChatFindIndexDemandSource(),
     jumpToIndexHit: () => undefined,
     readIndexHit: () => undefined,
@@ -1190,6 +1261,9 @@ function createChatFindTestAdapter(
       coverageMessage = next;
     },
     getCoverageCalls: () => getCoverageCalls,
+    setTopVisibleMessageId: (next) => {
+      topVisibleMessageId = next;
+    },
   };
 }
 

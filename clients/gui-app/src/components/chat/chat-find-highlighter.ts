@@ -95,6 +95,25 @@ export function queryMountedChatMessageRoots(
   return roots;
 }
 
+/** The topmost message any of which shows in `scroller`. */
+export function queryTopVisibleChatMessage(
+  scroller: HTMLElement | null,
+): string | null {
+  if (scroller === null) return null;
+  const viewTop = scroller.getBoundingClientRect().top;
+  // The list does not keep its rows in reading order.
+  let topmost: { readonly id: string; readonly top: number } | null = null;
+  for (const row of scroller.querySelectorAll<HTMLElement>(
+    "[data-message-id]",
+  )) {
+    const { top, bottom } = row.getBoundingClientRect();
+    const id = row.dataset.messageId;
+    if (id === undefined || bottom <= viewTop) continue;
+    if (topmost === null || top < topmost.top) topmost = { id, top };
+  }
+  return topmost?.id ?? null;
+}
+
 export function queryMountedChatBlock(
   root: ParentNode,
   blockId: string,
@@ -113,6 +132,7 @@ export function queryMountedChatBlock(
 export class ChatFindHighlighter {
   private readonly highlighter = new RangeHighlighter();
   private markedBlocks: HTMLElement[] = [];
+  private wholeLines: ReadonlyArray<HTMLElement> = [];
   private lastNavigatedBlock: HTMLElement | null = null;
   private pulseTarget: HTMLElement | null = null;
   private pulseAnimation: Animation | null = null;
@@ -162,6 +182,7 @@ export class ChatFindHighlighter {
       );
     }
 
+    this.showWholeLine(activeRange);
     this.highlighter.paintRanges(input.root, painted, activeRange);
     if (input.scrollActiveIntoView) {
       if (activeBlock !== null) {
@@ -171,16 +192,8 @@ export class ChatFindHighlighter {
           block: this.lastNavigatedBlock === activeBlock ? "nearest" : "center",
           inline: "nearest",
         });
-      } else {
-        // Also reveal matches inside a card's own height-capped scroller.
-        const rangeParent = activeRange?.startContainer.parentElement;
-        if (rangeParent) {
-          announceChatTimelineReveal(rangeParent);
-          rangeParent.scrollIntoView({
-            block: "nearest",
-            inline: "nearest",
-          });
-        }
+      } else if (activeRange !== null) {
+        bringIntoClearView(activeRange);
       }
       this.lastNavigatedBlock = activeBlock;
     }
@@ -191,6 +204,7 @@ export class ChatFindHighlighter {
     this.stopPulse();
     this.lastNavigatedBlock = null;
     this.unmarkBlocks();
+    this.showWholeLine(null);
     this.highlighter.clear();
   }
 
@@ -231,6 +245,19 @@ export class ChatFindHighlighter {
     this.pulseTarget = null;
   }
 
+  /**
+   * A line cut by an ellipsis shows whole for as long as the active match is
+   * in it: the match can be in the part that is cut.
+   */
+  private showWholeLine(active: Range | null): void {
+    const cut = cutLinesAround(active);
+    for (const line of this.wholeLines) {
+      if (!cut.includes(line)) line.removeAttribute(FIND_WHOLE_LINE_ATTR);
+    }
+    for (const line of cut) line.setAttribute(FIND_WHOLE_LINE_ATTR, "");
+    this.wholeLines = cut;
+  }
+
   private markBlock(block: HTMLElement, mark: FindBlockHit): void {
     block.setAttribute(FIND_HIT_ATTR, mark);
     this.markedBlocks.push(block);
@@ -240,6 +267,75 @@ export class ChatFindHighlighter {
     for (const block of this.markedBlocks) block.removeAttribute(FIND_HIT_ATTR);
     this.markedBlocks = [];
   }
+}
+
+/** See `index.css`, which lets a line marked with it wrap. */
+const FIND_WHOLE_LINE_ATTR = "data-find-whole-line";
+
+function cutLinesAround(range: Range | null): ReadonlyArray<HTMLElement> {
+  const lines: HTMLElement[] = [];
+  let element = range?.startContainer.parentElement ?? null;
+  while (element !== null) {
+    const { textOverflow, webkitLineClamp } = getComputedStyle(element);
+    const isCut =
+      element.hasAttribute(FIND_WHOLE_LINE_ATTR) ||
+      textOverflow === "ellipsis" ||
+      /^\d/.test(webkitLineClamp);
+    if (isCut) lines.push(element);
+    element = element.parentElement;
+  }
+  return lines;
+}
+
+/**
+ * What floats over a transcript, in px: the find bar at its top, and the button
+ * to the latest message above the room its scroll padding keeps for the
+ * message box.
+ */
+const FLOATING_ROOM = { top: 64, bottom: 48 };
+
+/**
+ * Scrolls a match to where it can be read: out of a closed `<details>`, inside
+ * a card's own scroller, and clear of what floats over the transcript.
+ */
+function bringIntoClearView(range: Range): void {
+  const element = range.startContainer.parentElement;
+  if (element === null) return;
+  for (
+    let fold = element.closest<HTMLDetailsElement>("details:not([open])");
+    fold !== null;
+    fold = fold.parentElement?.closest("details:not([open])") ?? null
+  ) {
+    fold.open = true;
+  }
+  announceChatTimelineReveal(element);
+  element.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // The element can be taller than the view, and the match in the rest of it.
+  for (
+    let scroller = scrollerOf(element);
+    scroller !== null;
+    scroller = scrollerOf(scroller)
+  ) {
+    const match = range.getBoundingClientRect();
+    const view = scroller.getBoundingClientRect();
+    const { scrollPaddingBottom } = getComputedStyle(scroller);
+    const messageBox = Number.parseFloat(scrollPaddingBottom) || 0;
+    const top = view.top + FLOATING_ROOM.top;
+    const bottom = view.bottom - messageBox - FLOATING_ROOM.bottom;
+    if (match.top >= top && match.bottom <= bottom) continue;
+    scroller.scrollBy({ top: (match.top + match.bottom - top - bottom) / 2 });
+  }
+}
+
+function scrollerOf(element: HTMLElement): HTMLElement | null {
+  let candidate = element.parentElement;
+  while (candidate !== null) {
+    const { overflowY } = getComputedStyle(candidate);
+    const scrolls = overflowY === "auto" || overflowY === "scroll";
+    if (scrolls && candidate.scrollHeight > candidate.clientHeight) break;
+    candidate = candidate.parentElement;
+  }
+  return candidate;
 }
 
 /** The block whose mirror holds this range, or `null` for ordinary text. */

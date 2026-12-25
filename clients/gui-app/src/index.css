@@ -2351,3 +2351,14 @@ html[data-chips-as-twins]
   stroke: var(--ring);
   stroke-width: 2;
 }
+
+/*
+ * A line an ellipsis cuts, while the find bar's current match is in it
+ * (`chat-find-highlighter.ts`): the match can be in the part that is cut.
+ */
+[data-find-whole-line] {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-line-clamp: none;
+}

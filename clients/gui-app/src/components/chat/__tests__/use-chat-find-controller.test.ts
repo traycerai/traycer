@@ -14,7 +14,7 @@ import type { StoreApi } from "zustand/vanilla";
 import { createElement, useRef } from "react";
 import type { ChatFindAdapter } from "@/components/chat/chat-find";
 import { FULLY_LOADED_TRANSCRIPT } from "@/components/chat/chat-find-index";
-import type { TileFindAdapter } from "@/stores/tile-find";
+import { useTileFindStore, type TileFindAdapter } from "@/stores/tile-find";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import {
@@ -121,9 +121,12 @@ describe("useChatFindController - chain-open on reveal", () => {
   let cancelManualNavigation: Mock;
   let setScrolledActiveUserMessageIdIfChanged: Mock;
   let restoreFrames: (() => void) | null;
+  // Registers with the real store, which replays the bar's search.
+  let registersInStore: boolean;
 
   beforeEach(() => {
     registeredAdapter = null;
+    registersInStore = false;
     // Matches `issueFreeTimelineNavigation`'s real contract: `afterSettle`
     // fires once row landing is done and the reader has not taken over. A
     // test that needs to hold the reveal pending, or to simulate the reader
@@ -158,6 +161,7 @@ describe("useChatFindController - chain-open on reveal", () => {
     scroller.remove();
     registeredAdapter = null;
     vi.restoreAllMocks();
+    useTileFindStore.getState().resetForTests();
   });
 
   interface ControllerScope {
@@ -186,6 +190,7 @@ describe("useChatFindController - chain-open on reveal", () => {
       messages: ReadonlyArray<ChatMessageModel>,
     ) => void;
     readonly rerenderScope: (scope: ControllerScope) => void;
+    readonly unmount: () => void;
   } {
     const getScroller = (): HTMLElement => scroller;
     let currentScope = initialScope;
@@ -197,6 +202,18 @@ describe("useChatFindController - chain-open on reveal", () => {
         // safe to narrow for test-only access to notifyRowsChanged (not
         // part of the base TileFindAdapter interface).
         registeredAdapter = adapter as ChatFindAdapter;
+        if (registersInStore) {
+          return useTileFindStore.getState().registerTarget({
+            tileInstanceId: TILE_INSTANCE_ID,
+            contentId: "chat-1",
+            viewTabId: "tab-1",
+            tileId: "tile-1",
+            epicId: "epic-1",
+            tileKind: "chat",
+            isEligible: true,
+            adapter,
+          });
+        }
         return () => {
           if (registeredAdapter === adapter) {
             registeredAdapter = null;
@@ -306,6 +323,7 @@ describe("useChatFindController - chain-open on reveal", () => {
         currentScope = scope;
         rendered.rerender({ messages: currentMessages, scope });
       },
+      unmount: rendered.unmount,
     };
   }
 
@@ -335,6 +353,44 @@ describe("useChatFindController - chain-open on reveal", () => {
         .getState()
         .forcedKeyIds.has(serializeChatCollapsibleKey(expectedKey)),
     ).toBe(true);
+  });
+
+  it("only counts the bar's search when the view is remounted, until the reader steps", () => {
+    registersInStore = true;
+    const rows = ["msg-user", "msg-assistant"].map((id, index) => ({
+      ...makeMessage(index, "user"),
+      id,
+      content: "needle",
+    }));
+    const firstView = renderController(rows, {
+      ...TRANSCRIPT_SCOPE,
+      drawn: rows.slice(1),
+    });
+    act(() => {
+      const bar = useTileFindStore.getState();
+      bar.openForTile(TILE_INSTANCE_ID);
+      bar.setQuery(TILE_INSTANCE_ID, "needle");
+      bar.search(TILE_INSTANCE_ID);
+    });
+    flushFrames();
+    expect(scrollToLocation).toHaveBeenCalled();
+    firstView.unmount();
+    scrollToLocation.mockClear();
+    const snapshot = () =>
+      useTileFindStore.getState().uiByTileInstanceId[TILE_INSTANCE_ID]
+        ?.lastSnapshot;
+
+    renderController(rows, TRANSCRIPT_SCOPE);
+    flushFrames();
+
+    expect(snapshot()).toMatchObject({ current: 0, total: 2 });
+    expect(scrollToLocation).not.toHaveBeenCalled();
+    act(() => {
+      useTileFindStore.getState().next(TILE_INSTANCE_ID);
+    });
+    flushFrames();
+    expect(snapshot()).toMatchObject({ current: 1, total: 2 });
+    expect(scrollToLocation).toHaveBeenCalled();
   });
 
   it("does not re-force-open on a passive reconcile of the same target", () => {

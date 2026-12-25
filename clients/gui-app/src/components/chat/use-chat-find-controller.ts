@@ -6,6 +6,7 @@ import {
   queryMountedChatFindUnit,
   queryMountedChatMessageRoot,
   queryMountedChatMessageRoots,
+  queryTopVisibleChatMessage,
   subagentChatFindRowId,
   threadOpeningFindRow,
   type ChatFindAdapter,
@@ -802,6 +803,7 @@ export function useChatFindController(
       getReaderNavigationGeneration: () =>
         latestRef.current.getNavigationGeneration() -
         findNavigationBumpsRef.current,
+      getTopVisibleMessageId: () => queryTopVisibleChatMessage(getScroller()),
       indexDemand,
       jumpToIndexHit: (target) => latestRef.current.requestIndexJump(target),
       readIndexHit: (read) => latestRef.current.requestIndexRead(read),
@@ -814,7 +816,11 @@ export function useChatFindController(
     });
     adapter.setIndexAnswer(indexAnswerRef.current);
     chatFindAdapterRef.current = adapter;
-    const unregisterAdapter = tileFindContext.registerAdapter(adapter);
+    // Registering searches for what the bar already holds, as it does when the
+    // reader switches the view: they are reading, not looking for a match.
+    const unregisterAdapter = adapter.countOnly(() =>
+      tileFindContext.registerAdapter(adapter),
+    );
 
     return () => {
       unregisterAdapter();
@@ -828,6 +834,7 @@ export function useChatFindController(
     clearFindReveal,
     getFindCoverageMessage,
     getMountedMessageRoot,
+    getScroller,
     indexDemand,
     instanceId,
     messagesRef,

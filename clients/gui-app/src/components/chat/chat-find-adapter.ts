@@ -34,6 +34,11 @@ export interface ChatFindAdapter extends TileFindAdapter {
   // query, so a closed bar pays no projection cost on streaming updates.
   notifyRowsChanged(): void;
   syncMountedHighlight(): void;
+  /**
+   * Runs `replay`, and only counts what it searches for: nothing is selected
+   * and the page stays where it is until the reader's next step.
+   */
+  countOnly<T>(replay: () => T): T;
   /** Leave the current result without closing the query or discarding matches. */
   dismissActiveMatch(): void;
   /**
@@ -98,6 +103,8 @@ interface ChatFindAdapterOptions {
    * the step it served no longer owns the viewport.
    */
   readonly getReaderNavigationGeneration: () => number;
+  /** The topmost message the reader sees any of; `null` with none drawn. */
+  readonly getTopVisibleMessageId: () => string | null;
   /** Where the adapter asks for index pages; see `ChatFindIndexDemandSource`. */
   readonly indexDemand: ChatFindIndexDemandSource;
   /**
@@ -296,6 +303,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   private readonly getPlacement: () => ChatFindTranscriptPlacement;
   private readonly getQueuePauseReasonSupport: () => boolean | null;
   private readonly getReaderNavigationGeneration: () => number;
+  private readonly getTopVisibleMessageId: () => string | null;
   private readonly indexDemand: ChatFindIndexDemandSource;
   private readonly jumpToIndexHit: (target: string) => void;
   private readonly readIndexHit: (read: ChatFindIndexRead | null) => void;
@@ -323,11 +331,15 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   private indexAnswer: ChatFindIndexAnswer = CHAT_FIND_INDEX_ABSENT;
   // Client matches and older index hits, merged in transcript order.
   private stops: ReadonlyArray<ChatFindStop> = EMPTY_STOPS;
-  // `null` is "no stop selected": the only way to get there is older index
-  // hits arriving for a search whose loaded rows matched nothing, and an
-  // asynchronous answer never navigates on its own - hydrating and scrolling
-  // to a far-away row is the reader's call, one Enter away.
+  // `null` is "no stop selected": a search that was only counted
+  // (`countOnly`), or older index hits arriving for one whose loaded rows
+  // matched nothing. An asynchronous answer never navigates on its own -
+  // hydrating and scrolling to a far-away row is the reader's call, one Enter
+  // away.
   private activeStopIndex: number | null = null;
+  private countingOnly = false;
+  // The search was only counted, and the reader has not stepped since.
+  private awaitsFirstStep = false;
   private snapshot: TileFindStateSnapshot;
   private paintFrameId: number | null = null;
   private paintGeneration = 0;
@@ -370,6 +382,7 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.getPlacement = options.getPlacement;
     this.getQueuePauseReasonSupport = options.getQueuePauseReasonSupport;
     this.getReaderNavigationGeneration = options.getReaderNavigationGeneration;
+    this.getTopVisibleMessageId = options.getTopVisibleMessageId;
     this.indexDemand = options.indexDemand;
     this.jumpToIndexHit = options.jumpToIndexHit;
     this.readIndexHit = options.readIndexHit;
@@ -428,12 +441,43 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.placement = this.getPlacement();
     this.rowsQueuePauseReasonSupport = this.getQueuePauseReasonSupport();
     this.applyScan(search);
-    // The first LOADED match, as before the index existed: a search that
-    // has one never leaves it for an older hit by itself.
-    const firstClient = this.stops.findIndex((stop) => stop.kind === "client");
-    this.activeStopIndex = firstClient === -1 ? null : firstClient;
-    this.followOlderFrom = this.getReaderNavigationGeneration();
-    this.publishMatchState({ requestId, query, matchCase, navigate: true });
+    this.awaitsFirstStep = this.countingOnly;
+    this.activeStopIndex = this.countingOnly
+      ? null
+      : this.firstStopFromReader();
+    this.followOlderFrom = this.countingOnly
+      ? null
+      : this.getReaderNavigationGeneration();
+    this.publishMatchState({
+      requestId,
+      query,
+      matchCase,
+      navigate: !this.countingOnly,
+    });
+  }
+
+  countOnly<T>(replay: () => T): T {
+    this.countingOnly = true;
+    const result = replay();
+    this.countingOnly = false;
+    return result;
+  }
+
+  /**
+   * Where a search starts: at the first LOADED match in or after the topmost
+   * message the reader sees, else at the nearest one above. A search that has
+   * a loaded match never leaves it for an older hit by itself.
+   */
+  private firstStopFromReader(): number | null {
+    const seen = this.getTopVisibleMessageId();
+    const seenRow = this.rows.findIndex((row) => row.messageId === seen);
+    let start: number | null = null;
+    for (const [index, stop] of this.stops.entries()) {
+      if (stop.kind !== "client") continue;
+      start = index;
+      if (stop.match.rowIndex >= seenRow) break;
+    }
+    return start;
   }
 
   next(): void {
@@ -453,8 +497,17 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
    * newest candidate, the one nearest the reader, and walks back.
    */
   private step(pressed: 1 | -1): void {
-    if (this.snapshot.query.length === 0) return;
+    const { requestId, query, matchCase } = this.snapshot;
+    if (query.length === 0) return;
     this.followOlderFrom = null;
+    if (this.awaitsFirstStep) {
+      this.awaitsFirstStep = false;
+      this.activeStopIndex = this.firstStopFromReader();
+      if (this.activeStopIndex !== null) {
+        this.publishMatchState({ requestId, query, matchCase, navigate: true });
+        return;
+      }
+    }
     const direction = this.stops.length === 0 ? -1 : pressed;
     const cancelling = this.pendingRead !== null;
     if (this.pendingRead !== null) {
@@ -1177,12 +1230,14 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
       query: this.snapshot.query,
       matchCase: this.snapshot.matchCase,
     });
-    this.activeStopIndex = nextActiveStopIndex(
-      this.stops,
-      this.rows,
-      previous,
-      this.activeStopIndex,
-    );
+    if (!this.awaitsFirstStep) {
+      this.activeStopIndex = nextActiveStopIndex(
+        this.stops,
+        this.rows,
+        previous,
+        this.activeStopIndex,
+      );
+    }
     if (this.pendingRead !== null) return this.settlePendingRead();
     return this.continueOlderWalk();
   }
