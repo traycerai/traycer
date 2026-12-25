@@ -411,3 +411,50 @@ describe("marked pending driver record", () => {
     expect(read({ ...retried, retryHandledId: 7 }, stage)).toBeNull();
   });
 });
+
+describe("a claim for a message sent with no account chosen", () => {
+  const marked = { ...pending, accountFollowsDefault: true };
+  const claim = (settings: typeof dispatch.input.settings) => ({
+    ...dispatch,
+    input: {
+      ...dispatch.input,
+      settings,
+      initialMessage: { ...dispatch.input.initialMessage, settings },
+    },
+  });
+  const filled = { ...PICKED_SETTINGS, profileId: "work" };
+
+  it("may fill in the account the delivery picked", () => {
+    expect(read({ ...marked, dispatch: claim(filled) }, stage)?.state).toBe(
+      "claimed",
+    );
+  });
+
+  it.each([
+    {
+      claimed: "an account without the mark",
+      record: pending,
+      settings: filled,
+    },
+    {
+      claimed: "another account than the one sent",
+      record: {
+        ...marked,
+        settings: { ...PICKED_SETTINGS, profileId: "personal" },
+      },
+      settings: filled,
+    },
+    {
+      claimed: "a different model too",
+      record: marked,
+      settings: { ...filled, model: "different" },
+    },
+    {
+      claimed: "a blank account",
+      record: marked,
+      settings: { ...PICKED_SETTINGS, profileId: "  " },
+    },
+  ])("is held for $claimed", ({ record, settings }) => {
+    expect(read({ ...record, dispatch: claim(settings) }, stage)).toBeNull();
+  });
+});

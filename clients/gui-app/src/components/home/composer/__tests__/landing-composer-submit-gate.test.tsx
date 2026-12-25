@@ -39,6 +39,8 @@ import {
   vi,
 } from "vitest";
 import { createStore } from "zustand/vanilla";
+import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -174,7 +176,7 @@ const testState = vi.hoisted(() => ({
     | ReadonlyArray<{
         readonly providerId: string;
         readonly auth: { readonly status: "authenticated" | "unauthenticated" };
-        readonly profiles: [];
+        readonly profiles: ReadonlyArray<ProviderProfile>;
         readonly managedInstallState: {
           readonly status: "downloading";
           readonly percent: number;
@@ -1961,6 +1963,89 @@ describe("LandingComposer direct submit gate", () => {
       expect(testState.submit.mock.calls[0]?.[0]).toMatchObject({
         toolbar: {
           selection: { harnessId: "codex", profileId: "codex-named" },
+        },
+      });
+      await waitFor(() =>
+        expect(readStagedSandbox("landing:window-test")).toBeNull(),
+      );
+    });
+
+    it("resubmits a send with no account chosen on the sandbox's first usable profile", async () => {
+      await signInWindow();
+      openPendingDraft();
+      testState.placementAdmits = false;
+      testState.submit.mockImplementationOnce(
+        (args: LandingComposerSubmitArgs) => {
+          if (args.settled === null)
+            throw new Error("staged resubmit did not provide settlement");
+          return null;
+        },
+      );
+      testState.pickHarness = "codex";
+      testState.pickModel = "gpt-6.1-sol";
+      testState.displayedHarness = "codex";
+      testState.modelSlug = "gpt-6.1-sol";
+      useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+
+      await sendFromComposer();
+      expect(
+        readStagedSandbox("landing:window-test")?.chatLaunch,
+      ).toMatchObject({ accountChosen: false, settings: { profileId: null } });
+
+      // The sandbox is up, with its own Codex login signed out.
+      act(() => {
+        answerProviders([
+          {
+            ...claudeCodeProvider(null),
+            providerId: "codex",
+            auth: { status: "unauthenticated" },
+            profiles: [
+              pinProfile({
+                profileId: "work",
+                label: "Work",
+                kind: "managed",
+                enabled: true,
+                authStatus: "authenticated",
+                aliases: [],
+                personNotice: null,
+                terminalOnThisComputer: false,
+                otherNames: [],
+              }),
+            ],
+          },
+        ]);
+        testState.catalogHostId = "host-test";
+        testState.toolbarStore?.setState({
+          catalog: {
+            hostId: "host-test",
+            harnesses: [
+              {
+                id: "codex",
+                enabled: true,
+                available: true,
+                availabilityPending: false,
+                modes: ["gui", "tui"],
+              },
+            ],
+            modelsHarnessId: "codex",
+            modelsProfileId: null,
+            models: [],
+            modelsLoaded: true,
+            modelsFailed: false,
+          },
+        });
+        useStagedSandboxStore.getState().report("landing:window-test", {
+          phase: "handoff",
+          createdHostId: "host-test",
+        });
+      });
+
+      await waitFor(() => expect(testState.submit).toHaveBeenCalledTimes(1));
+      expect(testState.submit.mock.calls[0]?.[0]).toMatchObject({
+        toolbar: {
+          selection: { harnessId: "codex", profileId: "work" },
+          accountChosen: false,
+          historyOverride: { profileId: null },
         },
       });
       await waitFor(() =>
