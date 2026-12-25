@@ -2812,6 +2812,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       pendingInterview: false,
       unreadDone: false,
       unreadCount: 0,
+      unreadWorthReading: false,
     };
 
     it.each([

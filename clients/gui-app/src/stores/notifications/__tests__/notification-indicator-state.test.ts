@@ -33,6 +33,7 @@ function counted(unreadCount: number | null): HostNotificationsIndicatorState {
     unreadFailure: false,
     unreadDone: false,
     unreadCount,
+    unreadWorthReading: false,
   };
 }
 
@@ -66,6 +67,7 @@ describe("notification indicator state", () => {
             pendingInterview: false,
             unreadDone: true,
             unreadCount: 1,
+            unreadWorthReading: true,
           },
         },
       },
@@ -563,6 +565,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: false,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -595,6 +598,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: true,
       unreadDone: false,
       unreadCount: 2,
+      unreadWorthReading: false,
     });
   });
 
@@ -655,6 +659,7 @@ describe("cloud notification indicator derivation", () => {
           unreadFailure: true,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         });
       });
 
@@ -909,6 +914,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: false,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -943,6 +949,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: true,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -1086,6 +1093,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: true,
       unreadDone: true,
       unreadCount: 2,
+      unreadWorthReading: true,
     });
   });
 
@@ -1103,6 +1111,7 @@ describe("cloud notification indicator derivation", () => {
             unreadFailure: true,
             unreadDone: true,
             unreadCount: 1,
+            unreadWorthReading: true,
           },
         },
         chats: {},
@@ -1251,6 +1260,7 @@ describe("cloud notification indicator derivation", () => {
       unreadFailure: false,
       unreadDone: false,
       unreadCount: 1,
+      unreadWorthReading: false,
     });
   });
 
@@ -1472,20 +1482,22 @@ describe("an entity's unread count", () => {
     // The answer a v1.1 host actually yields after the protocol bridge: no
     // counts and no word on completeness. Hand-building `complete: true` with
     // null counts describes no host that exists.
-    const bridged = hostRpcRegistry[
-      "host.notifications.indicatorState"
-    ][1].versions[2].upgradeFromPreviousVersion.upgradeResponse({
-      epics: {},
-      chats: {
-        "thread-1": {
-          pendingApproval: false,
-          pendingInterview: false,
-          pendingFork: false,
-          unreadFailure: false,
-          unreadDone: true,
+    const { versions } =
+      hostRpcRegistry["host.notifications.indicatorState"][1];
+    const bridged = versions[3].upgradeFromPreviousVersion.upgradeResponse(
+      versions[2].upgradeFromPreviousVersion.upgradeResponse({
+        epics: {},
+        chats: {
+          "thread-1": {
+            pendingApproval: false,
+            pendingInterview: false,
+            pendingFork: false,
+            unreadFailure: false,
+            unreadDone: true,
+          },
         },
-      },
-    });
+      }),
+    );
     expect(bridged.complete).toBeNull();
 
     const merged = mergeLocalPartitionIntoCloudIndicators(
@@ -1495,7 +1507,11 @@ describe("an entity's unread count", () => {
       { epicIds: [], chatIds: ["thread-1"] },
     );
 
-    const unknown = { ...counted(null), unreadDone: true };
+    const unknown = {
+      ...counted(null),
+      unreadDone: true,
+      unreadWorthReading: null,
+    };
     expect(merged.chats).toEqual({ "thread-1": unknown });
     expect(merged.byOriginHostId?.["host-b"].chats).toEqual({
       "thread-1": unknown,

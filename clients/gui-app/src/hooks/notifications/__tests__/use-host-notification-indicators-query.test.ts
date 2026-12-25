@@ -269,6 +269,7 @@ describe("useHostNotificationIndicators recovery", () => {
           pendingInterview: false,
           unreadDone: true,
           unreadCount: 1,
+          unreadWorthReading: true,
         },
       },
       chats: {},
@@ -416,6 +417,7 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
       pendingInterview: false,
       unreadDone: true,
       unreadCount,
+      unreadWorthReading: true,
     });
     const requests: Array<{
       readonly epicIds: ReadonlyArray<string>;
@@ -516,6 +518,7 @@ describe("useHostNotificationIndicators across crossed chunks", () => {
       pendingInterview: false,
       unreadDone: true,
       unreadCount: 3,
+      unreadWorthReading: true,
     };
     let issuedRequestIds = 0;
     const spine = new HostClient<HostRpcRegistry>({

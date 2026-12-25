@@ -11,6 +11,7 @@ import {
   hostNotificationsIndicatorStateUpgradeV10ToV11,
   hostNotificationsIndicatorStateV10,
   hostNotificationsIndicatorStateV11,
+  hostNotificationsIndicatorStateV12,
   hostNotificationsListV10,
   hostNotificationsListV20,
   hostNotificationsListRequestSchema,
@@ -555,7 +556,6 @@ describe("host.notifications.indicatorState", () => {
 
   it("carries each entity's unread count and the answer's completeness at @1.2, and an @1.1 peer's parse drops both", () => {
     const line = hostRpcRegistry["host.notifications.indicatorState"][1];
-    expect(line.latestMinor).toBe(2);
     const response = {
       epics: { "epic-1": counted },
       chats: {},
@@ -1213,6 +1213,10 @@ describe("host.notifications registry membership", () => {
     ).toBe(hostNotificationsIndicatorStateV11);
     expect(
       hostRpcRegistry["host.notifications.indicatorState"][1].versions[2]
+        .contract,
+    ).toBe(hostNotificationsIndicatorStateV12);
+    expect(
+      hostRpcRegistry["host.notifications.indicatorState"][1].versions[3]
         .contract,
     ).toBe(hostNotificationsIndicatorState);
   });
