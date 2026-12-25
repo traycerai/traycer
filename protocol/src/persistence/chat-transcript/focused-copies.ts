@@ -1949,6 +1949,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
           payload.event === undefined
             ? undefined
             : messageEventCopy(payload.event),
+        happened: undefined,
         ended: payload.ended,
       };
       return copy;
@@ -2020,6 +2021,7 @@ function neutralPayload(
         place: undefined,
         note: undefined,
         event: undefined,
+        happened: undefined,
         ended: undefined,
       };
       return copy;

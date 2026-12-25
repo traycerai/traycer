@@ -3181,6 +3181,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                     ],
                                     "additionalProperties": false
                                   },
+                                  "happened": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 1000
+                                  },
                                   "ended": {
                                     "type": "boolean",
                                     "const": true

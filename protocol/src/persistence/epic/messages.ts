@@ -448,6 +448,11 @@ export const externalUserMessageSchema = lazySchema(() =>
     note: externalMessageNoteSchema.optional().catch(undefined),
     /** Absent: no trigger brought it. */
     event: externalMessageEventSchema.optional().catch(undefined),
+    /**
+     * What the message did beside saying its text, in one line of Traycer's:
+     * a review that approved. The bot reads it above the text; it is not drawn.
+     */
+    happened: outsideTextSchema.optional().catch(undefined),
     /** The work on this message is over. Absent: it is not, or was never told. */
     ended: z.literal(true).optional().catch(undefined),
   }),
