@@ -196,6 +196,10 @@ vi.mock(
   }),
 );
 
+vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
+  useCanvasHostId: () => sessionsState.value.hostId,
+}));
+
 const DEFAULT_CHAT_RECORDS = [{ id: "chat-driver", title: "Checkout agent" }];
 const chatRecords = vi.hoisted(() => ({
   value: [{ id: "chat-driver", title: "Checkout agent" }],

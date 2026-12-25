@@ -157,7 +157,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-host-capabilities":
-        "connector-usage-appearance,connector-usage-webhooks,connector-usage-triggers",
+        "connector-usage-appearance,connector-usage-more,connector-usage-webhooks,connector-usage-triggers",
     });
   });
 
@@ -646,6 +646,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
         username: null,
         answer: "yes",
         answeredAt: STAMP,
+        version: "version-1",
       },
     ];
     const list = transportAnswering(json(200, { people }));
@@ -658,14 +659,17 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(
       await call(remove.transport, {
         op: "people.remove",
-        query: { ...query, person: "person-1" },
+        query: { ...query, person: "person-1", version: "version-1" },
       }),
     ).toEqual({ kind: "ok", answer: { op: "people.remove" } });
     expect(list.sent[0]?.request.method).toBe("GET");
     expect(remove.sent[0]?.request.method).toBe("DELETE");
     for (const { sent, person } of [
       { sent: list.sent, person: {} },
-      { sent: remove.sent, person: { person: "person-1" } },
+      {
+        sent: remove.sent,
+        person: { person: "person-1", version: "version-1" },
+      },
     ]) {
       expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/people");
       expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
@@ -1359,6 +1363,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         gitlabProjects: null,
         chatMentions: null,
         gitlabConnected: null,
+        canEdit: true,
       },
     });
     expect(sent[0]?.request.method).toBe("GET");
@@ -1367,6 +1372,16 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       BOT_QUERY,
     );
     expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("passes on that the asker may not change the connectors", async () => {
+    const { transport } = transportAnswering(
+      json(200, { mentions: [], canEdit: false }),
+    );
+
+    expect(
+      await call(transport, { op: "mentions.list", bot: BOT }),
+    ).toMatchObject({ kind: "ok", answer: { canEdit: false } });
   });
 
   it("carries the GitLab projects and known chat choices beside the choices", async () => {
@@ -1406,6 +1421,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         gitlabProjects,
         chatMentions: [chat],
         gitlabConnected: [connected],
+        canEdit: true,
       },
     });
   });

@@ -495,9 +495,14 @@ describe("Unified catalogue service rows", () => {
       ),
     ).toBe(false);
     expect(
-      harness.cloudRequests.some((request) =>
-        new URL(request.url).pathname.includes("/connector-installs/"),
-      ),
+      harness.cloudRequests.some((request) => {
+        const { pathname } = new URL(request.url);
+        // Teams' connection is read by every open page.
+        return (
+          pathname.includes("/connector-installs/") &&
+          !pathname.endsWith("/connector-installs/teams/connection")
+        );
+      }),
     ).toBe(false);
   });
 
@@ -755,9 +760,7 @@ describe("connector marks", () => {
           `${catalogueId} is missing from the service catalogue.`,
         );
       const { light, dark } = themedMarks(
-        await listItemFor(
-          catalogueId === "teams" ? "Microsoft Teams" : entry.name,
-        ),
+        await listItemFor(catalogueId === "teams" ? "Teams" : entry.name),
       );
       expectBundledMark(light);
       expectBundledMark(dark);

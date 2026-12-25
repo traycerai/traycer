@@ -155,6 +155,7 @@ function seedLegacyProviderRecords(
   harness.queryClient.setQueryDefaults(queryKey, { staleTime: Infinity });
   harness.queryClient.setQueryData<EnvironmentProfileRecords>(queryKey, {
     profileSyncEnabled: false,
+    environmentRevision: null,
     providers: [],
     removedProfiles: [],
     providerKeys: [],

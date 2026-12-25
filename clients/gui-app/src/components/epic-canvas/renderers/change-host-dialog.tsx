@@ -28,6 +28,7 @@ import {
   useChatMoveDestinations,
   type ChatMoveDestinations,
 } from "@/hooks/chats/use-chat-move-destinations";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
@@ -60,12 +61,14 @@ interface ChangeHostStep {
 
 /**
  * Moves a chat to another host of its environment, whether the host it is on
- * runs, is away or is gone.
+ * runs, is away or is gone. Where none can take it, a clone is offered instead,
+ * but in the assistant task, which holds one bot.
  */
 export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const { chat, onClose } = props;
   useRegisteredHostsPollLiveness();
   const noun = chatNoun(useChatTitleKind(chat.chatId));
+  const clones = !useIsAssistantTask(chat.epicId);
   const destinations = useChatMoveDestinations({
     sourceHostId: chat.sourceHostId,
     owner: useChatOfferOwner(chat),
@@ -81,7 +84,7 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
     name: props.name,
     target,
     refusalMessage: (reason) =>
-      refusalMessage(reason, { noun, target, destinations }),
+      refusalMessage(reason, { noun, target, destinations, clones }),
     onClose,
   });
   const confirming =
@@ -91,7 +94,14 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const busy = waking || moving;
   const step = confirming
     ? confirmStep(target, pickable || busy, noun)
-    : chooseStep({ destinations, refusal, target, pickedHostId, noun });
+    : chooseStep({
+        destinations,
+        refusal,
+        target,
+        pickedHostId,
+        noun,
+        clones,
+      });
 
   const pick = (hostId: string): void => {
     const host = destinations.offered.find((row) => row.hostId === hostId);
@@ -193,8 +203,9 @@ function chooseStep(input: {
   readonly target: HostScopeOption | null;
   readonly pickedHostId: string | null;
   readonly noun: string;
+  readonly clones: boolean;
 }): ChangeHostStep {
-  const { destinations, refusal, pickedHostId, noun } = input;
+  const { destinations, refusal, pickedHostId, noun, clones } = input;
   const step: ChangeHostStep = {
     title: "Change host",
     description: `Choose a computer to continue this ${noun}.`,
@@ -207,7 +218,8 @@ function chooseStep(input: {
     return {
       ...step,
       description: refusalMessage(refusal, input),
-      offersClone: refusal === "not-taken" || destinations.teamOwned,
+      offersClone:
+        clones && (refusal === "not-taken" || destinations.teamOwned),
     };
   }
   if (destinations.sourceCannotGive) {
@@ -244,7 +256,7 @@ function chooseStep(input: {
   return {
     ...listed,
     description: receiversLine(destinations, noun),
-    offersClone: empty,
+    offersClone: clones && empty,
   };
 }
 
@@ -265,14 +277,16 @@ function refusalMessage(
     readonly destinations: ChatMoveDestinations;
     readonly target: HostScopeOption | null;
     readonly noun: string;
+    readonly clones: boolean;
   },
 ): string {
   const { destinations, target, noun } = input;
+  const instead = input.clones ? " You can clone it instead." : "";
   if (refusal === "not-taken") {
-    return `This ${noun} can’t move to ${target?.name ?? "that computer"}. You can clone it instead.`;
+    return `This ${noun} can’t move to ${target?.name ?? "that computer"}.${instead}`;
   }
   if (destinations.teamOwned) {
-    return `This ${noun} can’t move to another computer. You can clone it instead.`;
+    return `This ${noun} can’t move to another computer.${instead}`;
   }
   const name = sourceName(destinations);
   const asleep =

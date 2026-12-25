@@ -23,6 +23,7 @@ import {
   readNegotiatedMethodVersion,
 } from "@/lib/host/read-negotiated-method-version";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -76,6 +77,9 @@ export interface BotThreadAnchor {
 
 const THREAD_NEEDS_NEWER_COMPUTER_MESSAGE =
   "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.";
+
+const BOT_UNAVAILABLE_MESSAGE =
+  "This bot or its computer is unavailable. Reopen the bot and try again.";
 
 /** Whether the host can represent a thread. First Send requires 1.8 at dispatch. */
 export function createsThreads(version: NegotiatedMethodVersion): boolean {
@@ -264,9 +268,7 @@ function draftHostOf(
     ? chats[thread.botChatId]
     : null;
   if (bot?.chatKind !== "bot" || bot.archivedAt !== null || !bot.hostId) {
-    toast.error(
-      "This bot or its computer is unavailable. Reopen the bot and try again.",
-    );
+    toast.error(BOT_UNAVAILABLE_MESSAGE);
     return null;
   }
   const powers = readChatPowers(handle, bot.id, bot.hostId);
@@ -537,7 +539,8 @@ export function sideConversationOf(
  * Where `ChatForkDialog` routes an explicit Fork: a same-host fork of the
  * viewer's live bot (or one of its threads) on a thread-capable computer makes
  * a thread of that bot, while cross-host, teammate, archived, worker, older-host
- * and unprojected forks stay plain forks.
+ * and unprojected forks stay plain forks. A plain fork is another bot, so the
+ * assistant task, which holds one, refuses it.
  */
 export function forkDestinationOf(
   taskId: string,
@@ -553,23 +556,30 @@ function threadOrForkOf(
   hostId: string,
   action: "side" | "fork",
 ): SideConversation {
+  const plainFork = (refusal: string): SideConversation =>
+    taskId === readAssistantTaskId()
+      ? { kind: "refused", message: refusal }
+      : FORK;
   const handle = getOpenEpicRegistry().peek(taskId);
-  if (!handle) return FORK;
+  if (!handle) return plainFork(BOT_UNAVAILABLE_MESSAGE);
   const chats = handle.store.getState().chats.byId;
-  if (!Object.hasOwn(chats, chatId)) return FORK;
+  if (!Object.hasOwn(chats, chatId)) return plainFork(BOT_UNAVAILABLE_MESSAGE);
   const source = chats[chatId];
-  if (source.chatKind === "agent") return FORK;
+  if (source.chatKind === "agent") return plainFork(BOT_UNAVAILABLE_MESSAGE);
   const botId = source.chatKind === "thread" ? source.threadOf : source.id;
-  if (!botId || !Object.hasOwn(chats, botId)) return FORK;
+  if (!botId || !Object.hasOwn(chats, botId))
+    return plainFork(BOT_UNAVAILABLE_MESSAGE);
   const bot = chats[botId];
   if (bot.chatKind !== "bot" || !bot.ownedByViewer || bot.archivedAt !== null) {
-    return FORK;
+    return plainFork(BOT_UNAVAILABLE_MESSAGE);
   }
   const mismatch = threadMismatch(bot, source, hostId);
   if (mismatch !== null)
-    return action === "fork" ? FORK : { kind: "refused", message: mismatch };
+    return action === "fork"
+      ? plainFork(mismatch)
+      : { kind: "refused", message: mismatch };
   if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
-    return FORK;
+    return plainFork(THREAD_NEEDS_NEWER_COMPUTER_MESSAGE);
   const powers = readChatPowers(handle, bot.id, hostId);
   if (powers !== "full")
     return { kind: "refused", message: chatPowersNotice(powers, "bot") };

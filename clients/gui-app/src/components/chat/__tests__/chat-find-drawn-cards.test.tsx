@@ -326,6 +326,22 @@ const PERMISSION_CARDS: ReadonlyArray<CardCase> = [
         expected: { [details]: "src/app.ts\ndocs/notes.md" },
         left: ["/home/me/project", "Allowed once"],
       },
+      {
+        name: `${state}: a bot post with its question and text`,
+        segment: (stamp) =>
+          approval(stamp, {
+            toolName: "mcp__traycer_a2a__traycer_post",
+            description: "Post in #run-4?\n\nDeployed.",
+            inputSummary: null,
+            command: null,
+          }),
+        settled,
+        expected: {
+          [asked]: "Post in #run-4?",
+          [details]: "Deployed.",
+        },
+        left: ["Use traycer_post?", "Allowed once"],
+      },
     ];
   }),
   {

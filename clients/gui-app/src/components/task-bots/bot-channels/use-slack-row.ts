@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
@@ -15,12 +16,14 @@ import {
 import type { BotSlackApp } from "@/hooks/bot-connectors/use-bot-slack-app";
 import {
   useSlackPage,
-  type SlackPageTrip,
+  type SlackPage,
 } from "@/hooks/bot-connectors/use-slack-page";
+import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
   needsConnection,
   slackPressLeadsOn,
+  ranOut,
   slackRowState,
   type SlackRowPress,
   type SlackRowState,
@@ -49,11 +52,10 @@ export interface SlackRow {
   readonly remove: () => Promise<void>;
 }
 
-/** The page of Slack's that a press opens, as the last reads gave it. */
+/** The page of Slack's that a press opens, as the last read gave it. */
 function pageOf(
   pressed: SlackRowPress,
   app: SlackAppState | undefined,
-  service: ChatService | null,
 ): string | null {
   switch (pressed) {
     case "manage_apps":
@@ -62,23 +64,29 @@ function pageOf(
       return app?.state === "install" ? app.url : null;
     case "open":
       return app?.state === "connected" ? app.openUrl : null;
-    case "finish":
-      return service?.waiting?.finishUrl ?? null;
     default:
       return null;
   }
 }
 
+export function slackIn(
+  services: readonly ChatService[] | null | undefined,
+): ChatService | null {
+  return services?.find(({ provider }) => provider === "slack") ?? null;
+}
+
+/** Whether ✕ has something to end on the server, which goes on with an Add that failed. */
 function knownToServer(
   service: ChatService | null,
-  refusal: BotSlackApp["refusal"],
+  { refusal, failed }: Pick<BotSlackApp, "refusal" | "failed">,
 ): boolean {
   return (
     service !== null &&
     (service.waiting !== null ||
       service.removed ||
       service.organisationWide ||
-      refusal === "admin_denied")
+      refusal === "admin_denied" ||
+      failed === "connect")
   );
 }
 
@@ -89,6 +97,46 @@ function canLeaveRow(
   return (
     slackApp.holder !== "connect" || (app !== undefined && "installKey" in app)
   );
+}
+
+/**
+ * Whether the person is on Slack's page, from `leave` until they are back in
+ * the app and the server has said again how the bot stands. A trip that worked
+ * has mostly answered by then.
+ */
+function useAway({ refetch }: Pick<UseQueryResult, "refetch">): {
+  readonly away: boolean;
+  readonly leave: () => void;
+} {
+  const [away, setAway] = useState(false);
+  const back = useCallback(
+    () => refetch({ cancelRefetch: false }).then(() => setAway(false)),
+    [refetch],
+  );
+  useRereadOnReturn(away, back);
+  return { away, leave: () => setAway(true) };
+}
+
+/** The environment's trip to Slack's page, where it is this bot's. */
+function tripOfBot(
+  page: SlackPage,
+  service: ChatService | null,
+  trip: "add" | "finish" | null,
+  noPage: "add" | "finish" | null,
+): {
+  readonly attempt: ReturnView | null;
+  /** A Finish in Slack that failed. An admin may still hold the request. */
+  readonly finishFailed: boolean;
+} {
+  const waits = service?.waiting?.for === "workspace";
+  const attempt = trip !== null || (page.own && waits) ? page.attempt : null;
+  const failed =
+    attempt === null
+      ? noPage === "finish"
+      : trip !== "add" &&
+        attemptPhase(attempt) === "failed" &&
+        !ranOut(attempt);
+  return { attempt, finishFailed: waits && failed };
 }
 
 /** One bot in Slack, wherever its row is drawn: Edit bot, or a bubble in chat. */
@@ -107,30 +155,46 @@ export function useSlackRow(args: {
   const { bot, slackApp, canEdit } = args;
   const services = useBotChatServicesQuery(bot, slackApp.own);
   const chat = useChatServicePress(bot);
-  const page = useSlackPage(args.hostId);
+  const page = useSlackPage(args.hostId, bot.botChatId);
   const openLink = useOpenLink();
   const [asked, setAsked] = useState(false);
-  const [trip, setTrip] = useState(false);
-  const [noPage, setNoPage] = useState(false);
-  const adding = useRef(0);
-  const service =
-    services.data?.find(({ provider }) => provider === "slack") ?? null;
-  const attempt =
-    trip || service?.waiting?.for === "workspace" ? page.attempt : null;
-  const app = slackApp.query.data;
+  /** The press that this row's open trip began with. */
+  const [trip, setTrip] = useState<"add" | "finish" | null>(null);
+  /** The press for which Slack's page could not be opened. */
+  const [noPage, setNoPage] = useState<"add" | "finish" | null>(null);
+  const [ending, setEnding] = useState(false);
+  /** The row's presses can share one trip. How it ends is the last one's to settle. */
+  const lastTrip = useRef(0);
+  /** Whether the ✕ pressed on the open trip ends the server's wait as well. */
+  const leaving = useRef<boolean | null>(null);
+  const { away, leave: goAway } = useAway(services);
+  const service = slackIn(services.data);
+  const { attempt, finishFailed } = tripOfBot(page, service, trip, noPage);
+  const { app } = slackApp;
   const asks = asked && needsConnection(service) !== null;
   const reading =
     app !== undefined && app.state !== "connected" && services.isLoading;
-  const latest = useRef({ app, refusal: slackApp.refusal, service });
+  const facts = {
+    app,
+    open: page.attempt,
+    refusal: slackApp.refusal,
+    failed: slackApp.failed,
+    service,
+  };
+  const latest = useRef(facts);
   useLayoutEffect(() => {
-    latest.current = { app, refusal: slackApp.refusal, service };
+    latest.current = facts;
   });
 
   /** Ends the wait on the server too, where it holds one. */
-  const clearAfterAttempt = async (hadAttempt: boolean): Promise<boolean> => {
-    setNoPage(false);
+  const clearAfterAttempt = async (hadTrip: boolean): Promise<boolean> => {
+    setNoPage(null);
     chat.reset();
-    const { app: currentApp, refusal, service: latestService } = latest.current;
+    const { app: currentApp, service: latestService } = latest.current;
+    if (latestService?.canEdit === false) {
+      slackApp.dismiss();
+      return true;
+    }
     if (
       currentApp !== undefined &&
       "installKey" in currentApp &&
@@ -139,14 +203,10 @@ export function useSlackRow(args: {
       slackApp.dismiss();
       return slackApp.disconnect(currentApp.installKey);
     }
-    let currentService = latestService;
-    if (hadAttempt && currentService?.waiting?.for === "workspace") {
-      const refreshed = await services.refetch();
-      if (refreshed.data !== undefined)
-        currentService =
-          refreshed.data?.find(({ provider }) => provider === "slack") ?? null;
-    }
-    if (knownToServer(currentService, refusal)) {
+    const currentService = hadTrip
+      ? slackIn((await services.refetch()).data)
+      : latestService;
+    if (knownToServer(currentService, latest.current)) {
       const ok = await chat
         .mutateAsync({ provider: "slack", action: "dismiss" })
         .then(
@@ -160,66 +220,97 @@ export function useSlackRow(args: {
     return true;
   };
 
+  /**
+   * Reads how the bot stands once a trip is cancelled. A server can go on
+   * saying that the bot waits, though nobody was asked: `endsWait` ends that.
+   */
+  const settle = async (endsWait: boolean): Promise<void> => {
+    setAsked(false);
+    setNoPage(null);
+    setEnding(true);
+    chat.reset();
+    const [{ data }] = await Promise.all([
+      services.refetch(),
+      slackApp.query.refetch(),
+    ]);
+    if (endsWait && slackIn(data)?.waiting?.for === "workspace")
+      await chat
+        .mutateAsync({ provider: "slack", action: "dismiss" })
+        .catch(() => null);
+    setEnding(false);
+  };
+  const takeLeaving = (): boolean | null => {
+    const endsWait = leaving.current;
+    leaving.current = null;
+    return endsWait;
+  };
+  /** ✕ on a trip, which stays on the row until it has ended: a Cancel can fail. */
+  const leaveTrip = async (): Promise<void> => {
+    // An admin may hold the request that Finish in Slack goes back to. Its ✕
+    // ends the wait only where the row already says that the bot waits. After a
+    // Cancel that failed, Cancel again does what that one was to do.
+    if (leaving.current === null) leaving.current = trip !== "finish" || !away;
+    setEnding(true);
+    if (attempt !== null && !(await page.cancel(attempt))) {
+      setEnding(false);
+      return;
+    }
+    setTrip(null);
+    // Null where the trip has told this row that it ended.
+    const endsWait = takeLeaving();
+    if (endsWait !== null) await settle(endsWait);
+  };
+
   const openPage = (
-    trip: Pick<SlackPageTrip, "onlyPerson" | "waitingBot">,
+    press: "add" | "finish",
+    onlyPerson: boolean,
     onSignedIn: () => void,
     onEnded: () => void,
   ): void => {
-    setTrip(true);
+    leaving.current = null;
+    lastTrip.current += 1;
+    const opened = lastTrip.current;
+    setTrip(press);
+    const { open } = latest.current;
+    if (open === null || attemptPhase(open) === "failed") goAway();
     page.open({
-      ...trip,
-      onEnd: (end) => {
+      onlyPerson,
+      onEnd: (end, cancelledHere) => {
         if (end === "connected") {
           setAsked(false);
-          setTrip(false);
-          setNoPage(false);
+          setTrip(null);
+          setNoPage(null);
           onSignedIn();
           return;
         }
         onEnded();
         if (end === "failed") {
-          setTrip(false);
-          setNoPage(true);
+          setTrip(null);
+          setNoPage(press);
           return;
         }
         if (end === "attempt_failed") return;
-        setTrip(false);
-        if (end !== "cancelled") return;
-        // Cancel on Slack's page ends the wait there: the reads tell.
-        setAsked(false);
-        setNoPage(false);
-        chat.reset();
-        void slackApp.query.refetch();
-        void services.refetch();
+        setTrip(null);
+        if (end !== "cancelled" || opened !== lastTrip.current) return;
+        // Another row's Cancel ends the trip they share, and an admin may hold
+        // this bot's request by then. Cancel on Slack's page asks nobody.
+        void settle(takeLeaving() ?? (press === "add" && !cancelledHere));
       },
     });
-  };
-  /** Slack's page for an Add, whose wait the server has just begun. */
-  const openPageForAdd = async (
-    onSignedIn: () => void,
-    onEnded: () => void,
-  ): Promise<void> => {
-    const press = adding.current;
-    const { data } = await services.refetch();
-    // ✕ ended it before the page was open.
-    if (press !== adding.current) return;
-    const slack = data?.find(({ provider }) => provider === "slack");
-    openPage(
-      {
-        onlyPerson: service !== null,
-        waitingBot: slack?.waiting?.for === "workspace" ? bot.botChatId : null,
-      },
-      onSignedIn,
-      onEnded,
-    );
+    // The press only joined the trip that was open.
+    if (open === null || attemptPhase(open) !== "waiting") return;
+    goAway();
+    const { openAgain, restart } = returnActions(open);
+    if (open.copyLimit) restart();
+    else openAgain();
   };
   /** Clears the line that the last press left, before the next one. */
   const startOver = (): void => {
     slackApp.endTrip();
     if (attempt !== null) dismissFailedReturn(attempt);
     chat.reset();
-    setNoPage(false);
-    setTrip(false);
+    setNoPage(null);
+    setTrip(null);
   };
   const add = (): void => {
     startOver();
@@ -227,32 +318,32 @@ export function useSlackRow(args: {
     else
       slackApp.connect({
         signIn: (onSignedIn, onEnded) =>
-          void openPageForAdd(onSignedIn, onEnded),
+          openPage("add", service !== null, onSignedIn, onEnded),
         onHandle: args.onHandle,
       });
   };
+  const finish = (): void => {
+    startOver();
+    slackApp.finish({
+      signIn: (onSignedIn, onEnded) =>
+        openPage("finish", false, onSignedIn, onEnded),
+      onHandle: args.onHandle,
+    });
+  };
   const press: SlackRow["press"] = (pressed) => {
-    const url = pageOf(pressed, app, service);
+    const url = pageOf(pressed, app);
     if (url !== null) {
       void openLink(url, "auth", null);
       return;
     }
     switch (pressed) {
       case "add":
-        add();
+        if (finishFailed && attempt !== null) finish();
+        else add();
         return;
       case "finish":
       case "connect_again":
-        startOver();
-        slackApp.finish({
-          signIn: (onSignedIn, onEnded) =>
-            openPage(
-              { onlyPerson: false, waitingBot: null },
-              onSignedIn,
-              onEnded,
-            ),
-          onHandle: args.onHandle,
-        });
+        finish();
         return;
       case "permissions":
         chat.mutate(
@@ -287,8 +378,9 @@ export function useSlackRow(args: {
           service,
           refusal: slackApp.refusal,
           failed: slackApp.failed,
-          holder: slackApp.holder,
+          holder: ending ? "sign_in" : slackApp.holder,
           attempt,
+          away,
           asked: asks,
           noPage,
           pressFailed: chat.isError,
@@ -296,7 +388,7 @@ export function useSlackRow(args: {
       : null,
     service,
     handle: `@${app?.state === "connected" ? app.name : args.botName}`,
-    busy: chat.isPending || slackApp.holder === "disconnect",
+    busy: ending || chat.isPending || slackApp.holder === "disconnect",
     press,
     canAdd: slackPressLeadsOn(canEdit, service),
     leave: () => {
@@ -304,19 +396,22 @@ export function useSlackRow(args: {
         setAsked(false);
         return;
       }
-      adding.current += 1;
-      slackApp.endTrip();
-      if (attempt !== null && attemptPhase(attempt) !== "failed") {
-        // Stays on the row until it has ended: a Cancel can fail.
-        returnActions(attempt).cancel();
+      if (finishFailed) {
+        startOver();
         return;
       }
-      if (attempt !== null) dismissFailedReturn(attempt);
-      setTrip(false);
+      slackApp.endTrip();
+      if (attempt !== null && attemptPhase(attempt) === "failed")
+        dismissFailedReturn(attempt);
+      else if (attempt !== null || slackApp.holder === "sign_in") {
+        void leaveTrip();
+        return;
+      }
+      setTrip(null);
       // Goes back to what the row said before Slack was pressed.
       if (asks) {
         setAsked(false);
-        setNoPage(false);
+        setNoPage(null);
         return;
       }
       void clearAfterAttempt(false);
@@ -326,7 +421,10 @@ export function useSlackRow(args: {
         setAsked(false);
         return true;
       }
-      adding.current += 1;
+      if (finishFailed) {
+        startOver();
+        return false;
+      }
       slackApp.endTrip();
       const hadOpenAttempt =
         attempt !== null && attemptPhase(attempt) !== "failed";
@@ -335,10 +433,10 @@ export function useSlackRow(args: {
       } else if (attempt !== null) {
         dismissFailedReturn(attempt);
       }
-      setTrip(false);
+      setTrip(null);
       setAsked(false);
       if (latest.current.app?.state === "connected") return false;
-      return clearAfterAttempt(hadOpenAttempt);
+      return clearAfterAttempt(hadOpenAttempt || slackApp.holder === "sign_in");
     },
     canLeave: canLeaveRow(slackApp, app),
     turnedDown: () => chat.mutate({ provider: "slack", action: "turned_down" }),

@@ -287,6 +287,7 @@ function createOrganization(
     supported: true,
     hostSupport: true,
     userId: VIEWER,
+    createsTeamLabels: true,
     ...organizationViewSource(view),
     register: (_scopeId, ids) => {
       onRegister(ids);

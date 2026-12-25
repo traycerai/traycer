@@ -2,6 +2,7 @@ import {
   codexRetryVisibility,
   codexRetryTitle,
 } from "@traycer/protocol/host/agent/gui/retry-feedback";
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { profileLabelFromSnapshot } from "@traycer/protocol/host/agent/gui/profile-label";
 import { useMemo, useState } from "react";
 import {
@@ -101,6 +102,7 @@ import {
   isTransientLiveAssistantMessageId,
   transientLiveAssistantMessageId,
 } from "@/lib/chat/transient-live-assistant-message-id";
+import { externalSenderName } from "@/components/chat/external-sender-label";
 import type {
   AssistantTurnMeta,
   AssistantMarkdownImageResolution,
@@ -4386,9 +4388,7 @@ function renderUserMessage(
     completedAt: null,
     stopped: null,
     persistentMessageId: message.messageId,
-    senderLabel: ctx.resolveUserSenderLabel(message.sender),
-    ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
-    ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
+    ...userRowSenderFields(message, ctx),
     assistantMeta: null,
     statusLabel: null,
     agentSenderInfo: agentSenderInfoFromSender(message.sender),
@@ -4418,6 +4418,39 @@ function renderUserMessage(
           externalMessage: message.message,
         }
       : {}),
+  };
+}
+
+/**
+ * Who a user row names. The host stores a message from outside under the
+ * chat's owner, who did not write it, so its writer is read from the message:
+ * their name, no picture, and a key of their own where a member has their id.
+ */
+function userRowSenderFields(
+  message: OpenUserMessage,
+  ctx: RenderedMessagesDisplayContext,
+): Pick<ChatMessageModel, "senderLabel" | "senderAvatarUrl" | "senderUserId"> {
+  if (message.message.kind !== "external") {
+    return {
+      senderLabel: ctx.resolveUserSenderLabel(message.sender),
+      ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
+      ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
+    };
+  }
+  if (message.message.webhook !== undefined) {
+    return {
+      senderLabel: connectorHeaderLabel(message.message.webhook.name),
+    };
+  }
+  const { sender } = message.message;
+  const name = externalSenderName(sender);
+  return {
+    senderLabel: name,
+    ...senderUserIdField(
+      ctx.resolveUserSenderId === undefined
+        ? null
+        : `outside:${sender.accountId ?? name}`,
+    ),
   };
 }
 

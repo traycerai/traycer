@@ -42,9 +42,7 @@ export function externalSenderName(sender: ExternalMessage["sender"]): string {
 }
 
 /** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
-export function outsidePlaceLabel(
-  place: Pick<OutsidePlace, "kind" | "name">,
-): string {
+function outsidePlaceLabel(place: Pick<OutsidePlace, "kind" | "name">): string {
   return place.kind === "direct"
     ? "direct message"
     : connectorHeaderLabel(place.name);

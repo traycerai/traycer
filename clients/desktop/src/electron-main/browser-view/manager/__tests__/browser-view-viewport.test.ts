@@ -1963,7 +1963,12 @@ class PhoneDensityWebContents extends FakeWebContents {
     super();
     // Set apart from the class: a fake cannot be a whole `WebFrameMain`.
     Object.defineProperty(this, "mainFrame", {
-      value: { processId: 1, framesInSubtree: this.frames },
+      value: {
+        processId: 1,
+        framesInSubtree: this.frames,
+        executeJavaScript: (script: string, userGesture: boolean) =>
+          this.executeJavaScript(script, userGesture),
+      },
     });
     this.debugger.onSendCommand = (command) => {
       if (command.method === "Emulation.setDeviceMetricsOverride") {
@@ -3057,6 +3062,84 @@ describe("BrowserViewViewport phone density", () => {
       expect.objectContaining({ width: 390, height: 844, densityScale: 1 }),
     ]);
     expect(tab.scale()).toBe(1);
+  });
+
+  it("takes the enlargement off for the person's move while the page still loads", async () => {
+    vi.useFakeTimers();
+    const tab = await phoneHeldTab(false);
+    const { webContents } = tab.harness;
+    const { mainFrame } = tab.harness.entry.webContents;
+    if (!mainFrame) throw new Error("expected a main frame");
+    const read = webContents.executeJavaScript.bind(webContents);
+    // Electron keeps a script given to the web contents until the load ends.
+    vi.spyOn(webContents, "executeJavaScript").mockImplementation(
+      () => new Promise(() => {}),
+    );
+    vi.spyOn(mainFrame, "executeJavaScript").mockImplementation((script) =>
+      read(script, false),
+    );
+
+    tab.move();
+    await sending();
+
+    expect(tab.scale()).toBe(1);
+  });
+
+  it("asks the next page for its size when a change of page loses the answer", async () => {
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 2,
+      pageKind: "responsive",
+    });
+    const { mainFrame } = harness.entry.webContents;
+    if (!mainFrame) throw new Error("expected a main frame");
+    const asked = Promise.withResolvers<void>();
+    vi.spyOn(mainFrame, "executeJavaScript").mockImplementationOnce(() => {
+      asked.resolve();
+      return new Promise(() => {});
+    });
+    const applying = harness.viewport.apply(harness.entry, PHONE_INPUT);
+    await asked.promise;
+
+    harness.viewport.noteDocumentReplaced(harness.entry);
+
+    await expect(applying).resolves.toEqual(PHONE_INPUT.geometry);
+  });
+
+  it("keeps the next layout's read askable when the read of one that gave up gives up too", async () => {
+    vi.useFakeTimers();
+    const harness = createPhoneDensityViewportHarness({
+      initialDisplayScale: 2,
+      pageKind: "responsive",
+    });
+    const { mainFrame } = harness.entry.webContents;
+    if (!mainFrame) throw new Error("expected a main frame");
+    const read = harness.webContents.executeJavaScript.bind(
+      harness.webContents,
+    );
+    // The size before the layout, then never the one the layout asks for.
+    const asked = vi
+      .spyOn(mainFrame, "executeJavaScript")
+      .mockImplementationOnce((script) => read(script, false))
+      .mockResolvedValue({ width: 1, height: 1, dpr: 1 });
+    const refused = harness.viewport.apply(harness.entry, PHONE_INPUT).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await vi.advanceTimersByTimeAsync(3_500);
+    asked.mockImplementation(() => new Promise(() => {}));
+    // The layout gives up at 4 s and the earlier one is landed again, whose
+    // read waits until 8 s. The first layout's last read gives up at 7.5 s.
+    await vi.advanceTimersByTimeAsync(4_250);
+    const before = asked.mock.calls.length;
+    asked.mockImplementation((script) => read(script, false));
+
+    harness.viewport.noteDocumentReplaced(harness.entry);
+
+    expect(asked).toHaveBeenCalledTimes(before + 1);
+    // No more time passes: the earlier layout lands on this answer.
+    expect(await refused).toMatchObject({
+      message: "The browser did not apply its viewport in time.",
+    });
   });
 
   it("leaves the enlargement off after a leave with the pointer still on the tab", async () => {

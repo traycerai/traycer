@@ -20,6 +20,7 @@ import {
   CONNECTOR_LIST_SERVICES,
   connectorAddress,
   connectorFailureLine,
+  connectorFullName,
   type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
@@ -557,6 +558,7 @@ export function connectorListings(input: {
             ),
           words: [
             name,
+            connectorFullName(id) ?? "",
             category ?? "",
             ...accountWords(standing, service),
             ...serverWords(unfinished),
@@ -675,6 +677,11 @@ export function attemptFailure(
   );
 }
 
+/** `more`: they follow bots that are named. */
+export function botCount(count: number, more: boolean): string {
+  return `${count} ${more ? "more " : ""}${count === 1 ? "bot" : "bots"}`;
+}
+
 /** "unread" when the bots couldn't be read. Null where there are none to show. */
 export type ConnectorBots = readonly ConnectorUsageBot[] | "unread" | null;
 
@@ -687,6 +694,18 @@ export function connectorBots(
   const bots = connectorUsageBots(service, usage);
   if (bots === null) return "unread";
   return bots.length === 0 ? null : bots;
+}
+
+/** Whether the bots were read, and none uses it. */
+export function hasNoBots(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): boolean {
+  return (
+    service !== undefined &&
+    usage !== "loading" &&
+    connectorUsageBots(service, usage)?.length === 0
+  );
 }
 
 /** Whether a GitHub account's tools can be listed and switched. */

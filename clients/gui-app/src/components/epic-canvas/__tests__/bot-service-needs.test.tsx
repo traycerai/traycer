@@ -26,6 +26,7 @@ import { useEpicWaitingReasons } from "@/hooks/epic/use-epic-activity-status";
 import { createAppQueryClient } from "@/lib/query-client";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useBotServiceNeedsStore } from "@/stores/task-bots/bot-service-needs-store";
+import { usePausedServicesStore } from "@/stores/task-bots/paused-services-store";
 
 const TASKS = [BOT.taskId];
 
@@ -100,6 +101,7 @@ afterEach(() => {
   queryClient.clear();
   signOut();
   useBotServiceNeedsStore.setState({ byTask: new Map() });
+  usePausedServicesStore.setState({ byTask: new Map() });
   vi.useRealTimers();
 });
 
@@ -118,11 +120,25 @@ function openTask() {
   return renderHook(() => useEpicWaitingReasons(TASKS), { wrapper });
 }
 
-async function answered(): Promise<void> {
+/** Moves the fake clock, with the reads it lets through. */
+async function advance(milliseconds: number): Promise<void> {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(milliseconds);
   });
 }
+
+async function answered(): Promise<void> {
+  await advance(0);
+}
+
+function paused() {
+  return usePausedServicesStore.getState().byTask.get(BOT.taskId);
+}
+
+const PAUSED: ChatService = {
+  ...SLACK_SERVICE,
+  pausedSince: "2026-12-25T15:14:00.000Z",
+};
 
 function needs() {
   return useBotServiceNeedsStore.getState().byTask.get(BOT.taskId);
@@ -201,10 +217,59 @@ describe("BotServiceNeeds", () => {
 
     expect(result.current.has(BOT.taskId)).toBe(false);
   });
+
+  it("names the service that holds a bot's messages back, and asks nothing of a person", async () => {
+    server.service = PAUSED;
+    const { result } = openTask();
+    await answered();
+
+    expect(server.reads).toBe(1);
+    expect(paused()).toEqual(new Map([[BOT.botChatId, "Slack"]]));
+    expect(needs()).toBeUndefined();
+    expect(result.current.has(BOT.taskId)).toBe(false);
+  });
+
+  it("reads each minute while paused, and no more once it has ended", async () => {
+    server.service = PAUSED;
+    openTask();
+    await answered();
+
+    server.service = SLACK_SERVICE;
+    await advance(59_000);
+    expect(server.reads).toBe(1);
+    await advance(1_000);
+    expect(server.reads).toBe(2);
+    // The app hears of an answer on the timer turn after it.
+    await advance(1);
+    expect(paused()).toBeUndefined();
+
+    await advance(10 * 60_000);
+    expect(server.reads).toBe(2);
+  });
+
+  it("does not read by itself while nothing is paused", async () => {
+    openTask();
+    await answered();
+
+    await advance(60_000);
+
+    expect(server.reads).toBe(1);
+  });
+
+  it("forgets the pause once the task leaves the screen", async () => {
+    server.service = PAUSED;
+    const view = openTask();
+    await answered();
+    expect(paused()).toBeDefined();
+
+    view.unmount();
+
+    expect(paused()).toBeUndefined();
+  });
 });
 
 describe("BotServiceNeeds for a service that waits for its admins", () => {
-  const WAITING = { for: "bot", turnedDown: false, finishUrl: null } as const;
+  const WAITING = { for: "bot", turnedDown: false } as const;
 
   it.each<{
     readonly when: string;

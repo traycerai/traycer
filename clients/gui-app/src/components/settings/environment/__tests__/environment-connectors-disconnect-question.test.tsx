@@ -49,6 +49,7 @@ import {
   mountBrowserSignIn,
   mountDiscord,
   moreOf,
+  disconnectEntry,
   offersDisconnect,
 } from "./environment-connectors-plain-row-fixtures";
 
@@ -139,7 +140,7 @@ describe("Disconnect asks before it sends", () => {
       const harness = mount();
       await renderReady(harness, row);
 
-      await press(row, "Disconnect");
+      await press(row, disconnectEntry(row));
 
       const question = within(
         screen.getByRole("dialog", { name: `Disconnect ${named}?` }),
@@ -174,7 +175,10 @@ describe("Disconnect asks before it sends", () => {
       if (source.kind !== "pool") throw new Error("poolSource reads the pool");
       page.becomes({ ...source, configuration: "personal" });
 
-      await press(row, "Disconnect");
+      await press(
+        row,
+        row === "Slack" ? "Disconnect for Personal" : "Disconnect",
+      );
 
       expect(
         within(
@@ -193,7 +197,7 @@ describe("Disconnect asks before it sends", () => {
 
       for (const answer of ["Cancel", "Escape"]) {
         more.blur();
-        choose(connectorNamed(row), "Disconnect");
+        choose(connectorNamed(row), disconnectEntry(row));
         const question = screen.getByRole("dialog");
         if (answer === "Escape") fireEvent.keyDown(question, { key: "Escape" });
         else
@@ -391,7 +395,7 @@ describe("Disconnect asks before it sends", () => {
           ? connectedEvents("discord").actionSnapshot
           : connectedToolsService("notion", SELECTED_TOOLS_SERVER_ID)
               .actionSnapshot;
-      await press(row, "Disconnect");
+      await press(row, disconnectEntry(row));
 
       const changed =
         row === "Discord"

@@ -127,6 +127,7 @@ export function tripParts(
         view={view}
         onEnterCode={code.open}
         onCopyRequest={teams.copyTripRequest}
+        onCancel={returnActions(view).cancel}
       />
     ),
     end,

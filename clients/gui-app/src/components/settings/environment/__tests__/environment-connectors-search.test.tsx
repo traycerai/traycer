@@ -14,7 +14,10 @@ import {
   serverDeclaration,
   settled,
 } from "./environment-connectors-plain-row-support";
-import { connectorNamed } from "./connector-list-test-support";
+import {
+  connectorNamed,
+  listedConnectors,
+} from "./connector-list-test-support";
 
 // No service, category or address holds either word.
 const WORKSPACE = "Harbor Quill";
@@ -87,7 +90,7 @@ describe("searching Connectors by a workspace name", () => {
     {
       row: "a service with no tools",
       catalogueId: "teams",
-      name: "Microsoft Teams",
+      name: "Teams",
       listed: false,
       tools: null,
       shows: true,
@@ -143,4 +146,30 @@ describe("searching Connectors by a workspace name", () => {
       expect(screen.queryAllByRole("listitem")).toHaveLength(1);
     },
   );
+});
+
+it("finds Teams under Microsoft's name", async () => {
+  const harness = mountEnvPage({
+    servers: () => [],
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({ servers: [] }),
+    services: () => ({
+      connectors: [
+        serviceWithWorkspace("teams", null, "disconnected"),
+        serviceWithWorkspace("discord", null, "disconnected"),
+      ],
+    }),
+  });
+  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+  await waitFor(() => connectorNamed("Teams"));
+
+  fireEvent.change(
+    screen.getByRole("searchbox", { name: "Search connectors" }),
+    {
+      target: { value: "microsoft" },
+    },
+  );
+
+  expect(listedConnectors()).toEqual({ rows: [], tiles: ["Teams"] });
 });

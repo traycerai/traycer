@@ -1,49 +1,133 @@
-import type { ReactNode } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
-import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
-import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
+import { useMemo, type ReactNode } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import {
   usageBotKey,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
-import { Button } from "@/components/ui/button";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useTaskTitles } from "@/components/settings/panels/use-worktree-task-titles";
+import { Button } from "@/components/ui/button";
 import {
-  settleUsageBotSettings,
-  openUsageBotSettings,
-  useBotSettingsDialogStore,
-} from "@/components/task-bots/bot-settings-dialog-store";
-import type { ConnectorBots } from "./connector-list-model";
-import { useLeaveSettingsForTask } from "./use-leave-settings-for-task";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
+import { useHostClient } from "@/lib/host";
+import { closeSystemOverlay } from "@/lib/settings-navigation";
+import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+import { botCount, type ConnectorBots } from "./connector-list-model";
 
-/** Opens the list of the bots that use a connector. */
-export function ConnectorBotsButton(props: {
-  readonly bots: ConnectorBots;
-  readonly expanded: boolean;
-  readonly onToggle: () => void;
+/**
+ * How many bots use a connector, in its row's line. Pressed, it says which
+ * ones. Somebody who may only look at the connectors reads the number.
+ */
+export function ConnectorBotsCount(props: {
+  readonly bots: Exclude<ConnectorBots, null>;
+  /** Bots that `bots` doesn't name. They are counted, and can't be opened. */
+  readonly more: number;
+  readonly opens: boolean;
 }): ReactNode {
-  const { bots, expanded } = props;
-  if (bots === null) return null;
-  if (bots === "unread")
-    return <span className="text-ui-sm text-muted-foreground">Unknown</span>;
-  const Chevron = expanded ? ChevronUp : ChevronDown;
+  const { bots, more, opens } = props;
+  const insets = useSafeAreaCollisionPadding();
+  if (bots === "unread") return "Bots unknown";
+  const count = botCount(bots.length + more, false);
+  if (!opens || bots.length === 0) return count;
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="row-count"
-      aria-expanded={expanded}
-      onClick={props.onToggle}
-    >
-      {bots.length === 1 ? "1 bot" : `${bots.length} bots`}
-      <Chevron aria-hidden />
-    </Button>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="underlined"
+          size="inline-xs"
+          // A finger's 44px: over the row's name, and short of what is below.
+          className="pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:-inset-x-2 pointer-coarse:before:-top-5 pointer-coarse:before:-bottom-2"
+        >
+          {count}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        // On a phone the list would end at the window's side.
+        collisionPadding={{
+          ...insets,
+          left: Math.max(insets.left, 8),
+          right: Math.max(insets.right, 8),
+        }}
+        className="w-max min-w-58"
+      >
+        <BotItems bots={bots} />
+        {more === 0 ? null : (
+          <div className="px-1.5 py-1 text-ui-xs text-muted-foreground">
+            {botCount(more, true)}
+          </div>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
+/** Each bot with the name of its task. Mounted, and so read, once it is open. */
+function BotItems(props: {
+  readonly bots: readonly ConnectorUsageBot[];
+}): ReactNode {
+  const { bots } = props;
+  const openBot = useOpenBot();
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const tasks = useTaskTitles(
+    useTaskRecordRequester(useHostClient()),
+    useMemo(() => bots.map(({ taskId }) => taskId), [bots]),
+    cloudAuthorized,
+  );
+  return bots.map((bot) => (
+    <DropdownMenuItem
+      key={usageBotKey(bot)}
+      className="gap-2"
+      onSelect={() => openBot(bot)}
+    >
+      <UsageBotMascot bot={bot} />
+      <span className="min-w-0 flex-1 truncate">{bot.title}</span>
+      <span className="max-w-40 min-w-0 truncate text-ui-xs text-muted-foreground">
+        {tasks.get(bot.taskId)}
+      </span>
+    </DropdownMenuItem>
+  ));
+}
+
+/** Leaves Settings for the bot's own tab in its task. */
+function useOpenBot(): (bot: ConnectorUsageBot) => void {
+  const navigate = useNavigate();
+  return ({ taskId, botChatId }) => {
+    closeSystemOverlay();
+    activateTabIntent(
+      navigate,
+      openEpicTabIntent({
+        epicId: taskId,
+        focus: {
+          focusedAt: Date.now(),
+          focusArtifactId: botChatId,
+          focusAgentPublicId: undefined,
+          focusThreadId: undefined,
+          migrationSource: undefined,
+        },
+      }),
+      undefined,
+    );
+  };
+}
+
 /** An open task's own row is newer than the picture the usage read carried. */
-function UsageBotMascot(props: { readonly bot: ConnectorUsageBot }): ReactNode {
+export function UsageBotMascot(props: {
+  readonly bot: ConnectorUsageBot;
+}): ReactNode {
   const { bot } = props;
   return (
     <OpenTaskChatMark
@@ -63,51 +147,5 @@ function UsageBotMascot(props: { readonly bot: ConnectorUsageBot }): ReactNode {
         />
       }
     />
-  );
-}
-
-/** The bots that use a connector, each with the way to its settings. */
-export function ConnectorBotList(props: {
-  readonly bots: readonly ConnectorUsageBot[];
-  readonly catalogueId: string | null;
-}): ReactNode {
-  const leaveForTask = useLeaveSettingsForTask();
-  const busy = useBotSettingsDialogStore((state) => state.target !== null);
-  const provider = connectorCatalogueProvider(props.catalogueId ?? "");
-  const channels =
-    provider === "slack" ||
-    provider === "discord" ||
-    provider === "teams" ||
-    connectorMentionProviderSchema.safeParse(provider).success;
-  function edit(bot: ConnectorUsageBot, opener: HTMLElement): void {
-    if (!openUsageBotSettings(bot, channels ? "channels" : "triggers", opener))
-      return;
-    const pending = useBotSettingsDialogStore.getState().pendingUsage;
-    if (!pending) return;
-    leaveForTask(bot.taskId, () => settleUsageBotSettings(pending, null));
-  }
-  return (
-    <ul className="min-w-0 divide-y border-t">
-      {props.bots.map((bot) => (
-        <li
-          key={usageBotKey(bot)}
-          className="flex min-w-0 items-center gap-2 py-2"
-        >
-          <UsageBotMascot bot={bot} />
-          <span className="min-w-0 flex-1 truncate text-ui-sm">
-            {bot.title}
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={(event) => edit(bot, event.currentTarget)}
-          >
-            Edit bot
-          </Button>
-        </li>
-      ))}
-    </ul>
   );
 }

@@ -466,7 +466,7 @@ describe("a Disconnect cancelled while another Connect is in the browser", () =>
     await press(CUSTOM_NAME, "Connect");
     await prepare.asked();
 
-    await press("Slack", "Disconnect");
+    await press("Slack", "Disconnect for Acme");
     fireEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", {
         name: "Cancel",

@@ -138,13 +138,31 @@ test("a search looks through rows and tiles, past the category", async ({
   await expect(page.getByRole("group", { name: "Category" })).toHaveCount(0);
 });
 
-test("bots that couldn't be read show as Unknown", async ({ page }) => {
+test("bots that couldn't be read show as unknown, with nothing to open", async ({
+  page,
+}) => {
   await open(page, "unreadBots");
 
+  await expect(connector(page, "slack")).toContainText("Bots unknown");
   await expect(
-    connector(page, "slack").getByText("Unknown", { exact: true }),
-  ).toBeVisible();
+    connector(page, "slack").getByRole("button", { name: /bots/iu }),
+  ).toHaveCount(0);
 });
+
+/** Whether the page scrolls sideways, and what of a connector is past the edge. */
+function beyondTheEdge(page: Page) {
+  return page.evaluate(() => ({
+    page:
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+    connectors: [...document.querySelectorAll("li[data-connector] *")]
+      .filter((element) => {
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.right > window.innerWidth + 0.5;
+      })
+      .map((element) => element.textContent),
+  }));
+}
 
 for (const width of [320, 390, 768, 1280]) {
   test(`nothing scrolls sideways at ${String(width)} px`, async ({ page }) => {
@@ -152,20 +170,29 @@ for (const width of [320, 390, 768, 1280]) {
     await open(page, "settled");
     await expect(buttonIn(page, "slack", "3 bots")).toBeVisible();
 
-    const beyond = await page.evaluate(() => ({
-      page:
-        document.documentElement.scrollWidth -
-        document.documentElement.clientWidth,
-      connectors: [...document.querySelectorAll("li[data-connector] *")]
-        .filter((element) => {
-          const box = element.getBoundingClientRect();
-          return box.width > 0 && box.right > window.innerWidth + 0.5;
-        })
-        .map((element) => element.textContent),
-    }));
-    expect(beyond).toEqual({ page: 0, connectors: [] });
+    expect(await beyondTheEdge(page)).toEqual({ page: 0, connectors: [] });
   });
 }
+
+for (const scene of ["teamsAsked", "teamsFullAsked", "teamsSignInEnded"]) {
+  test(`nothing scrolls sideways at 320 px with ${scene}`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await open(page, scene);
+    await expect(buttonIn(page, "teams", "Copy request")).toBeVisible();
+
+    expect(await beyondTheEdge(page)).toEqual({ page: 0, connectors: [] });
+  });
+}
+
+test("focus goes to Teams' tile when its request is cancelled", async ({
+  page,
+}) => {
+  await open(page, "teamsAsked");
+
+  await buttonIn(page, "teams", "Cancel request").press("Enter");
+
+  await expect(buttonIn(page, "teams", "Connect Teams")).toBeFocused();
+});
 
 test("focus goes from a pressed tile to its row, and back on Cancel", async ({
   page,
@@ -291,13 +318,19 @@ test("closing Tools gives focus back to the row's ⋯", async ({ page }) => {
   await expect(more).toBeFocused();
 });
 
-test("the bots button keeps focus when it opens its list", async ({ page }) => {
+test("the bots button's list takes focus, and Escape gives it back", async ({
+  page,
+}) => {
   await open(page, "settled");
   const bots = buttonIn(page, "slack", "3 bots");
 
   await bots.press("Enter");
 
-  await expect(connector(page, "slack").getByText("Release bot")).toBeVisible();
+  await expect(
+    page.getByRole("menuitem", { name: /^Release bot/u }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+
   await expect(bots).toBeFocused();
 });
 

@@ -65,6 +65,13 @@ import {
   type ConnectorRowPage,
 } from "./connector-settled-row";
 import { GithubListRow } from "./github-list-row";
+import {
+  onlySharedTeams,
+  ownTeamsConnection,
+  type TeamsRowConnection,
+} from "./teams-connection-model";
+import { TeamsConnectionRow } from "./teams-connection-row";
+import type { TeamsListing } from "./use-teams-listing";
 
 const NO_RETURNS: readonly ReturnView[] = [];
 const GITHUB = "github";
@@ -368,18 +375,48 @@ function listingAttempt(
   );
 }
 
+/** Teams as its bots' own apps have it, whatever the shared app's row says. */
+interface OwnTeams {
+  readonly teams: TeamsListing;
+  readonly connection: TeamsRowConnection;
+}
+
+function ownTeams(
+  { key }: ConnectorListing,
+  { teams }: ConnectorListPage,
+): OwnTeams | null {
+  const connection = ownTeamsConnection(teams, key);
+  return teams === null || connection === null ? null : { teams, connection };
+}
+
+/** The row offers no Connect whose failure it would have to show. */
+function nothingToConnect(
+  listing: ConnectorListing,
+  { teams }: ConnectorListPage,
+  own: OwnTeams | null,
+): boolean {
+  return own === null
+    ? listing.standing === "connected" && !onlySharedTeams(teams, listing)
+    : worksWithoutSignIn(own.connection);
+}
+
 function listingEntry(
   listing: ConnectorListing,
   page: ConnectorListPage,
   now: { readonly attempt: ReturnView | null; readonly adding: boolean },
 ): Entry {
   const { key, name, catalogueId, standing } = listing;
-  const connected = standing === "connected";
+  const own = ownTeams(listing, page);
+  const connected =
+    own === null
+      ? standing === "connected"
+      : own.connection.state === "connected";
   const { attempt } = now;
   const failed = attempt?.state.kind === "failed";
   const slack = slackStanding(listing, page.slack);
+  const settled = nothingToConnect(listing, page, own);
   const shown =
-    failed && standsWithoutAttempt(attempt, connected, slack) ? null : attempt;
+    failed && standsWithoutAttempt(attempt, settled, slack) ? null : attempt;
   const entry = {
     key,
     name,
@@ -414,34 +451,58 @@ function listingEntry(
         content: failed ? (
           <ConnectorAttemptFailed {...identity} />
         ) : (
-          <ConnectorAttempt {...identity} onCopyRequest={null} />
+          <ConnectorAttempt
+            {...identity}
+            onCopyRequest={
+              key === "teams" ? (page.teams?.connect.copyRequest ?? null) : null
+            }
+          />
         ),
       },
     };
   }
+  if (own !== null)
+    return {
+      ...entry,
+      words: [...entry.words, ...teamsWords(own.connection)],
+      row: {
+        rank: teamsRank(own.connection),
+        connecting: false,
+        connected,
+        attempted: false,
+        content: <TeamsConnectionRow listing={listing} page={page} {...own} />,
+      },
+    };
+  return { ...entry, row: settledRow(listing, page, slack) };
+}
+
+/** Null where nothing is connected or asked for: the connector is a tile. */
+function settledRow(
+  listing: ConnectorListing,
+  page: ConnectorListPage,
+  slack: SlackStanding,
+): EntryRowState | null {
+  const { standing } = listing;
   const asked = slack.request !== null;
   if (standing === "absent" && !asked && slack.leftBehind.length === 0)
-    return { ...entry, row: null };
+    return null;
   return {
-    ...entry,
-    row: {
-      rank: asked ? NEEDS_THE_PERSON : standingRank(standing),
-      connecting: false,
-      connected,
-      attempted: false,
-      content: <SettledConnector listing={listing} page={page} />,
-    },
+    rank: asked ? NEEDS_THE_PERSON : standingRank(standing),
+    connecting: false,
+    connected: standing === "connected",
+    attempted: false,
+    content: <SettledConnector listing={listing} page={page} />,
   };
 }
 
 /** Whether a failed attempt has nothing to add to how its connector stands. */
 function standsWithoutAttempt(
   attempt: ReturnView,
-  connected: boolean,
+  settled: boolean,
   slack: SlackStanding,
 ): boolean {
   // It took nothing from a connector that is still connected.
-  if (connected) return !slack.connectAgain;
+  if (settled) return !slack.connectAgain;
   // Slack's request page never sends the person back, so their trip runs out.
   return (
     attempt.failure?.code === "connector_state_expired" &&
@@ -452,6 +513,21 @@ function standsWithoutAttempt(
 function standingRank(standing: ConnectorListing["standing"]): number {
   if (standing === "unfinished") return NEEDS_THE_PERSON;
   return standing === "signed-out" ? NEEDS_A_LOGIN : SETTLED;
+}
+
+function worksWithoutSignIn(connection: TeamsRowConnection): boolean {
+  return connection.state === "connected" && connection.signIn === null;
+}
+
+function teamsRank(connection: TeamsRowConnection): number {
+  return worksWithoutSignIn(connection) ? SETTLED : NEEDS_THE_PERSON;
+}
+
+/** The organization is found by its name while the row shows it. */
+function teamsWords(connection: TeamsRowConnection): readonly string[] {
+  return connection.state === "connected" && connection.organization !== null
+    ? [connection.organization]
+    : [];
 }
 
 function serviceCategory(catalogueId: string | null): string | null {

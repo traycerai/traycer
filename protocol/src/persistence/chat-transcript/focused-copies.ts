@@ -62,6 +62,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
   approvalCardText,
+  askedPost,
   nameIsWholeInput,
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import { courierAsksSimply } from "@traycer/protocol/host/agent/gui/courier-question-shape";
@@ -1005,7 +1006,11 @@ export function decidedApprovalCopy(block: ApprovalBlock): ApprovalBlock {
 function decidedLineSubject(block: ApprovalBlock): ApprovalSubject {
   return {
     toolName: block.toolName,
-    description: block.toolName === null ? block.description : null,
+    description:
+      block.toolName === null ||
+      askedPost(block.toolName, block.description) !== null
+        ? block.description
+        : null,
     inputSummary: block.inputSummary,
     inputDetail:
       block.inputDetail === null
@@ -1039,10 +1044,11 @@ function permissionSubject(block: ApprovalBlock): ApprovalSubject {
     detail,
   );
   // The card draws a call named by its whole input as that name alone
-  // (`nameIsWholeInput`), and otherwise heads with the description only when
-  // `approvalCardText` makes it the headline.
+  // (`nameIsWholeInput`), and otherwise heads with the description for an
+  // asked post or when `approvalCardText` makes it the headline.
   const descriptionDrawn =
-    !nameIsWholeInput(block.toolName, detail) && text.headline !== null;
+    askedPost(block.toolName, block.description) !== null ||
+    (!nameIsWholeInput(block.toolName, detail) && text.headline !== null);
   return {
     toolName: block.toolName,
     description: descriptionDrawn ? block.description : null,
@@ -1910,6 +1916,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
           payload.webhook === undefined
             ? undefined
             : webhookRequestCopy(payload.webhook),
+        writer: undefined,
         deliveryId: payload.deliveryId,
         place:
           payload.place === undefined
@@ -1989,6 +1996,7 @@ function neutralPayload(
         fromCreator: undefined,
         textAuthor: undefined,
         webhook: undefined,
+        writer: undefined,
         deliveryId: undefined,
         place: undefined,
         note: undefined,

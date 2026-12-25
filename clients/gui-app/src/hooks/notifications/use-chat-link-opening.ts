@@ -9,6 +9,7 @@ import { cloudChatViewerIdSnapshot } from "@/lib/chats/cloud-chat-list-cache";
 import { useHostBinding } from "@/lib/host";
 import { resolveAppWideHostClient } from "@/lib/host/binding-host-client";
 import { isChatGone } from "@/lib/notifications/is-chat-gone";
+import { markChatLinkRequest } from "@/lib/chat-link-requests";
 import { chatLinkRefusedToast } from "@/lib/toast/channels";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -78,6 +79,7 @@ export function useChatLinkOpening(
         );
         return;
       }
+      markChatLinkRequest({ epicId, chatId, focusedAt: event.receivedAt });
       activate({
         payload: { kind: "chat", epicId, chatId },
         receivedAt: event.receivedAt,

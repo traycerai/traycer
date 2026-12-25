@@ -18,7 +18,10 @@ import type {
   ConnectorBotAudienceWrite,
   ConnectorServiceAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
-import type { ConnectorBotPeopleResponse } from "@traycer/protocol/environment/connector-bot-people";
+import type {
+  ConnectorBotPeopleResponse,
+  ConnectorBotPersonRemoveQuery,
+} from "@traycer/protocol/environment/connector-bot-people";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   connectorChatMentionProviderSchema,
@@ -289,6 +292,8 @@ interface ServerState extends PlacesState {
   chatMentions: ConnectorChatMention[] | null;
   /** Every connected GitLab project; null is a server that cannot list them. */
   gitlabConnected: ConnectorGitlabConnected[] | null;
+  /** False for a bot's owner who may not change what it is connected to. */
+  canEditMentions: boolean;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   mentionName: ConnectorMentionNameResponse;
@@ -724,6 +729,18 @@ function answerAudienceUpdate(
   };
 }
 
+/** Takes back an answer, unless it is no longer the one the app read. */
+function answerPersonRemove(
+  state: ServerState,
+  { person, version }: ConnectorBotPersonRemoveQuery,
+): BotConnectorSettingsResult {
+  const people = state.people ?? [];
+  if (people.find((row) => row.person === person)?.version !== version)
+    return { kind: "stale" };
+  state.people = people.filter((row) => row.person !== person);
+  return { kind: "ok", answer: { op: "people.remove" } };
+}
+
 /** Who may message the bot, and whom its team answered about. */
 function answerWhoCanMessage(
   state: ServerState,
@@ -760,11 +777,9 @@ function answerWhoCanMessage(
       if (state.people === null) return { kind: "not_found" };
       return { kind: "ok", answer: { op, people: state.people } };
     case "people.remove":
-      if (state.personRemoveFailure !== null) return state.personRemoveFailure;
-      state.people = (state.people ?? []).filter(
-        ({ person }) => person !== request.query.person,
+      return (
+        state.personRemoveFailure ?? answerPersonRemove(state, request.query)
       );
-      return { kind: "ok", answer: { op } };
   }
 }
 
@@ -955,6 +970,7 @@ function answerMentions(
             gitlabProjects: state.gitlabProjects,
             chatMentions: state.chatMentions,
             gitlabConnected: state.gitlabConnected,
+            canEdit: state.canEditMentions,
           },
         }
       );
@@ -1280,6 +1296,7 @@ export function createServer(init: Partial<ServerState>): Server {
     gitlabProjects: null,
     chatMentions: null,
     gitlabConnected: null,
+    canEditMentions: true,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
     mentionName: {

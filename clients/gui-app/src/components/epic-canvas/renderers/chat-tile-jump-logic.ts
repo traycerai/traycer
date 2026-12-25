@@ -1,3 +1,4 @@
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -697,12 +698,17 @@ function replyQuoteRowsComplete(
 
 /**
  * Who wrote a person's row: `null` for the viewer's own, which names no
- * sender, else the sender's label, `""` where that label is only the member
- * id the chat could not put a name to.
+ * sender and came from no other service, else the sender's label, `""` where
+ * that label is only the member id the chat could not put a name to.
  */
 function personAuthorOf(message: ChatMessageModel): string | null {
+  if (message.externalMessage?.webhook !== undefined) {
+    return connectorHeaderLabel(message.externalMessage.webhook.name);
+  }
   const userId = message.senderUserId;
-  if (userId === undefined) return null;
+  if (userId === undefined && message.externalMessage === undefined) {
+    return null;
+  }
   const label = message.senderLabel?.trim() ?? "";
   return label === userId ? "" : label;
 }

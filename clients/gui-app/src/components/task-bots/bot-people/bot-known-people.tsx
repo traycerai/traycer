@@ -38,7 +38,7 @@ function KnownPerson(props: {
   readonly person: BotPerson;
 }): ReactNode {
   const { bot, provider, person } = props;
-  const remove = useBotPersonRemove(bot, provider, person.person);
+  const remove = useBotPersonRemove(bot, provider, person);
   const slot = useWriteSlot<"remove">();
   const removing = slot.holder !== null;
   const username =
