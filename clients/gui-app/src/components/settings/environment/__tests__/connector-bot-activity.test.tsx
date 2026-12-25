@@ -932,6 +932,10 @@ describe("adding a connector no bot uses to one", () => {
         await screen.findByRole("menuitem", { name: /Release bot/u }),
       );
     };
+    const expectHeld = (button: HTMLElement) => {
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(button).toHaveProperty("disabled", false);
+    };
     expect(screen.queryByTestId("add-to-bot-opening")).toBeNull();
 
     for (const [picked, other] of [
@@ -940,16 +944,18 @@ describe("adding a connector no bot uses to one", () => {
     ]) {
       await pickFrom(picked);
 
-      expect(picked).toHaveProperty("disabled", true);
+      expectHeld(picked);
       expect(picked.textContent).toContain("Add to a bot");
       expect(spinner(picked)).not.toBeNull();
-      expect(other).toHaveProperty("disabled", true);
+      expectHeld(other);
       expect(spinner(other)).toBeNull();
+      await userEvent.click(other);
+      expect(screen.queryByRole("menu")).toBeNull();
 
       act(() => closeBotSettings());
 
-      expect(first).toHaveProperty("disabled", false);
-      expect(second).toHaveProperty("disabled", false);
+      expect(first.getAttribute("aria-disabled")).toBeNull();
+      expect(second.getAttribute("aria-disabled")).toBeNull();
       expect(screen.queryByTestId("add-to-bot-opening")).toBeNull();
     }
   });

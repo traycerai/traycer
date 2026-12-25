@@ -1267,18 +1267,13 @@ function useWindowTab(
 
 /**
  * Gives the keyboard back to a pressed control that turned off, once nothing
- * is being written. A browser drops the focus of a disabled control. `opener`
- * is behind the window, and closing the window sees to that one.
+ * is being written. A browser drops the focus of a disabled control.
  */
-function useFocusKept(writing: boolean, opener: HTMLElement | null): void {
+function useFocusKept(writing: boolean): void {
   const dropped = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const focused = document.activeElement;
-    if (
-      focused instanceof HTMLElement &&
-      focused !== opener &&
-      focused.matches(":disabled")
-    ) {
+    if (focused instanceof HTMLElement && focused.matches(":disabled")) {
       dropped.current = focused;
     }
     if (writing || dropped.current === null) return;
@@ -1551,7 +1546,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       ),
   });
   const nameTaken = useNameTakenByOtherBot(chat, profile.values.name);
-  useFocusKept(busy, props.opener);
+  useFocusKept(busy);
   const saveDisabled = busy || nameTaken || profile.nameMissing;
   const settled = !busy && !dirty && visit === null;
   const onAsk = useAskInChat(

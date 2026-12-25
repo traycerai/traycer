@@ -27,7 +27,7 @@ export function AddToBotButton(props: {
     <AddToBotPicker
       title={props.title}
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => setOpen(next && !editing)}
       bots={bots}
       onPick={(bot, button) => {
         setPickedFrom(button);
@@ -39,7 +39,9 @@ export function AddToBotButton(props: {
         type="button"
         size={props.size}
         variant={props.variant}
-        disabled={editing}
+        // Not `disabled`, which would drop the focus until the bot is drawn.
+        aria-disabled={editing || undefined}
+        className="aria-disabled:opacity-50"
       >
         Add to a bot
         {pickedFrom !== null && opened?.opener === pickedFrom ? (

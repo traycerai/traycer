@@ -170,7 +170,9 @@ function UsingBot(props: {
           size="sm"
           variant="outline"
           aria-label={`Edit ${bot.title}`}
-          disabled={editing}
+          // Not `disabled`, which would drop the focus until the bot is drawn.
+          aria-disabled={editing || undefined}
+          className="aria-disabled:opacity-50"
           onClick={(event) =>
             edit(
               bot,

@@ -70,7 +70,8 @@ interface OverlayFocusReturn<T extends Element> {
  * first: a handler that prevents the default has placed focus itself, or kept
  * it out on purpose, and is left alone. Otherwise Radix focuses the
  * trigger once the handler returns, and only when that leaves focus on the
- * body, with no primary-focus request waiting to place it, does the first
+ * body, or on the frame of the open dialog this one was opened from, with no
+ * primary-focus request waiting to place it, does the first
  * recorded place that can still take it get it: the element, or the tile or
  * pane it was in when the element has gone or is hidden, or else the focused
  * surface's active pane. It shows a focus ring only if the element showed one
@@ -176,7 +177,11 @@ export function useOverlayFocusReturnWithCompletion<T extends Element>(
           // focus moved here first would cancel it.
           if (!hasPrimaryFocusIntent(() => true)) {
             const active = document.activeElement;
-            if (active !== null && active !== document.body) {
+            if (
+              active !== null &&
+              active !== document.body &&
+              !isFrameAroundOpener(active, record)
+            ) {
               forwarded = handOver(active, record);
             } else {
               placeFocus(record.targets, record.showedFocusRing);
@@ -255,6 +260,19 @@ function placeFocus(
     }
   }
   restoreFocusedSurfaceFocus();
+}
+
+/**
+ * Whether focus is on the frame of an open overlay that the closing one was
+ * opened from. Nobody moved it there: Radix focuses an open dialog's frame
+ * when a node goes from it (a spinner on the opener) while focus is on the
+ * body, as it is between a close and its focus step.
+ */
+function isFrameAroundOpener(active: Element, closing: ReturnTargets): boolean {
+  return (
+    overlayReturnTargets.has(active) &&
+    closing.targets.some((target) => target === active)
+  );
 }
 
 function completeFocusReturn(record: ReturnTargets): void {
