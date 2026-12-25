@@ -179,19 +179,27 @@ export function eventFactsHoldTime(sender: ExternalMessage["sender"]): boolean {
   return sender.provider === "pagerduty";
 }
 
+/** What happened, as an event's card says it first: "Incident resolved". */
+export function externalEventKind({ facts }: ExternalEvent): string {
+  return facts.length === 0 ? "" : facts[0];
+}
+
 export function externalEventLines(
   sender: ExternalMessage["sender"],
   event: ExternalEvent,
   at: number,
 ): ExternalEventLines {
-  const [kind, ...about] = event.facts;
   return {
     title: connectorHeaderLabel(event.title),
     facts: factsLine(
       eventFactsHoldTime(sender) &&
         event.facts.length > 0 &&
         hasRenderableMessageTime(at)
-        ? [kind, courierClockLabel(at), ...about]
+        ? [
+            externalEventKind(event),
+            courierClockLabel(at),
+            ...event.facts.slice(1),
+          ]
         : event.facts,
     ),
   };

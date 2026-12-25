@@ -40,6 +40,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 export const host = {
   methods: new Set<string>(),
@@ -204,12 +205,15 @@ export const dialogState: {
   storedAppearance: ChatAppearance | null;
   /** Whether the task holds a second bot, so this one may be archived. */
   secondBot: boolean;
+  /** The task's further chats, such as the bot's workers. */
+  otherChats: ReadonlyArray<ChatProjection>;
   /** What the person may do in the task; null: only look. */
   role: "owner" | null;
 } = {
   queryClient: new QueryClient(),
   storedAppearance: null,
   secondBot: false,
+  otherChats: [],
   role: "owner",
 };
 
@@ -232,6 +236,7 @@ function warmTask(ownerId: string | null): void {
           }),
         ]
       : []),
+    ...dialogState.otherChats,
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -355,6 +360,7 @@ export function setupDialogChannelsHooks(): void {
     host.appearanceGate = null;
     dialogState.storedAppearance = null;
     dialogState.secondBot = false;
+    dialogState.otherChats = [];
     host.archived = [];
     host.renames = [];
     host.descriptions = [];
