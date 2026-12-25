@@ -753,6 +753,7 @@ describe("EnvironmentProviderSource cloud API keys", () => {
       screen.getByRole("button", { name: "Save for Personal" }),
     );
     expect(await screen.findByText("Key set")).toBeTruthy();
+    await waitFor(() => expect(harness.state.heldProfileReads).toHaveLength(2));
     const [beforeSave, afterSave] = harness.state.heldProfileReads;
 
     await act(async () => {
