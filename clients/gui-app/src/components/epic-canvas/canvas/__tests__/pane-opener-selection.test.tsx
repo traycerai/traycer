@@ -75,6 +75,7 @@ function makeThreadItem(args: {
     openerChatRow: {
       kind: "thread",
       chatId,
+      taskId: null,
       appearance: null,
       ownerLabel,
       archived,

@@ -7,7 +7,6 @@ import {
   engine,
   engines,
   okMint,
-  openChat,
   say,
   sentMessages,
   sentTexts,
@@ -76,14 +75,12 @@ afterEach(tearDownCall);
 describe("whose call it is", () => {
   it("ends as account when another account signs in, sending none of its words and ending nothing under that account", async () => {
     const server = chat(CALL.chatId);
-    server.autoOpen = false;
     await dialLive(CALL);
+    await suspendSignIn();
     await say("waiting words");
     speak("open words");
 
     await adopt("user-2", "user-2-token");
-    openChat(server);
-    await settle();
 
     expect(call()).toMatchObject({ phase: "idle", endReason: "account" });
     expect(sentMessages(server)).toEqual([]);

@@ -1249,6 +1249,8 @@ declare global {
       readonly view: () => ThreadView | null;
       /** A row's top relative to the shown transcript's top, or null when unmounted. */
       readonly rowTop: (rowKey: string) => number | null;
+      /** The lowest row of the thread, by its place on the screen. */
+      readonly lastRow: (name: ThreadName) => HTMLElement;
       /** The host appends a turn to a thread, whether it is shown or hidden. */
       readonly appendTurn: (
         name: ThreadName,
@@ -1281,6 +1283,23 @@ declare global {
       } | null;
     };
   }
+}
+
+/**
+ * By place, not by order in the document: the list puts its rows in order there
+ * once they have stood still for half a second, and until then a row far above
+ * the view can come last.
+ */
+function lastRowOf(name: ThreadName): HTMLElement {
+  const row = Array.from(
+    scrollNodeOf(name)?.querySelectorAll<HTMLElement>("[data-row-key]") ?? [],
+  )
+    .sort(
+      (a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top,
+    )
+    .at(-1);
+  if (row === undefined) throw new Error(`the ${name} thread has no row`);
+  return row;
 }
 
 function rowTopIn(node: HTMLElement, rowKey: string): number | null {
@@ -1329,6 +1348,7 @@ window.__switchProbe = {
     const node = scrollNodeOf(shownName());
     return node === null ? null : rowTopIn(node, rowKey);
   },
+  lastRow: lastRowOf,
   appendTurn: (name, marker, paragraphs) =>
     threads[name].host.appendTurn(marker, paragraphs),
   rowCount: (name) =>

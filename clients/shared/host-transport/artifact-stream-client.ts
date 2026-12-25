@@ -46,6 +46,8 @@ import {
   artifactSubscribeServerFrameSchemaV15,
   artifactSubscribeServerFrameSchemaV17,
   artifactSubscribeServerFrameSchemaV18,
+  artifactSubscribeServerFrameSchemaV19,
+  artifactSubscribeServerFrameSchemaV110,
   type ArtifactPlacing,
   type ArtifactSubscribeClientFrameV10,
   type ArtifactSubscribeClientFrameV16,
@@ -53,6 +55,7 @@ import {
   type ArtifactSubscribeClientFrameV18,
   type ArtifactSubscribeSeedOffer,
   type ArtifactSubscribeServerFrameV18,
+  type ArtifactSubscribeServerFrameV110,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -75,6 +78,8 @@ const ARTIFACT_SERVER_FRAME_SCHEMAS = [
   artifactSubscribeServerFrameSchemaV15,
   artifactSubscribeServerFrameSchemaV17,
   artifactSubscribeServerFrameSchemaV18,
+  artifactSubscribeServerFrameSchemaV19,
+  artifactSubscribeServerFrameSchemaV110,
 ];
 
 type ArtifactServerFrame<Kind extends ArtifactSubscribeServerFrameV18["kind"]> =
@@ -93,7 +98,10 @@ export type ArtifactDocAckFrame = ArtifactServerFrame<"docAck">;
 export type ArtifactAwarenessFrame = ArtifactServerFrame<"awareness">;
 export type ArtifactUnavailableFrame = ArtifactServerFrame<"unavailable">;
 export type ArtifactBodySyncFrame = ArtifactServerFrame<"bodySync">;
-export type ArtifactSessionRecordsFrame = ArtifactServerFrame<"sessionRecords">;
+export type ArtifactSessionRecordsFrame = Extract<
+  ArtifactSubscribeServerFrameV110,
+  { readonly kind: "sessionRecords" }
+>;
 export type ArtifactPlacedRefusedFrame = ArtifactServerFrame<"placedRefused">;
 
 export interface ArtifactStreamCallbacks {
@@ -298,10 +306,10 @@ export class ArtifactStreamClient {
       (version === null
         ? undefined
         : ARTIFACT_SERVER_FRAME_SCHEMAS[version.minor]) ??
-      artifactSubscribeServerFrameSchemaV18;
+      artifactSubscribeServerFrameSchemaV110;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) return;
-    const frame: ArtifactSubscribeServerFrameV18 = parsed.data;
+    const frame: ArtifactSubscribeServerFrameV110 = parsed.data;
     // The address invariant the contract STATES but cannot enforce: every
     // non-`pong` frame names the artifact it belongs to, and it must be this
     // stream's. Bodies share one multiplexed connection with every other open
@@ -344,8 +352,9 @@ export class ArtifactStreamClient {
       }
       case "unavailable": {
         if (binaryPayload !== null) return;
+        if (frame.code === "identityChanged") return;
         this.writableDocGuid = null;
-        this.callbacks.onUnavailable(frame);
+        this.callbacks.onUnavailable({ ...frame, code: frame.code });
         return;
       }
       case "bodySync": {

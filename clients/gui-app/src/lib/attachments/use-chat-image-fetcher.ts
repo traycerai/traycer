@@ -15,6 +15,8 @@ import type {
   ScopedImageBytesFetcher,
 } from "@/lib/attachments/image-blob-cache";
 import { persistTranscriptImageBytes } from "@/lib/attachments/transcript-image-bytes-store";
+import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
+import type { ImageBlobUrlState } from "@/lib/attachments/use-image-blob-url";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import { getImageBytes } from "@/lib/composer/landing-image-store";
@@ -26,6 +28,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
@@ -226,7 +229,8 @@ async function readChatAttachmentFromHost(
   hash: string,
   signal: AbortSignal,
 ): Promise<ImageBytesResult | null> {
-  if (scope === null || scope.client === null) return null;
+  if (scope === null) return null;
+  if (scope.client === null) throw new ImageSourceNotReadyError();
   const buildKey = hostBuildKey(scope);
   if (buildKey !== null && hostBuildsWithoutChatAttachmentRead.has(buildKey)) {
     return null;
@@ -249,25 +253,25 @@ async function readChatAttachmentFromHost(
     // spent by a session that asked for the disk leg precisely because it may
     // hold none. Binding the floor to the frame is the only check the
     // replacement cannot outrun.
-    const response =
-      plane === null
-        ? await scope.client.requestWithSignal(
-            "epic.readChatAttachment",
-            request,
-            signal,
-          )
-        : await scope.client.requestWithSignalRequiringHostMethodVersion(
-            "epic.readChatAttachment",
-            request,
-            signal,
-            {
-              method: "epic.readChatAttachment",
-              version: {
-                major: 1,
-                minor: READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
+    const response = await scope.client.requestWithOptions(
+      "epic.readChatAttachment",
+      request,
+      {
+        idempotencyKey: null,
+        responseTimeoutMs: CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+        requiredHostMethodVersion:
+          plane === null
+            ? null
+            : {
+                method: "epic.readChatAttachment",
+                version: {
+                  major: 1,
+                  minor: READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
+                },
               },
-            },
-          );
+        signal,
+      },
+    );
     if (!response.ok) return null;
     const bytes = base64ToBytes(response.bytesBase64);
     if (bytes === null) {
@@ -339,6 +343,9 @@ export function useChatImageFetcher(
           hasChatPlaneError = true;
           chatPlaneError = error;
         }
+      } else if (scope !== null) {
+        hasChatPlaneError = true;
+        chatPlaneError = new ImageSourceNotReadyError();
       }
       if (fromChatPlane !== null) return fromChatPlane;
       try {
@@ -360,6 +367,21 @@ export function useChatImageFetcher(
     const fetcher = { scopeKey: chatAttachmentScopeKey(handle, scope), fetch };
     return persistBytes ? persistTranscriptImageBytes(fetcher) : fetcher;
   }, [handle, scope, fetch, persistBytes]);
+}
+
+/**
+ * What a chat image says instead of `status` while the chat's computer is offline,
+ * or null. Traycer cloud is asked in that computer's place: a read there is
+ * still loading, but not having the image is no answer from the computer.
+ */
+export function chatImageWaitsFor(
+  scope: ChatAttachmentScopeValue | null,
+  status: ImageBlobUrlState["status"],
+): string | null {
+  if (scope === null) return null;
+  const waiting =
+    scope.servingHostId === scope.hostId ? "loading" : "unavailable";
+  return status === waiting ? scope.imageWaitsFor : null;
 }
 
 /**

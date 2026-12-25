@@ -31,6 +31,29 @@ export interface EndedOpening {
   readonly mount: number;
 }
 
+/** The closed draft that holds what is typed for the next message. */
+export interface TypedCopy {
+  readonly draftId: string;
+  /** The text as it was last written there. */
+  readonly typed: JsonContent;
+  /** It would outlive this window. */
+  readonly saved: boolean;
+  /** The person opened, edited or deleted it, so it is theirs from then on. */
+  readonly userOwned?: true;
+}
+
+/** What either kind of opening has typed in it, and its copy. */
+export interface TypedOpening {
+  /** Names the opening for good: the send's id, or the draft's with its time. */
+  readonly copyKey: string;
+  readonly settings: ChatRunSettings;
+  /** As `PendingSandboxSend.accountFollowsDefault`. */
+  readonly accountFollowsDefault?: true;
+  readonly typed: JsonContent | null;
+  readonly copy: TypedCopy | null;
+  readonly drafts: DraftOwnerLifetime | null;
+}
+
 /**
  * A new task's first message while it waits for its computer, and what the
  * person writes meanwhile for the next one. It belongs to the held send, not
@@ -38,8 +61,9 @@ export interface EndedOpening {
  * keeps it. The end of the send ends it, or leaves it to the tile that draws
  * the message back in the task's New bot box, until that tile goes.
  *
- * Only in this window's memory. A reload or another window has none, and
- * shows the held send in the strip above the task's canvas.
+ * Only in this window's memory, but for the `copy` of what was typed. A
+ * reload or another window has none, and shows the held send in the strip
+ * above the task's canvas.
  */
 export interface OpeningSend {
   readonly sendId: string;
@@ -55,6 +79,7 @@ export interface OpeningSend {
   /** What the box holds for the next message, and its caret. */
   readonly typed: JsonContent | null;
   readonly selection: DraftSelection | null;
+  readonly copy: TypedCopy | null;
   /** The person ended the start in this window, from the strip or the tile of this tab. */
   readonly pressed: {
     readonly tabId: string;
@@ -98,18 +123,23 @@ export type StartPagePhase =
 /**
  * A first message sent from the Start page with no computer on, and what the
  * person writes meanwhile for the next one. No task exists to draw it, so its
- * draft's Start page does. In this window's memory only, as {@link OpeningSend}.
+ * draft's Start page does. In this window's memory, as {@link OpeningSend}.
  */
 export interface StartPageOpening {
   readonly draftId: string;
   /** The first message, as it was sent. */
   readonly content: JsonContent;
   readonly settings: ChatRunSettings;
+  /** As `PendingSandboxSend.accountFollowsDefault`. */
+  readonly accountFollowsDefault?: true;
   readonly createdAt: number;
   /** What the box holds for the next message, and its caret. */
   readonly typed: JsonContent | null;
   readonly selection: DraftSelection | null;
+  readonly copy: TypedCopy | null;
   readonly phase: StartPagePhase;
+  /** The draft it goes on in, once an edit forked this one with its create out. */
+  readonly forkedTo: string | null;
   /** The sandbox the person's Stop put out, for the line above the composer. */
   readonly stopped: string | null;
   /** The drafts its texts go to: an account change or a clear ends them, and the opening. */
@@ -137,8 +167,8 @@ export function readOpeningSend(chatId: string): OpeningSend | null {
 }
 
 /**
- * What holds text typed for a next message: a reload of this window, its close
- * or a quit loses that text. `id` is the task's, or the Start page draft's
+ * What holds text typed for a next message that no draft has yet: a reload of
+ * this window, its close or a quit loses that text. `id` is the task's, or the Start page draft's
  * while there is no task; `content` is the first message.
  */
 export function openingsWithTypedText(): ReadonlyArray<{
@@ -147,26 +177,71 @@ export function openingsWithTypedText(): ReadonlyArray<{
 }> {
   const { byChatId, byDraftId } = useOpeningSendStore.getState();
   return [
-    ...Object.values(byChatId).map(({ epicId, content, typed }) => ({
-      id: epicId,
-      content,
-      typed,
+    ...Object.values(byChatId).map((opening) => ({
+      id: opening.epicId,
+      opening,
     })),
-    ...Object.values(byDraftId).map(({ draftId, content, typed }) => ({
-      id: draftId,
-      content,
-      typed,
+    ...Object.values(byDraftId).map((opening) => ({
+      id: opening.draftId,
+      opening,
     })),
-  ].flatMap(({ id, content, typed }) =>
-    typed !== null && contentHasInput(typed) ? [{ id, content }] : [],
+  ].flatMap(({ id, opening: { content, typed, copy } }) =>
+    typed !== null &&
+    contentHasInput(typed) &&
+    !(copy?.saved === true && copy.userOwned !== true && copy.typed === typed)
+      ? [{ id, content }]
+      : [],
   );
+}
+
+export function typedInSend(opening: OpeningSend): TypedOpening {
+  return { ...opening, copyKey: opening.sendId };
+}
+
+export function typedInStartPage(opening: StartPageOpening): TypedOpening {
+  return {
+    ...opening,
+    copyKey: `${opening.draftId}:${String(opening.createdAt)}`,
+  };
+}
+
+/** Those still on their way: one that ended has its text in a draft. */
+export function readTypedOpenings(): ReadonlyArray<TypedOpening> {
+  const { byChatId, byDraftId } = useOpeningSendStore.getState();
+  return [
+    ...Object.values(byChatId).map(typedInSend),
+    ...Object.values(byDraftId).map(typedInStartPage),
+  ];
+}
+
+/**
+ * Nothing for an opening that has gone, or whose text is in a draft since. One
+ * whose message is still on its way back takes its copy along with that.
+ */
+export function noteTypedCopy(
+  { copyKey }: Pick<TypedOpening, "copyKey">,
+  copy: TypedCopy | null,
+): void {
+  const { byChatId, byDraftId } = useOpeningSendStore.getState();
+  for (const [chatId, opening] of Object.entries(byChatId))
+    if (
+      (opening.ended === null || opening.ended === "returning") &&
+      typedInSend(opening).copyKey === copyKey
+    )
+      changeOpening(chatId, { copy });
+  for (const opening of Object.values(byDraftId))
+    if (
+      opening.phase.kind !== "ended" &&
+      typedInStartPage(opening).copyKey === copyKey
+    )
+      changeStartPageOpening(opening.draftId, { copy });
 }
 
 /** Records a held send under the chat it will start. */
 export function recordOpeningSend(
   opening: Omit<
     OpeningSend,
-    "pressed" | "leavesTask" | "drafts" | "returnedDraftSeen" | "ended"
+    "copy" | "pressed" | "leavesTask" | "drafts" | "returnedDraftSeen" | "ended"
   >,
 ): void {
   const chatId = pendingSandboxSendChatId(opening.sendId);
@@ -175,6 +250,7 @@ export function recordOpeningSend(
       ...state.byChatId,
       [chatId]: {
         ...opening,
+        copy: null,
         pressed: null,
         leavesTask: null,
         drafts: captureDraftOwnerLifetime(),
@@ -251,6 +327,7 @@ export function showOpeningNewBot(
   changeOpening(chatId, {
     typed: null,
     selection: null,
+    copy: null,
     ended: { request, mount: mountsOf(opening) + 1 },
   });
 }
@@ -289,7 +366,7 @@ export function dropOpeningSend(chatId: string): void {
   });
 }
 
-/** Keeps each edit of the box, its only copy outside the editor. */
+/** Keeps each edit of the box. */
 export function holdOpeningText(chatId: string, typed: JsonContent): void {
   changeOpening(chatId, { typed });
 }
@@ -308,6 +385,7 @@ function changeOpening(
       OpeningSend,
       | "typed"
       | "selection"
+      | "copy"
       | "pressed"
       | "leavesTask"
       | "returnedDraftSeen"
@@ -342,14 +420,16 @@ export function startPageTextWaits(draftId: string): boolean {
 export function recordStartPageOpening(
   opening: Pick<
     StartPageOpening,
-    "draftId" | "content" | "settings" | "createdAt"
+    "draftId" | "content" | "settings" | "accountFollowsDefault" | "createdAt"
   >,
 ): void {
   keepStartPageOpening({
     ...opening,
     typed: null,
     selection: null,
+    copy: null,
     phase: { kind: "starting" },
+    forkedTo: null,
     stopped: null,
     drafts: captureDraftOwnerLifetime(),
   });
@@ -374,7 +454,10 @@ export function holdStartPageText(
 export function changeStartPageOpening(
   draftId: string,
   change: Partial<
-    Pick<StartPageOpening, "typed" | "selection" | "phase" | "stopped">
+    Pick<
+      StartPageOpening,
+      "typed" | "selection" | "copy" | "phase" | "forkedTo" | "stopped"
+    >
   >,
 ): void {
   useOpeningSendStore.setState((state) =>

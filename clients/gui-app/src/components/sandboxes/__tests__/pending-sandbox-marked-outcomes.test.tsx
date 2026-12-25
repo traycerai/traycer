@@ -13,6 +13,7 @@ import {
   markedRuns,
   mocks,
   mount,
+  readListAnsweringAfter,
   pendingDispatchInFlight,
   reloadFromMain,
   seed,
@@ -129,6 +130,7 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
       },
     });
     answerHost(SANDBOX_HOST, CODEX_READY);
+    readListAnsweringAfter(50);
     mount();
 
     await waitFor(() => {

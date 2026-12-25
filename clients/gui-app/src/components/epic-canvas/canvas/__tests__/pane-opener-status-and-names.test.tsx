@@ -59,6 +59,7 @@ function threadRow(args: {
     openerChatRow: {
       kind: "thread",
       chatId: args.id,
+      taskId: null,
       appearance: null,
       ownerLabel: null,
       archived: false,

@@ -62,6 +62,18 @@ import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import { mintSendableComposerDraftId } from "@/lib/drafts/draft-ids";
+import {
+  continuesDraftNumbering,
+  givesWayToDraft,
+  heldCloudRevision,
+  parseDraftNumbering,
+  parseSupersedesRevision,
+  renumberedDraftFields,
+  sameDraftNumbering,
+  unsavedDraftFields,
+  type DraftNumbering,
+  type DraftRenumbering,
+} from "@/lib/drafts/draft-numbering";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
 import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
@@ -130,6 +142,12 @@ export interface NewConversationModalDraftPatch {
   readonly revision: number;
   readonly draftId: string | null;
   readonly hostRevision: number;
+  /** Who counts `hostRevision` ({@link DraftNumbering}). */
+  readonly numberedBy?: "cloud" | undefined;
+  /** The draft this one is a copy of, until its first save is acknowledged. */
+  readonly supersedes?: string | undefined;
+  /** The cloud's revision of `supersedes` that was copied, if known. */
+  readonly supersedesRevision?: number | undefined;
   readonly lastTouchedAt: number;
   readonly generation: number;
   readonly syncedGeneration: number;
@@ -1207,12 +1225,14 @@ export function newChatDraftRememberSynced(
   draftId: string,
   hostRevision: number,
   collectedGeneration: number,
+  numberedBy: DraftNumbering["numberedBy"],
 ): void {
   const found = findNewChatByDraftId(draftId);
   if (found === null) return;
   const { patch } = found;
   if (
     patch.hostRevision === hostRevision &&
+    patch.numberedBy === numberedBy &&
     patch.syncedGeneration === patch.generation
   )
     return;
@@ -1223,7 +1243,7 @@ export function newChatDraftRememberSynced(
       draftPatchesByEpicId: {
         ...state.draftPatchesByEpicId,
         [found.epicId]: {
-          ...withoutOwnEchoProofWhenClamped(current, hostRevision),
+          ...withoutOwnEchoProofWhenClamped(current, hostRevision, numberedBy),
           // Never backward. This field IS the frontier
           // `applyNewChatHostDocument` fences on, and the store cannot check
           // the ordering of what reaches it: the session's held revision is
@@ -1233,7 +1253,11 @@ export function newChatDraftRememberSynced(
           // which is exactly how that fence identifies a line too - this
           // patch carries no owner. If new-chat ever gains cross-host
           // re-adoption, the fence and this clamp need the owner together.
-          hostRevision: Math.max(current.hostRevision, hostRevision),
+          hostRevision: continuesDraftNumbering(current, { numberedBy })
+            ? Math.max(current.hostRevision, hostRevision)
+            : hostRevision,
+          numberedBy,
+          supersedes: hostRevision > 0 ? undefined : current.supersedes,
           syncedGeneration:
             collectedGeneration >= current.generation
               ? current.generation
@@ -1242,6 +1266,53 @@ export function newChatDraftRememberSynced(
       },
     };
   });
+}
+
+/** Puts the draft into a place's numbering, with this device's text kept. */
+export function renumberNewChatDraft(
+  draftId: string,
+  renumbering: DraftRenumbering,
+): void {
+  updateNewChatDraft(draftId, (current) => ({
+    ...current,
+    ...renumberedDraftFields(renumbering),
+    ...unsavedDraftFields(current, renumbering),
+  }));
+}
+
+/**
+ * Gives the draft a new id, for one that can take no more saves. The first
+ * save names the old draft, which it replaces. `null` when none is held.
+ */
+export function copyNewChatDraft(draftId: string): string | null {
+  if (findNewChatByDraftId(draftId) === null) return null;
+  const nextId = mintSendableComposerDraftId();
+  updateNewChatDraft(draftId, (current) => ({
+    ...current,
+    draftId: nextId,
+    draftEditId: undefined,
+    supersedes: draftId,
+    supersedesRevision: heldCloudRevision(current),
+    hostRevision: 0,
+    generation: current.generation + 1,
+  }));
+  return nextId;
+}
+
+function updateNewChatDraft(
+  draftId: string,
+  update: (
+    current: NewConversationModalDraftPatch,
+  ) => NewConversationModalDraftPatch,
+): void {
+  const found = findNewChatByDraftId(draftId);
+  if (found === null) return;
+  useNewConversationModalStore.setState((state) => ({
+    draftPatchesByEpicId: {
+      ...state.draftPatchesByEpicId,
+      [found.epicId]: update(found.patch),
+    },
+  }));
 }
 
 function maybeClaimDesktopNewChatDrafts(
@@ -1277,6 +1348,9 @@ function parsePersistedNewChatPatch(
     draftEditId:
       typeof raw.draftEditId === "string" ? raw.draftEditId : undefined,
     hostRevision: nonNegativeNumber(raw.hostRevision),
+    ...parseDraftNumbering(raw.numberedBy),
+    supersedes: parseNullableId(raw.supersedes) ?? undefined,
+    ...parseSupersedesRevision(raw.supersedesRevision),
     lastTouchedAt: nonNegativeNumber(raw.lastTouchedAt),
     generation: nonNegativeNumber(raw.generation),
     syncedGeneration: nonNegativeNumber(raw.syncedGeneration),
@@ -1312,6 +1386,7 @@ function isOlderNewChatHostRevision(
 ): boolean {
   return (
     current.draftId === document.draftId &&
+    sameDraftNumbering(current, document) &&
     document.revision > 0 &&
     current.hostRevision > document.revision
   );
@@ -1380,16 +1455,18 @@ function applyNewChatHostDocumentChecked(
   const current =
     useNewConversationModalStore.getState().draftPatchesByEpicId[epicId] ??
     EMPTY_DRAFT_PATCH;
+  if (
+    current.draftId !== null &&
+    !givesWayToDraft({ ...current, draftId: current.draftId }, document)
+  )
+    return false;
   if (isOlderNewChatHostRevision(current, document)) return false;
   if (isEmptyBesideText(current, document)) return false;
   // A dirty row keeps its text, so the incoming document's image hashes
   // stay unrooted. Report that only its identity was applied.
   const contentLands = current.generation <= current.syncedGeneration;
   const identity = newChatHostIdentity(current, document);
-  const sameIdentity =
-    current.draftId === identity.draftId &&
-    current.hostRevision === identity.hostRevision &&
-    current.ownerHostId === identity.ownerHostId;
+  const sameIdentity = sameNewChatHostIdentity(current, identity);
   if (!contentLands) {
     if (!sameIdentity) {
       useNewConversationModalStore.setState((state) => ({
@@ -1439,25 +1516,40 @@ function applyNewChatHostDocumentChecked(
   return true;
 }
 
-type NewChatHostDocument = Extract<DraftDocument, { kind: "new-chat" }>;
+type NewChatHostDocument = Extract<DraftDocument, { kind: "new-chat" }> &
+  DraftNumbering;
 type NewChatHostIdentity = Pick<
   NewConversationModalDraftPatch,
-  "draftId" | "hostRevision" | "ownerHostId"
+  "draftId" | "hostRevision" | "numberedBy" | "ownerHostId"
 >;
+
+function sameNewChatHostIdentity(
+  current: NewConversationModalDraftPatch,
+  identity: NewChatHostIdentity,
+): boolean {
+  return (
+    current.draftId === identity.draftId &&
+    current.hostRevision === identity.hostRevision &&
+    current.numberedBy === identity.numberedBy &&
+    current.ownerHostId === identity.ownerHostId
+  );
+}
 
 /** A cloud head has no revision, so it cannot erase a known host frontier. */
 function newChatHostIdentity(
   current: NewConversationModalDraftPatch,
   document: NewChatHostDocument,
 ): NewChatHostIdentity {
+  const { hostRevision, numberedBy } =
+    document.revision === 0 &&
+    current.draftId === document.draftId &&
+    current.ownerHostId === document.ownerHostId
+      ? current
+      : { hostRevision: document.revision, numberedBy: document.numberedBy };
   return {
     draftId: document.draftId,
-    hostRevision:
-      document.revision === 0 &&
-      current.draftId === document.draftId &&
-      current.ownerHostId === document.ownerHostId
-        ? current.hostRevision
-        : document.revision,
+    hostRevision,
+    numberedBy,
     ownerHostId: document.ownerHostId,
   };
 }
@@ -1500,9 +1592,11 @@ function sameNewChatHostContent(
 function withoutOwnEchoProofWhenClamped(
   current: NewConversationModalDraftPatch,
   hostRevision: number,
+  numberedBy: DraftNumbering["numberedBy"],
 ): NewConversationModalDraftPatch {
   if (
     current.accountFollowsDefault !== true ||
+    !continuesDraftNumbering(current, { numberedBy }) ||
     hostRevision >= current.hostRevision
   ) {
     return current;
@@ -1518,12 +1612,13 @@ function withoutOwnEchoProofWhenClamped(
  */
 function keptAccountProvenance(
   current: NewConversationModalDraftPatch,
-  document: DraftDocument,
+  document: DraftDocument & DraftNumbering,
 ): NewConversationModalDraftPatch {
   if (current.accountFollowsDefault !== true) return current;
   if (
     current.draftId === document.draftId &&
     document.revision > 0 &&
+    sameDraftNumbering(current, document) &&
     current.hostRevision === document.revision
   ) {
     return current;

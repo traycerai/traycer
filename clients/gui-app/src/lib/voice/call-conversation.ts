@@ -1,6 +1,7 @@
 import type { StoreApi } from "zustand";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import type {
+  ChatActiveTurn,
   ChatQueueDeliveryPolicy,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -118,6 +119,8 @@ export function createCallConversation(
    * it; `null` while none runs.
    */
   const unanswered = new Map<string, string | null>();
+  /** The turn the chat showed last, under the id it had then. */
+  let lastTurn: ChatActiveTurn | null = null;
   let events: ReadonlyArray<OpenChatEvent> = [];
   const seenEvents = new Set<string>();
   /** The turn the bot is now waited on in. */
@@ -262,6 +265,28 @@ export function createCallConversation(
     return failed;
   };
 
+  /**
+   * A turn starts under an id of the host's own and can take its harness's
+   * once it runs. The message that started it stays the same, so what the turn
+   * had taken, and the wait in it, go with it to the new id.
+   */
+  const followRename = ({ activeTurn }: ChatSessionState): void => {
+    if (activeTurn === null) return;
+    const before = lastTurn;
+    lastTurn = activeTurn;
+    if (
+      before === null ||
+      before.userMessageId === null ||
+      before.userMessageId !== activeTurn.userMessageId
+    ) {
+      return;
+    }
+    for (const [said, takenBy] of unanswered) {
+      if (takenBy === before.turnId) unanswered.set(said, activeTurn.turnId);
+    }
+    if (waitingIn === before.turnId) waitingIn = activeTurn.turnId;
+  };
+
   /** Whether a wait ended, and whether one began, since the last look. */
   const followWait = (
     state: ChatSessionState,
@@ -308,6 +333,7 @@ export function createCallConversation(
     const from = store;
     if (from === null || phase !== "live") return;
     const state = from.getState();
+    followRename(state);
     const refused = settleSends(from, state);
     const { replies, failed } = readChat(from, state);
     const wait = followWait(state, replies.length > 0);
@@ -322,11 +348,18 @@ export function createCallConversation(
     if (refused || lost || state.connectionStatus === "closed") {
       listener.onUnreachable();
     }
-    if (ready && !wasReady) listener.onReady();
+    // The chat sends again what its lost connection left unconfirmed once it
+    // has shown the new one: what waited here goes after that.
+    if (ready && !wasReady) queueMicrotask(() => listener.onReady());
   };
 
-  const takesWords = (): boolean =>
-    store !== null && phase === "live" && lookedAt?.store === store;
+  const takesWords = (): boolean => {
+    if (store === null || phase !== "live" || lookedAt?.store !== store) {
+      return false;
+    }
+    const state = store.getState();
+    return state.connectionStatus === "open" && showsNow(state);
+  };
 
   const settingsIn = (state: ChatSessionState): ChatRunSettings | null =>
     state.currentComposerSettings ?? state.chat?.settings ?? lastSettings;
@@ -389,7 +422,9 @@ export function createCallConversation(
       const state = store.getState();
       const message = messageOf(state, said, speaker);
       if (message === null) return false;
-      const action = state.sendMessage(message);
+      // A chat that has not shown its new connection yet still has to send
+      // again what the last one left unconfirmed: what is kept goes after it.
+      const action = showsNow(state) ? state.sendMessage(message) : null;
       if (action === null) {
         state.keepSpokenMessage(message);
         return false;
