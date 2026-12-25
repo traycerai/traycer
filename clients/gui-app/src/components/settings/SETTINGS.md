@@ -1503,9 +1503,8 @@ variable". The one exception is the auto-mode policy file's own
 through the window's own host, and every `environment.secrets.*` call names its
 environment (`hooks/environment/use-addressed-environment.ts`): a team's id on
 its pages, Personal's own id on the Personal pick (from `environment.list`,
-`ownerKind: "user"`, the resolver Details shares), and the host's own only on a
-Local pick, so a host that has not moved its settings still reads Personal's. A
-read waits for Personal's id. Each row reads "STRIPE_KEY · Set · sent to api.stripe.com · added
+`ownerKind: "user"`, the resolver Details shares). A Local pick has none, so the
+page is the move's offer there (`environment/local-move-page.tsx`). A read waits for Personal's id. Each row reads "STRIPE_KEY · Set · sent to api.stripe.com · added
 by you 24 Oct" ("replaced by you" after a replacement, from the current version)
 with **Replace**, **Remove** and **Details**; Details holds **Verify**
 (`environment.secrets.verify` by id), the rotation, **Versions** (Undo, Restore
@@ -1552,9 +1551,7 @@ a query or mutation, so it reaches no cache, and closing the dialog drops it. A
 refusal shows the host's words (`Connect to manage secrets.` when nothing was
 sent, with no session on this computer) or the `secretChangeRefusalLine` for a create refusal's code;
 `destination_unresolvable` reads "Couldn't reach <address>. Check the server
-address, then save again." On a team's host the page is the team line, no list;
-on a host whose version predates the page, "Update this host to use your secrets
-here." **Replace** (`environment.secrets.replaceValue`, compare-and-set on the
+address, then save again." **Replace** (`environment.secrets.replaceValue`, compare-and-set on the
 version the list showed; a stale answer asks to look again) carries the same
 custody sentence, and the row then reads the rotation
 (`environment.secrets.rotation`, polled every 3 s only while it moves): "New
@@ -5781,8 +5778,8 @@ min`): "The judge didn't finish in time, so it's asking you instead."
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a
-  Local row, as for MCP servers, Skills and Sandboxes, the page stays in the
-  rail and shows the move's offer instead (`environment/local-move-page.tsx`):
+  Local row, as for Sandboxes and Secrets, the page shows the move's offer
+  instead (`environment/local-move-page.tsx`):
   one line on what the page gives, one on what moving adds, and Move to
   Personal, which opens the move sheet. Later storage rows go here too.
   - **The storage policy** (`panels/storage-policy-section.tsx`,
