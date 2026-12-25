@@ -8,6 +8,7 @@ import {
   useQueryClient,
   type QueryClient,
   type QueryFunction,
+  type QueryKey,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -147,6 +148,22 @@ export function usePoolDrafts(refreshOnOpen: boolean) {
   );
 }
 
+function readListAgain(queryClient: QueryClient, queryKey: QueryKey): void {
+  const loading = queryClient.getQueryState(queryKey);
+  const read = queryClient.invalidateQueries({ queryKey, exact: true });
+  // A first load in flight may have read before the change, and the
+  // invalidation only joined it. However many changes it joined, one more
+  // read after it has them all.
+  if (loading?.data === undefined && loading?.fetchStatus === "fetching") {
+    void read.then(() =>
+      queryClient.invalidateQueries(
+        { queryKey, exact: true },
+        { cancelRefetch: false },
+      ),
+    );
+  }
+}
+
 function refreshPoolDrafts(
   queryClient: QueryClient,
   viewerUserId: string | null,
@@ -158,49 +175,53 @@ function refreshPoolDrafts(
     viewerUserId !== draftViewer(useAuthStore.getState())
   )
     return;
-  void queryClient.invalidateQueries({
-    queryKey: poolDraftListOptions(viewerUserId, null).queryKey,
-    exact: true,
-  });
+  readListAgain(queryClient, poolDraftListOptions(viewerUserId, null).queryKey);
   // A landing draft also has a local mirror. The directory's normal ingest
   // and absence sweep reconcile it without disturbing unsaved local edits.
   if (directoryScopeId === null) return;
-  void queryClient.invalidateQueries({
-    queryKey: cloudChatListQueryKey({
+  readListAgain(
+    queryClient,
+    cloudChatListQueryKey({
       hostId: POOL_HOST_ID,
       taskId: directoryScopeId,
       viewerUserId,
     }),
-    exact: true,
-  });
+  );
 }
 
+/** The change count each query client's lists were last read at. */
+const listsReadAt = new WeakMap<QueryClient, number>();
+
 /**
- * For a surface that shows the person's drafts: reads the lists of the cloud's
- * again when another device changed one, once the window is visible.
+ * For a surface that shows the person's cloud drafts. While it is on screen
+ * it keeps the change stream open, and the cloud's lists are read again once
+ * for each change another device made: at the change, or as soon as the
+ * window or the surface is shown again.
  */
 export function useCloudDraftListsFollowChanges(onScreen: boolean): void {
   const queryClient = use(QueryClientContext) ?? appQueryClient;
   useEffect(() => {
     if (!onScreen) return;
-    let due = false;
-    const readWhenVisible = (): void => {
-      if (!due || document.visibilityState !== "visible") return;
-      due = false;
+    const readWhenBehind = (): void => {
+      const count = cloudDraftChanges.changeCount();
+      if (
+        document.visibilityState !== "visible" ||
+        count === (listsReadAt.get(queryClient) ?? 0)
+      )
+        return;
+      listsReadAt.set(queryClient, count);
       refreshPoolDrafts(
         queryClient,
         draftViewer(useAuthStore.getState()),
         cloudDraftChanges.scopeId() ?? draftsCloudScopeId(POOL_HOST_ID),
       );
     };
-    const stop = cloudDraftChanges.observe(() => {
-      due = true;
-      readWhenVisible();
-    });
-    document.addEventListener("visibilitychange", readWhenVisible);
+    const unfollow = cloudDraftChanges.follow(readWhenBehind);
+    document.addEventListener("visibilitychange", readWhenBehind);
+    readWhenBehind();
     return () => {
-      stop();
-      document.removeEventListener("visibilitychange", readWhenVisible);
+      unfollow();
+      document.removeEventListener("visibilitychange", readWhenBehind);
     };
   }, [onScreen, queryClient]);
 }

@@ -39,6 +39,9 @@ describe("useCloudDraftListsFollowChanges", () => {
     stream = new FakeStreamClient(true);
     cloudDraftChanges.setStreamClient(stream, VIEWER);
     unfollow = cloudDraftChanges.follow(() => undefined);
+    // The stream's count of changes outlives a case. This client's lists
+    // start level with it.
+    follow(true).unmount();
   });
 
   afterEach(() => {
@@ -84,8 +87,8 @@ describe("useCloudDraftListsFollowChanges", () => {
     };
   }
 
-  function follow(onScreen: boolean): void {
-    renderHook(() => useCloudDraftListsFollowChanges(onScreen), {
+  function follow(onScreen: boolean) {
+    return renderHook(() => useCloudDraftListsFollowChanges(onScreen), {
       wrapper: ({ children }: { readonly children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>
           {children}

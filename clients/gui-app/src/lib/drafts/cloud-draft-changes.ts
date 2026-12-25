@@ -15,14 +15,14 @@ interface Position {
  * This window's one `drafts.subscribeChanges` stream: it says when another
  * window or device changed one of the person's cloud drafts, so that the
  * drafts are listed again. It is open while a session of this window keeps
- * its drafts in the cloud.
+ * its drafts in the cloud, or a surface that lists them is on screen.
  */
 export class CloudDraftChanges {
   private client: IHostStreamClient<HostStreamRpcRegistry> | null = null;
   private viewerUserId: string | null = null;
   private stream: IStreamSession | null = null;
   private readonly followers = new Set<() => void>();
-  private readonly observers = new Set<() => void>();
+  private changes = 0;
   /** What was announced or is this window's own; null while nothing tells. */
   private covered: Position | null = null;
   /** The last one the stream named. */
@@ -68,12 +68,12 @@ export class CloudDraftChanges {
     };
   }
 
-  /** Calls `read` at every change that a stream opened by another caller names. */
-  observe(read: () => void): () => void {
-    this.observers.add(read);
-    return () => {
-      this.observers.delete(read);
-    };
+  /**
+   * How many changes were told so far, also while nothing followed: what was
+   * read at an earlier count is behind.
+   */
+  changeCount(): number {
+    return this.changes;
   }
 
   /** Opens the stream again if the pool ended it for good. */
@@ -141,7 +141,8 @@ export class CloudDraftChanges {
       this.cover(heard);
       if (others <= 0) return;
     } else this.cover(heard);
-    for (const listener of [...this.followers, ...this.observers]) listener();
+    this.changes += 1;
+    for (const list of [...this.followers]) list();
   }
 
   private ownBetween(covered: Position, heard: Position): number {

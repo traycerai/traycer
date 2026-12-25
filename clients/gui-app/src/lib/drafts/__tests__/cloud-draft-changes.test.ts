@@ -183,12 +183,10 @@ describe("CloudDraftChanges own writes", () => {
 });
 
 describe("CloudDraftChanges stream", () => {
-  it("is open only while followed: none for an observer, one for two followers", () => {
+  it("is open only while followed: none before, one for two followers", () => {
     const changes = new CloudDraftChanges();
     const client = new FakeStreamClient(true);
     changes.setStreamClient(client, "viewer-1");
-    const read = vi.fn();
-    changes.observe(read);
     expect(client.subscribes).toEqual([]);
 
     const stopFirst = changes.follow(vi.fn());
@@ -196,8 +194,6 @@ describe("CloudDraftChanges stream", () => {
     expect(client.subscribes).toEqual([
       { method: "drafts.subscribeChanges", params: {} },
     ]);
-    frame(client, SCOPE, 1);
-    expect(read).toHaveBeenCalledTimes(1);
 
     stopFirst();
     expect(sessionOf(client, 0).closed).toBe(false);

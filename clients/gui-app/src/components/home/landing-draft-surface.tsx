@@ -16,6 +16,7 @@ import { useHostReadinessController } from "@/components/layout/host-readiness-c
 import { CurrentTasksSection } from "@/components/home/current-tasks-section";
 import { useCloudDraftListsFollowChanges } from "@/hooks/drafts/use-pool-drafts";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
+import { useServedByCloud } from "@/lib/host/serving-decision";
 import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import {
   useDraftSurfaceId,
@@ -56,6 +57,12 @@ import "@/components/epic-tabs/epic-surface";
 // The task tab's view of that code, ready before any draft can be sent.
 preloadEpicSurface().catch(() => undefined);
 
+/** On a computer this page lists none of the cloud's drafts. */
+function useCloudDraftsFollowedWhileShown(visible: boolean): void {
+  const servedByCloud = useServedByCloud();
+  useCloudDraftListsFollowChanges(visible && servedByCloud);
+}
+
 /**
  * Route-independent landing body. Its exact draft runtime remains the
  * boundary; this surface only supplies a keyed shell for the top-level host.
@@ -71,7 +78,7 @@ export function LandingDraftSurface() {
   );
   const { workspaceFolders, settings } = useLandingDraftShell(draftId);
   const activity = useTabSurfaceActivity();
-  useCloudDraftListsFollowChanges(activity.visible);
+  useCloudDraftsFollowedWhileShown(activity.visible);
   const showGreeting = useSettingsStore((state) => state.showGreeting);
   const showRecentHistory = useSettingsStore(
     (state) => state.showRecentHistory,
