@@ -26,10 +26,7 @@ import type { GithubConnectorAccount } from "@traycer/protocol/environment/conne
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
-import {
-  MENTIONING_PROVIDER,
-  mentionsAnswer,
-} from "@/components/chat/segments/__tests__/connector-right-fixture";
+import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
@@ -324,17 +321,11 @@ function answer(
         kind: "ok",
         answer: {
           op: "descriptors.list",
-          descriptors: {
-            providers: [
-              ...descriptors(state.installKeys, state.descriptorProvider)
-                .providers,
-              ...(state.noConnectorRight ? [MENTIONING_PROVIDER] : []),
-            ],
-          },
+          descriptors: descriptors(state.installKeys, state.descriptorProvider),
         },
       };
     case "mentions.list":
-      return mentionsAnswer(false);
+      return mentionsAnswer(!state.noConnectorRight);
     case "bindings.allow": {
       state.allowWrites.push(request.write);
       if (state.allowFailure) return { kind: "not_found" };
@@ -734,7 +725,7 @@ describe("TriggerProposalLive", () => {
       };
       mountView(proposal);
       await screen.findByText("Connection changed");
-      fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
       await screen.findByTestId("connector-settings-visit");
       fireEvent.click(
         screen.getByRole("button", { name: "Finish connection" }),

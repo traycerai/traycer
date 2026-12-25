@@ -8,10 +8,7 @@ import type {
 } from "@traycer/protocol/environment/connector-webhooks";
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
 import type { BotConnectorSettingsRequest } from "@traycer-clients/shared/host-client/bot-connector-settings";
-import {
-  MENTIONING_PROVIDER,
-  mentionsAnswer,
-} from "@/components/chat/segments/__tests__/connector-right-fixture";
+import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { ChatRowTurnContext } from "@/components/chat/chat-row-turn-context";
 import {
   ProposalEditContext,
@@ -198,7 +195,7 @@ export function mount(changes: Partial<Scene>) {
           kind: "ok",
           answer: {
             op: "descriptors.list",
-            descriptors: { providers: [MENTIONING_PROVIDER] },
+            descriptors: { providers: [] },
           },
         };
       if (request.op === "mentions.list")

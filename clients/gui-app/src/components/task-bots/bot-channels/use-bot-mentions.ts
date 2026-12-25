@@ -113,10 +113,9 @@ type BotConnectorRight = "unread" | "may" | "may_not";
 
 function connectorRight(
   described: boolean,
-  supported: boolean,
   listing: MentionListing | undefined,
 ): BotConnectorRight {
-  if (!described || (supported && listing === undefined)) return "unread";
+  if (!described || listing === undefined) return "unread";
   return factsOf(listing).canEdit ? "may" : "may_not";
 }
 
@@ -126,6 +125,14 @@ function connectorRight(
  */
 export function useBotConnectorRight(bot: ConnectorBotKey): BotConnectorRight {
   return useMentionReads(bot).right;
+}
+
+/** The mentions read follows the services', so both are waited for. */
+function rightUnread(
+  services: { readonly isPending: boolean; readonly isSuccess: boolean },
+  mentions: { readonly isPending: boolean },
+): boolean {
+  return services.isPending || (services.isSuccess && mentions.isPending);
 }
 
 function useMentionReads(bot: ConnectorBotKey) {
@@ -145,7 +152,9 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryOptions({
       queryKey,
       meta: signInReadMeta(viewer.userId, null),
-      enabled: viewer.ready && supported,
+      // Read whatever the services are: `canEdit` comes with it, and a
+      // viewer's services may be ones that take no mentions.
+      enabled: viewer.ready && descriptors.isSuccess,
       retry: retryBotConnectorRead,
       queryFn: async (): Promise<MentionListing> => {
         const {
@@ -183,14 +192,10 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
-    right: connectorRight(
-      descriptors.data !== undefined,
-      supported,
-      mentions.data,
-    ),
+    right: connectorRight(descriptors.data !== undefined, mentions.data),
     facts: {
       ...factsOf(mentions.data),
-      canEditUnread: supported && mentions.isPending,
+      canEditUnread: rightUnread(descriptors, mentions),
     },
     notFound: isBotConnectorNotFound(descriptors.error ?? mentions.error),
     pending,
