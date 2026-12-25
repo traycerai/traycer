@@ -14,6 +14,7 @@ export function workerChange(skillId: string, at: number): WorkerSkillChange {
       name: skillId,
       waiting: false,
     },
+    settles: false,
     worker: { chatId: "chat-worker", name: WORKER_NAME, deleted: false },
   };
 }
