@@ -1,4 +1,4 @@
-import { suggestionIsEditable } from "@/components/composer/use-pool-sandbox-default";
+import { suggestionIsEditable } from "@/lib/sandboxes/sandbox-suggestions";
 import { useLayoutEffect, useRef } from "react";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
@@ -119,26 +119,37 @@ function taskDefaultTarget(
 
 const restingPicks = new WeakSet<StagedSandboxTarget>();
 
-/** Whether `stage` is a picked sandbox {@link useStageRestingPick} staged, not a pick of a resting row. */
+/** Whether `stage` is a picked sandbox {@link useStageRestingHost} staged, not a pick of a resting row. */
 export function stageIsRestingPick(stage: StagedSandbox): boolean {
   return stage.phase === "staged" && restingPicks.has(stage.target);
 }
 
-/**
- * The Start page's picked sandbox stays picked when it falls asleep: it is
- * staged as picking its resting row stages it, so Send wakes it. A stage
- * already there wins. Once the sandbox serves again or has left the account,
- * or another computer is picked, the stage put here goes.
- */
+/** {@link useStageRestingHost} for the Start page's picked sandbox. */
 export function useStageRestingPick(input: {
   readonly surfaceKey: string;
   readonly hosts: readonly HostScopeOption[];
   readonly active: boolean;
 }): void {
-  const { surfaceKey, hosts, active } = input;
+  const { surfaceKey } = input;
   const pickedHostId = useSurfaceHostSelectionStore(
     (state) => state.selections[surfaceKey] ?? null,
   );
+  useStageRestingHost({ ...input, pickedHostId });
+}
+
+/**
+ * A composer's own sandbox stays its host when it falls asleep: it is staged
+ * as picking its resting row stages it, so Send wakes it. A stage already
+ * there wins. Once the sandbox serves again or has left the account, or the
+ * composer is on another host, the stage put here goes.
+ */
+export function useStageRestingHost(input: {
+  readonly surfaceKey: string;
+  readonly pickedHostId: string | null;
+  readonly hosts: readonly HostScopeOption[];
+  readonly active: boolean;
+}): void {
+  const { surfaceKey, pickedHostId, hosts, active } = input;
   const picked = hosts.find((host) => host.hostId === pickedHostId) ?? null;
   const serves = useHostLease(pickedHostId)?.status === "ready";
   const accountId = useAuthStore((state) => state.profile?.userId ?? null);

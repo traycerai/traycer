@@ -21,6 +21,11 @@ if (pageUrl === undefined || !pageUrl.startsWith("http")) {
   let input = "";
   let pending = Promise.resolve();
   process.stdin.setEncoding("utf8");
+  // The test process holds the other end: without this the app outlives one
+  // that is killed.
+  process.stdin.on("end", () => {
+    app.exit(0);
+  });
   process.stdin.on("data", (chunk) => {
     input += chunk;
     const lines = input.split("\n");

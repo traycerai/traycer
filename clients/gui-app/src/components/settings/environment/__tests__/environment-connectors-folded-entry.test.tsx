@@ -31,17 +31,13 @@ import {
   type ConnectorReturnWireOptions,
 } from "./connector-return-runtime-test-support";
 import {
-  REFUSED_LINE,
+  LIST_CHANGED_LINE,
   SLACK_INSTALL_KEY,
   SLACK_OWNERSHIP_GENERATION,
   catalogueEntryById,
   connectedOAuthAuthnServer,
-  headingOver,
-  itemsNamed,
   mountEnvPage,
   press,
-  requireSingleItem,
-  rowActions,
   serverDeclaration,
   settled,
   startedOAuthAuthnServer,
@@ -51,6 +47,14 @@ import {
   windowHostBoundary,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
+import {
+  connectorsNamed,
+  connectorNamed,
+  isTile,
+  listedConnectors,
+  offeredBy,
+  waitForOffer,
+} from "./connector-list-test-support";
 
 const LINEAR = catalogueEntryById("linear");
 const INSTALL = {
@@ -199,8 +203,8 @@ async function mountReconnect(overrides: Partial<ConnectorReturnWireOptions>) {
   });
   const returns = await mountConnectorReturns(mounted.harness, overrides);
   render(<EnvironmentMcpServersPage />, { wrapper: mounted.harness.Wrapper });
-  await waitFor(() =>
-    expect(rowActions(requireSingleItem("Linear"))).toEqual([
+  await waitForOffer(() =>
+    expect(offeredBy(connectorNamed("Linear"))).toEqual([
       "Reconnect",
       "Disconnect",
     ]),
@@ -232,7 +236,7 @@ function drawnPage() {
       // A row's own lists, such as GitHub's accounts, are part of that row.
       .filter((row) => row.parentElement?.closest("li") === null)
       .map((row) => ({
-        heading: headingOver(row),
+        tile: isTile(row),
         text: row.textContent,
         controls: controlsIn(row),
       })),
@@ -293,8 +297,8 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
       bot: "connected",
       github: [githubAccount(1, {})],
       rows: [
-        ["Connected 2", "GitHub"],
-        ["Connected 2", "Linear"],
+        [false, "Linear"],
+        [false, "GitHub"],
       ],
     },
     {
@@ -302,8 +306,8 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
       bot: "not_connected",
       github: [],
       rows: [
-        ["Available 2", "GitHub"],
-        ["Available 2", "Linear"],
+        [true, "GitHub"],
+        [true, "Linear"],
       ],
     },
   ] as const)(
@@ -334,7 +338,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
       const without = drawnPage();
       expect(
         without.rows.map((row) => [
-          row.heading,
+          row.tile,
           row.text.startsWith("GitHub") ? "GitHub" : "Linear",
         ]),
       ).toEqual(rows);
@@ -363,7 +367,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
     fireEvent.change(search, { target: { value: "Linear" } });
 
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
-    expect(rowActions(requireSingleItem("Linear"))).toEqual([
+    expect(offeredBy(connectorNamed("Linear"))).toEqual([
       "Reconnect",
       "Disconnect",
     ]);
@@ -393,7 +397,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
     });
   });
 
-  it("keeps the account beside a failed Reconnect's line, which the next press clears", async () => {
+  it("clears a failed Reconnect's line on the next try", async () => {
     let refuse = true;
     const { harness, runtime, wire } = await mountReconnect({
       prepare: () => {
@@ -406,17 +410,16 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
 
     await press("Linear", "Reconnect");
 
-    expect(await screen.findByText(REFUSED_LINE)).toBeTruthy();
+    expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
     await settled(harness);
-    const row = requireSingleItem("Linear");
-    expect(within(row).queryByText("Acme account")).not.toBeNull();
-    expect(within(row).queryByText(REFUSED_LINE)).not.toBeNull();
-    expect(rowActions(row)).toEqual(["Reconnect", "Disconnect"]);
+    const row = connectorNamed("Linear");
+    expect(within(row).queryByText(LIST_CHANGED_LINE)).not.toBeNull();
+    expect(offeredBy(row)).toEqual(["Try again", "Dismiss"]);
 
-    await press("Linear", "Reconnect");
+    await press("Linear", "Try again");
 
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
-    expect(screen.queryByText(REFUSED_LINE)).toBeNull();
+    expect(screen.queryByText(LIST_CHANGED_LINE)).toBeNull();
     await settled(harness);
     expect(wire.prepares().map((call) => call.body)).toMatchObject([
       { selection: { serverId: SELECTED_TOOLS_SERVER_ID } },
@@ -432,6 +435,24 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
     });
   });
 
+  it("offers Disconnect again once a failed Reconnect is dismissed", async () => {
+    await mountReconnect({
+      prepare: () => wireRefusal(409, "revision_conflict", null),
+    });
+
+    await press("Linear", "Reconnect");
+    expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
+    await press("Linear", "Dismiss");
+
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed("Linear"))).toEqual([
+        "Reconnect",
+        "Disconnect",
+      ]),
+    );
+    expect(screen.queryByText(LIST_CHANGED_LINE)).toBeNull();
+  });
+
   it("asks before its service's Disconnect, which ends the bot's connection", async () => {
     // Named by hand: the row, and so its question, still say the service.
     const { harness } = mountLinear({
@@ -441,8 +462,8 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
       github: [],
     });
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await waitFor(() =>
-      expect(rowActions(requireSingleItem("Linear"))).toEqual([
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed("Linear"))).toEqual([
         "Reconnect",
         "Disconnect",
       ]),
@@ -461,11 +482,11 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
     expect(sentSince(harness, start)).toEqual({ cloud: [], host: [] });
     confirmDisconnect();
 
-    await waitFor(() =>
-      expect(rowActions(requireSingleItem("Linear"))).toEqual(["Connect"]),
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed("Linear"))).toEqual(["Connect"]),
     );
     await settled(harness);
-    expect(headingOver(requireSingleItem("Linear"))).toMatch(/^Available/u);
+    expect(isTile(connectorNamed("Linear"))).toBe(true);
     expect(sentSince(harness, start)).toEqual({
       cloud: [`POST ${LINEAR_DISCONNECT}`],
       host: [],
@@ -498,11 +519,14 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
       refreshConnectorReturns();
     });
 
-    await waitFor(() =>
-      expect(rowActions(requireSingleItem("Linear"))).toEqual(["Disconnect"]),
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed("Linear"))).toEqual([
+        "Tools",
+        "Disconnect",
+      ]),
     );
     await settled(harness);
-    expect(itemsNamed("Linear")).toHaveLength(1);
-    expect(headingOver(requireSingleItem("Linear"))).toBe("Connected 1");
+    expect(connectorsNamed("Linear")).toHaveLength(1);
+    expect(listedConnectors().rows).toEqual(["Linear"]);
   });
 });

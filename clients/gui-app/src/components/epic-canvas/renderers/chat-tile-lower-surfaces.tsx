@@ -2,9 +2,10 @@ import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
+import { releaseHeldNewBotHost } from "@/lib/composer/new-bot-pick";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  newConversationSurfaceKey,
+  newBotSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
@@ -2293,6 +2294,10 @@ function PoolChatActions(props: {
       surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
       watchPlacement={null}
       originatingChatHostId={ownerHostId}
+      releaseNamedHost={() => {
+        releaseHeldNewBotHost(currentEpicId);
+        return true;
+      }}
       releaseNamedHostOnConnect={null}
       afterSandboxReady={null}
       place={(hostId) => {
@@ -2303,7 +2308,7 @@ function PoolChatActions(props: {
         ) {
           useSurfaceHostSelectionStore
             .getState()
-            .setSelection(newConversationSurfaceKey(currentEpicId), hostId);
+            .setSelection(newBotSurfaceKey(currentEpicId), hostId);
         }
       }}
     />

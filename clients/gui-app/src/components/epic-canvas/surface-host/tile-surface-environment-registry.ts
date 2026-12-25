@@ -75,6 +75,10 @@ import {
   getTileSurfaceMembership,
   subscribeTileSurfaceMembership,
 } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import {
+  createTileSurfaceHolds,
+  resetTileSurfaceLiveFramesForTesting,
+} from "@/components/epic-canvas/surface-host/tile-surface-holds";
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
@@ -335,14 +339,7 @@ export function subscribeTileSurfaceEnvironment(
   };
 }
 
-const paintHolds = new Map<string, number>();
-const paintHoldListeners = new Map<string, Set<() => void>>();
-
-function notifyPaintHold(instanceId: string): void {
-  const listeners = paintHoldListeners.get(instanceId);
-  if (listeners === undefined) return;
-  for (const listener of listeners) listener();
-}
+const paintHolds = createTileSurfaceHolds();
 
 /**
  * Keeps a presented record from painting until the returned release runs
@@ -352,42 +349,18 @@ function notifyPaintHold(instanceId: string): void {
  * and its body sees itself visible, so it lays out, takes focus and releases.
  */
 export function holdTileSurfacePaint(instanceId: string): () => void {
-  paintHolds.set(instanceId, (paintHolds.get(instanceId) ?? 0) + 1);
-  notifyPaintHold(instanceId);
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    const remaining = (paintHolds.get(instanceId) ?? 1) - 1;
-    if (remaining > 0) paintHolds.set(instanceId, remaining);
-    else paintHolds.delete(instanceId);
-    notifyPaintHold(instanceId);
-  };
+  return paintHolds.hold(instanceId);
 }
 
 export function isTileSurfacePaintHeld(instanceId: string): boolean {
-  return paintHolds.has(instanceId);
+  return paintHolds.isHeld(instanceId);
 }
 
 export function subscribeTileSurfacePaintHold(
   instanceId: string,
   listener: () => void,
 ): () => void {
-  let listeners = paintHoldListeners.get(instanceId);
-  if (listeners === undefined) {
-    listeners = new Set();
-    paintHoldListeners.set(instanceId, listeners);
-  }
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-    if (
-      listeners.size === 0 &&
-      paintHoldListeners.get(instanceId) === listeners
-    ) {
-      paintHoldListeners.delete(instanceId);
-    }
-  };
+  return paintHolds.subscribe(instanceId, listener);
 }
 
 function reconcileAgainstMembership(): void {
@@ -403,7 +376,7 @@ export function resetTileSurfaceEnvironmentRegistryForTesting(): void {
   environments.clear();
   listenersByInstance.clear();
   paintHolds.clear();
-  paintHoldListeners.clear();
+  resetTileSurfaceLiveFramesForTesting();
   previousMembers = getTileSurfaceMembership();
 }
 

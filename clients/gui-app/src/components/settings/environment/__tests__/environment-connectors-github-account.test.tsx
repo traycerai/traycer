@@ -52,8 +52,8 @@ function AccountPress({ account }: { account: GithubConnectorAccount | null }) {
       >
         Press
       </button>
-      {connection.install ? (
-        <ConnectorReturnControls view={connection.install} />
+      {connection.attempt ? (
+        <ConnectorReturnControls view={connection.attempt} />
       ) : null}
     </>
   );

@@ -19,6 +19,7 @@ import type {
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
 import { declaredServer } from "./mcp-skills-test-support";
 import {
@@ -38,14 +39,12 @@ import {
   connectorKey,
   deliverConnectorReturn,
   dismissFailedReturn,
-  githubPersonKey,
   refreshConnectorReturns,
   restoreConnectorReturns,
   returnActions,
   ownedAttempts,
   retireSignedOutConnections,
   returnView,
-  type ConnectorPreview,
   type ConnectorPress,
   type ConnectorRuntime,
   type ReturnView,
@@ -128,6 +127,10 @@ interface HarnessOptions {
   readonly row: EnvironmentConnectorSummary;
   /** The rows the start's own service read finds, when they are not the offered one. */
   readonly admittedRows: readonly EnvironmentConnectorSummary[];
+  /** A status read, a cancel or a new launch link answers once this settles. */
+  readonly statusGate: Promise<void>;
+  readonly cancelGate: Promise<void>;
+  readonly relaunchGate: Promise<void>;
   /** Holds the reread a "Try again" refusal waits for. */
   readonly rereadGate: Promise<void>;
   readonly relaunchAnswer: { readonly status: number; readonly body: unknown };
@@ -443,12 +446,15 @@ const routeStatus: WireRoute = ({ path }, state) => {
     return Promise.reject(new Error("The transport did not answer."));
   if (failure === "unavailable")
     return { status: 503, text: JSON.stringify({ code: "server_error" }) };
-  return envelope(
-    { ...state, attemptId },
-    state.options.statusResults?.get(attemptId) ??
-      state.options.statusResult ?? { kind: "waiting" },
-    state.options.statusPhaseId ?? state.phaseId,
-  );
+  const read = () =>
+    envelope(
+      { ...state, attemptId },
+      state.options.statusResults?.get(attemptId) ??
+        state.options.statusResult ?? { kind: "waiting" },
+      state.options.statusPhaseId ?? state.phaseId,
+    );
+  const gate = state.options.statusGate;
+  return gate ? gate.then(read) : read();
 };
 
 async function previewAnswer(
@@ -490,18 +496,25 @@ const routeCancel: WireRoute = ({ path }, state) => {
   if (!path.endsWith(`/${state.attemptId}/cancel`)) return null;
   if (state.options.cancelFails)
     return { status: 503, text: JSON.stringify({ code: "server_error" }) };
-  return envelope(
-    state,
-    state.options.cancelResult ?? { kind: "cancelled" },
-    state.phaseId,
-  );
+  const answer = () =>
+    envelope(
+      state,
+      state.options.cancelResult ?? { kind: "cancelled" },
+      state.phaseId,
+    );
+  const gate = state.options.cancelGate;
+  return gate ? gate.then(answer) : answer();
 };
 
 const routeRelaunch: WireRoute = ({ path }, state) => {
   if (!path.endsWith(`/${state.attemptId}/relaunch`)) return null;
   state.phaseNumber += 1;
   state.phaseId = `44444444-4444-4444-8444-${String(state.phaseNumber).padStart(12, "0")}`;
-  const { relaunchAnswer } = state.options;
+  const { relaunchAnswer, relaunchGate } = state.options;
+  if (relaunchGate)
+    return relaunchGate.then(() =>
+      envelope(state, authorizeFor("slack"), state.phaseId),
+    );
   if (relaunchAnswer)
     return {
       status: relaunchAnswer.status,
@@ -853,7 +866,7 @@ describe("unified connector return broker", () => {
       await restoreConnectorReturns(test.runtime, test.press.cloud);
 
       expect(statusAttempts(test)).toEqual([ATTEMPT_ID, SECOND_ATTEMPT_ID]);
-      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID]);
+      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID, ATTEMPT_ID]);
       expect(returnView(key)?.state.kind).toBe("waiting");
       expect(
         deliverConnectorReturn({
@@ -867,7 +880,7 @@ describe("unified connector return broker", () => {
           busy: false,
         }),
       );
-      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID]);
+      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID, ATTEMPT_ID]);
       expect(
         test.requests.filter(({ path }) =>
           path.endsWith(`/${SECOND_ATTEMPT_ID}/redeem`),
@@ -891,7 +904,7 @@ describe("unified connector return broker", () => {
 
       await restoreConnectorReturns(test.runtime, test.press.cloud);
 
-      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID]);
+      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID, ATTEMPT_ID]);
       const waiting = returnView(key);
       expect(waiting?.state.kind).toBe("waiting");
 
@@ -910,7 +923,33 @@ describe("unified connector return broker", () => {
         state: { kind: "waiting" },
         line: null,
       });
-      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID]);
+      expect(ownedAttempts()).toEqual([SECOND_ATTEMPT_ID, ATTEMPT_ID]);
+    });
+
+    it("lets only the later attempt's Try again start one when both have ended", async () => {
+      const cancelled = { kind: "cancelled" };
+      const test = harness({
+        statusResults: new Map([
+          [ATTEMPT_ID, cancelled],
+          [SECOND_ATTEMPT_ID, cancelled],
+        ]),
+        otherAttemptIds: [SECOND_ATTEMPT_ID],
+      });
+      storeBoth(test);
+      await restoreConnectorReturns(test.runtime, test.press.cloud);
+      await settled(test);
+      expect(returnView(key)).toBeNull();
+
+      deliverConnectorReturn({ attemptId: ATTEMPT_ID, receipt: null });
+      // A new attempt takes the key at once, before it sends anything.
+      expect(returnView(key)).toBeNull();
+
+      deliverConnectorReturn({ attemptId: SECOND_ATTEMPT_ID, receipt: null });
+      await vi.waitFor(() =>
+        expect(returnView(key)?.state.kind).toBe("waiting"),
+      );
+      await settled(test);
+      expect(sentTo(test, "/start")).toHaveLength(1);
     });
 
     it("keeps an active earlier attempt as the one owner and never reads the later one", async () => {
@@ -1385,13 +1424,13 @@ describe("unified connector return broker", () => {
     const input = screen.getByLabelText("Return code");
     fireEvent.change(input, { target: { value: "ABCD-EFGH" } });
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "This code doesn't match this connection. Check the code in your browser.",
+      CONNECTOR_LIST_COPY.wrongCode,
     );
     fireEvent.change(input, { target: { value: "ABCD-EF" } });
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.change(input, { target: { value: "ABCD EFGH" } });
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "This code doesn't match this connection. Check the code in your browser.",
+      CONNECTOR_LIST_COPY.wrongCode,
     );
     expect(
       test.requests.filter(({ path }) => path.endsWith("/preview")),
@@ -2132,11 +2171,7 @@ describe("unified connector return broker", () => {
       await waitFor(() => expect(redemptions(test)).toHaveLength(1));
 
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await waitFor(() =>
-        expect(
-          screen.getByRole("button", { name: "Copy link" }),
-        ).toHaveProperty("disabled", false),
-      );
+      await screen.findByRole("button", { name: "Cancel again" });
       statusResults.set(first.attemptId, { ...toolsConnected, next });
       act(() => refreshConnectorReturns());
       await waitFor(() => expect(returnView(jiraKey)).toBeNull());
@@ -2303,7 +2338,7 @@ describe("unified connector return broker", () => {
         fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
         await waitFor(() =>
           expect(returnView(jiraKey)).toMatchObject({
-            state: { kind: "waiting" },
+            state: { kind: "cancel-retry" },
             busy: false,
           }),
         );
@@ -2569,22 +2604,38 @@ describe("unified connector return broker", () => {
     ).toHaveLength(1);
   });
 
-  it("restores the waiting controls when Cancel loses its response", async () => {
-    const test = harness({ cancelFails: true });
+  it("offers only Cancel again when Cancel loses its response, and cancels the same attempt", async () => {
+    const options = { cancelFails: true };
+    const test = harness(options);
     await beginConnector(test.press, test.runtime);
+    const record = [...test.store.records.values()].at(0);
+    if (record === undefined) throw new Error("attempt was not saved");
     render(<ReturnPanel catalogueId="slack" />);
+    const cancels = () =>
+      test.requests.filter(({ path }) => path.endsWith("/cancel"));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    // The status read restores the waiting controls once React has rendered them.
-    expect(await screen.findByRole("button", { name: "Cancel" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copy link" })).toHaveProperty(
-      "disabled",
-      false,
+    // The status read finds the attempt still open.
+    await screen.findByRole("button", { name: "Cancel again" });
+    expect(returnView(key)?.state).toEqual({ kind: "cancel-retry" });
+    expect(screen.getByRole("alert").textContent).toBe(
+      CONNECTOR_LIST_COPY.cancelFailed,
     );
+    expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(
       test.requests.filter(({ path }) => path.endsWith("/status")),
     ).toHaveLength(1);
     expect(test.store.records.size).toBe(1);
+
+    options.cancelFails = false;
+    fireEvent.click(screen.getByRole("button", { name: "Cancel again" }));
+    await vi.waitFor(() => expect(test.store.records.size).toBe(0));
+    expect(cancels().map(({ path }) => path.split("/").at(-2))).toEqual([
+      record.attemptId,
+      record.attemptId,
+    ]);
+    expect(cancels().at(1)?.body).toMatchObject({ verifier: record.verifier });
+    expect(returnView(key)).toBeNull();
     expect(
       test.requests.filter(({ path }) => path.endsWith("/start")),
     ).toHaveLength(1);
@@ -2785,7 +2836,6 @@ describe("GitHub through the unified return broker", () => {
   const OWN_ROW = githubRow([githubAccount(1, {})], false);
   const COMMITTED = githubAccount(2, { revision: 6 });
   const INSTALL_KEY = connectorKey(ENVIRONMENT_ID, "github", null);
-  const PERSON_KEY = githubPersonKey(ENVIRONMENT_ID);
   const GITHUB_CAPABILITIES = {
     version: 1,
     providers: ["github"],
@@ -2794,7 +2844,6 @@ describe("GitHub through the unified return broker", () => {
 
   function githubPress(
     test: Harness,
-    purpose: "install" | "person-link",
     connected: (choice: GithubChoice) => void,
   ): ConnectorPress {
     return {
@@ -2803,7 +2852,6 @@ describe("GitHub through the unified return broker", () => {
       target: {
         kind: "github",
         row: OWN_ROW,
-        purpose,
         account: null,
         connected,
       },
@@ -2823,57 +2871,51 @@ describe("GitHub through the unified return broker", () => {
       ({ method, path }) => method === "POST" && path.endsWith(suffix),
     );
 
-  it.each([
-    { purpose: "install", part: "events", key: INSTALL_KEY },
-    { purpose: "person-link", part: "person", key: PERSON_KEY },
-  ] as const)(
-    "prepares one $purpose attempt from the fresh row with the github-connect capability, and saves only its own fields",
-    async ({ purpose, part, key: ownerKey }) => {
-      const test = githubHarness({});
-      await beginConnector(githubPress(test, purpose, vi.fn()), test.runtime);
+  it("prepares one install attempt from the fresh row with the github-connect capability, and saves only its own fields", async () => {
+    const test = githubHarness({});
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
 
-      expect(
-        test.requests.map(
-          ({ method, path }) => `${method} ${path.split("/").at(-1)}`,
-        ),
-      ).toEqual([
-        "GET connector-services",
-        "GET capabilities",
-        "POST prepare",
-        "POST start",
-      ]);
-      for (const sent of [
-        test.requests[0],
-        ...posts(test, "/prepare"),
-        ...posts(test, "/start"),
-      ])
-        expect(sent.headers[GITHUB_CAPABILITY_HEADER.name] ?? "").toContain(
-          GITHUB_CAPABILITY_HEADER.value,
-        );
-      expect(posts(test, "/prepare")[0].body).toMatchObject({
-        purpose,
-        selection: githubSelection(OWN_ROW, part),
-      });
-      expect(test.writes).toEqual([`open:${LAUNCH_NONCE}`]);
-      const saved = [...test.store.records.values()].at(0);
-      expect(saved).toMatchObject({ provider: "github", phaseId: PHASE_ID });
-      expect(saved?.selection).toEqual(githubSelection(OWN_ROW, part));
-      expect(Object.keys(saved ?? {}).sort()).toEqual([
-        "attemptId",
-        "copies",
-        "environmentId",
-        "expiresAtMs",
-        "phaseId",
-        "provider",
-        "selection",
-        "verifier",
-      ]);
-      expect(returnView(ownerKey)?.state).toEqual({
-        kind: "waiting",
-        copied: false,
-      });
-    },
-  );
+    expect(
+      test.requests.map(
+        ({ method, path }) => `${method} ${path.split("/").at(-1)}`,
+      ),
+    ).toEqual([
+      "GET connector-services",
+      "GET capabilities",
+      "POST prepare",
+      "POST start",
+    ]);
+    for (const sent of [
+      test.requests[0],
+      ...posts(test, "/prepare"),
+      ...posts(test, "/start"),
+    ])
+      expect(sent.headers[GITHUB_CAPABILITY_HEADER.name] ?? "").toContain(
+        GITHUB_CAPABILITY_HEADER.value,
+      );
+    expect(posts(test, "/prepare")[0].body).toMatchObject({
+      purpose: "install",
+      selection: githubSelection(OWN_ROW),
+    });
+    expect(test.writes).toEqual([`open:${LAUNCH_NONCE}`]);
+    const saved = [...test.store.records.values()].at(0);
+    expect(saved).toMatchObject({ provider: "github", phaseId: PHASE_ID });
+    expect(saved?.selection).toEqual(githubSelection(OWN_ROW));
+    expect(Object.keys(saved ?? {}).sort()).toEqual([
+      "attemptId",
+      "copies",
+      "environmentId",
+      "expiresAtMs",
+      "phaseId",
+      "provider",
+      "selection",
+      "verifier",
+    ]);
+    expect(returnView(INSTALL_KEY)?.state).toEqual({
+      kind: "waiting",
+      copied: false,
+    });
+  });
 
   it.each([
     { title: "an unanswered start", options: { lostStart: true } },
@@ -2904,7 +2946,7 @@ describe("GitHub through the unified return broker", () => {
     "reads the attempt's status, cancels it, and never starts twice after $title",
     async ({ options }) => {
       const test = githubHarness(options);
-      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+      await beginConnector(githubPress(test, vi.fn()), test.runtime);
 
       await vi.waitFor(() => expect(posts(test, "/cancel")).toHaveLength(1));
       const steps = test.requests.map(
@@ -2961,7 +3003,7 @@ describe("GitHub through the unified return broker", () => {
     "sends no start, opens nothing and never prepares twice after $title",
     async ({ options }) => {
       const test = githubHarness(options);
-      await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+      await beginConnector(githubPress(test, vi.fn()), test.runtime);
 
       await vi.waitFor(() => expect(posts(test, "/prepare")).toHaveLength(1));
       act(() => {
@@ -2978,10 +3020,7 @@ describe("GitHub through the unified return broker", () => {
   it("starts nothing and opens nothing when the person cancels while the prepare is held", async () => {
     const gate = Promise.withResolvers<void>();
     const test = githubHarness({ prepareGate: gate.promise });
-    const started = beginConnector(
-      githubPress(test, "install", vi.fn()),
-      test.runtime,
-    );
+    const started = beginConnector(githubPress(test, vi.fn()), test.runtime);
     await vi.waitFor(() => expect(posts(test, "/prepare")).toHaveLength(1));
     const view = returnView(INSTALL_KEY);
     if (view === null) throw new Error("The press owns no view yet.");
@@ -2997,67 +3036,76 @@ describe("GitHub through the unified return broker", () => {
     await vi.waitFor(() => expect(test.store.records.size).toBe(0));
   });
 
-  it("restores a stored GitHub record under its own purpose with a status read and no start", async () => {
-    const PERSON_ATTEMPT_ID = "55555555-5555-4555-8555-555555555555";
-    const test = githubHarness({
-      statusResult: { kind: "waiting" },
-      otherAttemptIds: [PERSON_ATTEMPT_ID],
+  it("restores a stored GitHub record with a status read and no start", async () => {
+    const test = githubHarness({ statusResult: { kind: "waiting" } });
+    test.store.records.set(ATTEMPT_ID, {
+      environmentId: ENVIRONMENT_ID,
+      provider: "github",
+      attemptId: ATTEMPT_ID,
+      verifier: "A".repeat(43),
+      selection: githubSelection(OWN_ROW),
+      phaseId: PHASE_ID,
+      expiresAtMs: expiry(),
+      copies: 0,
     });
-    for (const [attemptId, part] of [
-      [ATTEMPT_ID, "events"],
-      [PERSON_ATTEMPT_ID, "person"],
-    ] as const) {
-      test.store.records.set(attemptId, {
-        environmentId: ENVIRONMENT_ID,
-        provider: "github",
-        attemptId,
-        verifier: "A".repeat(43),
-        selection: githubSelection(OWN_ROW, part),
-        phaseId: PHASE_ID,
-        expiresAtMs: expiry(),
-        copies: 0,
-      });
-    }
 
     await restoreConnectorReturns(test.runtime, test.press.cloud);
 
     expect(
       test.requests.filter(({ path }) => /\/(prepare|start)$/u.test(path)),
     ).toEqual([]);
-    // Each stored attempt is read back once, by its own id.
     expect(
       test.requests
         .filter(({ path }) => path.endsWith("/status"))
-        .map(({ path }) => path.split("/").at(-2))
-        .sort(),
-    ).toEqual([ATTEMPT_ID, PERSON_ATTEMPT_ID].sort());
+        .map(({ path }) => path.split("/").at(-2)),
+    ).toEqual([ATTEMPT_ID]);
     expect(returnView(INSTALL_KEY)?.state.kind).toBe("waiting");
-    expect(returnView(PERSON_KEY)?.state.kind).toBe("waiting");
   });
 
-  it("keeps an install's wait while a person link starts under its own owner", async () => {
-    const test = githubHarness({});
-    await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
-    const installAttempt = ownedAttempts();
+  it("finishes an older app's saved own-account attempt apart from GitHub's row, which stays free for a Connect", async () => {
+    const test = githubHarness({
+      statusResult: { kind: "waiting" },
+      redeemResult: GITHUB_LINKED_RESULT,
+      otherAttemptIds: [ATTEMPT_ID],
+    });
+    test.store.records.set(ATTEMPT_ID, {
+      environmentId: ENVIRONMENT_ID,
+      provider: "github",
+      attemptId: ATTEMPT_ID,
+      verifier: "A".repeat(43),
+      selection: { ...githubSelection(OWN_ROW), part: "person" },
+      phaseId: PHASE_ID,
+      expiresAtMs: expiry(),
+      copies: 0,
+    });
 
-    await beginConnector(
-      githubPress(test, "person-link", vi.fn()),
-      test.runtime,
+    await restoreConnectorReturns(test.runtime, test.press.cloud);
+    expect(ownedAttempts()).toEqual([ATTEMPT_ID]);
+    expect(returnView(INSTALL_KEY)).toBeNull();
+
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
+    expect(posts(test, "/start")).toHaveLength(1);
+    expect(returnView(INSTALL_KEY)?.state.kind).toBe("waiting");
+    const writesBefore = test.writes.length;
+
+    expect(
+      deliverConnectorReturn({
+        attemptId: ATTEMPT_ID,
+        receipt: "E".repeat(43),
+      }),
+    ).toBe(true);
+    await vi.waitFor(() =>
+      expect(test.store.records.has(ATTEMPT_ID)).toBe(false),
     );
 
-    expect(ownedAttempts()).toHaveLength(2);
-    expect(ownedAttempts()).toEqual(expect.arrayContaining(installAttempt));
-    expect(returnView(INSTALL_KEY)?.state).toEqual({
-      kind: "waiting",
-      copied: false,
-    });
-    expect(returnView(PERSON_KEY)?.state).toEqual({
-      kind: "waiting",
-      copied: false,
-    });
-    expect(
-      posts(test, "/prepare").map(({ body }) => bodyField(body, "purpose")),
-    ).toEqual(["install", "person-link"]);
+    expect(posts(test, "/redeem")).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect(test.writes.slice(writesBefore)).toEqual([
+        "refresh:true",
+        "grants",
+      ]),
+    );
+    expect(returnView(INSTALL_KEY)?.state.kind).toBe("waiting");
   });
 
   it("accepts a connected result once, only when the read after it holds the link, then refreshes bot reads and sandbox grants", async () => {
@@ -3070,7 +3118,7 @@ describe("GitHub through the unified return broker", () => {
       ),
     });
 
-    await beginConnector(githubPress(test, "install", connected), test.runtime);
+    await beginConnector(githubPress(test, connected), test.runtime);
 
     expect(connected).toHaveBeenCalledTimes(1);
     expect(connected).toHaveBeenCalledWith({
@@ -3093,7 +3141,7 @@ describe("GitHub through the unified return broker", () => {
       readbackRow: githubRow([githubAccount(1, {})], false),
     });
 
-    await beginConnector(githubPress(test, "install", connected), test.runtime);
+    await beginConnector(githubPress(test, connected), test.runtime);
 
     expect(connected).not.toHaveBeenCalled();
     expect(test.writes).not.toContain("refresh:true");
@@ -3102,42 +3150,21 @@ describe("GitHub through the unified return broker", () => {
     );
   });
 
-  it.each([
-    {
-      title: "a connected result",
-      purpose: "person-link",
-      result: githubConnectedResult(COMMITTED),
-    },
-    {
-      title: "an awaiting result",
-      purpose: "person-link",
-      result: GITHUB_AWAITING_RESULT,
-    },
-    {
-      title: "a linked result",
-      purpose: "install",
-      result: GITHUB_LINKED_RESULT,
-    },
-  ] as const)(
-    "refuses $title for a $purpose attempt",
-    async ({ purpose, result }) => {
-      const connected = vi.fn();
-      const test = githubHarness({ startResult: result });
+  it("refuses a linked result for an install attempt", async () => {
+    const connected = vi.fn();
+    const test = githubHarness({ startResult: GITHUB_LINKED_RESULT });
 
-      await beginConnector(githubPress(test, purpose, connected), test.runtime);
+    await beginConnector(githubPress(test, connected), test.runtime);
 
-      expect(connected).not.toHaveBeenCalled();
-      expect(
-        returnView(purpose === "install" ? INSTALL_KEY : PERSON_KEY)?.line,
-      ).toBe("Couldn't connect");
-    },
-  );
+    expect(connected).not.toHaveBeenCalled();
+    expect(returnView(INSTALL_KEY)?.line).toBe("Couldn't connect");
+  });
 
   it("records a request awaiting approval without connecting it", async () => {
     const connected = vi.fn();
     const test = githubHarness({ startResult: GITHUB_AWAITING_RESULT });
 
-    await beginConnector(githubPress(test, "install", connected), test.runtime);
+    await beginConnector(githubPress(test, connected), test.runtime);
 
     expect(connected).not.toHaveBeenCalled();
     expect(test.writes).toContain("refresh:false");
@@ -3150,7 +3177,7 @@ describe("GitHub through the unified return broker", () => {
     const test = githubHarness({
       redeemResult: githubChooseResult(candidates, false),
     });
-    await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
     const attemptId = ownedAttempts().at(0) ?? "";
     expect(deliverConnectorReturn({ attemptId, receipt: "E".repeat(43) })).toBe(
       true,
@@ -3184,7 +3211,7 @@ describe("GitHub through the unified return broker", () => {
     const test = githubHarness({
       statusResult: githubChooseResult([candidate], false),
     });
-    await claimUndecided(test, githubPress(test, "install", vi.fn()), "github");
+    await claimUndecided(test, githubPress(test, vi.fn()), "github");
 
     await advance(3_000);
 
@@ -3200,7 +3227,7 @@ describe("GitHub through the unified return broker", () => {
         code: "connector_app_update_required",
       },
     });
-    await beginConnector(githubPress(test, "install", vi.fn()), test.runtime);
+    await beginConnector(githubPress(test, vi.fn()), test.runtime);
     const attemptId = ownedAttempts().at(0) ?? "";
 
     expect(deliverConnectorReturn({ attemptId, receipt: "E".repeat(43) })).toBe(
@@ -3221,185 +3248,62 @@ describe("GitHub through the unified return broker", () => {
     expect(test.store.records.size).toBe(0);
   });
 
-  describe("the relink offer on a failed install view", () => {
+  describe("a refused GitHub install claim", () => {
     const MISMATCH = {
       kind: "refused",
       code: "github_identity_mismatch",
       reason: null,
     } as const;
-    const RECEIPT = "E".repeat(43);
-    const GENERIC_LINE = "Couldn't connect";
 
-    /** A press that hands the test the exact view `fail()` publishes. */
-    interface FailingPress {
-      readonly press: ConnectorPress;
-      readonly failed: Promise<ReturnView>;
-    }
-
-    function failingPress(
-      test: Harness,
-      purpose: "install" | "person-link",
-    ): FailingPress {
+    /** Presses, and hands the test the exact view the failure publishes. */
+    async function failingPress(test: Harness) {
       const { promise, resolve } = Promise.withResolvers<ReturnView>();
-      return {
-        press: {
-          ...githubPress(test, purpose, vi.fn()),
+      await beginConnector(
+        {
+          ...githubPress(test, vi.fn()),
           refused: (_code, _serverId, failed) => {
             if (failed !== null) resolve(failed);
           },
         },
-        failed: promise,
-      };
+        test.runtime,
+      );
+      return { failed: promise };
     }
 
     /** Hands the browser's receipt to the one attempt the press owns. */
     function claim() {
       const attemptId = ownedAttempts().at(0) ?? "";
-      expect(deliverConnectorReturn({ attemptId, receipt: RECEIPT })).toBe(
-        true,
-      );
-    }
-
-    it("offers it after a claim refused as an identity mismatch without a linked login, and starts nothing else", async () => {
-      const test = githubHarness({ redeemResult: MISMATCH });
-      const press = failingPress(test, "install");
-      await beginConnector(press.press, test.runtime);
-
-      claim();
-
-      const view = await press.failed;
-      expect(view.relink).toBe(true);
-      expect(view.line).toBe(GENERIC_LINE);
-      expect(posts(test, "/prepare")).toHaveLength(1);
-      expect(posts(test, "/start")).toHaveLength(1);
-    });
-
-    /** A way the same mismatch reaches the view, and what the test does to get it there. */
-    interface MismatchAnswer {
-      readonly source: string;
-      readonly options: Partial<HarnessOptions>;
-      readonly reach: () => void;
-    }
-
-    const ANSWERS: readonly MismatchAnswer[] = [
-      {
-        source: "a start",
-        options: { startResult: MISMATCH },
-        reach: (): void => undefined,
-      },
-      {
-        source: "a status read",
-        options: { statusResult: MISMATCH },
-        reach: (): void => {
-          act(() => {
-            refreshConnectorReturns();
-          });
-        },
-      },
-      {
-        source: "a cancel",
-        options: { cancelResult: MISMATCH },
-        reach: (): void => {
-          const view = returnView(INSTALL_KEY);
-          if (view === null) throw new Error("The press owns no view.");
-          act(() => {
-            returnActions(view).cancel();
-          });
-        },
-      },
-    ];
-
-    it.each(ANSWERS)(
-      "does not offer it when $source answers the same mismatch",
-      async ({ options, reach }) => {
-        const test = githubHarness(options);
-        const press = failingPress(test, "install");
-        await beginConnector(press.press, test.runtime);
-
-        reach();
-
-        const view = await press.failed;
-        expect(view.line).toBe(GENERIC_LINE);
-        expect(view.relink).toBe(false);
-      },
-    );
-
-    it("does not offer it when a manual-code preview answers the mismatch, though the wire carries the linked login, and does when redeem answers it", async () => {
-      const test = githubHarness({
-        previewResult: { ...MISMATCH, linkedLogin: "octo-1" },
-        redeemResult: MISMATCH,
-      });
-      const previewed = failingPress(test, "install");
-      await beginConnector(previewed.press, test.runtime);
-      const waiting = returnView(INSTALL_KEY);
-      if (waiting === null) throw new Error("The press owns no view.");
-      const report = vi.fn<(result: ConnectorPreview) => void>();
-
       expect(
-        returnActions(waiting).preview("ABCDEFGH", () => true, report),
-      ).not.toBeNull();
+        deliverConnectorReturn({ attemptId, receipt: "E".repeat(43) }),
+      ).toBe(true);
+    }
 
-      const refused = await previewed.failed;
-      expect(posts(test, "/preview")).toHaveLength(1);
-      expect(report).not.toHaveBeenCalled();
-      expect(refused.line).toBe(GENERIC_LINE);
-      expect(refused.relink).toBe(false);
-      dismissFailedReturn(refused);
-
-      const claimed = failingPress(test, "install");
-      await beginConnector(claimed.press, test.runtime);
-      claim();
-
-      expect((await claimed.failed).relink).toBe(true);
-    });
-
-    it("does not offer it for a person link refused the same way", async () => {
-      const test = githubHarness({ redeemResult: MISMATCH });
-      const press = failingPress(test, "person-link");
-      await beginConnector(press.press, test.runtime);
-
-      claim();
-
-      const view = await press.failed;
-      expect(view.line).toBe(GENERIC_LINE);
-      expect(view.relink).toBe(false);
-    });
-
-    it("does not offer it when the refusal names the linked login", async () => {
-      const test = githubHarness({
-        redeemResult: { ...MISMATCH, linkedLogin: "octo-1" },
-      });
-      const press = failingPress(test, "install");
-      await beginConnector(press.press, test.runtime);
-
-      claim();
-
-      const view = await press.failed;
-      expect(view.line).toBe(
-        "You're signed in to GitHub as a different user. Sign in as octo-1 and press Connect again.",
-      );
-      expect(view.relink).toBe(false);
-    });
-
-    it("does not offer it for another refusal code or for the mismatch code on a failed prepare", async () => {
-      const owner = githubHarness({
-        redeemResult: {
+    it.each([
+      {
+        title: "names the linked login when the refusal carries it",
+        result: { ...MISMATCH, linkedLogin: "octo-1" },
+        line: "You're signed in to GitHub as a different user. Sign in as octo-1 and press Connect again.",
+      },
+      {
+        title: "says an owner is required",
+        result: {
           kind: "refused",
           code: "github_owner_required",
           reason: null,
-        },
-      });
-      const ownerPress = failingPress(owner, "install");
-      await beginConnector(ownerPress.press, owner.runtime);
-      claim();
-      const ownerView = await ownerPress.failed;
-      expect(ownerView.line).toBe(
-        "Only an owner of this account on GitHub can connect it here.",
-      );
-      expect(ownerView.relink).toBe(false);
-      dismissFailedReturn(ownerView);
+        } as const,
+        line: "Only an owner of this account on GitHub can connect it here.",
+      },
+    ])("$title", async ({ result, line }) => {
+      const test = githubHarness({ redeemResult: result });
+      const press = await failingPress(test);
 
-      const prepare = githubHarness({
+      claim();
+
+      expect((await press.failed).line).toBe(line);
+    });
+
+    it("starts nothing when the prepare is refused with the mismatch code", async () => {
+      const test = githubHarness({
         prepareAnswer: {
           status: 409,
           body: {
@@ -3409,36 +3313,11 @@ describe("GitHub through the unified return broker", () => {
           },
         },
       });
-      const preparePress = failingPress(prepare, "install");
-      await beginConnector(preparePress.press, prepare.runtime);
-      const prepareView = await preparePress.failed;
-      expect(posts(prepare, "/start")).toEqual([]);
-      expect(prepareView.line).toBe(GENERIC_LINE);
-      expect(prepareView.relink).toBe(false);
-    });
 
-    it("starts a new press without it, and drops it with the view when it is dismissed", async () => {
-      const test = githubHarness({ redeemResult: MISMATCH });
-      const first = failingPress(test, "install");
-      await beginConnector(first.press, test.runtime);
-      claim();
-      expect((await first.failed).relink).toBe(true);
-      const second = failingPress(test, "install");
+      const press = await failingPress(test);
 
-      await beginConnector(second.press, test.runtime);
-
-      expect(posts(test, "/prepare")).toHaveLength(2);
-      expect(returnView(INSTALL_KEY)).toMatchObject({
-        state: { kind: "waiting", copied: false },
-        relink: false,
-      });
-      claim();
-      const again = await second.failed;
-      expect(again.relink).toBe(true);
-
-      dismissFailedReturn(again);
-
-      expect(returnView(INSTALL_KEY)).toBeNull();
+      expect((await press.failed).line).toBe("Couldn't connect");
+      expect(posts(test, "/start")).toEqual([]);
     });
   });
 
@@ -3675,12 +3554,13 @@ describe("the reread before a Try again line", () => {
       const attemptId = test.requests
         .map(({ body }) => bodyField(body, "attemptId"))
         .find((id) => id !== null);
+      // The window knows the ended attempt, and its late return does nothing.
       expect(
         deliverConnectorReturn({
           attemptId: attemptId ?? "",
           receipt: "R".repeat(43),
         }),
-      ).toBe(false);
+      ).toBe(true);
       await beginConnector(press, test.runtime);
       expect(returnView(key)).toBe(rereading);
       expect(refused).not.toHaveBeenCalled();
@@ -3756,5 +3636,583 @@ describe("the reread before a Try again line", () => {
     expect(test.writes.filter((write) => write.startsWith("open:"))).toEqual(
       [],
     );
+  });
+});
+
+const sentTo = (test: Harness, suffix: string) =>
+  test.requests.filter(({ path }) => path.endsWith(suffix));
+
+/** The attempt the last prepare named, which is the one now under way. */
+function preparedAttempt(test: Harness): string {
+  const id = bodyField(sentTo(test, "/prepare").at(-1)?.body, "attemptId");
+  if (id === null) throw new Error("Nothing was prepared.");
+  return id;
+}
+
+async function settled(test: Harness): Promise<void> {
+  await vi.waitFor(() => expect(test.runtime.client.isMutating()).toBe(0));
+}
+
+const DENIED = {
+  kind: "refused",
+  code: "connector_access_denied",
+  reason: null,
+};
+
+// Any web page can open the link this comes from.
+describe("the return page's Try again", () => {
+  const tryAgain = (attemptId: string) =>
+    deliverConnectorReturn({ attemptId, receipt: null });
+
+  function retryable() {
+    const options: {
+      statusResult: unknown;
+      otherAttemptIds: readonly string[];
+    } = { statusResult: { kind: "waiting" }, otherAttemptIds: [] };
+    const test = harness(options);
+    /** The server ends the open attempt, and a read finds that out. */
+    const end = async () => {
+      options.statusResult = DENIED;
+      refreshConnectorReturns();
+      await vi.waitFor(() =>
+        expect(returnView(key)?.state.kind).toBe("failed"),
+      );
+      await settled(test);
+      options.statusResult = { kind: "waiting" };
+    };
+    const startedAgain = async (prepares: number) => {
+      await vi.waitFor(() =>
+        expect(returnView(key)?.state.kind).toBe("waiting"),
+      );
+      await settled(test);
+      expect(sentTo(test, "/prepare")).toHaveLength(prepares);
+      expect(sentTo(test, "/start")).toHaveLength(prepares);
+    };
+    return { test, options, end, startedAgain };
+  }
+
+  async function ended() {
+    const fixture = retryable();
+    await beginConnector(fixture.test.press, fixture.test.runtime);
+    const attemptId = preparedAttempt(fixture.test);
+    await fixture.end();
+    return { ...fixture, attemptId };
+  }
+
+  it("starts nothing for an attempt this window never started", async () => {
+    const { test } = await ended();
+    const sent = test.requests.length;
+
+    expect(tryAgain("99999999-9999-4999-8999-999999999999")).toBe(false);
+    await settled(test);
+    expect(test.requests).toHaveLength(sent);
+    expect(returnView(key)?.state.kind).toBe("failed");
+  });
+
+  it("starts the same connector again once, even after that attempt ends too", async () => {
+    const { test, attemptId, end, startedAgain } = await ended();
+
+    expect(tryAgain(attemptId)).toBe(true);
+    await startedAgain(2);
+    const second = preparedAttempt(test);
+    expect(second).not.toBe(attemptId);
+    expect(sentTo(test, "/prepare").at(-1)?.body).toMatchObject({
+      selection: { catalogueId: "slack" },
+    });
+
+    await end();
+    const sent = test.requests.length;
+    expect(tryAgain(attemptId)).toBe(true);
+    await settled(test);
+    expect(test.requests).toHaveLength(sent);
+    expect(returnView(key)?.state.kind).toBe("failed");
+
+    // The second attempt's own page still has its one try.
+    expect(tryAgain(second)).toBe(true);
+    await startedAgain(3);
+  });
+
+  it("is used up by any later attempt for the connector", async () => {
+    const { test, attemptId, end } = await ended();
+    await beginConnector(test.press, test.runtime);
+    await end();
+    const sent = test.requests.length;
+
+    expect(tryAgain(attemptId)).toBe(true);
+    await settled(test);
+    expect(test.requests).toHaveLength(sent);
+  });
+
+  it("still works after the failed row is dismissed", async () => {
+    const { attemptId, startedAgain } = await ended();
+    const view = returnView(key);
+    if (view === null) throw new Error("The attempt is gone.");
+    dismissFailedReturn(view);
+    expect(returnView(key)).toBeNull();
+
+    expect(tryAgain(attemptId)).toBe(true);
+    await startedAgain(2);
+  });
+
+  it("starts nothing for a connector connected since", async () => {
+    const options: { startResult: unknown; readbackRow?: typeof row } = {
+      startResult: DENIED,
+    };
+    const test = harness(options);
+    await beginConnector(test.press, test.runtime);
+    const attemptId = preparedAttempt(test);
+    options.readbackRow = installRow("77777777-7777-4777-8777-777777777777", 3);
+    const written = test.writes.length;
+
+    expect(tryAgain(attemptId)).toBe(true);
+    await settled(test);
+    expect(sentTo(test, "/prepare")).toHaveLength(1);
+    expect(sentTo(test, "/start")).toHaveLength(1);
+    expect(returnView(key)).toBeNull();
+    // The list reads the connector again, so its row says it is connected.
+    expect(test.writes.slice(written)).toEqual(["refresh:true"]);
+  });
+
+  it("starts nothing for a receipt of an ended attempt", async () => {
+    const { test, attemptId } = await ended();
+    const sent = test.requests.length;
+
+    expect(deliverConnectorReturn({ attemptId, receipt: "A".repeat(43) })).toBe(
+      true,
+    );
+    await settled(test);
+    expect(test.requests).toHaveLength(sent);
+  });
+
+  it("starts nothing once the sign-in that started the attempt ends", async () => {
+    const { test, attemptId } = await ended();
+    const sent = test.requests.length;
+    test.live.value = false;
+
+    expect(tryAgain(attemptId)).toBe(false);
+    retireSignedOutConnections();
+    expect(ownedAttempts()).toEqual([]);
+    test.live.value = true;
+    expect(tryAgain(attemptId)).toBe(false);
+    await settled(test);
+    expect(test.requests).toHaveLength(sent);
+  });
+
+  it("forgets an ended attempt a day after its deadline", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const test = harness({ startResult: DENIED, expiresAtMs: 60_000 });
+    await beginConnector(test.press, test.runtime);
+    const attemptId = preparedAttempt(test);
+    expect(returnView(key)?.state.kind).toBe("failed");
+    const sent = test.requests.length;
+
+    await advance(86_400_000 + 59_000);
+    expect(ownedAttempts()).toEqual([attemptId]);
+    await advance(2_000);
+    expect(ownedAttempts()).toEqual([]);
+    expect(tryAgain(attemptId)).toBe(false);
+    await advance(0);
+    expect(test.requests).toHaveLength(sent);
+  });
+
+  it("reads an open attempt first and leaves it alone while the server has it", async () => {
+    const { test, end } = retryable();
+    await beginConnector(test.press, test.runtime);
+    const attemptId = preparedAttempt(test);
+    const sent = test.requests.length;
+
+    expect(tryAgain(attemptId)).toBe(true);
+    await vi.waitFor(() => expect(sentTo(test, "/status")).toHaveLength(1));
+    await settled(test);
+    expect(test.requests).toHaveLength(sent + 1);
+    expect(returnView(key)?.state.kind).toBe("waiting");
+
+    // The press is spent: an end found later starts nothing by itself.
+    await end();
+    expect(sentTo(test, "/prepare")).toHaveLength(1);
+  });
+
+  it.each([{ kind: "cancelled" }, DENIED])(
+    "starts an open attempt again once the server says it ended: $kind",
+    async (result) => {
+      const { test, options, startedAgain } = retryable();
+      await beginConnector(test.press, test.runtime);
+      const attemptId = preparedAttempt(test);
+      const sent = test.requests.length;
+      options.statusResult = result;
+
+      expect(tryAgain(attemptId)).toBe(true);
+      await startedAgain(2);
+      expect(test.requests.at(sent)?.path).toMatch(
+        new RegExp(`/${attemptId}/status$`),
+      );
+      expect(preparedAttempt(test)).not.toBe(attemptId);
+      expect(sentTo(test, "/cancel")).toEqual([]);
+    },
+  );
+
+  it("starts nothing while another attempt for the connector is open", async () => {
+    const earlier = "66666666-6666-4666-8666-666666666666";
+    const test = harness({
+      statusResults: new Map([[earlier, DENIED]]),
+      otherAttemptIds: [earlier],
+    });
+    for (const attemptId of [earlier, ATTEMPT_ID])
+      test.store.records.set(attemptId, slackRecord(attemptId, expiry()));
+    await restoreConnectorReturns(test.runtime, test.press.cloud);
+    await settled(test);
+    const waiting = returnView(key);
+    expect(waiting?.state.kind).toBe("waiting");
+    const sent = test.requests.length;
+
+    expect(tryAgain(earlier)).toBe(true);
+    await settled(test);
+    expect(test.requests).toHaveLength(sent);
+    expect(returnView(key)).toBe(waiting);
+  });
+});
+
+describe("Open again and Copy link", () => {
+  function viewNow(): ReturnView {
+    const view = returnView(key);
+    if (view === null) throw new Error("The attempt is gone.");
+    return view;
+  }
+
+  const press = {
+    copy: () => returnActions(viewNow()).submit({ kind: "copy" }),
+    open: () => returnActions(viewNow()).openAgain(),
+  };
+
+  it("gets a new link for the same attempt, five times between the two", async () => {
+    const test = harness({});
+    await beginConnector(test.press, test.runtime);
+    const attemptId = preparedAttempt(test);
+
+    const presses = ["open", "copy", "open", "copy", "open"] as const;
+    for (const [index, kind] of presses.entries()) {
+      press[kind]();
+      await settled(test);
+      expect(sentTo(test, "/relaunch")).toHaveLength(index + 1);
+    }
+    expect(
+      test.writes.filter((write) => write.startsWith("open:")),
+    ).toHaveLength(4);
+    expect(
+      test.writes.filter((write) => write.startsWith("copy:")),
+    ).toHaveLength(2);
+    expect(viewNow().copyLimit).toBe(true);
+    press.open();
+    press.copy();
+    await settled(test);
+
+    expect(
+      sentTo(test, "/relaunch").map(({ path }) => path.split("/").at(-2)),
+    ).toEqual(presses.map(() => attemptId));
+    expect(sentTo(test, "/prepare")).toHaveLength(1);
+    expect(sentTo(test, "/start")).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      kind: "open",
+      code: "connector_return_limited",
+      line: "Connecting is temporarily unavailable. Try again in a few minutes.",
+    },
+    {
+      kind: "copy",
+      code: "revision_conflict",
+      line: "Finish connecting in the browser where you started.",
+    },
+    {
+      kind: "open",
+      code: "revision_conflict",
+      line: "Finish connecting in the browser where you started.",
+    },
+  ] as const)(
+    "leaves the attempt waiting when $kind is refused with $code",
+    async ({ kind, code, line }) => {
+      const test = harness({
+        relaunchAnswer: {
+          status: 409,
+          body: { statusCode: 409, error: "refused", code },
+        },
+      });
+      await beginConnector(test.press, test.runtime);
+
+      press[kind]();
+      await settled(test);
+
+      expect(viewNow()).toMatchObject({
+        state: { kind: "waiting" },
+        busy: false,
+        line,
+      });
+      expect(sentTo(test, "/cancel")).toEqual([]);
+      expect(test.store.records.size).toBe(1);
+    },
+  );
+
+  it("says the browser didn't open until a later open does", async () => {
+    const test = harness({});
+    let opens = false;
+    const runtime: ConnectorRuntime = {
+      ...test.runtime,
+      openLaunch: () =>
+        opens ? Promise.resolve(true) : Promise.reject(new Error("no browser")),
+    };
+    await beginConnector(test.press, runtime);
+    expect(viewNow()).toMatchObject({
+      state: { kind: "waiting" },
+      browserFailed: true,
+    });
+
+    opens = true;
+    press.open();
+    await settled(test);
+    expect(viewNow()).toMatchObject({
+      state: { kind: "waiting" },
+      browserFailed: false,
+    });
+    expect(sentTo(test, "/prepare")).toHaveLength(1);
+  });
+});
+
+/** A promise a test settles when it wants the held answer to arrive. */
+function held() {
+  return Promise.withResolvers<void>();
+}
+
+/** A started Slack attempt over a wire whose answers the test can still change. */
+async function startedSlack(options: Partial<HarnessOptions>) {
+  const wire: { -readonly [K in keyof HarnessOptions]?: HarnessOptions[K] } = {
+    ...options,
+  };
+  const test = harness(wire);
+  await beginConnector(test.press, test.runtime);
+  const attemptId = preparedAttempt(test);
+  const view = () => {
+    const current = returnView(key);
+    if (current === null) throw new Error("The attempt is gone.");
+    return current;
+  };
+  /** Waits for the one new attempt, and for nothing more to follow it. */
+  const startedOnce = async () => {
+    await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(2));
+    await settled(test);
+    expect(sentTo(test, "/prepare")).toHaveLength(2);
+    expect(preparedAttempt(test)).not.toBe(attemptId);
+  };
+  return { test, wire, attemptId, view, startedOnce };
+}
+
+describe("Not an admin? and Start again", () => {
+  it("cancels this attempt and starts exactly one new one", async () => {
+    const { test, view, startedOnce } = await startedSlack({});
+
+    returnActions(view()).restart();
+    await startedOnce();
+
+    expect(sentTo(test, "/cancel")).toHaveLength(1);
+    expect(view().state.kind).toBe("waiting");
+  });
+
+  it("starts one new attempt though a status read was on its way", async () => {
+    const read = held();
+    const cancel = held();
+    const { test, view, startedOnce } = await startedSlack({
+      statusGate: read.promise,
+      cancelGate: cancel.promise,
+    });
+    refreshConnectorReturns();
+    await vi.waitFor(() => expect(sentTo(test, "/status")).toHaveLength(1));
+
+    returnActions(view()).restart();
+    await vi.waitFor(() => expect(sentTo(test, "/cancel")).toHaveLength(1));
+    read.resolve();
+    // The app has taken the read's answer in: only the cancel is still out.
+    await vi.waitFor(() => expect(test.runtime.client.isMutating()).toBe(1));
+    cancel.resolve();
+    await startedOnce();
+
+    expect(sentTo(test, "/cancel")).toHaveLength(1);
+  });
+});
+
+describe("a Try again that arrives while the app can't act on it", () => {
+  const tryAgain = (attemptId: string) =>
+    deliverConnectorReturn({ attemptId, receipt: null });
+
+  it("waits for a Copy link on its way, then reads and starts once", async () => {
+    const link = held();
+    const { test, wire, attemptId, view, startedOnce } = await startedSlack({
+      relaunchGate: link.promise,
+    });
+    returnActions(view()).submit({ kind: "copy" });
+    await vi.waitFor(() => expect(sentTo(test, "/relaunch")).toHaveLength(1));
+
+    expect(tryAgain(attemptId)).toBe(true);
+    expect(sentTo(test, "/status")).toEqual([]);
+    wire.statusResult = DENIED;
+    link.resolve();
+    await startedOnce();
+  });
+
+  it("waits for a typed code being checked, then reads and starts once", async () => {
+    const checking = held();
+    const { test, wire, attemptId, view, startedOnce } = await startedSlack({
+      previewGate: checking.promise,
+    });
+    returnActions(view()).preview(
+      "ABCDEFGH",
+      () => true,
+      () => undefined,
+    );
+    await vi.waitFor(() => expect(sentTo(test, "/preview")).toHaveLength(1));
+
+    expect(tryAgain(attemptId)).toBe(true);
+    wire.statusResult = DENIED;
+    checking.resolve();
+    await startedOnce();
+  });
+
+  it.each(["the automatic read", "Refresh"])(
+    "holds over a lost status read until %s says it ended",
+    async (by) => {
+      vi.useFakeTimers({ now: 0 });
+      const { test, attemptId, view } = await startedSlack({
+        statusFailures: ["lost"],
+        statusResult: DENIED,
+      });
+
+      expect(tryAgain(attemptId)).toBe(true);
+      await advance(0);
+      expect(view().state.kind).toBe("pending");
+      expect(sentTo(test, "/prepare")).toHaveLength(1);
+
+      if (by === "Refresh") {
+        returnActions(view()).refresh();
+        await advance(0);
+      } else {
+        await advance(3_000);
+      }
+      await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(2));
+      expect(sentTo(test, "/status")).toHaveLength(2);
+      expect(sentTo(test, "/prepare")).toHaveLength(2);
+    },
+  );
+
+  it("holds over a read that finds the claim undecided, and starts once when it ended", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { test, wire, attemptId, view } = await startedSlack({
+      statusResult: { kind: "pending" },
+    });
+
+    expect(tryAgain(attemptId)).toBe(true);
+    await advance(0);
+    expect(view().state.kind).toBe("pending");
+    expect(sentTo(test, "/prepare")).toHaveLength(1);
+
+    wire.statusResult = { kind: "cancelled" };
+    await advance(3_000);
+    await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(2));
+    expect(sentTo(test, "/prepare")).toHaveLength(2);
+  });
+
+  it("starts once after the reread that follows a changed connector", async () => {
+    const reread = held();
+    const { test, wire, attemptId, view, startedOnce } = await startedSlack({
+      rereadGate: reread.promise,
+    });
+    wire.statusResult = {
+      kind: "refused",
+      code: "revision_conflict",
+      reason: null,
+    };
+    refreshConnectorReturns();
+    await vi.waitFor(() => expect(view().state.kind).toBe("rereading"));
+
+    expect(tryAgain(attemptId)).toBe(true);
+    expect(sentTo(test, "/prepare")).toHaveLength(1);
+    wire.statusResult = { kind: "waiting" };
+    reread.resolve();
+    await startedOnce();
+  });
+
+  it("is dropped by Cancel", async () => {
+    const link = held();
+    const { test, attemptId, view } = await startedSlack({
+      relaunchGate: link.promise,
+    });
+    returnActions(view()).submit({ kind: "copy" });
+    await vi.waitFor(() => expect(sentTo(test, "/relaunch")).toHaveLength(1));
+    expect(tryAgain(attemptId)).toBe(true);
+
+    returnActions(view()).cancel();
+    link.resolve();
+    await vi.waitFor(() => expect(returnView(key)).toBeNull());
+    await settled(test);
+
+    expect(sentTo(test, "/cancel")).toHaveLength(1);
+    expect(sentTo(test, "/prepare")).toHaveLength(1);
+  });
+});
+
+describe("Try again after the app restarted", () => {
+  const BOTS = installRow("77777777-7777-4777-8777-777777777777", 3);
+  const WITH_TOOLS: EnvironmentConnectorSummary = {
+    ...BOTS,
+    tools: { status: "connected", serverId: SERVER_ID },
+    actionSnapshot: {
+      ...BOTS.actionSnapshot,
+      tools: { serverId: SERVER_ID, updatedAt: "2026-12-12T08:30:00.000Z" },
+    },
+  };
+
+  /** A saved attempt the server has since refused, then its page's Try again. */
+  async function retried(
+    service: EnvironmentConnectorSummary,
+    part: "events" | "combined",
+    events: "connected" | "disconnected",
+  ) {
+    const test = harness({ row: service, statusResult: DENIED });
+    const saved = slackRecord(ATTEMPT_ID, expiry());
+    test.store.records.set(ATTEMPT_ID, {
+      ...saved,
+      selection: {
+        ...saved.selection,
+        part,
+        offer: { tools: service.tools?.status ?? null, events },
+        actionSnapshot: service.actionSnapshot,
+      },
+    });
+    await restoreConnectorReturns(test.runtime, test.press.cloud);
+    await settled(test);
+    expect(
+      deliverConnectorReturn({ attemptId: ATTEMPT_ID, receipt: null }),
+    ).toBe(true);
+    await settled(test);
+    return test;
+  }
+
+  it.each([
+    { part: "events", service: BOTS },
+    { part: "combined", service: WITH_TOOLS },
+  ] as const)(
+    "starts a reconnect again though Slack reads as connected: $part",
+    async ({ part, service }) => {
+      const test = await retried(service, part, "connected");
+
+      await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(1));
+      expect(sentTo(test, "/prepare")).toHaveLength(1);
+    },
+  );
+
+  it("starts nothing for a first connection that has happened since", async () => {
+    const test = await retried(BOTS, "events", "disconnected");
+
+    expect(sentTo(test, "/prepare")).toEqual([]);
+    expect(sentTo(test, "/start")).toEqual([]);
+    expect(returnView(key)).toBeNull();
   });
 });
