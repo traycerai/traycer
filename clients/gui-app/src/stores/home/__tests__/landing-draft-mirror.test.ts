@@ -2130,10 +2130,10 @@ describe("landing draft host-mirror bookkeeping", () => {
 
   it("does not adopt a landing draft onto an unconfirmed computer whose placement changed before admission finished", async () => {
     const listAnswer = Promise.withResolvers<{
-      readonly drafts: readonly DraftDocument[];
-      readonly tombstones: readonly [];
-      readonly snapshotSeq: number;
-      readonly scopeId: null;
+      drafts: DraftDocument[];
+      tombstones: [];
+      snapshotSeq: number;
+      scopeId: null;
     }>();
     const listStarted = Promise.withResolvers<void>();
     const messenger = new MockHostMessenger({
