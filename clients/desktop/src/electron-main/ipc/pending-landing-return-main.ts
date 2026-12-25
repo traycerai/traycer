@@ -1850,7 +1850,9 @@ export class PendingLandingReturnMain {
           admission.writeId,
           evidence.pendingId,
           evidence.source,
-          "settled-file",
+          // An unrelated window save is nearly always running when an answer
+          // arrives; held here, the receipt would not be recorded.
+          "busy-file",
         ) &&
         this.sends.matchesServedRecord(
           evidence.pendingKey,

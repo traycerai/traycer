@@ -674,7 +674,7 @@ async function recordMarkedCreateReceipt(
   }
   try {
     const receiptOwnership = ownsPendingSandboxSend(send.id);
-    const recorded = recordMarkedReceipt(
+    const recorded = await recordMarkedReceiptWhenServed(
       send,
       dispatch,
       execution.recordCurrent,
@@ -719,6 +719,29 @@ async function recordMarkedCreateReceipt(
         { pendingId: send.id },
       );
   }
+}
+
+/** How long a receipt main holds is asked for again. */
+const RECEIPT_RETRY_DELAYS_MS: readonly number[] = [100, 400, 1_500, 5_000];
+
+/**
+ * A held receipt wrote nothing, so it is asked again before the accepted claim
+ * is called uncertain. A window closed meanwhile leaves the claim sending, and
+ * its next run sends the same IDs again.
+ */
+async function recordMarkedReceiptWhenServed(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  recordCurrent: () => boolean,
+): Promise<"recorded" | "held" | "uncertain"> {
+  let result = recordMarkedReceipt(send, dispatch, recordCurrent);
+  for (const delayMs of RECEIPT_RETRY_DELAYS_MS) {
+    if (result !== "held") return result;
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    await usePendingSandboxSendStore.persist.rehydrate();
+    result = recordMarkedReceipt(send, dispatch, recordCurrent);
+  }
+  return result;
 }
 
 function recordMarkedReceipt(
@@ -891,6 +914,35 @@ async function writeObservedMarkedClaim(
     if (proof === null) return "held";
     try {
       result = write(proof);
+    } finally {
+      proof.release();
+    }
+  } finally {
+    dispatchesInFlight.delete(send.id);
+  }
+  if (result !== "held") await usePendingSandboxSendStore.persist.rehydrate();
+  return result;
+}
+
+/** The chat holds an uncertain claim's message: the host took it, so main records its receipt. */
+export async function recordObservedMarkedReceipt(
+  send: PendingSandboxSend,
+  dispatch: PendingSandboxSendDispatch,
+  recordCurrent: () => boolean,
+): Promise<"recorded" | "held" | "uncertain"> {
+  if (
+    (send.dispatch ?? null) !== dispatch ||
+    dispatch.status !== "uncertain" ||
+    dispatchesInFlight.has(send.id)
+  )
+    return "held";
+  dispatchesInFlight.add(send.id);
+  let result: "recorded" | "held" | "uncertain" = "held";
+  try {
+    const proof = captureMarkedRecordProof(send, recordCurrent, false);
+    if (proof === null) return "held";
+    try {
+      if (proof.state === "claimed") result = proof.receipt();
     } finally {
       proof.release();
     }
