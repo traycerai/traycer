@@ -29,6 +29,7 @@ import {
   useBotChannelUpdateMutation,
   type BotChannelUpdate,
 } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
+import type { BotChannelsRead } from "@/hooks/bot-connectors/use-bot-channels-query";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
@@ -83,12 +84,12 @@ function channelsOf(
   signInOf: { identity: string; session: number },
   bot: ConnectorBotKey,
 ): unknown {
-  return queryClient.getQueryData(
+  return queryClient.getQueryData<BotChannelsRead>(
     botConnectorQueryKeys.channels(
       { client: server.client, signIn: signInOf },
       bot,
     ),
-  );
+  )?.channels;
 }
 
 beforeEach(() => {

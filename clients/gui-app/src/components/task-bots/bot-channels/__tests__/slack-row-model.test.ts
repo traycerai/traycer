@@ -44,6 +44,7 @@ const ATTEMPT: ReturnView = {
   approvedPlace: null,
   asksForEvents: false,
   bots: [],
+  teamsApproval: null,
 };
 
 function failedAttempt(code: string): ReturnView {

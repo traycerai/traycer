@@ -65,6 +65,7 @@ function Harness(props: HarnessOptions): ReactNode {
     removalsOnly: removed,
     bot: props.bot,
     botName: props.botName,
+    botDescription: props.botDescription,
     saved: BLUE_SAVED,
     mentionOpen: mentions.active !== null,
     canEdit: props.canEdit,
@@ -113,6 +114,7 @@ function Harness(props: HarnessOptions): ReactNode {
         disabled={props.saving}
         sandboxRemoved={removed}
         gitlab={gitlab}
+        onRename={props.onRename}
         onConnect={connect}
       />
       <span>{read}</span>

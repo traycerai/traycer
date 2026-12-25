@@ -1,20 +1,14 @@
 import type { ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
-import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useGitlabBotAddMutation } from "@/hooks/bot-connectors/use-bot-gitlab";
-import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
 import { useWriteSlot } from "@/hooks/use-write-slot";
-import {
-  AddToBotPicker,
-  type PickableBot,
-  type PickableBots,
-} from "./add-to-bot-picker";
+import { AddToBotPicker, type PickableBot } from "./add-to-bot-picker";
 import { botsStopping, type ConnectorListing } from "./connector-list-model";
 import type { ConnectorListPage } from "./connector-settled-row";
+import { usePickableBots } from "./use-pickable-bots";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 /**
@@ -42,7 +36,7 @@ export function GitlabAddBot(props: {
   // Reading again must not take the picker from the person.
   const first = adding || (bots === null ? open : bots.length === 0);
   const shown = page.canEdit && standing === "connected" && first;
-  const editable = useEditableBots(environmentId, shown);
+  const pickable = usePickableBots(environmentId, shown);
   if (!shown) return null;
   const pick = (bot: PickableBot, button: HTMLElement | null): void => {
     const release = slot.take("add");
@@ -61,7 +55,7 @@ export function GitlabAddBot(props: {
   return (
     <AddToBotPicker
       title={COPY.addBotTo(name)}
-      bots={pickable(editable)}
+      bots={pickable}
       open={open}
       onOpenChange={(next) => picker.onOpenFor(next ? catalogueId : null)}
       onPick={pick}
@@ -73,13 +67,4 @@ export function GitlabAddBot(props: {
       </Button>
     </AddToBotPicker>
   );
-}
-
-function pickable(
-  read: UseQueryResult<readonly ConnectorEditableBot[]>,
-): PickableBots {
-  if (read.data !== undefined) return { kind: "ready", bots: read.data };
-  return read.isError
-    ? { kind: "failed", retry: () => void read.refetch() }
-    : { kind: "loading" };
 }
