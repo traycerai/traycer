@@ -1035,7 +1035,8 @@ A tool block may carry `connectorPost` (the post the call made in a service,
 and whether it arrived), `connectorLine` (a quiet line, such as a changed
 listening level) and `answersEvent` (the outside message the call answers); a
 text or question block may carry `answersEvent` too. An external message may carry its `place`, a `note` of what happened there,
-the `event` a trigger brought and `ended`. A request stamp may carry `change`,
+the `event` a trigger brought, `ended`, and its `writer` (what the server and
+the bot's team say about the person who wrote it). A request stamp may carry `change`,
 `listening` and `answersEvent`, a settlement `byName`, a connector proposal
 `channel` or `place`, and a trigger proposal `to` and `heldBecause`.
 

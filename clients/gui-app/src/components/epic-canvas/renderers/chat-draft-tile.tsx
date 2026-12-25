@@ -34,6 +34,7 @@ import { useComposerPickerItems } from "@/components/chat/composer/picker/use-co
 import {
   CHAT_EDITOR_CLASS,
   CHAT_PLACEHOLDER,
+  FOLDERLESS_CHAT_PLACEHOLDER,
 } from "@/components/chat/composer/composer-frame";
 import {
   NARROW_BOT_PLACEHOLDER,
@@ -89,6 +90,7 @@ import {
   usePutFileBlob,
 } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
 import { useEpicSendChatDraft } from "@/hooks/epic/use-epic-chat-mutations";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-query";
@@ -171,7 +173,7 @@ import {
 } from "@/lib/composer/composer-seed-source";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
-import { dropDeliveredNewBotPin } from "@/lib/composer/new-bot-pick";
+import { capturedTaskPin } from "@/lib/composer/new-bot-pick";
 import { toastRepointedStagingReset } from "@/lib/composer/repointed-staging-toast";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
@@ -276,8 +278,8 @@ const EMPTY_STRINGS: ReadonlyArray<string> = [];
 const THREAD_FOLDERS_NEED_UPDATE_HINT =
   "Update Traycer on this computer to start a thread in other folders than its bot's.";
 const LOADING_MODELS_HINT = "Loading models…";
-/** What a thread's picker holds until its bot's folders are read. */
-const UNREAD_BOT_WORKSPACE = emptyLandingDraftWorkspaceSnapshot();
+/** What a picker holds for a chat with no folders, or until its bot's are read. */
+const EMPTY_WORKSPACE = emptyLandingDraftWorkspaceSnapshot();
 const EMPTY_WORKSPACE_SOURCE: WorkspaceFoldersSource = {
   folders: EMPTY_STRINGS,
   folderInfoByPath: {},
@@ -1300,6 +1302,8 @@ function useChosenDraftWorkspace(input: {
   readonly persistedWorkspace: LandingDraftWorkspaceSnapshot | null;
   /** The bot whose folders a thread on its computer starts in, else `null`. */
   readonly inheritsFrom: string | null;
+  /** The task has no folders, so its chats start with none. */
+  readonly folderless: boolean;
   readonly enabled: boolean;
 }) {
   const {
@@ -1309,6 +1313,7 @@ function useChosenDraftWorkspace(input: {
     stagingKey,
     persistedWorkspace,
     inheritsFrom,
+    folderless,
     enabled,
   } = input;
   const stagingKeyId = worktreeStagingKeyString(stagingKey);
@@ -1316,9 +1321,9 @@ function useChosenDraftWorkspace(input: {
     draft,
     activeHostId,
     hostClient,
-    botChatId: inheritsFrom,
+    botChatId: folderless ? null : inheritsFrom,
   });
-  const seedsFromLatest = enabled && inheritsFrom === null;
+  const seedsFromLatest = enabled && !folderless && inheritsFrom === null;
   const latestConversation = useLatestConversationWorkspaceSeed(
     seedsFromLatest && draft.submission === null ? draft.epicId : null,
     seedsFromLatest && hostClient !== null
@@ -1338,8 +1343,8 @@ function useChosenDraftWorkspace(input: {
   );
   const baseWorkspaceSeed = useMemo<LandingDraftWorkspaceSnapshot>(() => {
     if (persistedWorkspace !== null) return persistedWorkspace;
-    if (inheritsFrom !== null)
-      return inherited?.workspace ?? UNREAD_BOT_WORKSPACE;
+    if (folderless) return EMPTY_WORKSPACE;
+    if (inheritsFrom !== null) return inherited?.workspace ?? EMPTY_WORKSPACE;
     const seeded = latestConversation.seed?.workspace ?? globalWorkspace;
     return {
       folders: seeded.folders,
@@ -1347,6 +1352,7 @@ function useChosenDraftWorkspace(input: {
       primaryPath: seeded.primaryPath,
     };
   }, [
+    folderless,
     globalWorkspace,
     inherited,
     inheritsFrom,
@@ -1457,6 +1463,7 @@ function useDraftWorkspace(input: {
     saveFailed,
   } = input;
   const canChoosePlace = choosesPlace(draft);
+  const assistantTask = useIsAssistantTask(draft.epicId);
   const stagingKey = useMemo<WorktreeStagingKey>(
     () => draftStagingKey(activeHostId, draft.epicId, draft.id),
     [activeHostId, draft.epicId, draft.id],
@@ -1478,7 +1485,7 @@ function useDraftWorkspace(input: {
     hostSwitchCount,
     readHostSwitchSeq,
     flushHostSwitch,
-    enabled: canChoosePlace,
+    enabled: canChoosePlace && !assistantTask,
     saveFailed,
   });
   const {
@@ -1499,6 +1506,7 @@ function useDraftWorkspace(input: {
     persistedWorkspace,
     inheritsFrom:
       canChoosePlace && !place.away ? (draft.thread?.botChatId ?? null) : null,
+    folderless: assistantTask,
     enabled: canChoosePlace,
   });
   const olderTraycerHint = useOlderTraycerHint(
@@ -1515,6 +1523,7 @@ function useDraftWorkspace(input: {
       disabled={sending || draft.submission !== null}
       layout="inline"
       sandboxStaging={null}
+      folderless={assistantTask}
       hostScope={hostScope}
       stagingKey={stagingKey}
       workspaceSeed={baseWorkspaceSeed}
@@ -2165,16 +2174,15 @@ function finishWorkspaceSend(input: {
   readonly epicId: string;
   readonly draftId: string;
   readonly chatId: string;
-  /** The task's pin the draft still followed at Send: its bot used it up. */
-  readonly usedTaskPin: string | null;
+  /** Drops the task's pin the draft still followed at Send, if it did. */
+  readonly releaseTaskPin: (() => void) | null;
   readonly stagingKey: WorktreeStagingKey;
   readonly deferWorktreeProvisioning: boolean;
 }): void {
   const confirmed =
     (useChatDrafts.getState().get(input.draftId)?.destination ?? null) !== null;
   if (confirmed) {
-    if (input.usedTaskPin !== null)
-      dropDeliveredNewBotPin(input.epicId, input.usedTaskPin);
+    input.releaseTaskPin?.();
     useWorktreeIntentStagingStore.getState().clearForAllHosts(input.stagingKey);
     useSeededWorkspaceSnapshotStore.getState().clear(input.stagingKey);
     if (input.deferWorktreeProvisioning) {
@@ -2199,9 +2207,10 @@ function DraftEditor(props: {
   readonly rule: NewBotTabHost | null;
 }) {
   const { draft, active, rule } = props;
+  const placeholder = useDraftPlaceholder(draft);
   const isMobile = useIsMobileViewport();
   const queryClient = useQueryClient();
-  const { epicId, userId, thread } = draft;
+  const { epicId, userId } = draft;
   const [pickerStore] = useState(createComposerPickerStore);
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const [initial] = useState(draft);
@@ -2433,7 +2442,9 @@ function DraftEditor(props: {
     const release = slot.take("send");
     if (!release) return;
     const press = takePress();
-    const usedTaskPin = chosenBy === "rule" ? (rule?.taskPin ?? null) : null;
+    // A retry goes to its first press's host: a pin on another is for a later bot.
+    const usesTaskPin = chosenBy === "rule" && rule?.taskPin === activeHostId;
+    const releaseTaskPin = usesTaskPin ? capturedTaskPin(epicId) : null;
     if (rule !== null) {
       // Ends a sandbox start that would still place its sandbox here.
       announceSurfaceHostPick(newBotSurfaceKey(epicId));
@@ -2566,7 +2577,7 @@ function DraftEditor(props: {
             epicId,
             draftId: draft.id,
             chatId: current.chatId,
-            usedTaskPin,
+            releaseTaskPin,
             stagingKey,
             deferWorktreeProvisioning,
           });
@@ -2644,7 +2655,7 @@ function DraftEditor(props: {
             (hint) => hint !== null,
           ) ?? agentGate.hint
         }
-        placeholder={thread === null ? BOT_PLACEHOLDER : THREAD_PLACEHOLDER}
+        placeholder={placeholder}
         turnStarting={sent}
         // A retry sends the first press's message again, as it was set then.
         settingsLocked={sent || draft.submission !== null}
@@ -2731,14 +2742,20 @@ function editorStart(
 }
 
 const NO_CAPTURES: ChatDraft["browserAnnotations"] = [];
-const BOT_PLACEHOLDER = {
-  wide: CHAT_PLACEHOLDER,
-  narrow: NARROW_BOT_PLACEHOLDER,
-};
-const THREAD_PLACEHOLDER = {
-  wide: CHAT_PLACEHOLDER,
-  narrow: NARROW_THREAD_PLACEHOLDER,
-};
+
+function useDraftPlaceholder(draft: ChatDraft): {
+  readonly wide: string;
+  readonly narrow: string;
+} {
+  const assistantTask = useIsAssistantTask(draft.epicId);
+  return {
+    wide: assistantTask ? FOLDERLESS_CHAT_PLACEHOLDER : CHAT_PLACEHOLDER,
+    narrow:
+      draft.thread === null
+        ? NARROW_BOT_PLACEHOLDER
+        : NARROW_THREAD_PLACEHOLDER,
+  };
+}
 
 /** Puts a message that did not go back in the box, and says what it now holds. */
 function returnSentText(draftId: string): JsonContent | null {

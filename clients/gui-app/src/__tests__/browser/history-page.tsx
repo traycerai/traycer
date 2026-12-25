@@ -555,6 +555,7 @@ function Labels(props: { readonly children: ReactNode }): ReactNode {
     supported: true,
     hostSupport: true,
     userId: USER_ID,
+    createsTeamLabels: true,
     readView: LABEL_VIEW.readView,
     subscribeView: LABEL_VIEW.subscribeView,
     register: () => () => undefined,
