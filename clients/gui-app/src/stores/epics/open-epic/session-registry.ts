@@ -917,6 +917,11 @@ export class OpenEpicSessionRegistry {
   private readonly sessions: SessionRegistry<EpicRegistrySession>;
   /** Outstanding writes that hold a session, including uncommitted image bytes. */
   readonly owedWrites = new Map<string, number>();
+  /**
+   * The epics whose window follows a move away from its computer. The pool's
+   * rights can lag right after a move, so its refusal deletes no kept words.
+   */
+  readonly followedEpics = new Set<string>();
   private readonly canvases = new Map<string, Set<CanvasEditsOwner>>();
   private capExemptionEpisodes = new Map<string, EpicCapExemptionReason>();
   private readonly capExemptionSeenReasons = new Map<
@@ -3294,25 +3299,49 @@ export class OpenEpicSessionRegistry {
       this.heldBodyJournal?.closeTask(userId, epicId, false);
   }
 
+  /**
+   * Words kept for a deleted task, or a task denied by the person-scoped pool
+   * session, can never be placed. Computer-side access loss keeps the device
+   * copy intact until a person-scoped denial confirms removal. `true` once the
+   * task is such a one.
+   */
+  private dropUnplaceableHeldBodies(
+    epicId: string,
+    handle: OpenEpicStoreHandle,
+  ): boolean {
+    const { accessLost, epicDeleted } = handle.store.getState();
+    const { userId } = handle;
+    const confirmedPoolLoss = accessLost && handle.hostId === POOL_HOST_ID;
+    if (userId === null || (!confirmedPoolLoss && epicDeleted === null))
+      return false;
+    // A refusal while the window follows a moved task keeps the words.
+    if (epicDeleted !== null || !this.followedEpics.has(epicId))
+      this.heldBodyJournal?.purgeEpic(userId, epicId);
+    if (this.heldBodyRestores.get(epicId)?.userId === userId)
+      this.closeHeldBodies(epicId);
+    return true;
+  }
+
   private reconcileHeldBodyEligibility(
     epicId: string,
     handle: OpenEpicStoreHandle,
     eligibility: { unplaceable: boolean; previousAccessLost: boolean },
   ): void {
-    const { accessLost, epicDeleted } = handle.store.getState();
+    const state = handle.store.getState();
+    const { accessLost, epicDeleted } = state;
     const { userId } = handle;
-    if (!eligibility.unplaceable && userId !== null) {
-      // Words kept for a deleted task, or a task denied by the person-scoped
-      // pool session, can never be placed. Computer-side access loss keeps
-      // the device copy intact until a person-scoped denial confirms removal.
-      const confirmedPoolLoss = accessLost && handle.hostId === POOL_HOST_ID;
-      if (confirmedPoolLoss || epicDeleted !== null) {
-        eligibility.unplaceable = true;
-        this.heldBodyJournal?.purgeEpic(userId, epicId);
-        if (this.heldBodyRestores.get(epicId)?.userId === userId)
-          this.closeHeldBodies(epicId);
-      }
-    }
+    // Once Traycer cloud has proved the role and the carried words are saved
+    // the move has been followed, and a later refusal is a real one.
+    if (
+      handle.hostId === POOL_HOST_ID &&
+      !accessLost &&
+      state.hostTransportStatus === "open" &&
+      state.permissionRole !== null &&
+      !state.retainedUnsyncedEdits
+    )
+      this.followedEpics.delete(epicId);
+    eligibility.unplaceable =
+      eligibility.unplaceable || this.dropUnplaceableHeldBodies(epicId, handle);
     if (
       eligibility.previousAccessLost &&
       !accessLost &&
