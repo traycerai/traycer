@@ -396,6 +396,10 @@ export function connectorFailureLine(
         : failed(`${name} refused the connection`);
     case "connector_scope_conflict":
       return failed(`${name} didn't give every permission Traycer asked for`);
+    case "connector_organisation_install":
+      return final(
+        "This Slack is part of an organisation-wide install, which isn't supported",
+      );
     case "connector_account_taken":
       return failed(`This ${name} ${noun} is connected in another environment`);
     case "jira_no_site":

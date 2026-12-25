@@ -360,6 +360,23 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       requestKind: "permission",
     },
   },
+  "bot.service": {
+    ...ENTRY_BASE,
+    kind: "bot.service",
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    payload: {
+      kind: "bot_service",
+      epicId: "epic-1",
+      chatId: "chat-1",
+      chatTitle: "Chat",
+      taskTitle: "Task",
+      service: "slack",
+      cause: "credits",
+      account: null,
+    },
+  },
   "host.operation.finished": {
     ...ENTRY_BASE,
     kind: "host.operation.finished",
