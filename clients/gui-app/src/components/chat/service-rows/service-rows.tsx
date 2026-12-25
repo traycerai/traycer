@@ -20,11 +20,17 @@ export function ServiceRowFor(
   }
 }
 
-function ChannelsServiceRow({ bot, children }: ServiceRowProps): ReactNode {
+function ChannelsServiceRow({
+  bot,
+  locked,
+  children,
+}: ServiceRowProps): ReactNode {
   return children({
     added: null,
     standing: null,
-    add: () => openBotTab(bot.key.taskId, bot.key.botChatId, "channels"),
+    add: locked
+      ? null
+      : () => openBotTab(bot.key.taskId, bot.key.botChatId, "channels"),
     leave: null,
   });
 }

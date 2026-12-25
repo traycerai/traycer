@@ -24,6 +24,7 @@ import type { ServiceRowProps } from "./service-row-view";
 export function SlackRowInChat({
   bot,
   canEdit,
+  locked,
   look,
   children,
 }: ServiceRowProps): ReactNode {
@@ -57,22 +58,33 @@ export function SlackRowInChat({
     app?.state === "connected" ? { name: app.name, url: app.openUrl } : null;
   if (channels.isPending || (state !== null && isReading(state)))
     return children({ added, standing: null, add: null, leave: null });
-  if (state === null || (added !== null && isFine(state)))
+  if (state === null || (added !== null && isFine(state))) {
+    // A bot that answers in Slack with its handle is set up in its Channels.
+    const addAction = slackApp.own ? () => slack.press("add") : openChannels;
     return children({
       added,
       standing: null,
-      // A bot that answers in Slack with its handle is set up in its Channels.
-      add: slackApp.own ? () => slack.press("add") : openChannels,
+      add: locked ? null : addAction,
       leave: null,
     });
+  }
   return children({
     added,
-    standing: <SlackStanding slack={slack} state={state} look={look} />,
+    standing: (
+      <SlackStanding slack={slack} state={state} locked={locked} look={look} />
+    ),
     add: null,
     leave:
       state.leave === null
         ? null
-        : { label: state.leave, disabled: !slack.canLeave, run: slack.leave },
+        : {
+            label: state.leave,
+            disabled:
+              slack.busy ||
+              !slack.canLeave ||
+              state.attempt?.cancelling === true,
+            run: slack.leaveAll,
+          },
   });
 }
 
@@ -84,7 +96,9 @@ function isReading({ status, leave }: SlackRowState): boolean {
 /** What a bot that is in Slack has standing asks for nobody. */
 function isFine({ status, buttons }: SlackRowState): boolean {
   return (
-    status.tone !== "failed" && buttons.every(({ press }) => press === "open")
+    status.tone !== "failed" &&
+    buttons.length > 0 &&
+    buttons.every(({ press }) => press === "open")
   );
 }
 
@@ -97,6 +111,7 @@ function withoutNext(state: SlackRowState): SlackRowState {
 function SlackStanding(props: {
   readonly slack: SlackRow;
   readonly state: SlackRowState;
+  readonly locked: boolean;
   readonly look: ServiceRowProps["look"];
 }): ReactNode {
   const { slack } = props;
@@ -123,7 +138,7 @@ function SlackStanding(props: {
       <SlackRowButtons
         slack={slack}
         state={state}
-        locked={false}
+        locked={props.locked}
         onEnterCode={code.open}
       />
     </>

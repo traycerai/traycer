@@ -4,7 +4,10 @@ import { connectorCatalogueName } from "@traycer/protocol/environment/connector-
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
-import type { ServiceRowView } from "@/components/chat/service-rows/service-row-view";
+import type {
+  ServiceRowBot,
+  ServiceRowView,
+} from "@/components/chat/service-rows/service-row-view";
 import { ServiceRowFor } from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
 import { Button } from "@/components/ui/button";
@@ -70,8 +73,59 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
       body: <ChannelAsk {...card} />,
       footer: null,
     });
+  return <OpenChannelRequest {...card} rowBot={rowBot} />;
+}
+
+function OpenChannelRequest(
+  props: ChannelRequestProps &
+    ChannelAskProps & {
+      readonly rowBot: ServiceRowBot;
+    },
+): ReactNode {
+  const { blockId, catalogueId, name, renderRequest, rowBot, service } = props;
+  const session = useChatTileSession();
+  const { dismissMutation, hostCanDismiss } = useProposalDismiss(
+    session,
+    blockId,
+  );
+  const { holder, take } = useWriteSlot<"dismiss">();
+  const locked = holder !== null || dismissMutation.isPending;
+  const canDismiss = session !== null && hostCanDismiss && !locked;
+  const close = (row: ServiceRowView, alsoLeave: boolean): void => {
+    const { leave } = row;
+    const blocked =
+      locked || (alsoLeave && leave !== null ? leave.disabled : !canDismiss);
+    if (blocked) return;
+    const release = take("dismiss");
+    if (release === null) return;
+    void (async () => {
+      if (alsoLeave && leave !== null && !(await leave.run())) {
+        release();
+        return;
+      }
+      if (session === null || !hostCanDismiss) {
+        release();
+        return;
+      }
+      const answer = await dismissMutation
+        .mutateAsync({
+          epicId: session.epicId,
+          chatId: chatIdOf(session.address),
+          blockId,
+          action: "dismiss",
+        })
+        .catch(() => null);
+      if (answer?.kind !== "proposal" || !answer.proposal.dismissed) release();
+    })();
+  };
   return (
-    <ServiceRowFor catalogueId={catalogueId} bot={rowBot} canEdit look="card">
+    <ServiceRowFor
+      catalogueId={catalogueId}
+      bot={rowBot}
+      canEdit
+      locked={locked}
+      look="card"
+    >
       {(row) =>
         row.added === null ? (
           renderRequest({
@@ -79,18 +133,20 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
             readOnly: false,
             subject: `Add ${name} to ${service}`,
             verdict: null,
-            body: <ChannelAsk {...card} />,
+            body: <ChannelAsk {...props} />,
             footer: (
               <ChannelActions
-                blockId={props.blockId}
                 service={service}
                 row={row}
+                locked={locked}
+                canDismiss={canDismiss}
+                onClose={(alsoLeave) => close(row, alsoLeave)}
               />
             ),
           })
         ) : (
           <AddedRequest
-            {...card}
+            {...props}
             name={`@${row.added.name}`}
             url={row.added.url}
           />
@@ -147,52 +203,16 @@ function AddedRequest(
 
 /** What the person can do about the request, or how it stands and the way out. */
 function ChannelActions(props: {
-  readonly blockId: string;
   readonly service: string;
   readonly row: ServiceRowView;
+  readonly locked: boolean;
+  readonly canDismiss: boolean;
+  readonly onClose: (alsoLeave: boolean) => void;
 }): ReactNode {
-  const { row, service } = props;
+  const { canDismiss, locked, onClose, row, service } = props;
   const { add, leave, standing } = row;
-  const session = useChatTileSession();
-  const { dismissMutation, hostCanDismiss } = useProposalDismiss(
-    session,
-    props.blockId,
-  );
-  const { holder, take } = useWriteSlot<"dismiss">();
-  const canDismiss =
-    session !== null &&
-    hostCanDismiss &&
-    holder === null &&
-    !dismissMutation.isPending;
-  const close = (alsoLeave: boolean): void => {
-    const blocked = alsoLeave && leave !== null ? leave.disabled : !canDismiss;
-    if (blocked) return;
-    const release = take("dismiss");
-    if (release === null) return;
-    if (alsoLeave) leave?.run();
-    if (session === null || !hostCanDismiss) {
-      release();
-      return;
-    }
-    void dismissMutation
-      .mutateAsync({
-        epicId: session.epicId,
-        chatId: chatIdOf(session.address),
-        blockId: props.blockId,
-        action: "dismiss",
-      })
-      .then(
-        (answer) => {
-          if (answer.kind !== "proposal" || !answer.proposal.dismissed)
-            release();
-        },
-        () => {
-          release();
-        },
-      );
-  };
   const leaveDisabled =
-    holder !== null || (leave === null ? !canDismiss : leave.disabled);
+    locked || (leave === null ? !canDismiss : leave.disabled);
   if (standing !== null)
     return (
       <>
@@ -204,7 +224,7 @@ function ChannelActions(props: {
           className="ml-auto @max-md:size-11"
           aria-label={leave === null ? "Dismiss" : leave.label}
           disabled={leaveDisabled}
-          onClick={() => close(true)}
+          onClick={() => onClose(true)}
         >
           <X aria-hidden />
         </Button>
@@ -216,7 +236,7 @@ function ChannelActions(props: {
         type="button"
         size="sm"
         className={REQUEST_PRIMARY_TARGET}
-        disabled={add === null}
+        disabled={locked || add === null}
         onClick={() => add?.()}
       >
         Add to {service}
@@ -227,7 +247,7 @@ function ChannelActions(props: {
         size="sm"
         className={REQUEST_END_TARGET}
         disabled={!canDismiss}
-        onClick={() => close(false)}
+        onClick={() => onClose(false)}
       >
         Dismiss
       </Button>

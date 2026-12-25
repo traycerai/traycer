@@ -18,6 +18,14 @@ import type {
 /** The fake connector server, which also answers what the chat services say. */
 export class SlackChatServer implements BotConnectorSettingsClient {
   service: ChatService = { ...SLACK_SERVICE, channels: 0 };
+  onUpdate:
+    | ((
+        request: Extract<
+          BotConnectorSettingsRequest,
+          { readonly op: "chat-services.update" }
+        >,
+      ) => BotConnectorSettingsResult | Promise<BotConnectorSettingsResult>)
+    | null = null;
   /** Every `chat-services` request, in the order sent. */
   readonly serviceRequests: BotConnectorSettingsRequest[] = [];
   readonly base: Server;
@@ -47,6 +55,16 @@ export class SlackChatServer implements BotConnectorSettingsClient {
     }
     if (request.op === "chat-services.update") {
       this.serviceRequests.push(request);
+      if (this.onUpdate !== null)
+        return Promise.resolve(this.onUpdate(request));
+      if (request.write.action === "dismiss") {
+        this.service = {
+          ...this.service,
+          removed: false,
+          waiting: null,
+          organisationWide: false,
+        };
+      }
       return Promise.resolve({
         kind: "ok",
         answer: { op: request.op, service: this.service, openUrl: null },

@@ -24,7 +24,7 @@ export interface ServiceRowView {
     readonly label: "Cancel" | "Dismiss";
     /** While the service can't take it. */
     readonly disabled: boolean;
-    readonly run: () => void;
+    readonly run: () => Promise<boolean>;
   } | null;
 }
 
@@ -32,6 +32,8 @@ export interface ServiceRowProps {
   readonly bot: ServiceRowBot;
   /** False for somebody who only looks: the line, with nothing to press. */
   readonly canEdit: boolean;
+  /** Holds the row's actions, while a close runs or after the sandbox ended. */
+  readonly locked: boolean;
   /**
    * What `standing` is for: the foot of a card, or one of the lines under the
    * bot's messages, which all have the same text and outlined buttons.

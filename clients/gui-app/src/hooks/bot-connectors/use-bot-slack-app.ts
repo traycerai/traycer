@@ -481,8 +481,8 @@ export interface BotSlackApp {
   readonly endTrip: () => void;
   /** Clears what the last press left on the row. */
   readonly dismiss: () => void;
-  /** Disconnect, and Cancel while a Connect waits. Settles either way. */
-  readonly disconnect: (installKey: string) => Promise<void>;
+  /** Disconnect, and Cancel while a Connect waits. Tells whether the app is gone. */
+  readonly disconnect: (installKey: string) => Promise<boolean>;
 }
 
 export function useBotSlackApp(args: {
@@ -513,15 +513,16 @@ export function useBotSlackApp(args: {
   const [failed, setFailed] = useState<FailedSlackAppWrite | null>(null);
 
   /** A request can fail here and still have landed: the read decides. */
-  const fail = (op: SlackAppWrite["op"]): void => {
+  const fail = (op: SlackAppWrite["op"]): boolean => {
     const left = queryClient.getQueryData<SlackAppState>(
       botConnectorQueryKeys.slackApp(viewer, bot),
     );
-    if (left === undefined) return;
+    if (left === undefined) return true;
     const landed =
       op === "connect" ? left.state === "connected" : !("installKey" in left);
-    if (landed) return;
+    if (landed) return false;
     setFailed({ op, left });
+    return true;
   };
   const send = async (
     press: SlackAppConnectPress,
@@ -581,9 +582,9 @@ export function useBotSlackApp(args: {
       forget();
     },
     disconnect: async (installKey) => {
-      if (!mayWrite()) return;
+      if (!mayWrite()) return false;
       const hold = slot.take("disconnect");
-      if (hold === null) return;
+      if (hold === null) return false;
       setFailed(null);
       const answer = await mutateAsync({
         op: "disconnect",
@@ -592,7 +593,9 @@ export function useBotSlackApp(args: {
       }).catch(() => null);
       const holds = hold.holds();
       hold.release();
-      if (answer === null && holds) fail("disconnect");
+      if (answer !== null) return true;
+      if (!holds) return false;
+      return !fail("disconnect");
     },
   };
 }

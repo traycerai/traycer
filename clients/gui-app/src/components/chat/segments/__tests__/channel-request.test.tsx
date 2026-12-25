@@ -34,10 +34,15 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import {
   signIn,
   signOut,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  resetSlackPage,
+  slackPage,
+} from "@/components/task-bots/bot-channels/__tests__/slack-page-mock";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
@@ -59,10 +64,10 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => host.binding,
 }));
-// Slack's own page is a trip to the browser: it stays open until the test ends.
-vi.mock("@/hooks/bot-connectors/use-slack-page", () => ({
-  useSlackPage: () => ({ attempt: null, open: () => undefined }),
-}));
+vi.mock(
+  "@/hooks/bot-connectors/use-slack-page",
+  () => import("@/components/task-bots/bot-channels/__tests__/slack-page-mock"),
+);
 
 const EPIC_ID = "epic-request";
 const BOT_ID = "bot-reviewer";
@@ -104,6 +109,7 @@ afterEach(() => {
   cleanup();
   queryClient.clear();
   signOut();
+  resetSlackPage();
   coolAllEpics();
   resetNegotiatedManifests();
   useBotSettingsDialogStore.setState({ target: null, pendingUsage: null });
@@ -388,6 +394,123 @@ describe("a request to add the bot to Slack", () => {
     await waitFor(() =>
       expect(writes(server)).toEqual(["slack-app.disconnect"]),
     );
+  });
+
+  it("keeps the card open and locks its buttons while ✕ cancels, showing the failure if disconnect fails", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = new SlackChatServer({
+      state: "waiting",
+      installKey: INSTALL_KEY,
+    });
+    server.base.state.slackAppDisconnectGate = gate.promise;
+    server.base.state.onSlackAppDisconnect = () => ({ kind: "unavailable" });
+    server.service = {
+      ...server.service,
+      waiting: { for: "bot", turnedDown: false, finishUrl: PAGE },
+    };
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await screen.findByText("Waiting for approval");
+
+    fireEvent.click(button("Cancel"));
+
+    await waitFor(() => {
+      expect(writes(server)).toEqual(["slack-app.disconnect"]);
+      expect(button("Finish in Slack").disabled).toBe(true);
+      expect(button("Cancel").disabled).toBe(true);
+    });
+    expect(dismissals).toEqual([]);
+
+    act(() => gate.resolve());
+
+    await screen.findByText("Couldn't cancel. Try again.");
+    expect(dismissals).toEqual([]);
+    expect(button("Cancel").disabled).toBe(false);
+
+    server.base.state.slackAppDisconnectGate = null;
+    server.base.state.onSlackAppDisconnect = null;
+    fireEvent.click(button("Cancel"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+    expect(writes(server)).toEqual([
+      "slack-app.disconnect",
+      "slack-app.disconnect",
+    ]);
+  });
+
+  it("keeps the card open when chat-services dismiss fails on ✕, then closes once it succeeds", async () => {
+    const server = new SlackChatServer(NONE);
+    server.service = {
+      ...server.service,
+      waiting: { for: "workspace", turnedDown: true, finishUrl: null },
+    };
+    server.onUpdate = () => ({ kind: "unavailable" });
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await screen.findByText("A Slack admin turned this down.");
+
+    fireEvent.click(button("Dismiss"));
+
+    await screen.findByText("Couldn't update Slack. Try again.");
+    expect(dismissals).toEqual([]);
+
+    server.onUpdate = null;
+    fireEvent.click(button("Dismiss"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+    expect(
+      server.serviceRequests.filter(({ op }) => op === "chat-services.update"),
+    ).toHaveLength(2);
+  });
+
+  it("cancels both an open browser trip and the server's waiting app before dismissing on ✕", async () => {
+    const openAttempt: ReturnView = {
+      github: false,
+      key: "slack",
+      name: "Slack",
+      catalogueId: "slack",
+      phase: 1,
+      state: { kind: "waiting", copied: false },
+      busy: false,
+      doing: null,
+      failure: null,
+      browserFailed: false,
+      second: false,
+      cancelling: false,
+      exhausted: false,
+      copyLimit: false,
+      line: null,
+      workspace: null,
+      asksForEvents: true,
+    };
+    const server = new SlackChatServer({
+      state: "waiting",
+      installKey: INSTALL_KEY,
+    });
+    server.service = {
+      ...server.service,
+      waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+    };
+    slackPage.attempt = openAttempt;
+    slackPage.onCancel = () => {
+      slackPage.attempt = { ...openAttempt, state: { kind: "cancel-retry" } };
+      return false;
+    };
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await screen.findByText("Waiting for Slack");
+
+    fireEvent.click(button("Cancel"));
+    await act(() => Promise.resolve());
+
+    expect(dismissals).toEqual([]);
+    expect(writes(server)).toEqual([]);
+
+    slackPage.onCancel = () => {
+      slackPage.attempt = null;
+      return true;
+    };
+    fireEvent.click(button("Cancel"));
+
+    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+    expect(writes(server)).toEqual(["slack-app.disconnect"]);
   });
 
   it("only dismisses where nothing was begun, once for two quick presses", async () => {

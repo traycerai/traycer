@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import {
   connectorKey,
+  returnActions,
   returnView,
   type ReturnEnd,
   type ReturnView,
@@ -34,6 +35,7 @@ export interface SlackPage {
   /** The trip to Slack's page that is open in the bot's environment. */
   readonly attempt: ReturnView | null;
   readonly open: (trip: SlackPageTrip) => void;
+  readonly cancel: (attempt: ReturnView) => Promise<boolean>;
 }
 
 /** Slack's own page, opened from a bot's row and followed there. */
@@ -100,5 +102,6 @@ export function useSlackPage(hostId: string): SlackPage {
   return {
     attempt: useConnectorReturn(environmentId, CATALOGUE_ID, null),
     open,
+    cancel: (attempt) => returnActions(attempt).cancelAndWait(),
   };
 }

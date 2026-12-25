@@ -10,18 +10,26 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
+import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import { BotServiceLines } from "@/components/chat/bot-service-lines";
+import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import {
   chatProjection,
+  coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   signIn,
   signOut,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { resetSlackPage } from "@/components/task-bots/bot-channels/__tests__/slack-page-mock";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import {
+  SharedTaskHostsContext,
+  type SharedTaskHosts,
+} from "@/hooks/epic/task-shared-reads-context";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
   __getOpenEpicRegistryForTests,
@@ -58,10 +66,10 @@ const openLink = vi.hoisted(() => vi.fn());
 const openSettings = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
-// Slack's own page is a trip to the browser, which no press here takes.
-vi.mock("@/hooks/bot-connectors/use-slack-page", () => ({
-  useSlackPage: () => ({ attempt: null, open: () => undefined }),
-}));
+vi.mock(
+  "@/hooks/bot-connectors/use-slack-page",
+  () => import("@/components/task-bots/bot-channels/__tests__/slack-page-mock"),
+);
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings }),
 }));
@@ -216,6 +224,8 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
 
   afterEach(() => {
     signOut();
+    resetSlackPage();
+    coolAllEpics();
     useBotServiceNeedsStore.setState({ byTask: new Map() });
   });
 
@@ -227,16 +237,40 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     });
   }
 
-  function mountBotLines(server: SlackChatServer): HTMLElement {
+  interface MountOptions {
+    readonly permissionRole: PermissionRole | null;
+    readonly proposalCanEdit: boolean;
+    readonly viewer: boolean;
+    readonly ownedByViewer: boolean;
+    readonly taskHosts: SharedTaskHosts | null;
+    readonly queryClient: QueryClient;
+  }
+
+  function mountBotLines(
+    server: SlackChatServer,
+    overrides: Partial<MountOptions>,
+  ): HTMLElement {
+    const options: MountOptions = {
+      permissionRole: "owner",
+      proposalCanEdit: true,
+      viewer: false,
+      ownedByViewer: true,
+      taskHosts: null,
+      queryClient: overrides.queryClient ?? createAppQueryClient(),
+      ...overrides,
+    };
     warmEpic(EPIC_ID, [
       chatProjection(BOT, {
         title: "Reviewer",
         chatKind: "bot",
+        hostId: HOST,
         userId: "user-1",
+        ownedByViewer: options.ownedByViewer,
       }),
     ]);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("the task is not warm");
+    handle.store.setState({ permissionRole: options.permissionRole });
     const runnerHost = new MockRunnerHost({
       signInUrl: "https://auth.traycer.test/sign-in",
       authnBaseUrl: "https://auth.traycer.test",
@@ -247,17 +281,21 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       traycerCli: null,
     });
     return render(
-      <QueryClientProvider client={createAppQueryClient()}>
+      <QueryClientProvider client={options.queryClient}>
         <RunnerHostContext.Provider value={runnerHost}>
           <BotConnectorSettingsClientContext value={server}>
             <EpicSessionContext value={handle}>
-              <ChatTileSessionContext
-                value={{ epicId: EPIC_ID, address: BOT, hostId: HOST }}
-              >
-                <ProposalEditContext value>
-                  <BotServiceLines />
-                </ProposalEditContext>
-              </ChatTileSessionContext>
+              <SharedTaskHostsContext value={options.taskHosts}>
+                <ChatTileSessionContext
+                  value={{ epicId: EPIC_ID, address: BOT, hostId: HOST }}
+                >
+                  <ChatViewerContext value={options.viewer}>
+                    <ProposalEditContext value={options.proposalCanEdit}>
+                      <BotServiceLines />
+                    </ProposalEditContext>
+                  </ChatViewerContext>
+                </ChatTileSessionContext>
+              </SharedTaskHostsContext>
             </EpicSessionContext>
           </BotConnectorSettingsClientContext>
         </RunnerHostContext.Provider>
@@ -280,7 +318,7 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     server.base.state.slackAppConnectGate = gate.promise;
     server.base.state.onSlackAppConnect = () => CONNECTED;
     keptOut(BOT, "removed");
-    mountBotLines(server);
+    mountBotLines(server, {});
     await screen.findByText(REMOVED);
 
     fireEvent.click(screen.getByRole("button", { name: "Add again" }));
@@ -310,7 +348,7 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       installKey: CONNECTED.installKey,
     });
     keptOut(BOT, "removed");
-    mountBotLines(server);
+    mountBotLines(server, {});
     await screen.findByText(REMOVED);
     const sent = (): ReadonlyArray<string> =>
       server.base.requests
@@ -339,7 +377,7 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     const server = new SlackChatServer(NONE);
     server.service = { ...server.service, removed: true };
     keptOut(BOT, "removed");
-    mountBotLines(server);
+    mountBotLines(server, {});
     await screen.findByText(REMOVED);
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
@@ -366,7 +404,7 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       const server = new SlackChatServer(CONNECTED);
       server.service = { ...server.service, permissions };
       keptOut(BOT, "permissions");
-      mountBotLines(server);
+      mountBotLines(server, {});
       await screen.findByText("Needs new permissions in Slack");
       expect(screen.getByRole("button", { name: offers })).toBeDefined();
 
@@ -380,12 +418,196 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
   it("draws and reads nothing for another chat's need", async () => {
     const server = new SlackChatServer(CONNECTED);
     keptOut("chat-other", "permissions");
-    const container = mountBotLines(server);
+    const container = mountBotLines(server, {});
     await act(() => Promise.resolve());
 
     expect(container.innerHTML).toBe("");
     expect(server.serviceRequests).toEqual([]);
     expect(server.base.requests).toEqual([]);
+  });
+
+  it("keeps permissions and removal actions working while the bot's computer is offline", async () => {
+    const permissionsServer = new SlackChatServer(CONNECTED);
+    permissionsServer.service = {
+      ...permissionsServer.service,
+      permissions: "refused",
+    };
+    keptOut(BOT, "permissions");
+    mountBotLines(permissionsServer, { proposalCanEdit: false });
+    await screen.findByText("Needs new permissions in Slack");
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Allow new permissions",
+      }).disabled,
+    ).toBe(false);
+    cleanup();
+    coolAllEpics();
+
+    const removedServer = new SlackChatServer(NONE);
+    removedServer.service = { ...removedServer.service, removed: true };
+    keptOut(BOT, "removed");
+    mountBotLines(removedServer, { proposalCanEdit: false });
+    await screen.findByText(REMOVED);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Add again" })
+        .disabled,
+    ).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => {
+      expect(writes(removedServer)).toMatchObject([
+        { write: { provider: "slack", action: "dismiss" } },
+      ]);
+    });
+  });
+
+  it("shows Needs new permissions without action buttons to a read-only viewer", async () => {
+    const server = new SlackChatServer(CONNECTED);
+    server.service = { ...server.service, permissions: "refused" };
+    keptOut(BOT, "permissions");
+    mountBotLines(server, { ownedByViewer: false, proposalCanEdit: false });
+
+    await screen.findByText("Needs new permissions in Slack");
+    expect(
+      screen.queryByRole("button", { name: "Allow new permissions" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open in Slack" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("Needs new permissions in Slack")).toBeNull();
+  });
+
+  it("locks Add again after the bot's sandbox ended while keeping server Dismiss active", async () => {
+    const server = new SlackChatServer(NONE);
+    server.service = { ...server.service, removed: true };
+    keptOut(BOT, "removed");
+    mountBotLines(server, {
+      proposalCanEdit: false,
+      taskHosts: {
+        epicId: EPIC_ID,
+        view: {
+          kind: "hosts",
+          hosts: [
+            {
+              hostId: HOST,
+              label: "Build sandbox",
+              principal: { kind: "user", id: "user-1" },
+              reach: "same_principal",
+              sandboxEnd: {
+                state: "destroyed",
+                destroyedAt: 1,
+                cause: "user",
+                actor: "Vera",
+                idleMinutes: null,
+              },
+            },
+          ],
+        },
+      },
+    });
+    await screen.findByText(REMOVED);
+
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Add again" })
+        .disabled,
+    ).toBe(true);
+    const dismiss = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Dismiss",
+    });
+    expect(dismiss.disabled).toBe(false);
+    fireEvent.click(dismiss);
+    await waitFor(() => {
+      expect(writes(server)).toMatchObject([
+        { write: { provider: "slack", action: "dismiss" } },
+      ]);
+    });
+  });
+
+  it("unmounts the service row once the bot is back in Slack, so later waits elsewhere do not duplicate here", async () => {
+    const queryClient = createAppQueryClient();
+    const server = new SlackChatServer(NONE);
+    server.service = { ...server.service, removed: true };
+    server.base.state.onSlackAppConnect = () => CONNECTED;
+    keptOut(BOT, "removed");
+    mountBotLines(server, { queryClient });
+    await screen.findByText(REMOVED);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add again" }));
+    act(() => {
+      setBotServiceNeeds(EPIC_ID, []);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button")).toBeNull();
+    });
+
+    server.base.state.slackApp = {
+      state: "waiting",
+      installKey: CONNECTED.installKey,
+    };
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+
+    expect(screen.queryByText("Waiting for approval")).toBeNull();
+  });
+
+  it("keys a local dismissal by reason and clears it once that need disappears", async () => {
+    const queryClient = createAppQueryClient();
+    const server = new SlackChatServer(CONNECTED);
+    server.service = { ...server.service, permissions: "refused" };
+    keptOut(BOT, "permissions");
+    mountBotLines(server, { queryClient });
+    await screen.findByText("Needs new permissions in Slack");
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("Needs new permissions in Slack")).toBeNull();
+
+    // A later removal is a different reason, so it is drawn.
+    server.base.state.slackApp = NONE;
+    server.service = {
+      ...server.service,
+      permissions: null,
+      removed: true,
+    };
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    keptOut(BOT, "removed");
+    await screen.findByText(REMOVED);
+
+    // Once permissions are needed again later, the cleared dismissal does not hide it.
+    server.base.state.slackApp = CONNECTED;
+    server.service = {
+      ...server.service,
+      permissions: "refused",
+      removed: false,
+    };
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    keptOut(BOT, "permissions");
+    await screen.findByText("Needs new permissions in Slack");
+  });
+
+  it("draws Copy request outlined on a line", async () => {
+    const server = new SlackChatServer(NONE);
+    server.service = {
+      ...server.service,
+      removed: true,
+      whoCanConnect: "Dana Reed",
+      requestText: "Please connect Slack.",
+    };
+    keptOut(BOT, "removed");
+    mountBotLines(server, {});
+    await screen.findByText(REMOVED);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add again" }));
+    await screen.findByText("Dana Reed can connect Slack");
+
+    expect(
+      screen
+        .getByRole("button", { name: "Copy request" })
+        .getAttribute("data-variant"),
+    ).toBe("outline");
   });
 });
 

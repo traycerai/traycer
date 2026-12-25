@@ -1,15 +1,31 @@
-import { useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { ArrowUpRight, CircleAlert, X } from "lucide-react";
 import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
+import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
-import { useCanEditProposals } from "@/components/chat/segments/trigger-proposal-context";
+import type {
+  ServiceRowBot,
+  ServiceRowView,
+} from "@/components/chat/service-rows/service-row-view";
 import { ServiceRowFor } from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
 import { ServiceRowButton } from "@/components/task-bots/bot-channels/service-row";
+import { chatRow } from "@/components/task-bots/chat-rows";
 import { Button } from "@/components/ui/button";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
+import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { isEditableRole } from "@/lib/epic-permissions";
+import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useOpenLink } from "@/lib/links/open-link";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
@@ -19,7 +35,10 @@ import {
   signInRanOut,
   useFiledNeedsYouItems,
 } from "@/stores/notifications/needs-you-items";
-import { useBotServiceNeedsStore } from "@/stores/task-bots/bot-service-needs-store";
+import {
+  useBotServiceNeedsStore,
+  type BotServiceNeed,
+} from "@/stores/task-bots/bot-service-needs-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
@@ -35,12 +54,29 @@ interface ServiceStop {
  */
 export function BotServiceLines(): ReactNode {
   const session = useChatTileSession();
-  const epicId = session?.epicId ?? null;
   const address = session?.address ?? null;
-  const chatId = typeof address === "string" ? address : address?.chatId;
-  const scope = useMemo(() => (epicId === null ? null : { epicId }), [epicId]);
+  const chatId =
+    typeof address === "string" ? address : (address?.chatId ?? null);
+  if (session === null || chatId === null) return null;
+  return (
+    <BotChatServiceLines
+      key={`${session.epicId}\0${chatId}`}
+      epicId={session.epicId}
+      chatId={chatId}
+      hostId={session.hostId}
+    />
+  );
+}
+
+function BotChatServiceLines(props: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+}): ReactNode {
+  const { epicId, chatId, hostId } = props;
+  const scope = useMemo(() => ({ epicId }), [epicId]);
   const items = useFiledNeedsYouItems(scope);
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(
+  const [dismissedStops, setDismissedStops] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const readingWidth = useReadingWidthStyle();
@@ -48,15 +84,15 @@ export function BotServiceLines(): ReactNode {
     const payload = item.row.botService ?? null;
     if (payload === null || needsYouItemChatId(item) !== chatId) return [];
     const key = `${item.row.feedId}@${String(item.createdAt)}`;
-    return dismissed.has(key) ? [] : [{ key, payload }];
+    return dismissedStops.has(key) ? [] : [{ key, payload }];
   });
-  const kept = useServicesKeepingOut(epicId, chatId ?? null);
+  const serviceNeeds = useChatServiceNeeds(epicId, chatId);
   const bot = useServiceRowBot();
-  const canEdit = useCanEditProposals();
-  const dismiss = (key: string): void => {
-    setDismissed((prior) => new Set([...prior, key]));
+  const dismissStop = (key: string): void => {
+    setDismissedStops((prior) => new Set([...prior, key]));
   };
-  if (session === null || stops.length + kept.length === 0) return null;
+  if (stops.length === 0 && (bot === null || serviceNeeds.kept.length === 0))
+    return null;
   return (
     <div
       // On touch the buttons get finger-sized hit areas, and the lines stand
@@ -74,62 +110,173 @@ export function BotServiceLines(): ReactNode {
           key={key}
           label="Dismiss"
           disabled={false}
-          onDismiss={() => dismiss(key)}
+          onDismiss={() => dismissStop(key)}
         >
           {payload.cause === "credits" ? (
             <OutOfCredits />
           ) : (
-            <SignInRanOut payload={payload} hostId={session.hostId} />
+            <SignInRanOut payload={payload} hostId={hostId} />
           )}
         </ServiceLine>
       ))}
-      {bot === null
-        ? null
-        : kept.map((provider) => (
-            <ServiceRowFor
-              key={provider}
-              catalogueId={provider}
-              bot={bot}
-              canEdit={canEdit}
-              look="line"
-            >
-              {({ standing, leave }) =>
-                standing === null || dismissed.has(provider) ? null : (
-                  <ServiceLine
-                    label={leave === null ? "Dismiss" : leave.label}
-                    disabled={leave?.disabled ?? false}
-                    onDismiss={leave?.run ?? (() => dismiss(provider))}
-                  >
-                    {standing}
-                  </ServiceLine>
-                )
-              }
-            </ServiceRowFor>
-          ))}
+      {bot === null || serviceNeeds.kept.length === 0 ? null : (
+        <KeptServiceLines
+          epicId={epicId}
+          bot={bot}
+          kept={serviceNeeds.kept}
+          needed={serviceNeeds.needed}
+          onDismissNeed={serviceNeeds.dismissProvider}
+          onSettled={serviceNeeds.dropProvider}
+        />
+      )}
     </div>
   );
 }
 
+function needKey(need: Pick<BotServiceNeed, "provider" | "reason">): string {
+  return `${need.provider}\0${need.reason}`;
+}
+
 /**
- * The services that kept this chat's bot out since the chat was opened. One
- * stays once its cause is gone: its row still says what the way out began,
- * and says nothing once the bot is in.
+ * The services that keep this chat's bot out, and any dismissal of a present
+ * need. A service stays while the way out begun on its line runs, then drops
+ * once its need is gone and its row has returned to silent after being shown.
  */
-function useServicesKeepingOut(
-  epicId: string | null,
-  chatId: string | null,
-): ReadonlyArray<string> {
-  const needs = useBotServiceNeedsStore(({ byTask }) =>
-    epicId === null ? undefined : byTask.get(epicId),
+function useChatServiceNeeds(epicId: string, chatId: string) {
+  const taskNeeds = useBotServiceNeedsStore(({ byTask }) => byTask.get(epicId));
+  const chatNeeds = useMemo(
+    () => (taskNeeds ?? []).filter((need) => need.chatId === chatId),
+    [taskNeeds, chatId],
   );
-  const [seen, setSeen] = useState<ReadonlyArray<string>>([]);
-  const fresh = (needs ?? []).filter(
-    (need) => need.chatId === chatId && !seen.includes(need.provider),
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(
+    () => new Set(),
   );
-  if (fresh.length === 0) return seen;
-  const all = [...seen, ...fresh.map(({ provider }) => provider)];
-  setSeen(all);
-  return all;
+  const [kept, setKept] = useState<ReadonlyArray<string>>([]);
+
+  const liveKeys = useMemo(() => new Set(chatNeeds.map(needKey)), [chatNeeds]);
+  let activeDismissed = dismissed;
+  if ([...dismissed].some((key) => !liveKeys.has(key))) {
+    activeDismissed = new Set(
+      [...dismissed].filter((key) => liveKeys.has(key)),
+    );
+    setDismissed(activeDismissed);
+  }
+
+  const needed = useMemo(
+    () =>
+      new Set(
+        chatNeeds
+          .filter((need) => !activeDismissed.has(needKey(need)))
+          .map((need) => need.provider),
+      ),
+    [chatNeeds, activeDismissed],
+  );
+
+  const fresh = [...needed].filter((provider) => !kept.includes(provider));
+  let shownKept = kept;
+  if (fresh.length > 0) {
+    shownKept = [...kept, ...fresh];
+    setKept(shownKept);
+  }
+
+  const dismissProvider = (provider: string): void => {
+    const keys = chatNeeds
+      .filter((need) => need.provider === provider)
+      .map(needKey);
+    if (keys.length > 0) {
+      setDismissed((prior) => new Set([...prior, ...keys]));
+    }
+    setKept((prior) => prior.filter((entry) => entry !== provider));
+  };
+  const dropProvider = useCallback((provider: string): void => {
+    setKept((prior) =>
+      prior.includes(provider)
+        ? prior.filter((entry) => entry !== provider)
+        : prior,
+    );
+  }, []);
+
+  return { kept: shownKept, needed, dismissProvider, dropProvider };
+}
+
+function useBotServiceLineAccess(epicId: string, bot: ServiceRowBot) {
+  const role = useEpicPermissionRole();
+  const viewer = useContext(ChatViewerContext);
+  const chat = useMaybeEpicStore(
+    (state) => chatRow(state.chats.byId, bot.key.botChatId),
+    null,
+  );
+  const host = useTaskSandboxHost(epicId, bot.hostId);
+  const canEdit =
+    isEditableRole(role) &&
+    chat !== null &&
+    chat.ownedByViewer &&
+    !chat.pendingMove &&
+    chat.archivedAt === null &&
+    !viewer;
+  const sandboxEnded = chat?.ownedByViewer === true && host.kind === "ended";
+  return { canEdit, locked: sandboxEnded };
+}
+
+function KeptServiceLines(props: {
+  readonly epicId: string;
+  readonly bot: ServiceRowBot;
+  readonly kept: ReadonlyArray<string>;
+  readonly needed: ReadonlySet<string>;
+  readonly onDismissNeed: (provider: string) => void;
+  readonly onSettled: (provider: string) => void;
+}): ReactNode {
+  const { bot, epicId, kept, needed, onDismissNeed, onSettled } = props;
+  const { canEdit, locked } = useBotServiceLineAccess(epicId, bot);
+  return kept.map((provider) => (
+    <ServiceRowFor
+      key={provider}
+      catalogueId={provider}
+      bot={bot}
+      canEdit={canEdit}
+      locked={locked}
+      look="line"
+    >
+      {({ standing, leave }) => (
+        <KeptServiceLineBody
+          provider={provider}
+          standing={standing}
+          leave={leave}
+          needed={needed.has(provider)}
+          onDismissNeed={onDismissNeed}
+          onSettled={onSettled}
+        />
+      )}
+    </ServiceRowFor>
+  ));
+}
+
+function KeptServiceLineBody(props: {
+  readonly provider: string;
+  readonly standing: ReactNode;
+  readonly leave: ServiceRowView["leave"];
+  readonly needed: boolean;
+  readonly onDismissNeed: (provider: string) => void;
+  readonly onSettled: (provider: string) => void;
+}): ReactNode {
+  const { leave, needed, onDismissNeed, onSettled, provider, standing } = props;
+  const settled = standing === null && !needed;
+  useEffect(() => {
+    if (settled) onSettled(provider);
+  }, [settled, onSettled, provider]);
+  if (standing === null) return null;
+  return (
+    <ServiceLine
+      label={leave === null ? "Dismiss" : leave.label}
+      disabled={leave?.disabled ?? false}
+      onDismiss={() => {
+        if (leave === null) onDismissNeed(provider);
+        else void leave.run();
+      }}
+    >
+      {standing}
+    </ServiceLine>
+  );
 }
 
 function ServiceLine(props: {
