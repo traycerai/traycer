@@ -3424,6 +3424,270 @@ describe("a finger on a tab whose next page is loading", () => {
     ]);
   });
 
+  /** Where the left embedded page is as the finger lands, and 40 px higher. */
+  const LANDED: GuestEmbedPlace = {
+    ...PLACE,
+    left: 30,
+    top: 210,
+    scaleX: 1,
+    scaleY: 1,
+    pageScale: 1,
+  };
+  const MOVED_UP: GuestEmbedPlace = { ...LANDED, top: 170 };
+
+  /** A load that begins with a finger on the left embedded page. */
+  async function loadUnderFinger() {
+    const tab = await twoEmbedScene();
+    await tab.step("touchStart", [EMBEDDED]);
+    tab.harness.startNavigation();
+    tab.harness.webContents.debugger.commands.length = 0;
+    return tab;
+  }
+
+  const lists = (harness: TouchSceneHarness) =>
+    harness.webContents.debugger.commands.filter(
+      ({ method }) => method === "Target.getTargets",
+    );
+
+  const firstQuestions = (harness: TouchSceneHarness) =>
+    harness.asked.filter(({ again }) => again === null);
+
+  it("finds the embedded page once more for a finger that was on it as the load began, and then asks only where it is", async () => {
+    const tab = await loadUnderFinger();
+    tab.harness.session.notifyTouchScrollStarted();
+    tab.harness.tellPlace(MOVED_UP);
+
+    await expect(
+      tab.step("touchMove", [{ ...EMBEDDED, y: 250 }]),
+    ).resolves.toEqual(OK);
+    await expect(
+      tab.step("touchMove", [{ ...EMBEDDED, y: 240 }]),
+    ).resolves.toEqual(OK);
+
+    expect(tab.touches()).toMatchObject([
+      {
+        sessionId: tab.harness.sessionByFrameId.get("oopif-a"),
+        touchPoints: [{ id: 0, x: 70, y: 80 }],
+      },
+      { touchPoints: [{ id: 0, x: 70, y: 70 }] },
+    ]);
+    const again = { id: tab.harness.asked[0]?.id, mayHaveScrolled: true };
+    expect(tab.harness.asked.map((question) => question.again)).toEqual([
+      null,
+      again,
+      again,
+    ]);
+    expect(lists(tab.harness)).toHaveLength(1);
+  });
+
+  it("finds the embedded page once for two moves that come at the same time", async () => {
+    const tab = await loadUnderFinger();
+    tab.harness.session.notifyTouchScrollStarted();
+    tab.harness.tellPlace(MOVED_UP);
+
+    await expect(
+      Promise.all([
+        tab.step("touchMove", [{ ...EMBEDDED, y: 250 }]),
+        tab.step("touchMove", [{ ...EMBEDDED, y: 240 }]),
+      ]),
+    ).resolves.toEqual([OK, OK]);
+
+    expect(firstQuestions(tab.harness)).toHaveLength(1);
+    expect(lists(tab.harness)).toHaveLength(1);
+  });
+
+  it("asks about a finger at its first move without waiting for the answer, and sends that move where it would without a load", async () => {
+    const move = async (isLoading: boolean) => {
+      const tab = await twoEmbedScene();
+      await tab.step("touchStart", [EMBEDDED]);
+      if (isLoading) tab.harness.startNavigation();
+      await expect(
+        tab.step("touchMove", [{ ...EMBEDDED, y: 250 }]),
+      ).resolves.toEqual(OK);
+      return tab;
+    };
+    const atRest = await move(false);
+
+    const loading = await move(true);
+
+    expect(atRest.harness.asked).toEqual([]);
+    expect(loading.harness.asked).toHaveLength(1);
+    const points = ({ harness }: typeof loading) =>
+      harness.touchCommands().map(({ params }) => params["touchPoints"]);
+    expect(points(loading)).toEqual(points(atRest));
+  });
+
+  it("uses the answer to the question asked at the first move once the scroll has begun", async () => {
+    const tab = await loadUnderFinger();
+    const asked = tab.harness.nextQuestion();
+    await expect(
+      tab.step("touchMove", [{ ...EMBEDDED, y: 250 }]),
+    ).resolves.toEqual(OK);
+    const first = await asked;
+    tab.harness.answerPlace(first.id, MOVED_UP);
+    tab.harness.tellPlace(MOVED_UP);
+    tab.harness.session.notifyTouchScrollStarted();
+
+    await expect(
+      tab.step("touchMove", [{ ...EMBEDDED, y: 240 }]),
+    ).resolves.toEqual(OK);
+
+    expect(first).toMatchObject({ x: EMBEDDED.x, y: 250, again: null });
+    expect(firstQuestions(tab.harness)).toHaveLength(1);
+    expect(tab.touches()).toMatchObject([
+      { touchPoints: [{ id: 0, x: 70, y: 40 }] },
+      { touchPoints: [{ id: 0, x: 70, y: 70 }] },
+    ]);
+  });
+
+  const unplaced: ReadonlyArray<{
+    readonly when: string;
+    readonly answer: GuestEmbedPlace | null;
+  }> = [
+    { when: "the preload cannot place it", answer: null },
+    {
+      when: "the preload names another one",
+      answer: { ...MOVED_UP, index: 1 },
+    },
+  ];
+
+  it.each(unplaced)(
+    "keeps the last place of an embedded page until a scroll began, then ends the gesture, when $when",
+    async ({ answer }) => {
+      const tab = await loadUnderFinger();
+      tab.harness.tellPlace(answer);
+      await expect(
+        tab.step("touchMove", [{ ...EMBEDDED, y: 250 }]),
+      ).resolves.toEqual(OK);
+      expect(tab.touches().at(-1)).toMatchObject({
+        type: "touchMove",
+        touchPoints: [{ id: 0, x: 70, y: 40 }],
+      });
+      tab.harness.session.notifyTouchScrollStarted();
+
+      await expect(
+        tab.step("touchMove", [{ ...EMBEDDED, y: 240 }]),
+      ).resolves.toEqual(REFUSED);
+
+      expect(tab.touches().at(-1)).toMatchObject({
+        sessionId: tab.harness.sessionByFrameId.get("oopif-a"),
+        type: "touchCancel",
+      });
+    },
+  );
+
+  it.each(unplaced)(
+    "sends the lift of a finger that a scroll began under, when $when",
+    async ({ answer }) => {
+      const tab = await loadUnderFinger();
+      tab.harness.tellPlace(answer);
+      tab.harness.session.notifyTouchScrollStarted();
+
+      await expect(tab.step("touchEnd", [EMBEDDED])).resolves.toEqual(OK);
+
+      expect(tab.harness.touchCommands().at(-1)?.params).toMatchObject({
+        type: "touchEnd",
+        touchPoints: [{ id: 0 }],
+      });
+    },
+  );
+
+  it.each(unplaced)(
+    "sends a second finger that lands once a scroll began, and the moves of both, to the last place, when $when",
+    async ({ answer }) => {
+      const tab = await loadUnderFinger();
+      tab.harness.tellPlace(answer);
+      tab.harness.session.notifyTouchScrollStarted();
+      const fingers = [EMBEDDED, { id: 2, x: 150, y: 300 }];
+
+      await expect(tab.step("touchStart", fingers)).resolves.toEqual(OK);
+      await expect(tab.step("touchMove", fingers)).resolves.toEqual(OK);
+
+      expect(tab.touches().at(-1)).toMatchObject({
+        type: "touchMove",
+        touchPoints: [
+          { x: 70, y: 50 },
+          { x: 120, y: 90 },
+        ],
+      });
+    },
+  );
+
+  it("refuses a move whose touch was dropped while its embedded page was looked for, and leaves the next touch alone", async () => {
+    const tab = await loadUnderFinger();
+    tab.harness.session.notifyTouchScrollStarted();
+
+    await expect(moveOfDroppedTouch(tab)).resolves.toEqual(DROPPED);
+
+    expect(tab.touches()).toMatchObject([
+      { type: "touchStart" },
+      { type: "touchMove" },
+    ]);
+  });
+
+  it("sends two fingers that were down as the load began to their last places without waiting", async () => {
+    const tab = await twoEmbedScene();
+    const fingers = [EMBEDDED, { id: 2, x: 150, y: 300 }];
+    await tab.step("touchStart", [EMBEDDED]);
+    await tab.step("touchStart", fingers);
+    tab.harness.startNavigation();
+    tab.harness.session.notifyTouchScrollStarted();
+
+    await expect(tab.step("touchMove", fingers)).resolves.toEqual(OK);
+
+    expect(tab.touches().at(-1)).toMatchObject({
+      type: "touchMove",
+      touchPoints: [
+        { x: 70, y: 50 },
+        { x: 120, y: 90 },
+      ],
+    });
+  });
+
+  it("asks only where the embedded page is for a finger that was still landing on it as the load began", async () => {
+    const tab = await twoEmbedScene();
+    const { reached, release } = tab.harness.holdAnswer(
+      ({ method }) => method === "DOM.getNodeForLocation",
+    );
+    tab.harness.tellPlace(LANDED);
+    const start = tab.step("touchStart", [EMBEDDED]);
+    await reached;
+    tab.harness.startNavigation();
+    release();
+    await expect(start).resolves.toEqual(OK);
+    tab.harness.session.notifyTouchScrollStarted();
+    tab.harness.tellPlace(MOVED_UP);
+
+    await expect(
+      tab.step("touchMove", [{ ...EMBEDDED, y: 250 }]),
+    ).resolves.toEqual(OK);
+
+    expect(tab.harness.asked.map(({ again }) => again)).toEqual([
+      null,
+      { id: tab.harness.asked[0]?.id, mayHaveScrolled: true },
+    ]);
+    expect(tab.touches().at(-1)).toMatchObject({
+      touchPoints: [{ id: 0, x: 70, y: 80 }],
+    });
+  });
+
+  it("waits for nothing and refuses nothing for a finger whose drag the app took before the load", async () => {
+    const tab = await zoomedEmbedTab(new Map([[101, "outer"]]));
+    tab.harness.frames.push(embeddedFrame("oopif-a"), embeddedFrame("oopif-b"));
+    const finger = { id: 1, x: 100, y: 300 };
+    await tab.send("touchStart", [finger]);
+    tab.harness.session.notifyTouchScrollStarted();
+    await tab.send("touchMove", [{ ...finger, y: 270 }]);
+    expect(tab.touches().at(-1)).toMatchObject({ type: "touchCancel" });
+    const before = tab.touches();
+    tab.harness.startNavigation();
+
+    await tab.send("touchMove", [{ ...finger, y: 240 }]);
+    await tab.send("touchEnd", []);
+
+    expect(tab.touches()).toEqual(before);
+  });
+
   it("has the preload wait for a scroll to be drawn for a move, but not once the embedded page scrolls, nor for the lift", async () => {
     const tab = await twoEmbedScene();
     tab.harness.startNavigation();
