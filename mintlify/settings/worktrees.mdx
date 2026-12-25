@@ -7,6 +7,8 @@ import { FeatureVideo } from "/snippets/feature-video.jsx";
 
 Worktrees settings list the git worktrees Traycer created on a selected host: every worktree under that host's `~/.traycer/worktrees` folder, including ones whose Task was deleted.
 
+The page is in the **Environment** group of Settings, directly under **Hosts**. In **Hosts**, a host's **Overview** also links to it, under "Settings for" and the host's name.
+
 For how worktrees affect agents and Git Diff, see [Worktrees](/concepts/worktrees). The branch prefix for new worktrees is under **Settings › General › Worktrees**; see [Branch Prefix](/concepts/worktrees/scripts#branch-prefix).
 
 To clean up worktrees for particular Tasks, open [Sweep](/concepts/sweep) from the Task or History. The Sweep guide explains selection, shared worktrees, and stopping active work.
@@ -15,7 +17,7 @@ To clean up worktrees for particular Tasks, open [Sweep](/concepts/sweep) from t
 
 | Control | What it changes |
 |---|---|
-| **Host** | The host whose worktrees are shown. Change it with the [host switcher](/settings#host-picker) in the Settings sidebar. |
+| Host picker | The [host](/concepts/hosts) whose worktrees are shown. It is at the top of the page when you have more than one host to choose from, and lists the hosts of the environment you pick at the top of the Settings sidebar. **Hosts** switches to the same host. |
 | **Cleanup** | Opens [automatic cleanup](#automatic-cleanup) for the host. Reads **Cleanup off** or the inactivity threshold. |
 | **Agent worktrees** | Chooses whether [agents may create worktrees](#agent-worktrees) on the host: **Allow**, **Ask first**, or **Never**. |
 | **Select all** | Selects every visible worktree you can delete, except **In use** ones. |
@@ -25,6 +27,8 @@ To clean up worktrees for particular Tasks, open [Sweep](/concepts/sweep) from t
 | Status filter | Shows only the [statuses](#worktree-rows) you check; check several to see all of them. **All** clears the filter. Only statuses present in the list are offered. |
 | Last active filter | Shows only worktrees that have been inactive for at least the number of days you choose. Pick **7**, **14**, **30**, **60**, or **90 days**, or enter a whole number from **1 to 365**. **Any time** clears it. |
 | Sort | **Newest** or **Oldest**, by when the worktree was created, within each repository. |
+
+Your search and filters are remembered. If they hide every worktree, the empty list has a button that clears them.
 
 If the selected host is offline, worktrees can only be managed after that host is reachable again.
 
@@ -112,7 +116,7 @@ The setting applies across that host's managed worktrees, not just the current T
 
 ### Enable, Adjust, Or Disable
 
-1. Open **Settings › Worktrees** and select the host you want to manage.
+1. Open **Settings › Worktrees**. If you have several hosts, choose the one to manage at the top of the page.
 2. Click **Cleanup** in the worktree toolbar, then turn on **Automatic cleanup**.
 3. Under **Inactive for**, choose **7**, **14**, **30**, **60**, or **90 days**, or enter a whole number from **1 to 365**. A custom value saves when you leave the field or press Enter.
 4. Check the toolbar label and the popover's **Last checked** and **next check** times.
