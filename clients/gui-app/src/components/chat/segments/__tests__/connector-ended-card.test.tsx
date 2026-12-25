@@ -1,6 +1,7 @@
 // The stage comes first: it wraps the card before the shared rigs load it.
 import {
   BOT_NAME,
+  PROPOSED_BLOCK,
   TEAM_LABEL,
   buttonNames,
   connectedPagerDuty,
@@ -20,6 +21,8 @@ import {
 } from "@/components/chat/segments/connector-ended";
 import { WIRE_LAUNCH_NONCE } from "@/components/settings/environment/__tests__/connector-return-runtime-test-support";
 import {
+  VIEWER_ID,
+  deferred,
   harness,
   installLiveHarness,
 } from "./connector-proposal-live-test-support";
@@ -40,11 +43,16 @@ const ACCESS_ENDED = {
   byName: null,
 } as const;
 const DANA = { userId: "user-2", name: "Dana Reed", role: "editor" } as const;
+const READER = {
+  userId: VIEWER_ID,
+  name: "Sam Rivera",
+  role: "editor",
+} as const;
 
 async function cardReads(title: string, detail: string): Promise<void> {
   const card = within(await screen.findByRole("group", { name: title }));
   expect(card.getByText(title)).toBeTruthy();
-  expect(card.getByText(detail)).toBeTruthy();
+  expect(await card.findByText(detail)).toBeTruthy();
 }
 
 describe("the card of a service whose events ended", () => {
@@ -97,19 +105,46 @@ describe("the card of a service whose events ended", () => {
     await cardReads("PagerDuty access ended", `No incidents since ${TIME}`);
   });
 
-  it("says who connected it again", async () => {
-    endedBy(ACCESS_ENDED);
-    const card = mountMemberCard({
+  it.each([DANA, READER])(
+    "says that $name connected it again, whoever reads it",
+    async ({ userId, name }) => {
+      endedBy(ACCESS_ENDED);
+      const card = mountMemberCard({
+        role: "editor",
+        row: connectedPagerDuty(true),
+        members: [DANA, READER],
+        connectedBy: userId,
+      });
+
+      await card.settled();
+
+      await cardReads("PagerDuty connected", `acme · by ${name}`);
+      expect(buttonNames()).toEqual([]);
+    },
+  );
+
+  it("waits for a list of its own where an older one says connected", async () => {
+    const { live } = mountMemberCard({
       role: "editor",
       row: connectedPagerDuty(true),
       members: [DANA],
-      connectedBy: "user-2",
+      connectedBy: DANA.userId,
+      peerBlockId: PROPOSED_BLOCK,
     });
+    await waitFor(() => expect(screen.getAllByRole("status")).toHaveLength(2));
+    live.queryClient.setDefaultOptions({ queries: { staleTime: 60_000 } });
+    const answer = deferred<Response>();
+    harness.servicesRoute = () => answer.promise;
 
-    await card.settled();
+    endedBy(ACCESS_ENDED);
+    live.replacePrimaryBlock("ended-block");
 
-    await cardReads("PagerDuty connected", "acme · by Dana Reed");
-    expect(buttonNames()).toEqual([]);
+    await cardReads("PagerDuty access ended", `No incidents since ${TIME}`);
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+    answer.resolve(servicesOf(endedPagerDuty())());
+    expect(
+      await screen.findByRole("button", { name: "Reconnect" }),
+    ).toBeTruthy();
   });
 
   it("starts a new attempt from Reconnect", async () => {

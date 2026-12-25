@@ -35,6 +35,8 @@ import {
 export const TEAM_LABEL = "Acme Team";
 export const BOT_NAME = "Incident triage";
 export const INSTALL_KEY = "77777777-7777-4777-8777-777777777777";
+/** A card beside the one under test, which stays a proposal. */
+export const PROPOSED_BLOCK = "proposed-block";
 
 interface Stage {
   /** What the proposal's stamp carries. */
@@ -63,15 +65,21 @@ vi.mock(
       ...actual,
       ConnectorProposalLive: (
         props: ComponentProps<typeof actual.ConnectorProposalLive>,
-      ) => (
-        <EpicSessionContext.Provider value={stage.task}>
-          <actual.ConnectorProposalLive
-            {...props}
-            purpose={stage.purpose ?? props.purpose}
-            ended={stage.ended}
-          />
-        </EpicSessionContext.Provider>
-      ),
+      ) => {
+        const ended =
+          props.blockId === PROPOSED_BLOCK ? undefined : stage.ended;
+        return (
+          <EpicSessionContext.Provider value={stage.task}>
+            <actual.ConnectorProposalLive
+              // The card of an ended connection is one of its own.
+              key={ended === undefined ? "proposed" : "ended"}
+              {...props}
+              purpose={stage.purpose ?? props.purpose}
+              ended={ended}
+            />
+          </EpicSessionContext.Provider>
+        );
+      },
     };
   },
 );
@@ -214,6 +222,7 @@ export function mountMemberCard(input: {
   readonly row: EnvironmentConnectorSummary;
   readonly members: readonly Member[];
   readonly connectedBy: string | null;
+  readonly peerBlockId?: string;
 }): PagerDutyCard {
   const runtime = harness.runtime;
   if (runtime === null) throw new Error("auth runtime was not started");
@@ -273,6 +282,7 @@ export function mountMemberCard(input: {
     connect: vi.fn(),
     dismiss: vi.fn(),
     catalogueId: input.row.catalogueId,
+    peerBlockId: input.peerBlockId,
     runner: runtime.runnerHost,
   });
   return {

@@ -19,7 +19,7 @@ export function ConnectorEndedCard(props: {
   readonly ended: EndedConnection;
   readonly connected: boolean;
   readonly account: string | null;
-  /** Who connected it again, when that is somebody else than the reader. */
+  /** Who connected it again; null while that isn't known. */
   readonly connectedBy: string | null;
   /** How connecting stands, with what can be done about it. */
   readonly standing: ReactNode;

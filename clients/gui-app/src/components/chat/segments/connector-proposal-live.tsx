@@ -86,6 +86,7 @@ import {
 import { ConnectorProposalViewer } from "./connector-proposal-viewer";
 import { failsAsInList, failureHasActions } from "./connector-proposal-words";
 import { useConnectedBy } from "./use-connected-by";
+import { useServicesSinceEnded } from "./use-services-since-ended";
 import {
   useUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
@@ -690,7 +691,11 @@ function LiveCard(
   });
   const environments = useEnvironmentListQuery(listEnabled);
   const connectorServices = useConnectorServices(environmentId);
-  const services = proposalServicesOf(environmentId, connectorServices);
+  const services = useServicesSinceEnded(
+    props.ended,
+    proposalServicesOf(environmentId, connectorServices),
+    connectorServices,
+  );
   const view = proposalCardView({
     catalogueId: props.catalogueId,
     purpose: props.purpose,
@@ -774,6 +779,7 @@ function LiveCard(
   });
   const connectedBy = useConnectedBy(
     namedConnection(service, environmentId, presentation.connected, access),
+    props.ended !== undefined,
   );
   const { dismissDisabled, connectDisabled } = proposalActions({
     locked,
