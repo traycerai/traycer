@@ -13,7 +13,10 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  CHAT_SETTINGS_OVERRIDE_MASK_KEYS,
+  type CreateChatResponseV18,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   WorktreeBindingWorkspaceMode,
   WorktreeIntent,
@@ -77,7 +80,11 @@ import { base64ToBytes } from "@/lib/composer/image-base64";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { readFileBytes } from "@/lib/composer/file-attachment-upload";
-import { sendableContent, suppliedOrTold } from "@/lib/composer/message-files";
+import {
+  NO_FILES,
+  sendableContent,
+  suppliedOrTold,
+} from "@/lib/composer/message-files";
 import {
   useSupplyMessageFiles,
   type SupplyFilesInput,
@@ -129,12 +136,22 @@ import { useWorktreeGetBinding } from "@/hooks/worktree/use-worktree-get-binding
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import {
   canRecoverChatDraft,
+  draftSubmission,
   firstMessageContent,
   FirstSendValidationError,
+  markDraftSent,
   recoverChatDraft,
   sendChatDraft,
+  settleDraftSend,
   type PendingLocalDraftEdit,
+  type SentSubmission,
 } from "@/lib/bots-in-tasks/first-send";
+import {
+  holdsSendRight,
+  keepSendRight,
+  keepSendRightUntil,
+  takeSendRight,
+} from "@/lib/bots-in-tasks/draft-send-right";
 import {
   useNeedsUpdateToStartNotice,
   useOlderTraycerHostIds,
@@ -159,8 +176,10 @@ import {
   withUnsentLaterText,
   writeLaterText,
 } from "@/lib/bots-in-tasks/sent-draft-box";
+import { sendsBeforeSaving } from "@/lib/bots-in-tasks/sends-before-saving";
 import { retireSentDraftAfterTurn } from "@/lib/bots-in-tasks/retire-sent-draft";
 import { placesThreads } from "@/lib/bots-in-tasks/start-thread";
+import { beforeNextInput } from "@/lib/before-next-input";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import {
@@ -245,6 +264,7 @@ import {
 import {
   awaitsHandOver,
   changeChatDraft,
+  changeSentChatDraft,
   choosesPlace,
   editChatDraft,
   editedDraft,
@@ -671,7 +691,7 @@ interface AdoptChatInput {
 async function adoptChat(input: AdoptChatInput): Promise<void> {
   const { draft, chatId } = input;
   if (!hasDraftTile(draft)) return;
-  const remaining = await changeChatDraft(draft, (current) => {
+  const remaining = await changeSentChatDraft(draft, (current) => {
     if (
       current.destination !== chatId ||
       useAuthStore.getState().profile?.userId !== draft.userId
@@ -2060,28 +2080,14 @@ function rememberNewBotRun(input: {
   });
 }
 
-function prepareWorkspaceSend(input: {
-  readonly epicId: string;
-  readonly current: ChatDraft;
+/** The folders a Send starts its chat in, as they are chosen now. */
+function readWorkspaceSend(input: {
   readonly submitHostId: string;
-  readonly settings: ChatRunSettings;
-  readonly toolbarState: ComposerToolbarStoreState;
   readonly stagingKey: WorktreeStagingKey;
   readonly seedIntent: WorktreeIntent | null;
   readonly baseWorkspaceSeed: LandingDraftWorkspaceSnapshot;
-  readonly queryClient: QueryClient;
 }): PreparedWorkspaceSend {
-  const {
-    epicId,
-    current,
-    submitHostId,
-    settings,
-    toolbarState,
-    stagingKey,
-    seedIntent,
-    baseWorkspaceSeed,
-    queryClient,
-  } = input;
+  const { submitHostId, stagingKey, seedIntent, baseWorkspaceSeed } = input;
   const launched = readSeededLaunchWorkspace({
     stagingKey,
     seedIntent,
@@ -2100,6 +2106,21 @@ function prepareWorkspaceSend(input: {
     workspaceMode,
     worktreeIntent,
   });
+  return { workspaceMode, worktreeIntent, deferWorktreeProvisioning };
+}
+
+/** Keeps how a Send started its chat, for the next one and for this one's folders. */
+function noteWorkspaceSend(input: {
+  readonly epicId: string;
+  readonly current: ChatDraft;
+  readonly submitHostId: string;
+  readonly settings: ChatRunSettings;
+  readonly toolbarState: ComposerToolbarStoreState;
+  readonly queryClient: QueryClient;
+  readonly prepared: PreparedWorkspaceSend;
+}): void {
+  const { epicId, current, submitHostId, settings, toolbarState } = input;
+  const { worktreeIntent, deferWorktreeProvisioning } = input.prepared;
   if (current.thread === null) {
     rememberNewBotRun({
       epicId,
@@ -2114,14 +2135,20 @@ function prepareWorkspaceSend(input: {
       chatId: current.chatId,
       messageId: current.messageId,
       submitHostId,
-      queryClient,
+      queryClient: input.queryClient,
     });
   }
-  return {
-    workspaceMode,
-    worktreeIntent,
-    deferWorktreeProvisioning,
-  };
+}
+
+/** A first message that left inside its press, before its draft was saved. */
+interface SentInPress {
+  readonly submission: SentSubmission;
+  readonly settings: ChatRunSettings;
+  readonly toolbarState: ComposerToolbarStoreState;
+  readonly prepared: PreparedWorkspaceSend;
+  readonly answer: Promise<CreateChatResponseV18>;
+  /** The draft says that the message has left, or never can. */
+  readonly noted: () => void;
 }
 
 /** Whether the draft was already sent with its folders still to be set up. */
@@ -2190,7 +2217,9 @@ function NewBotDraftEditor(props: {
   readonly draft: ChatDraft;
   readonly active: boolean;
 }) {
-  return <DraftEditor {...props} rule={useNewBotTabHost(props.draft.epicId)} />;
+  const { epicId, id, userId } = props.draft;
+  useEffect(() => keepSendRight({ id, userId }), [id, userId]);
+  return <DraftEditor {...props} rule={useNewBotTabHost(epicId)} />;
 }
 
 function DraftEditor(props: {
@@ -2231,6 +2260,9 @@ function DraftEditor(props: {
   const sentTo = useSentTo(draft, activeHostId);
   const sent = sentTo !== null;
   const slot = useWriteSlot<"send">();
+  // From a press of Send until it has settled, though the slot is taken only
+  // once a message that left inside the press is shown.
+  const pressed = useRef(false);
   const pending = slot.holder !== null;
   useFollowNewBotHost({
     draft,
@@ -2430,11 +2462,86 @@ function DraftEditor(props: {
     local.show(next);
     setExpanded(false);
   };
+  /**
+   * Sends the first message with nothing drawn or saved yet, which React and
+   * the device would each make it wait for. `null` when something has to be
+   * saved or read before.
+   */
+  const sendInPress = (): SentInPress | null => {
+    const typed = local.read();
+    const toolbarState = toolbarStore.getState();
+    const settings = buildChatRunSettings(toolbarState);
+    const mayLeave = [
+      !sent,
+      ownsWorkspace,
+      settings.model.length > 0,
+      draft.hostId === activeHostId,
+      hostClient?.getActiveHostId() === activeHostId,
+      sendsAsQueueOwner(hostClient, userId),
+      sendsBeforeSaving(draft, typed),
+      prestart.keepsChatId(),
+      holdsSendRight(draft.id),
+    ].every(Boolean);
+    if (!mayLeave) return null;
+    const prepared = readWorkspaceSend({
+      submitHostId: activeHostId,
+      stagingKey,
+      seedIntent,
+      baseWorkspaceSeed,
+    });
+    const submission = draftSubmission(
+      { ...draft, content: typed },
+      {
+        content: buildSubmittedChatJSONContent(
+          typed,
+          pickerStore.getState().knownSlashCommands,
+        ),
+        settings,
+        showsAnotherPick: false,
+        threadIsAway: false,
+        ...prepared,
+      },
+    );
+    const { initialMessage } = submission.request;
+    const content = initialMessage
+      ? sendableContent(initialMessage.content, NO_FILES)
+      : null;
+    if (!initialMessage || content === null) return null;
+    const answer = create.mutateAsync({
+      ...submission.request,
+      initialMessage: { ...initialMessage, content },
+    });
+    // Heard once the draft says that the message has left.
+    answer.catch(() => undefined);
+    const noted = Promise.withResolvers<void>();
+    keepSendRightUntil(draft.id, noted.promise);
+    return {
+      submission,
+      settings,
+      toolbarState,
+      prepared,
+      answer,
+      noted: noted.resolve,
+    };
+  };
   const submit = () => {
-    if (!canSubmit) return;
-    const release = slot.take("send");
-    if (!release) return;
+    if (!canSubmit || pressed.current) return;
+    pressed.current = true;
     const press = takePress();
+    const first = sendInPress();
+    if (first === null) {
+      openPress(press, null);
+      return;
+    }
+    beforeNextInput(() => openPress(press, first));
+  };
+  /** Shows the message as sent, saves the draft, and sends what has not left. */
+  const openPress = (press: WritePress, first: SentInPress | null) => {
+    const release = slot.take("send");
+    if (!release) {
+      first?.noted();
+      return;
+    }
     // A retry goes to its first press's host: a pin on another is for a later bot.
     const usesTaskPin = chosenBy === "rule" && rule?.taskPin === activeHostId;
     const releaseTaskPin = usesTaskPin ? capturedTaskPin(epicId) : null;
@@ -2449,7 +2556,49 @@ function DraftEditor(props: {
     // Heard again below, unless another window holds the draft.
     saving.catch(() => undefined);
     showAsSent(started?.chatId ?? draft.chatId);
+    const followFirst = async (left: SentInPress) => {
+      const boxSaved = await saving.then(
+        () => true,
+        () => false,
+      );
+      const marked = await markDraftSent(draft, left.submission, boxSaved);
+      left.noted();
+      if (marked === undefined) return;
+      if (!boxSaved) local.readPendingEdit()?.markSaved(marked);
+      noteSavedText(marked);
+      noteWorkspaceSend({
+        epicId,
+        current: marked,
+        submitHostId: marked.hostId,
+        settings: left.settings,
+        toolbarState: left.toolbarState,
+        queryClient,
+        prepared: left.prepared,
+      });
+      await settleDraftSend(
+        marked,
+        marked.revision,
+        {
+          flushLocalDraft: local.flush,
+          readPendingEdit: (latest, destination) =>
+            laterEdit(marked, latest, destination),
+          readLaterText: laterTextReader(marked.id),
+          onFlushError: saveFailed,
+        },
+        () => left.answer,
+      ).finally(() =>
+        finishWorkspaceSend({
+          epicId,
+          draftId: draft.id,
+          chatId: marked.chatId,
+          releaseTaskPin,
+          stagingKey,
+          deferWorktreeProvisioning: left.prepared.deferWorktreeProvisioning,
+        }),
+      );
+    };
     const submitDraft = async () => {
+      await takeSendRight(draft.id);
       await saving;
       await flushHostSwitch();
       await flushWorkspaceEdit();
@@ -2500,16 +2649,20 @@ function DraftEditor(props: {
       );
       if (files === null) return;
       if (preparesWorkspace) {
-        const prepared = prepareWorkspaceSend({
+        const prepared = readWorkspaceSend({
+          submitHostId,
+          stagingKey,
+          seedIntent,
+          baseWorkspaceSeed,
+        });
+        noteWorkspaceSend({
           epicId,
           current,
           submitHostId,
           settings,
           toolbarState,
-          stagingKey,
-          seedIntent,
-          baseWorkspaceSeed,
           queryClient,
+          prepared,
         });
         sendWorkspaceMode = prepared.workspaceMode;
         sendWorktreeIntent = prepared.worktreeIntent;
@@ -2580,9 +2733,18 @@ function DraftEditor(props: {
     let held = false;
     void navigator.locks
       .request(draft.id, { ifAvailable: true }, async (lock) => {
-        held = lock !== null;
-        if (held) await submitDraft();
-        else setProblem("This draft is already being sent.");
+        held = first !== null || lock !== null;
+        if (!held) {
+          setProblem("This draft is already being sent.");
+          return;
+        }
+        if (first !== null) {
+          await followFirst(first);
+          return;
+        }
+        const sending = submitDraft();
+        keepSendRightUntil(draft.id, sending);
+        await sending;
       })
       .catch((error: unknown) =>
         setProblem(
@@ -2592,10 +2754,12 @@ function DraftEditor(props: {
         ),
       )
       .finally(() => {
+        first?.noted();
         started?.close();
         if (held) settleSentDraft(draft, saveFailed);
         else returnSentText(draft.id);
         release();
+        pressed.current = false;
       });
   };
   const banner = (

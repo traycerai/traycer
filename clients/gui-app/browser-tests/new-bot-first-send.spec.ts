@@ -47,6 +47,9 @@ interface FrameSample {
   readonly rects: Readonly<Record<Part, Rect | null>>;
   /** The word on the bot's row in the Bots list. */
   readonly listWord: string | null;
+  readonly boxText: string | null;
+  /** Whether the computer has been asked for the bot. */
+  readonly asked: boolean;
   readonly start: boolean;
   readonly waitText: boolean;
   readonly focusInBox: boolean;
@@ -78,6 +81,9 @@ async function recordFrames(page: Page): Promise<void> {
       const { x, y, width, height } = shown[0].getBoundingClientRect();
       return [x, y, width, height];
     };
+    const probe = Reflect.get(window, "__newBotProbe") as {
+      readonly createRequested: () => boolean;
+    };
     const record = (): void => {
       frames.push({
         rects: {
@@ -90,6 +96,8 @@ async function recordFrames(page: Page): Promise<void> {
         listWord:
           document.querySelector('[data-testid="bot-activity-word"]')
             ?.textContent ?? null,
+        boxText: document.querySelector(parts.editor)?.textContent ?? null,
+        asked: probe.createRequested(),
         start: rectOf('[data-testid="courier-empty-start"]') !== null,
         waitText: /Waiting for|Loading|Opening/.test(document.body.innerText),
         focusInBox:
@@ -183,6 +191,10 @@ test("nothing moves from the press through the running bot's first snapshot", as
     expect(frame.listWord, `the list's word in frame ${String(index)}`).toBe(
       index < pressed ? "Draft" : "Working",
     );
+    // The message is in the box or in the chat: never in both, never in neither.
+    expect(frame.boxText, `the box in frame ${String(index)}`).toBe(
+      index < pressed ? FIRST_MESSAGE : "",
+    );
     expect(frame.waitText, `wait text in frame ${String(index)}`).toBe(false);
     expect(frame.focusInBox, `focus in frame ${String(index)}`).toBe(true);
     expect(
@@ -190,6 +202,69 @@ test("nothing moves from the press through the running bot's first snapshot", as
       `settings buttons in frame ${String(index)}`,
     ).toEqual(new Set(["1"]));
   });
+});
+
+test("the computer is asked for the bot before the page draws anything, and the next frame has the message", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  await recordFrames(page);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
+  await nextFrames(page, 3);
+
+  expect(await page.evaluate("window.__newBotProbe.boxAtRequest()")).toBe(
+    FIRST_MESSAGE,
+  );
+  const asked = (await framesOf(page)).filter((frame) => frame.asked);
+  expect(asked.length).toBeGreaterThan(0);
+  asked.forEach((frame, index) => {
+    expect(frame.boxText, `the box in frame ${String(index)}`).toBe("");
+    expect(frame.rects.bubble, `frame ${String(index)}`).not.toBeNull();
+  });
+});
+
+for (const [when, shown] of [
+  ["before its tab shows the bot", false],
+  ["before the bot's own list has the message", true],
+] as const) {
+  test(`the message stays on screen when the first turn is over ${when}`, async ({
+    page,
+  }) => {
+    await openNewBot(page);
+    await recordFrames(page);
+    await page.keyboard.press("Enter");
+    await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
+    if (!shown)
+      await page.evaluate("window.__newBotProbe.runWholeTurnOnceDelivered()");
+    await answerCreate(page);
+    if (shown) {
+      await page.waitForFunction("window.__newBotProbe.delivered()");
+      await page.evaluate("window.__newBotProbe.runWholeTurn()");
+    }
+    await nextFrames(page, 5);
+    await deliverFirstSnapshot(page);
+    await nextFrames(page, 10);
+
+    const all = await framesOf(page);
+    all.forEach((frame, index) => {
+      expect(
+        [frame.boxText === FIRST_MESSAGE, frame.rects.bubble !== null],
+        `in the box, in the chat: frame ${String(index)} of ${String(all.length)}`,
+      ).toEqual([frame.start, !frame.start]);
+    });
+  });
+}
+
+test("a letter typed straight after Enter is in the next message", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  // Sent together, so the letter does not wait for the page to answer Enter.
+  await Promise.all([page.keyboard.press("Enter"), page.keyboard.press("x")]);
+
+  await expect(page.locator(EDITOR)).toHaveText("x");
+  await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
 });
 
 /** A style pass of Chrome's own trace, and the marks around the change. */

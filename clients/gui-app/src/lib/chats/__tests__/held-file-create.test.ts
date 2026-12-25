@@ -167,7 +167,14 @@ async function pendingCreate(
   refusals: number,
   minor: number,
 ): Promise<HeldCreate> {
-  const scope = { hostId: HOST_ID, userId: OWNER_ID, epicId: TASK_ID };
+  showAsSent();
+  return createWaiting(refusals, minor);
+}
+
+const scope = { hostId: HOST_ID, userId: OWNER_ID, epicId: TASK_ID };
+
+/** Shows the message as sent, as its box does. */
+function showAsSent(): void {
   useInitialChatHandoffStore.getState().register({
     ...scope,
     chatId: CHAT_ID,
@@ -180,6 +187,12 @@ async function pendingCreate(
     clientActionId: ACTION_ID,
     createdAt: Date.now(),
   });
+}
+
+async function createWaiting(
+  refusals: number,
+  minor: number,
+): Promise<HeldCreate> {
   const request: Pick<
     CreateChatRequestV18,
     "hostId" | "epicId" | "chatId" | "initialMessage"
@@ -282,6 +295,18 @@ describe("a create refused while the task's chat file converts", () => {
 
     expect(await held.outcome).toEqual({ settled: "sent", value: "created" });
     expect(held.send).toHaveBeenCalledTimes(2);
+    expect(held.unsent()).toBeUndefined();
+  });
+
+  it("pauses a message that is shown as sent only after its request has left", async () => {
+    const waiting = createWaiting(1, 3);
+    showAsSent();
+    const held = await waiting;
+
+    expect(held.unsent()).toBe("file-converting");
+    held.session.emit(openedSnapshot("g1"), null);
+    held.session.emit(result("g1", 1, "ready"), null);
+    expect(await held.outcome).toEqual({ settled: "sent", value: "created" });
     expect(held.unsent()).toBeUndefined();
   });
 

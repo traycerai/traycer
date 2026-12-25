@@ -193,11 +193,19 @@ export async function createChatDraft(
   return draft;
 }
 
+/**
+ * Drafts whose first message has left and whose save has failed, as this window
+ * has them until a save works. A draft that forgot its message would send it
+ * again.
+ */
+const unsavedSent = new Map<string, ChatDraft>();
+
 export async function readChatDraft(
   userId: string,
   id: string,
 ): Promise<ChatDraft | undefined> {
-  const draft = await get<ChatDraft>([userId, id], storage());
+  const draft =
+    unsavedSent.get(id) ?? (await get<ChatDraft>([userId, id], storage()));
   publish(id, draft);
   return draft;
 }
@@ -209,19 +217,43 @@ export async function changeChatDraft(
 ): Promise<ChatDraft | undefined> {
   const key = [address.userId, address.id];
   const result = await storage()("readwrite", async (store) => {
-    const current = await promisifyRequest<ChatDraft | undefined>(
+    const stored = await promisifyRequest<ChatDraft | undefined>(
       store.get(key),
     );
-    if (current === undefined) return undefined;
+    if (stored === undefined) return undefined;
+    const current = unsavedSent.get(address.id) ?? stored;
     const next = change(current);
     if (next === current) return current;
     if (next === null) store.delete(key);
     else store.put(next, key);
     await promisifyRequest(store.transaction);
+    unsavedSent.delete(address.id);
     return next ?? undefined;
   });
   publish(address.id, result);
   return result;
+}
+
+/**
+ * `changeChatDraft` for a draft whose first message has left: when the device
+ * cannot save the change, this window keeps it.
+ */
+export async function changeSentChatDraft(
+  address: Pick<ChatDraft, "userId" | "id">,
+  change: (current: ChatDraft) => ChatDraft | null,
+): Promise<ChatDraft | undefined> {
+  try {
+    return await changeChatDraft(address, change);
+  } catch {
+    const current = useChatDrafts.getState().get(address.id);
+    if (current === undefined) return undefined;
+    const next = change(current);
+    if (next === current) return current;
+    if (next === null) unsavedSent.delete(address.id);
+    else unsavedSent.set(address.id, next);
+    publish(address.id, next ?? undefined);
+    return next ?? undefined;
+  }
 }
 
 export async function editChatDraft(

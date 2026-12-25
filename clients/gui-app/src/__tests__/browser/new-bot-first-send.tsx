@@ -58,6 +58,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
@@ -78,9 +79,17 @@ import "@/index.css";
 
 interface NewBotProbe {
   readonly createRequested: () => boolean;
+  /** What the message box held when the request was on the wire. */
+  readonly boxAtRequest: () => string | null;
   readonly answerCreate: () => void;
   readonly refuseCreate: () => void;
   readonly streamConnected: () => boolean;
+  /** The computer has the message, and the page follows its first turn. */
+  readonly delivered: () => boolean;
+  /** The computer reports the bot's first turn as started, then as over. */
+  readonly runWholeTurn: () => void;
+  /** The same, in the step after the one that delivers the message. */
+  readonly runWholeTurnOnceDelivered: () => void;
   readonly deliverFirstSnapshot: () => void;
   /** The same chat, longer by one message for each text. */
   readonly deliverMoreMessages: (texts: ReadonlyArray<string>) => void;
@@ -173,6 +182,14 @@ handleHostIds.set(SESSION, HOST_ID);
 SESSION.store.setState({ snapshotLoaded: true });
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
+/**
+ * How many steps the app's own connection takes, at least, from a call to the
+ * wire: it reads the sign-in and the session before it writes. None of them
+ * waits for anything outside the page.
+ */
+const CONNECTION_STEPS = 20;
+
+let boxAtRequest: string | null = null;
 let createRequest: CreateChatRequestV18 | null = null;
 let createAnswer = Promise.withResolvers<CreateChatResponseV18>();
 
@@ -264,6 +281,32 @@ function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
   });
 }
 
+function reportWorking(working: ReadonlySet<string>): void {
+  useAgentActivityStore.setState((state) => ({
+    byHost: new Map(state.byHost).set(HOST_ID, {
+      servedBy: null,
+      connectionStatus: "open",
+      cloudSyncStatus: null,
+      byEpic: new Map([
+        [EPIC_ID, { working, turn: working, doing: new Map() }],
+      ]),
+      stateFrameSeenThisEpoch: true,
+      settled: true,
+    }),
+  }));
+}
+
+function runWholeTurn(): void {
+  if (createRequest === null) throw new Error("no bot to run a turn");
+  reportWorking(new Set([createRequest.chatId]));
+  reportWorking(new Set());
+}
+
+function delivered(): boolean {
+  const { sentDrafts } = useInitialChatHandoffStore.getState();
+  return [...sentDrafts.values()].some((sent) => sent.status === "sending");
+}
+
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 9, supportedMajors: [1] },
   "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
@@ -300,7 +343,12 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       }),
       "providers.list": () => ({ providers: [], native: null }),
       "worktree.listBindingsForEpic": () => ({ rows: [], folderlessCwd: null }),
-      "epic.createChat": (request) => {
+      "epic.createChat": async (request) => {
+        for (let step = 0; step < CONNECTION_STEPS; step += 1)
+          await Promise.resolve();
+        boxAtRequest =
+          document.querySelector("[data-chat-composer] [contenteditable=true]")
+            ?.textContent ?? null;
         createRequest = request;
         return createAnswer.promise;
       },
@@ -462,6 +510,7 @@ createRoot(container).render(<RouterProvider router={router} />);
 
 window.__newBotProbe = {
   createRequested: () => createRequest !== null,
+  boxAtRequest: () => boxAtRequest,
   answerCreate: () => {
     if (createRequest === null) throw new Error("no create to answer");
     createAnswer.resolve({
@@ -485,6 +534,15 @@ window.__newBotProbe = {
     createRequest = null;
   },
   streamConnected: () => liveCallbacks !== null,
+  delivered,
+  runWholeTurn,
+  runWholeTurnOnceDelivered: () => {
+    const stop = useInitialChatHandoffStore.subscribe(() => {
+      if (!delivered()) return;
+      stop();
+      queueMicrotask(runWholeTurn);
+    });
+  },
   deliverFirstSnapshot: () => deliverSnapshot([]),
   deliverMoreMessages: deliverSnapshot,
   openingRetired: () =>

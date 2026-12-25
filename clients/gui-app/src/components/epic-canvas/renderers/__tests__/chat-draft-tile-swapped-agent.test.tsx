@@ -10,13 +10,14 @@ import {
   endDraftTileCase,
   EPIC,
   HOST,
-  locks,
   mountDraftTileRig,
+  noSendRuns,
+  pressSend,
   startDraftTileCase,
   USER,
   type MountedTileRig,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
@@ -255,10 +256,8 @@ function creates(rig: MountedTileRig) {
 
 /** Presses Send and returns the one request that creates the chat. */
 async function send(rig: MountedTileRig) {
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await untilClockless(
-    () => creates(rig).length > 0 && (locks?.heldNames().length ?? 0) === 0,
-  );
+  pressSend();
+  await untilClockless(() => creates(rig).length > 0 && noSendRuns());
   expect(creates(rig)).toHaveLength(1);
   return creates(rig)[0].params;
 }
@@ -627,11 +626,11 @@ describe("ChatDraftTile Send while the model list of the agent shown is read", (
       await untilClockless(() => composerBody().canSubmit);
       expect(composerBody().workspaceDisabledHint).toBeNull();
 
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      pressSend();
 
       const alert = await screen.findByRole("alert");
       expect(alert.textContent).toContain(asks);
-      await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+      await untilClockless(noSendRuns);
       expect(creates(rig)).toHaveLength(0);
       const box: unknown = JSON.parse(
         screen.getByTestId("draft-box").textContent,

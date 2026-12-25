@@ -6,6 +6,7 @@ import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { newConversationLaunch } from "@/components/epic-canvas/sidebar/use-new-conversation-prestart";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import {
+  newChatPrestartKeepsChatId,
   takeNewChatPrestart,
   useNewChatPrestart,
   useNewChatPrestartSlot,
@@ -41,6 +42,8 @@ export function useChatDraftPrestart(input: {
 }): {
   readonly noteEdit: () => void;
   readonly connection: ReactNode;
+  /** Whether a Send would use the draft's own chat id. */
+  readonly keepsChatId: () => boolean;
   /** The started agent's ids for a Send, or `null` to use the draft's own. */
   readonly take: () => NewChatLaunchIds | null;
 } {
@@ -84,6 +87,8 @@ export function useChatDraftPrestart(input: {
   return {
     noteEdit: prestart.slot.noteEdit,
     connection,
+    keepsChatId: () =>
+      launch === null || newChatPrestartKeepsChatId(draft.id, hostId, launch),
     take: () =>
       launch === null ? null : takeNewChatPrestart(draft.id, hostId, launch),
   };

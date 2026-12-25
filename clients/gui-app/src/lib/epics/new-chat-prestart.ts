@@ -191,7 +191,7 @@ interface SlotInputs extends NewChatPrestartDraft {
 
 /** Streams whose ids a Send took; each closes when its create settles. */
 const handedStreams = new Set<PrestartStream>();
-/** The ids of drafts whose first stream has opened. */
+/** The ids of drafts whose first stream may have started an agent, for a chat not made yet. */
 const openedChatIds = new Set<string>();
 /** Each mounted composer's slot, by its draft key. */
 const slotsByDraftKey = new Map<string, NewChatPrestartSlot>();
@@ -241,6 +241,23 @@ class NewChatPrestartSlot {
   release(): void {
     this.closeStream();
     this.setGate(AWAITING_EDIT);
+  }
+
+  /**
+   * Whether a Send of `launch` creates the chat under the id the draft already
+   * shows. Changes nothing, unlike `take`.
+   */
+  keepsChatId(
+    draftKey: string,
+    hostId: string,
+    launch: NewChatLaunch,
+  ): boolean {
+    const { chatId } = this.inputs;
+    if (chatId === undefined) return false;
+    return this.stream === null
+      ? !openedChatIds.has(chatId)
+      : this.stream.chatId === chatId &&
+          this.stream.identity === identityOf(draftKey, hostId, launch);
   }
 
   /**
@@ -378,9 +395,15 @@ class NewChatPrestartSlot {
       case "ended":
         this.ended(stream, reason === "idle");
         return;
-      case "failed":
-      case "unsupported":
       case "already_sent":
+      case "unsupported":
+        // No agent runs under the id: its chat exists, as the draft's own
+        // message left without the draft saying so, or nothing was started.
+        // The next Send names it, which makes no second chat.
+        openedChatIds.delete(stream.chatId);
+        this.ended(stream, false);
+        return;
+      case "failed":
         this.ended(stream, false);
         return;
     }
@@ -556,6 +579,17 @@ export function takeNewChatPrestart(
   launch: NewChatLaunch,
 ): NewChatLaunchIds | null {
   return slotsByDraftKey.get(draftKey)?.take(draftKey, hostId, launch) ?? null;
+}
+
+/** Whether `takeNewChatPrestart` would leave the draft the id it shows. */
+export function newChatPrestartKeepsChatId(
+  draftKey: string,
+  hostId: string,
+  launch: NewChatLaunch,
+): boolean {
+  return (
+    slotsByDraftKey.get(draftKey)?.keepsChatId(draftKey, hostId, launch) ?? true
+  );
 }
 
 /**
