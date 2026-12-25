@@ -1682,6 +1682,11 @@ export function createScreencastController(options: {
    * meanwhile, only the finger's lift says whether the page lost a tap.
    */
   const refusedTouches = new Map<number, RefusedTouch>();
+  /**
+   * The fingers down on the page, also those it never gets. `isPrimary` can't
+   * tell which is the first: it counts one that rests elsewhere in the app too.
+   */
+  const fingersOnPage = new Set<number>();
   let focusPress: FocusPress | null = null;
   let pendingInput: PendingInput[] = [];
   let pressWaiters: (() => void)[] = [];
@@ -6897,6 +6902,24 @@ export function createScreencastController(options: {
     return true;
   };
 
+  const noteFingerDown = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    if (event.pointerType !== "touch") return;
+    // A primary finger is alone on the screen: any other's lift was missed.
+    if (event.isPrimary) fingersOnPage.clear();
+    fingersOnPage.add(event.pointerId);
+  };
+
+  /**
+   * A finger that joins others on the page never begins a gesture, though the
+   * page may have lost theirs.
+   */
+  const joinsFingersOnPage = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): boolean =>
+    event.pointerType === "touch" ? fingersOnPage.size > 1 : !event.isPrimary;
+
   const isPageContact = (
     event: ReactPointerEvent<HTMLButtonElement>,
   ): boolean =>
@@ -6921,7 +6944,7 @@ export function createScreencastController(options: {
       readNativeTouch?.() !== true;
     if (joined !== undefined) joined.contact.secondFinger = true;
     else if (
-      (!event.isPrimary && !claimOnLift) ||
+      (joinsFingersOnPage(event) && !claimOnLift) ||
       nativeTouches.size > 0 ||
       activeTouch !== null
     )
@@ -7139,7 +7162,7 @@ export function createScreencastController(options: {
     sendKeptTouchMoves();
     const first = nativeTouches.values().next().value;
     if (
-      (first === undefined && !event.isPrimary) ||
+      (first === undefined && joinsFingersOnPage(event)) ||
       nativeTouches.has(event.pointerId) ||
       nativeTouches.size >= 2
     )
@@ -8684,6 +8707,7 @@ export function createScreencastController(options: {
       // settlement when the touch viewer can read page focus; its other
       // buttons keep the pointer path and their button.
       onPointerDown: (event) => {
+        noteFingerDown(event);
         if (!inputEnabled) return;
         // A finger on a selection handle owns the gesture: the page gets no
         // contact until it lets go, so the selection is not dismissed.
@@ -8741,6 +8765,7 @@ export function createScreencastController(options: {
         onPointerMove(event);
       },
       onPointerUp: (event) => {
+        fingersOnPage.delete(event.pointerId);
         if (retiredTouches.delete(event.pointerId)) return;
         if (endRefusedTouch(event, false)) return;
         if (!inputEnabled) return;
@@ -8763,6 +8788,7 @@ export function createScreencastController(options: {
         settlePressWaiters();
       },
       onPointerCancel: (event) => {
+        fingersOnPage.delete(event.pointerId);
         if (retiredTouches.delete(event.pointerId)) return;
         if (endRefusedTouch(event, true)) return;
         if (!inputEnabled) return;
@@ -8786,6 +8812,8 @@ export function createScreencastController(options: {
       },
       onLostPointerCapture: (event) => {
         if (!nativeTouches.has(event.pointerId)) return;
+        // Something else in the app took the finger and hears its lift.
+        fingersOnPage.delete(event.pointerId);
         onNativeTouchEnd(event, true);
         settlePressWaiters();
       },
