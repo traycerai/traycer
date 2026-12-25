@@ -222,6 +222,7 @@ function OtherService(props: {
         provider={props.provider}
         handle="@Reviewer"
         actions={[]}
+        setButton={undefined}
       />
     </ServiceRow>
   );

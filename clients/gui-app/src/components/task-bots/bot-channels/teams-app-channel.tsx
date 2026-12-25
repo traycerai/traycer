@@ -298,7 +298,12 @@ function TeamsMenu(
   ];
   return (
     <>
-      <ServiceRowActions provider="teams" handle={handle} actions={actions} />
+      <ServiceRowActions
+        provider="teams"
+        handle={handle}
+        actions={actions}
+        setButton={undefined}
+      />
       <ConfirmDestructiveDialog
         open={removing}
         onOpenChange={setRemoving}

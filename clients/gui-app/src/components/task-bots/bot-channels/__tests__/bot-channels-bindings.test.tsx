@@ -6,7 +6,6 @@ import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
-  addTile,
   BOT,
   DISABLED_SLACK,
   ENABLED_SLACK,
@@ -33,17 +32,11 @@ import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
 
-async function createTelegramBot(user: UserEvent): Promise<void> {
-  await closeSlackService(user);
-  await sectionLoaded();
-  await user.click(await addTile(user, "Telegram"));
-  await user.click(await screen.findByRole("button", { name: "Create bot" }));
-  const close = screen.queryByRole("button", { name: "Close Telegram" });
-  if (close !== null) await user.click(close);
-  else {
-    const done = screen.queryByRole("button", { name: "Done" });
-    if (done !== null) await user.click(done);
-  }
+/** The person comes back to the window, which reads the channel list again. */
+function returnToWindow(): void {
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
 }
 
 async function openSlackService(user: UserEvent): Promise<HTMLElement> {
@@ -452,10 +445,9 @@ describe("a connected bot's channels", () => {
       "Ask a Slack admin to allow managing user groups.",
     ],
   ] as const)(
-    "keeps enabled Slack rename refusal %s through Telegram refresh and clears it on edit or install change",
+    "keeps enabled Slack rename refusal %s through a reread on window focus and clears it on edit or install change",
     async (code, guidance) => {
       for (const clearBy of ["edit", "install change"] as const) {
-        vi.useFakeTimers({ shouldAdvanceTime: true });
         const server = createServer({
           channels: [
             ENABLED_SLACK,
@@ -463,10 +455,8 @@ describe("a connected bot's channels", () => {
           ],
           channelUpdateFailure: { kind: "channel_refused", code },
         });
-        const user = userEvent.setup({
-          advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
-        });
-        mount(server, EDITABLE);
+        const user = userEvent.setup();
+        const { queryClient } = mount(server, EDITABLE);
         const service = await openSlackService(user);
         await user.click(
           within(service).getByRole("button", { name: "Edit handle" }),
@@ -493,18 +483,12 @@ describe("a connected bot's channels", () => {
         ]);
         expect(handleInput().getAttribute("aria-invalid")).toBe("false");
 
-        const readsBeforeTelegram = opsOf(server, "channels.list").length;
-        await createTelegramBot(user);
+        const readsBeforeFocus = opsOf(server, "channels.list").length;
+        returnToWindow();
         await openSlackService(user);
         await waitFor(() =>
-          expect(opsOf(server, "channels.claim")).toHaveLength(1),
-        );
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(3_000);
-        });
-        await waitFor(() =>
           expect(opsOf(server, "channels.list").length).toBeGreaterThan(
-            readsBeforeTelegram,
+            readsBeforeFocus,
           ),
         );
         expect(screen.getByText(guidance)).not.toBeNull();
@@ -527,11 +511,13 @@ describe("a connected bot's channels", () => {
             { provider: "telegram", state: "not_connected" },
           ];
           await act(async () => {
-            await vi.advanceTimersByTimeAsync(3_000);
+            await queryClient.invalidateQueries({
+              queryKey: ["bot-connector-settings", "channels"],
+            });
           });
           await waitFor(() =>
             expect(opsOf(server, "channels.list").length).toBeGreaterThan(
-              readsBeforeTelegram + 1,
+              readsBeforeFocus + 1,
             ),
           );
           expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();

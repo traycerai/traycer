@@ -88,6 +88,23 @@ export function isEventFound(
   return "state" in proposal || proposal.dismissed;
 }
 
+function triggerFindText(
+  trigger: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): string {
+  const { filters, name, scope } = triggerProposalText(trigger);
+  // The row's own lines are live, so its card marks only its heading.
+  if (rowProvider(trigger.catalogueId) !== null)
+    return resumesTrigger(trigger) ? `Resume ${name}` : name;
+  const place = isEventFound(trigger)
+    ? [scope, proposedEventLabel(trigger, undefined)]
+    : [scope];
+  return [
+    name,
+    place.join(resumesTrigger(trigger) ? " · " : "\n"),
+    ...filters,
+  ].join("\n");
+}
+
 /**
  * The words find counts in a proposal's card, `null` where the block has none.
  * Only a bot's conversation still draws a card the person dismissed.
@@ -113,23 +130,13 @@ export function proposalFindText(
   if (connectorProposal !== undefined) {
     return connectorProposal.dismissed && !isBotConversation
       ? null
-      : connectorCatalogueName(connectorProposal.catalogueId);
+      : (connectorProposal.place?.name ??
+          connectorCatalogueName(connectorProposal.catalogueId));
   }
   const trigger = segment.deferredTriggerProposal ?? segment.triggerProposal;
   if (trigger === undefined) return null;
   const dismissed =
     "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
   if (dismissed && !isBotConversation) return null;
-  const { filters, name, scope } = triggerProposalText(trigger);
-  // The row's own lines are live, so its card marks only its heading.
-  if (rowProvider(trigger.catalogueId) !== null)
-    return resumesTrigger(trigger) ? `Resume ${name}` : name;
-  const place = isEventFound(trigger)
-    ? [scope, proposedEventLabel(trigger, undefined)]
-    : [scope];
-  return [
-    name,
-    place.join(resumesTrigger(trigger) ? " · " : "\n"),
-    ...filters,
-  ].join("\n");
+  return triggerFindText(trigger);
 }

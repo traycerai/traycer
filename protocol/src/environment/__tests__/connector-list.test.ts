@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CONNECTOR_LIST_COPY,
+  CONNECTOR_LIST_SERVICES,
   peopleToAsk,
   connectorAddress,
   connectorComputersOff,
@@ -10,7 +11,6 @@ import {
   shownCommandLine,
   type ConnectorFailure,
   type ConnectorFailureLine,
-  CONNECTOR_LIST_SERVICES,
 } from "../connector-list";
 import {
   HEX_ID,
@@ -402,13 +402,16 @@ const CASES: ReadonlyArray<
 ];
 
 describe("CONNECTOR_LIST_SERVICES", () => {
-  it("offers Webhook under Development and no Telegram", () => {
+  it("lists Telegram right after Discord", () => {
+    const ids = CONNECTOR_LIST_SERVICES.map(({ id }) => id);
+
+    expect(ids[ids.indexOf("discord") + 1]).toBe("telegram");
+  });
+
+  it("offers Webhook under Development", () => {
     expect(
       CONNECTOR_LIST_SERVICES.find(({ id }) => id === "webhook")?.category,
     ).toBe("Development");
-    expect(CONNECTOR_LIST_SERVICES.map(({ id }) => id)).not.toContain(
-      "telegram",
-    );
   });
 });
 

@@ -888,6 +888,7 @@ const NEW_BOT_MESSAGES: ReadonlyMap<string | null, string> = new Map([
   ["sentry", "Look into every new Sentry issue"],
   ["pagerduty", "Look into every new PagerDuty incident"],
   ["teams", "Answer questions in Microsoft Teams"],
+  ["telegram", "Add yourself to Telegram"],
 ]);
 
 /** The first message written for the person when making a bot for a connector. */

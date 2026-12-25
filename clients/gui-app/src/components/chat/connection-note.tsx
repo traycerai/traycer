@@ -63,6 +63,7 @@ function ConnectionCard(props: {
       catalogueId={sender.provider}
       ended={{ reason, at, byName: sender.displayName }}
       dismissed={false}
+      place={undefined}
       environmentResolver={undefined}
       connect={undefined}
       dismiss={undefined}

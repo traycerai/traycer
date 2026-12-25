@@ -78,7 +78,6 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import { proposalFindUnitId } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalApproval } from "./connector-proposal-approval";
 import type { Offer } from "./answer-offer";
@@ -89,7 +88,10 @@ import {
 } from "./connector-ended";
 import { ConnectorEndedCard } from "./connector-ended-card";
 import { ConnectorWebhookCard } from "./connector-webhook-card";
-import { ConnectorProposalCard } from "./connector-proposal-card";
+import {
+  ConnectorProposalCard,
+  DismissedConnectorProposal,
+} from "./connector-proposal-card";
 import {
   ConnectorProposalFailure,
   ConnectorProposalTeammate,
@@ -111,7 +113,12 @@ import {
   type ProposalEnvironmentResolver,
   type ProposalServicesRead,
 } from "./connector-proposal-policy";
-import { chatIdOf, useProposalDismiss } from "./use-proposal-dismiss";
+import { TelegramProposal } from "./telegram-proposal";
+import {
+  proposalDismissRequest,
+  proposalSubjectOf,
+  useProposalDismiss,
+} from "./use-proposal-dismiss";
 
 function environmentReadOf(
   enabled: boolean,
@@ -155,28 +162,13 @@ function proposalPlacementRead(
   return { kind: "environment", environmentId: placement.environmentId };
 }
 
-function environmentSubjectOf(session: ChatTileSessionValue | null): {
-  readonly taskId: string;
-  readonly chatId: string;
-  readonly ownerUserId: null;
-} {
-  if (session === null) {
-    return { taskId: "", chatId: "", ownerUserId: null };
-  }
-  return {
-    taskId: session.epicId,
-    chatId: chatIdOf(session.address),
-    ownerUserId: null,
-  };
-}
-
 function useProposalEnvironmentRead(
   session: ChatTileSessionValue | null,
   dismissed: boolean,
   catalogueId: string,
   resolver: ProposalEnvironmentResolver | undefined,
 ): ProposalEnvironmentRead {
-  const subject = environmentSubjectOf(session);
+  const subject = proposalSubjectOf(session);
   const taskId = subject.taskId;
   const chatId = subject.chatId;
   const ownerUserId = subject.ownerUserId;
@@ -719,6 +711,7 @@ interface ProposalProps {
   /** The card says that the service's events ended, and proposes nothing. */
   readonly ended?: EndedConnection | undefined;
   readonly dismissed: boolean;
+  readonly place: ConnectorProposalStamp["place"];
   readonly environmentResolver: ProposalEnvironmentResolver | undefined;
   readonly connect: UnifiedConnectorConnect | null | undefined;
   readonly dismiss:
@@ -727,6 +720,15 @@ interface ProposalProps {
 }
 
 export function ConnectorProposalLive(props: ProposalProps) {
+  if (props.catalogueId === "telegram")
+    return (
+      <TelegramProposal
+        blockId={props.blockId}
+        dismissed={props.dismissed}
+        place={props.place}
+        renderRequest={props.renderRequest}
+      />
+    );
   return props.catalogueId === "github" ? (
     <GithubProposal {...props} />
   ) : (
@@ -893,12 +895,7 @@ function LiveCard(
 
   function onDismiss(): void {
     if (dismissDisabled || session === null) return;
-    const request: ChatConnectorProposalRequest = {
-      epicId: session.epicId,
-      chatId: chatIdOf(session.address),
-      blockId: props.blockId,
-      action: "dismiss",
-    };
+    const request = proposalDismissRequest(session, props.blockId);
     if (props.dismiss !== undefined) {
       props.dismiss(request);
       return;
@@ -962,9 +959,14 @@ function LiveCard(
   }
 
   if (view.kind === "hidden") {
-    return dismissed
-      ? dismissedConnector(blockId, catalogueId, props.renderRequest)
-      : null;
+    return dismissed ? (
+      <DismissedConnectorProposal
+        kind="Connector"
+        blockId={blockId}
+        name={connectorCatalogueName(catalogueId)}
+        renderRequest={props.renderRequest}
+      />
+    ) : null;
   }
   return (
     <LiveCardFace
@@ -1073,6 +1075,8 @@ function LiveCardFace(props: LiveCardFaceProps): ReactNode {
       readOnly={access === "read-only"}
       renderRequest={card.renderRequest}
       name={view.name}
+      addedBot={undefined}
+      place={undefined}
       environmentLabel={props.environmentLabel}
       standing={standing}
       workspace={props.workspace}
@@ -1090,28 +1094,4 @@ function LiveCardFace(props: LiveCardFaceProps): ReactNode {
       onDismiss={props.onDismiss}
     />
   );
-}
-
-function dismissedConnector(
-  blockId: string,
-  catalogueId: string,
-  renderRequest: RenderProposalRequest | undefined,
-) {
-  const name = connectorCatalogueName(catalogueId);
-  if (name === null || renderRequest === undefined) return null;
-  return renderRequest({
-    kind: "Connector",
-    readOnly: true,
-    subject: name,
-    verdict: "Dismissed",
-    body: (
-      <span
-        data-testid="connector-proposal"
-        data-chat-find-unit={proposalFindUnitId(blockId)}
-      >
-        {name}
-      </span>
-    ),
-    footer: null,
-  });
 }

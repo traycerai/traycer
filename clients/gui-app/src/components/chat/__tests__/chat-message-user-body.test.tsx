@@ -3169,8 +3169,117 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       external: { place: undefined },
       line: "Priya Shah",
     },
+    {
+      where: "the channel alone for a thread with a title",
+      external: {
+        place: { ...PLACE, thread: "thread-1", threadTitle: "Exports" },
+      },
+      line: "Priya Shah · #eng",
+    },
   ])("names the writer and $where", ({ external, line }) => {
     expect(headLine(outsideMessage(external))).toBe(line);
+  });
+
+  it.each([
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+      },
+      line: "Priya Shah · private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "group" as const, name: "Launch team" },
+        note: { kind: "level" as const, level: "everything" as const },
+      },
+      line: "Priya Shah set Launch team to All messages",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+      },
+      line: "Priya Shah · Support › Exports",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: null,
+        },
+      },
+      line: "Priya Shah · Support",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in a private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+        note: { kind: "deleted" as const },
+      },
+      line: "Priya Shah deleted a message in a private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "group" as const, name: "Launch team" },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in Launch team",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in Support › Exports",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+        note: { kind: "level" as const, level: "everything" as const },
+      },
+      line: "Priya Shah set “Exports” in Support to All messages",
+    },
+  ])("says in Telegram's words $line", ({ external, line }) => {
+    render(
+      <UserMessageBody
+        actions={null}
+        message={outsideMessage({
+          ...external,
+          sender: { displayName: "Priya Shah", provider: "telegram" },
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByRole("img", { name: "Telegram" }).nextElementSibling
+        ?.textContent,
+    ).toBe(line);
   });
 
   const FROM = new Date(2026, 5, 10, 9, 0).getTime();
@@ -3295,6 +3404,18 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       place: { ...PLACE, thread: "thread-1", threadTitle: null },
       line: "Priya Shah set a thread in #eng to Everything",
       words: false,
+    },
+    {
+      note: { kind: "edited" },
+      place: { ...PLACE, kind: "direct", name: "Priya Shah" },
+      line: "Priya Shah edited a direct message",
+      words: true,
+    },
+    {
+      note: { kind: "edited" },
+      place: { ...PLACE, thread: "thread-1", threadTitle: "Exports" },
+      line: "Priya Shah edited a message in #eng",
+      words: true,
     },
   ])("says $line", ({ note, place, line, words }) => {
     expect(headLine(outsideMessage({ note, place: place ?? PLACE }))).toBe(

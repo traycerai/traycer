@@ -34,6 +34,7 @@ import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutation-client";
 import { displayTitle } from "@/lib/display-title";
 import { epicMutationKeys } from "@/lib/query-keys";
+import { staysInTelegram } from "@/lib/task-bots/bot-rules-copy";
 import {
   getEpicAgentActivity,
   subscribeAgentActivity,
@@ -68,6 +69,8 @@ interface ArchivePress {
   readonly removeListed: () => void;
   /** Whether nothing was known of its rules then. */
   readonly unchecked: boolean;
+  /** What stays in Telegram, a line each. */
+  readonly stays: readonly string[];
 }
 
 type ArchiveBotResult = { readonly kind: "archived" } | ArchiveBotFailure;
@@ -79,8 +82,8 @@ type ArchiveBotResult = { readonly kind: "archived" } | ArchiveBotFailure;
  * then the bot, each step only once the one before it succeeded, so a failure
  * leaves the bot in place and says which step failed. What the window listed as
  * removed goes last, once the bot is archived. With `unasked` it draws no
- * window and confirms itself; what the window would have said of a failure is
- * then a toast.
+ * window and confirms itself; what the window would have said of a failure, or
+ * of a bot that stays in Telegram, is then a toast.
  */
 export function ArchiveBotDialog(props: {
   readonly epicId: string;
@@ -247,11 +250,15 @@ export function ArchiveBotDialog(props: {
         }
       }
     },
-    onSuccess: (result, { unchecked }) => {
+    onSuccess: (result, { unchecked, stays }) => {
       if (result.kind === "archived") props.onArchived();
       if (unasked === null) return;
-      if (result.kind === "failed") tellFailed(result);
-      else if (unchecked) toast.error(UNCHECKED_TRIGGERS);
+      if (result.kind === "failed") {
+        tellFailed(result);
+        return;
+      }
+      if (unchecked) toast.error(UNCHECKED_TRIGGERS);
+      stays.forEach((line) => toast(line));
     },
     onError: () => {
       if (unasked !== null) tellFailed(notArchived);
@@ -265,6 +272,7 @@ export function ArchiveBotDialog(props: {
           ? () => undefined
           : prepareRemoval({ bot: botKey, botName, rules: removed }),
       unchecked: botKey !== null && inUse.data === undefined,
+      stays: staysInTelegram(removed),
     });
   };
   if (unasked !== null)

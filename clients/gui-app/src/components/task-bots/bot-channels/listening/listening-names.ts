@@ -1,4 +1,5 @@
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
+import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 
 const UNNAMED: Readonly<Record<ConnectorPlaceRow["kind"], string>> = {
   public: "a channel",
@@ -41,8 +42,31 @@ export function fullRowName(row: ConnectorPlaceRow): string {
   return group === null ? rowName(row) : `${group} › ${rowName(row)}`;
 }
 
+/** "Support › Exports", or the place alone while the thread's name is unknown. */
+export function placeAndThread(
+  place: string,
+  thread: string,
+  threadOf: string,
+): string {
+  return [place, thread].filter((part) => part !== "").join(` ${threadOf} `);
+}
+
+/** What a row is called with its place. Null unless it is a thread with a name of its own. */
+export function namedThread(
+  row: ConnectorPlaceRow,
+  provider: string,
+): string | null {
+  const { threadOf } = listeningWords(provider);
+  const inPlace = threadPlace(row);
+  return inPlace === null || threadOf === null
+    ? null
+    : placeAndThread(inPlace, row.name, threadOf);
+}
+
 /** A row's own first line. */
-export function rowTitle(row: ConnectorPlaceRow): string {
+export function rowTitle(row: ConnectorPlaceRow, provider: string): string {
+  const named = namedThread(row, provider);
+  if (named !== null) return named;
   const name = rowName(row);
   if (row.name === "") return `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
   return row.thread === null ? name : `“${name}”`;

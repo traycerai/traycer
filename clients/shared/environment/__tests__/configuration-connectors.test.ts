@@ -15,6 +15,7 @@ import {
   renewSentryAdminRequest,
   startConfigurationConnectorInstall,
   PagerDutyWebhookRefusal,
+  startTelegramPersonLink,
   switchOnPagerDutyWebhook,
   unlinkDiscordAccount,
   unlinkGithubPerson,
@@ -721,6 +722,25 @@ describe("the person's own Discord account", () => {
 function requestPath(url: string | undefined): string {
   return new URL(url ?? "https://invalid").pathname;
 }
+
+describe("startTelegramPersonLink", () => {
+  it("posts the install's key and returns the link into the bot's chat", async () => {
+    const { cloud, requests } = cloudReturning({
+      url: "https://t.me/triage_bot?start=me",
+    });
+
+    await expect(startTelegramPersonLink(cloud, INSTALL_KEY)).resolves.toBe(
+      "https://t.me/triage_bot?start=me",
+    );
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requestPath(requests[0]?.url)).toBe(
+      "/api/connector-installs/telegram/person-link/start",
+    );
+    expect(requests[0]?.body).toEqual({ installKey: INSTALL_KEY });
+  });
+});
 
 describe("connector service actions", () => {
   it("posts the combined snapshot on Slack start and returns only the page", async () => {

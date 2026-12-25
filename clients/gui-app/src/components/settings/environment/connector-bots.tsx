@@ -51,12 +51,29 @@ export function ConnectorBotsButton(props: {
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
-  const { usedBy, expanded } = props;
+  const { usedBy } = props;
   if (usedBy === null) return null;
   if (usedBy === "unread")
     return <span className="text-ui-sm text-muted-foreground">Unknown</span>;
   const count = usedBy.bots.length + usedBy.more;
-  if (count === 0) return props.whenNone;
+  return count === 0 ? (
+    props.whenNone
+  ) : (
+    <BotCountButton
+      count={count}
+      expanded={props.expanded}
+      onToggle={props.onToggle}
+    />
+  );
+}
+
+/** How many bots use a connector, over the list of them. */
+export function BotCountButton(props: {
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+}): ReactNode {
+  const { count, expanded } = props;
   const Chevron = expanded ? ChevronUp : ChevronDown;
   return (
     <Button
@@ -439,6 +456,7 @@ function usesChannels(catalogueId: string | null): boolean {
     provider === "slack" ||
     provider === "discord" ||
     provider === "teams" ||
+    provider === "telegram" ||
     connectorMentionProviderSchema.safeParse(provider).success
   );
 }

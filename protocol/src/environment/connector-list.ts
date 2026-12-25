@@ -41,6 +41,7 @@ export const CONNECTOR_LIST_SERVICES: readonly ConnectorListService[] = [
           entry,
           { id: "teams", name: "Teams", category: "Productivity" },
           ...serviceOnly("discord"),
+          ...serviceOnly("telegram"),
         ]
       : [entry],
   ),

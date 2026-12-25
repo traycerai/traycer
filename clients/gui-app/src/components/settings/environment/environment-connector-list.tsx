@@ -104,9 +104,15 @@ import {
 } from "./teams-connection-model";
 import { TeamsConnectionRow } from "./teams-connection-row";
 import type { TeamsListing } from "./use-teams-listing";
+import { TelegramListRow, TelegramTile } from "./telegram-list-row";
+import {
+  useTelegramListing,
+  type TelegramListing,
+} from "./use-telegram-listing";
 
 const NO_RETURNS: readonly ReturnView[] = [];
 const GITHUB = "github";
+const TELEGRAM = "telegram";
 
 /** What the list knows of GitHub, which has a line for each of its accounts. */
 export interface GithubListing {
@@ -172,6 +178,7 @@ export function EnvironmentConnectorList(props: {
     environmentId === null ? NO_RETURNS : environmentReturns(environmentId),
   );
   const searched = search.trim() !== "";
+  const telegram = useTelegramListing(environmentId);
   const webhook = useWebhookBots(page.usage);
   const usage = useLastUsage(page.usage);
   const webhookPicker = useWebhookPicker(
@@ -192,6 +199,7 @@ export function EnvironmentConnectorList(props: {
             usage,
           }),
     ),
+    telegramEntry(telegram, page, () => props.onSearch("")),
     webhookEntry(webhook.bots, page, webhookPicker),
   ].filter((entry) => entry !== null);
   const touched = useTouchedConnectors(entries);
@@ -200,7 +208,11 @@ export function EnvironmentConnectorList(props: {
     {
       read: listRead(
         props.offersServices,
-        ownListsRead(webhook.settled, discord, props.teamsUnread),
+        ownListsRead(
+          webhook.settled && telegram.settled,
+          discord,
+          props.teamsUnread,
+        ),
         entries,
       ),
       offersServices: props.offersServices,
@@ -268,8 +280,13 @@ function UnseenRows(props: {
   readonly of: readonly string[];
 }): ReactNode {
   const shown = new Set(props.found.map(({ key }) => key));
-  return props.entries.map(({ key, connector, row }) =>
-    row === null || shown.has(key) || !props.of.includes(connector) ? null : (
+  return props.entries.map(({ key, connector, row, tile }) =>
+    // A service with a tile of its own starts its setup when its row is drawn,
+    // which out of sight would open a window over the list.
+    row === null ||
+    tile !== null ||
+    shown.has(key) ||
+    !props.of.includes(connector) ? null : (
       <div key={key} hidden data-connector={connector}>
         {row.content}
       </div>
@@ -461,16 +478,16 @@ function useTouchedConnectors(entries: readonly Entry[]): readonly string[] {
 }
 
 /**
- * Whether what says if there is a webhook, a Discord server or a Teams
- * connection has answered, or Teams' read has failed.
+ * Whether what says if there is a webhook, a bot in Telegram, a Discord server
+ * or a Teams connection has answered, or Teams' read has failed.
  */
 function ownListsRead(
-  webhooksRead: boolean,
+  botsRead: boolean,
   discord: DiscordShown,
   teamsUnread: boolean,
 ): boolean {
   return (
-    webhooksRead &&
+    botsRead &&
     (discord.kind !== "servers" || discord.listing.answered) &&
     !teamsUnread
   );
@@ -484,9 +501,9 @@ function DiscordPicker(props: { readonly discord: DiscordShown }): ReactNode {
 }
 
 /**
- * A webhook, a Discord server or Teams may be the one connector of one's own,
- * so with none yet the list counts as read only once `ownListsRead` says they
- * are.
+ * A webhook, Telegram, a Discord server or Teams may be the one connector of
+ * one's own, so with none yet the list counts as read only once `ownListsRead`
+ * says they are.
  */
 function listRead(
   offersServices: boolean,
@@ -964,6 +981,43 @@ function githubEntry(
             ),
           }
         : null,
+  };
+}
+
+/**
+ * Telegram, where each bot is added by itself. Whoever may change a bot may add
+ * it, so the right to change the environment's connectors has no say here.
+ */
+function telegramEntry(
+  telegram: TelegramListing,
+  page: ConnectorListPage,
+  /** Its row must be in sight, whatever was searched for. */
+  showAll: () => void,
+): Entry | null {
+  const { environmentId, held } = page;
+  if (environmentId === null || !telegram.offered) return null;
+  const { connected, setup } = telegram;
+  const category = serviceCategory(TELEGRAM);
+  const shared = { environmentId, telegram, held };
+  return {
+    key: TELEGRAM,
+    connector: TELEGRAM,
+    name: "Telegram",
+    category,
+    words: ["Telegram", category ?? ""],
+    connect: null,
+    tile: <TelegramTile {...shared} onPicked={showAll} />,
+    row:
+      setup === null && connected === 0
+        ? null
+        : {
+            rank: setup === null ? SETTLED : NEEDS_THE_PERSON,
+            // One that ends with no bot there goes back to its tile.
+            attempt: setup === null ? null : "opening",
+            awaitsAdmin: false,
+            connected: connected > 0,
+            content: <TelegramListRow {...shared} />,
+          },
   };
 }
 

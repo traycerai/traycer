@@ -20,6 +20,8 @@ function renderCard(props: {
       blockId="proposal-block"
       catalogueId="slack"
       name="Slack"
+      addedBot={undefined}
+      place={undefined}
       standing={null}
       waiting={false}
       workspace={null}
@@ -48,6 +50,8 @@ function renderTitled(props: {
       blockId="proposal-block"
       catalogueId="slack"
       name="Slack"
+      addedBot={undefined}
+      place={undefined}
       standing={null}
       waiting={false}
       workspace={null}
