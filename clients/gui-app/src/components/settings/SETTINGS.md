@@ -7808,7 +7808,7 @@ level`, `Host log level` and the host's log tails described the selected host.
     computation, e.g. reasoning tokens/cache-savings multiple render only
     when the known sum is actually positive); and a Model/Day toggle on the
     harness/model breakdown table (`buildUsageDayBreakdownRows` folds the
-    same buckets by day instead). A window-wide note ("Excludes N turns with
+    same buckets by day instead). A window-wide note ("Leaves out N turns with
     no usage reported") appears under the stat tiles whenever
     `usageCompletenessBreakdown.absent > 0` - those turns still contribute
     silent zeros to every token sum, which would otherwise misread as "no

@@ -1,3 +1,4 @@
+import { dashboardPreviewConversation } from "@/components/chat/__tests__/dashboard-preview-conversation";
 import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { answerRow } from "@/components/chat/__tests__/request-answer-fixtures";
 import {
@@ -815,6 +816,23 @@ describe("chat find projection", () => {
     };
     expect(indexedText(stamped)).not.toContain("sandbox_setup_propose");
     expect(indexedText(stamped)).not.toContain("Propose the setup script");
+  });
+
+  it("counts no hit in a dashboard preview, whose card is read live", () => {
+    const [, turn] = dashboardPreviewConversation("request-1", 0);
+    const indexedText = (segments: ChatMessageModel["segments"]): string =>
+      buildChatFindRows(
+        [{ ...turn, segments }],
+        TILE_INSTANCE_ID,
+        new Set(),
+        PLAIN_FIND_RENDERING,
+      )
+        .map((row) => rowSearchText(row))
+        .join("\n");
+
+    expect(indexedText(turn.segments)).toBe(
+      indexedText(turn.segments.filter((segment) => segment.id !== "call-1")),
+    );
   });
 
   it("does not index completed reasoning body text hidden behind the collapsed summary", () => {
