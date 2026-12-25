@@ -31,6 +31,7 @@ import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { ToolSegment } from "../tool-segment";
+import { cardTitle } from "./managed-command-card-title";
 
 /**
  * One successful `traycer_restart_shell`, rendered as the immutable event it
@@ -192,7 +193,9 @@ describe("the restart shell card", () => {
       headerFindUnitId: null,
     });
 
-    expect(screen.getByText("Restarted Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Restarted Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(
       screen.getByTestId(`managed-command-restart-delta-${COMMAND_ID}`)
         .textContent,
@@ -246,7 +249,9 @@ describe("the restart shell card", () => {
       headerFindUnitId: null,
     });
 
-    expect(screen.getByText("Restarted Shell · db migration")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Restarted Shell · db migration")),
+    ).toBeTruthy();
     expect(
       screen.getByTestId(`managed-command-restart-delta-${COMMAND_ID}`)
         .textContent,
@@ -368,7 +373,9 @@ describe("the restart shell card", () => {
       session.setCommands([]);
     });
 
-    expect(screen.getByText("Restarted Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Restarted Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(
       screen.getByTestId(`managed-command-restart-delta-${COMMAND_ID}`)
         .textContent,
@@ -642,7 +649,9 @@ describe("the restart shell card", () => {
       headerFindUnitId: null,
     });
 
-    expect(screen.getByText("Restarted Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Restarted Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(
       screen.getByTestId(`managed-command-restart-door-${COMMAND_ID}`),
     ).toBeTruthy();
@@ -684,7 +693,9 @@ describe("the restart shell card", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getByText("Restarted Monitor · deploy watcher")).toBeTruthy();
+    expect(
+      screen.getByText(cardTitle("Restarted Monitor · deploy watcher")),
+    ).toBeTruthy();
     expect(
       screen.queryByTestId(`managed-command-restart-door-${COMMAND_ID}`),
     ).toBeNull();

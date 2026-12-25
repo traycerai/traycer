@@ -56,6 +56,7 @@ const CONNECTOR_PROPOSAL_STAMP = {
   catalogueId: "github",
   reason: "PRIVATE-CONNECTOR-REASON",
   dismissed: true,
+  place: { name: "Launch team", state: "added" },
 };
 
 const TRIGGER_PROPOSAL_STAMP = {
@@ -436,7 +437,7 @@ describe("focused-copies tool calls", () => {
     expect(copiedAnswerValue.optionIds).toEqual(["opt-1"]);
   });
 
-  it("neutralizes arbitrary tool names while keeping image_generation", () => {
+  it("neutralizes arbitrary tool names while keeping those the app reads", () => {
     const pathNamed = toolCallCopy(
       parseTool({
         blockId: "t-path-name",
@@ -446,13 +447,11 @@ describe("focused-copies tool calls", () => {
     expect(pathNamed.toolName).toBe("tool");
     expect(JSON.stringify(pathNamed)).not.toContain("src/editor.ts");
 
-    const imageGen = toolCallCopy(
-      parseTool({
-        blockId: "t-img-gen",
-        toolName: "image_generation",
-      }),
-    );
-    expect(imageGen.toolName).toBe("image_generation");
+    for (const toolName of ["image_generation", "traycer_reconcile_skill"])
+      expect(
+        toolCallCopy(parseTool({ blockId: `t-${toolName}`, toolName }))
+          .toolName,
+      ).toBe(toolName);
   });
 
   it("drops displaced stamps and private text on mixed-stamp tool calls, and replaces artifact originChatId", () => {

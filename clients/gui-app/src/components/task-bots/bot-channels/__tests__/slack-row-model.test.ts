@@ -1,0 +1,334 @@
+import { describe, expect, it } from "vitest";
+import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import { slackService } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  slackRemovalLine,
+  slackRowState,
+  type SlackRowFacts,
+} from "../slack-row-model";
+
+const NONE: SlackAppState = { state: "none", refusal: null };
+const CREATING: SlackAppState = { state: "creating", installKey: "K" };
+const WAITING: SlackAppState = { state: "waiting", installKey: "K" };
+const INSTALL: SlackAppState = {
+  state: "install",
+  installKey: "K",
+  url: "https://slack.com/oauth",
+};
+const IN_SLACK: SlackAppState = {
+  state: "connected",
+  installKey: "K",
+  name: "Triage Bot",
+  openUrl: "https://slack.com/app_redirect",
+};
+
+const ATTEMPT: ReturnView = {
+  github: false,
+  key: "slack",
+  name: "Slack",
+  catalogueId: "slack",
+  phase: 1,
+  state: { kind: "waiting", copied: false },
+  busy: false,
+  doing: null,
+  failure: null,
+  browserFailed: false,
+  second: false,
+  cancelling: false,
+  exhausted: false,
+  copyLimit: false,
+  line: null,
+  workspace: null,
+};
+
+function failedAttempt(code: string): ReturnView {
+  return {
+    ...ATTEMPT,
+    state: { kind: "failed" },
+    failure: { code, reason: null, approvalUrl: null },
+  };
+}
+
+const FACTS: SlackRowFacts = {
+  botName: "Reviewer",
+  canEdit: true,
+  app: NONE,
+  readFailed: false,
+  service: null,
+  refusal: null,
+  failed: null,
+  holder: null,
+  attempt: null,
+  asked: false,
+  pressFailed: false,
+};
+
+function service(facts: Partial<ChatService>): ChatService {
+  return slackService(facts);
+}
+
+function waitingFor(
+  wait: "workspace" | "bot" | "first_bot",
+  more: Partial<NonNullable<ChatService["waiting"]>>,
+): ChatService {
+  return service({
+    waiting: { for: wait, turnedDown: false, finishUrl: null, ...more },
+  });
+}
+
+/** The row in one line: its words, its buttons, its ✕ and its "⋯". */
+function drawn(facts: Partial<SlackRowFacts>): string | null {
+  const state = slackRowState({ ...FACTS, ...facts });
+  if (state === null) return null;
+  const { status, buttons, leave, menu } = state;
+  return [
+    `${status.text}${status.detail ?? ""}`,
+    buttons.map(({ label }) => label).join(", "),
+    leave ?? "",
+    menu ?? "",
+  ].join(" | ");
+}
+
+describe("slackRowState", () => {
+  it.each<[string, Partial<SlackRowFacts>, string | null]>([
+    ["out of Slack with nothing to say", {}, null],
+    ["the first read out", { app: undefined }, "Loading |  |  | "],
+    [
+      "a failed first read",
+      { app: undefined, readFailed: true },
+      "Couldn't load Slack. | Retry |  | ",
+    ],
+    [
+      "in Slack",
+      { app: IN_SLACK },
+      "@Triage Bot | Open in Slack |  | in_slack",
+    ],
+    [
+      "in Slack, everything in one channel",
+      { app: IN_SLACK, service: service({ everything: ["#general"] }) },
+      "@Triage Bot · everything in #general | Open in Slack |  | in_slack",
+    ],
+    [
+      "in Slack, everything in two",
+      { app: IN_SLACK, service: service({ everything: ["#a", "#b"] }) },
+      "@Triage Bot · everything in 2 channels | Open in Slack |  | in_slack",
+    ],
+    [
+      "permissions refused",
+      { app: IN_SLACK, service: service({ permissions: "refused" }) },
+      "Needs new permissions in Slack | Allow new permissions |  | in_slack",
+    ],
+    [
+      "permissions to request",
+      { app: IN_SLACK, service: service({ permissions: "needs_request" }) },
+      "Needs new permissions in Slack | Request new permissions |  | in_slack",
+    ],
+    [
+      "permissions requested",
+      { app: IN_SLACK, service: service({ permissions: "requested" }) },
+      "@Triage Bot · permissions waiting for approval | Open in Slack |  | in_slack",
+    ],
+    [
+      "Slack pausing messages",
+      {
+        app: IN_SLACK,
+        service: service({ pausedSince: "2026-12-12T08:00:00.000Z" }),
+      },
+      "Slack is pausing messages to Acme's bots. | Open in Slack |  | in_slack",
+    ],
+    [
+      "a failed removal",
+      { app: IN_SLACK, failed: "disconnect" },
+      "Couldn't remove it. Try again. | Open in Slack |  | in_slack",
+    ],
+    [
+      "a failed permissions press",
+      { app: IN_SLACK, pressFailed: true },
+      "Couldn't ask Slack. Try again. | Open in Slack |  | in_slack",
+    ],
+    [
+      "in Slack for a person who only looks",
+      {
+        app: IN_SLACK,
+        canEdit: false,
+        service: service({ permissions: "refused" }),
+      },
+      "@Triage Bot | Open in Slack |  | ",
+    ],
+    ["being added", { app: CREATING }, "Adding @Reviewer |  | Cancel | "],
+    ["a Connect out", { holder: "connect" }, "Adding @Reviewer |  | Cancel | "],
+    [
+      "a Cancel that failed while the app is made",
+      { app: CREATING, failed: "disconnect" },
+      "Couldn't cancel. Try again. |  | Cancel | ",
+    ],
+    [
+      "Slack's page under way",
+      { holder: "sign_in" },
+      "Waiting for Slack |  | Cancel | ",
+    ],
+    [
+      "a browser trip",
+      { attempt: ATTEMPT },
+      "Waiting for Slack |  | Cancel | ",
+    ],
+    [
+      "a trip that failed and can be tried again",
+      { attempt: failedAttempt("connector_access_denied") },
+      "Couldn't connect. | Try again | Dismiss | ",
+    ],
+    [
+      "a trip that another press cannot fix",
+      { attempt: failedAttempt("unauthorized") },
+      "Sign in to Traycer |  | Dismiss | ",
+    ],
+    [
+      "an organisation-wide install, from the trip",
+      { attempt: failedAttempt("connector_organisation_install") },
+      "This Slack is part of an organisation-wide install, which isn't supported. |  | Dismiss | ",
+    ],
+    [
+      "an organisation-wide install, from the server",
+      { service: service({ organisationWide: true }) },
+      "This Slack is part of an organisation-wide install, which isn't supported. |  | Dismiss | ",
+    ],
+    [
+      "✕ or a press that failed",
+      { pressFailed: true },
+      "Couldn't update Slack. Try again. |  | Dismiss | ",
+    ],
+    [
+      "waiting for admins",
+      { app: WAITING },
+      "Waiting for approval |  | Cancel | ",
+    ],
+    [
+      "waiting for the workspace's admins",
+      {
+        app: WAITING,
+        service: service({
+          requestText: "Please approve",
+          waiting: { for: "workspace", turnedDown: false, finishUrl: null },
+        }),
+      },
+      "Waiting for approval | Copy request, Finish in Slack | Cancel | turned_down",
+    ],
+    [
+      "waiting on the first bot",
+      { service: waitingFor("first_bot", {}) },
+      "Waiting for approval of @Reviewer |  | Cancel | ",
+    ],
+    [
+      "waiting with a page to finish on",
+      {
+        service: waitingFor("bot", { finishUrl: "https://slack.com/x" }),
+      },
+      "Waiting for approval | Finish in Slack | Cancel | ",
+    ],
+    [
+      "turned down",
+      { service: waitingFor("workspace", { turnedDown: true }) },
+      "A Slack admin turned this down. | Try again | Dismiss | ",
+    ],
+    [
+      "made, not installed",
+      { app: INSTALL },
+      "Not in Slack yet | Install in Slack | Cancel | ",
+    ],
+    [
+      "a failed Connect",
+      { failed: "connect" },
+      "Couldn't connect. | Try again | Dismiss | ",
+    ],
+    [
+      "a failed Connect over an older refusal",
+      { failed: "connect", refusal: "admin_denied" },
+      "Couldn't connect. | Try again | Dismiss | ",
+    ],
+    [
+      "a name not in Latin letters",
+      { refusal: "name_needs_latin" },
+      "Slack needs a name in Latin letters. | Rename | Dismiss | ",
+    ],
+    [
+      "a reserved name",
+      { refusal: "name_reserved" },
+      "Slack doesn't allow this name. | Rename | Dismiss | ",
+    ],
+    [
+      "an admin's no",
+      { refusal: "admin_denied" },
+      "A Slack admin turned this down. | Try again | Dismiss | ",
+    ],
+    [
+      "the app limit",
+      { refusal: "app_limit" },
+      "This workspace has reached Slack's app limit. | Manage apps in Slack | Dismiss | ",
+    ],
+    [
+      "a guest",
+      { refusal: "guest" },
+      "A Slack guest can't do this. |  | Dismiss | ",
+    ],
+    [
+      "removed in Slack",
+      { service: service({ removed: true }) },
+      "Removed in Slack · comes back with no channels | Add again | Dismiss | ",
+    ],
+    [
+      "removed, then refused",
+      { service: service({ removed: true }), refusal: "name_needs_latin" },
+      "Slack needs a name in Latin letters. | Rename | Dismiss | ",
+    ],
+    [
+      "removed, then a failed Add again",
+      { service: service({ removed: true }), failed: "connect" },
+      "Couldn't connect. | Try again | Dismiss | ",
+    ],
+    [
+      "somebody else has to connect Slack",
+      {
+        asked: true,
+        service: service({ whoCanConnect: "Sam", requestText: "Please" }),
+      },
+      "Sam can connect Slack | Copy request | Dismiss | ",
+    ],
+    [
+      "Slack has to be connected again",
+      { asked: true, service: service({ reconnect: true }) },
+      "Not in Slack yet | Connect Slack again | Dismiss | ",
+    ],
+    [
+      "a wait, for a person who only looks",
+      { app: WAITING, canEdit: false },
+      "Waiting for approval |  |  | ",
+    ],
+  ])("draws %s", (_name, facts, row) => {
+    expect(drawn(facts)).toBe(row);
+  });
+});
+
+describe("what removing from Slack costs", () => {
+  it.each<[string, ChatService | null, string]>([
+    ["no server facts", null, "Added again, it starts with no channels."],
+    [
+      "one channel",
+      service({ channels: 1 }),
+      "It leaves 1 channel. Added again, it starts with no channels.",
+    ],
+    [
+      "one channel it watches",
+      service({ channels: 3, everything: ["#general"] }),
+      "It leaves 3 channels and stops watching #general. Added again, it starts with no channels.",
+    ],
+    [
+      "several it watches",
+      service({ channels: 3, everything: ["#a", "#b"] }),
+      "It leaves 3 channels and stops watching 2 of them. Added again, it starts with no channels.",
+    ],
+  ])("says so with %s", (_name, facts, line) => {
+    expect(slackRemovalLine(facts)).toBe(line);
+  });
+});

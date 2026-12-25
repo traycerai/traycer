@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { ConnectorUnnamedBotResponse } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorUnnamedBot } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import {
   connectorUsageBots,
@@ -36,7 +36,7 @@ function withSetting(
 }
 
 function unnamedBotSetting(input: {
-  readonly read: ConnectorUnnamedBotResponse | undefined;
+  readonly read: ConnectorUnnamedBot | undefined;
   readonly bots: readonly ConnectorUsageBot[] | null;
   readonly mayChange: boolean;
   readonly saving: boolean;

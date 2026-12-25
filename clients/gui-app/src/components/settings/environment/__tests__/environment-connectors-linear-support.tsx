@@ -4,9 +4,9 @@ import { expect } from "vitest";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
+  ConnectorUnnamedBot,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
-import type { ConnectorUnnamedBotResponse } from "@traycer/protocol/environment/connector-bot-settings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   linearService,
@@ -71,7 +71,7 @@ export interface LinearWorld {
   state: LinearState | null;
   bots: readonly LinearBot[];
   /** Null is a read that fails. */
-  unnamed: ConnectorUnnamedBotResponse | null | "unanswered";
+  unnamed: ConnectorUnnamedBot | null | "unanswered";
 }
 
 /** `added` is a server made for tools that are not signed in yet. */

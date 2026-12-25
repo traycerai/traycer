@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import type { ConnectorUnnamedBotResponse } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorUnnamedBot } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { LINEAR_CONNECTED } from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { authnWritesSince } from "./environment-mcp-servers-test-support";
@@ -40,10 +40,7 @@ const BUILDER = linearBot("builder", "Builder");
 const SETTING = "When no bot is named";
 const SAVE_FAILED = "Couldn't save. Try again.";
 
-function chosen(
-  bot: LinearBot,
-  canChange: boolean,
-): ConnectorUnnamedBotResponse {
+function chosen(bot: LinearBot, canChange: boolean): ConnectorUnnamedBot {
   const { taskId, botOwnerKey, botChatId, title } = bot;
   return {
     kind: "bot",

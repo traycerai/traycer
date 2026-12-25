@@ -115,6 +115,8 @@ import {
 } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 import {
   landingDraftOwnSurfaceKey,
+  newBotSurfaceKey,
+  newConversationSurfaceKey,
   tabSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -474,6 +476,7 @@ function Harness(props: {
     ownerId: null,
     claimsSend: false,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   const runner = useStagedSandboxRunner();
   useEffect(() => {
@@ -1486,6 +1489,7 @@ function DraftComposer(props: {
     ownerId: props.draftId,
     claimsSend: false,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -2379,6 +2383,33 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     ).toBeNull();
   });
 
+  it("takes the task's pin off its sleeping sandbox when another host is chosen", () => {
+    const surfaceKey = newConversationSurfaceKey("epic-1");
+    const pin = newBotSurfaceKey("epic-1");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, {
+      kind: "existing",
+      hostId: NEW_HOST,
+      sandboxId: "sbx-1",
+      name: "api-refactor",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+    store.begin(surfaceKey, false, Date.now(), false);
+    store.report(surfaceKey, {
+      failure: { kind: "credits", shortfallMc: 120 },
+    });
+    useSurfaceHostSelectionStore.getState().setSelection(pin, NEW_HOST);
+    mountOn(surfaceKey, vi.fn());
+
+    fireEvent.click(screen.getByRole("button", { name: "Use This computer" }));
+
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[pin],
+    ).toBeUndefined();
+  });
+
   it("keeps every message wording once a send took the stage", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     stageCreated("creating", {
@@ -2738,6 +2769,7 @@ describe("useStagedSandboxSend's refused resubmit", () => {
         ownerId: null,
         claimsSend: false,
         chooseAnotherHostLabel: "Use This computer",
+        onChooseModel: undefined,
       });
       useStagedSandboxHandoff({
         surfaceKey: SURFACE,
@@ -3263,6 +3295,7 @@ function TabComposer(props: {
     ownerId: props.tabId,
     claimsSend: true,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -3955,6 +3988,7 @@ function AuthDraftComposer(props: {
           props.auth.isCommittedLocalIdentityAdmitted(accountId),
       };
     },
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -4349,6 +4383,7 @@ describe("useStagedSandboxSend's preparation", () => {
       ownerId: "draft-1",
       claimsSend: false,
       chooseAnotherHostLabel: "Use This computer",
+      onChooseModel: undefined,
     });
     useEffect(() => {
       latestSend = send;
