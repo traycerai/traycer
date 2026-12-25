@@ -58,6 +58,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
   approvalCardText,
+  askedPost,
   nameIsWholeInput,
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import { courierAsksSimply } from "@traycer/protocol/host/agent/gui/courier-question-shape";
@@ -957,7 +958,11 @@ export function decidedApprovalCopy(block: ApprovalBlock): ApprovalBlock {
 function decidedLineSubject(block: ApprovalBlock): ApprovalSubject {
   return {
     toolName: block.toolName,
-    description: block.toolName === null ? block.description : null,
+    description:
+      block.toolName === null ||
+      askedPost(block.toolName, block.description) !== null
+        ? block.description
+        : null,
     inputSummary: block.inputSummary,
     inputDetail:
       block.inputDetail === null
