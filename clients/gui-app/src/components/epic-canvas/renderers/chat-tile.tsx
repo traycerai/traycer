@@ -95,6 +95,7 @@ import {
   resolveChatSandbox,
   type ChatBoxSandbox,
   type ChatSandboxLine,
+  type ChatSandboxState,
   type ChatSandboxView,
 } from "@/lib/sandboxes/chat-sandbox-state";
 import { chatSandboxStateLine } from "./chat-sandbox-state-line";
@@ -123,7 +124,6 @@ import {
 } from "@/hooks/sandboxes/use-live-chat-sandbox-state";
 import { TaskSandboxEndDetails } from "@/components/hosts/task-sandbox-end-details";
 import { Button } from "@/components/ui/button";
-import type { TaskSandboxEndedHost } from "@/hooks/epic/use-task-sandbox-end";
 import { useBoundSandboxSend } from "@/hooks/sandboxes/use-bound-sandbox-send";
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
 import { SandboxReadyLineForChat } from "@/components/sandboxes/pending-sandbox-sends";
@@ -897,10 +897,7 @@ interface ChatTileSessionViewProps {
    * Outgoing transcript snapshot carried across a live-move tab swap until the
    * destination host delivers its first snapshot.
    */
-  readonly carriedMoveTranscript?: {
-    readonly messages: ReadonlyArray<OpenMessage>;
-    readonly transcriptWindow: TranscriptWindow | null;
-  };
+  readonly carriedMoveTranscript?: CarriedMoveTranscript;
   /**
    * The wait `ChatTile` records above its handle branch, for the body shown
    * before the first snapshot. `null` for a published copy, whose state is
@@ -1646,6 +1643,14 @@ function LiveChatIdentityMismatchNotice(props: {
   );
 }
 
+/** The outgoing conversation of a live move to this tile's computer. */
+interface CarriedMoveTranscript {
+  readonly messages: ReadonlyArray<OpenMessage>;
+  readonly transcriptWindow: TranscriptWindow | null;
+  /** Whether a close of the session here is an earlier move's, not this one's. */
+  readonly isEarlierClose: (fatalClose: FatalErrorDetails) => boolean;
+}
+
 function useLiveChatMoveState(input: {
   readonly epicId: string;
   readonly chatId: string;
@@ -1655,12 +1660,7 @@ function useLiveChatMoveState(input: {
   readonly liveMove: ChatLiveMoveState | null;
   readonly liveMoveTargetsHere: boolean;
   readonly liveMoveActiveHere: boolean;
-  readonly carriedMoveTranscript:
-    | {
-        readonly messages: ReadonlyArray<OpenMessage>;
-        readonly transcriptWindow: TranscriptWindow | null;
-      }
-    | undefined;
+  readonly carriedMoveTranscript: CarriedMoveTranscript | undefined;
 } {
   const { epicId, chatId, tabHostId, servingKey } = input;
   const liveMove = useChatLiveMove(epicId, chatId);
@@ -1678,9 +1678,11 @@ function useLiveChatMoveState(input: {
         ? {
             messages: liveMove.carriedMessages,
             transcriptWindow: liveMove.carriedTranscriptWindow,
+            isEarlierClose: (fatalClose: FatalErrorDetails) =>
+              isEarlierMoveClose(liveMove, tabHostId, fatalClose.code),
           }
         : undefined,
-    [liveMove, liveMoveTargetsHere],
+    [liveMove, liveMoveTargetsHere, tabHostId],
   );
   return {
     liveMove,
@@ -2062,18 +2064,16 @@ function LiveChatTile(props: ChatTileProps) {
   // transcript is in and as the body before it.
   const stateLine = chatSandboxStateLine(
     sandbox.line,
-    sandboxState.kind === "destroyed" ? (
-      <SandboxEndActions
-        chat={{
-          epicId,
-          tabId: viewTabId,
-          chatId: node.id,
-          sourceHostId: tabHostId,
-          sourceOwnerUserId: liveCloneOwner,
-        }}
-        ended={sandboxState.ended}
-      />
-    ) : null,
+    <SandboxEndActions
+      chat={{
+        epicId,
+        tabId: viewTabId,
+        chatId: node.id,
+        sourceHostId: tabHostId,
+        sourceOwnerUserId: liveCloneOwner,
+      }}
+      sandbox={sandboxState}
+    />,
   );
 
   const hideCatchingUp = sandbox.line !== null || liveMoveActiveHere;
@@ -2506,9 +2506,7 @@ export function ChatDeadTileBannerContainer(
   }
   const stateLine = chatSandboxStateLine(
     sandbox.line,
-    sandboxState.kind === "destroyed" ? (
-      <SandboxEndActions chat={props} ended={sandboxState.ended} />
-    ) : null,
+    <SandboxEndActions chat={props} sandbox={sandboxState} />,
   );
   // A copy says the same line, with these same actions, in its own place;
   // keep any recovery action or probe mounted standalone.
@@ -2553,39 +2551,42 @@ export function ChatDeadTileBannerContainer(
 }
 
 /**
- * A destroyed sandbox's actions: Change host, or Clone for someone who cannot
- * move the chat, and Details. They sit in the one line that states the
- * sandbox's end.
+ * What the line of a sandbox that ended or failed offers for the chat: Change
+ * host. An ended one also has Details, and Clone for someone who cannot move
+ * the chat.
  */
 export function SandboxEndActions(props: {
   readonly chat: ChatOfferSource;
-  readonly ended: TaskSandboxEndedHost;
+  readonly sandbox: ChatSandboxState;
 }): ReactNode {
+  const ended = props.sandbox.kind === "destroyed" ? props.sandbox.ended : null;
   const { offer, sourceTitle, ownedByViewer, environmentOwned } =
     useChatCloneOffer(props.chat);
   const openChangeHost = useOpenChangeHost();
   const moves = ownedByViewer || environmentOwned;
   return (
     <>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={offer.cloning}
-        onClick={
-          moves
-            ? () =>
-                openChangeHost({
-                  chat: props.chat,
-                  name: sourceTitle,
-                  pickedHostId: null,
-                })
-            : offer.clone
-        }
-      >
-        {moves ? "Change host" : "Clone"}
-      </Button>
-      <TaskSandboxEndDetails ended={props.ended} />
+      {moves || ended !== null ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={offer.cloning}
+          onClick={
+            moves
+              ? () =>
+                  openChangeHost({
+                    chat: props.chat,
+                    name: sourceTitle,
+                    pickedHostId: null,
+                  })
+              : offer.clone
+          }
+        >
+          {moves ? "Change host" : "Clone"}
+        </Button>
+      ) : null}
+      {ended === null ? null : <TaskSandboxEndDetails ended={ended} />}
     </>
   );
 }
@@ -4558,9 +4559,13 @@ function transcriptWithCarriedMove<
 >(
   session: Transcript,
   fatalClose: FatalErrorDetails | null,
-  carried: ChatTileSessionViewProps["carriedMoveTranscript"],
+  carried: CarriedMoveTranscript | undefined,
 ): Transcript {
-  if (session.snapshotLoaded || fatalClose !== null || carried === undefined) {
+  if (
+    session.snapshotLoaded ||
+    carried === undefined ||
+    (fatalClose !== null && !carried.isEarlierClose(fatalClose))
+  ) {
     return session;
   }
   return {

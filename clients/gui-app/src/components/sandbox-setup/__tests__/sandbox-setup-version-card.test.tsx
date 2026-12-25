@@ -11,6 +11,7 @@ import {
   ChatDiffTargetContext,
   type ChatSnapshotDiffOpener,
 } from "@/components/chat/chat-diff-target";
+import { TranscriptEndInsetContext } from "@/components/chat/transcript-end-inset-context";
 import type {
   SandboxSetupProposalRead,
   SandboxSetupVersion,
@@ -921,6 +922,51 @@ describe("sandbox setup version card", () => {
 
     expect(screen.getByRole("button", { name: /^Script/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Full diff/ })).toBeNull();
+  });
+
+  it.each([
+    { where: "in a chat, the height of its message box", inset: 150 },
+    { where: "outside a chat, nothing", inset: null },
+  ])("keeps free under its footer, $where", ({ inset }) => {
+    const footer = (
+      <SandboxSetupCardFooter
+        actions={{
+          primary: {
+            label: "Save",
+            onPress: () => undefined,
+            working: false,
+            disabled: false,
+            offReason: null,
+            opens: null,
+          },
+          secondary: null,
+          openChat: null,
+          discard: null,
+        }}
+        to={null}
+        closedForm={null}
+        onFocusReturned={() => undefined}
+        form={null}
+        message={null}
+        onSave={null}
+      />
+    );
+    render(
+      inset === null ? (
+        footer
+      ) : (
+        <TranscriptEndInsetContext value={inset}>
+          {footer}
+        </TranscriptEndInsetContext>
+      ),
+    );
+
+    // The hidden element the footer measures that height by.
+    const covered = screen.getByRole("button", { name: "Save" }).parentElement
+      ?.parentElement?.firstElementChild?.firstElementChild;
+    if (!(covered instanceof HTMLElement))
+      throw new Error("Expected what the footer measures");
+    expect(Number.parseFloat(covered.style.height)).toBe(inset ?? 0);
   });
 
   it("pins the footer while the card is taller than the view, rows closed, and lets go once it fits", () => {
