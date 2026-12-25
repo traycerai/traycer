@@ -278,12 +278,31 @@ function proposalStanding(
     };
   // Taken as it was, or made live by a move to Self-evolving.
   if (entry.decided === "accepted" || entry.shared) return applied;
-  // A merge ends a wait undecided too, and is shared. History does not say of a
-  // shared version whether it is one, so only an unshared one counts here.
   return {
     ...applied,
-    outcome: later.at(0)?.shared === false ? "replaced" : "proposed",
+    outcome: wasReplaced(recorded) ? "replaced" : "proposed",
   };
+}
+
+/**
+ * Whether a later change surely took the place of one whose wait ended
+ * undecided. A merge ends every wait undecided too, and History does not say of
+ * a shared version whether it is one. So the first shared version after the
+ * change must be none, unless its own chat had changed the skill again by then.
+ */
+function wasReplaced({ entry, later }: SkillRecord): boolean {
+  const firstShared = later.find(({ shared }) => shared);
+  const unshared =
+    firstShared === undefined
+      ? later
+      : later.slice(0, later.indexOf(firstShared));
+  if (unshared.length === 0) return false;
+  if (firstShared === undefined || firstShared.settled !== null) return true;
+  const chatId = entry.by.agent?.chatId;
+  return (
+    chatId !== undefined &&
+    unshared.some(({ by }) => by.agent?.chatId === chatId)
+  );
 }
 
 /**
