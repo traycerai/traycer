@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   teamsAppResponseReaderSchema,
   teamsAppResponseSchema,
+  teamsConnectionActionSchema,
   teamsConnectionResponseReaderSchema,
   teamsConnectionResponseSchema,
 } from "../connector-teams-app";
 
 const installKey = "22222222-2222-4222-8222-222222222222";
 const teamId = "33333333-3333-4333-8333-333333333333";
+const botAddress = "44444444-4444-4444-8444-444444444444";
 const request = { ask: "add", link: "https://teams.microsoft.com/l/app/a" };
 const connected = {
   state: "connected",
@@ -32,10 +34,12 @@ describe("a bot's own Teams app", () => {
         teams: [{ ...connected.teams[0], later: 1 }],
         request: { ...request, later: 1 },
       },
+      botAddress,
       later: 1,
     };
     expect(teamsAppResponseReaderSchema.parse(later)).toEqual({
       teamsApp: connected,
+      botAddress,
     });
     expect(teamsAppResponseSchema.safeParse(later).success).toBe(false);
   });
@@ -43,7 +47,7 @@ describe("a bot's own Teams app", () => {
   it.each(["http://teams.microsoft.com/l/app/a", "javascript:alert(1)", ""])(
     "refuses %j as an address to open",
     (openUrl) => {
-      const answer = { teamsApp: { ...connected, openUrl } };
+      const answer = { teamsApp: { ...connected, openUrl }, botAddress };
       expect(teamsAppResponseSchema.safeParse(answer).success).toBe(false);
       expect(teamsAppResponseReaderSchema.safeParse(answer).success).toBe(
         false,
@@ -59,10 +63,9 @@ describe("a bot's own Teams app", () => {
       refusalName: "Acme",
       request: { ask: "custom_apps", link: request.link },
     };
-    expect(teamsAppResponseSchema.parse({ teamsApp })).toEqual({ teamsApp });
-    expect(teamsAppResponseReaderSchema.parse({ teamsApp })).toEqual({
-      teamsApp,
-    });
+    const answer = { teamsApp, botAddress };
+    expect(teamsAppResponseSchema.parse(answer)).toEqual(answer);
+    expect(teamsAppResponseReaderSchema.parse(answer)).toEqual(answer);
   });
 });
 
@@ -83,4 +86,18 @@ it("reads an environment's connection that a later server extends", () => {
   };
   expect(teamsConnectionResponseReaderSchema.parse(later)).toEqual({ teams });
   expect(teamsConnectionResponseSchema.safeParse(later).success).toBe(false);
+});
+
+it("lets a request to an administrator name the bot, and nothing else", () => {
+  for (const action of [
+    { action: "ask_full" },
+    { action: "ask_full", botAddress },
+    { action: "cancel" },
+  ])
+    expect(teamsConnectionActionSchema.parse(action)).toEqual(action);
+  for (const refused of [
+    { action: "cancel", botAddress },
+    { action: "ask_full", botAddress: "" },
+  ])
+    expect(teamsConnectionActionSchema.safeParse(refused).success).toBe(false);
 });

@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
-import { connectorBotKeySchema } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  connectorBotAddressSchema,
+  connectorBotKeySchema,
+} from "@traycer/protocol/environment/connector-bot-settings";
 
 /**
  * A bot's own app in Microsoft Teams, and the environment's connection to the
@@ -169,7 +172,11 @@ export type TeamsAppState = z.infer<typeof teamsAppStateSchema>;
 
 /** Every call about a bot's app answers with it as it is after the call. */
 export const teamsAppResponseSchema = lazySchema(() =>
-  z.strictObject({ teamsApp: teamsAppStateSchema }),
+  z.strictObject({
+    teamsApp: teamsAppStateSchema,
+    /** What a trip or a request begun on the bot's row names it by. */
+    botAddress: connectorBotAddressSchema.nullable(),
+  }),
 );
 export type TeamsAppResponse = z.infer<typeof teamsAppResponseSchema>;
 const requestReaderSchema = lazySchema(() => teamsRequestSchema.strip());
@@ -189,6 +196,7 @@ export const teamsAppResponseReaderSchema = lazySchema(() =>
         request: requestReaderSchema.nullable(),
       }),
     ]),
+    botAddress: connectorBotAddressSchema.nullable(),
   }),
 );
 
@@ -237,6 +245,12 @@ export const teamsAppDisconnectSchema = lazySchema(() =>
   connectorBotKeySchema.extend({ installKey }),
 );
 export type TeamsAppDisconnect = z.infer<typeof teamsAppDisconnectSchema>;
+
+/**
+ * The install key of the in-use row that counts the bots with an app of their
+ * own. The shared app's row keeps its install's key.
+ */
+export const TEAMS_OWN_APPS_USAGE_KEY = "own-apps";
 
 /** Teams in this environment, for the row in Settings. */
 const environmentConnectedSchema = lazySchema(() =>
@@ -293,6 +307,13 @@ export const teamsConnectionResponseReaderSchema = lazySchema(() =>
  * organization is connected already.
  */
 export const teamsConnectionActionSchema = lazySchema(() =>
-  z.strictObject({ action: z.enum(["ask_full", "cancel"]) }),
+  z.discriminatedUnion("action", [
+    z.strictObject({
+      action: z.literal("ask_full"),
+      /** As on a trip: the bot whose row it is copied from. */
+      botAddress: connectorBotAddressSchema.optional(),
+    }),
+    z.strictObject({ action: z.literal("cancel") }),
+  ]),
 );
 export type TeamsConnectionAction = z.infer<typeof teamsConnectionActionSchema>;

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { connectorBotAddressSchema } from "./connector-bot-settings";
 import { CONNECTOR_CATALOGUE } from "./connector-catalogue";
 import {
   connectorServiceActionSnapshotSchema,
@@ -134,12 +135,19 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       continueTo: z.literal("events").optional(),
       /** The trip connects bots' own apps, and answers with no install. */
       teamsApproval: teamsApprovalSchema.optional(),
+      /** The bot whose row began it, which hears an administrator's answer. */
+      botAddress: connectorBotAddressSchema.optional(),
     })
     .refine((selection) => {
       const { catalogueId, part, offer, actionSnapshot, serverId } = selection;
       if (
         selection.teamsApproval !== undefined &&
         (catalogueId !== "teams" || part !== "events")
+      )
+        return false;
+      if (
+        selection.botAddress !== undefined &&
+        selection.teamsApproval === undefined
       )
         return false;
       if (catalogueId === "github") {

@@ -882,8 +882,11 @@ describe("connector return for bots' own Teams apps", () => {
         selection,
       );
     }
+    const fromARow = { ...teams, botAddress: "bot-address" };
+    expect(connectorReturnSelectionSchema.parse(fromARow)).toEqual(fromARow);
     for (const refused of [
       { ...teams, teamsApproval: "each" },
+      { ...teams, teamsApproval: undefined, botAddress: "bot-address" },
       { ...teams, catalogueId: "linear" },
       {
         ...teams,
