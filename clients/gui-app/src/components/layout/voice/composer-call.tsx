@@ -1,0 +1,229 @@
+import { use, type ReactNode } from "react";
+import { Captions, Mic, MicOff, Phone } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
+import { ToolbarIconButton } from "@/components/home/toolbar/toolbar-buttons";
+import { CallVoiceNotice } from "@/components/layout/voice/call-voice-notice";
+import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
+import {
+  useCalledBotName,
+  useCallOffered,
+} from "@/components/layout/voice/use-composer-call";
+import { VoiceOutcomeLine } from "@/components/layout/voice/voice-ended-line";
+import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { cn } from "@/lib/utils";
+import { captionSpeaker } from "@/lib/voice/call";
+import {
+  useVoiceSessionStore,
+  type CallTarget,
+  type VoicePhase,
+} from "@/stores/voice/voice-session-store";
+
+/**
+ * A call from a message box: Call sits beside Send in a bot's or a thread's
+ * box, and while the call placed from it runs, the box's toolbar row is the
+ * call bar. The field above stays, so the person can still type.
+ */
+
+/** Call, beside Send; nothing in a box that cannot place one now. */
+export function ComposerCallButton(): ReactNode {
+  const target = use(ComposerCallContext);
+  return target === null ? null : <TargetCallButton target={target} />;
+}
+
+function TargetCallButton(props: { readonly target: CallTarget }): ReactNode {
+  const { target } = props;
+  const offered = useCallOffered(target);
+  const botName = useCalledBotName(target.chatId);
+  if (!offered) return null;
+  return (
+    <TooltipWrapper
+      label={`Call ${botName}. Costs credits while on.`}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <ToolbarIconButton
+        aria-label={`Call ${botName}`}
+        data-testid="composer-call"
+        data-layout-passive
+        onClick={() =>
+          useVoiceSessionStore.getState().driver?.start(target, botName)
+        }
+      >
+        <Phone className="size-4" aria-hidden="true" />
+      </ToolbarIconButton>
+    </TooltipWrapper>
+  );
+}
+
+/**
+ * The toolbar row of a box whose call runs or has just ended, with the box's
+ * own Send at its end. `compact` is the one row beside the field while a
+ * phone's keyboard is up: End, and nothing that needs room.
+ */
+export function ComposerCallRow(props: {
+  readonly compact: boolean;
+  readonly send: ReactNode;
+}): ReactNode {
+  const { compact, send } = props;
+  const running = useVoiceSessionStore((state) => state.phase !== "idle");
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      {compact ? null : (
+        <>
+          <CallVoiceNotice />
+          <CallCaptions />
+        </>
+      )}
+      <div className="flex min-w-0 items-center gap-2">
+        {running ? <CallBar compact={compact} /> : null}
+        {running || compact ? null : <VoiceOutcomeLine />}
+        {send}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * How loud the person is heard, who the call is with and what it is doing,
+ * then Mute, Captions and End.
+ */
+function CallBar(props: { readonly compact: boolean }): ReactNode {
+  const { compact } = props;
+  const state = useVoiceSessionStore(
+    useShallow((s) => ({
+      phase: s.phase,
+      callTitle: s.callTitle,
+      muted: s.muted,
+      captions: s.captions,
+      inputActive: s.activity.inputActiveUntil !== null,
+      driver: s.driver,
+    })),
+  );
+  const setCaptions = useVoiceSessionStore((s) => s.setCaptions);
+  const { driver } = state;
+  const listening = state.phase === "live" && !state.muted;
+  const end = (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      data-testid="composer-call-end"
+      disabled={driver === null}
+      onClick={() => driver?.end()}
+    >
+      End
+    </Button>
+  );
+  if (compact) return end;
+  return (
+    <section
+      aria-label="Call"
+      data-testid="composer-call-bar"
+      data-state={state.phase}
+      className="flex min-w-0 flex-1 items-center gap-2 text-ui-xs text-muted-foreground"
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "size-2.5 shrink-0 rounded-full",
+          listening ? "bg-success" : "bg-muted-foreground/40",
+          listening &&
+            state.inputActive &&
+            "animate-pulse motion-reduce:animate-none",
+        )}
+      />
+      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+        <span className="max-w-full truncate text-ui-sm font-medium text-foreground">
+          {state.callTitle}
+        </span>
+        <span role="status" data-testid="composer-call-state">
+          {stateWord(state.phase, state.muted)}
+        </span>
+      </div>
+      <TooltipWrapper
+        label={state.muted ? "Unmute" : "Mute"}
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <ToolbarIconButton
+          aria-label="Mute"
+          aria-pressed={state.muted}
+          data-testid="composer-call-mute"
+          disabled={driver === null || state.phase !== "live"}
+          onClick={() => driver?.setMuted(!state.muted)}
+        >
+          {state.muted ? (
+            <MicOff className="size-4" aria-hidden="true" />
+          ) : (
+            <Mic className="size-4" aria-hidden="true" />
+          )}
+        </ToolbarIconButton>
+      </TooltipWrapper>
+      <TooltipWrapper
+        label="Captions"
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <ToolbarIconButton
+          aria-label="Captions"
+          aria-pressed={state.captions}
+          data-testid="composer-call-captions"
+          className={cn(state.captions && "bg-foreground/8 text-foreground")}
+          onClick={() => setCaptions(!state.captions)}
+        >
+          <Captions className="size-4" aria-hidden="true" />
+        </ToolbarIconButton>
+      </TooltipWrapper>
+      {end}
+    </section>
+  );
+}
+
+/**
+ * The last few lines said and heard, while captions are on. Nothing is kept
+ * when they are off or the call ends.
+ */
+function CallCaptions(): ReactNode {
+  const state = useVoiceSessionStore(
+    useShallow((s) => ({
+      shown: s.phase !== "idle" && s.captions,
+      captionLines: s.captionLines,
+      callTitle: s.callTitle,
+    })),
+  );
+  if (!state.shown) return null;
+  return (
+    <ul
+      data-testid="composer-call-caption-lines"
+      aria-label="Captions"
+      className="flex flex-col gap-0.5 px-1 text-ui-xs text-muted-foreground"
+    >
+      {state.captionLines.length === 0 ? (
+        <li className="italic">Nothing said yet.</li>
+      ) : (
+        state.captionLines.map((line) => (
+          <li
+            key={line.id}
+            data-direction={line.direction}
+            className={cn(
+              "truncate",
+              line.direction === "output" && "text-foreground",
+            )}
+          >
+            {captionSpeaker(line.direction, state.callTitle ?? "The bot")}
+            {line.text}
+          </li>
+        ))
+      )}
+    </ul>
+  );
+}
+
+function stateWord(phase: VoicePhase, muted: boolean): string {
+  if (phase === "connecting") return "Calling…";
+  return muted ? "Muted" : "Listening";
+}

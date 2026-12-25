@@ -12,6 +12,7 @@ import {
   type UseVoiceDictation,
 } from "@/hooks/composer/use-voice-dictation";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import type {
   DeviceDictationCallbacks,
   IDeviceDictationHost,
@@ -1629,4 +1630,104 @@ describe("useVoiceDictation with a device recognizer", () => {
       expect(result.current.state).toBe("error");
     },
   );
+});
+
+describe("useVoiceDictation and a call", () => {
+  // One microphone: a call has it until it ends.
+  function startCall(): void {
+    act(() => {
+      useVoiceSessionStore
+        .getState()
+        .sessionConnecting(
+          { epicId: "epic-1", chatId: "chat-1", hostId: "host-1" },
+          "CI bot",
+        );
+    });
+  }
+
+  beforeEach(() => {
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
+  });
+
+  afterEach(() => {
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
+  });
+
+  it.each(["connecting", "live"] as const)(
+    "does not open the microphone while a call is %s",
+    async (phase) => {
+      const { result } = renderDictation();
+      startCall();
+      act(() => {
+        useVoiceSessionStore.setState({ phase });
+        result.current.start();
+      });
+      await flushAsync();
+
+      expect(result.current.state).toBe("idle");
+      expect(getUserMediaCalls).toBe(0);
+    },
+  );
+
+  it("stops a recording when a call starts, and still delivers its words", async () => {
+    const stopTrack = vi.fn();
+    getUserMediaImpl = () =>
+      Promise.resolve({ getTracks: () => [{ stop: stopTrack }] });
+    const onText = vi.fn<(text: string) => void>();
+    const { result } = renderHook(() =>
+      useVoiceDictation({
+        language: "en",
+        onText,
+        draftIdentity: () => ({
+          incarnation: incarnationBox.current,
+          generation: draftBox.current,
+        }),
+      }),
+    );
+    act(() => {
+      result.current.start();
+    });
+    await flushAsync();
+    act(() => {
+      lastSpeechClient().callbacks.onReady();
+    });
+    expect(result.current.state).toBe("recording");
+
+    startCall();
+
+    expect(stopTrack).toHaveBeenCalled();
+    expect(result.current.state).toBe("transcribing");
+    act(() => {
+      lastSpeechClient().callbacks.onTranscript({
+        text: "note to self",
+        isFinal: true,
+      });
+      lastSpeechClient().callbacks.onFlushed();
+    });
+    expect(onText).toHaveBeenCalledExactlyOnceWith("note to self");
+    expect(result.current.state).toBe("idle");
+  });
+
+  it("lets go of a capture still asking for the microphone when a call starts", async () => {
+    const answer = Promise.withResolvers<FakeMediaStream>();
+    getUserMediaImpl = () => answer.promise;
+    const { result } = renderDictation();
+    act(() => {
+      result.current.start();
+    });
+    await flushAsync();
+    expect(getUserMediaCalls).toBe(1);
+    expect(result.current.state).toBe("requesting");
+
+    startCall();
+
+    expect(result.current.state).toBe("idle");
+    const stopTrack = vi.fn();
+    act(() => {
+      answer.resolve({ getTracks: () => [{ stop: stopTrack }] });
+    });
+    await flushAsync();
+    expect(stopTrack).toHaveBeenCalled();
+    expect(result.current.state).toBe("idle");
+  });
 });

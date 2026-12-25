@@ -9,9 +9,14 @@ import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-metho
 import { useOpenPermissionSettings } from "@/hooks/settings/use-open-permission-settings";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { ComposerToolbarLeft } from "@/components/home/toolbar/composer-toolbar-left";
-import { ComposerToolbarRight } from "@/components/home/toolbar/composer-toolbar-right";
+import {
+  ComposerToolbarRight,
+  ComposerToolbarSend,
+} from "@/components/home/toolbar/composer-toolbar-right";
 import { DictationRecordingBar } from "@/components/home/toolbar/dictation-recording-bar";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
+import { ComposerCallRow } from "@/components/layout/voice/composer-call";
+import { useComposerCallShown } from "@/components/layout/voice/use-composer-call";
 import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-availability";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
@@ -157,6 +162,19 @@ function ComposerToolbarView(
       ? dictation
       : null;
 
+  // The same for a call placed from this box, with Send kept in it.
+  const callShown = useComposerCallShown();
+  const sendProps = {
+    store,
+    canSubmit: props.presentation ? false : canSubmit,
+    attachmentPending,
+    onSubmit,
+    activeTurnStatus: props.presentation ? null : activeTurnStatus,
+    stopDisabled,
+    onStopTurn: props.presentation ? null : onStopTurn,
+    composerDisabledHint,
+  };
+
   // Both clusters render through the same `renderToolbarItem` map now that an
   // item may move between them, so both need the full prop set - what used to
   // be split into "left's props" and "right's props" is one shared object.
@@ -186,6 +204,24 @@ function ComposerToolbarView(
     dictationPreparing,
   };
 
+  const recordingRow =
+    recordingDictation === null ? null : (
+      <DictationRecordingBar
+        state={recordingDictation.state}
+        getStream={recordingDictation.getStream}
+        onStop={recordingDictation.onStop}
+        onCancel={recordingDictation.onCancel}
+      />
+    );
+  const takenRow = callShown ? (
+    <ComposerCallRow
+      compact={focusRow}
+      send={<ComposerToolbarSend {...sendProps} />}
+    />
+  ) : (
+    recordingRow
+  );
+
   // No `inert` on the presentation copy (L-131). The only surface that renders
   // one is the layout editor's sample workspace, where the toolbar IS the thing
   // being pointed at: `inert` removes the subtree from hit testing, so Attach
@@ -203,30 +239,14 @@ function ComposerToolbarView(
           : "grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-2 gap-y-1.5 px-2.5 pb-2.5 pt-1",
       )}
     >
-      {recordingDictation !== null ? (
-        <div className="col-span-2 min-w-0">
-          <DictationRecordingBar
-            state={recordingDictation.state}
-            getStream={recordingDictation.getStream}
-            onStop={recordingDictation.onStop}
-            onCancel={recordingDictation.onCancel}
-          />
-        </div>
+      {takenRow !== null ? (
+        <div className="col-span-2 min-w-0">{takenRow}</div>
       ) : (
         <>
           <div hidden={focusRow} className="contents">
             <ComposerToolbarLeft {...itemProps} />
           </div>
-          <ComposerToolbarRight
-            {...itemProps}
-            canSubmit={props.presentation ? false : canSubmit}
-            attachmentPending={attachmentPending}
-            onSubmit={onSubmit}
-            activeTurnStatus={props.presentation ? null : activeTurnStatus}
-            stopDisabled={stopDisabled}
-            onStopTurn={props.presentation ? null : onStopTurn}
-            composerDisabledHint={composerDisabledHint}
-          />
+          <ComposerToolbarRight {...itemProps} {...sendProps} />
         </>
       )}
     </div>

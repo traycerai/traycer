@@ -1,4 +1,5 @@
 import { WindowReloadProvider } from "@/components/layout/bridges/window-reload-provider";
+import { CallController } from "@/components/layout/voice/call-controller";
 import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
 import { ThemeEditorHost } from "@/components/settings/themes/theme-editor-host";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
@@ -36,6 +37,7 @@ import { readDesktopWindowId } from "@/lib/windows/desktop-window-id";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { HeldLandingSendsDriver } from "@/providers/held-landing-sends-driver";
 import { AuthSessionExpiredToastBridge } from "@/providers/auth-session-expired-toast-bridge";
+import { VoiceAvailabilityLifecycleBridge } from "@/providers/voice-availability-lifecycle-bridge";
 import { TeamHostInstallTokenLifecycleBridge } from "@/providers/team-host-install-token-lifecycle-bridge";
 import { HostTrustAlertBridge } from "@/providers/host-trust-alert-bridge";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
@@ -348,6 +350,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
         <SupportEnvironmentBridge />
         <WindowsBridgeAuthSessionBridge>
           <AuthSessionExpiredToastBridge />
+          <VoiceAvailabilityLifecycleBridge />
           <TeamHostInstallTokenLifecycleBridge />
           <HostTrustAlertBridge />
           <HostCredentialProvisionProvider>
@@ -360,6 +363,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                   <EpicTabExistenceReconciler />
                   <PoolSessionMount />
                   <PendingSandboxSendsDriver />
+                  <CallController />
                   <ViewReplicaLifecycleMount />
                   <HistoryLocalContributionMount />
                   <HostStreamProvider>

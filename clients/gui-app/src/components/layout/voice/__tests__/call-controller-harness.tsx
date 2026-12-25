@@ -1,0 +1,824 @@
+/**
+ * The call controller on a real chat session and a real sign-in, for the
+ * `call-controller*` suites. Only the edges are faked: the voice engine, the
+ * sound level watch, the microphone and `Audio`, the runner host with the voice
+ * routes' answers, and the chat's stream.
+ *
+ * Import it first, so its mocks are registered before anything imports what
+ * they replace.
+ */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render } from "@testing-library/react";
+import { expect, vi, type Mock } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { VoiceSessionMintFetchResult } from "@traycer-clients/shared/host-client/voice-sessions";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { snapshot } from "@/stores/chats/__tests__/held-records-host-fixture";
+import { composerDisplayPlainText } from "@/lib/composer/composer-display-plain-text";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type {
+  ChatActiveTurn,
+  ChatQueuedItem,
+  ChatRunSettings,
+  ChatSubscribeClientFrame,
+  ChatSubscribeServerFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import { AuthService } from "@/lib/auth/auth-service";
+import { __resetChatOpenExpectationsForTests } from "@/lib/chats/chat-open-expectations";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import {
+  chatHostEntry,
+  directoryOf,
+  publishChatHostLease,
+} from "@/lib/chats/test-support/chat-hosts";
+import {
+  __setChatStreamClientFactoryForTests,
+  disposeAllChatSessions,
+} from "@/lib/registries/chat-session-registry";
+import type { VoiceEngineEvents } from "@/lib/voice/engine";
+import { OUTPUT_HANGOVER_WITHOUT_LEVEL_MS } from "@/lib/voice/scheduler";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useVoiceSessionStore,
+  type CallTarget,
+} from "@/stores/voice/voice-session-store";
+import { CallController } from "../call-controller";
+
+export const HOST_ID = "host-call";
+export const BOT_NAME = "CI bot";
+export const CALL: CallTarget = {
+  epicId: "epic-call",
+  chatId: "chat-bot",
+  hostId: HOST_ID,
+};
+export const OTHER_CALL: CallTarget = { ...CALL, chatId: "chat-other" };
+export const USER_ID = "user-1";
+
+export const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "claude",
+  model: "claude-sonnet",
+  permissionMode: "supervised",
+  reasoningEffort: "medium",
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+
+export const LINES: ReadonlyArray<string> = ["Okay.", "One moment.", "Got it."];
+
+export interface FakeEngine {
+  events: VoiceEngineEvents | null;
+  onRemoteAudio: ((remote: object) => void) | null;
+  readonly appendCommentary: Mock<(text: string, id: string | null) => void>;
+  readonly connect: Mock<(input: ConnectInput) => Promise<void>>;
+  readonly close: Mock<() => Promise<void>>;
+}
+
+interface ConnectInput {
+  readonly exchangeSdp: (offer: string) => Promise<string>;
+  readonly onRemoteAudio: (remote: object) => void;
+  readonly events: VoiceEngineEvents;
+}
+
+const fake = vi.hoisted(() => {
+  const track = Object.assign(new EventTarget(), {
+    kind: "audio",
+    enabled: true,
+    stop: vi.fn<() => void>(),
+  });
+  const stream = {
+    getTracks: () => [track],
+    getAudioTracks: () => [track],
+  };
+  return {
+    track,
+    stream,
+    engines: [] as FakeEngine[],
+    /** The order the microphone, the sends and the end route were touched in. */
+    order: [] as string[],
+    auth: null as AuthService | null,
+    client: null as HostClient<HostRpcRegistry> | null,
+    directory: null as HostDirectoryService | null,
+    /** The sound level watch on the voice's track, once its sound is up. */
+    level: null as {
+      readonly speaking: (speaking: boolean) => void;
+      readonly healthy: (healthy: boolean) => void;
+    } | null,
+  };
+});
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useAuthService: () => fake.auth,
+  useHostClient: () => fake.client,
+  useHostBinding: () => ({
+    auth: fake.auth,
+    hostId: HOST_ID,
+    hostClient: fake.client,
+    directory: fake.directory,
+  }),
+}));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string | null) =>
+    hostId === null ? null : (fake.directory?.findById(hostId) ?? null),
+}));
+// Only the clamp on a permission mode reads the host's harnesses.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/lib/host/use-durable-stream-transport", () => {
+  const open = () => {
+    throw new Error("the test's stream client opens no transport");
+  };
+  return { useDurableStreamTransportFactory: () => open };
+});
+vi.mock("@/lib/voice/audio-level", () => ({
+  watchAudioLevel: (
+    _remote: object,
+    speaking: (speaking: boolean) => void,
+    healthy: (healthy: boolean) => void,
+  ) => {
+    fake.level = { speaking, healthy };
+    return { stop: () => undefined };
+  },
+}));
+vi.mock("@/lib/voice/gpt-live-engine", () => ({
+  createBrowserGptLiveEngine: () => {
+    const engine: FakeEngine = {
+      events: null,
+      onRemoteAudio: null,
+      appendCommentary: vi.fn<(text: string, id: string | null) => void>(),
+      connect: vi.fn<(input: ConnectInput) => Promise<void>>(async (input) => {
+        engine.events = input.events;
+        engine.onRemoteAudio = input.onRemoteAudio;
+        await input.exchangeSdp("offer");
+      }),
+      close: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+    };
+    fake.engines.push(engine);
+    return engine;
+  },
+}));
+
+export const track = fake.track;
+export const stream = fake.stream;
+export const engines = fake.engines;
+export const order = fake.order;
+
+/* ---- The chat's stream ------------------------------------------------- */
+
+type SnapshotFrame = Extract<
+  ChatSubscribeServerFrame,
+  { readonly kind: "snapshot" }
+>;
+type Snapshot = SnapshotFrame["snapshot"];
+export type ChatRow = Snapshot["chat"]["messages"][number];
+export type AssistantRow = Extract<ChatRow, { readonly role: "assistant" }>;
+export type SendFrame = Extract<
+  ChatSubscribeClientFrame,
+  { readonly kind: "send" }
+>;
+
+/** What the chat's host holds, which each snapshot carries whole. */
+export interface ChatServer {
+  readonly chatId: string;
+  readonly frames: ChatSubscribeClientFrame[];
+  /** The rows the chat asked its host for, which answers none by itself. */
+  readonly rangeRequests: ChatLoadRangeRequest[];
+  messages: ReadonlyArray<ChatRow>;
+  events: Snapshot["chat"]["events"];
+  queue: ReadonlyArray<ChatQueuedItem>;
+  activeTurn: ChatActiveTurn | null;
+  settings: ChatRunSettings | null;
+  callbacks: ChatStreamCallbacks | null;
+  /** Whether a new subscription is answered at once. */
+  autoOpen: boolean;
+}
+
+const chats = new Map<string, ChatServer>();
+
+export function chat(chatId: string): ChatServer {
+  const existing = chats.get(chatId);
+  if (existing !== undefined) return existing;
+  const created: ChatServer = {
+    chatId,
+    frames: [],
+    rangeRequests: [],
+    messages: [],
+    events: [],
+    queue: [],
+    activeTurn: null,
+    settings: SETTINGS,
+    callbacks: null,
+    autoOpen: true,
+  };
+  chats.set(chatId, created);
+  return created;
+}
+
+export function callbacksOf(server: ChatServer): ChatStreamCallbacks {
+  if (server.callbacks === null) {
+    throw new Error(`${server.chatId} was never subscribed`);
+  }
+  return server.callbacks;
+}
+
+function snapshotOf(server: ChatServer): SnapshotFrame {
+  return {
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: CALL.epicId,
+    chatId: server.chatId,
+    snapshot: {
+      chat: {
+        id: server.chatId,
+        parentId: null,
+        userId: USER_ID,
+        hostId: HOST_ID,
+        title: BOT_NAME,
+        createdAt: 0,
+        updatedAt: 0,
+        archivedAt: null,
+        pinnedUserProviderHandle: null,
+        isTitleEditedByUser: false,
+        settings: server.settings,
+        activeSessionChain: null,
+        claudePendingWakes: [],
+        messages: [...server.messages],
+        events: [...server.events],
+      },
+      access: { role: "owner", ownerUserId: USER_ID, canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+      queue: { status: "idle", items: [...server.queue] },
+      runStatus: server.activeTurn === null ? "idle" : "running",
+      activeTurn: server.activeTurn,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      pendingRequests: [],
+      worktreeBinding: null,
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChanges: [],
+      managedCommands: [],
+      heldUpdates: [],
+      portForwards: [],
+    },
+  };
+}
+
+/** The host's snapshot of the chat as it now stands. */
+export function publish(server: ChatServer): void {
+  act(() => callbacksOf(server).onSnapshot(snapshotOf(server)));
+}
+
+export function openChat(server: ChatServer): void {
+  act(() => callbacksOf(server).onConnectionStatus("open", null, null, null));
+  publish(server);
+}
+
+/**
+ * The chat opened as a host serves a long one: only its newest rows, out of
+ * `rowCount`.
+ */
+export function openWindowed(
+  server: ChatServer,
+  tail: ReadonlyArray<ChatRow>,
+  rowCount: number,
+): void {
+  const base = snapshot({
+    rowCount,
+    tailFromOrdinal: rowCount - tail.length,
+    tailMessages: [...tail],
+  });
+  act(() => {
+    callbacksOf(server).onConnectionStatus("open", null, null, null);
+    callbacksOf(server).onWindowedSnapshot({
+      ...base,
+      epicId: CALL.epicId,
+      chatId: server.chatId,
+      snapshot: {
+        ...base.snapshot,
+        chat: {
+          ...base.snapshot.chat,
+          id: server.chatId,
+          userId: USER_ID,
+          hostId: HOST_ID,
+          settings: server.settings,
+        },
+        access: { role: "owner", ownerUserId: USER_ID, canAct: true },
+      },
+    });
+  });
+}
+
+/** Answers the chat's last ask for rows with the one row before its tail. */
+export function answerRange(server: ChatServer, row: ChatRow): void {
+  const request = server.rangeRequests.at(-1);
+  if (request === undefined) throw new Error("the chat asked for no rows");
+  act(() =>
+    callbacksOf(server).onRange({
+      kind: "range",
+      hasBinaryPayload: false,
+      epicId: CALL.epicId,
+      chatId: server.chatId,
+      range: {
+        requestId: request.requestId,
+        epoch: 1,
+        fromOrdinal: 0,
+        rowIds: ["row-0"],
+        messages: [row],
+        events: [],
+        rowContext: {},
+        reachedStart: true,
+        reachedEnd: false,
+      },
+    }),
+  );
+}
+
+export function disconnect(server: ChatServer): void {
+  act(() =>
+    callbacksOf(server).onConnectionStatus("reconnecting", null, null, null),
+  );
+}
+
+export function runningTurn(turnId: string): ChatActiveTurn {
+  return {
+    agentMode: "regular",
+    sameTurnSteeringSupported: true,
+    turnId,
+    status: "running",
+    harnessId: SETTINGS.harnessId,
+    model: SETTINGS.model,
+    profileId: null,
+    userMessageId: "message-active",
+    startedAt: 1,
+    updatedAt: 1,
+    reasoningEffort: SETTINGS.reasoningEffort,
+    serviceTier: SETTINGS.serviceTier,
+  };
+}
+
+const TOOL = "mcp__traycer_a2a__traycer_send_message";
+
+/** The blocks of one stamped send, completed or refused. */
+export function sendBlocks(
+  blockId: string,
+  text: string,
+  receiverAgentId: string,
+  outcome: "reached" | "refused",
+): AssistantRow["blocks"] {
+  const agentMessageSend = {
+    receiverAgentId,
+    message: text,
+    responseId: null,
+    expectReply: false,
+  };
+  const started = accumulateEvent([], {
+    type: "tool_call.started",
+    blockId,
+    timestamp: 2,
+    toolName: TOOL,
+    input: { receiverAgentId, message: text },
+    agentMessageSend,
+  });
+  return accumulateEvent(
+    started,
+    outcome === "reached"
+      ? {
+          type: "tool_call.completed",
+          blockId,
+          timestamp: 3,
+          toolName: TOOL,
+          agentMessageSend,
+          imageResults: [],
+        }
+      : {
+          type: "tool_call.errored",
+          blockId,
+          timestamp: 3,
+          toolName: TOOL,
+          error: "Refused",
+          terminationReason: "error",
+          agentMessageSend,
+        },
+  );
+}
+
+/** One thing the bot says to the person. */
+export function toPerson(
+  blockId: string,
+  text: string,
+): AssistantRow["blocks"] {
+  return sendBlocks(blockId, text, COURIER_PERSON_RECIPIENT, "reached");
+}
+
+export function assistantRow(
+  turnId: string,
+  blocks: AssistantRow["blocks"],
+): AssistantRow {
+  return {
+    role: "assistant",
+    messageId: `message-${turnId}`,
+    startedAt: 1,
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "claude",
+      displayName: "Claude",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks,
+    timestamp: 6,
+    turnId,
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
+
+/** The bot says `text` to the person in a finished row of its own. */
+export function botSays(server: ChatServer, id: string, text: string): void {
+  server.messages = [
+    ...server.messages,
+    assistantRow(id, toPerson(`block-${id}`, text)),
+  ];
+  publish(server);
+}
+
+export function sentMessages(server: ChatServer): ReadonlyArray<SendFrame> {
+  return server.frames.filter(
+    (frame): frame is SendFrame => frame.kind === "send",
+  );
+}
+
+export function sentTexts(server: ChatServer): ReadonlyArray<string> {
+  return sentMessages(server).map((frame) =>
+    composerDisplayPlainText(frame.content),
+  );
+}
+
+/** The host takes the send: it is in the transcript from now on. */
+export function acceptSend(server: ChatServer, frame: SendFrame): void {
+  act(() =>
+    callbacksOf(server).onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: CALL.epicId,
+      chatId: server.chatId,
+      clientActionId: frame.clientActionId,
+      action: "send",
+      status: "accepted",
+      reason: null,
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    }),
+  );
+}
+
+export function rejectSend(server: ChatServer, frame: SendFrame): void {
+  act(() =>
+    callbacksOf(server).onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: CALL.epicId,
+      chatId: server.chatId,
+      clientActionId: frame.clientActionId,
+      action: "send",
+      status: "rejected",
+      reason: "Refused",
+      code: "REFUSED",
+      backgroundStopTaskIds: [],
+      token: null,
+    }),
+  );
+}
+
+function installChatStreams(): void {
+  __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
+    const server = chat(chatId);
+    server.callbacks = callbacks;
+    if (server.autoOpen) {
+      setTimeout(() => {
+        callbacks.onConnectionStatus("open", null, null, null);
+        callbacks.onSnapshot(snapshotOf(server));
+      }, 0);
+    }
+    const client: ChatStreamClientHandle = {
+      sendAction: (frame) => {
+        if (frame.kind === "send") order.push("send");
+        server.frames.push(frame);
+      },
+      sameTurnSteeringProtocolSupported: () => true,
+      queuedWorktreeIntentProtocolSupported: () => true,
+      accessPublicationProtocolSupported: () => true,
+      draftBlobBridgeSupported: () => true,
+      requestTranscriptRange: (request) => {
+        server.rangeRequests.push(request);
+      },
+      requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
+      close: () => undefined,
+    };
+    return client;
+  });
+}
+
+/* ---- The sign-in and the voice routes ---------------------------------- */
+
+const VALIDATION_URL = "http://localhost:5005/api/v3/user/negotiated";
+/** The user each bearer belongs to, for the identity route. */
+const USER_OF_TOKEN: Readonly<Record<string, string>> = {
+  "user-1-token": "user-1",
+  "user-1-rotated": "user-1",
+  "user-2-token": "user-2",
+};
+
+function identityFetch(input: unknown, init: RequestInit): Promise<Response> {
+  const bearer = new Headers(init.headers)
+    .get("Authorization")
+    ?.replace("Bearer ", "");
+  const userId = bearer === undefined ? undefined : USER_OF_TOKEN[bearer];
+  if (String(input) !== VALIDATION_URL || userId === undefined) {
+    return Promise.resolve(new Response(null, { status: 500 }));
+  }
+  const fixture = createAuthenticatedUserFixture(undefined);
+  return Promise.resolve(
+    new Response(
+      JSON.stringify({
+        ...fixture,
+        user: { ...fixture.user, id: userId },
+        userSubscription: { ...fixture.userSubscription, userID: userId },
+      }),
+      {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "x-traycer-user-record-version": "2.0",
+        },
+      },
+    ),
+  );
+}
+
+export function okMint(id: string): VoiceSessionMintFetchResult {
+  return {
+    kind: "ok",
+    session: {
+      voiceSessionId: id,
+      answerSdp: "answer",
+      expiresAt: Date.now() + 7_200_000,
+      acknowledgementLines: [...LINES],
+      voiceSelection: { kind: "absent" },
+    },
+  };
+}
+
+export interface CallWorld {
+  readonly runner: MockRunnerHost;
+  readonly auth: AuthService;
+  readonly mint: Mock<MockRunnerHost["mintVoiceSession"]>;
+  readonly endRoute: Mock<MockRunnerHost["endVoiceSession"]>;
+  readonly availability: Mock<MockRunnerHost["getVoiceAvailability"]>;
+}
+
+let current: CallWorld | null = null;
+
+export function world(): CallWorld {
+  if (current === null) throw new Error("setUpCall did not run");
+  return current;
+}
+
+export async function signInAs(userId: string, token: string): Promise<void> {
+  await world().runner.tokenStore.signIn(
+    { token, refreshToken: `${token}-refresh` },
+    { id: userId, email: `${userId}@example.com`, name: userId },
+  );
+  await world().auth.start();
+}
+
+/** Signs the window in and mounts the controller, on fake timers. */
+export async function setUpCall(): Promise<void> {
+  vi.useFakeTimers();
+  chats.clear();
+  fake.engines.length = 0;
+  fake.level = null;
+  fake.order.length = 0;
+  track.enabled = true;
+  track.stop.mockReset();
+  track.stop.mockImplementation(() => {
+    order.push("mic.stop");
+  });
+  useAuthStore.getState().setSignedOut();
+  useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
+  vi.stubGlobal("fetch", identityFetch);
+  vi.stubGlobal(
+    "Audio",
+    class {
+      autoplay = false;
+      srcObject: unknown = null;
+      play = () => Promise.resolve();
+      pause = () => undefined;
+    },
+  );
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia: () => Promise.resolve(stream) },
+  });
+
+  const runner = new MockRunnerHost({
+    signInUrl: "https://auth.example.com/sign-in",
+    authnBaseUrl: "http://localhost:5005",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  const auth = new AuthService({ runnerHost: runner });
+  const mint = vi
+    .spyOn(runner, "mintVoiceSession")
+    .mockImplementation(() => Promise.resolve(okMint("vs1")));
+  const endRoute = vi
+    .spyOn(runner, "endVoiceSession")
+    .mockImplementation(() => {
+      order.push("end-route");
+      return Promise.resolve({ kind: "ok", closedAt: 1 });
+    });
+  const availability = vi
+    .spyOn(runner, "getVoiceAvailability")
+    .mockImplementation(() =>
+      Promise.resolve({ kind: "ok", available: true, voiceSelection: null }),
+    );
+  current = { runner, auth, mint, endRoute, availability };
+
+  const entry = chatHostEntry("this computer", HOST_ID, true);
+  publishChatHostLease(entry, true);
+  const client = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    findHostById: () => null,
+    invalidator: { invalidateHostScope: () => undefined },
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "req-1",
+      handlers: {},
+    }),
+  });
+  client.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "user-1-token",
+      identity: {
+        userId: USER_ID,
+        username: USER_ID,
+        providerHandle: null,
+      },
+    }),
+  );
+  fake.auth = auth;
+  fake.client = client;
+  fake.directory = directoryOf(entry);
+  installChatStreams();
+
+  await signInAs(USER_ID, "user-1-token");
+  expect(useAuthStore.getState().profile?.userId).toBe(USER_ID);
+
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <RunnerHostProvider runnerHost={runner}>
+      <QueryClientProvider client={queryClient}>
+        <CallController />
+      </QueryClientProvider>
+    </RunnerHostProvider>,
+  );
+  await settle();
+  expect(useVoiceSessionStore.getState().availability).toBe("live");
+}
+
+export function tearDownCall(): void {
+  cleanup();
+  disposeAllChatSessions();
+  __resetChatOpenExpectationsForTests();
+  __setChatStreamClientFactoryForTests(null);
+  world().auth.dispose();
+  current = null;
+  useAuthStore.getState().setSignedOut();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+}
+
+/* ---- Driving the call -------------------------------------------------- */
+
+export async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+/** Runs what is due now and lets the promise chains behind it finish. */
+export async function settle(): Promise<void> {
+  await advance(0);
+}
+
+/** Past the longest hold the scheduler puts on the next line. */
+export async function untilQuiet(): Promise<void> {
+  await advance(OUTPUT_HANGOVER_WITHOUT_LEVEL_MS);
+}
+
+export function driver() {
+  const found = useVoiceSessionStore.getState().driver;
+  if (found === null) throw new Error("the controller mounted no driver");
+  return found;
+}
+
+export async function dial(target: CallTarget): Promise<void> {
+  act(() => driver().start(target, BOT_NAME));
+  await settle();
+}
+
+export async function dialLive(target: CallTarget): Promise<void> {
+  await dial(target);
+  expect(useVoiceSessionStore.getState().phase).toBe("live");
+}
+
+export async function endCall(): Promise<void> {
+  act(() => driver().end());
+  await settle();
+}
+
+export function engine(): FakeEngine {
+  const found = fake.engines.at(-1);
+  if (found === undefined) throw new Error("no engine was created");
+  return found;
+}
+
+export function events(): VoiceEngineEvents {
+  const found = engine().events;
+  if (found === null) throw new Error("the engine was never connected");
+  return found;
+}
+
+/** The person says `deltas`; nothing closes the utterance yet. */
+export function speak(...deltas: ReadonlyArray<string>): void {
+  act(() => {
+    for (const delta of deltas) events().onInputTranscriptDelta(delta);
+  });
+}
+
+/** The voice says `words` aloud. */
+export function voiceSays(words: string): void {
+  act(() => events().onOutputTranscriptDelta(words));
+}
+
+/** The person says `deltas` and the voice acknowledges them: one utterance. */
+export async function say(...deltas: ReadonlyArray<string>): Promise<void> {
+  speak(...deltas);
+  voiceSays("Okay.");
+  await settle();
+}
+
+/** Every line the current engine was given to say. */
+export function appendedTexts(): ReadonlyArray<string> {
+  return engine().appendCommentary.mock.calls.map(([text]) => text);
+}
+
+/**
+ * The voice's sound is up and a trusted level detector watches it: the voice
+ * counts as quiet soon after its last words, not seconds after.
+ */
+export function hearVoiceWithLevelDetection(): void {
+  act(() => {
+    const onRemoteAudio = engine().onRemoteAudio;
+    if (onRemoteAudio === null) throw new Error("the engine never connected");
+    onRemoteAudio({});
+    if (fake.level === null) throw new Error("no level watch was started");
+    fake.level.healthy(true);
+  });
+}
+
+/** The voice's sound crosses the speaking threshold, or falls under it. */
+export function remoteSpeaking(speaking: boolean): void {
+  const level = fake.level;
+  if (level === null) throw new Error("no level watch was started");
+  act(() => level.speaking(speaking));
+}

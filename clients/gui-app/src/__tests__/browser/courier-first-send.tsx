@@ -58,6 +58,7 @@ import {
   registerInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
@@ -88,6 +89,10 @@ import { createPageQueryClient } from "./page-query-client";
  * - `&handle=early` (with `surface=1`): the slot has the task's session from
  *   its first frame; the chat's own session still waits for the create's
  *   acknowledgement.
+ * - `?call=1`: the server offers voice, and a driver that only moves the voice
+ *   store stands in for the call; `dropCall()` ends one as unreachable.
+ * - `?botName=…`: the bot's name (default `Release bot`).
+ * - `?chat=worker` (with `call=1`): the chat is a worker of another bot.
  */
 
 interface FirstSendFrameSample {
@@ -114,6 +119,7 @@ interface FirstSendProbe {
   readonly startRecording: () => void;
   readonly stopRecording: () => ReadonlyArray<FirstSendFrameSample>;
   readonly sample: () => FirstSendFrameSample;
+  readonly dropCall: () => void;
 }
 
 declare global {
@@ -150,6 +156,10 @@ const HANDOFF = PARAMS.get("handoff") === "1";
 // session handle reaches the slot only when the page calls `deliverEpicHandle`.
 const SURFACE = PARAMS.get("surface") === "1";
 const HANDLE_EARLY = PARAMS.get("handle") === "early";
+const CALL = PARAMS.get("call") === "1";
+const WORKER = PARAMS.get("chat") === "worker";
+const BOT_NAME = PARAMS.get("botName") ?? "Release bot";
+const PARENT_BOT_ID = "chat-courier-first-send-parent";
 const PROMPT_TEXT = LONG_PROMPT
   ? [
       PROMPT_FIRST_LINE,
@@ -258,7 +268,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, running: boolean): void {
         parentId: null,
         userId: OWNER_ID,
         hostId: HOST_ID,
-        title: "Release bot",
+        title: BOT_NAME,
         createdAt: CREATED_AT,
         updatedAt: CREATED_AT,
         isTitleEditedByUser: false,
@@ -357,7 +367,7 @@ function applyBotRecord(): void {
     chatId: CHAT_ID,
     ownerUserId: OWNER_ID,
     originHostId: HOST_ID,
-    title: "Release bot",
+    title: BOT_NAME,
     isTitleEditedByUser: false,
     parentChatId: null,
     createdAt: CREATED_AT,
@@ -374,7 +384,28 @@ function applyBotRecord(): void {
     pendingMove: false,
     ownerEpoch: 0,
   };
-  SESSION.store.getState().applyChatRecords([{ ...record, ...BOT_KIND }], null);
+  const rows = WORKER
+    ? [
+        { ...record, chatId: PARENT_BOT_ID, ...BOT_KIND },
+        { ...record, parentChatId: PARENT_BOT_ID, chatKind: "agent" as const },
+      ]
+    : [{ ...record, ...BOT_KIND }];
+  SESSION.store.getState().applyChatRecords(rows, null);
+}
+
+if (CALL) {
+  const voice = useVoiceSessionStore.getState;
+  useVoiceSessionStore.setState({
+    availability: "live",
+    driver: {
+      start: (target, title) => {
+        voice().sessionConnecting(target, title);
+        useVoiceSessionStore.setState({ phase: "live" });
+      },
+      end: () => voice().sessionEnded(null),
+      setMuted: (muted) => voice().setMuted(muted),
+    },
+  });
 }
 
 const HANDOFF_SCOPE = { hostId: HOST_ID, userId: OWNER_ID, epicId: EPIC_ID };
@@ -616,7 +647,7 @@ const CHAT_TILE: EpicCanvasTileRef = {
   id: CHAT_ID,
   instanceId: TILE_INSTANCE_ID,
   type: "chat",
-  name: "Release bot",
+  name: BOT_NAME,
   hostId: HOST_ID,
 };
 const SURFACE_PANE_ID = "pane-courier-first-send";
@@ -793,4 +824,7 @@ window.__firstSendProbe = {
     return [...recordedFrames];
   },
   sample: () => readSample(),
+  dropCall: () => {
+    useVoiceSessionStore.getState().sessionEnded("unreachable");
+  },
 };
