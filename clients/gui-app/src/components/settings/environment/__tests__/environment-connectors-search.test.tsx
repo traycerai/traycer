@@ -1,9 +1,22 @@
 import "./environment-mcp-servers-test-support";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { describe, expect, it, onTestFinished } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import { SettingsPane } from "@/components/settings/__tests__/settings-pane-fixture";
+import { letLandingsEnd } from "@/components/settings/__tests__/settings-surface-fixture";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { SELECTED_TOOLS_SERVER_ID } from "./environment-connectors-support";
+import { connectorAnchor } from "@/stores/settings/connectors-page-store";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import {
+  EMPTY_ACTION_SNAPSHOT,
+  SELECTED_TOOLS_SERVER_ID,
+} from "./environment-connectors-support";
 import {
   SLACK_INSTALL_KEY,
   SLACK_OWNERSHIP_GENERATION,
@@ -14,7 +27,7 @@ import {
   serverDeclaration,
   settled,
 } from "./environment-connectors-plain-row-support";
-import { connectorNamed } from "./connector-list-test-support";
+import { connectorNamed, isTile } from "./connector-list-test-support";
 
 // No service, category or address holds either word.
 const WORKSPACE = "Harbor Quill";
@@ -143,4 +156,70 @@ describe("searching Connectors by a workspace name", () => {
       expect(screen.queryAllByRole("listitem")).toHaveLength(1);
     },
   );
+
+  it("reveals both a connected row and an unconnected tile by their connector anchors", async () => {
+    letLandingsEnd();
+    onTestFinished(() => {
+      Reflect.deleteProperty(Element.prototype, "checkVisibility");
+      useSettingsSearchStore.setState({ pendingReveal: null });
+    });
+    const linear = serverDeclaration(
+      SELECTED_TOOLS_SERVER_ID,
+      "linear",
+      catalogueEntryById("linear").url,
+      { key: "linear", revision: 1, toolToggles: {}, offFor: [] },
+    );
+    const harness = mountEnvPage({
+      servers: () => [linear],
+      hostServers: [],
+      revision: () => "1",
+      mcpServers: () => ({ servers: [connectedOAuthAuthnServer(linear)] }),
+      services: () => ({
+        connectors: [
+          serviceWithWorkspace(
+            "linear",
+            { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
+            "connected",
+          ),
+          {
+            catalogueId: "sentry",
+            tools: { status: "disconnected", serverId: null },
+            events: { status: "disconnected", installs: [] },
+            actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    });
+    render(
+      <SettingsPane section="mcp-servers">
+        <EnvironmentMcpServersPage />
+      </SettingsPane>,
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => connectorNamed("Linear"));
+    await settled(harness);
+
+    const linearRow = connectorNamed("Linear");
+    const sentryTile = connectorNamed("Sentry");
+    expect(isTile(linearRow)).toBe(false);
+    expect(isTile(sentryTile)).toBe(true);
+
+    act(() => {
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("mcp-servers", connectorAnchor("linear"));
+    });
+    await waitFor(() =>
+      expect(linearRow.hasAttribute("data-settings-anchor-flash")).toBe(true),
+    );
+
+    act(() => {
+      useSettingsSearchStore
+        .getState()
+        .requestReveal("mcp-servers", connectorAnchor("sentry"));
+    });
+    await waitFor(() =>
+      expect(sentryTile.hasAttribute("data-settings-anchor-flash")).toBe(true),
+    );
+  });
 });

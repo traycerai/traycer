@@ -2644,7 +2644,73 @@ describe("activationPayloadFromPushData", () => {
     ).toHaveProperty("route", route);
   });
 
-  it("routes to the chat alone when an older push still names a bot, a thread and a row", () => {
+  it.each([
+    {
+      label: "Connectors on that service when both fields are present",
+      data: {
+        connectorEnvironmentId: "env-1",
+        connectorCatalogueId: "sentry",
+      },
+      expected: {
+        kind: "notificationActivation",
+        version: 1,
+        route: {
+          kind: "connectors",
+          environmentId: "env-1",
+          catalogueId: "sentry",
+        },
+        feed: { source: "cloud", id: "e" },
+        originHostId: null,
+      },
+    },
+    {
+      label: "the fallback route when connectorCatalogueId is missing",
+      data: { connectorEnvironmentId: "env-1", epicId: "ep" },
+      expected: {
+        kind: "notificationActivation",
+        version: 1,
+        route: { kind: "epic", epicId: "ep" },
+        feed: { source: "cloud", id: "e" },
+        originHostId: null,
+      },
+    },
+    {
+      label: "the center fallback when connectorEnvironmentId is missing",
+      data: { connectorCatalogueId: "sentry" },
+      expected: {},
+    },
+  ])("routes an approved-connection push to $label", ({ data, expected }) => {
+    expect(
+      activationPayloadFromPushData({
+        entryId: "e",
+        ...data,
+      }),
+    ).toEqual(expected);
+  });
+
+  it.each([
+    {
+      label: "carries messageId on a chat route when the push names one",
+      data: { messageId: "m-1" },
+      route: { kind: "chat", epicId: "ep", chatId: "ch", messageId: "m-1" },
+    },
+    {
+      label: "leaves a chat route without messageId unchanged",
+      data: {},
+      route: { kind: "chat", epicId: "ep", chatId: "ch" },
+    },
+  ])("$label", ({ data, route }) => {
+    expect(
+      activationPayloadFromPushData({
+        entryId: "e",
+        epicId: "ep",
+        chatId: "ch",
+        ...data,
+      }),
+    ).toHaveProperty("route", route);
+  });
+
+  it("drops retired bot and thread fields on an older push", () => {
     expect(
       activationPayloadFromPushData({
         entryId: "e",
@@ -2652,7 +2718,6 @@ describe("activationPayloadFromPushData", () => {
         chatId: "ch",
         botId: "bot-1",
         threadId: "th-1",
-        messageId: "m-1",
       }),
     ).toHaveProperty("route", { kind: "chat", epicId: "ep", chatId: "ch" });
   });

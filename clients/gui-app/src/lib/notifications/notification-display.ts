@@ -18,13 +18,18 @@ import type {
   NotificationShowOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
 import { createElement, type ReactNode } from "react";
+import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { NotificationChatMark } from "@/components/notifications/notification-chat-mark";
+import {
+  NotificationToastButton,
+  NotificationToastTitle,
+} from "@/components/notifications/notification-toast-title";
 import {
   notificationChatMarkKind,
   notificationChatOf,
   notificationSenderMark,
 } from "@/components/notifications/notification-chat";
-import { toast } from "sonner";
+import { toast, type ExternalToast } from "sonner";
 import {
   APP_LOCAL_NOTIFICATION_SEVERITY,
   rowFromAppLocalEntry,
@@ -511,30 +516,14 @@ export function displayForwardedForegroundNotification(
   // shows; this settles a relay that carries none.
   if (!target.notifies(chimeEventType)) return;
   const actionable = eligible.payload !== null;
+  const look = relayedToastLook(eligible, parsed);
+  const onOpen = () => target.onToastClick(eligible.payload);
   const title = actionable
-    ? createElement(
-        "button",
-        {
-          type: "button",
-          "aria-label": `${eligible.title} ${eligible.body}`,
-          "data-notification-toast-action": "",
-          className: "min-w-0 text-left",
-          onClick: () => target.onToastClick(eligible.payload),
-        },
-        createElement(
-          "span",
-          { className: "block font-medium leading-normal" },
-          eligible.title,
-        ),
-        createElement(
-          "span",
-          {
-            className:
-              "mt-0.5 block text-sm leading-snug text-muted-foreground",
-          },
-          eligible.body,
-        ),
-      )
+    ? createElement(NotificationToastTitle, {
+        title: eligible.title,
+        body: eligible.body,
+        onOpen,
+      })
     : eligible.title;
   const clearTrackedToast =
     eligible.replaceKey !== null
@@ -546,7 +535,8 @@ export function displayForwardedForegroundNotification(
   toast(title, {
     description: actionable ? undefined : eligible.body,
     id: eligible.replaceKey ?? undefined,
-    icon: relayedToastIcon(eligible, parsed),
+    icon: look.icon,
+    ...toastButton(look, onOpen),
     ...(clearTrackedToast === undefined
       ? {}
       : { onDismiss: clearTrackedToast, onAutoClose: clearTrackedToast }),
@@ -555,20 +545,20 @@ export function displayForwardedForegroundNotification(
 }
 
 /**
- * A relayed toast's icon: its chat's mark, from the route and the sender its
- * envelope carries, for a toast about one notification; none for a batch.
+ * A relayed toast's look, from the route and the sender its envelope carries,
+ * for a toast about one notification; plain for a batch.
  */
-function relayedToastIcon(
+function relayedToastLook(
   display: NotificationForegroundDisplay,
   parsed: ParsedNotificationActivationPayload | null,
-): ReactNode {
+): ToastLook {
   // A relay without occurrences says it is a batch only by its key.
   const single =
     display.feedOccurrences === undefined
       ? display.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
       : display.feedOccurrences.length === 1;
-  if (!single) return undefined;
-  return chatToastIcon(
+  if (!single) return PLAIN_TOAST;
+  return toastLook(
     activationRoute(parsed),
     parsed?.kind === "v1" ? parsed.envelope.sender : null,
   );
@@ -871,6 +861,47 @@ function chatToastIcon(
   });
 }
 
+interface ToastLook {
+  readonly icon: ReactNode;
+  /** What a press opens, said on a button of its own. */
+  readonly button: string | null;
+}
+
+/** A batch, which is about no one thing. */
+const PLAIN_TOAST: ToastLook = { icon: undefined, button: null };
+
+/** The toast's own button, below its mark and words. */
+function toastButton(look: ToastLook, onOpen: () => void): ExternalToast {
+  if (look.button === null) return {};
+  return {
+    action: createElement(NotificationToastButton, {
+      label: look.button,
+      onOpen,
+    }),
+    classNames: { toast: "flex-wrap" },
+  };
+}
+
+/** How a toast about one notification leads, and what it offers to press. */
+function toastLook(
+  payload: NotificationPayload | null,
+  sender: HostNotificationChatSender | null,
+): ToastLook {
+  if (payload?.kind === "connectors") {
+    const icon = createElement(ConnectorMarkImage, {
+      id: payload.catalogueId,
+      className: "size-4",
+      fallback: null,
+    });
+    return { icon, button: "Connect" };
+  }
+  const told = payload?.kind === "chat" && payload.told !== undefined;
+  return {
+    icon: chatToastIcon(payload, sender),
+    button: told ? "Open" : null,
+  };
+}
+
 /** Renders the in-app toast and returns whether the focus-gated chime ran. */
 function renderNotificationToast(
   content: NotificationToastContent,
@@ -879,30 +910,16 @@ function renderNotificationToast(
   requestIdentity: RequestNotificationIdentity | null,
 ): boolean {
   const isActionable = content.row.payload !== null;
+  const look = content.single
+    ? toastLook(content.payload, toastChatSender(content))
+    : PLAIN_TOAST;
+  const onOpen = () => target.onToastClick(content.row);
   const toastTitle = isActionable
-    ? createElement(
-        "button",
-        {
-          type: "button",
-          "aria-label": `${content.title} ${content.body}`,
-          "data-notification-toast-action": "",
-          className: "min-w-0 text-left",
-          onClick: () => target.onToastClick(content.row),
-        },
-        createElement(
-          "span",
-          { className: "block font-medium leading-normal" },
-          content.title,
-        ),
-        createElement(
-          "span",
-          {
-            className:
-              "mt-0.5 block text-sm leading-snug text-muted-foreground",
-          },
-          content.body,
-        ),
-      )
+    ? createElement(NotificationToastTitle, {
+        title: content.title,
+        body: content.body,
+        onOpen,
+      })
     : content.title;
   const clearTrackedToast = recordDisplayedToast(
     content.replaceKey,
@@ -911,9 +928,8 @@ function renderNotificationToast(
   toast(toastTitle, {
     description: isActionable ? undefined : content.body,
     id: content.replaceKey,
-    icon: content.single
-      ? chatToastIcon(content.payload, toastChatSender(content))
-      : undefined,
+    icon: look.icon,
+    ...toastButton(look, onOpen),
     ...(clearTrackedToast === undefined
       ? {}
       : { onDismiss: clearTrackedToast, onAutoClose: clearTrackedToast }),
@@ -1547,6 +1563,7 @@ function hostEntityReplaceKey(
     // hide a failure behind a later success.
     case "hostSurface":
     case "sandboxSetup":
+    case "connectors":
     case "session":
       return null;
     // One queue per environment: a newer count replaces the older row.

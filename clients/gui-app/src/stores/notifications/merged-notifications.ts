@@ -3055,7 +3055,7 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
   );
   const epicTitle = nonEmptyCloudPresentationTitle(row.presentation.epicTitle);
   const title =
-    taskMoveRowTitle(row.entry.kind, epicTitle, fallback.title) ??
+    ownRowTitle(row.entry.kind, epicTitle, fallback.title) ??
     epicTitle ??
     nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
     fallback.title;
@@ -3092,15 +3092,18 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
 });
 
 /**
- * A move request asks about its task by name: "Take over “Checkout
- * latency”?". A move's end keeps the task's name as its title, as every row
- * about a task does, and says how it ended in the body. `null` for others.
+ * The title of a row that isn't called after its task. A bot's answer has the
+ * title the bot gave it, and a move request asks about its task by name: "Take
+ * over “Checkout latency”?". A move's end keeps the task's name as its title,
+ * as every row about a task does, and says how it ended in the body. `null`
+ * for others.
  */
-function taskMoveRowTitle(
+function ownRowTitle(
   kind: HostNotificationFeedEntry["kind"],
   epicTitle: string | null,
   title: string,
 ): string | null {
+  if (kind === "bot.told") return title;
   if (kind !== "task.move.requested") return null;
   return epicTitle === null ? title : `Take over “${epicTitle}”?`;
 }
@@ -3305,7 +3308,6 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "sandbox_notice",
   "bot_thread_verdict",
   "bot_conversation",
-  "connector_approved",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 /** Never shown: readers drop these rows. */
@@ -3445,7 +3447,11 @@ function navigationPayloadForChatRow(
     chatId: known.chatId,
   };
   return known.kind === "bot_told"
-    ? { ...chat, messageId: known.messageId }
+    ? {
+        ...chat,
+        messageId: known.messageId,
+        told: known.blockId === undefined ? {} : { blockId: known.blockId },
+      }
     : chat;
 }
 
@@ -3484,6 +3490,7 @@ const CLOUD_NOTICE_PAYLOAD_KINDS = [
   "a2a_review_pending",
   "setup_image_failed",
   "setup_proposal_sent",
+  "connector_approved",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 type CloudNoticePayload = Extract<
@@ -3516,6 +3523,7 @@ function isCloudNoticePayload(
  * decision opens its sender, or the setup itself when the row names no chat
  * or the reader can no longer open the one it names.
  * A setup sent to the reader opens its review.
+ * An approved connection opens Connectors on that service.
  */
 function navigationPayloadForCloudNotice(
   known: CloudNoticePayload,
@@ -3546,6 +3554,12 @@ function navigationPayloadForCloudNotice(
         kind: "sandboxSetup",
         environmentId: known.environmentId,
         anchor: sandboxSetupReviewAnchor(known.versionId),
+      };
+    case "connector_approved":
+      return {
+        kind: "connectors",
+        environmentId: known.environmentId,
+        catalogueId: known.catalogueId,
       };
   }
 }
