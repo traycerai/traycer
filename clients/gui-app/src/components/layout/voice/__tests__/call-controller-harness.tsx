@@ -205,6 +205,9 @@ export interface ChatServer {
   events: Snapshot["chat"]["events"];
   queue: ReadonlyArray<ChatQueuedItem>;
   activeTurn: ChatActiveTurn | null;
+  pendingApprovals: Snapshot["pendingApprovals"];
+  pendingFileEditApprovals: Snapshot["pendingFileEditApprovals"];
+  pendingInterviews: Snapshot["pendingInterviews"];
   settings: ChatRunSettings | null;
   callbacks: ChatStreamCallbacks | null;
   /** Whether a new subscription is answered at once. */
@@ -224,6 +227,9 @@ export function chat(chatId: string): ChatServer {
     events: [],
     queue: [],
     activeTurn: null,
+    pendingApprovals: [],
+    pendingFileEditApprovals: [],
+    pendingInterviews: [],
     settings: SETTINGS,
     callbacks: null,
     autoOpen: true,
@@ -270,12 +276,12 @@ function snapshotOf(server: ChatServer): SnapshotFrame {
       queue: { status: "idle", items: [...server.queue] },
       runStatus: server.activeTurn === null ? "idle" : "running",
       activeTurn: server.activeTurn,
-      pendingApprovals: [],
-      pendingInterviews: [],
+      pendingApprovals: [...server.pendingApprovals],
+      pendingInterviews: [...server.pendingInterviews],
       pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
-      pendingFileEditApprovals: [],
+      pendingFileEditApprovals: [...server.pendingFileEditApprovals],
       accumulatedFileChanges: [],
       managedCommands: [],
       heldUpdates: [],
@@ -604,6 +610,39 @@ export function rejectSend(server: ChatServer, frame: SendFrame): void {
   );
 }
 
+/** Every frame the chat sent that settles a card. */
+export function cardActions(
+  server: ChatServer,
+): ReadonlyArray<ChatSubscribeClientFrame> {
+  return server.frames.filter((frame) => frame.kind !== "send");
+}
+
+/** The host's answer to the last card action. */
+export function answerCardAction(
+  server: ChatServer,
+  status: "accepted" | "rejected",
+): void {
+  const frame = cardActions(server).at(-1);
+  if (frame === undefined || !("clientActionId" in frame)) {
+    throw new Error("the chat sent no card action");
+  }
+  act(() =>
+    callbacksOf(server).onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: CALL.epicId,
+      chatId: server.chatId,
+      clientActionId: frame.clientActionId,
+      action: frame.kind,
+      status,
+      reason: status === "accepted" ? null : "Refused",
+      code: status === "accepted" ? null : "REFUSED",
+      backgroundStopTaskIds: [],
+      token: null,
+    }),
+  );
+}
+
 function installChatStreams(): void {
   __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
     const server = chat(chatId);
@@ -616,10 +655,13 @@ function installChatStreams(): void {
     }
     const client: ChatStreamClientHandle = {
       sendAction: (frame) => {
+        // Whether someone is looking at the chat: no suite here is about it.
+        if (frame.kind === "attention") return;
         if (frame.kind === "send") order.push("send");
         server.frames.push(frame);
       },
       sameTurnSteeringProtocolSupported: () => true,
+      requestsProtocolSupported: () => true,
       queuedWorktreeIntentProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
@@ -690,6 +732,8 @@ export interface CallWorld {
   readonly mint: Mock<MockRunnerHost["mintVoiceSession"]>;
   readonly endRoute: Mock<MockRunnerHost["endVoiceSession"]>;
   readonly availability: Mock<MockRunnerHost["getVoiceAvailability"]>;
+  /** The answer route; it does not answer until a test says what it returns. */
+  readonly answer: Mock<MockRunnerHost["answerVoiceCard"]>;
 }
 
 let current: CallWorld | null = null;
@@ -760,7 +804,10 @@ export async function setUpCall(): Promise<void> {
     .mockImplementation(() =>
       Promise.resolve({ kind: "ok", available: true, voiceSelection: null }),
     );
-  current = { runner, auth, mint, endRoute, availability };
+  const answer = vi
+    .spyOn(runner, "answerVoiceCard")
+    .mockImplementation(() => Promise.resolve({ kind: "unavailable" }));
+  current = { runner, auth, mint, endRoute, availability, answer };
 
   const entry = chatHostEntry("this computer", HOST_ID, true);
   publishChatHostLease(entry, true);

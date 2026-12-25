@@ -1209,3 +1209,149 @@ describe("confirmationWords", () => {
     expect(words).not.toContain("please");
   });
 });
+
+describe("an item with an ending", () => {
+  const READING = "Deploy to staging. Allow or deny?";
+
+  function reading(text: string, words: string) {
+    const onSaid = vi.fn();
+    const onDelivered = vi.fn();
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(
+      item("a", {
+        text,
+        confirmWords: ["deploy", "staging"],
+        ending: { words, onSaid },
+        onDelivered,
+        onGivenUp,
+      }),
+    );
+    return { onSaid, onDelivered, onGivenUp };
+  }
+
+  it.each([
+    ["with", true],
+    ["without", false],
+  ])(
+    "is said at its closing words and delivered once the voice is quiet, %s sound-level detection",
+    (_name, detection) => {
+      scheduler.setLevelDetection(detection);
+      const { onSaid, onDelivered } = reading(READING, "allow or deny");
+      scheduler.noteOutputLevel(detection);
+
+      scheduler.noteOutputTranscript("Deploy to staging.");
+      expect(onSaid).not.toHaveBeenCalled();
+      expect(onDelivered).not.toHaveBeenCalled();
+
+      scheduler.noteOutputTranscript(" Allow or deny?");
+      expect(onSaid).toHaveBeenCalledTimes(1);
+      scheduler.noteOutputTranscript(" Mm.");
+      expect(onSaid).toHaveBeenCalledTimes(1);
+      expect(onDelivered).not.toHaveBeenCalled();
+
+      if (detection) {
+        clock.advance(OUTPUT_HANGOVER_MS);
+        expect(onDelivered).not.toHaveBeenCalled();
+        scheduler.noteOutputLevel(false);
+      } else {
+        clock.advance(OUTPUT_HANGOVER_WITHOUT_LEVEL_MS - 1);
+        expect(onDelivered).not.toHaveBeenCalled();
+        clock.advance(1);
+      }
+      expect(onDelivered).toHaveBeenCalledTimes(1);
+      expect(appended).toHaveLength(1);
+    },
+  );
+
+  it("spends an attempt on an utterance that stops before the closing words", () => {
+    const { onSaid, onDelivered, onGivenUp } = reading(
+      READING,
+      "allow or deny",
+    );
+
+    for (let attempt = 1; attempt <= MAX_DELIVERY_ATTEMPTS; attempt += 1) {
+      expect(appended).toHaveLength(attempt);
+      expect(onGivenUp).not.toHaveBeenCalled();
+      scheduler.noteOutputTranscript("Deploy to staging.");
+      clock.advance(OUTPUT_HANGOVER_MS);
+    }
+
+    expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
+    expect(onGivenUp).toHaveBeenCalledTimes(1);
+    expect(onSaid).not.toHaveBeenCalled();
+    expect(onDelivered).not.toHaveBeenCalled();
+  });
+
+  it("spends none on an utterance that is not its own", () => {
+    reading(READING, "allow or deny");
+
+    scheduler.noteOutputTranscript("Mm-hmm.");
+    clock.advance(OUTPUT_HANGOVER_MS);
+
+    expect(appended).toHaveLength(1);
+  });
+
+  it("needs the closing words as often as the text holds them", () => {
+    const { onSaid } = reading(
+      "Deploy it, yes or no? Then tag it, yes or no?",
+      "yes or no",
+    );
+
+    scheduler.noteOutputTranscript("Deploy it, yes or no?");
+    expect(onSaid).not.toHaveBeenCalled();
+    scheduler.noteOutputTranscript(" Then tag it, yes or no?");
+    expect(onSaid).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not timed out while a reading longer than the confirm window still plays", () => {
+    const { onDelivered } = reading(READING, "allow or deny");
+    scheduler.noteOutputLevel(true);
+    scheduler.noteOutputTranscript("Deploy to staging.");
+
+    clock.advance(CONFIRM_WINDOW_MS * 3);
+    expect(appended).toHaveLength(1);
+    scheduler.noteOutputTranscript(" Allow or deny?");
+    clock.advance(OUTPUT_HANGOVER_MS);
+    scheduler.noteOutputLevel(false);
+
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+    expect(appended).toHaveLength(1);
+  });
+
+  it("runs neither callback again when withdrawn after its end was said and before quiet", () => {
+    const { onSaid, onDelivered, onGivenUp } = reading(
+      READING,
+      "allow or deny",
+    );
+    scheduler.noteOutputLevel(true);
+    scheduler.noteOutputTranscript(READING);
+    expect(onSaid).toHaveBeenCalledTimes(1);
+
+    expect(scheduler.withdraw("a")).toBe("appended");
+    scheduler.noteOutputTranscript(" Allow or deny?");
+    clock.advance(OUTPUT_HANGOVER_MS);
+    scheduler.noteOutputLevel(false);
+    clock.advance(CONFIRM_WINDOW_MS * MAX_DELIVERY_ATTEMPTS);
+
+    expect(onSaid).toHaveBeenCalledTimes(1);
+    expect(onDelivered).not.toHaveBeenCalled();
+    expect(onGivenUp).not.toHaveBeenCalled();
+    expect(scheduler.pendingCount()).toBe(0);
+  });
+});
+
+describe("lastAppended", () => {
+  it("names the item last given to the voice, not one still queued, and nothing after a reset", () => {
+    expect(scheduler.lastAppended()).toBeNull();
+    scheduler.enqueue(item("a", {}));
+    scheduler.enqueue(item("b", {}));
+    expect(scheduler.lastAppended()).toBe("a");
+
+    scheduler.noteOutputTranscript("Tracy says hello.");
+    clock.advance(OUTPUT_HANGOVER_MS);
+    expect(scheduler.lastAppended()).toBe("b");
+
+    scheduler.reset();
+    expect(scheduler.lastAppended()).toBeNull();
+  });
+});
