@@ -210,16 +210,23 @@ interface PressGuard {
   readonly current: () => boolean;
 }
 
-export function ComputerNeededActions(props: {
+/** "Start a sandbox" alone, for a message box that has a computer already. */
+export function StartSandboxAction(props: {
   readonly placement: ComposerSandboxPlacement | null;
 }): ReactNode {
   const binding = useHostBinding();
+  return binding === null ? null : (
+    <StartSandbox binding={binding} placement={props.placement} />
+  );
+}
+
+export function ComputerNeededActions(props: {
+  readonly placement: ComposerSandboxPlacement | null;
+}): ReactNode {
   const { placement } = props;
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {binding !== null ? (
-        <StartSandbox binding={binding} placement={placement} />
-      ) : null}
+      <StartSandboxAction placement={placement} />
       <ConnectComputerAction
         beforeOpen={placement?.releaseNamedHostOnConnect ?? null}
         size="default"

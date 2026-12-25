@@ -57,6 +57,7 @@ import {
   listedComputerEntry,
   stoppedSandboxEntry,
 } from "@/lib/host/test-support/listed-computer-entries";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   deviceFile,
@@ -1624,6 +1625,44 @@ describe("ChatDraftTile New bot draft", () => {
       expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
         expectedPin,
       );
+    },
+  );
+
+  it.each([
+    { layout: "wide", width: 1280 },
+    { layout: "phone", width: 390 },
+  ])(
+    "offers to start a sandbox beside the computer choice on the $layout layout",
+    async ({ width }) => {
+      const widthBefore = window.innerWidth;
+      window.innerWidth = width;
+      onTestFinished(() => {
+        window.innerWidth = widthBefore;
+      });
+      await mountDraftTileRig({
+        thread: null,
+        remoteHosts: [],
+        rows: [],
+        prepareDraft: () => Promise.resolve(),
+        handlers: claudeCatalog([CATALOG_DEFAULT_MODEL], []),
+      });
+      const task = __getOpenEpicRegistryForTests().peek(EPIC);
+      if (task === null) throw new Error("the task is not warm");
+      act(() => {
+        task.store.setState({ permissionRole: "editor" });
+      });
+
+      expect(
+        await screen.findByRole("button", { name: "Start a sandbox" }),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Connect a computer" }),
+      ).toBeNull();
+      expect(controls().disabled).toBe(false);
+      expect(controls().hostScope).toMatchObject({
+        kind: "selected",
+        hostId: HOST,
+      });
     },
   );
 
