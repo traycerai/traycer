@@ -77,10 +77,18 @@ function turnAt(turns: readonly Turn[], at: number): Turn | null {
   return low === 0 ? null : turns[low - 1];
 }
 
+/** The one that started later, `first` when they started together. */
+function laterStarted(first: Turn | null, second: Turn | null): Turn | null {
+  if (first === null || second === null) return first ?? second;
+  return second.startedAt > first.startedAt ? second : first;
+}
+
 /**
  * The changes each turn holds: those made while it ran, and after it until the
  * next one started. The turn need not be loaded. A change from before the first
- * turn is in none.
+ * turn is in none. While the index is replaced, the old one still names the
+ * turns the new one does not yet: else their changes would stand in an earlier
+ * turn until it does.
  */
 export function workerSkillChangesByTurn(
   changes: readonly WorkerSkillChange[],
@@ -89,15 +97,16 @@ export function workerSkillChangesByTurn(
 ): WorkerSkillChangesByTurn {
   if (changes.length === 0) return NO_WORKER_SKILL_CHANGES;
   const byTurn = new Map<string, WorkerSkillChange[]>();
-  const indexed = window === null ? [] : indexedTurns(window.skeleton);
-  const loaded = loadedTurns(rows);
+  const known = [loadedTurns(rows)];
+  if (window !== null)
+    known.push(
+      indexedTurns(window.skeleton),
+      indexedTurns(window.carriedSkeleton),
+    );
   for (const change of changes) {
-    const named = turnAt(indexed, change.at);
-    const live = turnAt(loaded, change.at);
-    const turn =
-      named === null || (live !== null && live.startedAt >= named.startedAt)
-        ? live
-        : named;
+    const turn = known
+      .map((turns) => turnAt(turns, change.at))
+      .reduce(laterStarted);
     if (turn === null) continue;
     const held = byTurn.get(turn.turnKey);
     if (held === undefined) byTurn.set(turn.turnKey, [change]);

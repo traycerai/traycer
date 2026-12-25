@@ -308,19 +308,34 @@ export interface CourierRowPlaces {
   readonly rowIdAt: (ordinal: number) => string | undefined;
 }
 
-/** By the index, and by the loaded blocks for a row it does not name yet. */
+/**
+ * By the index, and by the loaded blocks for a row it does not name yet. While
+ * the index is replaced, a place neither names is still what the old one says,
+ * as the list draws it: else every line over several turns would fall apart
+ * until the new index arrives.
+ */
 export function courierRowPlaces(
   transcriptWindow: TranscriptWindow,
 ): CourierRowPlaces {
-  const { skeleton, spans } = transcriptWindow;
+  const { skeleton, carriedSkeleton, spans } = transcriptWindow;
   let blocks: LoadedBlockRows | null = null;
   const blockRows = (): LoadedBlockRows => (blocks ??= loadedBlockRows(spans));
+  const rowIdAt = (ordinal: number): string | undefined =>
+    skeleton[ordinal]?.rowId ??
+    blockRows().rowIdByOrdinal.get(ordinal) ??
+    carriedSkeleton[ordinal]?.rowId;
+  const carriedOrdinalOf = (rowId: string): number | undefined => {
+    const ordinal = skeletonOrdinalByRowId(carriedSkeleton).get(rowId);
+    return ordinal !== undefined && rowIdAt(ordinal) === rowId
+      ? ordinal
+      : undefined;
+  };
   return {
     ordinalOf: (rowId) =>
       skeletonOrdinalByRowId(skeleton).get(rowId) ??
-      blockRows().ordinalByRowId.get(rowId),
-    rowIdAt: (ordinal) =>
-      skeleton[ordinal]?.rowId ?? blockRows().rowIdByOrdinal.get(ordinal),
+      blockRows().ordinalByRowId.get(rowId) ??
+      carriedOrdinalOf(rowId),
+    rowIdAt,
   };
 }
 
