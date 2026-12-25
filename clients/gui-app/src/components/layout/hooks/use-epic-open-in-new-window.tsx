@@ -77,10 +77,10 @@ export interface EpicNewWindowRequest {
 }
 
 /**
- * Whether the task goes on to its new window, which does not get a comment half
- * written in this one. The comment's box closes with a yes: the tab stays on
+ * Whether the task goes on to its new window, which does not get a comment not
+ * sent yet from this one. The comment's box closes with a yes: the tab stays on
  * screen until the new window is there, and what was written in the box
- * meanwhile would be lost unasked. A comment being saved keeps its box.
+ * meanwhile would be lost unasked.
  */
 function mayLeaveWindow({ epicId, tabId }: EpicNewWindowRequest): boolean {
   if (!mayCloseTaskTab(tabId)) return false;
@@ -89,7 +89,6 @@ function mayLeaveWindow({ epicId, tabId }: EpicNewWindowRequest): boolean {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   if (
     draft !== undefined &&
-    draft.submitting !== true &&
     canvas?.tilesByInstanceId[draft.tileId] !== undefined
   )
     clearDraft(epicId, draft.draftId);

@@ -88,6 +88,7 @@ import {
   useAnchoredDraftStore,
   type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
+import { STILL_BEING_SENT_QUESTION } from "@/components/comments/__tests__/comment-submit-test-support";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -579,26 +580,37 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     expect(movingTaskDraft()).toBeUndefined();
   });
 
+  it("moves without asking with a box with nothing typed, and closes it", async () => {
+    const { windows, press } = await renderMovingTask();
+    writeComment(SPEC_A.instanceId, { content: undefined });
+    const confirm = vi.spyOn(window, "confirm");
+
+    press();
+    await flush();
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(windows.openInNewWindowCalls).toHaveLength(1);
+    expect(movingTaskDraft()).toBeUndefined();
+  });
+
   it.each([
-    {
-      box: "with nothing typed",
-      patch: { content: undefined },
-      stays: false,
-    },
-    { box: "being saved", patch: { submitting: true }, stays: true },
+    { answer: "Cancel", discard: false, moves: 0 },
+    { answer: "OK", discard: true, moves: 1 },
   ])(
-    "moves without asking with a box $box, which is still open: $stays",
-    async ({ patch, stays }) => {
+    "asks once about a comment being sent, and on $answer makes $moves moves",
+    async ({ discard, moves }) => {
       const { windows, press } = await renderMovingTask();
-      writeComment(SPEC_A.instanceId, patch);
-      const confirm = vi.spyOn(window, "confirm");
+      writeComment(SPEC_A.instanceId, { submitting: true });
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(discard);
 
       press();
       await flush();
 
-      expect(confirm).not.toHaveBeenCalled();
-      expect(windows.openInNewWindowCalls).toHaveLength(1);
-      expect(movingTaskDraft() !== undefined).toBe(stays);
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        STILL_BEING_SENT_QUESTION,
+      );
+      expect(windows.openInNewWindowCalls).toHaveLength(moves);
+      expect(movingTaskDraft()?.submitting).toBe(discard ? undefined : true);
     },
   );
 

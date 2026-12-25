@@ -1,4 +1,4 @@
-// What a tile with a half-written comment is kept from: closing by a shortcut
+// What a tile with a comment not sent yet is kept from: closing by a shortcut
 // or from the phone without a question, and giving its place to the next
 // preview. Real canvas and draft stores, real `dispatchAction`.
 import {
@@ -10,6 +10,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { STILL_BEING_SENT_QUESTION } from "@/components/comments/__tests__/comment-submit-test-support";
 import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   dispatchAction,
@@ -203,12 +204,9 @@ describe("the phone's close of a tile", () => {
     expect(openTiles(tabId)).toEqual(["left", "right"]);
   });
 
-  it.each([
-    { words: "none typed yet", patch: { content: undefined } },
-    { words: "being saved or sent", patch: { submitting: true } },
-  ])("closes without asking with words $words", ({ patch }) => {
+  it("closes without asking with no words typed yet", () => {
     const tabId = seedTab(MIDDLE);
-    writeOnPage(MIDDLE.instanceId, patch);
+    writeOnPage(MIDDLE.instanceId, { content: undefined });
     const confirm = answerDiscardQuestion(false);
 
     closeTaskTile(EPIC_ID, tabId, MIDDLE.instanceId);
@@ -216,12 +214,42 @@ describe("the phone's close of a tile", () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(openTiles(tabId)).toEqual(["left", "right"]);
   });
+
+  // An element sent to a bot on its own has no words, and can still be lost.
+  it.each([
+    { words: "typed", patch: { submitting: true } },
+    { words: "none", patch: { content: undefined, submitting: true } },
+  ])(
+    "asks in its own sentence while the comment is being sent, with words $words",
+    ({ patch }) => {
+      const tabId = seedTab(MIDDLE);
+      writeOnPage(MIDDLE.instanceId, patch);
+      const confirm = answerDiscardQuestion(false);
+
+      closeTaskTile(EPIC_ID, tabId, MIDDLE.instanceId);
+
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        STILL_BEING_SENT_QUESTION,
+      );
+      expect(openTiles(tabId)).toEqual(["left", "middle", "right"]);
+
+      confirm.mockReturnValue(true);
+      closeTaskTile(EPIC_ID, tabId, MIDDLE.instanceId);
+
+      expect(openTiles(tabId)).toEqual(["left", "right"]);
+    },
+  );
 });
 
 describe("a preview tab a comment is written in", () => {
   it.each([
     { words: "typed", patch: {}, left: ["left", "right"] },
     { words: "none typed yet", patch: { content: undefined }, left: ["right"] },
+    {
+      words: "none, being sent",
+      patch: { content: undefined, submitting: true },
+      left: ["left", "right"],
+    },
   ])(
     "leaves $left open after the next preview, with words $words",
     ({ patch, left }) => {

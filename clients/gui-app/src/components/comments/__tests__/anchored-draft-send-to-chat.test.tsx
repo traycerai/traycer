@@ -15,6 +15,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -68,8 +69,11 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerEditorAt,
   createDeferred,
+  STILL_BEING_SENT_QUESTION,
   typeIntoEditor,
 } from "./comment-submit-test-support";
+import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { warmSendToTask } from "@/components/task-bots/__tests__/send-to-task";
 import {
@@ -789,6 +793,67 @@ describe("the comment draft box while a send or a save is under way", () => {
     });
     await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
     expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeUndefined();
+  });
+
+  /** A task's tab holding the tile the box is in. */
+  function openTabHoldingTheBox() {
+    const before = useEpicCanvasStore.getState();
+    onTestFinished(() => {
+      useEpicCanvasStore.setState(before, true);
+    });
+    const tabId = before.openEpicTab(EPIC_ID, "Task");
+    useEpicCanvasStore.getState().openTileInTab(tabId, {
+      id: ARTIFACT_ID,
+      instanceId: TILE_ID,
+      type: "canvas",
+      name: "Wiring",
+      hostId: SCOPE.hostId,
+    });
+    return {
+      close: () => closeTaskTile(EPIC_ID, tabId, TILE_ID),
+      isOpen: () =>
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          TILE_ID
+        ] !== undefined,
+    };
+  }
+
+  function answerCloseQuestion(close: boolean) {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(close);
+    onTestFinished(() => confirm.mockRestore());
+    return confirm;
+  }
+
+  it("asks before its tile closes, and on Cancel keeps the tile until the send has landed", async () => {
+    const tile = openTabHoldingTheBox();
+    const landing = await sending();
+    const confirm = answerCloseQuestion(false);
+
+    act(tile.close);
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(STILL_BEING_SENT_QUESTION);
+    expect(tile.isOpen()).toBe(true);
+    await act(async () => {
+      landing.resolve(attach.mock.calls[0][0].record);
+      await landing.promise;
+    });
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+
+    act(tile.close);
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(tile.isOpen()).toBe(false);
+  });
+
+  it("lets its tile close on OK", async () => {
+    const tile = openTabHoldingTheBox();
+    await sending();
+    const confirm = answerCloseQuestion(true);
+
+    act(tile.close);
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(STILL_BEING_SENT_QUESTION);
+    expect(tile.isOpen()).toBe(false);
   });
 
   it("locks the text, so it stays what was sent", async () => {

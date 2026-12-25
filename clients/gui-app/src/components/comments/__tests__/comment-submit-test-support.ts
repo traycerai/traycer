@@ -1,6 +1,10 @@
 import { act } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
 
+/** What a close asks while the comment in the tile is being saved or sent. */
+export const STILL_BEING_SENT_QUESTION =
+  "This comment is still being sent. Close anyway? It may be lost.";
+
 export interface Deferred<T> {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;

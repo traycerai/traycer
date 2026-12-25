@@ -116,15 +116,25 @@ export function confirmDraftDiscard(): boolean {
 }
 
 /**
- * The tile the task's comment is half written in, if it is. The words last as
- * long as the tile is open, on screen or not, and go with it. Words being
- * saved or sent to a bot are on their way, so they hold no tile.
+ * The tile that holds the task's unsent comment, if there is something to lose.
+ * The words last as long as the tile is open, on screen or not, and go with it.
+ * So can a comment still being saved, or sent to a bot: the box sees it through.
  */
 export function tileWithUnsentWords(epicId: string): string | null {
   const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
-  return draft?.content === undefined || draft.submitting === true
+  return draft?.content === undefined && draft?.submitting !== true
     ? null
     : draft.tileId;
+}
+
+/** Asks before the tile of {@link tileWithUnsentWords} closes. */
+export function confirmCloseWithUnsentWords(epicId: string): boolean {
+  const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
+  return draft?.submitting === true
+    ? window.confirm(
+        "This comment is still being sent. Close anyway? It may be lost.",
+      )
+    : confirmDraftDiscard();
 }
 
 /**

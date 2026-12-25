@@ -970,7 +970,7 @@ describe("<MobileEpicTileView />", () => {
     });
 
     // A tile nobody asked to keep leaves the task's list as it leaves the
-    // second slot, unless a comment is half written in it.
+    // second slot, unless a comment in it is not sent yet.
     it("takes a transient second tile off the canvas when its side is closed", () => {
       seed(twoPaneCanvas("pane-A"));
       renderView();
@@ -979,19 +979,31 @@ describe("<MobileEpicTileView />", () => {
       expect(canvasOf().tilesByInstanceId["inst-4"]).toBeUndefined();
     });
 
+    const closeSide = () =>
+      fireEvent.click(screen.getByTestId("mobile-secondary-tile-close"));
+
     it.each([
       {
+        unsent: "half written",
         way: "its side is closed",
-        leave: () =>
-          fireEvent.click(screen.getByTestId("mobile-secondary-tile-close")),
+        submitting: false,
+        leave: closeSide,
       },
       {
+        unsent: "half written",
         way: "another preview takes the slot",
+        submitting: false,
         leave: () => open("open-from-spec-1", spec(5)),
       },
+      {
+        unsent: "being saved",
+        way: "its side is closed",
+        submitting: true,
+        leave: closeSide,
+      },
     ])(
-      "keeps a transient second tile and the comment half written in it, unasked, when $way",
-      ({ leave }) => {
+      "keeps a transient second tile and the comment $unsent in it, unasked, when $way",
+      ({ submitting, leave }) => {
         const words = {
           type: "doc",
           content: [{ type: "text", text: "half" }],
@@ -1013,6 +1025,7 @@ describe("<MobileEpicTileView />", () => {
             selection: null,
             retargeted: false,
             content: words,
+            submitting,
           }),
         );
         const confirm = vi.spyOn(window, "confirm");

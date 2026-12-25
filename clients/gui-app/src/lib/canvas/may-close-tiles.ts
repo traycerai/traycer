@@ -1,5 +1,5 @@
 import {
-  confirmDraftDiscard,
+  confirmCloseWithUnsentWords,
   focusOpenDraft,
   tileWithUnsentWords,
 } from "@/stores/comments/anchored-draft-store";
@@ -7,7 +7,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 /**
  * Whether the person goes on with closing these tiles of a task's tab. A
- * comment half written in one of them would go with it, so they are asked.
+ * comment not sent yet in one of them would go with it, so they are asked.
  */
 export function mayCloseTiles(
   tabId: string,
@@ -19,7 +19,7 @@ export function mayCloseTiles(
   if (
     written === null ||
     !instanceIds.includes(written) ||
-    confirmDraftDiscard()
+    confirmCloseWithUnsentWords(epicId)
   )
     return true;
   focusOpenDraft(epicId);

@@ -1,8 +1,9 @@
-// Whom Escape is for while no tile is active. In a split's empty pane, the
-// canvas beside it must not take the key for its box or its pick; for a person
-// with no role in the task, who never has an active tile, it is for the pane in
-// use. The real TabGroupView says which tile is active, the real TileFindScope
-// registers it, and the real selection provider and comment box hear the key.
+// Whom Escape is for. A canvas in a split's other pane, or behind another tab
+// of its own, must not take the key for its box or its pick. While no tile is
+// active, as for a person with no role in the task, it is for the tab in front
+// in the pane in use. The real TabGroupView says which tile is active, the real
+// TileFindScope registers it, and the real selection provider and comment box
+// hear the key.
 import {
   act,
   cleanup,
@@ -43,17 +44,19 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
       readonly isActive: boolean;
     }) => (
       <TileFindScope {...props}>
-        <CanvasSelectionProvider
-          draftOwner={props.node.instanceId}
-          epicId={props.epicId}
-          artifactId={props.node.id}
-          artifactTitle="Canvas"
-          artifactType="canvas"
-          hostId="host-A"
-          viewTabId={props.viewTabId}
-        >
-          <CanvasStandIn />
-        </CanvasSelectionProvider>
+        {props.node.type !== "canvas" ? null : (
+          <CanvasSelectionProvider
+            draftOwner={props.node.instanceId}
+            epicId={props.epicId}
+            artifactId={props.node.id}
+            artifactTitle="Canvas"
+            artifactType="canvas"
+            hostId="host-A"
+            viewTabId={props.viewTabId}
+          >
+            <CanvasStandIn />
+          </CanvasSelectionProvider>
+        )}
       </TileFindScope>
     ),
   };
@@ -89,6 +92,14 @@ const CANVAS: EpicCanvasTileRef = {
   type: "canvas",
   name: "Canvas",
   hostId: "host-A",
+};
+/** A second tab of the canvas's pane, behind it until it is pressed. */
+const OTHER: EpicCanvasTileRef = {
+  ...CANVAS,
+  id: "spec-1",
+  instanceId: "inst-other",
+  type: "spec",
+  name: "Other",
 };
 
 /** The canvas's own part in a comment: a press on blank canvas and its box. */
@@ -150,9 +161,15 @@ function renderSplit(): void {
           kind: "group",
           id: "split",
           direction: "horizontal",
-          children: [pane("pane-canvas", [CANVAS]), pane("pane-empty", [])],
+          children: [
+            pane("pane-canvas", [CANVAS, OTHER]),
+            pane("pane-empty", []),
+          ],
         },
-        tilesByInstanceId: { [CANVAS.instanceId]: CANVAS },
+        tilesByInstanceId: {
+          [CANVAS.instanceId]: CANVAS,
+          [OTHER.instanceId]: OTHER,
+        },
         sizesByGroupId: { split: [0.5, 0.5] },
       },
     },
@@ -183,6 +200,10 @@ function renderSplit(): void {
 /** Makes that pane the one in use. */
 function moveTo(paneId: string): void {
   act(() => useEpicCanvasStore.getState().setActiveTilePane(TAB_ID, paneId));
+}
+
+function bringToFront(tile: EpicCanvasTileRef): void {
+  fireEvent.click(screen.getByTestId(`tab-item-${tile.instanceId}`));
 }
 
 /** Whether nothing took the key for itself. */
@@ -262,7 +283,41 @@ describe("Escape in a split with the canvas beside an empty pane", () => {
     expect(useCanvasSelectionStore.getState().selection).toBeNull();
   });
 
-  it("is for the box under an overlay, which leaves no tile active", () => {
+  it.each([
+    { who: "a person with a role", role: "owner", overlay: false },
+    { who: "a person with no role", role: null, overlay: false },
+    {
+      who: "a person with a role, under an overlay",
+      role: "owner",
+      overlay: true,
+    },
+  ] as const)(
+    "is not for a canvas behind another tab of its pane: $who",
+    ({ role, overlay }) => {
+      person.role = role;
+      renderSplit();
+      writeComment();
+      const confirm = answerDiscardQuestion(false);
+      bringToFront(OTHER);
+      if (overlay)
+        act(() =>
+          useTileFindStore
+            .getState()
+            .setOwnerBlocker({ reason: "app-dialog", ownerId: "overlay" }),
+        );
+
+      expect(escapeGoesOn()).toBe(true);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(composerEditorAt(0).getText()).toBe("half a thought");
+
+      bringToFront(CANVAS);
+
+      expect(escapeGoesOn()).toBe(false);
+      expect(confirm).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("is for the box with the keys flagged as an overlay's, which leaves no tile active", () => {
     renderSplit();
     writeComment();
     const confirm = answerDiscardQuestion(false);
