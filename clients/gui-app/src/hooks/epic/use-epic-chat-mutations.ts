@@ -90,6 +90,7 @@ import {
   invalidateDraftBlobConfirmations,
   putDraftBlobs,
 } from "@/lib/drafts/draft-blob-transport";
+import { notifyDraftTargetsGone } from "@/lib/drafts/draft-local-edits";
 import {
   armEpicCreateSeedHoldTimer,
   clearEpicCreateSeedPending,
@@ -1537,6 +1538,13 @@ function useEpicDeleteChatMutation(
               variables.chatId,
               ownerHostId,
             );
+          notifyDraftTargetsGone({
+            hostId: ownerHostId,
+            includes: (target, computer) =>
+              target.epicId === variables.epicId &&
+              target.chatId === variables.chatId &&
+              (computer === null || computer === ownerHostId),
+          });
         }
         // A deleted chat can never be reopened -
         // drop its durable chat-key entries across all seven per-tab

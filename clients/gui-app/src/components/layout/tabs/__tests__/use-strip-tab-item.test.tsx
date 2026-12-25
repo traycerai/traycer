@@ -221,6 +221,7 @@ const NO_PROMPT_LIT_INDICATORS: SurfaceNotificationIndicators = {
       ...EMPTY_NOTIFICATION_INDICATOR_STATE,
       pendingFork: false,
       unreadCount: 0,
+      unreadWorthReading: false,
     },
   },
   chats: {},

@@ -161,10 +161,22 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 import { startPageTextWaits } from "@/stores/sandboxes/opening-send-store";
+import { landingDraftHeldBySend } from "@/lib/sandboxes/pending-landing-source-ref";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { landingImagePartition } from "@/lib/composer/landing-image-store";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
+import {
+  continuesDraftNumbering,
+  heldCloudRevision,
+  parseDraftNumbering,
+  parseSupersedesRevision,
+  renumberedDraftFields,
+  sameDraftNumbering,
+  type DraftNumbering,
+  type DraftNumberingLine,
+  type DraftRenumbering,
+} from "@/lib/drafts/draft-numbering";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
 import {
   sandboxSetupFixFileSchema,
@@ -203,6 +215,8 @@ export interface LandingDraftTab {
   readonly runSettingsKey?: string;
   readonly adoption: LandingDraftAdoption;
   readonly hostRevision: number;
+  /** Who counts `hostRevision` ({@link DraftNumbering}). */
+  readonly numberedBy?: "cloud" | undefined;
   /** The last content edit made locally, compared with the host's write ACK. */
   readonly localContentGeneration?: number | undefined;
   readonly localContentEditId?: string | undefined;
@@ -219,6 +233,8 @@ export interface LandingDraftTab {
    * row; the pointer is cleared on that ACK so no later write repeats it.
    */
   readonly supersedes: string | null;
+  /** The cloud's revision of `supersedes` that was copied, if known. */
+  readonly supersedesRevision?: number | undefined;
   readonly publication: DraftPublication | null;
   /**
    * Explicit tab-strip membership. Existence in the store no longer implies
@@ -370,6 +386,7 @@ export interface InstallLandingDraftInput {
   readonly selection: DraftSelection | null;
   readonly lastTouchedAt: number;
   readonly settings: ChatRunSettings | null;
+  readonly accountFollowsDefault?: true;
   readonly workspace: LandingDraftWorkspaceSnapshot;
   readonly closed: boolean;
   /**
@@ -2648,6 +2665,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           // ancestor's cloud row, and the ancestor's own host tombstones
           // (or re-mints) its local row from there.
           supersedes: sourceId,
+          supersedesRevision: heldCloudRevision(source),
           returnedSandbox: source.returnedSandbox,
           accountFollowsDefault: source.accountFollowsDefault,
           // The fork is the same draft to the person: a host its opener
@@ -2691,6 +2709,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           workspaceSeedPending: input.workspaceSeedPending ?? false,
           ...freshLandingMirrorState(),
           ...installedLandingContent(),
+          accountFollowsDefault: input.accountFollowsDefault === true,
           closed: input.closed,
           returnedSandbox:
             input.returnedSandbox === null
@@ -2731,7 +2750,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           writeDesktopDraftRunSelection(
             input.runSettingsKey ?? input.id,
             initialSettings,
-            false,
+            input.accountFollowsDefault === true,
           );
         notifyDraftLocalEdit(input.id);
         scheduleLandingImageReconcile();
@@ -4599,12 +4618,14 @@ type DesktopLandingMirrorFields = Pick<
   LandingDraftTab,
   | "adoption"
   | "hostRevision"
+  | "numberedBy"
   | "generation"
   | "localContentGeneration"
   | "syncedGeneration"
   | "ownerHostId"
   | "origin"
   | "supersedes"
+  | "supersedesRevision"
   | "publication"
 >;
 
@@ -4647,11 +4668,13 @@ function parseLandingMirrorFields(
   LandingDraftTab,
   | "adoption"
   | "hostRevision"
+  | "numberedBy"
   | "generation"
   | "syncedGeneration"
   | "ownerHostId"
   | "origin"
   | "supersedes"
+  | "supersedesRevision"
   | "publication"
 > {
   const { generation, syncedGeneration } = raw;
@@ -4669,10 +4692,12 @@ function parseLandingMirrorFields(
   return {
     adoption: parseLandingAdoption(raw.adoption),
     hostRevision: nonNegativeNumber(raw.hostRevision),
+    ...parseDraftNumbering(raw.numberedBy),
     ...generations,
     ownerHostId: parseNullableId(raw.ownerHostId),
     origin: parseDraftOrigin(raw.origin),
     supersedes: parseNullableId(raw.supersedes),
+    ...parseSupersedesRevision(raw.supersedesRevision),
     publication: parseDraftPublication(raw.publication),
   };
 }
@@ -4722,12 +4747,14 @@ function mirrorFieldsFromExisting(
   return {
     adoption: existing.adoption,
     hostRevision: existing.hostRevision,
+    numberedBy: existing.numberedBy,
     generation: existing.generation,
     localContentGeneration: existing.localContentGeneration,
     syncedGeneration: existing.syncedGeneration,
     ownerHostId: existing.ownerHostId,
     origin: existing.origin,
     supersedes: existing.supersedes,
+    supersedesRevision: existing.supersedesRevision,
     publication: existing.publication,
   };
 }
@@ -4861,7 +4888,7 @@ export function landingDraftRememberSynced(
   draftId: string,
   hostRevision: number,
   collectedGeneration: number,
-  ownerHostId: string | null,
+  { ownerHostId, numberedBy }: DraftNumberingLine,
 ): void {
   // A drafts listing calls this once per row and per tombstone, and every
   // `setState` here re-renders every reader of the drafts and writes the whole
@@ -4878,11 +4905,13 @@ export function landingDraftRememberSynced(
   // high-water mark would refuse the new owner's real documents for good.
   // A null on EITHER side is "not known to be a different line": the
   // row's first ACK, or a tombstone that carries no document to ask.
-  // Unknown clamps, because never going backward is the safe half.
+  // Unknown clamps, because never going backward is the safe half. The cloud's
+  // count and the computer's own are two lines as well.
   const sameLine =
-    ownerHostId === null ||
-    draft.ownerHostId === null ||
-    draft.ownerHostId === ownerHostId;
+    continuesDraftNumbering(draft, { numberedBy }) &&
+    (ownerHostId === null ||
+      draft.ownerHostId === null ||
+      draft.ownerHostId === ownerHostId);
   const synced = {
     hostRevision: sameLine
       ? Math.max(draft.hostRevision, hostRevision)
@@ -4909,6 +4938,7 @@ export function landingDraftRememberSynced(
     // The host holds the row (and the retraction debt) from the first
     // ACK on: the one-shot pointer must not ride a later write.
     supersedes: hostRevision > 0 ? null : draft.supersedes,
+    ...(draft.numberedBy === numberedBy ? {} : { numberedBy }),
     // Cleared once the host holds the local edit. An absent key stays absent,
     // so a row the ACK leaves as it was is not written.
     ...(draft.localContentGeneration === undefined ||
@@ -4920,6 +4950,27 @@ export function landingDraftRememberSynced(
   useLandingDraftStore.setState((state) => ({
     drafts: state.drafts.map((entry) =>
       entry.id === draftId ? { ...entry, ...synced } : entry,
+    ),
+  }));
+}
+
+/** Puts the draft into a place's numbering, with this device's text kept. */
+export function renumberLandingDraft(
+  draftId: string,
+  renumbering: DraftRenumbering,
+): void {
+  useLandingDraftStore.setState((state) => ({
+    drafts: state.drafts.map((draft) =>
+      draft.id === draftId
+        ? {
+            ...draft,
+            ...renumberedDraftFields(renumbering),
+            ...(renumbering.unsaved &&
+            draft.generation <= draft.syncedGeneration
+              ? landingContentEdit(draft)
+              : {}),
+          }
+        : draft,
     ),
   }));
 }
@@ -5185,13 +5236,14 @@ function keptReturnedSandbox(
  */
 function keptAccountFollowsDefault(
   existing: LandingDraftTab | undefined,
-  document: DraftDocument,
+  document: DraftDocument & DraftNumbering,
 ): boolean {
   return (
     existing !== undefined &&
     existing.accountFollowsDefault &&
     document.revision > 0 &&
     existing.ownerHostId === document.ownerHostId &&
+    sameDraftNumbering(existing, document) &&
     existing.hostRevision === document.revision
   );
 }
@@ -5372,7 +5424,7 @@ function landingRowFromHostDocument({
       adoption: { state: "adopted", hostId: document.adoption.hostId },
       localContentEditId: sameBody ? existing?.localContentEditId : undefined,
       retainedContentEditId: existing?.retainedContentEditId,
-      hostRevision: landingHostRevision(document, existing),
+      ...landingHostRevision(document, existing),
       generation: existing?.generation ?? 0,
       syncedGeneration: existing?.generation ?? 0,
       ownerHostId: document.ownerHostId,
@@ -5393,15 +5445,19 @@ function landingRowFromHostDocument({
 
 /** A cloud head has no revision and cannot erase an owner's known frontier. */
 function landingHostRevision(
-  document: Extract<DraftDocument, { readonly kind: "landing" }>,
+  document: LandingHostDocument,
   existing: LandingDraftTab | undefined,
-): number {
-  return document.revision === 0 &&
+): Pick<LandingDraftTab, "hostRevision" | "numberedBy"> {
+  const { hostRevision, numberedBy } =
+    document.revision === 0 &&
     existing !== undefined &&
     existing.id === document.draftId &&
     existing.ownerHostId === document.ownerHostId
-    ? existing.hostRevision
-    : document.revision;
+      ? existing
+      : { hostRevision: document.revision, numberedBy: document.numberedBy };
+  return numberedBy === undefined && existing?.numberedBy === undefined
+    ? { hostRevision }
+    : { hostRevision, numberedBy };
 }
 
 function importedLandingEditWins(
@@ -5420,7 +5476,8 @@ function importedLandingEditWins(
   );
 }
 
-type LandingHostDocument = Extract<DraftDocument, { kind: "landing" }>;
+type LandingHostDocument = Extract<DraftDocument, { kind: "landing" }> &
+  DraftNumbering;
 
 /** What a landing document does to the row it names. */
 type LandingHostDocumentPlan =
@@ -5470,6 +5527,10 @@ function landingHostDocumentIsStale(
   existing: LandingDraftTab | undefined,
   admitted: ReadonlySet<string> | null,
 ): boolean {
+  // The host's copy of a draft whose row a Send took is that Send's message
+  // until the Send ends: main retires the draft only once the task has it.
+  if (existing === undefined && landingDraftHeldBySend(document.draftId))
+    return true;
   if (
     !(
       admitted?.has(document.draftId) ??
@@ -5481,6 +5542,7 @@ function landingHostDocumentIsStale(
   return (
     existing !== undefined &&
     existing.ownerHostId === document.ownerHostId &&
+    sameDraftNumbering(existing, document) &&
     document.revision > 0 &&
     existing.hostRevision > document.revision
   );
@@ -5501,13 +5563,14 @@ function mergeLandingHostDocument(
   }
   // A local edit in flight wins on content; the host wins on placement.
   adoptLandingDraft(document.draftId, document.adoption.hostId);
+  const { hostRevision, numberedBy } = landingHostRevision(document, existing);
   // The document's OWNER, not its adoption host: this records whose
-  // revision `document.revision` is, and the two differ on a replica.
+  // revision `hostRevision` is, and the two differ on a replica.
   landingDraftRememberSynced(
     document.draftId,
-    document.revision,
+    hostRevision,
     existing.syncedGeneration,
-    document.ownerHostId,
+    { ownerHostId: document.ownerHostId, numberedBy },
   );
   if (importedEdit) notifyDraftLocalEdit(document.draftId);
 }

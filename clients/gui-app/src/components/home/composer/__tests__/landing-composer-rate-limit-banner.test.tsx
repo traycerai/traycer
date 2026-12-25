@@ -177,6 +177,7 @@ vi.mock("@/stores/composer/composer-run-settings-store", () => {
     // The landing composer reads its seed through this selector; a constant
     // null preserves this suite's "no remembered last-run" premise.
     selectGlobalLastRunSettings: () => null,
+    selectHostRunSettings: () => null,
   };
 });
 

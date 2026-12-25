@@ -5,7 +5,7 @@ import {
   type RequestOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
-  hostFactoryDashboardResetDowngradeV20ToV10,
+  hostFactoryDashboardResetDowngradeV21ToV10,
   type FactoryDashboardTab,
 } from "@traycer/protocol/host/factory-dashboard";
 import {
@@ -124,7 +124,7 @@ describe("the dashboard of a computer from before tabs", () => {
 
     await act(() => waitFor(() => expect(reset).toHaveBeenCalledOnce()));
     expect(
-      hostFactoryDashboardResetDowngradeV20ToV10.downgradeRequest(
+      hostFactoryDashboardResetDowngradeV21ToV10.downgradeRequest(
         reset.mock.calls[0][0],
       ),
     ).toMatchObject({ ok: true, value: { expectedVersion: 3 } });

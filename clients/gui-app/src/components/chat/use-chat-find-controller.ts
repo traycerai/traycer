@@ -204,6 +204,8 @@ interface ChatFindController {
   ) => void;
   /** A candidate's read could not be placed; see `notifyIndexReadFailed`. */
   readonly onIndexReadFailed: (messageId: string) => void;
+  /** Focused draws no row of a candidate; see `notifyIndexReadHidden`. */
+  readonly onIndexReadHidden: (messageId: string) => void;
 }
 
 /**
@@ -558,10 +560,11 @@ export function useChatFindController(
     [setFindActiveTarget, setFindForcedOpen],
   );
 
+  // Leaves `findRevealedUnitRef`: every key typed is a new search, and the one
+  // whose match stays in the unit must not move the page.
   const clearFindReveal = useCallback((): void => {
     findRevealGenerationRef.current += 1;
     activeFindRevealRef.current = null;
-    findRevealedUnitRef.current = null;
     findRowNavigationPendingRef.current = false;
     findRevealAnchorMissCountRef.current = 0;
     cancelFindRevealFrame();
@@ -874,6 +877,10 @@ export function useChatFindController(
     chatFindAdapterRef.current?.notifyIndexReadFailed(messageId);
   }, []);
 
+  const onIndexReadHidden = useCallback((messageId: string): void => {
+    chatFindAdapterRef.current?.notifyIndexReadHidden(messageId);
+  }, []);
+
   const onRenderedDataChange = useCallback((): void => {
     const activeReveal = activeFindRevealRef.current;
     if (activeReveal !== null) {
@@ -893,5 +900,6 @@ export function useChatFindController(
     setIndexAnswer,
     onTranscriptLandingSettled,
     onIndexReadFailed,
+    onIndexReadHidden,
   };
 }

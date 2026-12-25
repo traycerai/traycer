@@ -870,6 +870,227 @@ describe("BrowserDebugSession curated CDP dispatch", () => {
     lease.release();
   });
 
+  interface FittedPage {
+    readonly contentWidth: number;
+    /** Its viewport tag's `content`, or null when it has no tag. */
+    readonly tag: string | null;
+    scale: number;
+  }
+
+  /**
+   * A tab held only by a bare lease, over a page that answers as Chromium was
+   * measured to: a size fits a page that isn't zoomed in to the view, setting
+   * the scale sets it, and resetting it changes nothing.
+   */
+  async function tabShowing(page: FittedPage) {
+    const harness = createHarness();
+    const browserDebugger = harness.webContents.debugger;
+    const lease = harness.session.acquireBare();
+    await lease.ready();
+    browserDebugger.onSendCommand = ({ method, params }) => {
+      if (browserDebugger.failures.has(method)) return;
+      if (method === "Emulation.setDeviceMetricsOverride" && page.scale <= 1)
+        page.scale = Math.min(
+          page.scale,
+          Number(params["width"]) / page.contentWidth,
+        );
+      if (method === "Emulation.setPageScaleFactor")
+        page.scale = Number(params["pageScaleFactor"]);
+      if (method === "Page.getLayoutMetrics")
+        browserDebugger.responses.set(method, {
+          cssVisualViewport: { scale: page.scale },
+        });
+      if (method === "Runtime.evaluate") {
+        // Runs what the app sends, so its pattern reads the tag.
+        const run = new Function("document", `return ${params["expression"]}`);
+        const tags = page.tag === null ? [] : [{ content: page.tag }];
+        browserDebugger.responses.set(method, {
+          result: { value: run({ querySelectorAll: () => tags }) },
+        });
+      }
+    };
+    const hold = (width: number, height: number): Promise<void> =>
+      harness.session.setViewportDensityOverride({
+        ...PHONE_DENSITY,
+        width,
+        height,
+      });
+    return { harness, browserDebugger, hold };
+  }
+
+  const PHONE_TAG = "width=device-width,initial-scale=1";
+
+  /** 440 px of content on a page made for phones. */
+  const widePage = (): FittedPage => ({
+    contentWidth: 440,
+    tag: PHONE_TAG,
+    scale: 1,
+  });
+
+  it.each([
+    { page: "440 px of content", content: 440, tag: PHONE_TAG, scale: 1 },
+    { page: "a 900 px table", content: 900, tag: PHONE_TAG, scale: 1 },
+    {
+      page: "no initial scale",
+      content: 440,
+      tag: "width=device-width",
+      scale: 402 / 440,
+    },
+    { page: "no phone tag", content: 980, tag: null, scale: 402 / 980 },
+    {
+      page: "its own scale of 0.8",
+      content: 600,
+      tag: "initial-scale = 0.8",
+      scale: 0.8,
+    },
+  ])(
+    "shows a page with $page at the scale it loads with on the phone",
+    async ({ content, tag, scale }) => {
+      const page = { contentWidth: content, tag, scale: 1 };
+      const tab = await tabShowing(page);
+
+      await tab.hold(402, 874);
+
+      expect(page.scale).toBeCloseTo(scale);
+    },
+  );
+
+  it("keeps the person's zoom when the phone turns or gets lower", async () => {
+    const page = widePage();
+    const tab = await tabShowing(page);
+    await tab.hold(402, 874);
+    page.scale = 2;
+
+    await tab.hold(874, 402);
+    await tab.hold(874, 300);
+
+    expect(page.scale).toBe(2);
+  });
+
+  it("keeps a page the person zoomed in before the takeover at its scale", async () => {
+    const page = { ...widePage(), scale: 2 };
+    const tab = await tabShowing(page);
+
+    await tab.hold(402, 874);
+
+    expect(page.scale).toBe(2);
+  });
+
+  it.each([
+    {
+      when: "the page's scale can't be read",
+      arrange: (browserDebugger: FakeDebugger) => {
+        browserDebugger.failures.set(
+          "Page.getLayoutMetrics",
+          new Error("No metrics"),
+        );
+      },
+      meanwhile: () => undefined,
+    },
+    {
+      when: "the tag can't be read",
+      arrange: (browserDebugger: FakeDebugger) => {
+        browserDebugger.failures.set("Runtime.evaluate", new Error("No tag"));
+      },
+      meanwhile: () => undefined,
+    },
+    {
+      when: "setting the scale is refused",
+      arrange: (browserDebugger: FakeDebugger) => {
+        browserDebugger.failures.set(
+          "Emulation.setPageScaleFactor",
+          new Error("Refused"),
+        );
+      },
+      meanwhile: () => undefined,
+    },
+    {
+      when: "the page changes while its scale is read",
+      arrange: (browserDebugger: FakeDebugger) => {
+        browserDebugger.deferResponse("Page.getLayoutMetrics", undefined);
+      },
+      meanwhile: (session: BrowserDebugSessionHarness["session"]) =>
+        session.notifyDocumentCommitted(),
+    },
+  ])(
+    "completes a phone's takeover when $when",
+    async ({ arrange, meanwhile }) => {
+      const page = widePage();
+      const tab = await tabShowing(page);
+      arrange(tab.browserDebugger);
+
+      const takeover = tab.hold(402, 874);
+      meanwhile(tab.harness.session);
+
+      await expect(takeover).resolves.toBeUndefined();
+      expect(page.scale).toBeCloseTo(402 / 440);
+    },
+  );
+
+  it("leaves the page's scale alone when the phone goes while it is read", async () => {
+    const tab = await tabShowing(widePage());
+    tab.browserDebugger.deferResponse("Page.getLayoutMetrics", undefined);
+    const takeover = tab.hold(402, 874);
+
+    await tab.harness.session.setViewportDensityOverride(null);
+    tab.browserDebugger.resolveResponse("Page.getLayoutMetrics", undefined, {
+      cssVisualViewport: { scale: 402 / 440 },
+    });
+    await takeover;
+
+    expect(
+      tab.browserDebugger.commands.map((command) => command.method),
+    ).not.toContain("Emulation.setPageScaleFactor");
+  });
+
+  it("still undoes the fit when the phone's size changes while its scale is read", async () => {
+    const tab = await tabShowing(widePage());
+    tab.browserDebugger.deferResponse("Page.getLayoutMetrics", undefined);
+    const takeover = tab.hold(402, 874);
+
+    await tab.hold(402, 700);
+    tab.browserDebugger.resolveResponse("Page.getLayoutMetrics", undefined, {
+      cssVisualViewport: { scale: 402 / 440 },
+    });
+    await takeover;
+
+    expect(
+      tab.browserDebugger.commands
+        .filter(({ method }) => method === "Emulation.setPageScaleFactor")
+        .map(({ params }) => params),
+    ).toEqual([{ pageScaleFactor: 1 }]);
+  });
+
+  it("undoes the fit again when the debugger re-attaches during a hold", async () => {
+    const page = { contentWidth: 900, tag: PHONE_TAG, scale: 1 };
+    const tab = await tabShowing(page);
+    await tab.hold(402, 874);
+    expect(page.scale).toBeCloseTo(1);
+
+    tab.browserDebugger.emitDetach("target closed");
+    const reattached = tab.harness.session.acquire();
+    await reattached.ready();
+
+    expect(page.scale).toBeCloseTo(1);
+    reattached.release();
+  });
+
+  it("leaves the page's scale alone when initial-scale is not a finite number", async () => {
+    const page = {
+      contentWidth: 440,
+      tag: "width=device-width,initial-scale=.",
+      scale: 1,
+    };
+    const tab = await tabShowing(page);
+
+    await tab.hold(402, 874);
+
+    expect(page.scale).toBeCloseTo(402 / 440);
+    expect(
+      tab.browserDebugger.commands.map((command) => command.method),
+    ).not.toContain("Emulation.setPageScaleFactor");
+  });
+
   it("clears a phone density set over another client's attachment", async () => {
     const harness = createHarness();
     const browserDebugger = harness.webContents.debugger;

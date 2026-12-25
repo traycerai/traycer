@@ -34,6 +34,10 @@ vi.mock("@/components/epic-canvas/epic-shell", () => ({
   EpicShell: () => <div data-testid="epic-shell" />,
 }));
 
+vi.mock("@/components/epic-canvas/dialogs/epic-conversion-loss-dialog", () => ({
+  EpicConversionLossDialog: () => null,
+}));
+
 vi.mock("@/components/epic-canvas/dialogs/epic-migration-modal", () => ({
   EpicMigrationModal: () => <div data-testid="epic-migration-modal" />,
 }));

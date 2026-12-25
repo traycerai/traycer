@@ -1,0 +1,299 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { StoreApi } from "zustand";
+import { shallow } from "zustand/shallow";
+import { useStoreWithEqualityFn } from "zustand/traditional";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import {
+  openingScreenOrdinals,
+  type ViewOpening,
+} from "@/stores/chats/opening-screen";
+import { heldOrdinalLookup } from "@/stores/chats/transcript-list-rows";
+import {
+  isOrdinalSeated,
+  transcriptHydrationGaps,
+  type OrdinalRange,
+  type TranscriptIndex,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+
+/** How long a lost or late answer keeps a loaded chat from being drawn. */
+const FIRST_SCREEN_WAIT_MS = 2_000;
+
+/**
+ * What a store holds of the view that is to be drawn from it: the rows it opens
+ * on, or some of them (`current`), its rows from before its stream ended
+ * (`behind`), or none it can be told by yet (`unknown`). `held` rows are drawn
+ * as they are, because no stream can bring others.
+ */
+export type HeldRowsStanding = "current" | "behind" | "unknown" | "held";
+
+/** The view to be drawn from a store. */
+export interface FirstScreenView {
+  readonly index: TranscriptIndex;
+  readonly opening: ViewOpening;
+  /** Whether it takes the place of a view on screen, or did so late. */
+  readonly replaces: boolean;
+  readonly standing: HeldRowsStanding;
+}
+
+interface FirstScreen {
+  readonly chatLoaded: boolean;
+  readonly loaded: boolean;
+  /** The rows to load, or two `null`s while the index does not name them. */
+  readonly fromOrdinal: number | null;
+  readonly toOrdinal: number | null;
+  /** The rows of a Detailed screen to hold instead, oldest first. */
+  readonly heldOrdinals: readonly number[];
+  /** What numbers those. */
+  readonly epoch: number;
+}
+
+/**
+ * The oldest row held for a screen that is waited for. It stays in the screen
+ * while rows are added to the chat: a read that starts one row later is another
+ * read, and would go out beside the one on its way.
+ */
+interface OldestHeld {
+  readonly store: StoreApi<ChatSessionState>;
+  /** The screen of another place starts anew. */
+  readonly opening: ViewOpening;
+  readonly epoch: number;
+  readonly ordinal: number;
+}
+
+/**
+ * Whether `state` holds the first screen of a view as it is, with nothing left
+ * to load.
+ */
+export function holdsFirstScreen(
+  state: ChatSessionState,
+  index: TranscriptIndex,
+  opening: ViewOpening,
+): boolean {
+  const view: FirstScreenView = {
+    index,
+    opening,
+    replaces: true,
+    standing: "current",
+  };
+  return firstScreenOf(state, view, null).loaded;
+}
+
+/**
+ * Whether the first screen of a view has its rows, so that the view can be
+ * drawn without a grey one. Until then it loads them, as the list would once it
+ * is drawn. The answer holds for the store: a row that arrives later without
+ * its body does not take it back.
+ *
+ * Unless it `replaces` another view, one drawn from the full index is drawn as
+ * soon as its newest row is there.
+ *
+ * Only `current` rows are judged and added to. For rows that are `behind`, the
+ * current ones are waited for as long as a late answer is, and not at all while
+ * no connection can bring them.
+ */
+export function useFirstScreenLoaded(
+  store: StoreApi<ChatSessionState>,
+  view: FirstScreenView,
+): boolean {
+  const { standing, opening } = view;
+  // In an object, because a bound store is a function, which `setSettled` would
+  // call for the next state.
+  const [settled, setSettled] = useState<{
+    readonly store: StoreApi<ChatSessionState>;
+  } | null>(null);
+  const [oldestHeld, setOldestHeld] = useState<OldestHeld | null>(null);
+  const held =
+    oldestHeld?.store === store && oldestHeld.opening === opening
+      ? oldestHeld
+      : null;
+  const waits =
+    standing !== "held" && (standing === "unknown" || settled?.store !== store);
+  const screen = useStoreWithEqualityFn(
+    store,
+    (state) => {
+      if (!waits) return NOTHING_TO_LOAD;
+      if (standing === "unknown") return notHereYet(false);
+      return standing === "behind" && state.connectionStatus === "open"
+        ? notHereYet(state.snapshotLoaded)
+        : firstScreenOf(state, view, held);
+    },
+    sameFirstScreen,
+  );
+  const { chatLoaded, loaded, fromOrdinal, toOrdinal, heldOrdinals } = screen;
+  if (waits && loaded) setSettled({ store });
+  const nowHeld = oldestHeldOf(store, opening, screen, held);
+  if (!shallow(oldestHeld, nowHeld)) setOldestHeld(nowHeld);
+
+  // A layout effect, so that its end does not take back the range the list
+  // reports when it is drawn.
+  useLayoutEffect(() => {
+    if (loaded || fromOrdinal === null || toOrdinal === null) return;
+    store.getState().reportVisibleTranscriptRange({ fromOrdinal, toOrdinal });
+    return () => store.getState().reportVisibleTranscriptRange(null);
+  }, [fromOrdinal, loaded, store, toOrdinal]);
+  useHeldRows(store, heldOrdinals);
+  useEffect(() => {
+    if (loaded || !chatLoaded) return;
+    const timer = window.setTimeout(
+      () => setSettled({ store }),
+      FIRST_SCREEN_WAIT_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [chatLoaded, loaded, store]);
+  return loaded;
+}
+
+/** Holds the rows of `ordinals` in `store`, until it is given others. */
+function useHeldRows(
+  store: StoreApi<ChatSessionState>,
+  ordinals: readonly number[],
+): void {
+  const release = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    // After the new hold: letting go of rows plans a read for what is held then.
+    const releasePrevious = release.current;
+    release.current =
+      ordinals.length === 0
+        ? null
+        : store.getState().holdTranscriptOrdinals(ordinals);
+    releasePrevious?.();
+  }, [ordinals, store]);
+  useLayoutEffect(
+    () => () => {
+      release.current?.();
+      release.current = null;
+    },
+    [],
+  );
+}
+
+const NO_ORDINALS: readonly number[] = [];
+
+const NOTHING_TO_LOAD: FirstScreen = {
+  chatLoaded: true,
+  loaded: true,
+  fromOrdinal: null,
+  toOrdinal: null,
+  heldOrdinals: NO_ORDINALS,
+  epoch: 0,
+};
+
+function notHereYet(chatLoaded: boolean): FirstScreen {
+  return { ...NOTHING_TO_LOAD, chatLoaded, loaded: false };
+}
+
+function sameFirstScreen(before: FirstScreen, now: FirstScreen): boolean {
+  return (
+    shallow(before.heldOrdinals, now.heldOrdinals) &&
+    shallow(before, { ...now, heldOrdinals: before.heldOrdinals })
+  );
+}
+
+function firstScreenOf(
+  state: ChatSessionState,
+  { index, opening, replaces }: FirstScreenView,
+  held: OldestHeld | null,
+): FirstScreen {
+  const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
+  const unknown = notHereYet(chatLoaded);
+  if (transcript.focused === null && !replaces)
+    return chatLoaded ? NOTHING_TO_LOAD : unknown;
+  const ordinals = openingScreenOrdinals({
+    window: transcript,
+    index,
+    opening,
+    screenHeightPx: window.innerHeight,
+    exchangePeers: transcript.exchangePeers,
+  });
+  if (ordinals === null) return unknown;
+  const last = ordinals.at(-1);
+  if (last === undefined) return { ...unknown, loaded: chatLoaded };
+  if (index === "detailed")
+    return detailedScreenOf(state, opening, {
+      from: Math.min(
+        ordinals[0],
+        held?.epoch === transcript.epoch ? held.ordinal : last,
+      ),
+      last,
+    });
+  return {
+    ...unknown,
+    loaded:
+      chatLoaded &&
+      ordinals.every((ordinal) => !lacksBody(transcript, ordinal)),
+    fromOrdinal: ordinals[0],
+    toOrdinal: last + 1,
+  };
+}
+
+/**
+ * A Detailed screen that replaces another view. Its rows are held, so that they
+ * are one read: most of them can be parts of one running turn, and an answer
+ * for any part brings the whole turn along. Rows the list already draws from
+ * such a turn are left out, or a read for the rows around them would bring it
+ * once more. Between two missing rows they stay in, because each of those would
+ * be a read of its own.
+ *
+ * While the index is still arriving, an answer is thrown away as soon as the
+ * index lists its rows. So rows are held early only where none is seated: the
+ * first read of such a window waits for the index, and asks for a longer end of
+ * the chat than one screen without them.
+ */
+function detailedScreenOf(
+  state: ChatSessionState,
+  opening: ViewOpening,
+  { from, last }: { readonly from: number; readonly last: number },
+): FirstScreen {
+  const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
+  const { epoch, skeletonComplete, spans } = transcript;
+  const ordinals = Array.from(
+    { length: last + 1 - from },
+    (_, at) => from + at,
+  );
+  const isDrawnFromHeld = heldOrdinalLookup(transcript);
+  const missing = ordinals.filter(
+    (ordinal) => lacksBody(transcript, ordinal) && !isDrawnFromHeld(ordinal),
+  );
+  const staysHere = skeletonComplete || opensAtTheNewest(opening);
+  if (chatLoaded && staysHere && missing.length === 0) return NOTHING_TO_LOAD;
+  if (!skeletonComplete && spans.length > 0) return notHereYet(chatLoaded);
+  const firstMissing = missing.at(0) ?? Infinity;
+  const lastMissing = missing.at(-1) ?? -Infinity;
+  return {
+    ...notHereYet(chatLoaded),
+    heldOrdinals: ordinals.filter(
+      (ordinal) =>
+        (ordinal >= firstMissing && ordinal <= lastMissing) ||
+        isOrdinalSeated(transcript, ordinal),
+    ),
+    epoch,
+  };
+}
+
+/** Whether no index still on its way can name another row to open at. */
+function opensAtTheNewest({ savedPlace, oldHistory }: ViewOpening): boolean {
+  return savedPlace?.mode !== "free-scrolling" && oldHistory === null;
+}
+
+function oldestHeldOf(
+  store: StoreApi<ChatSessionState>,
+  opening: ViewOpening,
+  { loaded, heldOrdinals, epoch }: FirstScreen,
+  held: OldestHeld | null,
+): OldestHeld | null {
+  if (loaded) return null;
+  const ordinal = heldOrdinals.at(0);
+  return ordinal === undefined ? held : { store, opening, epoch, ordinal };
+}
+
+/** Whether no range serves the row a body, nor did one it was rewritten from. */
+function lacksBody(transcript: TranscriptWindow, ordinal: number): boolean {
+  const row: OrdinalRange = { fromOrdinal: ordinal, toOrdinal: ordinal + 1 };
+  if (transcriptHydrationGaps(transcript, row).length === 0) return false;
+  const rowId = transcript.skeleton[ordinal]?.rowId;
+  return (
+    rowId === undefined ||
+    !transcript.staleSpans.some(({ rowIds }) => rowIds.includes(rowId))
+  );
+}

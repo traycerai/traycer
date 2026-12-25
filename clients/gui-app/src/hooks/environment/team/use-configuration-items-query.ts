@@ -4,10 +4,11 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import {
-  environmentCloudQuery,
-  useEnvironmentCloudQuery,
-} from "@/hooks/environment/use-environment-cloud";
+  useEnvironmentItemsQuery,
+  type ItemsPage,
+} from "@/hooks/environment/use-environment-items-query";
 import type { HostRpcRegistry } from "@/lib/host";
 
 export type ConfigurationItem = ResponseOfMethod<
@@ -20,7 +21,7 @@ export type ConfigurationItem = ResponseOfMethod<
 
 /** Where {@link useConfigurationItemsQuery} keeps one page's items. */
 export function configurationItemsQueryKey(
-  page: string,
+  page: ItemsPage,
   environmentId: string,
   viewerId: string,
 ): QueryKey {
@@ -28,28 +29,23 @@ export function configurationItemsQueryKey(
     "environment.configuration.items",
     { environmentId },
     viewerId,
-    [page],
+    [page.name],
   ).queryKey;
 }
 
 /**
- * Page-specific projections share one configuration read and its CAS
- * invalidation. The app reads it itself from authn on the viewer's sign-in,
- * with no host in the path; the configuration revision moves it.
+ * One page's projection of its own read of the configuration the page shows;
+ * the configuration revision moves it.
  */
 export function useConfigurationItemsQuery<Data>(
-  page: string,
+  page: ItemsPage,
   mapItems: (items: readonly ConfigurationItem[]) => Data,
 ): UseQueryResult<Data, HostRpcError> {
   const source = useConfigurationSource();
-  return useEnvironmentCloudQuery({
-    method: "environment.configuration.items",
-    params: {
-      environmentId: source.kind === "pool" ? source.environmentId : "",
-    },
-    cacheKeyIdentity: [page],
-    mapResponse: (response) => mapItems(response.items),
+  return useEnvironmentItemsQuery({
+    page,
+    environmentId: source.kind === "pool" ? source.environmentId : "",
     enabled: source.kind === "pool",
-    poll: false,
+    mapItems,
   });
 }

@@ -309,6 +309,7 @@ async function requestAccountSetup(
     "POST",
     `/api/v3/sandbox-setup/${operation}`,
     input,
+    null,
   );
   if (!cloud.onOriginSignIn()) throw new Error("The sign-in has changed.");
   return answer;

@@ -600,6 +600,47 @@ describe("per state", () => {
     );
   });
 
+  it.each([
+    [
+      "resume:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "resume:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+    ],
+  ] as const)(
+    "shows the suspended row's new wake notice for %s (saving: %s)",
+    (failureCode, filesStillSaving, expected) => {
+      renderCard(
+        sandboxOf("suspended", false, {
+          failureCode,
+          ...(filesStillSaving
+            ? {
+                operation: {
+                  at: 1_791_000_020_000,
+                  fromState: "resuming",
+                  state: "suspended",
+                  cause: "wake",
+                  outcomeCause: "failure",
+                  outcomeDetail: failureCode,
+                  filesStillSaving: true,
+                  actor: null,
+                  gesture: null,
+                },
+              }
+            : {}),
+        }),
+      );
+
+      expect(screen.getByTestId("sandbox-card-state-line").textContent).toBe(
+        expected,
+      );
+    },
+  );
+
   it("keeps the suspended card's usual status without a last-attempt line", () => {
     renderCard(
       sandboxOf("suspended", false, {
@@ -783,6 +824,10 @@ describe("per state", () => {
     [
       "disk-full",
       "This sandbox's disk is full. Agents can't start here until you free up space.",
+    ],
+    [
+      "outside-service",
+      "The host runs outside its service. Restart it with `traycer host restart`.",
     ],
     [
       "<b>broker</b> unreachable",

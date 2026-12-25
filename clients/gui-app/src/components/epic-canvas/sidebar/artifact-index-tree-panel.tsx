@@ -1,5 +1,5 @@
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useLayoutEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, type CSSProperties } from "react";
 import type {
   EpicIndexPinnedRow,
   EpicIndexPosition,
@@ -38,6 +38,7 @@ import {
   PendingCreateRow,
 } from "./epic-sidebar-artifact-tree";
 import {
+  useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
   type SidebarIndexTree,
 } from "./artifact-index-selection-context";
@@ -56,6 +57,15 @@ export function ArtifactIndexTreePanelBody(props: {
   readonly tabId: string;
 }) {
   const index = useSidebarArtifactIndexTree();
+  const cancelSelection = useArtifactIndexSelection()?.cancelSelection ?? null;
+  // A folded section unmounts this body but keeps its header, whose selection
+  // controls would go on acting on rows nobody can see.
+  useEffect(
+    () => () => {
+      cancelSelection?.();
+    },
+    [cancelSelection],
+  );
   if (index === null) return null;
   const { outstandingCreateCount } = index;
   return (
