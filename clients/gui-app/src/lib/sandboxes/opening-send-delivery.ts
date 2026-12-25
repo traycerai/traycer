@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { closeHostList } from "@/components/composer/use-sandbox-staging";
 import { handOverComposerFocus } from "@/lib/composer/composer-focus-handover";
+import { dropEmptyNewBotPick } from "@/lib/composer/new-bot-pick";
 import { ownValue } from "@/lib/own-value";
 import {
   draftOwnerLifetimeCurrent,
@@ -124,8 +125,15 @@ function dropClosedNewBots(): void {
     if (ended === null || ended === "returning") continue;
     if (openingTilePlace(opening) !== null) continue;
     closeHostList(newConversationSurfaceKey(opening.epicId));
+    dropClosedPick(opening.epicId);
     dropOpeningSend(chatId);
   }
+}
+
+/** As the dialog does when it closes. One still open keeps the pick they share. */
+function dropClosedPick(epicId: string): void {
+  const { request } = useNewConversationModalOpenStore.getState();
+  if (request?.epicId !== epicId) dropEmptyNewBotPick(epicId);
 }
 
 interface HeldSends {

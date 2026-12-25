@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { letGoOfStagedNewBotHost } from "@/lib/composer/new-bot-pick";
+import {
+  capturedTaskPin,
+  letGoOfStagedNewBotHost,
+} from "@/lib/composer/new-bot-pick";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -80,4 +83,33 @@ describe("letGoOfStagedNewBotHost", () => {
       ).toBeUndefined();
     },
   );
+});
+
+describe("capturedTaskPin", () => {
+  it("keeps a pin that moved to another host and back after capture", () => {
+    const pinKey = newBotSurfaceKey(EPIC);
+    const pins = useSurfaceHostSelectionStore.getState();
+    pins.setSelection(pinKey, "pc-a");
+
+    const release = capturedTaskPin(EPIC);
+    pins.setSelection(pinKey, OTHER_HOST);
+    pins.setSelection(pinKey, "pc-a");
+    release();
+
+    expect(useSurfaceHostSelectionStore.getState().selections[pinKey]).toBe(
+      "pc-a",
+    );
+  });
+
+  it("drops the pin when nothing changed after capture", () => {
+    const pinKey = newBotSurfaceKey(EPIC);
+    useSurfaceHostSelectionStore.getState().setSelection(pinKey, "pc-a");
+
+    const release = capturedTaskPin(EPIC);
+    release();
+
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[pinKey],
+    ).toBeUndefined();
+  });
 });

@@ -3262,26 +3262,28 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         if (draft === undefined || readHostDirectoryEntry(hostId) === null)
           return;
         const next = placedDraftFolders(draft, hostId, byRule);
-        set((state) =>
-          updateDraftPlacement(state, id, {
+        set((state) => {
+          const placed = updateDraftPlacement(state, id, {
             ...(byRule ? { ruleHostId: hostId } : {}),
             ...(next.kept === null ? {} : { keptWorkspace: next.kept }),
-          }),
-        );
-        if (next.workspace === draft.workspace) return;
-        // Not an edit: `landingDocumentWorkspace` stays the same, and a draft
-        // counted as edited here would win over newer text from its host.
-        set((state) => ({
-          drafts: state.drafts.map((d) =>
-            d.id === id
-              ? {
-                  ...d,
-                  workspace: next.workspace,
-                  workspaceSeedPending: next.pending,
-                }
-              : d,
-          ),
-        }));
+          });
+          if (next.workspace === draft.workspace) return placed;
+          // Not an edit: `landingDocumentWorkspace` stays the same, and a draft
+          // counted as edited here would win over newer text from its host.
+          // One write with the placement: a save that fails between two would
+          // leave the folders both set aside and in use.
+          return {
+            drafts: placed.drafts.map((d) =>
+              d.id === id
+                ? {
+                    ...d,
+                    workspace: next.workspace,
+                    workspaceSeedPending: next.pending,
+                  }
+                : d,
+            ),
+          };
+        });
       },
 
       addDraftResolvedFolders: (id, folders) => {

@@ -101,8 +101,17 @@ export function dropDeliveredNewBotPin(epicId: string, hostId: string): void {
 export function capturedTaskPin(epicId: string): () => void {
   const pinKey = newBotSurfaceKey(epicId);
   const used = useSurfaceHostSelectionStore.getState().selections[pinKey];
+  if (used === undefined) return () => undefined;
+  // The host alone does not tell: it may be picked again after another one.
+  let changed = false;
+  const stop = useSurfaceHostSelectionStore.subscribe(({ selections }) => {
+    if (selections[pinKey] === used) return;
+    changed = true;
+    stop();
+  });
   return () => {
-    if (used !== undefined) dropDeliveredNewBotPin(epicId, used);
+    stop();
+    if (!changed) dropDeliveredNewBotPin(epicId, used);
   };
 }
 

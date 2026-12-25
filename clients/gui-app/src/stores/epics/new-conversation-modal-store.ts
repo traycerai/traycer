@@ -1106,6 +1106,25 @@ function moveNewChatFolders(
   }));
 }
 
+/** Undo: a deleted draft's folders as it had them, in use and set aside. */
+export function restoreNewChatFolders(
+  epicId: string,
+  deleted: Pick<NewConversationModalDraftPatch, "workspace" | "keptWorkspace">,
+): void {
+  const { workspace, keptWorkspace } = deleted;
+  if (workspace === null && keptWorkspace === undefined) return;
+  notifyDraftLocalEdit(
+    applyNewChatLocalPatch(
+      epicId,
+      {
+        workspace,
+        ...(keptWorkspace === undefined ? {} : { keptWorkspace }),
+      },
+      false,
+    ),
+  );
+}
+
 /** Where a host document's folders go: aside while the draft's own are. */
 function foldersFromNewChatDocument(
   draft: NewConversationModalDraftPatch,

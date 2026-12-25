@@ -4,7 +4,7 @@
  * computer, also after a reload. A sandbox has folders of its own, and a
  * leftover choice would hold Send.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { chatRunSettingsSchemaPreUltracode } from "@traycer/protocol/persistence/epic/foundation";
 import {
@@ -116,6 +116,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   resetHostDirectoryRows();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useWorkspaceFoldersStore.setState({ byHost: {} });
@@ -208,6 +209,35 @@ describe("a draft the order moves to a sandbox by itself", () => {
 
     expect(draftOf("typed").workspace).toEqual(foldersOf(REPO));
     expect(draftOf("typed").keptWorkspace).toBeUndefined();
+  });
+
+  it("sets the computer's folders aside in the same update as placement when saving fails", () => {
+    install("typed", {});
+    const setItem: Storage["setItem"] = Reflect.get(
+      Storage.prototype,
+      "setItem",
+    );
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === PERSIST_KEY)
+        throw new DOMException("storage is full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+
+    expect(() =>
+      useLandingDraftStore
+        .getState()
+        .settleDraftPlacement("typed", { hostId: SANDBOX, byRule: true }),
+    ).toThrow();
+
+    expect(draftOf("typed")).toMatchObject({
+      ruleHostId: SANDBOX,
+      keptWorkspace: foldersOf(REPO),
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+    });
   });
 });
 
