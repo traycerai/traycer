@@ -810,6 +810,7 @@ import {
   draftsListDowngradeV22ToV10,
   draftsMutateWholeV10,
   draftsFindFilesV10,
+  draftsReadFileV10,
   draftsPutBlobUpgradeV10ToV11,
   draftsPutBlobUpgradeV11ToV12,
   draftsPutBlobV10,
@@ -15013,6 +15014,19 @@ const HOST_RPC_DRAFTS_REGISTRY_DEFINITION = {
       versions: {
         0: {
           contract: draftsFindFilesV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "drafts.readFile": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: draftsReadFileV10,
           upgradeFromPreviousVersion: null,
         },
       },
