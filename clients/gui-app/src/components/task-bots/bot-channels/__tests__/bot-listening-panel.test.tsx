@@ -158,6 +158,19 @@ async function saveSettled(name: string): Promise<void> {
   });
 }
 
+/** For the rest of the test, the window is a phone's width. */
+function onPhone(): void {
+  const matchMedia = window.matchMedia.bind(window);
+  const spy = vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+    Object.defineProperty(matchMedia(query), "matches", {
+      value: query === "(max-width: 590px)",
+    }),
+  );
+  onTestFinished(() => {
+    spy.mockRestore();
+  });
+}
+
 describe("the Slack row", () => {
   it("opens and closes what the bot hears", async () => {
     const user = userEvent.setup();
@@ -539,7 +552,6 @@ describe("every channel and thread", () => {
   it.each([
     { text: "RANDOM", channels: ["#random"], threads: [] },
     { text: "#eng", channels: ["#eng"], threads: ["Deploy failed"] },
-    { text: "nothing like it", channels: [], threads: [] },
   ])(
     "searches names and where a thread is for $text",
     async ({ text, channels, threads }) => {
@@ -556,11 +568,71 @@ describe("every channel and thread", () => {
 
       expect(names(panel, "Channels")).toEqual(channels);
       expect(names(panel, "Threads")).toEqual(threads);
-      expect(within(panel).queryByText("No matches") !== null).toBe(
-        channels.length + threads.length === 0,
-      );
     },
   );
+
+  it("calls a place with no name by its kind, and finds it by that", async () => {
+    const unnamed = (
+      [
+        ["C6", "public"],
+        ["C7", "private"],
+        ["C8", "group"],
+        ["C9", "direct"],
+      ] as const
+    ).map(([place, kind]) => placeRow({ place, kind, name: "" }));
+    const thread = placeRow({
+      place: "C7",
+      thread: "T9",
+      kind: "private",
+      name: "",
+      inPlace: "",
+    });
+    const server = slackServer([ENG]);
+    server.state.allPlaces = {
+      root: placesPage({ places: unnamed, threads: [thread, DEPLOY] }),
+    };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const panel = await showAll(user);
+
+    expect(names(panel, "Channels")).toEqual([
+      "a channel",
+      "a private channel",
+      "a group message",
+      "a direct message",
+    ]);
+    expect(
+      rowsOf(within(panel).getByRole("list", { name: "Channels" })),
+    ).toEqual([
+      "A channelMentions",
+      "A private channelMentions",
+      "A group messageMentions",
+      "A direct messageMentions",
+    ]);
+
+    fireEvent.change(
+      within(panel).getByRole("textbox", {
+        name: "Search channels and threads",
+      }),
+      { target: { value: "private channel" } },
+    );
+
+    expect(names(panel, "Channels")).toEqual(["a private channel"]);
+    expect(names(panel, "Threads")).toEqual(["a thread"]);
+    expect(
+      rowsOf(within(panel).getByRole("list", { name: "Threads" })),
+    ).toEqual(["A threadAnother chat · in a private channelMentions"]);
+  });
+
+  async function showOlder(user: UserEvent, panel: HTMLElement): Promise<void> {
+    await user.click(within(panel).getByRole("button", { name: "Show older" }));
+  }
+
+  function launchPlan(panel: HTMLElement): Promise<HTMLElement> {
+    return within(panel).findByRole("combobox", {
+      name: "What it hears in Launch plan",
+    });
+  }
 
   it("loads older threads by their cursor until the last page", async () => {
     const server = allServer();
@@ -568,11 +640,9 @@ describe("every channel and thread", () => {
     mount(server, EDITABLE);
     const panel = await showAll(user);
 
-    await user.click(within(panel).getByRole("button", { name: "Show older" }));
+    await showOlder(user, panel);
 
-    await within(panel).findByRole("combobox", {
-      name: "What it hears in Launch plan",
-    });
+    await launchPlan(panel);
     expect(names(panel, "Threads")).toEqual(["Deploy failed", "Launch plan"]);
     expect(
       within(panel).queryByRole("button", { name: "Show older" }),
@@ -581,6 +651,72 @@ describe("every channel and thread", () => {
       view: "all",
       cursor: "page-2",
     });
+  });
+
+  it("keeps what it has when older threads fail to load, until a press works", async () => {
+    const server = allServer();
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const panel = await showAll(user);
+    server.state.placesFailure = { kind: "unavailable" };
+
+    await showOlder(user, panel);
+
+    expect((await within(panel).findByRole("alert")).textContent).toBe(
+      "Couldn’t load older threads.",
+    );
+    expect(names(panel, "Channels")).toEqual(["#eng", "#random"]);
+    expect(names(panel, "Threads")).toEqual(["Deploy failed"]);
+    server.state.placesFailure = null;
+
+    await showOlder(user, panel);
+
+    await launchPlan(panel);
+    expect(names(panel, "Threads")).toEqual(["Deploy failed", "Launch plan"]);
+    expect(within(panel).queryByRole("alert")).toBeNull();
+  });
+
+  it("says No matches only once there is no older page to load", async () => {
+    const user = userEvent.setup();
+    mount(allServer(), EDITABLE);
+    const panel = await showAll(user);
+
+    fireEvent.change(
+      within(panel).getByRole("textbox", {
+        name: "Search channels and threads",
+      }),
+      { target: { value: "nothing like it" } },
+    );
+
+    expect(names(panel, "Channels")).toEqual([]);
+    expect(names(panel, "Threads")).toEqual([]);
+    expect(within(panel).queryByText("No matches")).toBeNull();
+
+    await showOlder(user, panel);
+
+    expect(await within(panel).findByText("No matches")).not.toBeNull();
+  });
+
+  it("lists a thread that is on two pages once, as first read", async () => {
+    const server = allServer();
+    server.state.allPlaces = {
+      ...server.state.allPlaces,
+      "page-2": placesPage({
+        threads: [
+          { ...DEPLOY, name: "Deploy failed again", level: "everything" },
+          LAUNCH,
+        ],
+      }),
+    };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const panel = await showAll(user);
+
+    await showOlder(user, panel);
+
+    await launchPlan(panel);
+    expect(names(panel, "Threads")).toEqual(["Deploy failed", "Launch plan"]);
+    expect(levelOf("Deploy failed").textContent).toBe("People’s replies");
   });
 });
 
@@ -603,17 +739,108 @@ describe("a read that fails", () => {
   });
 });
 
-describe("on a phone", () => {
-  it("is a sheet with Back before the title, and no Done", async () => {
-    const matchMedia = window.matchMedia.bind(window);
-    const spy = vi.spyOn(window, "matchMedia").mockImplementation((query) =>
-      Object.defineProperty(matchMedia(query), "matches", {
-        value: query === "(max-width: 590px)",
+describe("who can message", () => {
+  const DAN = {
+    person: "person-dan",
+    displayName: "Dan Kim",
+    username: "dan",
+    answer: "yes",
+    answeredAt: PLACE_STAMP,
+  } as const;
+
+  function peopleServer(places: readonly ConnectorPlaceRow[]): Server {
+    const server = slackServer(places);
+    server.state.people = [DAN];
+    return server;
+  }
+
+  function choices(panel: HTMLElement): HTMLElement | null {
+    return within(panel).queryByRole("radiogroup", { name: "Who can message" });
+  }
+
+  function removeDan(panel: HTMLElement): HTMLElement | null {
+    return within(panel).queryByRole("button", { name: "Remove Dan Kim" });
+  }
+
+  it.each([
+    { where: "in channels", phone: false, places: [ENG], channels: 5 },
+    { where: "in no channels", phone: false, places: [], channels: 0 },
+    { where: "on a phone", phone: true, places: [ENG], channels: 5 },
+  ])("is above what it hears, $where", async ({ phone, places, channels }) => {
+    if (phone) onPhone();
+    const server = peopleServer(places);
+    server.state.places = placesPage({
+      places,
+      counts: { places: channels, threads: 0 },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const panel = await loadedPanel(user);
+
+    const group = await within(panel).findByRole("radiogroup", {
+      name: "Who can message",
+    });
+
+    expect(
+      group.compareDocumentPosition(
+        within(panel).getByRole("list", { name: "What it hears" }),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+  });
+
+  it("saves a pick for Slack and lists who was answered about", async () => {
+    const server = peopleServer([ENG]);
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const panel = await loadedPanel(user);
+    await within(panel).findByRole("button", { name: "Remove Dan Kim" });
+
+    await user.click(
+      await within(panel).findByRole("radio", {
+        name: "Only people you said yes to",
       }),
     );
-    onTestFinished(() => {
-      spy.mockRestore();
+
+    await waitFor(() => {
+      expect(choices(panel)?.getAttribute("aria-busy")).toBe("false");
     });
+    expect(
+      opsOf(server, "service-audience.update").map((request) => request.write),
+    ).toEqual([
+      expect.objectContaining({
+        ...BOT,
+        provider: "slack",
+        audience: "approved",
+      }),
+    ]);
+  });
+
+  it("leaves with the first view and comes back with it", async () => {
+    const server = peopleServer([ENG]);
+    server.state.allPlaces = { root: placesPage({ places: [ENG] }) };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const panel = await loadedPanel(user);
+    await within(panel).findByRole("button", { name: "Remove Dan Kim" });
+
+    await user.click(
+      within(panel).getByRole("button", { name: "5 channels, 12 threads" }),
+    );
+    await within(panel).findByRole("list", { name: "Channels" });
+
+    expect(choices(panel)).toBeNull();
+    expect(removeDan(panel)).toBeNull();
+
+    await user.click(within(panel).getByRole("button", { name: "Back" }));
+
+    expect(choices(panel)).not.toBeNull();
+    expect(removeDan(panel)).not.toBeNull();
+  });
+});
+
+describe("on a phone", () => {
+  it("is a sheet with Back before the title, and no Done", async () => {
+    onPhone();
     const server = slackServer([ENG]);
     server.state.allPlaces = { root: placesPage({ places: [ENG] }) };
     const user = userEvent.setup();

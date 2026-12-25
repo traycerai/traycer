@@ -8,7 +8,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const BOT_ID = "bot-row-idle";
 
-async function openListening(page: Page, listening: string): Promise<Locator> {
+async function openChannels(page: Page, listening: string): Promise<Locator> {
   await page.goto(
     `${fixture("task-panel-bot-row")}?settings-dialog&theme=dark&settings-channels=one&settings-mentions=linear&settings-slack-app=connected&settings-listening=${listening}`,
   );
@@ -20,6 +20,11 @@ async function openListening(page: Page, listening: string): Promise<Locator> {
   await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
   const settings = page.getByRole("dialog", { name: "Chat settings" });
   await settings.getByRole("tab", { name: "Channels" }).click();
+  return settings;
+}
+
+async function openListening(page: Page, listening: string): Promise<Locator> {
+  const settings = await openChannels(page, listening);
   await settings.getByRole("button", { name: "Slack", exact: true }).click();
   const panel = page.getByRole("dialog", { name: "Listening in Slack" });
   await expect(panel).toBeVisible();
@@ -52,6 +57,12 @@ for (const form of [
             none ? "In no channels yet" : "5 channels, 12 threads",
           ),
         ).toBeVisible();
+        const who = panel.getByRole("radiogroup", { name: "Who can message" });
+        await expect(who).toBeVisible();
+        const people = panel.getByRole("region", {
+          name: "People you answered about",
+        });
+        await expect(people).toHaveCount(listening === "long" ? 1 : 0);
         await nextFrames(page, 6);
         await page.screenshot({
           path: testInfo.outputPath(`${form.label}-${listening}.png`),
@@ -69,6 +80,36 @@ for (const form of [
         expect(Math.max(...whole)).toBeLessThanOrEqual(0);
       });
     }
+
+    test("has no title over who can message when that is refused", async ({
+      page,
+    }) => {
+      const panel = await openListening(page, "refused");
+      await expect(
+        panel.getByRole("list", { name: "What it hears" }),
+      ).toBeVisible();
+      await expect(panel.getByText("Who can message")).toBeHidden();
+    });
+
+    test("answers a press anywhere across the Slack row", async ({ page }) => {
+      const settings = await openChannels(page, "set");
+      const slack = settings.getByRole("switch", { name: "Slack" });
+      await expect(slack).toBeVisible();
+      const unanswered = await slack.evaluate((control) => {
+        const row = control.closest(".divide-y")?.firstElementChild;
+        if (!row) return null;
+        const box = row.getBoundingClientRect();
+        const across = Array.from({ length: 19 }, (_, index) =>
+          document.elementFromPoint(
+            box.left + (box.width * (index + 1)) / 20,
+            box.top + box.height / 2,
+          ),
+        );
+        // The row's own button covers whatever is no other control.
+        return across.filter((hit) => !hit?.closest("a, button")).length;
+      });
+      expect(unanswered).toBe(0);
+    });
 
     test("fits with every channel and thread", async ({ page }, testInfo) => {
       const panel = await openListening(page, "long");

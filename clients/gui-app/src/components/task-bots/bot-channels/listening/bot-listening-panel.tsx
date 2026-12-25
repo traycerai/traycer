@@ -9,8 +9,15 @@ import { connectorProviderLabel } from "@traycer/protocol/environment/connector-
 import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { ChannelSubmenu } from "@/components/task-bots/bot-channels/channel-submenu";
 import { ListeningLevelSelect } from "@/components/task-bots/bot-channels/listening/listening-level-select";
+import {
+  rowName,
+  threadPlace,
+} from "@/components/task-bots/bot-channels/listening/listening-names";
 import { ListeningRow } from "@/components/task-bots/bot-channels/listening/listening-row";
+import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
 import { BotEditorOverlay } from "@/components/task-bots/bot-editor-overlay";
+import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
+import { BotServiceAudience } from "@/components/task-bots/bot-people/bot-service-audience";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,12 +41,12 @@ export interface BotListeningPanelProps {
 
 /** The control that led here left with its view, so focus moves on. */
 function focusOnMount(node: HTMLElement | null): void {
-  node?.focus({ preventScroll: true });
+  node?.focus();
 }
 
 /**
- * What the bot hears in one service: the places somebody set, then every
- * place and thread behind the count under them.
+ * Who can message the bot in one service and what it hears there: the places
+ * somebody set, then every place and thread behind the count under them.
  */
 export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   const { bot, provider, anchor, locked, onClose } = props;
@@ -80,13 +87,16 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   const body = all ? (
     <AllPlaces bot={bot} provider={provider} locked={locked} />
   ) : (
-    <SetPlaces
-      bot={bot}
-      provider={provider}
-      locked={locked}
-      returned={view === "returned"}
-      onAll={() => setView("all")}
-    />
+    <>
+      <WhoCanMessage bot={bot} provider={provider} />
+      <SetPlaces
+        bot={bot}
+        provider={provider}
+        locked={locked}
+        returned={view === "returned"}
+        onAll={() => setView("all")}
+      />
+    </>
   );
   if (phone)
     return (
@@ -115,10 +125,48 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   );
 }
 
+/**
+ * Both parts draw nothing for someone who may not read them, and the title
+ * goes with them.
+ */
+function WhoCanMessage(props: {
+  readonly bot: ConnectorBotKey;
+  readonly provider: PlacesProvider;
+}): ReactNode {
+  return (
+    <div className="flex min-w-0 flex-col gap-2 py-2.5 has-[>:last-child:empty]:hidden">
+      <h3 className="text-ui-sm text-foreground">
+        {BOT_CONNECTION_COPY.audience}
+      </h3>
+      <div className="flex min-w-0 flex-col rounded-lg border border-border/60">
+        <BotServiceAudience {...props} />
+        <BotKnownPeople {...props} />
+      </div>
+    </div>
+  );
+}
+
 interface PlacesProps {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
   readonly locked: boolean;
+}
+
+function rowKey({ place, thread }: ConnectorPlaceRow): string {
+  return JSON.stringify([place, thread]);
+}
+
+/** A thread that moved between two page loads is on both: the first stays. */
+function withoutRepeats(
+  rows: readonly ConnectorPlaceRow[],
+): readonly ConnectorPlaceRow[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = rowKey(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function Places(
@@ -140,12 +188,7 @@ function Places(
       )}
     >
       {props.rows.map((row) => (
-        <ListeningRow
-          key={JSON.stringify([row.place, row.thread])}
-          bot={bot}
-          row={row}
-          dense={dense}
-        >
+        <ListeningRow key={rowKey(row)} bot={bot} row={row} dense={dense}>
           <ListeningLevelSelect
             bot={bot}
             provider={provider}
@@ -286,16 +329,16 @@ function AllPlaces(props: PlacesProps): ReactNode {
   const { pages } = read.data;
   const text = search.trim().toLowerCase();
   const found = (row: ConnectorPlaceRow): boolean =>
-    row.name.toLowerCase().includes(text) ||
-    row.inPlace?.toLowerCase().includes(text) === true;
+    rowName(row).toLowerCase().includes(text) ||
+    threadPlace(row)?.toLowerCase().includes(text) === true;
   const groups = [
     {
       label: "Channels",
-      rows: pages.flatMap((page) => page.places).filter(found),
+      rows: withoutRepeats(pages.flatMap((page) => page.places)).filter(found),
     },
     {
       label: "Threads",
-      rows: pages.flatMap((page) => page.threads).filter(found),
+      rows: withoutRepeats(pages.flatMap((page) => page.threads)).filter(found),
     },
   ].filter((group) => group.rows.length > 0);
   return (
@@ -341,7 +384,7 @@ function AllPlaces(props: PlacesProps): ReactNode {
           </Places>
         </div>
       ))}
-      {groups.length === 0 ? (
+      {groups.length === 0 && !read.hasNextPage ? (
         <p role="status" className="py-2.5 text-ui-xs text-muted-foreground">
           No matches
         </p>
@@ -364,6 +407,11 @@ function AllPlaces(props: PlacesProps): ReactNode {
             />
           ) : null}
         </Button>
+      ) : null}
+      {read.isFetchNextPageError && !read.isFetchingNextPage ? (
+        <p role="alert" className="pb-2 text-ui-xs text-destructive">
+          Couldn’t load older threads.
+        </p>
       ) : null}
     </>
   );

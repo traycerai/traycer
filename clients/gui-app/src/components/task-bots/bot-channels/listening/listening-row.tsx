@@ -3,6 +3,10 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import { closeBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
+import {
+  rowTitle,
+  threadPlace,
+} from "@/components/task-bots/bot-channels/listening/listening-names";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -10,7 +14,9 @@ import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 
 /** What `row` shows after its receiver: what came in, or where a thread is. */
-function besideReceiver({ inPlace, posts }: ConnectorPlaceRow): string | null {
+function besideReceiver(row: ConnectorPlaceRow): string | null {
+  const { posts } = row;
+  const inPlace = threadPlace(row);
   if (inPlace !== null) return `in ${inPlace}`;
   if (posts === null) return null;
   if (posts.count === 1 && !posts.more) return "1 post in 24 h";
@@ -101,7 +107,7 @@ export function ListeningRow(props: {
     >
       <div className="min-w-0 flex-1">
         <div className="truncate text-ui-sm text-foreground">
-          {row.thread === null ? row.name : `“${row.name}”`}
+          {rowTitle(row)}
         </div>
         {untouched ? null : <Receiver bot={bot} row={row} />}
         {row.setBy === null ? null : (

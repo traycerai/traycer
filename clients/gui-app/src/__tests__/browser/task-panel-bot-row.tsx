@@ -1078,6 +1078,41 @@ function connectorPlacesAnswer(
   const page = SETTINGS_LISTENING === null ? null : placesOf(view);
   return { kind: "ok", answer: { op: "places.list", page } };
 }
+/**
+ * Who can message in Slack. `settings-listening=refused`: to someone the server
+ * keeps it from.
+ */
+function connectorPeopleAnswer(
+  op: "service-audience.get" | "people.list",
+): BotConnectorSettingsResult {
+  if (SETTINGS_LISTENING === "refused") return { kind: "not_found" };
+  const long = SETTINGS_LISTENING === "long";
+  if (op === "service-audience.get")
+    return {
+      kind: "ok",
+      answer: {
+        op,
+        audience: { audience: long ? "approved" : "anyone", updatedAt: null },
+      },
+    };
+  return {
+    kind: "ok",
+    answer: {
+      op,
+      people: long
+        ? [
+            {
+              person: "U1",
+              displayName: "Maximiliana Featherstonehaugh-Cholmondeley",
+              username: "maximiliana.featherstonehaugh",
+              answer: "yes",
+              answeredAt: CONNECTOR_STAMP,
+            },
+          ]
+        : [],
+    },
+  };
+}
 const SLACK_CONNECTED: SlackConnectedChannel = {
   provider: "slack",
   state: "connected",
@@ -1299,6 +1334,10 @@ function connectorChannels(): BotChannel[] {
     : [SLACK_CONNECTED, TEAMS_DISABLED];
 }
 
+function connectorBindings(): typeof SLACK_BINDINGS {
+  return SETTINGS_CHANNELS === null ? [] : SLACK_BINDINGS;
+}
+
 /**
  * The bot's connector settings as the server answers them for a bot whose
  * Slack is not connected yet, on a server without the trigger descriptors
@@ -1321,7 +1360,7 @@ function connectorAnswer(
         kind: "ok",
         answer: {
           op: request.op,
-          bindings: SETTINGS_CHANNELS === null ? [] : SLACK_BINDINGS,
+          bindings: connectorBindings(),
           supportsPause: true,
         },
       };
@@ -1345,6 +1384,9 @@ function connectorAnswer(
       };
     case "places.list":
       return connectorPlacesAnswer(request.query.view);
+    case "service-audience.get":
+    case "people.list":
+      return connectorPeopleAnswer(request.op);
     case "descriptors.list":
       return connectorDescriptorAnswer(request);
     case "mentions.list":

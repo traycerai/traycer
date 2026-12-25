@@ -752,7 +752,7 @@ function ChannelList(
       connected: true,
       row: (
         <ChannelRow provider="slack" menu={listening.menu}>
-          <div className="relative flex min-w-0 flex-1">
+          <div className="flex min-w-0 flex-1 [&_:is(a,button)]:relative">
             <SlackAppChannel
               slackApp={form.slackApp}
               locked={removeLocked}
