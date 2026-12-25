@@ -20,6 +20,15 @@ export const liveCloneFixture: {
   } | null;
 } = { current: null };
 
+/** Nobody for the connector settings, which then read nothing. */
+export const NO_CONNECTOR_ACCOUNT = {
+  currentAuthEra: () => ({ identity: null, credentialGeneration: 1 }),
+  getRequestContextProvider: () => ({
+    onChange: () => () => undefined,
+    onBearerRotated: () => () => undefined,
+  }),
+};
+
 export const selectorCapture: { editSessionId: string | null } = {
   editSessionId: null,
 };

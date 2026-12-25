@@ -146,6 +146,16 @@ const TOP_RECIPIENT: ResolvedRecipient = {
 
 const MAX_FRAME_DEPTH = 16;
 
+/**
+ * What a wheel's way is multiplied by, because Chromium divides it by the size
+ * the window draws the page at. Chromium takes no size below a quarter.
+ */
+export function wheelScaleOf(guestScale: number): number {
+  return guestScale > 0 && Number.isFinite(guestScale)
+    ? Math.max(guestScale, 0.25)
+    : 1;
+}
+
 /** Chromium's highest finger number, more than a hand's fingers ever get. */
 export const UNUSED_TOUCH_ID = 31;
 
@@ -186,6 +196,8 @@ export class DesktopTouchFrames {
   /** The page's scale at the last step, for one that cannot ask for it. */
   private pinnedPageScale = 1;
   private isPlain = false;
+  /** The outermost page of `pinnedHops`, found anew once the page changes. */
+  private refound: Promise<DesktopTouchEmbed | "unknown" | null> | null = null;
   /** Chromium's number for each finger that is down, by the phone's id. */
   private active: ReadonlyMap<number, number> = new Map();
   private readonly fingers = new TouchFingers();
@@ -510,7 +522,7 @@ export class DesktopTouchFrames {
       } else {
         if (!isFreshFirstFinger && hops.length > 0) {
           const refreshed = await this.buildPinnedLocalMapper(
-            hops,
+            rootMetrics === null ? await this.refind(hops, input) : hops,
             rootMetrics,
             !isLift(input.type) && !this.embedScroll.isScrolling(),
           );
@@ -519,7 +531,14 @@ export class DesktopTouchFrames {
           if (refreshed !== null) {
             localMapper = refreshed.localMapper;
             pageScale = refreshed.pageScale ?? pageScale;
-          } else if (isFound && !isLift(input.type)) {
+          } else if (
+            !isLift(input.type) &&
+            (isFound ||
+              // A second finger that lands doesn't end the first one's touch.
+              (input.type === "touchMove" &&
+                rootMetrics === null &&
+                this.fingers.scrollsTab()))
+          ) {
             // Sent to its last place, the finger would chase the page around it.
             void this.cancelActiveTouch();
             throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
@@ -538,7 +557,10 @@ export class DesktopTouchFrames {
 
     const sessionId =
       recipient.kind === "oopif" ? recipient.session.sessionId : undefined;
-    if (previous.size === 0) this.embedScroll.begin(sessionId);
+    if (previous.size === 0) {
+      this.embedScroll.begin(sessionId);
+      this.refound = null;
+    }
     const numbers = new Map(previous);
     for (const { id } of input.touchPoints) {
       if (numbers.has(id)) continue;
@@ -757,6 +779,32 @@ export class DesktopTouchFrames {
       x: (x - left) / scaleX / zoom,
       y: (y - top) / scaleY / zoom,
     });
+  }
+
+  /**
+   * `hops` for a finger that landed before the page changed, once it scrolls
+   * that page: the outermost is found anew, as only the preload can tell where
+   * it is. It is asked at the first step already, as the finger is still on it.
+   */
+  private async refind(
+    hops: readonly TouchFrameHop[],
+    { touchPoints: [finger] }: DesktopTouchInput,
+  ): Promise<readonly TouchFrameHop[]> {
+    const [outermost, ...inner] = hops;
+    if (finger === undefined || typeof outermost?.owner !== "number")
+      return hops;
+    this.refound ??= this.port.embedAt(finger).catch(() => null);
+    if (!this.fingers.scrollsTab()) return hops;
+    const embed = await this.refound;
+    if (
+      embed === null ||
+      embed === "unknown" ||
+      embed.frameId !== outermost.frameId
+    ) {
+      this.refound = null;
+      return hops;
+    }
+    return [{ ...outermost, owner: embed.placeNow }, ...inner];
   }
 
   private async buildPinnedLocalMapper(
