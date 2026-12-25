@@ -379,6 +379,8 @@ export class DraftMirrorSession {
     }
   >();
   private readonly retiredDraftIds = new Set<string>();
+  /** Retired by `discardOnHostOutcome`: sent again only at a held revision. */
+  private readonly discardedDraftIds = new Set<string>();
 
   private snapshotSeq = 0;
   private listedStoreId: string | null = null;
@@ -740,6 +742,58 @@ export class DraftMirrorSession {
     return this.removeOnHost(draftId, "delete", selection, () =>
       this.runDeleteOnHost(draftId, null, press, selection),
     );
+  }
+
+  /**
+   * For answers the person cleared: deleted only at the revision this session
+   * last held, so that answers another device saved since are kept.
+   */
+  discardOnHostOutcome(draftId: string): Promise<DraftDeleteOutcome> {
+    this.discardedDraftIds.add(draftId);
+    return this.removeOnHost(draftId, "delete", null, () =>
+      this.runDiscardOnHost(draftId),
+    );
+  }
+
+  private async runDiscardOnHost(draftId: string): Promise<DraftDeleteOutcome> {
+    const signal = draftMirrorWriteSignal();
+    await this.sendChain.get(draftId)?.promise;
+    if (!draftMirrorWriteIsCurrent(signal) || this.closed) return "failed";
+    if (this.capabilityMissing) return "unsupported";
+    const storeId = this.listedStoreId;
+    if (
+      storeId === null ||
+      !this.rpc.deleteChecked ||
+      !canCheckDraftDelete(this.hostId, draftId)
+    )
+      return this.sendHostDelete(draftId, signal, null);
+    const expectedRevision = this.revisionOfHeld(draftId);
+    if (expectedRevision === 0) return "absent";
+    const result = await this.rpc.deleteChecked(
+      {
+        storeId,
+        hostId: this.hostId,
+        draftId,
+        expectedRevision,
+        operationId: crypto.randomUUID(),
+      },
+      signal,
+    );
+    if (!draftMirrorWriteIsCurrent(signal)) return "failed";
+    if (result === "conflict") {
+      // Saved elsewhere since: it stays, and comes back here with a listing.
+      this.retiredDraftIds.delete(draftId);
+      this.discardedDraftIds.delete(draftId);
+      return "failed";
+    }
+    if (result !== "deleted") return "failed";
+    this.held.set(draftId, {
+      kind: "tombstone",
+      revision: expectedRevision + 1,
+      storeSeq: this.snapshotSeq,
+    });
+    this.sink.rememberSynced(draftId, 0, Number.POSITIVE_INFINITY, null);
+    return "deleted";
   }
 
   /** A desktop delivery belongs to the account that sent it. */
@@ -1374,8 +1428,10 @@ export class DraftMirrorSession {
   /** A save that was lost can land after the delete that followed it. */
   private deleteAgain(liveDraftIds: readonly string[]): void {
     for (const draftId of liveDraftIds) {
-      if (this.retiredDraftIds.has(draftId))
-        void this.deleteOnHostOutcome(draftId, null);
+      if (!this.retiredDraftIds.has(draftId)) continue;
+      void (this.discardedDraftIds.has(draftId)
+        ? this.discardOnHostOutcome(draftId)
+        : this.deleteOnHostOutcome(draftId, null));
     }
   }
 
@@ -1963,7 +2019,8 @@ export class DraftMirrorSession {
       }
       const refusal = this.keptInCloud() ? cloudSaveRefusal(error) : null;
       if (refusal !== null) {
-        this.acceptCloudRefusal(entry, refusal);
+        if (this.isCurrentWrite(signal))
+          await this.acceptCloudRefusal(entry, refusal, signal);
         return;
       }
       appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {
@@ -1977,20 +2034,27 @@ export class DraftMirrorSession {
     }
   }
 
-  private acceptCloudRefusal(
+  private async acceptCloudRefusal(
     entry: CollectedWrite,
     refusal: CloudSaveRefusal,
-  ): void {
+    signal: AbortSignal,
+  ): Promise<void> {
     const { draftId } = entry.write;
     if (this.writeIsRetired(draftId) || !this.sink.isDirty(draftId)) return;
     switch (refusal.kind) {
-      case "conflict":
-        if (this.waitsForOpening(entry, refusal.storedRevision)) {
+      case "conflict": {
+        // Read again: the chat or dialog may have closed since it was sent.
+        const writes = await this.sink.collectDirtyWrites(this.hostId);
+        const live = writes.find((item) => item.write.draftId === draftId);
+        if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
+          return;
+        if (this.waitsForOpening(live ?? entry, refusal.storedRevision)) {
           this.clearTimer(draftId);
           return;
         }
         this.countFrom(draftId, refusal.storedRevision);
         break;
+      }
       case "spent": {
         this.clearTimer(draftId);
         const copy = this.sink.copySpentDraft(draftId);

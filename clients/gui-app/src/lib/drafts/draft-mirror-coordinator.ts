@@ -2333,7 +2333,12 @@ function routeLandingDelete(draftId: string, press: WritePress | null): void {
   const session = sessions.get(hostId)?.session;
   if (session === undefined) return;
   const current = captureDraftMirrorApplyLifetime();
-  void session.deleteOnHostOutcome(draftId, press).then((outcome) => {
+  // Before the store drops it: only a question's cleared answers come here.
+  const removing =
+    findInterviewByDraftId(draftId) === null
+      ? session.deleteOnHostOutcome(draftId, press)
+      : session.discardOnHostOutcome(draftId);
+  void removing.then((outcome) => {
     if (!current()) return;
     settleLandingDeleteOutcome(draftId, hostId, outcome);
   });

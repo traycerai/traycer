@@ -22,6 +22,7 @@ import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft
 import {
   draftKindRigs,
   RIG_ADDRESS,
+  RIG_BLOCK_ID,
   type DraftKindRig,
 } from "@/lib/drafts/__tests__/draft-kind-rigs";
 import {
@@ -43,7 +44,10 @@ import { signallingDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useInterviewDraftStore } from "@/stores/composer/interview-draft-store";
+import {
+  discardInterviewDraft,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
@@ -55,7 +59,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 
 const COMPUTER = "host-changing-owner";
 const RIGS = draftKindRigs(COMPUTER);
-const [, COMPOSER, , NEW_CHAT] = RIGS;
+const [, COMPOSER, QUESTION, NEW_CHAT] = RIGS;
 
 /** A person's computer, which keeps and numbers its drafts itself. */
 class FakeComputer {
@@ -454,6 +458,35 @@ describe("an unsaved edit of a draft that is not open here", () => {
   );
 
   it.each([COMPOSER, NEW_CHAT])(
+    "leaves the newer text when it closes while the refused save is in flight: $name",
+    async (rig) => {
+      cloud.put(rig.document("draft-old", 1, "first"));
+      await openInCloud();
+      const answered = Promise.withResolvers<void>();
+      cloud.handlers.save = async (request) => {
+        await answered.promise;
+        return cloud.serve.save(request);
+      };
+      rig.type(COMPUTER, "older, typed here");
+      await settle();
+      expect(cloud.saves).toHaveLength(1);
+      close();
+      cloud.put(rig.document("draft-old", 4, "newer"));
+      answered.resolve();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      const stored = cloud.document("draft-old");
+      if (stored === null) throw new Error("the cloud lost the draft");
+      expect(stored.revision).toBe(4);
+      expect(rig.textOf(stored)).toBe("newer");
+      expect(rig.held()).toMatchObject({
+        text: "older, typed here",
+        unsaved: true,
+      });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
     "leaves the newer text on a person's own computer: $name",
     async (rig) => {
       computer.rows = [rig.document("draft-old", 1, "first")];
@@ -507,4 +540,91 @@ describe("an unsaved edit of a draft that is not open here", () => {
       expect(rig.held()).toMatchObject({ unsaved: false });
     },
   );
+});
+
+describe("a save the cloud answers after its session was closed", () => {
+  it.each([COMPOSER, NEW_CHAT])(
+    "makes no copy of a draft whose id is spent: $name",
+    async (rig) => {
+      cloud.put(rig.document("draft-old", 1, "first"));
+      await openInCloud();
+      const answered = Promise.withResolvers<void>();
+      cloud.handlers.save = async (request) => {
+        await answered.promise;
+        return cloud.serve.save(request);
+      };
+      rig.type(COMPUTER, "typed here");
+      await settle();
+      expect(cloud.saves).toHaveLength(1);
+      cloud.remove("draft-old");
+      releaseDraftMirrorSession(COMPUTER);
+      answered.resolve();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(rig.held()).toMatchObject({
+        draftId: "draft-old",
+        text: "typed here",
+      });
+    },
+  );
+});
+
+describe("a question's cleared answers in the cloud", () => {
+  /** Answers the question, and the cloud stores it as revision 1. */
+  async function answerAndSave() {
+    const session = await openInCloud();
+    const draftId = QUESTION.type(COMPUTER, "answered here");
+    await settle();
+    expect(cloud.document(draftId)).toMatchObject({ revision: 1 });
+    return { session, draftId };
+  }
+
+  it("keeps the answers another device saved since", async () => {
+    const { session, draftId } = await answerAndSave();
+    cloud.put(QUESTION.document(draftId, 2, "answered elsewhere"));
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await session.refresh();
+
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the newer answers were removed");
+    expect(stored.revision).toBe(2);
+    expect(QUESTION.textOf(stored)).toBe("answered elsewhere");
+    // Kept there, so it comes back here.
+    expect(QUESTION.held()).toMatchObject({
+      text: "answered elsewhere",
+      hostRevision: 2,
+    });
+  });
+
+  it("deletes them at the revision it last held when nothing is newer", async () => {
+    const { draftId } = await answerAndSave();
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    expect(cloud.document(draftId)).toBeNull();
+  });
+
+  it("sends a failed delete again at the revision it last held", async () => {
+    const { draftId } = await answerAndSave();
+    cloud.handlers.delete = () => {
+      cloud.handlers.delete = cloud.serve.delete;
+      throw draftRpcError("RPC_ERROR", "drafts.deleteForHost");
+    };
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await settle();
+    expect(cloud.document(draftId)).toMatchObject({ revision: 1 });
+    // The next listing still shows the draft, so the delete is sent again.
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([
+      { draftId, expectedRevision: 1 },
+      { draftId, expectedRevision: 1 },
+    ]);
+    expect(cloud.document(draftId)).toBeNull();
+  });
 });
