@@ -897,6 +897,16 @@ export class ChunkPacer {
     this.byteTokens -= extraBytes;
   }
 
+  /**
+   * Spends budget for a frame that goes out whatever is left. The budget may go
+   * below zero, and frames that do wait for the refill.
+   */
+  spend(frameBytes: number): void {
+    this.refill();
+    this.byteTokens -= frameBytes;
+    this.frameTokens -= 1;
+  }
+
   /** How long until a frame of `frameBytes` could pass `tryConsume`. */
   msUntilAvailable(frameBytes: number): number {
     this.refill();

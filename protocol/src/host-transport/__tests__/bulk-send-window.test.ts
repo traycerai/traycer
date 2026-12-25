@@ -137,25 +137,30 @@ describe("BulkSendWindow", () => {
     );
   });
 
-  it("does not count idle time toward the base delay's age", () => {
-    let now = 0;
-    const window = new BulkSendWindow(() => now);
-    // Two small frames every 11 s: never enough bulk to make a queue.
-    for (let cycle = 0; cycle < 10; cycle += 1) {
-      now += 11_000;
-      window.noteSent(100);
-      window.noteSent(100);
-      now += 100;
-      window.noteGranted(2);
-    }
+  // An odd frame sits ungranted through every pause: no grant covers it alone.
+  it.each([0, 1])(
+    "does not count idle time toward the base delay's age, %i frame left ungranted",
+    (leftover) => {
+      let now = 0;
+      const window = new BulkSendWindow(() => now);
+      for (let i = 0; i < leftover; i += 1) window.noteSent(100);
+      // Two small frames every 11 s: never enough bulk to make a queue.
+      for (let cycle = 0; cycle < 10; cycle += 1) {
+        now += 11_000;
+        window.noteSent(100);
+        window.noteSent(100);
+        now += 100;
+        window.noteGranted(2);
+      }
 
-    let sent = 0;
-    while (window.hasRoom()) {
-      window.noteSent(BULK_CHUNK_SIZE_BYTES);
-      sent += 1;
-    }
-    expect(sent).toBe(12);
-  });
+      let sent = 0;
+      while (window.hasRoom()) {
+        window.noteSent(BULK_CHUNK_SIZE_BYTES);
+        sent += 1;
+      }
+      expect(sent).toBe(12);
+    },
+  );
 
   it("always lets two grant batches be in flight, so frames larger than the window still complete", () => {
     const link = new VirtualLink(50, 16 * BULK_CHUNK_SIZE_BYTES);

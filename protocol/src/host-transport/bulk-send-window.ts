@@ -79,14 +79,10 @@ export class BulkSendWindow {
   }
 
   noteSent(bytes: number): void {
-    const now = this.now();
-    // The base delay ages only while bulk keeps flowing: an idle session has
-    // no queue of its own to drain, so idle time must not shrink the window.
-    if (this.inFlight.length === 0) this.baseMeasuredAt = now;
     this.inFlightBytes += bytes;
     this.inFlight.push({
       index: this.nextIndex++,
-      at: now,
+      at: this.now(),
       bytes,
       grantedBytesAtSend: this.grantedBytes,
       windowUsed: this.inFlightBytes >= this.windowBytes / 2,
@@ -104,6 +100,14 @@ export class BulkSendWindow {
     // The peer grants on receiving `newest`, so its delay is exact. An older
     // frame of the batch may have waited for the batch to fill.
     const now = this.now();
+    // The base delay ages only while bulk keeps flowing. A frame sent after
+    // the previous grant marks a pause with no queue to drain, and counting it
+    // would shrink the window of a session that was only idle. A lone ungranted
+    // frame can sit through such a pause, so an empty window does not mark it.
+    this.baseMeasuredAt += Math.max(
+      0,
+      newest.at - Math.max(this.lastGrantAt, this.baseMeasuredAt),
+    );
     if (newest.index >= this.firstSampledIndex) {
       this.sample(newest, bytes, now);
     }
