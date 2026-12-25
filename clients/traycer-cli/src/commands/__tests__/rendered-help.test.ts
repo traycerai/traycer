@@ -998,6 +998,21 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
     ],
     args: [],
   },
+  { path: "notifications", options: [], args: [] },
+  {
+    path: "notifications follow",
+    options: [
+      { flags: "--category <list>", mandatory: false },
+      { flags: "--cursor <name>", mandatory: false },
+      { flags: "--include-own-task", mandatory: false },
+      { flags: "--json", mandatory: false },
+      { flags: "--kind <list>", mandatory: false },
+      { flags: "--no-progress", mandatory: false },
+      { flags: "--quiet", mandatory: false },
+      { flags: "--unread", mandatory: false },
+    ],
+    args: [],
+  },
   { path: "agent", options: [], args: [] },
   {
     path: "agent list",
@@ -1573,6 +1588,7 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         // proof instead of contending. Machine-minted, single-use,
         // clock-bounded - never something a person types.
         "traycer host start --adoption-nonce",
+        "traycer host start --find-adoption-nonce",
         "traycer host start --launcher-retry",
         "traycer host apply --attempt-adoption",
         "traycer host ensure --attempt-adoption",

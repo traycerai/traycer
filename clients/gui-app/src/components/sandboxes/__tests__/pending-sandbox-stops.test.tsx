@@ -106,6 +106,10 @@ import {
 } from "../pending-sandbox-sends";
 
 import { StoppedSandboxSendReceiptStrip } from "../stopped-sandbox-send-receipts";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 
 describe("choosing Stop on an unclaimed send", () => {
   const FRESH = Date.now() + 60_000;
@@ -119,6 +123,7 @@ describe("choosing Stop on an unclaimed send", () => {
   });
   afterEach(() => {
     restoreLocks();
+    clearSandboxPageRequest();
   });
 
   async function chooseStop(): Promise<void> {
@@ -316,6 +321,20 @@ describe("choosing Stop on an unclaimed send", () => {
     await settleStop(answer);
   });
 
+  it("keeps the strip's card, its Stop disabled, while the Stop is in flight", async () => {
+    const answer = deferred<SandboxVerbOutcome>();
+    mocks.verbAnswer = answer.promise;
+    await chooseStop();
+    await waitFor(() => {
+      expect(mocks.stopSandbox).toHaveBeenCalledWith("stop");
+    });
+
+    expect(
+      screen.getByTestId<HTMLButtonElement>("sandbox-setup-stop").disabled,
+    ).toBe(true);
+    await settleStop(answer);
+  });
+
   it("keeps the message and Stop when a list request sent before Stop was chosen resolves at rest after it", async () => {
     const answer = deferred<SandboxVerbOutcome>();
     mocks.verbAnswer = answer.promise;
@@ -424,6 +443,12 @@ describe("choosing Stop on an unclaimed send", () => {
         .getAllByRole("button")
         .map((button) => button.textContent),
     ).toEqual(["Retry", "Details"]);
+    fireEvent.click(within(line).getByRole("button", { name: "Details" }));
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: SANDBOX_ID,
+      created: null,
+      returnTo: null,
+    });
     expect(mocks.stopSandbox).toHaveBeenCalledTimes(1);
   });
 
@@ -936,7 +961,11 @@ describe("choosing Stop on an unclaimed send", () => {
     view.rerender(
       <QueryClientProvider client={client}>
         <PendingSandboxSendsDriver />
-        <StoppedSandboxSendReceiptStrip epicId="epic-1" tabId="tab-1" />
+        <StoppedSandboxSendReceiptStrip
+          epicId="epic-1"
+          tabId="tab-1"
+          saidInTiles={[]}
+        />
       </QueryClientProvider>,
     );
 
@@ -962,7 +991,11 @@ describe("choosing Stop on an unclaimed send", () => {
     view.rerender(
       <QueryClientProvider client={client}>
         <PendingSandboxSendsDriver />
-        <StoppedSandboxSendReceiptStrip epicId="epic-1" tabId="tab-1" />
+        <StoppedSandboxSendReceiptStrip
+          epicId="epic-1"
+          tabId="tab-1"
+          saidInTiles={[]}
+        />
       </QueryClientProvider>,
     );
     const strip = await screen.findByTestId("sandbox-stopped-line");

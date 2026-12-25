@@ -214,6 +214,33 @@ describe("useSurfaceViewStore", () => {
     expect(probe.rows).toBe(8);
   });
 
+  it("drops the old store's pending catch-up when a hidden surface gets another store", () => {
+    const first = createSession();
+    first.setState({ rows: 3 });
+    const { probe, rerender, unmount } = mountView({
+      store: first,
+      visible: false,
+    });
+    patch(first, { rows: 4 });
+    expect(idleQueue.size).toBe(1);
+
+    const second = createSession();
+    second.setState({ rows: 7 });
+    rerender({ store: second, visible: false });
+    // Only the new store's.
+    expect(idleQueue.size).toBe(1);
+    runIdle();
+    expect(probe.rows).toBe(7);
+
+    patch(first, { rows: 5 });
+    expect(idleQueue.size).toBe(0);
+
+    patch(second, { rows: 8 });
+    expect(idleQueue.size).toBe(1);
+    unmount();
+    expect(idleQueue.size).toBe(0);
+  });
+
   describe("a catch-up that first mounts what the surface draws", () => {
     const NEVER = new Promise<never>(() => {});
 

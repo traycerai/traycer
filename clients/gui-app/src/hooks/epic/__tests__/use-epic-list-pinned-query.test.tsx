@@ -383,7 +383,7 @@ describe("useEpicListPinned", () => {
     await invalidateEpicListPinned(fixture.queryClient, null);
     await waitFor(() => {
       expect(listPinnedCallTiers(fixture)).toHaveLength(2);
-      expect(rendered.result.current.fetchStatus).toBe("idle");
+      expect(fixture.queryClient.isFetching()).toBe(0);
     });
 
     const address = pinnedReplicaAddress(VIEWER, POOL_TIER);

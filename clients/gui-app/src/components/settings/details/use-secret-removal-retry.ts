@@ -1,16 +1,18 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { EnvironmentSecretRemoval } from "@traycer/protocol/host/environment-schemas";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { SecretsList } from "@traycer-clients/shared/environment/configuration-secrets";
+import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import type { DetailsItemRetry } from "@/components/settings/details/details-drawer";
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
   invalidateEnvironmentReads,
+  useAwaitedEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
 import { useSecretsMayWriteNow } from "@/hooks/environment/team/use-environment-secret-access";
-import type { HostRpcRegistry } from "@/lib/host";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
+import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import { hostQueryKeys } from "@/lib/query-keys";
 import {
   settingsDetailsMutationKeys,
@@ -20,6 +22,8 @@ import { secretChangeRefusalLine } from "@/lib/sandboxes/secret-change-refusal-c
 import { removalWithFailures } from "@/components/settings/secrets/secret-removal-lines";
 import type { DetailsSubject } from "@/lib/settings-details-entry";
 import { useWriteSlot } from "@/hooks/use-write-slot";
+
+const RETRY_FAILED = "That didn't go through.";
 
 /** Pending host copies only: broker cleanup slots are not hosts. */
 function waitingHosts(
@@ -44,9 +48,7 @@ function hasKnownCleanupFailure(
   subject: DetailsSubject,
   removal: EnvironmentSecretRemoval,
 ): boolean {
-  const lists = queryClient.getQueriesData<
-    ResponseOfMethod<HostRpcRegistry, "environment.secrets.list">
-  >({
+  const lists = queryClient.getQueriesData<SecretsList>({
     queryKey: hostQueryKeys.method(
       ENVIRONMENT_CLOUD_QUERY_SCOPE,
       "environment.secrets.list",
@@ -79,12 +81,13 @@ function hasKnownCleanupFailure(
 export function useSecretRemovalRetry(): DetailsItemRetry {
   const queryClient = useQueryClient();
   const mayWriteNow = useSecretsMayWriteNow();
+  const handOver = useAwaitedEnvironmentHandOver();
   // One mutation keeps the reads and destroy in sequence, with a shared
   // pending/refusal state.
   const retry = useSecretsOperationMutation<string | null, DetailsSubject>({
     mutationKey: settingsDetailsMutationKeys.secretRemovalRetry(),
-    failedText: "That didn't go through.",
-    mutationFn: async (subject, send) => {
+    failedText: RETRY_FAILED,
+    mutationFn: async (subject, send, _sendFollowed, sendAlone) => {
       const versions = await send("environment.secrets.versions", {
         environmentId: subject.environmentId,
         secretId: subject.key,
@@ -100,18 +103,29 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
       if (current === undefined) {
         throw new Error("There is no current version to remove.");
       }
-      const answer = await send("environment.secrets.destroy", {
+      const answer = await sendAlone("environment.secrets.destroy", {
         environmentId: subject.environmentId,
         secretId: subject.key,
         versionId: current.versionId,
+      }).catch((error: unknown) => {
+        // Worded here: a failed read before it left nothing unconfirmed.
+        throw new Error(
+          failedWriteLine(
+            error,
+            SECRETS_NO_ANSWER_MESSAGE.change,
+            RETRY_FAILED,
+          ),
+        );
       });
+      const handedOver = handOver(subject.environmentId);
       if (answer.outcome === "refused") {
         throw new Error(
-          secretChangeRefusalLine("destroy", answer.code) ??
-            "That didn't go through.",
+          secretChangeRefusalLine("destroy", answer.code) ?? RETRY_FAILED,
         );
       }
       if (before.size === 0) return null;
+      // What the hosts did is read below, so they first read the removal.
+      await handedOver;
       // The destroy succeeded. A failed confirmation read must still
       // invalidate the list, without reporting that the destroy failed.
       const after = await send("environment.secrets.versions", {
@@ -138,6 +152,7 @@ export function useSecretRemovalRetry(): DetailsItemRetry {
       }
       return `Still waiting for ${waiting.size} hosts. They delete their copies the next time they're reachable.`;
     },
+    // Read again after the hand-over: this press says what the hosts did.
     onSuccess: async (message) => {
       if (message !== null) toast(message);
       await Promise.all([

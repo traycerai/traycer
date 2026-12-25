@@ -170,6 +170,25 @@ const buttonVariants = cva(
         // hover underline says it can be followed.
         "plain-link":
           "text-current underline-offset-4 hover:underline active:underline",
+        // `plain-link` in a list of names and figures, at the list's own
+        // weight. A finger has no hover to find it by, so touch keeps the
+        // underline at rest.
+        "name-link":
+          "font-normal text-current underline-offset-4 decoration-foreground/35 hover:underline focus-visible:underline active:underline pointer-coarse:underline",
+        // `name-link` for the one thing a list or card is about: a work
+        // item's title, a count that opens what it counts. Underlined at rest
+        // on every pointer.
+        underlined:
+          "font-normal text-current underline decoration-foreground/35 underline-offset-4 hover:decoration-current",
+        // A word of a heading that changes what is under it (a chart's "Cost
+        // per day by harness"): the heading's own weight, underlined at rest.
+        "title-word":
+          "text-current underline decoration-foreground/35 underline-offset-4 hover:decoration-current aria-expanded:decoration-current",
+        // The `warning` status pill as a control: a count that needs someone
+        // and opens what it counts. Quiet neighbours are what make it stand
+        // out, so nothing else on its surface takes a fill.
+        warning:
+          "border-warning/30 bg-warning/10 text-warning-foreground hover:bg-warning/20 active:press-scrim",
       },
       size: {
         default: DEFAULT_BUTTON_SIZE,
@@ -183,6 +202,9 @@ const buttonVariants = cva(
         // A filter chip in a short row of them, at body weight: one choice of
         // a toggle group over the list beneath it.
         pill: "h-6 gap-1 rounded-full px-2.5 text-ui-xs font-normal",
+        // `pill` for a finger: one chip of a row that scrolls sideways, cut
+        // short rather than filling the screen with one long name.
+        chip: "h-8.5 max-w-60 gap-1.5 rounded-full px-3 text-ui-sm font-normal",
         // An icon that opens into words beside it (the chat's view eye):
         // round at rest, a pill while the words show. No gap, because the
         // words' own margin opens the space and animates with them.
@@ -208,6 +230,8 @@ const buttonVariants = cva(
         // at the tile's edge instead of running past it.
         "inline-xs-wrap":
           "h-auto min-w-0 max-w-full shrink gap-1 p-0 text-left text-ui-xs font-normal whitespace-normal [&_svg:not([class*='size-'])]:size-3",
+        // `inline` for a card's headline number, which opens what it counts.
+        "inline-figure": "h-auto p-0 text-title-lg font-semibold tabular-nums",
         icon: "size-8",
         "icon-xs":
           "size-6 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",

@@ -32,6 +32,7 @@ import {
 } from "vitest";
 import { useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
@@ -91,10 +92,7 @@ import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
-import type {
-  ChatServingKey,
-  ChatServingVerdict,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   poolEntry,
   remoteEntry,
@@ -164,6 +162,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import type { TabStripProps } from "@/components/epic-canvas/canvas/tab-strip";
 import type { TabRef } from "@/stores/tabs/types";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -175,6 +174,23 @@ import {
   isChatRemoteDeleted,
   resetChatRemoteDeletionRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
+import {
+  ArtifactIndexDisplaySessionContext,
+  ArtifactIndexSessionContext,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
   getTileSurfaceMembership,
@@ -187,6 +203,7 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
 import {
+  EpicSessionPresentationContext,
   EpicSessionContext,
   __getOpenEpicRegistryForTests,
   handleHostIds,
@@ -195,12 +212,14 @@ import {
   chatProjection,
   coolAllEpics,
   warmEpic,
+  warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { markRenameInFlight } from "@/stores/epics/open-epic/rename-in-flight";
 import { readyHost } from "@/lib/chats/__tests__/mounted-surface-fixtures";
 import {
@@ -285,8 +304,10 @@ interface TestState {
    * and desync the static `useEpicCanvasStore` import this file seeds).
    */
   stableTileSurfaceHostEnabled: boolean;
-  permissionRole: "owner" | "viewer";
+  permissionRole: "owner" | "viewer" | null;
   touchedTabOwners: Set<string> | null;
+  /** Every draw of a pane's tab strip, for whatever reason it was drawn. */
+  stripDraws: number;
   readonly chatRenameRequests: Array<{
     readonly epicId: string;
     readonly chatId: string;
@@ -374,6 +395,7 @@ const testState = vi.hoisted((): TestState => ({
   stableTileSurfaceHostEnabled: false,
   permissionRole: "owner",
   touchedTabOwners: null,
+  stripDraws: 0,
   chatRenameRequests: [],
   captureChatRename: false,
   unreachableHostIds: new Set(),
@@ -442,6 +464,23 @@ vi.mock("@dnd-kit/core", () => ({
   }),
   useDroppable: () => ({ setNodeRef: () => undefined }),
 }));
+
+vi.mock("@/components/epic-canvas/canvas/tab-strip", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/components/epic-canvas/canvas/tab-strip")
+    >();
+  // Called and not handed on as an element: its hooks are then this
+  // component's own, and what draws the strip from inside counts too.
+  const drawStrip = actual.TabStrip;
+  return {
+    ...actual,
+    TabStrip: (props: TabStripProps) => {
+      testState.stripDraws += 1;
+      return drawStrip(props);
+    },
+  };
+});
 
 vi.mock("@/components/epic-canvas/canvas/pane-opener", () => ({
   PaneOpener: () => null,
@@ -618,6 +657,20 @@ vi.mock(
   }),
 );
 
+const taskSelection = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    get TASK_STATE_SELECTION_SUPPORTED() {
+      return taskSelection.enabled;
+    },
+  }),
+);
+
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
   return {
@@ -693,6 +746,7 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
     useChatTileSessionBinding: () => ({
       binding: null,
       retryOwnerProbe: null,
+      reopenRefusedHost: null,
     }),
     // What the tile's own binding recorded (the registry's suite proves the
     // binding records it) stands in for the record where a test names one;
@@ -907,7 +961,10 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
     await import("@/components/epic-tabs/pane-visibility-context");
   const { PublishedChatTile } =
     await import("@/components/epic-canvas/renderers/published-chat-tile");
-  function MockTile(props: { readonly id: string }) {
+  function MockTile(props: {
+    readonly id: string;
+    readonly isActive: boolean;
+  }) {
     const closeAutoFocusGuard = usePaneCloseAutoFocusGuard(undefined);
     React.useEffect(() => {
       testState.mounts.set(props.id, (testState.mounts.get(props.id) ?? 0) + 1);
@@ -922,7 +979,7 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
     }, [closeAutoFocusGuard, props.id]);
 
     return (
-      <div data-testid={`tile-${props.id}`}>
+      <div data-testid={`tile-${props.id}`} data-active={props.isActive}>
         <button
           type="button"
           {...paneActivationDeferProps}
@@ -976,7 +1033,7 @@ vi.mock("@/components/epic-canvas/renderers/epic-node-tile", async () => {
         </TabHostContext>
       );
     }
-    return <MockTile id={props.node.id} />;
+    return <MockTile id={props.node.id} isActive={props.isActive} />;
   }
 
   return { EpicNodeTile: MockEpicNodeTile };
@@ -1687,6 +1744,57 @@ describe("<TabGroupView />", () => {
     useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
   });
 
+  it("leaves an opening chat's body in reach while the task's session is establishing", () => {
+    const opening: EpicCanvasTileRef = {
+      type: "chat-opening",
+      id: "opening-1",
+      instanceId: "inst-opening-1",
+      name: "New chat",
+      hostId: UNKNOWN_HOST_PLACEHOLDER,
+    };
+    seedCanvas([opening], opening.instanceId);
+
+    render(
+      <EpicSessionPresentationContext
+        value={{
+          kind: "establishing",
+          targetHostId: null,
+          originalHostId: null,
+          retry: () => undefined,
+          openOnOriginalHost: () => undefined,
+        }}
+      >
+        {groupView([opening], opening.instanceId, true)}
+      </EpicSessionPresentationContext>,
+    );
+
+    expect(
+      screen.getByTestId(`tile-${opening.id}`).closest("[inert]"),
+    ).toBeNull();
+  });
+
+  it.each<[string, EpicCanvasTileRef, string]>([
+    [
+      "an opening chat's body is active",
+      {
+        type: "chat-opening",
+        id: "opening-1",
+        instanceId: "inst-opening-1",
+        name: "New chat",
+        hostId: UNKNOWN_HOST_PLACEHOLDER,
+      },
+      "true",
+    ],
+    ["a chat's body is not active", CHAT, "false"],
+  ])("with no role yet, %s", (_name, tile, active) => {
+    testState.permissionRole = null;
+    seedCanvas([tile], tile.instanceId);
+
+    render(groupView([tile], tile.instanceId, true));
+
+    expect(screen.getByTestId(`tile-${tile.id}`).dataset.active).toBe(active);
+  });
+
   it("keeps the real 22-chat pane strip current while selection changes only its two tab owners", () => {
     const tabs = Array.from({ length: 22 }, (_, index): EpicCanvasTileRef => ({
       ...CHAT,
@@ -2374,6 +2482,44 @@ describe("<TabGroupView />", () => {
     expect(testState.unmounts.get("spec-1")).toBe(1);
     expect(testState.unmounts.get("spec-2")).toBeUndefined();
     expect(testState.unmounts.get("terminal-1")).toBeUndefined();
+  });
+
+  it("hides and shows a pane without drawing its tab strip or losing a kept body", () => {
+    const tabs = [TERMINAL, CHAT, specTab(1), specTab(2)];
+    seedCanvas(tabs, "inst-spec-2");
+    const group = (
+      <TabGroupView
+        epicId="epic-1"
+        tabId={VIEW_TAB_ID}
+        pane={{
+          ...pane(tabs, "inst-spec-2"),
+          activationHistory: ["inst-spec-2", CHAT.instanceId],
+        }}
+      />
+    );
+    const shown = (paneVisible: boolean): ReactNode => (
+      <QueryClientProvider client={routingMenuQueryClient}>
+        <TooltipProvider>
+          <PaneVisibilityContext.Provider value={paneVisible}>
+            {group}
+          </PaneVisibilityContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(shown(true));
+    const kept = [TERMINAL.id, CHAT.id, "spec-2"];
+    for (const id of kept) expect(testState.mounts.get(id)).toBe(1);
+    const stripDraws = testState.stripDraws;
+    expect(stripDraws).toBeGreaterThan(0);
+
+    rerender(shown(false));
+    rerender(shown(true));
+
+    expect(testState.stripDraws).toBe(stripDraws);
+    for (const id of kept) {
+      expect(testState.mounts.get(id)).toBe(1);
+      expect(testState.unmounts.get(id)).toBeUndefined();
+    }
   });
 
   // A body that unmounts under a floating video leaves the detached video
@@ -4532,6 +4678,56 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     ).toBeNull();
   });
 
+  it("reads the copy of a chat its host does not have from that host, and from Traycer cloud once the host is away", async () => {
+    testState.poolConfigured = true;
+    onTestFinished(() => {
+      testState.poolConfigured = false;
+    });
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: CHAT.hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      readyComputers: [CHAT.hostId],
+    });
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.sessionHostId = CHAT.hostId;
+    testState.cloudKnownChatIds.add(CHAT.id);
+    testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
+    seedCanvas([CHAT], CHAT.instanceId);
+    const { container, rerender } = render(
+      groupView([CHAT], CHAT.instanceId, true),
+    );
+    const copy = () =>
+      container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`);
+    const line = () =>
+      container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`);
+
+    await waitFor(() => expect(copy()).not.toBeNull());
+    expect(testState.renderedTileRefs.get(PUBLISHED_COPY_TILE_ID)?.hostId).toBe(
+      CHAT.hostId,
+    );
+    expect(line()?.getAttribute("data-reason")).toBe("chat-not-on-this-host");
+
+    act(() => {
+      authority.goCold(CHAT.hostId);
+    });
+    testState.unreachableHostIds.add(CHAT.hostId);
+    rerender(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() =>
+      expect(
+        testState.renderedTileRefs.get(PUBLISHED_COPY_TILE_ID)?.hostId,
+      ).toBe(POOL_HOST_ID),
+    );
+    expect(copy()).not.toBeNull();
+    expect(line()).toBeNull();
+  });
+
   it("renders the deleted body once both authoritative lists answer without the same-host chat", async () => {
     // Neither reap-exempted (not cloud-known) nor live (no local record) -
     // this is what a stale persisted tab reduces to once nothing anywhere
@@ -5604,11 +5800,8 @@ function closedWith(
   };
 }
 
-// A team sandbox's chat is served by its own host while it is live and by the
-// pool otherwise (`chatServingHostId`), so the canvas fallback has to judge
-// the PEER the witness names rather than the tab's bound host. The witness is
-// the one stub: the hooks, the routing decision and the substitution all run
-// for real.
+// The witness is a stub, and `testState.ownerPoolState` states the chat's host.
+// The hooks, the routing decision and the substitution all run for real.
 class FakeServingWitness implements RetainingChatServingWitness {
   private serving: ChatServing | null = null;
   private readonly listeners = new Set<() => void>();
@@ -5616,14 +5809,6 @@ class FakeServingWitness implements RetainingChatServingWitness {
   set(serving: ChatServing | null): void {
     this.serving = serving;
     for (const listener of this.listeners) listener();
-  }
-
-  verdictFor(chat: ChatServingKey): ChatServingVerdict {
-    if (this.serving === null) return "unknown";
-    return this.serving.state === "live" &&
-      this.serving.ownerHostId === chat.hostId
-      ? "live"
-      : "at-rest";
   }
 
   servingFor(_chat: ChatServingKey): ChatServing | null {
@@ -5642,13 +5827,9 @@ class FakeServingWitness implements RetainingChatServingWitness {
   }
 
   reopen(_chat: ChatServingKey): void {}
-
-  endedUnservedFor(_chat: ChatServingKey): boolean {
-    return false;
-  }
 }
 
-describe("<TabGroupView /> published-copy fallback follows the chat's serving witness", () => {
+describe("<TabGroupView /> published-copy fallback follows where the chat is read", () => {
   const PUBLISHED_COPY_TILE_ID = "published-chat:epic-1:user-1:chat-1";
   let witness: FakeServingWitness;
 
@@ -5658,6 +5839,22 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         {groupView([CHAT], CHAT.instanceId, true)}
       </ChatServingWitnessContext.Provider>
     );
+  }
+
+  function signInAsClickedOwner(): void {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "clicked-owner",
+        userName: "Clicked owner",
+        email: "clicked-owner@example.test",
+      },
+      contextMetadata: {
+        userId: "clicked-owner",
+        username: "Clicked owner",
+      },
+    });
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
   }
 
   beforeEach(() => {
@@ -6107,48 +6304,52 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     },
   );
 
-  it("keeps the live surface for a sleeping sandbox whose chat the pool serves", async () => {
-    witness.set({
-      ownerHostId: CHAT.hostId,
-      state: "at-rest",
-      catchingUp: null,
-    });
-    testState.unreachableHostIds.add(CHAT.hostId);
-    seedCanvas([CHAT], CHAT.instanceId);
-    const { container } = render(witnessedGroupView());
+  it.each([
+    ["a tab with its owner on record, which reads the copy itself", "user-1"],
+    ["a tab with no owner on record, which stays on its host", undefined],
+  ])(
+    "keeps the tile mounted while the chat's host is away: %s",
+    async (_name, ownerUserId) => {
+      const tab: EpicCanvasTileRef = {
+        ...CHAT,
+        ...(ownerUserId === undefined ? {} : { ownerUserId }),
+      };
+      testState.ownerPoolState = "offline";
+      testState.unreachableHostIds.add(CHAT.hostId);
+      seedCanvas([tab], tab.instanceId);
+      const { container } = render(
+        <ChatServingWitnessContext.Provider value={witness}>
+          {groupView([tab], tab.instanceId, true)}
+        </ChatServingWitnessContext.Provider>,
+      );
 
-    await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
-    });
-    expect(
-      container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
-    ).toBeNull();
-    expect(
-      container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
-    ).toBeNull();
-  });
-
-  it("substitutes the copy for a sandbox that is unreachable while it still holds the chat live", async () => {
-    witness.set({ ownerHostId: CHAT.hostId, state: "live", catchingUp: null });
-    testState.unreachableHostIds.add(CHAT.hostId);
-    seedCanvas([CHAT], CHAT.instanceId);
-    const { container } = render(witnessedGroupView());
-
-    await waitFor(() => {
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+        ).not.toBeNull();
+      });
       expect(
         container.querySelector(
           `[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`,
         ),
-      ).not.toBeNull();
-    });
-    expect(
-      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-    ).toBeNull();
-  });
+      ).toBeNull();
+      expect(
+        container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
+      ).toBeNull();
+    },
+  );
 
-  it("keeps the legacy pool copy after the serving witness changes without an owner snapshot", async () => {
+  it("keeps the pool's copy after the chat's host comes back, until the owner's stream has a snapshot", async () => {
+    const taggedChat: EpicCanvasTileRef = {
+      ...CHAT,
+      ownerUserId: "clicked-owner",
+    };
+    const taggedView = () => (
+      <ChatServingWitnessContext.Provider value={witness}>
+        {groupView([taggedChat], taggedChat.instanceId, true)}
+      </ChatServingWitnessContext.Provider>
+    );
+    testState.ownerPoolState = "offline";
     witness.set({
       ownerHostId: CHAT.hostId,
       state: "catching-up",
@@ -6169,7 +6370,10 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     });
     const clickedOwnerCopyTileId = "published-chat:epic-1:clicked-owner:chat-1";
     testState.useActualChatSessionRegistry = true;
-    const poolSession = createIndexUnavailableChatHandle(null, null);
+    const poolSession = createIndexUnavailableChatHandle(
+      taggedChat.instanceId,
+      "clicked-owner",
+    );
     const indexUnavailableReason: Parameters<
       ChatStreamCallbacks["onConnectionStatus"]
     >[1] = {
@@ -6189,8 +6393,8 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       null,
     );
     expect(poolSession.handle.store.getState().poolCopyRefusal).not.toBeNull();
-    seedCanvas([CHAT], CHAT.instanceId);
-    const { container } = render(witnessedGroupView());
+    seedCanvas([taggedChat], taggedChat.instanceId);
+    const { container, rerender } = render(taggedView());
 
     await waitFor(() => {
       expect(
@@ -6209,7 +6413,6 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
     ).toBeNull();
 
-    // A serving-witness change is not a snapshot from the current owner.
     act(() => {
       witness.set({
         ownerHostId: CHAT.hostId,
@@ -6217,6 +6420,8 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         catchingUp: null,
       });
     });
+    testState.ownerPoolState = "ready";
+    rerender(taggedView());
 
     await waitFor(() => {
       expect(
@@ -6233,9 +6438,23 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     ).toBeNull();
   });
 
-  it("does not substitute for an index-unavailable terminate when no witness applies (a chat its own host serves)", async () => {
-    testState.directoryEntries.clear();
-    testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_INDEX_UNAVAILABLE");
+  it("never reads the pool for a tab with no owner on record, though its host is away and a refused pool session is held", async () => {
+    signInAsClickedOwner();
+    testState.projectedOwnerUserId = "clicked-owner";
+    testState.useActualChatSessionRegistry = true;
+    testState.ownerPoolState = "offline";
+    const poolSession = createIndexUnavailableChatHandle(null, null);
+    poolSession.callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: closedWith("CHAT_INDEX_UNAVAILABLE", null),
+      },
+      null,
+      null,
+    );
+    expect(poolSession.handle.store.getState().poolCopyRefusal).not.toBeNull();
     seedCanvas([CHAT], CHAT.instanceId);
     const { container } = render(witnessedGroupView());
 
@@ -6245,11 +6464,105 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       ).not.toBeNull();
     });
     expect(
-      container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
-    ).toBeNull();
+      container.querySelectorAll('[data-testid^="tile-published-chat:"]'),
+    ).toHaveLength(0);
   });
 
-  it("uses the selected environment owner for a resting sandbox pool refusal", async () => {
+  it("reads the pool's copy once a running host dropped the chat, and gives the tile back once the chat is open on that host again", async () => {
+    const taggedChat: EpicCanvasTileRef = {
+      ...CHAT,
+      ownerUserId: "clicked-owner",
+    };
+    const copyId = "published-chat:epic-1:clicked-owner:chat-1";
+    signInAsClickedOwner();
+    testState.projectedOwnerUserId = "clicked-owner";
+    testState.useActualChatSessionRegistry = true;
+    testState.ownerPoolState = "ready";
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: CHAT.hostId,
+          kind: "remote",
+          teamOwned: true,
+          route: "relay",
+        },
+      ],
+      readyComputers: [CHAT.hostId],
+    });
+    warmEpicAtHost(
+      "epic-1",
+      [
+        chatProjection(CHAT.id, {
+          hostId: CHAT.hostId,
+          userId: "clicked-owner",
+        }),
+      ],
+      CHAT.hostId,
+    );
+    onTestFinished(coolAllEpics);
+    const task = warmEpicHandle();
+    handleHostIds.set(task, CHAT.hostId);
+    const pool = createIndexUnavailableChatHandle(
+      taggedChat.instanceId,
+      "clicked-owner",
+    );
+    pool.callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: closedWith("CHAT_INDEX_UNAVAILABLE", null),
+      },
+      null,
+      null,
+    );
+    const openOnHost = () => {
+      const owner = createChatHandle({
+        instanceId: null,
+        servingHostId: CHAT.hostId,
+        scopeKey: "clicked-owner:owner-chat",
+        expectedOwnerUserId: null,
+      });
+      owner.callbacks.onConnectionStatus("open", null, null, null);
+      owner.callbacks.onWindowedSnapshot(clickedOwnerPoolSnapshot());
+      return owner;
+    };
+    const owner = openOnHost();
+    seedCanvas([taggedChat], taggedChat.instanceId);
+    const { container } = render(
+      <EpicSessionContext.Provider value={task}>
+        <ChatServingWitnessContext.Provider value={witness}>
+          {groupView([taggedChat], taggedChat.instanceId, true)}
+        </ChatServingWitnessContext.Provider>
+      </EpicSessionContext.Provider>,
+    );
+    const shown = (id: string) =>
+      container.querySelector(`[data-testid="tile-${id}"]`) !== null;
+    await waitFor(() => expect(shown(CHAT.id)).toBe(true));
+
+    const registry = __getChatSessionRegistryForTests();
+    act(() => {
+      registry.releaseHandle("epic-1", CHAT.id, CHAT.hostId, owner.handle);
+      registry.evictOldestEligibleForByteBudget();
+    });
+    expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBeNull();
+    expect(shown(CHAT.id)).toBe(true);
+    expect(shown(copyId)).toBe(false);
+
+    act(() => {
+      task.store.setState({ evictedChatIds: new Set([CHAT.id]) });
+    });
+    await waitFor(() => expect(shown(copyId)).toBe(true));
+    expect(shown(CHAT.id)).toBe(false);
+
+    act(() => {
+      openOnHost();
+    });
+    await waitFor(() => expect(shown(CHAT.id)).toBe(true));
+    expect(shown(copyId)).toBe(false);
+  });
+
+  it("uses the selected environment owner for a pool refusal while the sandbox is away", async () => {
     const selected: EpicCanvasTileRef = { ...CHAT, ownerUserId: "env_team" };
     useAuthStore.setState({
       status: "signed-in",
@@ -6266,11 +6579,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       CHAT.hostId,
       remoteEntry(CHAT.hostId, sandboxFacts("team-1")),
     );
-    witness.set({
-      ownerHostId: CHAT.hostId,
-      state: "at-rest",
-      catchingUp: null,
-    });
+    testState.ownerPoolState = "offline";
     const session = createIndexUnavailableChatHandle(
       selected.instanceId,
       "env_team",
@@ -6316,11 +6625,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     });
     testState.useActualChatSessionRegistry = true;
     testState.projectedOwnerUserId = "env_team";
-    witness.set({
-      ownerHostId: CHAT.hostId,
-      state: "at-rest",
-      catchingUp: null,
-    });
+    testState.ownerPoolState = "offline";
     const session = createIndexUnavailableChatHandle(
       selected.instanceId,
       "env_team",
@@ -7432,5 +7737,355 @@ describe("<TabGroupView /> split pane tools and Close group", () => {
       secondTab.id,
     );
     expect(after.tilesByInstanceId[firstTab.instanceId]).toBeUndefined();
+  });
+});
+
+describe("<TabGroupView /> reading an artifact tab through the index lane", () => {
+  const sessions: ArtifactIndexSession[] = [];
+
+  function laneSession(lane: FakeEpicIndexLane): ArtifactIndexSession {
+    const session = indexSessionOnLane("epic-1", lane);
+    sessions.push(session);
+    return session;
+  }
+
+  function laneGroupView(session: ArtifactIndexSession): ReactNode {
+    return (
+      <ArtifactIndexSessionContext.Provider value={session}>
+        {groupView([SPEC], SPEC.instanceId, true)}
+      </ArtifactIndexSessionContext.Provider>
+    );
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    testState.missingArtifactIds.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    for (const session of sessions.splice(0)) session.dispose();
+    testState.missingArtifactIds.clear();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it("draws the tile for a live pin, and says deleted when the pin turns deleted though the projection still holds the artifact", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.upsert([entryOf(SPEC.id, {})]);
+    seedCanvas([SPEC], SPEC.instanceId);
+    const { container } = render(laneGroupView(laneSession(lane)));
+    await waitFor(() =>
+      expect(
+        container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+      ).not.toBeNull(),
+    );
+
+    act(() => lane.remove([markerOf(SPEC.id)]));
+
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).not.toBeNull(),
+    );
+    expect(screen.getByText("This node was deleted.")).toBeTruthy();
+    expect(
+      container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+    ).toBeNull();
+  });
+
+  it("says the artifact no longer exists for an id the computer does not know, though the projection holds it", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    seedCanvas([SPEC], SPEC.instanceId);
+    const { container } = render(laneGroupView(laneSession(lane)));
+
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-testid="missing-node-body"]'),
+      ).not.toBeNull(),
+    );
+    expect(screen.getByText("This artifact no longer exists.")).toBeTruthy();
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+  });
+
+  it("draws the tile while the pin has no answer, though the projection lacks the artifact", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.upsert([entryOf(SPEC.id, {})]);
+    testState.missingArtifactIds.add(SPEC.id);
+    seedCanvas([SPEC], SPEC.instanceId);
+    const session = laneSession(lane);
+    const { container } = render(laneGroupView(session));
+    // Before the lane answers, nothing is said about the artifact.
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="missing-node-body"]'),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(
+        container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+      ).not.toBeNull(),
+    );
+  });
+
+  it.each(["live", "deleted"] as const)(
+    "waits for confirmed paged records before showing a %s artifact",
+    async (indexAnswer) => {
+      taskSelection.enabled = true;
+      const task = openStoreForTest({
+        epicId: "epic-1",
+        userId: "user-1",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      onTestFinished(() => {
+        taskSelection.enabled = false;
+        task.dispose();
+      });
+      task.store.setState({
+        snapshotLoaded: true,
+        artifactRecordMode: {
+          pair: "state2Index1",
+          authorityEpoch: "epoch-1",
+          replicaGeneration: 1,
+          cycle: 1,
+        },
+      });
+      testState.missingArtifactIds.add(SPEC.id);
+      seedCanvas([SPEC], SPEC.instanceId);
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.setIndexConfirmed(false);
+      const session = laneSession(lane);
+      const tree = (
+        confirmed: ArtifactIndexSession | null,
+        retained: ArtifactIndexSession | null,
+      ) => (
+        <EpicSessionContext.Provider value={task}>
+          <ArtifactIndexSessionContext.Provider value={confirmed}>
+            <ArtifactIndexDisplaySessionContext.Provider value={retained}>
+              {groupView([SPEC], SPEC.instanceId, true)}
+            </ArtifactIndexDisplaySessionContext.Provider>
+          </ArtifactIndexSessionContext.Provider>
+        </EpicSessionContext.Provider>
+      );
+      const { rerender } = render(tree(null, null));
+
+      expect(screen.getByRole("status").textContent).toBe("Loading…");
+      expect(screen.queryByTestId("deleted-node-body")).toBeNull();
+      expect(screen.queryByTestId(`tile-${SPEC.id}`)).toBeNull();
+
+      act(() => {
+        if (indexAnswer === "live") lane.upsert([entryOf(SPEC.id, {})]);
+        else lane.remove([markerOf(SPEC.id)]);
+        lane.setIndexConfirmed(true);
+      });
+      rerender(tree(session, session));
+
+      const testId =
+        indexAnswer === "live" ? `tile-${SPEC.id}` : "deleted-node-body";
+      const settled = await screen.findByTestId(testId);
+      expect(screen.queryByText("Loading…")).toBeNull();
+      if (indexAnswer === "live") {
+        act(() => {
+          session.setTaskSelectionHeld(true);
+          task.store.setState({ artifactRecordMode: null });
+        });
+        rerender(tree(null, session));
+        expect(screen.getByTestId(testId)).toBe(settled);
+        expect(screen.queryByTestId("deleted-node-body")).toBeNull();
+      }
+    },
+  );
+
+  it("keeps an open document mounted when the task changes from whole-list to paged records", () => {
+    taskSelection.enabled = true;
+    const task = openStoreForTest({
+      epicId: "epic-1",
+      userId: "user-1",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => {
+      taskSelection.enabled = false;
+      task.dispose();
+    });
+    const mode = {
+      pair: "state1" as const,
+      authorityEpoch: "old-epoch",
+      replicaGeneration: 1,
+      cycle: 1,
+    };
+    task.store.setState({ snapshotLoaded: true, artifactRecordMode: mode });
+    seedCanvas([SPEC], SPEC.instanceId);
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.upsert([entryOf(SPEC.id, {})]);
+    const session = laneSession(lane);
+    const tree = (index: ArtifactIndexSession | null) => (
+      <EpicSessionContext.Provider value={task}>
+        <ArtifactIndexSessionContext.Provider value={index}>
+          {groupView([SPEC], SPEC.instanceId, true)}
+        </ArtifactIndexSessionContext.Provider>
+      </EpicSessionContext.Provider>
+    );
+    const { rerender } = render(tree(null));
+    const testId = `tile-${SPEC.id}`;
+    const mounted = screen.getByTestId(testId);
+
+    act(() => {
+      testState.missingArtifactIds.add(SPEC.id);
+      task.store.setState({
+        artifactRecordMode: {
+          ...mode,
+          pair: "state2Index1",
+          authorityEpoch: "epoch-1",
+          cycle: 2,
+        },
+      });
+    });
+    rerender(tree(null));
+    expect(screen.getByTestId(testId)).toBe(mounted);
+
+    rerender(tree(session));
+    act(() => session.flush());
+    expect(session.pinAnswerConfirmed(SPEC.id)).toBe(true);
+    expect(screen.getByTestId(testId)).toBe(mounted);
+  });
+
+  it("says deleted by the projection where the task has no index session", async () => {
+    testState.missingArtifactIds.add(SPEC.id);
+    seedCanvas([SPEC], SPEC.instanceId);
+
+    const { container } = render(groupView([SPEC], SPEC.instanceId, true));
+
+    await waitFor(() =>
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).not.toBeNull(),
+    );
+    expect(
+      container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+    ).toBeNull();
+  });
+
+  it("closes the tab from the deleted body", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.remove([markerOf(SPEC.id)]);
+    seedCanvas([SPEC], SPEC.instanceId);
+    render(laneGroupView(laneSession(lane)));
+
+    fireEvent.click(await screen.findByTestId("deleted-node-close"));
+
+    const after = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+    expect(after?.tilesByInstanceId[SPEC.instanceId]).toBeUndefined();
+  });
+
+  it("keeps the tile where this device deleted the artifact", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.remove([markerOf(SPEC.id)]);
+    seedCanvas([SPEC], SPEC.instanceId);
+    act(() => useEpicCanvasStore.getState().markArtifactSelfDeleted(SPEC.id));
+    const { container } = render(laneGroupView(laneSession(lane)));
+
+    await waitFor(() =>
+      expect(
+        container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+      ).not.toBeNull(),
+    );
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+  });
+  describe("a body held for the current user", () => {
+    const HELD_USER = "user-1";
+    const opened: OpenedStoreForTest[] = [];
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      for (const store of opened.splice(0)) store.dispose();
+    });
+
+    /** The task's session, opened for `HELD_USER`, which holds SPEC's body from another session. */
+    function heldBodyTask(): OpenedStoreForTest {
+      const task = openStoreForTest({
+        epicId: "epic-1",
+        userId: HELD_USER,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      opened.push(task);
+      vi.spyOn(
+        __getOpenEpicRegistryForTests(),
+        "heldArtifactBodies",
+      ).mockReturnValue([
+        {
+          artifactId: SPEC.id,
+          source: task,
+          sourceRecord: null,
+          binding: undefined,
+          ownsBinding: () => true,
+          release: () => undefined,
+        },
+      ]);
+      return task;
+    }
+
+    const projections: ReadonlyArray<
+      readonly [string, (task: OpenedStoreForTest) => void]
+    > = [
+      ["lists the artifact live", () => undefined],
+      [
+        "holds a tombstone for it",
+        (task) => {
+          testState.missingArtifactIds.add(SPEC.id);
+          act(() =>
+            task.store.setState({
+              deletedArtifacts: {
+                byId: {
+                  [SPEC.id]: {
+                    id: SPEC.id,
+                    kind: "spec",
+                    title: "Doc",
+                    deletedAt: "2026-12-04T00:00:00.000Z",
+                    status: null,
+                  },
+                },
+                allIds: [SPEC.id],
+              },
+            }),
+          );
+        },
+      ],
+    ];
+
+    it.each(projections)(
+      "keeps the tile when the computer does not know the artifact, whatever the projection %s",
+      async (_name, project) => {
+        const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+        const task = heldBodyTask();
+        project(task);
+        seedCanvas([SPEC], SPEC.instanceId);
+        const session = laneSession(lane);
+
+        const { container } = render(
+          <EpicSessionContext.Provider value={task}>
+            {laneGroupView(session)}
+          </EpicSessionContext.Provider>,
+        );
+
+        await waitFor(() =>
+          expect(
+            indexPinOf(session.store.getState(), SPEC.id)?.answer,
+          ).toBeTruthy(),
+        );
+        expect(
+          container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+        ).not.toBeNull();
+        expect(
+          container.querySelector('[data-testid="missing-node-body"]'),
+        ).toBeNull();
+      },
+    );
   });
 });

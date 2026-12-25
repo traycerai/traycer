@@ -260,6 +260,8 @@ function inputFor(
     dispatchUi: vi.fn(),
     activeInlineEdit,
     canModifyMessages: true,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,

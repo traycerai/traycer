@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { settingsDetailsQueryKeys } from "@/lib/query-keys/settings-details-query-keys";
 
 const harness = vi.hoisted(() => ({
   environmentState: "ready" as
@@ -18,7 +19,10 @@ const harness = vi.hoisted(() => ({
     readonly revoked: boolean;
     readonly state: "active" | "removed";
     readonly kind: string;
+    readonly computerRelease: string | undefined;
   }>,
+  /** The environment whose secrets reach its computers. */
+  reachIn: null as string | null,
   servicesState: "loading" as "loading" | "error" | "denied" | "ok",
   serverState: "loading" as "loading" | "error" | "ok",
   refetchServices: vi.fn(),
@@ -85,6 +89,10 @@ vi.mock("@/hooks/environment/use-environment-secrets-calls", () => ({
     isError: harness.secretsState === "error",
   }),
 }));
+vi.mock("@/hooks/environment/team/use-environment-secret-access", () => ({
+  useEnvironmentSecretsReachComputers: (environmentId: string | null) =>
+    environmentId !== null && environmentId === harness.reachIn,
+}));
 vi.mock("@/hooks/environment/use-connector-services", () => ({
   useConnectorServices: () => ({
     data: harness.servicesState === "ok" ? { connectors: [] } : undefined,
@@ -128,6 +136,7 @@ beforeEach(() => {
   harness.ownership = "not-team";
   harness.secretsState = "loading";
   harness.secretRows = [];
+  harness.reachIn = null;
   harness.servicesState = "loading";
   harness.serverState = "loading";
   harness.refetchServices.mockReset();
@@ -179,6 +188,7 @@ describe("useTaskMoveDestinationSetup", () => {
         revoked: false,
         state: "active",
         kind: "user",
+        computerRelease: undefined,
       },
       {
         name: "HARNESS_TOKEN",
@@ -186,6 +196,7 @@ describe("useTaskMoveDestinationSetup", () => {
         revoked: false,
         state: "active",
         kind: "harness",
+        computerRelease: undefined,
       },
       {
         name: "MCP_TOKEN",
@@ -193,6 +204,7 @@ describe("useTaskMoveDestinationSetup", () => {
         revoked: false,
         state: "active",
         kind: "mcp_credential",
+        computerRelease: undefined,
       },
       {
         name: "REMOVED",
@@ -200,12 +212,80 @@ describe("useTaskMoveDestinationSetup", () => {
         revoked: false,
         state: "removed",
         kind: "user",
+        computerRelease: undefined,
       },
     ];
     expect(readSetup(true, "team").result.current.secrets).toEqual({
       status: "ok",
       names: new Set(["VISIBLE", "VARIABLE"]),
+      computerNames: new Set(),
     });
+  });
+
+  it("names the secrets the destination's computers get, by the list's own word on each", () => {
+    harness.secretsState = "ok";
+    const rows = [
+      ["RELEASED", "released"],
+      ["IN_PARTS", "login_in_parts"],
+      ["AWS", "not_a_variable"],
+      ["PATH", "reserved_name"],
+      ["NEWER_REASON", "withheld"],
+      ["UNSAID", undefined],
+    ] as const;
+    harness.secretRows = rows.map(([name, computerRelease]) => ({
+      name,
+      variables: [`${name}_VARIABLE`],
+      revoked: false,
+      state: "active" as const,
+      kind: "user",
+      computerRelease,
+    }));
+    const read = readSetup(true, "team").result.current.secrets;
+    if (read.status !== "ok") throw new Error("expected the secrets");
+    expect(read.names.size).toBe(12);
+    expect([...read.computerNames]).toEqual(["RELEASED"]);
+  });
+
+  it("asks again whether secrets reach computers when the setup is checked again", () => {
+    const client = new QueryClient();
+    const asked = settingsDetailsQueryKeys.secretCapabilities(
+      "env-acme",
+      "user-me",
+    );
+    client.setQueryData(asked, {});
+    const { result } = renderHook(
+      () =>
+        useTaskMoveDestinationSetup({
+          environmentId: "env-acme",
+          destinationKind: "team",
+          enabled: true,
+        }),
+      {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={client}>
+            {props.children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    expect(client.getQueryState(asked)?.isInvalidated).toBe(false);
+    result.current.refresh();
+    expect(client.getQueryState(asked)?.isInvalidated).toBe(true);
+  });
+
+  it("says whether the destination's own secrets reach its computers, once it may be read", () => {
+    const reach = (enabled: boolean, kind: "team" | "personal") => {
+      const { result } = readSetup(enabled, kind);
+      cleanup();
+      return result.current.secretsReachComputers;
+    };
+    expect(reach(true, "team")).toBe(false);
+    harness.reachIn = "env-acme";
+    expect(reach(true, "team")).toBe(true);
+    expect(reach(true, "personal")).toBe(false);
+    expect(reach(false, "team")).toBe(false);
+    harness.environmentState = "missing";
+    expect(reach(true, "team")).toBe(false);
   });
 
   it("returns destination edit access and transport read-only independently", () => {

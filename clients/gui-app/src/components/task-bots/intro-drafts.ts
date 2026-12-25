@@ -28,7 +28,8 @@ import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 /**
  * A Start Page draft opened as a new task. Its marker rides on the draft's
  * own row (`LandingDraftTab.intro`), so it is stored, restored and moved with
- * the text, and stays on this device.
+ * the text on this device. The draft syncs like any other; the marker does not,
+ * so another device shows it as a plain draft.
  */
 export interface IntroDraft extends LandingDraftIntro {
   readonly draftId: string;
@@ -213,22 +214,16 @@ export function introDraftMarkedAs(
 /**
  * The open new task a press of New task opens again, `null` for none. Where
  * drafts have tabs, only an untouched one (`untouched`): a press is for a
- * clean composer, so with something in the open one it opens a fresh draft,
- * and the one with text keeps its text in Drafts. The installed mobile app
- * has one composer and keeps its open new task whatever it holds, except one
- * the mirror holds with nothing in it (`landingDraftLeftToMirror`, a marked
- * draft an older version saved after syncing it): the mirror's next copy
- * would drop its marker, so the press opens a fresh draft instead, and the
- * mirror keeps that one.
+ * clean composer, so with something in the open one it opens a fresh draft
+ * beside it, and the one with text keeps its tab. The installed mobile app
+ * has one composer and keeps its open new task whatever it holds.
  */
 function openNewTaskDraftId(): string | null {
   const userId = signedInUserId();
   for (const draft of useLandingDraftStore.getState().drafts) {
     if (!isOpenLandingDraft(draft) || draft.intro === undefined) continue;
     if (pendingTasks.getState().has(draft.id)) continue;
-    if (isMobileApp() ? landingDraftLeftToMirror(draft) : !untouched(draft)) {
-      continue;
-    }
+    if (!isMobileApp() && !untouched(draft)) continue;
     if (landingDraftIntroShown(draft.intro, userId)) return draft.id;
   }
   return null;
@@ -238,9 +233,8 @@ function openNewTaskDraftId(): string | null {
  * Whether a draft has nothing of the person's in it or on its way, and may
  * carry a marker at all: its stored row is empty, its editor has nothing
  * waiting to be written there (`workInFlight`, which also holds an upload, a
- * dictation and a send), and the mirror never took it
- * (`landingDraftMayTakeMarker`), whose next copy from the host would replace
- * the row, marker and all.
+ * dictation and a send), and it is not a synced draft of another kind
+ * (`landingDraftMayTakeMarker`).
  */
 function untouched(draft: LandingDraftTab): boolean {
   return (

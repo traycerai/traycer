@@ -16,6 +16,10 @@ import {
   OBSERVED_RENDERER_CEILING_BYTES,
 } from "@/stores/replica-memory/budget-limits";
 import {
+  createArtifactIndexRowBook,
+  type ArtifactIndexRowBook,
+} from "@/stores/replica-memory/artifact-index-rows";
+import {
   createChatWindowBudgetBook,
   type ChatWindowBudgetBook,
 } from "@/stores/replica-memory/chat-window-budget";
@@ -41,6 +45,7 @@ export interface ProcessMemoryRuntime {
   readonly chatWindows: ChatWindowBudgetBook;
   readonly hotDocs: HotDocBudgetBook;
   readonly epicReplicas: EpicReplicaBudgetBook;
+  readonly artifactIndexes: ArtifactIndexRowBook;
   readonly observedCeilingBytes: number;
   readonly recency: MonotonicSequence;
   nextRuntimeToken(): string;
@@ -53,6 +58,7 @@ export function createProcessMemoryRuntime(
   const chatWindows = createChatWindowBudgetBook();
   const hotDocs = createHotDocBudgetBook();
   const epicReplicas = createEpicReplicaBudgetBook();
+  const artifactIndexes = createArtifactIndexRowBook();
   const recency = createMonotonicSequence();
   const runtimeTokens = createMonotonicSequence();
   const accountant = createMemoryAccountant({
@@ -90,6 +96,7 @@ export function createProcessMemoryRuntime(
     chatWindows,
     hotDocs,
     epicReplicas,
+    artifactIndexes,
     observedCeilingBytes: OBSERVED_RENDERER_CEILING_BYTES,
     recency,
     nextRuntimeToken(): string {

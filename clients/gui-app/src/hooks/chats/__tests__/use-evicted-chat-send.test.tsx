@@ -35,9 +35,10 @@ import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic
 import { Toaster } from "@/components/ui/sonner";
 import {
   __resetComposerContentImageRootsForTests,
-  composerContentImageRootHashes,
+  heldComposerContents,
 } from "@/lib/composer/composer-content-image-roots";
 import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
+import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => requireTeamHostClient(),
@@ -221,6 +222,7 @@ function mount(initial: Props): {
         epicId: CHAT.epicId,
         chatId: CHAT.chatId,
         hostId: CHAT.hostId,
+        reopenRefusedHost: null,
         ...props,
       }),
     { wrapper: page.Wrapper, initialProps: initial },
@@ -283,7 +285,7 @@ function settle(
 
 /** Whether a parked send still holds the image: a restored draft roots it too. */
 function imageRootHeld(): boolean {
-  return composerContentImageRootHashes().includes(HASH);
+  return heldComposerContents().flatMap(blobHashesFromContent).includes(HASH);
 }
 
 beforeEach(() => {

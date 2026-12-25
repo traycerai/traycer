@@ -6,6 +6,7 @@ import {
   BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
+  BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
   BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
   BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
   browserScreencastServerFrameV22Schema,
@@ -219,6 +220,21 @@ export class BrowserScreencastStreamClient {
       (version.major > 2 ||
         (version.major === 2 &&
           version.minor >= BROWSER_SCREENCAST_PINCH_SPAN_MINOR))
+    );
+  }
+
+  /**
+   * Whether the host serves `@2.11` or later: it reads a key's `editSeq` and
+   * drops a key that is not the next operation it expects. `false` until a
+   * version is negotiated.
+   */
+  servesNumberedKeys(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR))
     );
   }
 

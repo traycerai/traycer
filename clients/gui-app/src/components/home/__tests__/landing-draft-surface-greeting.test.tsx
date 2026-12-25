@@ -4,7 +4,13 @@
  * button, or on a phone View history).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import {
   isOpenLandingDraft,
   useLandingDraftStore,
@@ -12,6 +18,10 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { DraftSurfaceContext } from "@/providers/draft-surface-context";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
+import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import type { OpenSettingsModalOpts } from "@/stores/tabs/system-overlay-types";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual =
@@ -215,5 +225,48 @@ describe("the landing surface's draft marked after it is drawn", () => {
     expect(isOpenLandingDraft(useLandingDraftStore.getState().drafts[0])).toBe(
       true,
     );
+  });
+});
+
+describe("Customize start page", () => {
+  function publishOpener(openSettings: (opts: OpenSettingsModalOpts) => void) {
+    setSystemTabModalApi({
+      active: null,
+      openSettings,
+      openHistory: () => undefined,
+      close: () => undefined,
+      setSection: () => undefined,
+      isOverlayActive: () => false,
+    });
+  }
+
+  afterEach(() => {
+    setSystemTabModalApi(null);
+    useSettingsSearchStore.setState({ pendingReveal: null });
+  });
+
+  it("opens Customization on the start page's settings", () => {
+    const openSettings = vi.fn<(opts: OpenSettingsModalOpts) => void>();
+    publishOpener(openSettings);
+    renderIn(makeDraft("none"));
+
+    fireEvent.click(screen.getByRole("button", CUSTOMIZE));
+
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ section: "appearance" }),
+    );
+    expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
+      section: "appearance",
+      anchor: APPEARANCE.definitions.wallpaper.anchor,
+    });
+  });
+
+  it("asks for no landing once opening Settings is refused", () => {
+    publishOpener((opts) => opts.onRejected?.());
+    renderIn(makeDraft("none"));
+
+    fireEvent.click(screen.getByRole("button", CUSTOMIZE));
+
+    expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
   });
 });

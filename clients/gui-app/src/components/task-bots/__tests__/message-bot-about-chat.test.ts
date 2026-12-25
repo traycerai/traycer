@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { messageBotTargets, taskChatMention } from "../message-bot-about-chat";
 
@@ -21,8 +20,6 @@ function stateOf(chats: ReadonlyArray<ChatProjection>) {
       byId: Object.fromEntries(chats.map((row) => [row.id, row])),
       allIds: chats.map((row) => row.id),
     },
-    artifacts: EMPTY_PROJECTED_SLICES.artifacts,
-    deletedArtifacts: EMPTY_PROJECTED_SLICES.deletedArtifacts,
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
   };
 }
@@ -34,6 +31,7 @@ const BETA = chat("bot-b", "Beta", { chatKind: "bot", createdAt: 2 });
 const GAMMA = chat("bot-c", "Gamma", { chatKind: "bot", createdAt: 3 });
 const WORKER_OF_BETA = chat("worker-b", "Beta's worker", {
   parentId: "bot-b",
+  parentKind: "chat",
   createdAt: 4,
 });
 
@@ -153,6 +151,7 @@ describe("taskChatMention", () => {
   it("uses the bot title for an untitled chat the task could not check", () => {
     const oldBot = chat("old-bot", "", {
       parentId: "unavailable-parent",
+      parentKind: "none",
       userId: "owner",
     });
     const uncheckedState = {

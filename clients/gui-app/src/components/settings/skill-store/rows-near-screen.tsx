@@ -98,6 +98,13 @@ export function RowsNearScreen(props: {
     observer.observe(list.current);
     return () => observer.disconnect();
   }, [look]);
+  useLayoutEffect(() => {
+    // Tab goes only to a row that is drawn, and a held Tab reaches the last of
+    // them before the observer answers. It may come from a heading, too.
+    const table = list.current?.closest<HTMLElement>("[role=table]");
+    table?.addEventListener("focusin", look);
+    return () => table?.removeEventListener("focusin", look);
+  }, [look]);
   return <div ref={list}>{drawn}</div>;
 }
 

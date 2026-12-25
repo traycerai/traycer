@@ -7,6 +7,7 @@
  */
 import { act, renderHook, type RenderHookResult } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatActiveTurn,
@@ -141,6 +142,7 @@ function tileInput(
     persistChatRunSettings: () => undefined,
     onEditedRowLeftQueue: () => undefined,
     personWriteRefusal: () => null,
+    sendWaitsRefusal: () => null,
   };
 }
 
@@ -461,6 +463,44 @@ describe("answering a held steer refusal", () => {
 
     // Sent again unconfirmed: the host asks about the turn now running.
     expect(queueSteerNow.mock.calls.map((call) => call[2])).toEqual([false]);
+  });
+
+  it("keeps the restart question while the chat's agent is being installed, and says why", () => {
+    const handle = createHandle();
+    const install: { refusal: string | null } = { refusal: null };
+    const queueSteerNow = vi.fn<ChatActions["queueSteerNow"]>(() => "steer-2");
+    const tile = renderHook(() =>
+      useChatQueueActions({
+        ...tileInput(handle, "tile-a", queueSteerNow),
+        sendWaitsRefusal: () => install.refusal,
+      }),
+    );
+    act(() => {
+      handle.store.setState({
+        steerRestartRefusals: [refusalFrom("tile-a", "steer-1")],
+      });
+    });
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    install.refusal = "Preparing Codex… 40%";
+    const toastsBefore = toast.getToasts().length;
+
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+
+    expect(queueSteerNow).not.toHaveBeenCalled();
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([
+      expect.objectContaining({ title: "Preparing Codex… 40%" }),
+    ]);
+
+    install.refusal = null;
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+
+    expect(queueSteerNow).toHaveBeenCalledTimes(1);
+    expect(tile.result.current.steerRestart.open).toBe(false);
   });
 
   it("saves a queue edit's settings when the person declines its steer", () => {
@@ -1038,6 +1078,41 @@ describe("steering a queued prompt from the row", () => {
     };
   }
 
+  it("sends no steer while the chat's agent is being installed, and says why", () => {
+    const chat = openRunningChatOn(true);
+    const install: { refusal: string | null } = {
+      refusal: "Preparing Codex… 40%",
+    };
+    const queueSteerNow = vi.fn<ChatActions["queueSteerNow"]>(() => "steer-1");
+    const row = renderHook(() =>
+      useChatQueueActions({
+        ...tileInput(chat.handle, "tile-a", queueSteerNow),
+        sendWaitsRefusal: () => install.refusal,
+      }),
+    );
+    const item = chat.handle.store.getState().queue.items[0];
+    if (item.kind !== "prompt") {
+      throw new Error("Expected the queued prompt");
+    }
+    const toastsBefore = toast.getToasts().length;
+
+    act(() => {
+      row.result.current.steerQueuedItemNow(item);
+    });
+
+    expect(queueSteerNow).not.toHaveBeenCalled();
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([
+      expect.objectContaining({ title: "Preparing Codex… 40%" }),
+    ]);
+
+    install.refusal = null;
+    act(() => {
+      row.result.current.steerQueuedItemNow(item);
+    });
+
+    expect(queueSteerNow).toHaveBeenCalledTimes(1);
+  });
+
   it("sends a model change unconfirmed on a host that asks for restarts, then asks only if the host refuses", () => {
     const chat = openRunningChatOn(true);
     const { row, steerFrames } = steerFromRow(chat);
@@ -1178,6 +1253,7 @@ describe("explainWaitingSend", () => {
   function setupWaiting(input: {
     readonly activeTurn: ChatActiveTurn | null;
     readonly item: ChatQueuedPromptItem;
+    readonly sendWaitsRefusal?: () => string | null;
   }) {
     const handle = createHandle();
     handle.store.setState({
@@ -1189,7 +1265,10 @@ describe("explainWaitingSend", () => {
     });
     const queueSteerNow = vi.fn<ChatActions["queueSteerNow"]>(() => "steer-1");
     const tile = renderHook(() =>
-      useChatQueueActions(tileInput(handle, "tile-a", queueSteerNow)),
+      useChatQueueActions({
+        ...tileInput(handle, "tile-a", queueSteerNow),
+        sendWaitsRefusal: input.sendWaitsRefusal ?? (() => null),
+      }),
     );
     return { handle, tile, queueSteerNow };
   }
@@ -1229,6 +1308,34 @@ describe("explainWaitingSend", () => {
       editSettings: null,
     });
     expect(tile.result.current.steerRestart.open).toBe(false);
+  });
+
+  it("ends no turn for a waiting message while the chat's sandbox suspends, and says why", () => {
+    const suspending = "Box is suspending. You can send again in a moment.";
+    const { tile, queueSteerNow } = setupWaiting({
+      activeTurn: {
+        ...runningTurn("turn-1"),
+        harnessId: "claude",
+        model: "claude-sonnet-4-5",
+        sameTurnSteeringSupported: true,
+      },
+      item: { ...queuedRow(), status: "pending", settings: SETTINGS },
+      sendWaitsRefusal: () => suspending,
+    });
+    act(() => {
+      tile.result.current.waitingSend.open("queue-1");
+    });
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    const toastsBefore = toast.getToasts().length;
+
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+
+    expect(queueSteerNow).not.toHaveBeenCalled();
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([
+      expect.objectContaining({ title: suspending }),
+    ]);
   });
 
   it("opens with harness reason for a fallback item on a non-steering harness and Wait sends nothing", () => {

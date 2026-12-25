@@ -164,6 +164,7 @@ function botFamily(overrides: {
       hostId: HOST_ID,
       userId: OWNER_ID,
       parentId: THREAD_ID,
+      parentKind: "chat",
     }),
   ];
 }

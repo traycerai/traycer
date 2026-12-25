@@ -172,6 +172,7 @@ describe("host method poll policy table", () => {
         entry.mode === "latest" ||
           entry.mode === "fifo" ||
           entry.mode === "join" ||
+          entry.mode === "newest" ||
           typeof entry.mode === "function",
       ).toBe(true);
       expect(
@@ -377,6 +378,16 @@ describe("host method poll policy table", () => {
       const neverPolled: null = HOST_METHOD_POLL_TABLE[method].poll;
       expect(neverPolled).toBeNull();
     }
+  });
+
+  it("asks for selection export eligibility on the addressed peer without polling", () => {
+    const method = "epic.index.canExportSelection";
+    expect(HOST_UNARY_RPC_ROUTES[method]).toBe("addressed-peer");
+    expect(HOST_METHOD_POLL_TABLE[method]).toEqual({
+      mode: "latest",
+      joinResponseTimeoutMs: null,
+      poll: null,
+    });
   });
 
   it("narrows null and fixed policies", () => {

@@ -14,7 +14,7 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -402,9 +402,6 @@ vi.mock(
     };
   },
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const {
     hostOptionsFixture,
@@ -485,6 +482,9 @@ vi.mock("@/hooks/composer/use-landing-composer-paste", async (importActual) => {
 });
 vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   useResolvedWorkspaceFolders: () => ({ folders: [], isLoading: false }),
+}));
+vi.mock("@/components/epic-canvas/renderers/opening-chat-view", () => ({
+  OpeningChatView: (props: { readonly status: ReactNode }) => props.status,
 }));
 vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   deriveFolderlessAllowedWorkspaceAvailability: () => ({ disabledHint: null }),
@@ -1397,7 +1397,7 @@ describe("a landing composer with a sandbox staged", () => {
   }
 
   it.each(["sends on", "picks"] as const)(
-    "keeps A's suggested sandbox when draft B %s the returning computer",
+    "leaves A's suggested sandbox alone when draft B %s this computer, and moves A here once it opens",
     async (action) => {
       const { authority, auth } = await prepareCloudLanding();
       const create = vi
@@ -1477,14 +1477,13 @@ describe("a landing composer with a sandbox staged", () => {
         ).toHaveLength(0);
       }
       second.unmount();
-      expect(draftById(a)?.closedOnThisDevice).toBe(true);
+      expect(draftById(a)?.closedOnThisDevice).not.toBe(true);
+      const ownKey = landingDraftOwnSurfaceKey(a);
+      expect(readStagedSandbox(ownKey)?.target).toBe(original);
       useLandingDraftStore.getState().openDraft(a);
       mount(a, draftSettings(a));
-      const picker = renderHook(() =>
-        useLandingDraftSandboxSurfaceKey(a, null),
-      );
-      expect(readStagedSandbox(picker.result.current)?.target).toBe(original);
-      expect(picker.result.current).toBe(landingDraftOwnSurfaceKey(a));
+      expect(readStagedSandbox(ownKey)).toBeNull();
+      expect(readStagedSandbox(SURFACE)).toBeNull();
       expect(create).not.toHaveBeenCalled();
     },
   );

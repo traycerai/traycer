@@ -184,7 +184,7 @@ async function reloadWebLandingAndTabs(): Promise<void> {
 
 const SPLIT_TASK_TAB_ID = "saved-split-task";
 
-/** A task tab to sit beside a draft in a split: only one draft is open here. */
+/** A task tab to sit beside a draft in a split. */
 function openSplitTaskTab(): TabRef {
   useEpicCanvasStore
     .getState()
@@ -202,7 +202,7 @@ function listedWebLandingDrafts(count: number) {
     return {
       ...document,
       lastTouchedAt: index,
-      // The oldest is the one open draft; the others are closed on the host.
+      // The oldest is open on the host; the others are closed on the host.
       portable:
         index === 0
           ? { ...document.portable, content: EMPTY_LANDING_DRAFT_CONTENT }
@@ -236,6 +236,7 @@ function omitLegacyListedDraft(draftId: string): void {
       draft.pendingView?.kind === "close-requested"
         ? "requested"
         : draft.closed,
+    closedOnThisDevice: draft.closedOnThisDevice === true,
   });
   useLandingDraftStore.setState({
     drafts: state.drafts.filter(({ id }) => id !== draftId),
@@ -920,6 +921,31 @@ describe("landing draft host-mirror bookkeeping", () => {
 
   it("keeps empty mirrors in memory while the persistence projection omits excess rows", () => {
     const unadopted = useLandingDraftStore.getState().createDraft(null);
+    // Older than every unmarked mirror, but marked: never trimmed.
+    useLandingDraftStore.setState((state) => ({
+      drafts: [
+        ...state.drafts,
+        {
+          id: "marked-oldest",
+          content: EMPTY_LANDING_DRAFT_CONTENT,
+          selection: null,
+          lastTouchedAt: -1,
+          settings: null,
+          composerMode: "chat",
+          workspace: emptyLandingDraftWorkspaceSnapshot(),
+          ...freshLandingMirrorState(),
+          adoption: { state: "adopted", hostId: "host-a" },
+          origin: "own",
+          intro: {
+            kind: "task",
+            badgeColor: null,
+            openedAt: 1,
+            accountId: null,
+            hostId: null,
+          },
+        },
+      ],
+    }));
     for (let index = 0; index < MAX_LOCAL_ADOPTED_LANDING_MIRRORS; index += 1) {
       useLandingDraftStore.setState((state) => ({
         drafts: [
@@ -971,6 +997,10 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(ids).toContain("from-host");
     expect(ids).toContain("adopted-0");
     expect(persistedLandingDraftIds()).not.toContain("adopted-0");
+    // Marked rows are saved under a key of their own.
+    expect(
+      window.localStorage.getItem(`${LANDING_DRAFT_PERSIST_KEY}:device-only`),
+    ).toContain('"id":"marked-oldest"');
     // The resume exemption is for the draft open here: the person opens it.
     useLandingDraftStore.getState().openDraft("adopted-0");
     useLandingDraftStore.getState().clearActiveDraft();
@@ -1004,6 +1034,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         const [oldest, retained, ...newer] = listedWebLandingDrafts(32);
         const rows = [oldest, retained, ...newer];
         await listDraftsOnHost(rows, [], OWNER_HOST_ID);
+        useLandingDraftStore.getState().openDraft(oldest.draftId);
         const left: TabRef = { kind: "draft", id: oldest.draftId };
         const right = openSplitTaskTab();
         expect(
@@ -1015,7 +1046,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             leftRatio: 0.6,
           }),
         ).toBe(true);
-        expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
+        expect(persistedLandingDraftIds()).toContain(oldest.draftId);
 
         await reloadWebLandingAndTabs();
         const layoutItem = () =>
@@ -1030,7 +1061,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           useLandingDraftStore
             .getState()
             .drafts.some(({ id }) => id === left.id),
-        ).toBe(false);
+        ).toBe(true);
         expect(layoutItem()).toMatchObject(split);
         await listDraftsOnHost([], [], "unrelated-host");
         expect(layoutItem()).toMatchObject(split);
@@ -1143,7 +1174,9 @@ describe("landing draft host-mirror bookkeeping", () => {
           tabSourceRefs().some(
             (source) => tabRefKey(source) === tabRefKey(ref),
           ),
-        ).toBe(!resolvedClosed);
+        ).toBe(
+          !resolvedClosed && !(placement === "owner after listing" && closed),
+        );
       },
     );
 
@@ -1969,7 +2002,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(result.current).toMatchObject({ kind: "draft", id: "own-list-0" });
   });
 
-  it("restores a host-held landing draft from a fresh listing as an open tab", async () => {
+  it("restores a host-held landing draft from a fresh listing in the Drafts control with no tab", async () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     const hostOnly = frozenLandingHostDocument("host-only-draft", 1, null);
     await listDraftsOnHost([hostOnly], [], hostOnly.ownerHostId);
@@ -1977,9 +2010,10 @@ describe("landing draft host-mirror bookkeeping", () => {
     const { result } = renderHook(() =>
       useHeaderTabForRef({ kind: "draft", id: "host-only-draft" }),
     );
-    expect(result.current).toMatchObject({
-      kind: "draft",
+    expect(result.current).toBeNull();
+    expect(useLandingDraftStore.getState().drafts[0]).toMatchObject({
       id: "host-only-draft",
+      closedOnThisDevice: true,
     });
   });
 
@@ -3941,6 +3975,12 @@ describe("landing draft host-mirror bookkeeping", () => {
     }
 
     async function openSession(): Promise<ControlledStream> {
+      return openSessionWithRows([]);
+    }
+
+    async function openSessionWithRows(
+      rows: readonly Extract<DraftDocument, { readonly kind: "landing" }>[],
+    ): Promise<ControlledStream> {
       const stream = controlledStream();
       acquireDraftMirrorSession({
         hostId,
@@ -3948,7 +3988,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           request: (method: string) =>
             method === "drafts.list"
               ? Promise.resolve({
-                  drafts: [],
+                  drafts: rows,
                   tombstones: [],
                   snapshotSeq: 0,
                   scopeId: null,
@@ -3994,12 +4034,29 @@ describe("landing draft host-mirror bookkeeping", () => {
     }
 
     it("follows a successor that arrives while the ancestor row is still present", async () => {
-      const activateTabSpy = vi
-        .spyOn(tabCommandCoordinator, "activateTab")
-        .mockReturnValue(null);
       try {
+        __resetTabSyncCoordinatorForTesting();
+        installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+        await Promise.resolve();
         openAncestorAsResume("resume-old");
-        const stream = await openSession();
+        const stream = await openSessionWithRows([
+          frozenLandingHostDocument("resume-old", 1, null),
+        ]);
+        tabCommandCoordinator.activateTab({
+          kind: "draft",
+          draftId: "resume-old",
+          settings: null,
+          create: true,
+        });
+        await vi.waitFor(() => {
+          expect(
+            useTabsStore
+              .getState()
+              .stripOrder.some(
+                (ref) => ref.kind === "draft" && ref.id === "resume-old",
+              ),
+          ).toBe(true);
+        });
 
         emitUpsert(stream, 1, {
           ...frozenLandingHostDocument("resume-new", 1, null),
@@ -4013,8 +4070,12 @@ describe("landing draft host-mirror bookkeeping", () => {
           ).toEqual(["resume-new"]);
         });
         expect(resumableLandingDraftId()).toBe("resume-new");
+        expect(useTabsStore.getState().stripOrder.map(({ id }) => id)).toEqual([
+          "resume-new",
+        ]);
       } finally {
-        activateTabSpy.mockRestore();
+        __resetTabSyncCoordinatorForTesting();
+        useTabsStore.setState(useTabsStore.getInitialState(), true);
       }
     });
 
@@ -4024,9 +4085,24 @@ describe("landing draft host-mirror bookkeeping", () => {
         .mockReturnValue(null);
       try {
         openAncestorAsResume("resume-old");
-        const stream = await openSession();
+        const stream = await openSessionWithRows([
+          frozenLandingHostDocument("resume-old", 1, null),
+        ]);
+        await vi.waitFor(() => {
+          expect(
+            useLandingDraftStore
+              .getState()
+              .drafts.find((draft) => draft.id === "resume-old")?.hostRevision,
+          ).toBe(1);
+        });
 
-        emitDelete(stream, 1, "resume-old");
+        stream.emit({
+          kind: "delete",
+          hasBinaryPayload: false,
+          storeSeq: 1,
+          draftId: "resume-old",
+          revision: 2,
+        });
         await vi.waitFor(() => {
           expect(useLandingDraftStore.getState().drafts).toEqual([]);
         });

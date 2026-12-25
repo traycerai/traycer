@@ -274,11 +274,6 @@ const TOOLBAR_DEFAULTS = vi.hoisted(
   }),
 );
 
-// The agent gates read the placement host's own lists; nothing here stages a
-// sandbox or sits on one, so none of them holds or refuses a send.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   useStagedSendSignInCheck: () => ({
     check: () => null,
@@ -666,6 +661,7 @@ function Med4Harness(props: { readonly focused: boolean }) {
               parentId={null}
               hostId={null}
               dismissPickerRef={dismissPickerRef}
+              inTile={false}
               onSubmitted={() => undefined}
             />
           </NewConversationTransientContext.Provider>
@@ -729,6 +725,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -771,6 +768,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -807,6 +805,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -839,6 +838,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -864,6 +864,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -880,6 +881,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -897,6 +899,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -919,6 +922,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -939,6 +943,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -961,6 +966,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -1211,6 +1217,7 @@ describe("NewConversationModalBody mirror line", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },

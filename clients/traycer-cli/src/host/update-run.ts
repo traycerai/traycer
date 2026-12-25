@@ -132,6 +132,7 @@ import {
   type AttemptRecoveryEvidenceObservation,
 } from "./update-recovery-evidence";
 import { VERIFY_BUDGET_MS } from "./update-budget";
+import { dropStageOfCutOffUpdate } from "./cut-off-update";
 import { currentInstallPlatform } from "../installer/install";
 
 export function runStagedHostApplyWithAttempt(
@@ -595,6 +596,8 @@ export async function runHostUpdate(
     // Ahead of the service read and the plan, which can take a slow machine
     // minutes: a person whose update cannot start hears why before any of it.
     contendedVersionPick = (await waitOutUpdateLock(args)) && isVersionPick;
+    // Before the plan, which would count on that stage.
+    await dropStageOfCutOffUpdate(environment);
     // The legacy service check updates deferred markers. An origin-guarded
     // child proves eligibility in its first selector with a read-only check.
     const preSwapWarning =

@@ -141,6 +141,42 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
+for (const { from, side } of [
+  { from: "bot", side: "left" },
+  { from: "person", side: "right" },
+] as const) {
+  test(`the ${from}'s message a thread started from stands under its opening line`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 620, height: 640 });
+    await page.goto(
+      `${fixture("courier-thread-header")}?name=short&start=present&theme=dark&message=${from}`,
+    );
+    const region = page.getByRole("region", {
+      name: "Message this thread starts from",
+    });
+    await expect(region).toBeVisible();
+    await nextFrames(page, 3);
+    const line = await box(
+      page.getByTestId("thread-opening").getByText(/^Started /),
+    );
+    const column = await box(region);
+    const bubble = await box(region.locator("> div"));
+
+    expect(bubble.y).toBeGreaterThan(line.y + line.height);
+    expect(bubble.width).toBeLessThan(column.width);
+    expect(
+      side === "left"
+        ? bubble.x - column.x
+        : column.x + column.width - (bubble.x + bubble.width),
+    ).toBeCloseTo(0, 0);
+    await testInfo.attach(`start-message-${from}`, {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+  });
+}
+
 // On a phone, with a long bot name, the notice takes a row of its own and is
 // whole: not squeezed beside the name, not clipped.
 for (const theme of ["light", "dark"] as const) {

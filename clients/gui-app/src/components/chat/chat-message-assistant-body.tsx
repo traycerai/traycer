@@ -1,3 +1,4 @@
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import {
   buildChatActivityTimeline,
@@ -15,6 +16,7 @@ import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-
 import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
+import { DashboardPreviewRequest } from "./segments/dashboard-preview-card";
 import { DeferredTriggerProposal } from "./segments/deferred-trigger-proposal";
 import { TriggerProposalLive } from "./segments/trigger-proposal-live";
 import { ConnectorProposalLive } from "./segments/connector-proposal-live";
@@ -61,7 +63,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useReadAloud } from "@/hooks/ui/use-read-aloud";
 import { useElapsedSeconds } from "@/hooks/use-elapsed-seconds";
@@ -69,23 +70,9 @@ import {
   collectAssistantReplyMarkdowns,
   collectAssistantReplyText,
 } from "@/lib/chat/collect-assistant-reply-text";
-import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { useOpenEpicId } from "@/lib/epic-selectors";
-import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { spokenParagraphsFromRenderedReply } from "@/lib/speech/spoken-reply-dom";
-import {
-  spokenParagraphsFromReplyMarkdown,
-  type AgentLabelResolver,
-  type AgentReferenceDisplay,
-} from "@/markdown/spoken-paragraphs";
-import { EpicSessionGate } from "@/providers/epic-session-gate";
-import {
-  resolveAgentReference,
-  type ListedChatRow,
-} from "./agent-reference-resolution";
-import { readCachedTaskOrLocatedAgentLabel } from "./task-reference-resolution";
-import { useListedChatRows } from "./use-listed-chat-rows";
+import { spokenParagraphsFromReplyMarkdown } from "@/markdown/spoken-paragraphs";
+import { useReferenceChipLabels } from "./use-reference-chip-labels";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import { formatClockDuration, formatWorkedFor } from "@/lib/format-duration";
 import { formatUsd, pickElapsedVerb } from "@/lib/chat/turn-footer-format";
@@ -754,7 +741,11 @@ function courierRequestItem(
         quotedBlockId={segment.id}
         text={request.subject}
       >
-        <ProposalRequestShell request={request} askedAt={segment.startedAt} />
+        <ProposalRequestShell
+          blockId={segment.id}
+          request={request}
+          askedAt={segment.startedAt}
+        />
       </CourierRequestBubble>
     );
     if (segment.deferredTriggerProposal !== undefined) {
@@ -788,6 +779,16 @@ function courierRequestItem(
           environmentResolver={undefined}
           connect={undefined}
           dismiss={undefined}
+          renderRequest={renderRequest}
+        />
+      );
+    }
+    const previewed = dashboardPreviewRequestId(segment);
+    if (previewed !== null) {
+      return (
+        <DashboardPreviewRequest
+          key={itemKey}
+          requestId={previewed}
           renderRequest={renderRequest}
         />
       );
@@ -1578,138 +1579,24 @@ function readRenderedReply(
 }
 
 /**
- * The label a reference chip would show for `referenceId`, read synchronously
- * from what the window already holds (never sending a host request): first the
- * open task's agents, then a task chip or located agent chip.
- */
-function resolveCachedReferenceChipLabel(args: {
-  readonly queryClient: QueryClient | undefined;
-  readonly hostClient: HostClient<HostRpcRegistry> | null;
-  readonly openTask: {
-    readonly taskId: string;
-    readonly chats: ReadonlyArray<ListedChatRow>;
-  } | null;
-  readonly referenceId: string;
-  readonly display: AgentReferenceDisplay;
-}): string | null {
-  if (args.openTask !== null) {
-    const resolution = resolveAgentReference({
-      referenceId: args.referenceId,
-      chats: args.openTask.chats,
-    });
-    switch (resolution.kind) {
-      case "listed-chat":
-        return resolution.label;
-      case "tie":
-      case "pending-move":
-        return null;
-      case "none":
-        break;
-    }
-  }
-  if (args.queryClient === undefined || args.hostClient === null) return null;
-  return readCachedTaskOrLocatedAgentLabel({
-    queryClient: args.queryClient,
-    hostClient: args.hostClient,
-    openTaskId: args.openTask?.taskId ?? null,
-    referenceId: args.referenceId,
-    display: args.display,
-  });
-}
-
-/**
  * A stopped-boundary row's Play/Stop. Its reply is drawn by earlier rows of
  * the turn, which the virtualized transcript may have unmounted, so it is
  * projected from the same parsed parts those rows render. Id-shaped tokens
- * resolve synchronously to the label their chip would show from what the
- * window already holds, without starting any host read.
+ * read as the label their chip shows.
  */
 function BoundaryReplyReadAloudButton({
   segments,
 }: {
   segments: ReadonlyArray<MessageSegment>;
 }) {
-  return (
-    <EpicSessionGate
-      fallback={<UnscopedBoundaryReplyReadAloud segments={segments} />}
-    >
-      <ResolvedBoundaryReplyReadAloud segments={segments} />
-    </EpicSessionGate>
-  );
-}
-
-function UnscopedBoundaryReplyReadAloud({
-  segments,
-}: {
-  segments: ReadonlyArray<MessageSegment>;
-}) {
-  const queryClient = use(QueryClientContext);
-  // The peer the chips ask (Traycer cloud when it serves), so their answers
-  // are read under the key they were cached by.
-  const hostClient = useTaskRecordRequester(useOptionalHostClient());
-  const resolveAgentLabel = useCallback<AgentLabelResolver>(
-    (referenceId, display) =>
-      resolveCachedReferenceChipLabel({
-        queryClient,
-        hostClient,
-        openTask: null,
-        referenceId,
-        display,
-      }),
-    [queryClient, hostClient],
-  );
-  return (
-    <BoundaryReplyReadAloud
-      segments={segments}
-      resolveAgentLabel={resolveAgentLabel}
-    />
-  );
-}
-
-function ResolvedBoundaryReplyReadAloud({
-  segments,
-}: {
-  segments: ReadonlyArray<MessageSegment>;
-}) {
-  const queryClient = use(QueryClientContext);
-  // The peer the chips ask (Traycer cloud when it serves), so their answers
-  // are read under the key they were cached by.
-  const hostClient = useTaskRecordRequester(useOptionalHostClient());
-  const taskId = useOpenEpicId();
-  const chats = useListedChatRows();
-  const resolveAgentLabel = useCallback<AgentLabelResolver>(
-    (referenceId, display) =>
-      resolveCachedReferenceChipLabel({
-        queryClient,
-        hostClient,
-        openTask: { taskId, chats },
-        referenceId,
-        display,
-      }),
-    [queryClient, hostClient, taskId, chats],
-  );
-  return (
-    <BoundaryReplyReadAloud
-      segments={segments}
-      resolveAgentLabel={resolveAgentLabel}
-    />
-  );
-}
-
-function BoundaryReplyReadAloud({
-  segments,
-  resolveAgentLabel,
-}: {
-  segments: ReadonlyArray<MessageSegment>;
-  resolveAgentLabel: AgentLabelResolver;
-}) {
+  const readChipLabels = useReferenceChipLabels();
   const readParagraphs = useCallback(
     () =>
       spokenParagraphsFromReplyMarkdown(
         collectAssistantReplyMarkdowns(segments),
-        resolveAgentLabel,
+        readChipLabels().ofReference,
       ),
-    [resolveAgentLabel, segments],
+    [readChipLabels, segments],
   );
   return <ReadAloudButton readParagraphs={readParagraphs} />;
 }
@@ -2244,7 +2131,6 @@ export function AssistantSegment({
       // taxonomy, and for direct renders in tests.
       return (
         <ReasoningSegment
-          findUnitId={findUnitId}
           markdown={segment.markdown}
           isStreaming={segment.isStreaming}
           durationMs={segment.durationMs}
@@ -2299,6 +2185,7 @@ export function AssistantSegment({
           managedCommand={segment.managedCommand}
           agentMessageReceipt={segment.agentMessageReceipt}
           agentMessageDelivery={segment.agentMessageDelivery}
+          status={segment.status}
           isStreaming={segment.isStreaming || isBackgroundRunning}
           endState={isBackgroundRunning ? null : segment.endState}
           stopped={segment.stopped}
@@ -2362,7 +2249,6 @@ export function AssistantSegment({
           artifacts={segment.artifacts}
           checkpointManifest={segment.checkpointManifest}
           hasLaterOverlappingChanges={segment.hasLaterOverlappingChanges}
-          findUnitId={findUnitId}
         />
       );
     case "command": {
@@ -2456,7 +2342,12 @@ export function AssistantSegment({
       );
     case "provider_notice":
       if (isUncheckedCommandNotice(segment.id)) {
-        return <UncheckedCommandLine message={segment.message} />;
+        return (
+          <UncheckedCommandLine
+            message={segment.message}
+            findUnitId={findUnitId}
+          />
+        );
       }
       // Every notice kind is the one hairline divider, `fallback_wait_resumed`
       // included (clutter cuts, 2026-09-27): "Resumed on Surya 2 after the

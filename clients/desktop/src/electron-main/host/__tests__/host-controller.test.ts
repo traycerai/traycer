@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { __setBootIdForTest } from "@traycer/protocol/config/boot-id";
 import electronLog from "electron-log";
 import { sandboxHome } from "../../__tests__/sandbox-home";
 import { exitedChildPid } from "./child-pid-test-support";
@@ -3722,6 +3723,36 @@ describe("readLocalAttemptFacts: probed liveness (D13, Ticket 05)", () => {
 
     expect(localAttempt?.liveness).toBe("interrupted");
     expect(localAttempt?.livenessObservedAtMs).toEqual(expect.any(Number));
+  });
+
+  it("publishes `interrupted` for a record written a second ago in another boot", async () => {
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    removePidMetadata("production");
+    writeActiveAttemptRecord({
+      attemptId: ATTEMPT_ID,
+      generation: 1,
+      sequence: 1,
+      updatedAt: new Date(Date.now() - 1_000).toISOString(),
+    });
+    const path = updateAttemptRecordPath(getHostFsLayout("production").rootDir);
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(path, "utf8")),
+        bootId: "boot-a",
+      }),
+    );
+    probeAttemptHolderMock.probe.mockResolvedValueOnce(noHolder());
+    __setBootIdForTest("boot-b");
+
+    try {
+      expect((await getLocalAttempt())?.liveness).toBe("interrupted");
+    } finally {
+      __setBootIdForTest(undefined);
+    }
   });
 
   // A6: parked records are never probed at all - a park is DEFINED by the

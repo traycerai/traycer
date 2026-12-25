@@ -12,7 +12,12 @@ import {
   OpeningBotContext,
   useIsCourierChat,
 } from "@/components/courier/use-courier-chat";
-import type { OpeningChat } from "@/components/epic-canvas/renderers/chat-tile-opening";
+import {
+  useChatTileOpening,
+  type OpeningChat,
+} from "@/components/epic-canvas/renderers/chat-tile-opening";
+import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
+import { SentThreadStart } from "@/components/courier/courier-thread-start";
 import { OpeningTranscript } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { KEYBOARD_FOCUS_OWNER_PROPS } from "@/hooks/ui/use-keyboard-focus-layout";
@@ -58,6 +63,7 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
   const readingWidth = useReadingWidthStyle();
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const [dockRows, setDockRows] = useState<HTMLDivElement | null>(null);
+  const sentThreadStart = useMemo(() => sentThreadStartOf(draft), [draft]);
   const drawnAsBot = useIsCourierChat(sentTo?.chatId ?? draft.chatId);
   // Once sent, the bot's working line stands on the box.
   const frame = composerFrame(
@@ -87,12 +93,9 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
         </div>
       )}
       {sentTo === null ? null : (
-        <OpeningTranscript
-          chat={sentTo}
-          liveDrawn={false}
-          dock={dock}
-          dockRows={dockRows}
-        />
+        <ChatTimelineHeaderContext value={sentThreadStart}>
+          <SentDraftTranscript chat={sentTo} dock={dock} dockRows={dockRows} />
+        </ChatTimelineHeaderContext>
       )}
       <div
         ref={setDock}
@@ -120,6 +123,40 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The first message a draft was sent with, as the chat it becomes draws it. */
+function SentDraftTranscript(props: {
+  readonly chat: OpeningChat;
+  readonly dock: HTMLDivElement | null;
+  readonly dockRows: HTMLDivElement | null;
+}): ReactNode {
+  const opening = useChatTileOpening(props.chat, true);
+  return (
+    <OpeningTranscript
+      {...props}
+      opening={opening?.rows ?? null}
+      liveDrawn={false}
+      top={null}
+    />
+  );
+}
+
+/**
+ * The top of the thread a sent draft becomes, when it is from a message. One
+ * moved off its bot's computer carries that message in its first message.
+ */
+function sentThreadStartOf(draft: ChatDraft): ReactNode {
+  const { thread, startMessage, anchorTitle, botHostId } = draft;
+  if (!startMessage || botHostId !== undefined) return null;
+  if (thread === null || thread.anchorMessageId === null) return null;
+  return (
+    <SentThreadStart
+      title={anchorTitle ?? ""}
+      anchorAt={thread.anchorAt}
+      message={startMessage}
+    />
   );
 }
 

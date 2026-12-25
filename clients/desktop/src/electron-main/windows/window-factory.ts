@@ -6,7 +6,6 @@ import {
 } from "electron";
 import { STRUCTURED_LOG_PREFIX } from "@traycer-clients/shared/platform/console-breadcrumb";
 import { canOpenDevTools, isDevBuild } from "../../config";
-import { createInitialRouteArg } from "../../ipc-contracts/window-bootstrap";
 import {
   log,
   redactLogText,
@@ -25,7 +24,11 @@ import { installWebviewAttachGuards } from "../browser-view/webview-guest-birth"
 import { buildAppUrl } from "../app/app-protocol";
 import { devRendererUrlFromEnv } from "../../ipc-contracts/dev-renderer-origin";
 import { minimumWindowSize } from "./window-layout";
-import { installBackgroundRenderingReset } from "./background-rendering";
+import {
+  holdBackgroundRendering,
+  installBackgroundRenderingReset,
+  type BackgroundRenderingTarget,
+} from "./background-rendering";
 import {
   appIconBadgeWindows,
   installAppIconBadgeTracking,
@@ -51,7 +54,6 @@ export interface MainWindowOptions {
   readonly devWindowTitle: string | null;
   readonly preloadPath: string;
   readonly windowId: string;
-  readonly initialRoute: string | null;
   readonly zoomFactor: number;
   readonly placement: WindowGeometryPlacement;
 }
@@ -120,11 +122,10 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
         ? true
         : undefined,
     webPreferences: {
+      // No `additionalArguments`: Electron starts a page process ahead of the
+      // first window, and a window with start arguments of its own cannot use
+      // it. The preload asks main for the route (`RunnerHostSync.initialRoute`).
       preload: options.preloadPath,
-      additionalArguments:
-        options.initialRoute === null
-          ? []
-          : [createInitialRouteArg(options.initialRoute)],
       contextIsolation: true,
       nodeIntegration: false,
       // Staging installs use shipped renderer/runtime wiring but still need
@@ -134,9 +135,9 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       // Renderer + preload run inside Chromium's OS sandbox. Defense in
       // depth: a renderer compromise (V8 zero-day, contextIsolation bypass)
       // can no longer reach the filesystem, spawn processes, or open raw
-      // sockets. Preload is already Node-free (only `electron` imports +
-      // `process.argv`), so the flip is mechanical. All OS-touching work
-      // already lives in main behind IPC.
+      // sockets. Preload is already Node-free (only `electron` imports), so
+      // the flip is mechanical. All OS-touching work already lives in main
+      // behind IPC.
       sandbox: true,
       // Trusted-renderer guest birth (webview migration stage 1). Only this
       // window may create `<webview>` tags; attach is fail-closed in
@@ -285,7 +286,7 @@ export async function loadMainWindow(
     const devRendererUrl = devRendererUrlFromEnv(process.env);
     log.info("[window] loading dev renderer", { devUrl: devRendererUrl });
     try {
-      await window.loadURL(devRendererUrl);
+      await loadOutOfBackground(window, devRendererUrl);
       return;
     } catch (err) {
       log.error("[window] dev renderer load failed", err);
@@ -298,11 +299,52 @@ export async function loadMainWindow(
   // tightening the CSP `default-src 'self'` posture.
   const rendererUrl = buildAppUrl();
   log.info("[window] loading renderer from", { rendererUrl });
-  await window.loadURL(rendererUrl);
+  await loadOutOfBackground(window, rendererUrl);
+}
+
+/**
+ * Loads a window's page with its process out of the background.
+ *
+ * From Electron 45 a window's process stays a background one until its first
+ * page has arrived. On macOS that puts it in App Nap, which holds back its disk
+ * reads, and on a cold start it must read Electron's framework from the disk
+ * before the page can arrive.
+ *
+ * - The hold is taken after `loadURL`, not before: until the load is asked for
+ *   the page has nothing to show, and the call would do nothing.
+ * - It is given back as soon as the page arrives, not when the load ends: a
+ *   window hidden in between would draw unseen until then.
+ *
+ * This rests on Chromium making the page's host inside `loadURL`: if an upgrade
+ * delays that, the hold silently does nothing.
+ */
+async function loadOutOfBackground(
+  window: MainWindowLoadTarget,
+  url: string,
+): Promise<void> {
+  const page = window.webContents;
+  const loaded = window.loadURL(url);
+  const hold = holdBackgroundRendering(page);
+  const giveBack = (): void => {
+    page.off("did-navigate", giveBack);
+    hold.release();
+  };
+  page.on("did-navigate", giveBack);
+  try {
+    await loaded;
+  } finally {
+    giveBack();
+  }
 }
 
 export interface MainWindowLoadTarget {
+  readonly webContents: LoadingPage;
   loadURL(url: string): Promise<void>;
+}
+
+interface LoadingPage extends BackgroundRenderingTarget {
+  on(event: "did-navigate", listener: () => void): unknown;
+  off(event: "did-navigate", listener: () => void): unknown;
 }
 
 type StructuredRendererLogLevel = "debug" | "info" | "warn" | "error";

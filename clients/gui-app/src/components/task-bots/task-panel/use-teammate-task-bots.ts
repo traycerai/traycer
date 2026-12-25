@@ -2,7 +2,6 @@ import { createContext, useMemo } from "react";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type {
   ChatProjection,
   ChatsSlice,
@@ -27,14 +26,10 @@ export function useTeammateTaskBots(
   epicId: string,
 ): ReadonlyArray<TeammateTaskBot> {
   const rows = useTaskCloudChats(epicId);
-  const artifactIds = useTaskArtifactIds();
   const recorded = useRecordedChatKeys(epicId);
   return useMemo(
-    () =>
-      rows === undefined
-        ? []
-        : teammateTaskBots(rows, { artifactIds }, recorded),
-    [artifactIds, recorded, rows],
+    () => (rows === undefined ? [] : teammateTaskBots(rows, recorded)),
+    [recorded, rows],
   );
 }
 
@@ -66,8 +61,7 @@ function sameRecordKeys(left: ChatProjection, right: ChatProjection): boolean {
   return left.userId === right.userId && left.hostId === right.hostId;
 }
 
-/** Whether both hold the same chats, with the same keys. */
-function sameRecordedChats(left: ChatsSlice, right: ChatsSlice): boolean {
+function sameChatsByRecordKey(left: ChatsSlice, right: ChatsSlice): boolean {
   const changed = changedRows(left.byId, right.byId);
   const ids = changed ?? Object.keys(right.byId);
   return (
@@ -109,7 +103,7 @@ function makeRecordedChatKeysReader(
   return ({ chats }) => {
     if (read?.chats === chats) return read.keys;
     const keys =
-      read !== null && sameRecordedChats(read.chats, chats)
+      read !== null && sameChatsByRecordKey(read.chats, chats)
         ? read.keys
         : recordedChatKeys(taskId, chats);
     read = { chats, keys };
@@ -132,27 +126,6 @@ function useTaskCloudChats(
     taskId: epicId,
     enabled: epicId.length > 0,
   }).data?.chats;
-}
-
-/**
- * The open task's artifact ids, deleted ones included, changing only as
- * artifacts are added or removed; `null` until the task's snapshot has
- * loaded, while an empty list would say the task has none.
- */
-export function useTaskArtifactIds(): ReadonlyArray<string> | null {
-  const loaded = useMaybeEpicStore((state) => state.snapshotLoaded, false);
-  const live = useMaybeEpicStore(
-    (state) => state.artifacts.allIds,
-    EMPTY_PROJECTED_SLICES.artifacts.allIds,
-  );
-  const deleted = useMaybeEpicStore(
-    (state) => state.deletedArtifacts.allIds,
-    EMPTY_PROJECTED_SLICES.deletedArtifacts.allIds,
-  );
-  return useMemo(
-    () => (loaded ? [...live, ...deleted] : null),
-    [deleted, live, loaded],
-  );
 }
 
 /**

@@ -6,6 +6,7 @@ import {
   isKnownInterviewDisplayToolName,
   toolUseIdFromInterviewBlockId,
 } from "@traycer/protocol/host/agent/gui/interview-tools";
+import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { filePathFromInputDetail } from "@/lib/segment-summary";
 import {
   deniedCommandAttemptIds,
@@ -96,7 +97,8 @@ export type ChatActivityTimelineItem =
   | {
       /**
        * The sandboxes created between two messages, oldest first, drawn as one
-       * card where the first of them was created.
+       * card where the first of them was created. A bot's chat brings those of
+       * later turns into the first one's row (`courier-sandbox-lines.ts`).
        */
       readonly kind: "sandbox_group";
       readonly id: string;
@@ -213,9 +215,8 @@ function buildChatActivityTimelineImpl(
   // The duplicate IS suppressed for a run that is nothing but one reasoning
   // block (`hidesSoleReasoningHeader`), where the group header's whole label is
   // that block's label. Everywhere else the block keeps its own header: that
-  // header carries its label, its collapse on completion and its find anchor,
-  // and a group reading "Thought for 2s, ran 3 commands" is NOT standing in for
-  // it.
+  // header carries its label and its collapse on completion, and a group
+  // reading "Thought for 2s, ran 3 commands" is NOT standing in for it.
   //
   // Runs SHRINK as well as grow - promotion and suppression both remove members
   // mid-turn, here and upstream in `buildAssistantSegments` - so that rule can
@@ -399,10 +400,6 @@ function activitySummaryStepsOf(
  * a backgrounded command got the duplicate header back forever. The reverse flip
  * is a property of what a group has already SHOWN, so it is handled where that
  * outlives a render - `headedIds` on the activity-group open store.
- *
- * Shared with `chat-find-projection`, which emits a child header unit exactly
- * when this is false - so the units and the ANCHORS agree, and a match is never
- * counted where it cannot be painted.
  */
 export function hidesSoleReasoningHeader(
   segments: ReadonlyArray<ActivityGroupDetailSegment>,
@@ -510,7 +507,7 @@ export function isMcpAppToolCall(call: {
   return call.mcpApp !== null;
 }
 
-function isSandboxCreatedSegment(
+export function isSandboxCreatedSegment(
   segment: MessageSegment,
 ): segment is SandboxCreatedSegment {
   return segment.kind === "tool" && segment.sandbox !== undefined;
@@ -521,7 +518,7 @@ function isSandboxCreatedSegment(
  * is something the agent told or asked the person. Every segment that opens a turn
  * part (`assistant-turn-parts.ts`) is one, so a group never spans two parts.
  */
-function endsSandboxGroup(segment: MessageSegment): boolean {
+export function endsSandboxGroup(segment: MessageSegment): boolean {
   switch (segment.kind) {
     case "text":
     case "interview":
@@ -571,6 +568,8 @@ function shouldPromoteToolSegment(
   // A feedback draft waits on the reader: its card stands on its own.
   if (segment.feedbackDraft !== null) return true;
   if (isHostMadeCard(segment)) return true;
+  // So does a dashboard preview, for its Keep and Discard.
+  if (dashboardPreviewRequestId(segment) !== null) return true;
   // So does a question the agent raised.
   if (segment.request !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
@@ -768,9 +767,8 @@ function isSuppressedQuestionTool(
 
 /**
  * The label a reasoning block shows for itself. Lives here, next to the group
- * clause it has to agree with, and is imported by `ReasoningSegment` (the
- * rendered header) and by `chat-find-projection` (its find unit) so all three
- * spellings of "how long did it think" come from one place.
+ * clause it has to agree with, and is what `ReasoningSegment` draws in its
+ * header, so both spellings of "how long did it think" come from one place.
  *
  * `Math.max(1, ...)` is why: a block that started and finished inside the same
  * millisecond has a real, measured duration of 0 and reads "Thought for 1s",

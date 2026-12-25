@@ -181,6 +181,9 @@ function buildFakeBridge(
     rebuildSandboxSetup: vi.fn(async () => ({
       kind: "route-missing" as const,
     })),
+    cancelSandboxSetupBuild: vi.fn(async () => ({
+      kind: "route-missing" as const,
+    })),
     useSandboxSetupBuild: vi.fn(async () => ({
       kind: "route-missing" as const,
     })),
@@ -1266,6 +1269,7 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
       "page/older",
     );
     await host.rebuildSandboxSetup("bearer", "env-1", approval);
+    await host.cancelSandboxSetupBuild("bearer", "env-1", approval);
     await host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7);
 
     expect(fake.bridge.listSandboxSetupBuilds).toHaveBeenCalledWith(
@@ -1279,6 +1283,11 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
       "page/older",
     );
     expect(fake.bridge.rebuildSandboxSetup).toHaveBeenCalledWith(
+      "bearer",
+      "env-1",
+      approval,
+    );
+    expect(fake.bridge.cancelSandboxSetupBuild).toHaveBeenCalledWith(
       "bearer",
       "env-1",
       approval,
@@ -1354,6 +1363,36 @@ describe("DesktopRunnerHost.runSandboxVerb once-recorded flag", () => {
     expect(runSandboxVerb.mock.calls).toEqual([
       [...args, false, true],
       [...args],
+    ]);
+  });
+});
+
+describe("DesktopRunnerHost.runSandboxVerb force flag", () => {
+  it("hands the bridge force on Suspend and Stop, and never on Resume", async () => {
+    const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(
+      async () => ({ kind: "ok", settled: false, state: "stopping" }),
+    );
+    const host = new DesktopRunnerHost({
+      bridge: { ...buildFakeBridge(null).bridge, runSandboxVerb },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    for (const verb of ["suspend", "stop", "resume"] as const)
+      await host.runSandboxVerb(
+        "bearer-1",
+        "sbx_1",
+        verb,
+        null,
+        87_000,
+        undefined,
+        true,
+        true,
+      );
+
+    expect(runSandboxVerb.mock.calls).toEqual([
+      ["bearer-1", "sbx_1", "suspend", null, 87_000, false, true, true],
+      ["bearer-1", "sbx_1", "stop", null, 87_000, false, true, true],
+      ["bearer-1", "sbx_1", "resume", null, 87_000, false, true],
     ]);
   });
 });

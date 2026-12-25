@@ -93,55 +93,68 @@ export function whyNotRaised(
 export const WAITING_FOR_AN_ADMIN = "Waiting for an admin";
 
 /**
+ * Whom an agent's change is shown as. People know their bots and tasks, not
+ * the threads and workers a bot starts, so it is the bot that made it or the
+ * one above the agent that did, and the agent's task where no bot is known.
+ * The name is null for one this person cannot open.
+ */
+export type AgentShown =
+  | ({ readonly kind: "bot" } & NonNullable<Author["bot"]>)
+  | {
+      readonly kind: "task";
+      readonly taskId: string;
+      readonly name: string | null;
+    };
+
+/** Null for a person's own change and a repository's. */
+export function agentShown({ bot, agent }: Author): AgentShown | null {
+  if (bot !== null) return { kind: "bot", ...bot };
+  return agent === null
+    ? null
+    : { kind: "task", taskId: agent.taskId, name: agent.taskName };
+}
+
+/**
  * Who asked for or made something: the repository whose text it is, else the
- * agent whose call made it (its bot's, for something saved before agents were
- * recorded), or the person. An agent's name does not arrive when the person
- * cannot open its chat, nor a person's when they have no display name or an
- * erased account.
+ * bot or task an agent's change is shown as, or the person. A person's name
+ * does not arrive when they have no display name or an erased account.
  */
 export function authorName(author: Author): string {
-  return givenName(author) ?? (authorIsAgent(author) ? "A bot" : "Someone");
+  return givenName(author) ?? nameless(author);
 }
 
 /** The same after other words, as in "Proposed by a bot". */
 export function authorNameInLine(author: Author): string {
-  return givenName(author) ?? (authorIsAgent(author) ? "a bot" : "someone");
+  return givenName(author) ?? nameless(author).toLowerCase();
 }
 
 function givenName(author: Author): string | null {
   if (author.source !== null) return author.source;
-  if (author.agent !== null) return author.agent.name;
-  if (author.bot !== null) return author.bot.name;
-  return author.person;
+  const agent = agentShown(author);
+  return agent === null ? author.person : agent.name;
 }
 
-/** An agent made it, so its name carries the bot mark. */
-export function authorIsAgent(author: Author): boolean {
-  return author.agent !== null || author.bot !== null;
+const NAMELESS = { bot: "A bot", task: "A task", person: "Someone" } as const;
+
+function nameless(author: Author): string {
+  return NAMELESS[agentShown(author)?.kind ?? "person"];
 }
 
 /**
  * Where the author works, as the line after their name says it: a bot's task,
- * a worker's bot and task, a chat the person cannot open, or a deleted
- * account. Null where the name says it all: a person, a repository, or a bot
- * saved before agents were recorded.
+ * a chat the person cannot open, or a deleted account. Null where the name
+ * says it all: a person, a repository, a task, or a bot whose task the person
+ * cannot open or that saved before agents were recorded.
  */
 export function authorWhere(author: Author): string | null {
-  const { agent } = author;
-  if (agent !== null) {
-    if (agent.name === null) return "In a chat you can't open.";
-    if (agent.kind === "worker") {
-      const worker = `${agent.botName ?? "A bot"}'s worker`;
-      return agent.taskName === null
-        ? `${worker}.`
-        : `${worker}, in ${agent.taskName}.`;
-    }
-    return agent.taskName === null ? null : `In ${agent.taskName}.`;
-  }
-  if (author.bot !== null)
-    return author.bot.name === null ? "In a chat you can't open." : null;
-  if (author.source !== null || author.person !== null) return null;
-  return "A deleted account.";
+  const shown = agentShown(author);
+  if (shown === null)
+    return author.source === null && author.person === null
+      ? "A deleted account."
+      : null;
+  const task = author.agent?.taskName ?? null;
+  if (shown.kind === "bot" && task !== null) return `In ${task}.`;
+  return shown.name === null ? "In a chat you can't open." : null;
 }
 
 /**
@@ -269,9 +282,9 @@ export function competingChangePhrase(
   return `${who} change`;
 }
 
-/** Tooltip when `Review with an agent` / `Merge with an agent` is disabled because no personal computer is online. */
-export const NO_PERSONAL_COMPUTER_FOR_AGENT_REVIEW =
-  "Connect one of your own computers to review with an agent.";
+/** Tooltip when `Review with an agent` / `Merge with an agent` is disabled because none of the person's own hosts is online. */
+export const NO_OWN_HOST_FOR_AGENT_REVIEW =
+  "Connect one of your own hosts to review with an agent.";
 
 /** Approved prefill for `Review with an agent` across the whole waiting list. */
 export function reviewAllWaitingPrompt(environmentName: string): string {
@@ -340,10 +353,28 @@ export function reachWords(
 
 /** A place that gives a skill to one task or one bot, not to a whole environment. */
 export type TaskOrBotPlace = Extract<SkillPlace, { kind: "factory" | "bot" }>;
+export type BotPlace = Extract<SkillPlace, { kind: "bot" }>;
 
 /** A task or bot by its name, or as "a task" or "a bot" when this person cannot open it. */
 export function taskOrBotName(place: TaskOrBotPlace): string {
   return place.name ?? (place.kind === "bot" ? "a bot" : "a task");
+}
+
+/** Over the table of a bot that works in a team's task but runs in Personal. */
+export function runsOnYourOwn(sandbox: boolean): string {
+  return `Runs on your ${sandbox ? "sandbox" : "computer"}, with your Personal skills.`;
+}
+
+/** After Add skill from a bot's table: what was added does not reach the bot, so no new row shows. */
+export function addedOutsideTable(
+  added: string,
+  count: number,
+  bot: BotPlace,
+): string {
+  const name = taskOrBotName(bot);
+  return count === 1
+    ? `Added ${added}. It doesn't reach ${name}, so it isn't in this table.`
+    : `Added ${added}. They don't reach ${name}, so they aren't in this table.`;
 }
 
 function usedOnlyIn(place: TaskOrBotPlace): string {

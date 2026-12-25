@@ -18,17 +18,29 @@
  *   3. `dispose()` closes every real session it opened, so a worker that goes
  *      away cannot leave a live subscription behind it.
  */
-import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
+import type {
+  IStreamClient,
+  StreamParamsProvider,
+} from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
+import {
+  parseEpicStatusFrame,
+  type EpicStatusServerFrame,
+  type EpicStatusSnapshotFrame,
+} from "@traycer-clients/shared/host-transport/epic-status-stream-client";
+import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
+import { EPIC_STATUS_ARTIFACT_PAIR_MINOR } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   timeOpenStream,
   type OpenStreamMark,
 } from "@traycer-clients/shared/host-transport/open-timing";
 import {
+  ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
   ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
   ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type {
   MainToWorkerEvent,
   StreamProxyWorkerEvent,
@@ -37,7 +49,9 @@ import {
   EPIC_WORKER_STREAM_METHOD_LIST,
   EPIC_WORKER_STREAM_METHODS,
   OPEN_PARAMS_PARSERS,
+  parseStateOpenParams,
   parseStreamProxyFrame,
+  STREAM_PROXY_CANNOT_PIN_CODE,
   STREAM_PROXY_UNKNOWN_METHOD_CODE,
   type EpicWorkerStreamMethod,
 } from "./stream-proxy-protocol";
@@ -94,6 +108,155 @@ function isCarriedMethod(method: string): method is EpicWorkerStreamMethod {
   return Object.hasOwn(EPIC_WORKER_STREAM_METHODS, method);
 }
 
+/**
+ * The identity guard a body open carries, or `null`. A guarded open is made
+ * only pinned at `artifact.subscribe@1.9`, so a peer below it is refused before
+ * any subscribe rather than handed the open projected through its own schema,
+ * which drops the guard. A stream's guard is fixed when it opens.
+ */
+function identityGuardOf(params: unknown): unknown {
+  if (typeof params !== "object" || params === null) return null;
+  if (!("identityGuard" in params)) return null;
+  return params.identityGuard ?? null;
+}
+
+const IDENTITY_GUARD_VERSION = {
+  major: 1,
+  minor: ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+} as const;
+
+/** `null` when a guarded open needs a pin this transport cannot make. */
+function subscribeProxied(
+  streams: IStreamClient<HostStreamRpcRegistry>,
+  method: EpicWorkerStreamMethod,
+  guarded: boolean,
+  params: unknown,
+  paramsProvider: (() => unknown) | null,
+  requiredStateVersion: SchemaVersion | undefined,
+  allowsStateDeclaration: () => boolean,
+  onStateDeclaration: () => void,
+): IStreamSession | null {
+  if (method === "epic.state.subscribe") {
+    const read: StreamParamsProvider<HostStreamRpcRegistry, typeof method> = (
+      version,
+    ) => {
+      if (
+        requiredStateVersion !== undefined &&
+        version?.major !== requiredStateVersion.major
+      )
+        throw new Error("The transport changed the task's selected state line");
+      const answer = parseStateOpenParams(
+        paramsProvider === null ? params : paramsProvider(),
+        version,
+        paramsProvider !== null && requiredStateVersion === undefined,
+      );
+      onStateDeclaration();
+      return answer;
+    };
+    if (requiredStateVersion === undefined)
+      return streams.subscribeWithParamsProvider(method, read);
+    if (streams.subscribeWithParamsProviderAtVersion === undefined) return null;
+    let claimed = false;
+    return streams.subscribeWithParamsProviderAtVersion(
+      method,
+      requiredStateVersion,
+      Object.assign(read, {
+        claimDeclaration: () => {
+          if (claimed || !allowsStateDeclaration()) return false;
+          claimed = true;
+          return true;
+        },
+        declarationStillAuthorized: allowsStateDeclaration,
+      }),
+    );
+  }
+  if (!guarded) {
+    return paramsProvider === null
+      ? streams.subscribe(method, OPEN_PARAMS_PARSERS[method](params))
+      : streams.subscribeWithParamsProvider(method, () =>
+          OPEN_PARAMS_PARSERS[method](paramsProvider()),
+        );
+  }
+  if (paramsProvider === null) {
+    if (streams.subscribeAtVersion === undefined) return null;
+    return streams.subscribeAtVersion(
+      method,
+      IDENTITY_GUARD_VERSION,
+      OPEN_PARAMS_PARSERS[method](params),
+    );
+  }
+  if (streams.subscribeWithParamsProviderAtVersion === undefined) return null;
+  return streams.subscribeWithParamsProviderAtVersion(
+    method,
+    IDENTITY_GUARD_VERSION,
+    () => OPEN_PARAMS_PARSERS[method](paramsProvider()),
+  );
+}
+
+interface StatusSelectionProof {
+  readonly streamId: number;
+  readonly cycle: number;
+  readonly stateMajor: number;
+}
+
+interface StatusSelectionEvidence {
+  readonly authorityEpoch: string;
+  readonly securityEpoch: number;
+  readonly permissionRole: EpicStatusSnapshotFrame["permissionRole"];
+  readonly pair: EpicArtifactPair | "none" | null;
+}
+
+function selectionEvidenceAfter(
+  frame: EpicStatusServerFrame | null,
+  previous: StatusSelectionEvidence | null,
+): StatusSelectionEvidence | null {
+  if (frame === null || frame.kind === "pong") return previous;
+  if (frame.kind === "snapshot") {
+    return {
+      authorityEpoch: frame.authorityEpoch,
+      securityEpoch: frame.securityEpoch,
+      permissionRole: frame.permissionRole,
+      pair:
+        frame.deletion.state === "deleted"
+          ? "none"
+          : "artifactPair" in frame
+            ? frame.artifactPair
+            : "state1",
+    };
+  }
+  if (frame.kind === "artifactPairSelected") {
+    return previous?.authorityEpoch === frame.authorityEpoch &&
+      previous.pair === null
+      ? { ...previous, pair: frame.artifactPair }
+      : previous;
+  }
+  if (previous?.authorityEpoch !== frame.authorityEpoch) return null;
+  switch (frame.kind) {
+    case "permissionChanged":
+      return {
+        ...previous,
+        permissionRole: frame.permissionRole,
+        securityEpoch: frame.securityEpoch,
+      };
+    case "epicDeleted":
+      return { ...previous, pair: "none" };
+    default:
+      return previous;
+  }
+}
+
+function selectionEvidenceChanged(
+  before: StatusSelectionEvidence | null,
+  after: StatusSelectionEvidence | null,
+): boolean {
+  return (
+    before?.authorityEpoch !== after?.authorityEpoch ||
+    before?.securityEpoch !== after?.securityEpoch ||
+    before?.permissionRole !== after?.permissionRole ||
+    before?.pair !== after?.pair
+  );
+}
+
 export function createStreamProxyHost(
   streams: IStreamClient<HostStreamRpcRegistry>,
   push: StreamProxyPush,
@@ -107,7 +270,14 @@ export function createStreamProxyHost(
   const sessions = new Map<number, IStreamSession>();
   /** Last params the worker pushed, per stream, for the provider form. */
   const heldParams = new Map<number, unknown>();
+  /**
+   * Each `artifact.subscribe` stream's identity guard as it opened, `null` for
+   * none. A guarded stream stays pinned and keeps that guard for its life.
+   */
+  const openedGuards = new Map<number, unknown>();
   let disposed = false;
+  let nextStatusCycle = 0;
+  let currentStatus: StatusSelectionProof | null = null;
 
   function wire(
     streamId: number,
@@ -115,7 +285,40 @@ export function createStreamProxyHost(
     method: EpicWorkerStreamMethod,
     mark: OpenStreamMark | undefined,
   ): void {
+    let statusEvidence: StatusSelectionEvidence | null = null;
+    let statusProof: StatusSelectionProof | null = null;
+    let statusOpen = false;
     session.onServerFrame((envelope, binaryPayload) => {
+      if (method === "epic.status.subscribe" && binaryPayload === null) {
+        const version = session.getNegotiatedSchemaVersion();
+        const frame =
+          version?.major === 1
+            ? parseEpicStatusFrame(
+                envelope,
+                version.minor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR,
+              )
+            : null;
+        const next = selectionEvidenceAfter(frame, statusEvidence);
+        if (selectionEvidenceChanged(statusEvidence, next)) {
+          statusEvidence = next;
+          if (
+            next !== null &&
+            next.permissionRole !== null &&
+            (next.pair === "state1" || next.pair === "state2Index1")
+          ) {
+            nextStatusCycle += 1;
+            statusProof = {
+              streamId,
+              cycle: nextStatusCycle,
+              stateMajor: next.pair === "state1" ? 1 : 2,
+            };
+          } else {
+            statusProof = null;
+          }
+          if (currentStatus?.streamId === streamId) currentStatus = null;
+          if (statusOpen) currentStatus = statusProof;
+        }
+      }
       if (
         mark &&
         (envelope.kind === "snapshot" || envelope.kind === "resumed")
@@ -132,12 +335,29 @@ export function createStreamProxyHost(
             streamId,
             envelope,
             binaryPayload: prepared === null ? null : prepared.bytes,
+            ...(method === "epic.status.subscribe"
+              ? {
+                  selectionCycle:
+                    currentStatus?.streamId === streamId
+                      ? currentStatus.cycle
+                      : null,
+                }
+              : {}),
           },
         },
         prepared === null ? NO_TRANSFER : prepared.transfer,
       );
     });
     session.onStatusChange((status, reason, retryCause, continuity) => {
+      if (method === "epic.status.subscribe") {
+        if (currentStatus?.streamId === streamId) currentStatus = null;
+        statusOpen = status === "open" && sessions.get(streamId) === session;
+        if (continuity === null) {
+          statusEvidence = null;
+          statusProof = null;
+        }
+        if (statusOpen) currentStatus = statusProof;
+      }
       if (
         status === "closed" &&
         reason?.kind === "fatalError" &&
@@ -177,6 +397,9 @@ export function createStreamProxyHost(
             retryCause,
             continuity,
             openRequestSent: session.hasSentOpenRequest(),
+            ...(currentStatus?.streamId === streamId
+              ? { selectionCycle: currentStatus.cycle }
+              : {}),
             ...(Object.keys(handshakeSupport).length > 0
               ? { handshakeSupport }
               : null),
@@ -187,11 +410,11 @@ export function createStreamProxyHost(
     });
   }
 
-  function refuseUnknownMethod(streamId: number, method: string): void {
+  function refuseOpen(streamId: number, code: string, reason: string): void {
     // Synthetic, because there is no real session to transition. Its own code:
     // `INCOMPATIBLE` is read by `isMethodIncompatibleClose` as a verdict about
     // the HOST's capability, and would pin a permanent "too old" on a host that
-    // is perfectly able to serve a method this proxy simply does not carry.
+    // is perfectly able to serve what this proxy or transport cannot carry.
     push(
       {
         kind: "stream/status",
@@ -205,8 +428,8 @@ export function createStreamProxyHost(
           reason: {
             kind: "fatalError",
             details: {
-              code: STREAM_PROXY_UNKNOWN_METHOD_CODE,
-              reason: `The runtime worker stream proxy does not carry '${method}'`,
+              code,
+              reason,
               incompatibleMethods: null,
               upgradeGuidance: null,
             },
@@ -223,46 +446,96 @@ export function createStreamProxyHost(
       if (disposed) return;
       switch (event.kind) {
         case "stream/open": {
-          const { streamId, method, params, withParamsProvider } = event.open;
+          const {
+            streamId,
+            method,
+            params,
+            withParamsProvider,
+            requiredStateVersion,
+            stateSelectionCycle,
+          } = event.open;
           if (!isCarriedMethod(method)) {
-            refuseUnknownMethod(streamId, method);
+            refuseOpen(
+              streamId,
+              STREAM_PROXY_UNKNOWN_METHOD_CODE,
+              `The runtime worker stream proxy does not carry '${method}'`,
+            );
             return;
           }
           // Raw is held, parsed is handed over: the provider re-parses each
           // time, so a pushed params value is validated on the same path as the
           // opening one rather than trusted because it arrived later.
           heldParams.set(streamId, params);
-          const epicId =
-            method !== "artifact.subscribe" &&
+          const timingParams =
+            method === "epic.state.subscribe" &&
+            withParamsProvider &&
             typeof params === "object" &&
             params !== null &&
-            "epicId" in params &&
-            typeof params.epicId === "string"
-              ? params.epicId
+            "state1" in params
+              ? params.state1
+              : params;
+          const epicId =
+            method !== "artifact.subscribe" &&
+            typeof timingParams === "object" &&
+            timingParams !== null &&
+            "epicId" in timingParams &&
+            typeof timingParams.epicId === "string"
+              ? timingParams.epicId
               : null;
           const mark =
             epicId === null
               ? undefined
               : timeOpenStream?.(epicId, null, streams);
-          let session: IStreamSession;
+          const guard =
+            method === "artifact.subscribe" ? identityGuardOf(params) : null;
+          const guarded = guard !== null;
+          let session: IStreamSession | null;
           try {
-            session = withParamsProvider
-              ? streams.subscribeWithParamsProvider(method, () =>
-                  // Re-read on every wire subscribe, including a reconnect
+            session = subscribeProxied(
+              streams,
+              method,
+              guarded,
+              params,
+              withParamsProvider
+                ? // Re-read on every wire subscribe, including a reconnect
                   // re-declare. Answers from the last value the worker pushed:
                   // the provider itself cannot cross, because `WsStreamClient`
                   // invokes it synchronously and a bridge round trip is not.
-                  OPEN_PARAMS_PARSERS[method](
-                    heldParams.get(streamId) ?? params,
-                  ),
-                )
-              : streams.subscribe(method, OPEN_PARAMS_PARSERS[method](params));
+                  () => heldParams.get(streamId) ?? params
+                : null,
+              requiredStateVersion,
+              // Main can re-link before the worker processes the status loss.
+              // Check its actual status subscription at the physical send.
+              () =>
+                stateSelectionCycle !== undefined &&
+                currentStatus?.cycle === stateSelectionCycle &&
+                currentStatus.stateMajor === requiredStateVersion?.major,
+              () =>
+                push(
+                  { kind: "stream/state-declaration", streamId },
+                  NO_TRANSFER,
+                ),
+            );
           } catch (error) {
             mark?.failed();
             throw error;
           }
+          if (session === null) {
+            mark?.failed();
+            heldParams.delete(streamId);
+            refuseOpen(
+              streamId,
+              STREAM_PROXY_CANNOT_PIN_CODE,
+              requiredStateVersion === undefined
+                ? "This stream transport cannot pin the schema version a guarded open needs"
+                : "This stream transport cannot pin the task's selected state line",
+            );
+            return;
+          }
           mark?.bind(session);
           sessions.set(streamId, session);
+          if (method === "artifact.subscribe")
+            openedGuards.set(streamId, guard);
           wire(streamId, session, method, mark);
           return;
         }
@@ -270,6 +543,17 @@ export function createStreamProxyHost(
           // A params push for a stream this host no longer holds is dropped -
           // the worker closed it, or an older generation is still draining.
           if (!sessions.has(event.params.streamId)) return;
+          // A stream keeps the guard it opened with, and its pin with it: a
+          // push that adds, drops or swaps the guard would read another
+          // artifact under the original read.
+          if (
+            openedGuards.has(event.params.streamId) &&
+            identityGuardOf(event.params.params) !==
+              openedGuards.get(event.params.streamId)
+          ) {
+            onReject("stream/params rejected: the identity guard changed");
+            return;
+          }
           heldParams.set(event.params.streamId, event.params.params);
           return;
         }
@@ -303,7 +587,10 @@ export function createStreamProxyHost(
           const session = sessions.get(event.stream.streamId);
           if (session === undefined) return;
           sessions.delete(event.stream.streamId);
+          if (currentStatus?.streamId === event.stream.streamId)
+            currentStatus = null;
           heldParams.delete(event.stream.streamId);
+          openedGuards.delete(event.stream.streamId);
           session.close();
           return;
         }
@@ -314,9 +601,11 @@ export function createStreamProxyHost(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      currentStatus = null;
       const open = [...sessions.entries()];
       sessions.clear();
       heldParams.clear();
+      openedGuards.clear();
       for (const [streamId, session] of open) {
         // Tell the worker BEFORE closing, even though the common case is a
         // worker about to be terminated. The uncommon case is the one that

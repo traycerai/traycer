@@ -1,8 +1,12 @@
 import { frameLocator } from "@/components/canvas-artifact/canvas-element-locator";
 import { shallow } from "zustand/shallow";
 import type { QueryClient } from "@tanstack/react-query";
+import type { HtmlSource } from "@traycer/html-source";
 import { readBoardText } from "@/components/canvas-artifact/canvas-board-document";
-import type { CanvasSelectionFrame } from "@/components/canvas-artifact/canvas-frame-registry";
+import type {
+  CanvasFrameRegistry,
+  CanvasSelectionFrame,
+} from "@/components/canvas-artifact/canvas-frame-registry";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { followInsertedIds } from "./board-file-order";
@@ -16,6 +20,7 @@ import {
   type AnchoredCommentDraft,
   type AnchoredDraftOwner,
   ownsAnchoredDraft,
+  takeDraftTurn,
   useAnchoredDraftStore,
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
@@ -26,21 +31,24 @@ function matchesDraft(
   selection: CanvasSelection,
 ): current is AnchoredCommentDraft {
   if (
-    !ownsAnchoredDraft(current, owner) ||
-    current.artifactId !== selection.artifactId ||
+    current?.artifactId !== selection.artifactId ||
     current.selection?.boardPath !== selection.boardPath
   )
     return false;
-  const { element } =
-    followInsertedIds(current.selection, selection.servedSha256) ??
-    current.selection;
-  return (
-    element.marker === selection.element.marker &&
+  const { marker, tid } = selection.element;
+  const followed = followInsertedIds(current.selection, selection.servedSha256);
+  const { element } = followed ?? current.selection;
+  if (
+    element.marker !== marker ||
     // The page may not show the id written for this comment yet.
-    (element.tid === selection.element.tid ||
-      (current.insertedId !== undefined &&
-        current.insertedId === selection.element.tid))
-  );
+    (element.tid !== tid &&
+      (current.insertedId === undefined || current.insertedId !== tid))
+  )
+    return false;
+  // In a page something else changed, an element without an id is known only
+  // by its place, where another can be now. That keeps the text in the pane
+  // it was written in, and does not take it to another.
+  return followed !== null || tid !== null || ownsAnchoredDraft(current, owner);
 }
 
 function sameCommentAnchor(
@@ -69,9 +77,9 @@ function withInsertedId(
 }
 
 /**
- * What a new pick keeps of the reader's open comment. Asked to select again,
- * they get their text on whatever they pick; otherwise only the same element
- * keeps it.
+ * What a new pick keeps of the reader's open comment, whichever pane it was
+ * opened in. Asked to select again, they get their text on whatever they pick;
+ * otherwise only the same element keeps it.
  */
 function keptFromDraft(
   current: AnchoredCommentDraft | undefined,
@@ -86,8 +94,7 @@ function keptFromDraft(
       Partial<Pick<AnchoredCommentDraft, "anchor">>)
   | null {
   if (
-    ownsAnchoredDraft(current, owner) &&
-    current.artifactId === selection.artifactId &&
+    current?.artifactId === selection.artifactId &&
     current.selectAgain === true
   )
     return { draftId: crypto.randomUUID(), content: current.content };
@@ -108,57 +115,61 @@ function keptFromDraft(
 }
 
 /** Where the text of the page being commented on comes from. */
-type BoardText = Pick<CanvasSelectionFrame, "adoptedText" | "source">;
+interface BoardReader {
+  readonly board: Pick<CanvasSelectionFrame, "adoptedText" | "source">;
+  readonly registry: Pick<CanvasFrameRegistry, "parsedText">;
+  readonly queryClient: QueryClient;
+}
 
 /**
  * The page's text, for a text selection. An element without an id needs it only
- * once its comment is saved, so the read just starts here.
+ * once its comment is saved, so the read and the parse just start here.
  */
 async function readCommentDraftSource(
   epicId: string,
   selection: CanvasSelection,
-  board: BoardText,
-  queryClient: QueryClient,
-): Promise<string | null> {
-  if (selection.textRange !== null)
-    return readBoardText(queryClient, selection, [board]);
+  { board, registry, queryClient }: BoardReader,
+): Promise<HtmlSource | null> {
+  const read = async (): Promise<HtmlSource> =>
+    registry.parsedText(
+      selection.boardPath,
+      await readBoardText(queryClient, selection, [board]),
+    );
+  if (selection.textRange !== null) return read();
   if (selection.element.tid === null && savesInBackground(epicId))
-    void readBoardText(queryClient, selection, [board]).catch(() => undefined);
+    void read()
+      .then((source) => source.document)
+      .catch(() => undefined);
   return null;
 }
 
 export async function openFrameCommentDraft(
-  args: AnchoredDraftOwner & {
-    readonly epicId: string;
-    readonly artifactType: "html" | "canvas";
-    readonly selection: CanvasSelection;
-    readonly bridge: SandboxBridgeHost;
-    readonly frame: HTMLIFrameElement;
-    readonly board: BoardText;
-    readonly queryClient: QueryClient;
-    readonly isCurrent: () => boolean;
-  },
+  args: AnchoredDraftOwner &
+    BoardReader & {
+      readonly epicId: string;
+      readonly artifactType: "html" | "canvas";
+      readonly selection: CanvasSelection;
+      readonly bridge: SandboxBridgeHost;
+      readonly frame: HTMLIFrameElement;
+      readonly isCurrent: () => boolean;
+    },
 ): Promise<string | null> {
   if (
     useAnchoredDraftStore.getState().byEpicId[args.epicId]?.submitting === true
   )
     return null;
+  const holdsTurn = takeDraftTurn(args.epicId);
   const target = await literalCommentSelection(args.selection, args.bridge);
-  if (!args.isCurrent()) return null;
+  if (!holdsTurn() || !args.isCurrent()) return null;
   if (target === null)
     return "This element has no container in the page. Comment on the whole page instead.";
   const { selection, retargeted } = target;
   const locator = frameLocator(selection.element);
   const [described, servedSource] = await Promise.all([
     locator === null ? null : args.bridge.describeElement(locator),
-    readCommentDraftSource(
-      args.epicId,
-      selection,
-      args.board,
-      args.queryClient,
-    ),
+    readCommentDraftSource(args.epicId, selection, args),
   ]);
-  if (!args.isCurrent()) return null;
+  if (!holdsTurn() || !args.isCurrent()) return null;
   const anchor = commentAnchorForSelection(
     selection,
     described?.textSnapshot?.content ?? null,

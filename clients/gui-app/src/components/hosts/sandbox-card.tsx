@@ -4,6 +4,7 @@ import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice"
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import type { SandboxPolicyTarget } from "@traycer/protocol/host/sandbox-egress";
 import type { UseQueryResult } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -11,21 +12,23 @@ import {
 import { toast } from "sonner";
 import type { SandboxGrantsSummary } from "@traycer/protocol/host/sandbox-secrets";
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
-import type {
-  SandboxCost,
-  SandboxSummary,
+import {
+  sandboxSupportReference,
+  type SandboxCost,
+  type SandboxMember,
+  type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import {
+  sandboxSettingsFailed,
+  sandboxSettingsStepsLine,
+} from "@traycer/protocol/host/sandbox-settings";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { HoverCard } from "@/components/ui/hover-card";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import { SandboxRunwayWarningLine } from "@/components/hosts/sandbox-balance-banner";
 import {
   SandboxDestroyDialog,
+  SandboxIdleSettingsDialog,
+  SandboxKeepDialog,
   SandboxStopDialog,
 } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
@@ -38,12 +41,14 @@ import {
   sandboxCardActions,
   sandboxHeaderPrimaryAction,
   sandboxCardShowsCostView,
-  sandboxCreatorName,
   sandboxGuestConfigFailure,
   sandboxGuestConfigFailureReason,
   sandboxLowDiskLine,
   sandboxHostVouches,
-  sandboxCardRestingRetentionLine,
+  sandboxAsleepLine,
+  sandboxCardIdleSettingsOffered,
+  sandboxCardKeepOffered,
+  sandboxSettingsProgress,
   sandboxIdleLine,
   sandboxCardIdleKind,
   sandboxOperationalLine,
@@ -65,9 +70,10 @@ import { useRefreshSandboxCosts } from "@/hooks/sandboxes/use-refresh-sandbox-co
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
-import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxDetails } from "@/hooks/sandboxes/use-sandbox-details";
 import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-warning";
+import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   sandboxOperationShown,
@@ -76,9 +82,17 @@ import {
   type SandboxRowVerb,
   useSandboxOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
+import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { displayTitle } from "@/lib/display-title";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
+  sandboxDestroyedOn,
+  sandboxStarter,
+} from "@/lib/sandboxes/sandbox-details-provider";
+import {
+  sandboxMemberName,
   sandboxRegionLabel,
+  sandboxSupportReferenceLine,
   type SandboxPageConfiguration,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
@@ -95,9 +109,11 @@ import {
   formatSandboxCost,
   formatSandboxDollars,
   hourlyRate,
+  KEEP_THIS_SANDBOX,
   SANDBOX_KEPT_FILES_LABEL,
   sandboxSizeLabel,
   sandboxVerbPendingLine,
+  sentenceCase,
   WINDOWS_SANDBOX_LIMITATION,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -119,8 +135,12 @@ import {
   sandboxCardEgressEventLines,
   type SandboxEgressEventLine,
 } from "@/lib/sandboxes/sandbox-egress-event-line";
+import {
+  navigateToTabIntent,
+  openOrFocusEpicIntent,
+} from "@/lib/tab-navigation";
 import { cn } from "@/lib/utils";
-import { Info, MoreHorizontal } from "lucide-react";
+import { MoreHorizontal } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -130,21 +150,17 @@ import {
 import { openEnvironmentPage } from "@/components/settings/environment/open-environment-page";
 import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  useCanEditConfiguration,
-  useCanEditConfigurationNow,
-} from "@/components/settings/environment/configuration-source";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 
 /**
- * Size, region, idle policy, last active, and the room line. Grants and the
- * ledger stay on their own tabs. A missing summary is the same missing state
- * the facts group shows.
+ * Who and what the sandbox is for, its size and region, its idle rules, its
+ * settings and its support reference, then the room line. A missing summary is
+ * the same missing state the secrets panel shows.
  */
 export function SandboxInstallationGroup(props: {
   readonly sandbox: HostScopeSandbox;
 }): ReactNode {
   const { summary, state, frozen, teamOwned } = props.sandbox;
-  const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const operationalLine = sandboxOperationalLine(state, frozen);
   return (
     <>
@@ -172,9 +188,7 @@ export function SandboxInstallationGroup(props: {
               props.sandbox.lifecycleFromRegistry === true ||
               props.sandbox.cachedListOnly === true
             }
-            teamOwned={teamOwned}
             state={state}
-            viewerUserId={viewerUserId}
           />
           {summary.os === "windows" ? (
             <p className="text-ui-xs text-muted-foreground">
@@ -471,121 +485,240 @@ function SandboxDetailsMissing(props: {
   );
 }
 
+/** One fact, with what the person can do about it beside its value. */
+function SandboxFact(props: {
+  readonly label: string;
+  readonly testId: string;
+  readonly action: ReactNode;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <>
+      <dt className="text-muted-foreground">{props.label}</dt>
+      <dd className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3">
+        <span className="min-w-0 wrap-anywhere" data-testid={props.testId}>
+          {props.children}
+        </span>
+        {props.action}
+      </dd>
+    </>
+  );
+}
+
+function SandboxFactAction(props: {
+  readonly label: string;
+  /** The visible label and what it acts on, where the label alone is ambiguous. */
+  readonly ariaLabel: string | undefined;
+  readonly onClick: () => void;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="inline-xs"
+      aria-label={props.ariaLabel}
+      onClick={props.onClick}
+    >
+      {props.label}
+    </Button>
+  );
+}
+
 function SandboxFacts(props: {
   readonly summary: SandboxSummary;
   readonly frozen: boolean;
   readonly idleKnown: boolean;
   readonly summaryStale: boolean;
-  readonly teamOwned: boolean;
   readonly state: HostSandboxState | null;
-  readonly viewerUserId: string | null;
 }): ReactNode {
-  const { summary } = props;
+  const { summary, state } = props;
   const now = useSampledNow();
+  const regionLabel = sandboxRegionLabel(summary);
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui-xs">
+      <SandboxProvenance summary={summary} />
+      <SandboxFact label="Size" testId="sandbox-card-shape" action={null}>
+        {formatShape(summary)}
+      </SandboxFact>
+      {regionLabel === null ? null : (
+        <SandboxFact label="Region" testId="sandbox-card-region" action={null}>
+          {regionLabel}
+        </SandboxFact>
+      )}
+      <SandboxOtherRate summary={summary} state={state} />
+      {props.idleKnown ? (
+        <SandboxIdleFacts
+          summary={summary}
+          state={state}
+          frozen={props.frozen}
+          summaryStale={props.summaryStale}
+        />
+      ) : null}
+      <SandboxFact
+        label="Last active"
+        testId="sandbox-card-last-active"
+        action={null}
+      >
+        {summary.lastActivityAt === null
+          ? "No activity reported yet"
+          : formatRelativeTimestamp(summary.lastActivityAt, now)}
+      </SandboxFact>
+      <SandboxSettingsFact summary={summary} state={state} />
+      <SandboxSupportReference summary={summary} />
+    </dl>
+  );
+}
+
+/** What the sandbox does when idle and how long it is kept asleep, both changed in one dialog. */
+function SandboxIdleFacts(props: {
+  readonly summary: SandboxSummary;
+  readonly state: HostSandboxState | null;
+  readonly frozen: boolean;
+  readonly summaryStale: boolean;
+}): ReactNode {
+  const { summary, state } = props;
+  const offered = sandboxCardIdleSettingsOffered(summary, state, props.frozen);
+  const [changing, setChanging] = useState(false);
+  // Closed once Change is gone, as the header's dialogs are with their actions.
+  if (changing && !offered) setChanging(false);
   const catalogue = useSandboxCatalogue(true).data ?? null;
   const provider =
     catalogue?.providers.find(
       (p) => p.provider === summary.provider && p.os.includes(summary.os),
     ) ?? null;
+  // What a suspend keeps, on every sandbox that suspends when idle: an
+  // Automations row is never suspended, a failed agent's sandbox is destroyed,
+  // and a setup build's goes with its build.
   const keeps =
-    provider === null
+    provider === null ||
+    summary.kind === "automation" ||
+    sandboxCardIdleKind(summary, state) !== "suspends"
       ? null
       : sandboxSuspendKeepsLine(provider.suspendFidelity);
-  const regionLabel = sandboxRegionLabel(summary);
-  const restingRetention = sandboxCardRestingRetentionLine(
-    summary,
-    props.state,
-    props.frozen,
-    props.summaryStale,
-  );
-  return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui-xs">
-      <dt className="text-muted-foreground">Size</dt>
-      <dd data-testid="sandbox-card-shape">{formatShape(summary)}</dd>
-      {regionLabel === null ? null : (
-        <>
-          <dt className="text-muted-foreground">Region</dt>
-          <dd data-testid="sandbox-card-region">{regionLabel}</dd>
-        </>
-      )}
-      <SandboxOtherRate summary={summary} state={props.state} />
-      {props.idleKnown ? (
-        <>
-          <dt className="text-muted-foreground">Idle policy</dt>
-          <dd className="min-w-0 wrap-anywhere" data-testid="sandbox-card-idle">
-            {sandboxIdleLine(summary, props.state)}
-            {/* What a suspend keeps, on every sandbox that suspends when idle: an
-            Automations row is never suspended, a failed agent's sandbox is
-            destroyed, and a setup build's goes with its build. */}
-            {keeps === null ||
-            sandboxCardIdleKind(summary, props.state) !== "suspends" ||
-            summary.kind === "automation"
-              ? null
-              : ` · ${keeps}`}
-            {restingRetention === null ? null : (
-              <SandboxRestingRetentionInfo line={restingRetention} />
-            )}
-          </dd>
-        </>
-      ) : null}
-      <dt className="text-muted-foreground">Last active</dt>
-      <dd data-testid="sandbox-card-last-active">
-        {summary.lastActivityAt === null
-          ? "No activity reported yet"
-          : formatRelativeTimestamp(summary.lastActivityAt, now)}
-      </dd>
-      <SandboxProvenance
-        summary={summary}
-        teamOwned={props.teamOwned}
-        viewerUserId={props.viewerUserId}
+  const asleep = sandboxAsleepLine(summary, state, props.frozen);
+  // After a failed refresh the cached day may belong to an earlier rest.
+  const destroyedOn = props.summaryStale ? null : sandboxDestroyedOn(summary);
+  const change = (when: string): ReactNode =>
+    offered ? (
+      <SandboxFactAction
+        label="Change"
+        ariaLabel={`Change ${when}`}
+        onClick={() => setChanging(true)}
       />
-    </dl>
+    ) : null;
+  return (
+    <>
+      <SandboxFact
+        label="When idle"
+        testId="sandbox-card-idle"
+        action={change("when idle")}
+      >
+        {sandboxIdleLine(summary, state)}
+        {keeps === null ? null : ` · ${keeps}`}
+      </SandboxFact>
+      {asleep === null ? null : (
+        <SandboxFact
+          label="When asleep"
+          testId="sandbox-card-asleep"
+          action={change("when asleep")}
+        >
+          {asleep}
+        </SandboxFact>
+      )}
+      {destroyedOn === null ? null : (
+        <SandboxFact
+          label="Destroyed on"
+          testId="sandbox-card-destroyed-on"
+          action={null}
+        >
+          {destroyedOn}
+        </SandboxFact>
+      )}
+      {changing ? (
+        <SandboxIdleSettingsDialog
+          sandbox={summary}
+          open
+          onOpenChange={setChanging}
+        />
+      ) : null}
+    </>
   );
 }
 
-/** Resting removal policy shown on hover, keyboard focus, or tap without inline date clutter. */
-function SandboxRestingRetentionInfo(props: {
-  readonly line: string;
+/**
+ * How many of its settings the sandbox applied, and which, as its own host
+ * reports them. Read only while it is awake; at rest only a failed setup is
+ * known, from the list.
+ */
+function SandboxSettingsFact(props: {
+  readonly summary: SandboxSummary;
+  readonly state: HostSandboxState | null;
 }): ReactNode {
-  const [popoverOpen, setPopoverOpen] = useState(false);
-  const content = <div className="px-3 py-1.5 text-ui-xs">{props.line}</div>;
-  return (
-    <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
-      <HoverCard
-        trigger={
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              aria-label="Removal policy"
-              data-testid="sandbox-card-idle-retention-trigger"
-              className="ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-sm align-text-bottom text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <Info className="size-3.5" aria-hidden="true" />
-            </button>
-          </PopoverTrigger>
-        }
-        content={content}
-        appearance="tooltip"
-        semantics={{ role: "tooltip" }}
-        enabled={!popoverOpen}
-        open={null}
-        onOpenChange={null}
-        side="top"
-        align="center"
-        sideOffset={4}
-        testId={null}
-        className={null}
-      />
-      <PopoverContent
-        appearance="tooltip"
-        layout="bare"
-        side="top"
-        align="center"
-        className="w-auto"
+  const { summary, setup } = useSetupSummary(
+    props.summary,
+    useSandboxList(false).isError,
+  );
+  const awake = props.state === "awake" && setup?.state === "awake";
+  const status = useSandboxSettingsStatus(awake ? setup : null, true).data;
+  if (!awake) {
+    return summary.guestConfigured === false ? (
+      <SandboxFact
+        label="Settings"
+        testId="sandbox-card-settings"
+        action={null}
       >
-        {content}
-      </PopoverContent>
-    </Popover>
+        Didn&apos;t apply
+      </SandboxFact>
+    ) : null;
+  }
+  const items = status?.items ?? [];
+  const { steps, total } = sandboxSettingsProgress(
+    items,
+    summary.guestConfigured,
+  );
+  if (total === 0) return null;
+  // The support reference below names a code only for a mapped failure; a
+  // settings failure without one is SBX-0520.
+  const unnamedFailure =
+    (summary.guestConfigured === false || sandboxSettingsFailed(items)) &&
+    sandboxSupportReference(summary.failureCode) === null;
+  return (
+    <SandboxFact label="Settings" testId="sandbox-card-settings" action={null}>
+      {`${steps.applied.length} of ${total} applied`}
+      <span className="block text-muted-foreground">
+        {sandboxSettingsStepsLine(steps)}
+        {unnamedFailure ? " Support reference: SBX-0520" : null}
+      </span>
+    </SandboxFact>
+  );
+}
+
+function SandboxSupportReference(props: {
+  readonly summary: SandboxSummary;
+}): ReactNode {
+  const reference = sandboxSupportReferenceLine(
+    props.summary.failureCode,
+    props.summary.id,
+  );
+  const clipboard = useClipboardCopy({
+    resetMs: 2000,
+    onSuccess: null,
+    onError: () => toast.error("Couldn't copy the support reference."),
+  });
+  return (
+    <SandboxFact
+      label="Support reference"
+      testId="sandbox-card-support-reference"
+      action={
+        <SandboxFactAction
+          label={clipboard.copied ? "Copied" : "Copy"}
+          ariaLabel={undefined}
+          onClick={() => clipboard.copy(reference)}
+        />
+      }
+    >
+      {reference}
+    </SandboxFact>
   );
 }
 
@@ -601,44 +734,88 @@ function SandboxOtherRate(props: {
   const field = sandboxBilledPriceField(state);
   const resting = field === "suspendedMc" || field === "stoppedMc";
   return (
-    <>
-      <dt className="text-muted-foreground">
-        {resting ? "Awake rate" : "Storage rate"}
-      </dt>
-      <dd data-testid="sandbox-card-other-rate">
-        {resting
-          ? awakeHourlyRate(price.awakeMc, price.offer ?? null)
-          : hourlyRate(Math.max(price.suspendedMc, price.stoppedMc))}
-      </dd>
-    </>
+    <SandboxFact
+      label={resting ? "Awake rate" : "Storage rate"}
+      testId="sandbox-card-other-rate"
+      action={null}
+    >
+      {resting
+        ? awakeHourlyRate(price.awakeMc, price.offer ?? null)
+        : hourlyRate(Math.max(price.suspendedMc, price.stoppedMc))}
+    </SandboxFact>
   );
 }
 
 function SandboxProvenance(props: {
   readonly summary: SandboxSummary;
-  readonly teamOwned: boolean;
-  readonly viewerUserId: string | null;
 }): ReactNode {
   const { summary } = props;
-  // A team row's creator; a personal row is the viewer's own.
-  const creator = props.teamOwned
-    ? sandboxCreatorName(summary, props.viewerUserId)
-    : null;
+  const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const configurations = useSandboxConfigurations();
+  const startedBy = sandboxStarter({
+    summary,
+    viewerUserId,
+    // Personal only once every team answered: a team row from a server that
+    // names no creator is never the viewer's.
+    personal:
+      configurations.complete &&
+      sandboxConfigurationOf(summary, configurations)?.kind === "personal",
+  });
+  const { createdByTaskId, createdByTaskTitle, createdBy, keptBy } = summary;
   return (
     <>
-      {summary.burst ? (
-        <>
-          <dt className="text-muted-foreground">Created by</dt>
-          <dd>An agent, for one task</dd>
-        </>
-      ) : null}
-      {creator === null || summary.burst ? null : (
-        <>
-          <dt className="text-muted-foreground">Created by</dt>
-          <dd data-testid="sandbox-card-creator">{creator}</dd>
-        </>
+      {/* The server names the task only to someone who may open it, and an
+          older one names it to nobody. */}
+      {createdByTaskId === null || createdByTaskTitle === null ? null : (
+        <SandboxFact
+          label="Created for"
+          testId="sandbox-card-created-for"
+          action={<OpenTaskAction taskId={createdByTaskId} />}
+        >
+          {displayTitle(createdByTaskTitle, "epic")}
+        </SandboxFact>
+      )}
+      {startedBy === null ? null : (
+        <SandboxFact
+          label="Started by"
+          testId="sandbox-card-started-by"
+          action={null}
+        >
+          {asWholeValue(startedBy, createdBy)}
+        </SandboxFact>
+      )}
+      {keptBy === null ? null : (
+        <SandboxFact
+          label="Kept by"
+          testId="sandbox-card-kept-by"
+          action={null}
+        >
+          {asWholeValue(sandboxMemberName(keptBy, viewerUserId), keptBy)}
+        </SandboxFact>
       )}
     </>
+  );
+}
+
+/** `You`, `The first shell`: capitalised to stand alone, but a member's name stays as they write it. */
+function asWholeValue(who: string, member: SandboxMember | null): string {
+  return who === member?.displayName ? who : sentenceCase(who);
+}
+
+function OpenTaskAction(props: { readonly taskId: string }): ReactNode {
+  const navigate = useNavigate();
+  return (
+    <SandboxFactAction
+      label="Open task"
+      ariaLabel={undefined}
+      onClick={() =>
+        navigateToTabIntent(
+          navigate,
+          openOrFocusEpicIntent({ epicId: props.taskId, focus: undefined }),
+          undefined,
+        )
+      }
+    />
   );
 }
 
@@ -1312,7 +1489,6 @@ function SandboxRepairAction(props: {
   readonly hostId: string;
   readonly guestConfigured: boolean | null | undefined;
 }): ReactNode {
-  const canEdit = useCanEditConfiguration();
   const supported = useHostSupportsMethod(
     props.hostId,
     "host.sandbox.repairGuestConfiguration",
@@ -1326,7 +1502,7 @@ function SandboxRepairAction(props: {
         type="button"
         variant="default"
         size="sm"
-        disabled={!canEdit || repair.isPending}
+        disabled={repair.isPending}
         data-testid="sandbox-card-repair"
         onClick={() => {
           repair.mutate(
@@ -1372,9 +1548,16 @@ export function SandboxHeaderActions(props: {
   if (summary === null) return props.renderActions?.(null, null) ?? null;
   if (sandboxCapacityWait(summary) !== null) {
     const wait = <SandboxCapacityWait summary={summary} />;
-    return props.renderActions === null
-      ? wait
-      : props.renderActions(wait, null);
+    const menuItems = <SandboxCopyDiagnosticsItem summary={summary} />;
+    return props.renderActions === null ? (
+      <SandboxOwnActions
+        hostName={props.hostName}
+        primary={wait}
+        menuItems={menuItems}
+      />
+    ) : (
+      props.renderActions(wait, menuItems)
+    );
   }
   return (
     <SandboxHeaderActionSet
@@ -1385,6 +1568,34 @@ export function SandboxHeaderActions(props: {
       renderActions={props.renderActions}
       hostName={props.hostName}
     />
+  );
+}
+
+/** The actions with a menu of their own, where the host offers none to share. */
+function SandboxOwnActions(props: {
+  readonly hostName: string;
+  readonly primary: ReactNode;
+  readonly menuItems: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex max-w-full flex-wrap items-center gap-2">
+      {props.primary}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            aria-label={`More actions for ${props.hostName}`}
+          >
+            <MoreHorizontal className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-max">
+          {props.menuItems}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }
 
@@ -1401,7 +1612,6 @@ function buildSandboxPrimaryControl(input: {
   readonly repair: boolean;
   readonly summary: SandboxSummary;
   readonly primary: SandboxRowVerb | null;
-  readonly canEdit: boolean;
   readonly pendingVerb: SandboxRowVerb | null;
   readonly visiblePendingVerb: SandboxRowVerb | null;
   readonly onRun: (action: SandboxCardAction) => void;
@@ -1421,7 +1631,7 @@ function buildSandboxPrimaryControl(input: {
     <Button
       type="button"
       size="sm"
-      disabled={!input.canEdit || input.pendingVerb !== null}
+      disabled={input.pendingVerb !== null}
       data-testid={`sandbox-card-${primary}`}
       onClick={() => input.onRun(primary)}
     >
@@ -1442,34 +1652,70 @@ function buildSandboxPrimaryControl(input: {
 }
 
 function buildSandboxMenuItems(input: {
+  readonly summary: SandboxSummary;
   readonly actions: readonly SandboxCardAction[];
   readonly primary: SandboxRowVerb | null;
-  readonly canEdit: boolean;
+  readonly keepOffered: boolean;
   readonly pendingVerb: SandboxRowVerb | null;
+  readonly onKeep: () => void;
   readonly onRun: (action: SandboxCardAction) => void;
 }): ReactNode {
-  return input.actions
-    .filter((action) => action !== input.primary)
-    .map((action) => {
-      const busy =
-        action === "destroy"
-          ? input.pendingVerb === "destroy"
-          : input.pendingVerb !== null;
-      return (
+  const { summary, pendingVerb } = input;
+  const item = (action: SandboxCardAction): ReactNode => (
+    <DropdownMenuItem
+      key={action}
+      variant={action === "destroy" ? "destructive" : "default"}
+      disabled={
+        action === "destroy" ? pendingVerb === "destroy" : pendingVerb !== null
+      }
+      data-testid={`sandbox-card-${action}`}
+      onSelect={() => input.onRun(action)}
+    >
+      {SANDBOX_CARD_ACTION_LABEL[action]}
+    </DropdownMenuItem>
+  );
+  return (
+    <>
+      {input.keepOffered ? (
         <DropdownMenuItem
-          key={action}
-          variant={action === "destroy" ? "destructive" : "default"}
-          disabled={!input.canEdit || busy}
-          data-testid={`sandbox-card-${action}`}
-          onSelect={() => input.onRun(action)}
+          disabled={pendingVerb !== null}
+          data-testid="sandbox-card-keep"
+          onSelect={input.onKeep}
         >
-          {SANDBOX_CARD_ACTION_LABEL[action]}
+          {KEEP_THIS_SANDBOX}
         </DropdownMenuItem>
-      );
-    });
+      ) : null}
+      {input.actions
+        .filter((action) => action !== input.primary && action !== "destroy")
+        .map(item)}
+      <SandboxCopyDiagnosticsItem summary={summary} />
+      {input.actions.includes("destroy") ? item("destroy") : null}
+    </>
+  );
 }
 
-type HeaderDialog = "stop" | "destroy";
+/** Mounts with the open menu, so the ledger is read only then; the copy waits for that read. */
+function SandboxCopyDiagnosticsItem(props: {
+  readonly summary: SandboxSummary;
+}): ReactNode {
+  const { diagnostics, ledgerLoading } = useSandboxDetails(props.summary);
+  const clipboard = useClipboardCopy({
+    resetMs: 0,
+    onSuccess: () => toast.success("Diagnostics copied"),
+    onError: () => toast.error("Couldn't copy the diagnostics."),
+  });
+  return (
+    <DropdownMenuItem
+      disabled={ledgerLoading}
+      data-testid="sandbox-card-copy-diagnostics"
+      onSelect={() => clipboard.copy(diagnostics())}
+    >
+      Copy diagnostics
+    </DropdownMenuItem>
+  );
+}
+
+type HeaderDialog = "keep" | "stop" | "destroy";
 
 /**
  * The header's open confirmation. It closes once the header stops offering
@@ -1477,12 +1723,13 @@ type HeaderDialog = "stop" | "destroy";
  * masked, so an action that comes back never reopens it.
  */
 function useHeaderDialog(
-  actions: readonly SandboxCardAction[],
+  offers: (dialog: HeaderDialog) => boolean,
 ): readonly [HeaderDialog | null, (dialog: HeaderDialog | null) => void] {
   const [dialog, setDialog] = useState<HeaderDialog | null>(null);
-  if (dialog !== null && !actions.includes(dialog)) setDialog(null);
+  if (dialog !== null && !offers(dialog)) setDialog(null);
   return [dialog, setDialog];
 }
+
 function SandboxHeaderActionSet(props: {
   readonly summary: SandboxSummary;
   readonly sandbox: HostScopeSandbox;
@@ -1497,8 +1744,7 @@ function SandboxHeaderActionSet(props: {
     props.summary,
     useSandboxList(false).isError,
   );
-  const canEdit = useCanEditConfiguration();
-  const canEditNow = useCanEditConfigurationNow();
+  const mounted = useLiveFlag(true);
   const actions = sandboxCardActions(
     sandbox.state,
     sandbox.frozen,
@@ -1513,9 +1759,14 @@ function SandboxHeaderActionSet(props: {
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
   const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
   const verb = useSandboxVerb(summary);
-  const destroy = useSandboxDestroy(summary);
-  const [dialog, setDialog] = useHeaderDialog(actions);
-  if (dialog !== null && !canEdit) setDialog(null);
+  const keepOffered = sandboxCardKeepOffered(
+    summary,
+    sandbox.state,
+    sandbox.frozen,
+  );
+  const [dialog, setDialog] = useHeaderDialog((confirmed) =>
+    confirmed === "keep" ? keepOffered : actions.includes(confirmed),
+  );
   const repairSupported = useHostSupportsMethod(
     summary.hostId,
     "host.sandbox.repairGuestConfiguration",
@@ -1541,48 +1792,31 @@ function SandboxHeaderActionSet(props: {
         toastSandboxVerbOutcome(action, outcome, summary.displayName),
     });
   };
-  if (
-    actions.length === 0 &&
-    operation === null &&
-    !repair &&
-    props.renderActions === null
-  )
-    return null;
   const primaryControl = buildSandboxPrimaryControl({
     repair,
     summary,
     primary,
-    canEdit,
     pendingVerb,
     visiblePendingVerb,
     onRun: run,
   });
   const menuItems = buildSandboxMenuItems({
+    summary,
     actions,
     primary,
-    canEdit,
+    keepOffered,
     pendingVerb,
+    onKeep: () => setDialog("keep"),
     onRun: run,
   });
   return (
     <>
       {props.renderActions === null ? (
-        <div className="flex max-w-full flex-wrap items-center gap-2">
-          {primaryControl}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                aria-label={`More actions for ${props.hostName}`}
-              >
-                <MoreHorizontal className="size-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">{menuItems}</DropdownMenuContent>
-          </DropdownMenu>
-        </div>
+        <SandboxOwnActions
+          hostName={props.hostName}
+          primary={primaryControl}
+          menuItems={menuItems}
+        />
       ) : (
         props.renderActions(primaryControl, menuItems)
       )}
@@ -1597,29 +1831,30 @@ function SandboxHeaderActionSet(props: {
         name={summary.displayName}
         hostId={summary.hostId}
         operation={operation}
-        busy={!canEdit || pendingVerb !== null}
+        busy={pendingVerb !== null}
+        onDetails={null}
         onRetry={(pressed) => {
-          if (!canEditNow()) return;
-          const confirmation = sandboxRetryConfirmation(summary.kind, pressed);
-          if (confirmation !== null) setDialog(confirmation);
-          else if (pressed === "destroy")
-            destroy.mutate(
-              operation?.kind === "failed"
-                ? operation.destroyRequest
-                : undefined,
-              {
-                onSuccess: (gone) => {
-                  if (gone) props.onDestroyed?.();
-                },
-              },
-            );
+          if (!mounted()) return;
+          const retry = sandboxRetryConfirmation(summary.kind, pressed);
+          if (retry.asks !== null) setDialog(retry.asks);
           else
-            verb.mutate(pressed, {
+            verb.mutate(retry.run, {
               onSuccess: (outcome) =>
-                toastSandboxVerbOutcome(pressed, outcome, summary.displayName),
+                toastSandboxVerbOutcome(
+                  retry.run,
+                  outcome,
+                  summary.displayName,
+                ),
             });
         }}
       />
+      {dialog === "keep" ? (
+        <SandboxKeepDialog
+          sandbox={summary}
+          open
+          onOpenChange={(open) => setDialog(open ? "keep" : null)}
+        />
+      ) : null}
       {dialog === "stop" ? (
         <SandboxStopDialog
           sandbox={summary}

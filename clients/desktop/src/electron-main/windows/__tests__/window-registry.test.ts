@@ -395,9 +395,9 @@ describe("WindowRegistry", () => {
         beforeLoad: null,
       }),
     ).toThrow(/already registered/);
-    expect(() => registry.register("dup-window", new FakeWindow(99))).toThrow(
-      /already registered/,
-    );
+    expect(() =>
+      registry.register("dup-window", new FakeWindow(99), null),
+    ).toThrow(/already registered/);
     await expect(registry.loadById("missing-window")).rejects.toThrow(
       /not registered/,
     );
@@ -430,7 +430,7 @@ describe("WindowRegistry", () => {
       registry.on("moved", () => {
         moves += 1;
       });
-      registry.register("moving-window", window);
+      registry.register("moving-window", window, null);
 
       window.emit(moveEvent);
       expect(moves).toBe(1);

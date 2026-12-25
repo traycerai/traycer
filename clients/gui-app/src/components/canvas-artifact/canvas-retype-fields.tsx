@@ -15,6 +15,7 @@ import {
   type CanvasRetypeTarget,
 } from "./canvas-inline-text-edit";
 import { CanvasInlineTextEditor } from "./canvas-inline-text-editor";
+import type { LiveBoardRevisions } from "./live-board-revisions";
 import {
   sameCanvasElement,
   useCanvasSelectionStore,
@@ -49,6 +50,7 @@ interface KeptField extends RetypeField {
 function hasUnansweredText(
   { selection, unanswered, sentOn }: KeptField,
   document: CanvasBoardDocument | undefined,
+  registry: CanvasFrameRegistry,
 ): boolean {
   if (
     unanswered === null ||
@@ -57,7 +59,10 @@ function hasUnansweredText(
     savedTid(selection.element.tid) === null
   )
     return false;
-  const element = canvasSourceElement(document, selection.element);
+  const element = canvasSourceElement(
+    registry.parsedText(selection.boardPath, document.text),
+    selection.element,
+  );
   return element !== null && canvasElementHasText(element, unanswered);
 }
 
@@ -98,13 +103,14 @@ export function CanvasRetypeFields({
   opened,
   artifactId,
   boardPath,
-  registry,
+  revisions,
 }: {
   readonly opened: RetypeField | null;
   readonly artifactId: string;
   readonly boardPath: string;
-  readonly registry: CanvasFrameRegistry;
+  readonly revisions: LiveBoardRevisions;
 }) {
+  const { registry } = revisions;
   const sha256 = useSyncExternalStore(
     registry.subscribe,
     () => registry.get(boardPath).sha256,
@@ -122,7 +128,7 @@ export function CanvasRetypeFields({
   const current = keptFields.filter(
     (field) =>
       (!field.saved || sha256 === field.sentOn) &&
-      !hasUnansweredText(field, document),
+      !hasUnansweredText(field, document, registry),
   );
   if (current.length !== keptFields.length) setKeptFields(current);
   const isKept = current.some(
@@ -169,6 +175,7 @@ export function CanvasRetypeFields({
       {fields.map((field) => (
         <CanvasInlineTextEditor
           key={field.request.id}
+          revisions={revisions}
           selection={field.selection}
           target={field.target}
           readText={() => readRetypeText(registry, field)}

@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV213,
+  type HostNotificationCloudEntryV214,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
@@ -43,7 +43,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV213,
+  entry: HostNotificationCloudEntryV214,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -65,7 +65,7 @@ export function formatHostNotificationPresentation(
  * kind. Use the same result for display and navigation, including null for
  * unknown or malformed payloads. */
 export function formatKnownHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV213,
+  entry: HostNotificationCloudEntryV214,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -339,7 +339,44 @@ export function formatKnownHostNotificationPresentation(
       };
     case "task.move.ended":
       return taskMoveEndedPresentation(known);
+    // A row that carries its task's title is shown under that instead.
+    case "setup.image.failed": {
+      const saved =
+        known?.kind === "setup_image_failed" && known.versionNumber !== null
+          ? `Setup v${String(known.versionNumber)}`
+          : "Your setup";
+      return {
+        title: "Sandbox setup",
+        body: `${saved} is saved, but its image did not build. Nothing has changed on any sandbox.`,
+      };
+    }
+    case "setup.proposal.sent":
+      return setupProposalSentPresentation(known);
   }
+}
+
+/** How many repositories a row names before it counts the rest. */
+const NAMED_REPOSITORIES_MAX = 3;
+
+const repositoryList = new Intl.ListFormat("en-GB", {
+  style: "long",
+  type: "conjunction",
+});
+
+function setupProposalSentPresentation(
+  known: HostNotificationKnownPayload | null,
+): HostNotificationPresentation {
+  const sent = known?.kind === "setup_proposal_sent" ? known : null;
+  const repositories = sent?.repositories ?? [];
+  const named = repositories.slice(0, NAMED_REPOSITORIES_MAX);
+  const more = repositories.length - named.length;
+  const list = repositoryList.format(
+    more > 0 ? [...named, `${String(more)} more`] : named,
+  );
+  return {
+    title: `${sent?.actorName ?? "Someone"} sent you a setup to save`,
+    body: list === "" ? "Open it to review and save" : `For ${list}`,
+  };
 }
 
 function taskMoveEndedPresentation(
@@ -976,6 +1013,8 @@ export function hostOperationKnownCopy(
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
     case "worktree_deletion": {
@@ -1129,6 +1168,8 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
       return null;
   }
 }
@@ -1180,6 +1221,8 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
       return null;
   }
 }
@@ -1231,6 +1274,8 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
       return null;
   }
 }
@@ -1287,6 +1332,8 @@ function knownStoppedReason(
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
       return null;
   }
 }
@@ -1342,6 +1389,8 @@ function knownProviderId(
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
       return null;
   }
 }
@@ -1416,6 +1465,8 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
       return false;
   }
 }
@@ -1473,6 +1524,8 @@ function knownAgentStoppedPending(
     case "a2a_review_pending":
     case "task_move_requested":
     case "task_move_ended":
+    case "setup_image_failed":
+    case "setup_proposal_sent":
       return "none";
   }
 }

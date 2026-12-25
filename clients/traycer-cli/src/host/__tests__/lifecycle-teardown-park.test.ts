@@ -462,6 +462,7 @@ describe("teardown and the next supervisor start beside a parked update", () => 
           },
           {
             attemptId: "fixture-park-admission",
+            isRelaunch: false,
             consumed: { kind: "absent" },
             onGranted: () => undefined,
             stopRequested: async () => null,

@@ -247,6 +247,30 @@ export function useSandboxSetupVersion(
   environmentId: string,
   versionId: string | null,
 ) {
+  return useVersionRead(environmentId, versionId, null);
+}
+
+/**
+ * Whether a version's answer is at the setup generation (`turnOnCount`) of the
+ * Settings answer shown with it. While it is not, the version is read again on
+ * the interval whatever its state, since a version nobody waits for is not
+ * read again by itself. `null`, for Settings that are off, never agrees and
+ * asks for no read.
+ */
+export function useSandboxSetupVersionAgrees(
+  environmentId: string,
+  versionId: string,
+  turnOnCount: number | null,
+): boolean {
+  const { data } = useVersionRead(environmentId, versionId, turnOnCount);
+  return data?.setup.turnOnCount === turnOnCount;
+}
+
+function useVersionRead(
+  environmentId: string,
+  versionId: string | null,
+  settingsTurnOnCount: number | null,
+) {
   const { auth, userId, reads } = useSandboxSetupIdentity();
   return useQuery(
     queryOptions({
@@ -267,11 +291,14 @@ export function useSandboxSetupVersion(
             ),
       enabled: reads && auth !== null && userId !== null && versionId !== null,
       // While on, an answer is read again on the interval only while the
-      // version is still waiting (`ready` or `sent`).
+      // version is still waiting (`ready` or `sent`) or is behind Settings.
       refetchInterval: (query) =>
         sandboxSetupReadInterval(query, (read) =>
-          switchStanding(read, ({ version }) =>
-            version.state === "ready" || version.state === "sent"
+          switchStanding(read, ({ setup, version }) =>
+            version.state === "ready" ||
+            version.state === "sent" ||
+            (settingsTurnOnCount !== null &&
+              setup.turnOnCount !== settingsTurnOnCount)
               ? "poll"
               : "settled",
           ),

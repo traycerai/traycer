@@ -41,7 +41,10 @@ import {
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatParentKind,
+  CompatibleChatRecordSummary,
+} from "@traycer/protocol/host/epic/chat-records";
 import {
   EMPTY_RECORD_STAND_INS,
   type RecordStandIns,
@@ -151,6 +154,7 @@ function teamRecord(
     readonly chatKind?: "bot" | "thread";
     readonly threadOf?: string;
     readonly firstMessageAt?: number;
+    readonly parentKind?: ChatParentKind;
   },
 ): CompatibleChatRecordSummary {
   return {
@@ -167,11 +171,15 @@ function teamCensusRecords(
 ): CompatibleChatRecordSummary[] {
   return [
     teamRecord(TEAM_BOT, null, {}),
-    teamRecord(TEAM_ORPHAN, TEAM_PARENT, {}),
+    // What the host states of each parent: none while it has not arrived.
+    teamRecord(TEAM_ORPHAN, TEAM_PARENT, {
+      parentKind: parentArrived ? "chat" : "none",
+    }),
     teamRecord(TEAM_THREAD, TEAM_ORPHAN, {
       chatKind: "thread",
       threadOf: TEAM_ORPHAN,
       firstMessageAt: 2,
+      parentKind: "chat",
     }),
     teamRecord(TEAM_CREATED_HERE, null, {}),
     ...(parentArrived

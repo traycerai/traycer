@@ -8,7 +8,7 @@ import {
   resetTabsStoreForTest,
   seedActiveEpicTabInTabsStore,
 } from "@/stores/tabs/test-support/tabs-store-fixtures";
-import { useContext, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -20,6 +20,8 @@ import {
   within,
 } from "@testing-library/react";
 import { createStore } from "zustand/vanilla";
+import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
+import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   afterEach,
   beforeEach,
@@ -33,6 +35,8 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
+import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
 import {
   composerEditorAt,
   typeIntoEditor,
@@ -41,7 +45,11 @@ import { CanvasArtifactEditor } from "../canvas-artifact-editor";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
 import type { RecordsCanvasLayoutStore } from "../records-canvas-layout-store";
-import { ARTIFACT_ID, storeFromFixture } from "./canvas-fixtures";
+import {
+  ARTIFACT_ID,
+  storeFromFixture,
+  type FixtureCanvasStore,
+} from "./canvas-fixtures";
 
 import { ObjectArtifactTile } from "@/components/epic-canvas/renderers/object-artifact-tile";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -51,6 +59,13 @@ import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-an
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useCanvasSelectionStore } from "../canvas-selection-store";
+import { textSelection } from "./canvas-edit-test-support";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import {
+  activateTile,
+  leaveEveryTile,
+} from "@/stores/tile-find/test-support/activate-tile";
 
 const artifact = {
   id: ARTIFACT_ID,
@@ -85,6 +100,7 @@ vi.mock("@/providers/use-runner-host", async (original) => ({
 }));
 vi.mock("@/hooks/epic/use-epic-html-artifact-version", () => ({
   useEpicHtmlArtifactVersion: () => ({ selectedVersion: null }),
+  projectedHtmlArtifactSelection: () => null,
 }));
 vi.mock("@/hooks/epic/use-epic-file-artifact-version", () => ({
   useEpicFileArtifactVersion: () => ({ object: null }),
@@ -100,8 +116,11 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
 vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
   useFrameCommentsEnabled: () => true,
 }));
+const listed = vi.hoisted(() => ({
+  threads: [] as CommentThreadWire[],
+}));
 vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
-  useFrameCommentThreads: () => [],
+  useFrameCommentThreads: () => listed.threads,
 }));
 vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   ...(await importOriginal<
@@ -130,18 +149,26 @@ class StubResizeObserver {
 const DISCARD_QUESTION =
   "Discard this comment draft? Unsaved text will be lost.";
 
+function emptyCanvas() {
+  return storeFromFixture({
+    pages: [
+      { id: "page-1", name: "Flow" },
+      { id: "page-2", name: "Details" },
+    ],
+    boards: {},
+    notes: {},
+    order: [],
+  });
+}
+
 function EditorInProvider() {
   const events = useContext(CanvasFrameEventsContext);
+  const [layout] = useState(() => projections.layout ?? emptyCanvas());
   // The editor renders the provider's draft box itself.
   return (
     <CanvasArtifactEditor
       artifactId={ARTIFACT_ID}
-      store={storeFromFixture({
-        pages: [{ id: "page-1", name: "Flow" }],
-        boards: {},
-        notes: {},
-        order: [],
-      })}
+      store={layout}
       user={{ name: "Ada", color: "#112233" }}
       sourceForBoard={() => null}
       boardFiles={null}
@@ -188,18 +215,44 @@ afterEach(() => {
   vi.restoreAllMocks();
   projections.available = true;
   projections.layout = null;
+  listed.threads = [];
+  leaveEveryTile();
 });
 
-function pane(): HTMLElement {
-  const found = document.querySelector<HTMLElement>(".react-flow__pane");
+/** The canvas in two tiles of a split task, which draw the same document. */
+function renderInTwoTiles(
+  layout: FixtureCanvasStore,
+): readonly [HTMLElement, HTMLElement] {
+  projections.layout = layout;
+  const inTile = (tileInstanceId: string): HTMLElement =>
+    render(
+      <TileFindContext
+        value={{ tileInstanceId, registerAdapter: () => () => undefined }}
+      >
+        {tree(tileInstanceId)}
+      </TileFindContext>,
+    ).container;
+  return [inTile("tile-first"), inTile("tile-second")];
+}
+
+function pane(root: ParentNode): HTMLElement {
+  const found = root.querySelector<HTMLElement>(".react-flow__pane");
   if (found === null) throw new Error("no canvas pane");
   return found;
+}
+
+function drawnItem(noteId: string): HTMLElement {
+  const node = document.querySelector<HTMLElement>(
+    `.react-flow__node[data-id="note:${noteId}"]`,
+  );
+  if (node === null) throw new Error(`no drawn item ${noteId}`);
+  return node;
 }
 
 function openDirtyPin(): string {
   render(tree("canvas-tile"));
   fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
-  fireEvent.click(pane());
+  fireEvent.click(pane(document));
   typeIntoEditor(composerEditorAt(0), "pinned words");
   const draftId = useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId;
   if (draftId === undefined) throw new Error("the pane click opened no pin");
@@ -211,10 +264,10 @@ describe("a press on the canvas pane while comments are on and a draft holds tex
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const first = openDirtyPin();
 
-    fireEvent.pointerDown(pane(), { button: 0 });
+    fireEvent.pointerDown(pane(document), { button: 0 });
     expect(confirm).not.toHaveBeenCalled();
 
-    fireEvent.click(pane());
+    fireEvent.click(pane(document));
 
     expect(confirm).toHaveBeenCalledExactlyOnceWith(DISCARD_QUESTION);
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId).toBe(
@@ -227,9 +280,13 @@ describe("a press on the canvas pane while comments are on and a draft holds tex
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const first = openDirtyPin();
 
-    fireEvent.pointerDown(pane(), { button: 0, clientX: 10, clientY: 10 });
-    fireEvent.pointerMove(pane(), { clientX: 300, clientY: 200 });
-    fireEvent.pointerUp(pane(), { clientX: 300, clientY: 200 });
+    fireEvent.pointerDown(pane(document), {
+      button: 0,
+      clientX: 10,
+      clientY: 10,
+    });
+    fireEvent.pointerMove(pane(document), { clientX: 300, clientY: 200 });
+    fireEvent.pointerUp(pane(document), { clientX: 300, clientY: 200 });
 
     expect(confirm).not.toHaveBeenCalled();
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId).toBe(
@@ -237,7 +294,626 @@ describe("a press on the canvas pane while comments are on and a draft holds tex
     );
     expect(composerEditorAt(0).getText()).toBe("pinned words");
   });
+
+  it("gives the keyboard back to the box when the other pane's canvas was clicked and the question declined", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const [first, second] = renderInTwoTiles(emptyCanvas());
+    for (const view of [first, second])
+      fireEvent.click(within(view).getByRole("button", { name: /Comment/ }));
+    fireEvent.click(pane(first));
+    typeIntoEditor(composerEditorAt(0), "pinned words");
+    // Past the focus a new box gives itself.
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    const field = composerEditorAt(0).view.dom;
+    expect(document.activeElement).toBe(field);
+    // The press on the other pane takes the keyboard out of the box.
+    act(() => field.blur());
+
+    fireEvent.click(pane(second));
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(DISCARD_QUESTION);
+    expect(document.activeElement).toBe(field);
+    expect(composerEditorAt(0).getText()).toBe("pinned words");
+  });
 });
+
+describe("a comment on an item drawn on the canvas", () => {
+  /** Clicks the drawn item with this id, as React Flow hears a click. */
+  function clickItem(noteId: string): HTMLElement {
+    const node = drawnItem(noteId);
+    fireEvent.click(node);
+    return node;
+  }
+
+  function renderDrawn(notes: readonly (readonly [string, CanvasNote])[]) {
+    const layout = emptyCanvas();
+    for (const [noteId, note] of notes) layout.addNote(noteId, note);
+    projections.layout = layout;
+    render(tree("canvas-tile"));
+    return layout;
+  }
+
+  it("is tied to the item clicked, and quotes it", () => {
+    // A family, a flag and "I want" in Persian.
+    const JOINED =
+      "\u{1F468}\u200D\u{1F469}\u200D\u{1F467} \u{1F1EE}\u{1F1F3} \u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645";
+    // Each kind, and the words its thread quotes it by.
+    const drawn: readonly (readonly [CanvasNote, string])[] = [
+      [{ type: "sticky", text: " Start\nhere " }, 'note "Start here"'],
+      // A control character reads as a space.
+      [{ type: "title", text: "Pay\u0007now" }, 'text "Pay now"'],
+      // What reorders text or cannot be seen is left out. The joiners that
+      // hold a family emoji and a Persian word together stay, as do flags.
+      [
+        {
+          type: "title",
+          text: `Pa\u00ADy\u202E\u200B\u2060\uFFF9\uFFFF\uD800now ${JOINED}`,
+        },
+        `text "Paynow ${JOINED}"`,
+      ],
+      [{ type: "rect" }, "rectangle"],
+      [{ type: "oval" }, "oval"],
+      [{ type: "line" }, "line"],
+      [{ type: "arrow" }, "arrow"],
+      [{ type: "pen" }, "pen stroke"],
+      [{ type: "image" }, "image"],
+      [{ type: "sticky", text: "  " }, "note"],
+      // A joiner with nothing before it to join shows nothing.
+      [
+        { type: "sticky", text: "\u034FPay\n\u200D\u200Cnow" },
+        'note "Pay now"',
+      ],
+      [{ type: "sticky", text: "\u200D \u034F" }, "note"],
+      // A letter under more marks than a quote holds is passed over.
+      [
+        { type: "sticky", text: `Pay no${"w".padEnd(90, "\u0301")}w` },
+        'note "Pay now"',
+      ],
+      // The emoji would end past the 80th code unit, so the quote ends before
+      // it, whole, and nothing that follows is pulled up.
+      [
+        { type: "sticky", text: `${"x".repeat(79)}\u{1F600}y` },
+        `note "${"x".repeat(79)}"`,
+      ],
+    ];
+    renderDrawn(drawn.map(([note], index) => [`item-${index}`, note]));
+    fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
+
+    const boxes = drawn.map((_item, index) => {
+      clickItem(`item-${index}`);
+      const draft = useAnchoredDraftStore.getState().byEpicId["epic-1"];
+      return { anchor: draft?.anchor, quotedText: draft?.quotedText };
+    });
+
+    expect(boxes).toMatchObject(
+      drawn.map(([, quote], index) => ({
+        anchor: {
+          kind: "canvas-point",
+          page: "page-1",
+          noteId: `item-${index}`,
+          label: quote,
+        },
+        quotedText: quote,
+      })),
+    );
+  });
+
+  it("is not started by a click while comments are off", () => {
+    renderDrawn([["box", { type: "rect" }]]);
+
+    const node = clickItem("box");
+
+    // The click did reach the item: it is selected.
+    expect(node.classList).toContain("selected");
+    expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toBeUndefined();
+  });
+
+  it("keeps the words typed for an item clicked again, and moves the comment to the click", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const layout = renderDrawn([
+      ["box", { type: "sticky", text: "Start" }],
+      ["other", { type: "rect", x: 400 }],
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
+    fireEvent.click(drawnItem("box"), { clientX: 40, clientY: 30 });
+    typeIntoEditor(composerEditorAt(0), "about the box");
+    const first = useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId;
+    // The item is rewritten between the two clicks.
+    act(() => layout.updateNote("box", { text: "Start here" }, false));
+
+    fireEvent.click(drawnItem("box"), { clientX: 90, clientY: 70 });
+
+    expect(confirm).not.toHaveBeenCalled();
+    const kept = useAnchoredDraftStore.getState().byEpicId["epic-1"];
+    expect(kept).toMatchObject({
+      draftId: first,
+      anchor: { noteId: "box", x: 90, y: 70, label: 'note "Start here"' },
+      quotedText: 'note "Start here"',
+      rect: { x: 90, y: 70, width: 0, height: 0 },
+    });
+    expect(composerEditorAt(0).getText()).toBe("about the box");
+
+    // Another item's comment would replace these words, so that still asks.
+    fireEvent.click(drawnItem("other"), { clientX: 420, clientY: 30 });
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(DISCARD_QUESTION);
+    expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toEqual(kept);
+  });
+
+  /** The drawn items that have an outline on them. */
+  function outlinedItems(): (string | null | undefined)[] {
+    return Array.from(
+      document.querySelectorAll("[data-canvas-selection-outline]"),
+      (outline) => outline.closest("[data-id]")?.getAttribute("data-id"),
+    );
+  }
+
+  // A finger has no pointer to hover with, and the select tool picks a mark
+  // by pressing it.
+  it.each([
+    { pointerType: "mouse", commenting: true, outlined: ["note:box"] },
+    { pointerType: "touch", commenting: true, outlined: [] },
+    { pointerType: "mouse", commenting: false, outlined: [] },
+  ])(
+    "outlines an item under a $pointerType, commenting $commenting",
+    ({ pointerType, commenting, outlined }) => {
+      renderDrawn([["box", { type: "rect" }]]);
+      if (commenting)
+        fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
+      const box = drawnItem("box").firstElementChild;
+      if (box === null) throw new Error("the item has no box");
+
+      fireEvent.pointerEnter(box, { pointerType });
+
+      expect(outlinedItems()).toEqual(outlined);
+    },
+  );
+
+  it("keeps an outline on the item its comment box is open on, in that view of that canvas", () => {
+    renderDrawn([
+      ["box", { type: "rect" }],
+      ["other", { type: "rect", x: 400 }],
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
+    clickItem("box");
+    expect(outlinedItems()).toEqual(["note:box"]);
+    const draft = useAnchoredDraftStore.getState().byEpicId["epic-1"];
+    if (draft === undefined) throw new Error("the click opened no box");
+
+    // A copy of a canvas keeps its items' ids, and another view has its own
+    // box.
+    for (const elsewhere of [
+      { tileId: "another-tile" },
+      { artifactId: "another-canvas" },
+    ]) {
+      act(() =>
+        useAnchoredDraftStore
+          .getState()
+          .setDraft("epic-1", { ...draft, ...elsewhere }),
+      );
+      expect(outlinedItems()).toEqual([]);
+    }
+  });
+
+  function threadOn(noteId: string): CommentThreadWire {
+    return {
+      threadId: `on-${noteId}`,
+      resolved: false,
+      createdAt: 1,
+      comments: [],
+      data: {
+        createdByUserId: "user-1",
+        anchorKind: "canvas-point",
+        page: "page-1",
+        x: 0,
+        y: 0,
+        noteId,
+      },
+    };
+  }
+
+  /** The pins drawn, and the threads that still have a place to open. */
+  function pinsAndPlaces() {
+    const { positions } =
+      useAnchorPositionsStore.getState().mapByKey[`epic-1::${ARTIFACT_ID}`];
+    return {
+      pins: Array.from(document.querySelectorAll("[data-comment-pin]"), (pin) =>
+        pin.getAttribute("data-comment-pin"),
+      ),
+      placed: [...positions.keys()].sort(),
+    };
+  }
+
+  // A thread with no place is listed as "Anchor missing".
+  it("keeps its pin and place only while the item exists", () => {
+    listed.threads = [threadOn("away"), threadOn("box")];
+    const layout = renderDrawn([
+      ["box", { type: "rect" }],
+      ["away", { type: "rect", page: "page-2" }],
+    ]);
+    // An item on another page is not shown here, and is not missing either.
+    const both = { pins: ["on-box"], placed: ["on-away", "on-box"] };
+    expect(pinsAndPlaces()).toEqual(both);
+
+    act(() => layout.removeNotes(["box"]));
+    expect(pinsAndPlaces()).toEqual({ pins: [], placed: ["on-away"] });
+
+    // Undoing the delete puts the item back under its id.
+    act(() => layout.addNote("box", { type: "rect" }));
+    expect(pinsAndPlaces()).toEqual(both);
+  });
+
+  describe("opening a thread from the list", () => {
+    /** Gives every canvas drawn from here on an 800x600 pane, on a fake clock. */
+    function sizeCanvases(): void {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      // The root text size a pin's rem is measured by.
+      document.documentElement.style.fontSize = "16px";
+      onTestFinished(() => {
+        document.documentElement.style.fontSize = "";
+      });
+      // React Flow reads the canvas by its offset size.
+      for (const [size, pixels] of [
+        ["offsetWidth", 800],
+        ["offsetHeight", 600],
+      ] as const)
+        vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(pixels);
+    }
+
+    /** A drawn canvas of 800x600, on the first page. */
+    function openSizedCanvas(
+      notes: readonly (readonly [string, CanvasNote])[],
+    ): FixtureCanvasStore {
+      sizeCanvases();
+      const layout = renderDrawn(notes);
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      return layout;
+    }
+
+    function openThread(threadId: string): void {
+      act(() => {
+        expect(revealCommentThreadAnchor("epic-1", ARTIFACT_ID, threadId)).toBe(
+          true,
+        );
+      });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+    }
+
+    function pinOf(threadId: string): HTMLElement {
+      const pin = document.querySelector<HTMLElement>(
+        `[data-comment-pin="${threadId}"]`,
+      );
+      if (pin === null) throw new Error(`no pin for ${threadId}`);
+      return pin;
+    }
+
+    function expectSpotAt(threadId: string, x: number, y: number): void {
+      const { left, top } = pinOf(threadId).style;
+      expect(parseFloat(left)).toBeCloseTo(x, 6);
+      expect(parseFloat(top)).toBeCloseTo(y, 6);
+    }
+
+    // The threads were started at (0, 0); the item is far from there.
+    const FAR_ITEM = [
+      "away",
+      { type: "rect", page: "page-2", x: 1000, y: 500, w: 200 },
+    ] as const;
+
+    it("takes the reader to the item on its page, where it is now", () => {
+      listed.threads = [threadOn("away")];
+      openSizedCanvas([FAR_ITEM]);
+
+      openThread("on-away");
+
+      // The pin is drawn only on the item's page, and its spot is mid-pane.
+      expectSpotAt("on-away", 400, 300);
+    });
+
+    it("centers where someone else is dragging the item", () => {
+      listed.threads = [threadOn("away")];
+      const layout = openSizedCanvas([FAR_ITEM]);
+      act(() =>
+        layout.peer.last.drag({
+          page: "page-2",
+          user: { name: "Grace", color: "#445566" },
+          items: [{ kind: "note", id: "away", x: 3000, y: 2000 }],
+        }),
+      );
+
+      openThread("on-away");
+
+      expectSpotAt("on-away", 400, 300);
+    });
+
+    // Pins at one place stack whatever they are on, so the opened one can hang
+    // below a pin of something else.
+    it.each([
+      {
+        under: "another item's pin",
+        above: threadOn("twin"),
+        opened: { ...threadOn("away"), createdAt: 2 },
+      },
+      {
+        under: "an item's pin, for a spot comment",
+        above: threadOn("away"),
+        opened: {
+          ...threadOn("away"),
+          threadId: "on-spot",
+          createdAt: 2,
+          data: {
+            createdByUserId: "user-1",
+            anchorKind: "canvas-point" as const,
+            page: "page-2",
+            x: 1200,
+            y: 500,
+          },
+        },
+      },
+    ])("centers a pin stacked under $under", ({ above, opened }) => {
+      listed.threads = [above, opened];
+      openSizedCanvas([FAR_ITEM, ["twin", FAR_ITEM[1]]]);
+
+      openThread(opened.threadId);
+
+      // One step of 28px under the spot the two share: mid-pane.
+      expectSpotAt(opened.threadId, 400, 272);
+      expect(
+        pinOf(opened.threadId).style.getPropertyValue("--canvas-pin-drop"),
+      ).toBe("1.75rem");
+    });
+
+    it("centers the thread's own pin among those stacked on the item", () => {
+      listed.threads = [
+        { ...threadOn("away"), threadId: "settled", resolved: true },
+        { ...threadOn("box"), createdAt: 2 },
+        { ...threadOn("away"), threadId: "first", createdAt: 3 },
+        { ...threadOn("away"), threadId: "second", createdAt: 4 },
+      ];
+      openSizedCanvas([FAR_ITEM]);
+
+      openThread("second");
+
+      // It hangs one step under the spot, and a step is 28px: mid-pane.
+      expect(pinOf("second").style.getPropertyValue("--canvas-pin-drop")).toBe(
+        "1.75rem",
+      );
+      expectSpotAt("second", 400, 272);
+
+      // A resolved thread is stacked only while it is the one opened, so the
+      // oldest one hangs at the top: the shared spot is mid-pane.
+      openThread("settled");
+
+      expectSpotAt("first", 400, 300);
+    });
+
+    it("moves the pane a pin was pressed in, and leaves the same canvas in the other pane where it was", () => {
+      listed.threads = [threadOn("box")];
+      sizeCanvases();
+      const layout = emptyCanvas();
+      layout.addNote("box", { type: "rect", x: 1000, y: 500, w: 200 });
+      const panes = renderInTwoTiles(layout);
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      const pinIn = (view: HTMLElement): HTMLElement => {
+        const pin = view.querySelector<HTMLElement>("[data-comment-pin]");
+        if (pin === null) throw new Error("this pane draws no pin");
+        return pin;
+      };
+      const spots = () =>
+        panes.map((view) => {
+          const { left, top } = pinIn(view).style;
+          return [parseFloat(left), parseFloat(top)];
+        });
+      const [firstSpot, secondSpot] = spots();
+      expect(secondSpot).toEqual(firstSpot);
+      // The press makes its pane the active one, as it does in the app.
+      act(() => activateTile("tile-second", ARTIFACT_ID));
+
+      fireEvent.click(pinIn(panes[1]));
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      const [firstAfter, secondAfter] = spots();
+      expect(firstAfter).toEqual(firstSpot);
+      expect(secondAfter[0]).toBeCloseTo(400, 6);
+      expect(secondAfter[1]).toBeCloseTo(300, 6);
+    });
+  });
+});
+
+describe("Escape with a board playing and an element of the canvas picked", () => {
+  const BOARD = "boards/home.html";
+
+  afterEach(() => useCanvasSelectionStore.getState().clear());
+
+  /** An element picked by the view `by`, or by none, as an opened comment's is. */
+  function pickElement(by: symbol | null): void {
+    const selection = {
+      ...textSelection(null, {}),
+      artifactId: ARTIFACT_ID,
+      boardPath: BOARD,
+    };
+    const state = useCanvasSelectionStore.getState();
+    if (by === null) state.select(selection);
+    else
+      state.completePick(
+        by,
+        state.beginPick(by, ARTIFACT_ID, BOARD),
+        selection,
+      );
+  }
+
+  it.each([
+    { holder: "another view", by: Symbol("another view"), stops: true },
+    { holder: "no view", by: null, stops: false },
+  ])(
+    "stops the board only when the element is not this view's to let go: held by $holder",
+    ({ by, stops }) => {
+      projections.layout = storeFromFixture({
+        pages: [{ id: "page-1", name: "Flow" }],
+        boards: { [BOARD]: { x: 0, y: 0, w: 400, h: 300, title: "Home" } },
+        notes: {},
+        order: [BOARD],
+      });
+      render(tree("canvas-tile"));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Play Home on canvas" }),
+      );
+      act(() => pickElement(by));
+
+      fireEvent.keyDown(screen.getByLabelText("Canvas"), {
+        key: "Escape",
+        code: "Escape",
+      });
+
+      expect(
+        screen.queryByRole("button", { name: "Stop Home (Escape)" }) === null,
+      ).toBe(stops);
+    },
+  );
+});
+
+describe("a click in comment mode while a zoom is under way", () => {
+  it("pins on what is under the pointer, not on what was there before", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    render(tree("canvas-tile"));
+    // React Flow hands the editor its instance on a timer after mounting.
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
+    const pinnedAt = (x: number, y: number) => {
+      fireEvent.click(pane(document), { clientX: x, clientY: y });
+      const anchor =
+        useAnchoredDraftStore.getState().byEpicId["epic-1"]?.anchor;
+      if (anchor?.kind !== "canvas-point") throw new Error("nothing pinned");
+      return { x: anchor.x, y: anchor.y };
+    };
+    const before = pinnedAt(500, 300);
+
+    fireEvent.wheel(pane(document), {
+      deltaY: -100,
+      ctrlKey: true,
+      clientX: 200,
+      clientY: 100,
+    });
+    act(() => {
+      vi.advanceTimersToNextFrame();
+    });
+    // The gesture only scales what is drawn so far: this is where the spot
+    // first clicked is seen now.
+    const [shiftX, shiftY, scale] = (
+      pane(document).style.transform.match(/-?[\d.]+/g) ?? []
+    ).map(Number);
+    expect(scale).toBeGreaterThan(1);
+    const after = pinnedAt(shiftX + 500 * scale, shiftY + 300 * scale);
+
+    expect(after.x).toBeCloseTo(before.x, 6);
+    expect(after.y).toBeCloseTo(before.y, 6);
+  });
+});
+
+/**
+ * The Canvas tile of a task on a computer that saves the first comment and
+ * loses the answer.
+ */
+function tileLosingTheFirstAnswer(createMinor: number) {
+  const layout = emptyCanvas();
+  projections.layout = layout;
+  projections.available = true;
+  let threads = 0;
+  const sent: unknown[] = [];
+  const host = createKeyedLostAnswerHost("pool", (keyed) => {
+    const create = keyed("epic.createCommentThread", () => ({
+      threadId: `thread-${++threads}`,
+      commentId: "comment-1",
+    }));
+    return {
+      "epic.listCollaborators": () => ({
+        collaborators: [],
+        collaboratorsAvailable: true,
+      }),
+      "epic.createCommentThread": (params) => {
+        sent.push(params);
+        return create(params);
+      },
+    };
+  });
+  onTestFinished(() => host.dispose());
+  mountTestSelectionAuthority({
+    hosts: [],
+    readyComputers: [],
+    pool: "ready",
+  });
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: "viewer",
+      userName: "Viewer",
+      email: "viewer@example.test",
+    },
+    { userId: "viewer", username: "viewer" },
+    [],
+  );
+  onTestFinished(() => useAuthStore.setState({ status: "signed-out" }));
+  recordNegotiatedHostManifest(POOL_HOST_ID, {
+    "epic.createCommentThread": { major: 1, minor: createMinor },
+  });
+  host.fates.push("dropped-ambiguous");
+  const client = new QueryClient();
+  const tile = (instanceId: string) => (
+    <QueryClientProvider client={client}>
+      <TabHostContext.Provider value={POOL_HOST_ID}>
+        <EpicSessionHostClientContext.Provider value={host.requester}>
+          <EpicViewTabContext.Provider value="tab-1">
+            <TooltipProvider>
+              <SurfacePresentationBoundary visible focused>
+                <ObjectArtifactTile
+                  epicId="epic-1"
+                  node={{
+                    type: "canvas",
+                    id: ARTIFACT_ID,
+                    instanceId,
+                    hostId: POOL_HOST_ID,
+                    name: "Canvas",
+                  }}
+                />
+              </SurfacePresentationBoundary>
+            </TooltipProvider>
+          </EpicViewTabContext.Provider>
+        </EpicSessionHostClientContext.Provider>
+      </TabHostContext.Provider>
+    </QueryClientProvider>
+  );
+  return { layout, tile, host, sent, saved: () => threads };
+}
+
+function submitButton(): HTMLElement {
+  return within(screen.getByRole("dialog", { name: "New comment" })).getByRole(
+    "button",
+    { name: "Comment" },
+  );
+}
 
 describe("an unanswered Canvas pin after the tile remounts", () => {
   it.each([
@@ -247,83 +923,15 @@ describe("an unanswered Canvas pin after the tile remounts", () => {
   ] as const)(
     "restores the draft when its $missing returns and sends the $submission submission",
     async ({ missing, submission }) => {
-      const layout = storeFromFixture({
-        pages: [{ id: "page-1", name: "Flow" }],
-        boards: {},
-        notes: {},
-        order: [],
-      });
-      projections.layout = layout;
-      projections.available = true;
-      let threads = 0;
-      const host = createKeyedLostAnswerHost("pool", (keyed) => ({
-        "epic.listCollaborators": () => ({
-          collaborators: [],
-          collaboratorsAvailable: true,
-        }),
-        "epic.createCommentThread": keyed("epic.createCommentThread", () => ({
-          threadId: `thread-${++threads}`,
-          commentId: "comment-1",
-        })),
-      }));
-      onTestFinished(() => host.dispose());
-      mountTestSelectionAuthority({
-        hosts: [],
-        readyComputers: [],
-        pool: "ready",
-      });
-      useAuthStore.getState().setSignedIn(
-        {
-          userId: "viewer",
-          userName: "Viewer",
-          email: "viewer@example.test",
-        },
-        { userId: "viewer", username: "viewer" },
-        [],
-      );
-      onTestFinished(() => useAuthStore.setState({ status: "signed-out" }));
-      recordNegotiatedHostManifest(POOL_HOST_ID, {
-        "epic.createCommentThread": { major: 1, minor: 3 },
-      });
-      host.fates.push("dropped-ambiguous");
-      const client = new QueryClient();
-      const tile = (instanceId: string) => (
-        <QueryClientProvider client={client}>
-          <TabHostContext.Provider value={POOL_HOST_ID}>
-            <EpicSessionHostClientContext.Provider value={host.requester}>
-              <EpicViewTabContext.Provider value="tab-1">
-                <TooltipProvider>
-                  <SurfacePresentationBoundary visible focused>
-                    <ObjectArtifactTile
-                      epicId="epic-1"
-                      node={{
-                        type: "canvas",
-                        id: ARTIFACT_ID,
-                        instanceId,
-                        hostId: POOL_HOST_ID,
-                        name: "Canvas",
-                      }}
-                    />
-                  </SurfacePresentationBoundary>
-                </TooltipProvider>
-              </EpicViewTabContext.Provider>
-            </EpicSessionHostClientContext.Provider>
-          </TabHostContext.Provider>
-        </QueryClientProvider>
-      );
+      const { layout, tile, host, saved } = tileLosingTheFirstAnswer(3);
       const view = render(tile("original"));
       fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
-      fireEvent.click(pane());
+      fireEvent.click(pane(document));
       typeIntoEditor(composerEditorAt(0), "pinned words");
-      const submit = () =>
-        within(screen.getByRole("dialog", { name: "New comment" })).getByRole(
-          "button",
-          { name: "Comment" },
-        );
-      fireEvent.click(submit());
+      fireEvent.click(submitButton());
       await waitFor(() => {
         expect(host.arrivals).toHaveLength(1);
-        expect(submit().hasAttribute("disabled")).toBe(false);
+        expect(submitButton().hasAttribute("disabled")).toBe(false);
       });
       if (missing === "layout") projections.layout = null;
       else projections.available = false;
@@ -347,8 +955,8 @@ describe("an unanswered Canvas pin after the tile remounts", () => {
       expect(composerEditorAt(0).getText()).toBe("pinned words");
       if (submission === "edited")
         typeIntoEditor(composerEditorAt(0), " revised");
-      expect(submit().hasAttribute("disabled")).toBe(false);
-      fireEvent.click(submit());
+      expect(submitButton().hasAttribute("disabled")).toBe(false);
+      fireEvent.click(submitButton());
       await waitFor(() =>
         expect(
           screen.queryByRole("dialog", { name: "New comment" }),
@@ -362,9 +970,59 @@ describe("an unanswered Canvas pin after the tile remounts", () => {
       expect(keys).not.toContain(null);
       const expectedSubmissions = submission === "edited" ? 2 : 1;
       expect(new Set(keys).size).toBe(expectedSubmissions);
-      expect(threads).toBe(expectedSubmissions);
+      expect(saved()).toBe(expectedSubmissions);
     },
   );
+});
+
+describe("a sent comment with no answer, when its drawn item is clicked again", () => {
+  /** Comments on the item, loses the answer, and clicks the item elsewhere. */
+  async function sendThenClickElsewhere() {
+    const { layout, tile, host, sent, saved } = tileLosingTheFirstAnswer(5);
+    layout.addNote("box", { type: "rect" });
+    render(tile("original"));
+    fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
+    fireEvent.click(drawnItem("box"), { clientX: 40, clientY: 30 });
+    typeIntoEditor(composerEditorAt(0), "about the box");
+    fireEvent.click(submitButton());
+    await waitFor(() => {
+      expect(host.arrivals).toHaveLength(1);
+      expect(submitButton().hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.click(drawnItem("box"), { clientX: 90, clientY: 70 });
+
+    const retry = async (): Promise<void> => {
+      fireEvent.click(submitButton());
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("dialog", { name: "New comment" }),
+        ).toBeNull(),
+      );
+    };
+    return { sent, saved, retry };
+  }
+
+  it("repeats the first request when nothing was typed since", async () => {
+    const { sent, saved, retry } = await sendThenClickElsewhere();
+
+    await retry();
+
+    expect(sent[1]).toEqual(sent[0]);
+    expect(sent[1]).toMatchObject({ anchor: { x: 40, y: 30 } });
+    expect(saved()).toBe(1);
+  });
+
+  it("saves an edited comment where the item was clicked last", async () => {
+    const { sent, saved, retry } = await sendThenClickElsewhere();
+    typeIntoEditor(composerEditorAt(0), " revised");
+
+    await retry();
+
+    expect(sent[1]).toMatchObject({
+      anchor: { noteId: "box", x: 90, y: 70 },
+    });
+    expect(saved()).toBe(2);
+  });
 });
 
 it("retires the typed Canvas draft when its task tab closes and recovery restores the tile", async () => {
@@ -389,7 +1047,7 @@ it("retires the typed Canvas draft when its task tab closes and recovery restore
   seedActiveEpicTabInTabsStore(tabId);
   const view = render(tree(node.instanceId));
   fireEvent.click(screen.getByRole("button", { name: /Comment/ }));
-  fireEvent.click(pane());
+  fireEvent.click(pane(document));
   typeIntoEditor(composerEditorAt(0), "draft from the closed tab");
   expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.tileId).toBe(
     node.instanceId,

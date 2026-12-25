@@ -502,11 +502,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   }),
 }));
 
-// The agent gates read the placement host's own lists; nothing here stages a
-// sandbox or sits on one, so none of them holds or refuses a send.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   useStagedSendSignInCheck: () => ({
     check: () => null,
@@ -889,6 +884,7 @@ function Harness() {
                   parentId={null}
                   hostId={null}
                   dismissPickerRef={dismissPickerRef}
+                  inTile={false}
                   onSubmitted={testState.onSubmitted}
                 />
               </NewConversationTransientContext.Provider>

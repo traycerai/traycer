@@ -2,6 +2,7 @@
 // over the REAL `useArtboardEdit`, with one real `HostClient` and a recording
 // transport: a comment on an element with an id saves to the pool, and one on
 // an element with no id has the pool write an id into its source first.
+import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
 import { appLogger } from "@/lib/logger";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
@@ -253,6 +254,7 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
         bridge,
         frame,
         board: { adoptedText: null, source: null },
+        registry: new CanvasFrameRegistry(),
         queryClient,
         isCurrent: () => true,
       });
@@ -372,6 +374,7 @@ async function pick(marker: number, tid: string | null): Promise<void> {
       bridge,
       frame: document.createElement("iframe"),
       board: { adoptedText: null, source: null },
+      registry: new CanvasFrameRegistry(),
       queryClient: new QueryClient(),
       isCurrent: () => true,
     }),

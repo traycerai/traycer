@@ -22,8 +22,7 @@ import {
   isTransientHostRpcFailure,
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
-import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { readAddressServingHost } from "@/lib/chats/address-open-serving";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
@@ -57,14 +56,7 @@ import {
   conflictingChatOpenNotice,
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
-import {
-  ChatServingWitnessContext,
-  readChatServingForOpen,
-  readChatServingNow,
-  parkServingRetainForTile,
-  type ChatServingFacts,
-  type ChatServingForOpen,
-} from "@/lib/chats/chat-serving-witness";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useSharedSessionAttempt } from "@/lib/host/use-durable-stream-transport";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -82,12 +74,12 @@ import {
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { isTileInstanceLive } from "@/stores/epics/canvas/canvas-state";
 import {
   decideAgentChipClick,
   decideAgentOpen,
   decideOfflineAgentChipClick,
-  listedAgentMatch,
+  listedAgentMatchIn,
+  listedRefusesNewOpen,
   type AgentChipSource,
   type AgentOpenVerdict,
   type OpenTaskView,
@@ -97,6 +89,12 @@ import {
   focusLoadingAgentTile,
   observeOpenedAgentTile,
 } from "./focus-loading-agent-tile";
+import {
+  agentArtifactRecordBudget,
+  agentOpenTaskServed,
+  holdAgentArtifactRecord,
+} from "./agent-artifact-record-hold";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 const METHOD = "agent.resolveReference";
 
@@ -112,21 +110,6 @@ type AddressLookup =
       readonly kind: "answered";
       readonly response: ResolveAgentReferenceResponse;
     };
-
-/**
- * Whether the tile this click places reads the chat from the pool: the
- * serving witness names it, or the owner's computer is away, which routes a
- * tile that knows its owner there.
- */
-function servesFromPool(
-  servingHostId: string,
-  ownerHostId: string,
-  directory: HostDirectoryService | null,
-): boolean {
-  if (servingHostId === POOL_HOST_ID) return true;
-  const ownerState = readChatOwnerPoolState(ownerHostId, directory);
-  return ownerState === "offline" || ownerState === "connecting";
-}
 
 function addressOf(agent: ReferencedAgent) {
   return {
@@ -178,50 +161,6 @@ function agreesWithHeldAgentExpectation(
       publicId: agent.publicId,
     },
   );
-}
-
-/**
- * Releases the serving state a click decided on. When the click placed a
- * tile, the state is parked for that tile instance until it takes its own
- * retain, so its first read is that state and not a fresh "unknown" that
- * would route it elsewhere. From placement on, the chip no longer owns it:
- * only the tile's take, or the tile leaving the canvas first, releases it,
- * exactly once.
- */
-function releaseServingAfterDecision(
-  placedInstanceId: string | null,
-  decided: AbortController,
-): void {
-  if (placedInstanceId === null) {
-    decided.abort();
-    return;
-  }
-  let offCanvas: () => void = () => undefined;
-  // Runs once: the parked entry is removed before either the take or the
-  // cancel calls it.
-  const release = (): void => {
-    offCanvas();
-    decided.abort();
-  };
-  const cancel = parkServingRetainForTile(placedInstanceId, release);
-  offCanvas = useEpicCanvasStore.subscribe((state) => {
-    if (!isTileInstanceLive(state.canvasByTabId, placedInstanceId)) cancel();
-  });
-  // A tile retired before it was parked for sends no later canvas change.
-  const { canvasByTabId } = useEpicCanvasStore.getState();
-  if (!isTileInstanceLive(canvasByTabId, placedInstanceId)) cancel();
-}
-
-async function withServingDecisionRetained(
-  placed: { readonly instanceId: string | null },
-  decide: (retainUntil: AbortSignal) => Promise<void>,
-): Promise<void> {
-  const retained = new AbortController();
-  try {
-    await decide(retained.signal);
-  } finally {
-    releaseServingAfterDecision(placed.instanceId, retained);
-  }
 }
 
 /**
@@ -327,20 +266,29 @@ export function useAgentAddressOpen(args: {
       event.stopPropagation();
       if (asking.current) return;
       const modifiers = modifiersFromMouseEvent(event);
-      if (
+      // The agent's own task, whose index lane says whether an artifact holds
+      // its chat id. Another task is asked again where the open lands.
+      const ownTask =
+        handle !== null && handle.epicId === shown.identity.taskId
+          ? handle
+          : null;
+      // A lane that has not answered for the id yet cannot let any check
+      // through: the loading tile is focused once the click's hold answers.
+      const recordPendingAtClick =
+        ownTask?.pinnedArtifactRecordIn(
+          ownTask.store.getState(),
+          shown.identity.chatId,
+        )?.state === "pending";
+      const focusLoadingTile = (): boolean =>
         focusLoadingAgentTile({
           agent: shown,
           task: handle,
           canvasHostId,
           modifiers,
           navigate: navigateNested,
-        })
-      )
-        return;
+        });
+      if (!recordPendingAtClick && focusLoadingTile()) return;
       const click = new AbortController();
-      // The tile instance this click placed: the serving state the open was
-      // decided on is parked for it until it reads.
-      const placed: { instanceId: string | null } = { instanceId: null };
       // The one intent this click opens with, and asks about: whether the
       // open lands on a tile already open is decided on it, in the same
       // synchronous step that opens.
@@ -372,6 +320,23 @@ export function useAgentAddressOpen(args: {
         handle === null
           ? null
           : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
+      // The open task's handle and host while that handle still serves the
+      // task `epicId`: a placement never reads a replaced handle's list.
+      const servingTask = (
+        epicId: string,
+      ): {
+        readonly task: OpenEpicStoreHandle;
+        readonly host: string;
+      } | null => {
+        if (
+          handle === null ||
+          handle.epicId !== epicId ||
+          !agentOpenTaskServed(handle)
+        )
+          return null;
+        const host = getEpicSessionHandleHostId(handle) ?? canvasHostId;
+        return host === null ? null : { task: handle, host };
+      };
       const unavailableOpenNotice = reachable
         ? AGENT_MATCH_UNAVAILABLE_NOTICE
         : AGENT_LOOKUP_UNAVAILABLE_NOTICE;
@@ -383,7 +348,7 @@ export function useAgentAddressOpen(args: {
           handle !== null &&
           handle.epicId === shown.identity.taskId &&
           host !== null &&
-          listedAgentMatch(handle.store.getState(), shown, host) === "absent"
+          listedAgentMatchIn(handle, shown, host) === "absent"
         ) {
           invalidateTaskChatRecords(
             queryClient,
@@ -447,23 +412,16 @@ export function useAgentAddressOpen(args: {
           focusOnly: verdict.focusOnly === true,
           ...(joinConnection ? { joinConnection: true as const } : {}),
           checkDestination: (canvasState, tabId, placement) => {
-            const host =
-              handle === null
-                ? null
-                : (getEpicSessionHandleHostId(handle) ?? canvasHostId);
-            if (
-              handle === null ||
-              handle.epicId !== address.epicId ||
-              host === null
-            )
-              return false;
-            const listed = listedAgentMatch(
-              handle.store.getState(),
+            const serving = servingTask(address.epicId);
+            if (click.signal.aborted || serving === null) return false;
+            const listed = listedAgentMatchIn(
+              serving.task,
               agent,
-              host,
+              serving.host,
             );
             if (placement.kind === "created") {
-              if (verdict.expected !== null) return listed !== "collides";
+              if (verdict.expected !== null)
+                return !listedRefusesNewOpen(listed);
               return (
                 listed === "same" &&
                 ((joinConnection && source === "host") ||
@@ -487,18 +445,6 @@ export function useAgentAddressOpen(args: {
           observeOpenedAgentTile(handle, agent, placement.instanceId);
         }
         discardUnplacedChatOpenExpectation(install, placement);
-        // Placed only when the open created a tile, under the id the
-        // canvas gave it: a tile already open (focused instead), an open
-        // that placed nothing, or one that joins the address's held
-        // expectation (its session dials no peer of this decision)
-        // releases at once.
-        if (
-          placement.kind === "created" &&
-          install.kind !== "joined" &&
-          !verdict.joinsHeldExpectation
-        ) {
-          placed.instanceId = placement.instanceId;
-        }
       };
       const joinWhileConnecting = (): boolean => {
         const host = taskHostNow();
@@ -508,7 +454,7 @@ export function useAgentAddressOpen(args: {
           host === null ||
           conflictNotice(shown) !== undefined ||
           (source === "list" && !readListedWinner(true)) ||
-          listedAgentMatch(handle.store.getState(), shown, host) !== "same" ||
+          listedAgentMatchIn(handle, shown, host) !== "same" ||
           openTileLandsOnOpenTile(chatOpenIntent(shown))
         )
           return false;
@@ -575,7 +521,7 @@ export function useAgentAddressOpen(args: {
           : {
               epicId: handle.epicId,
               matchFor: (agent) =>
-                listedAgentMatch(handle.store.getState(), agent, taskHostId),
+                listedAgentMatchIn(handle, agent, taskHostId),
               opensOntoOpenTile: (agent) =>
                 openTileLandsOnOpenTile(chatOpenIntent(agent)),
               heldExpectation: heldExpectationAt,
@@ -611,6 +557,13 @@ export function useAgentAddressOpen(args: {
           openTask,
           servingChatSubscribeVersion: null,
         });
+      };
+      // An open tile of the drawn chat is focused without a peer or a lookup.
+      const decideWithoutPeer = (lookup: AddressLookup): AgentOpenVerdict => {
+        const drawn = lookup.kind === "answered" ? null : decideDrawnOnPool();
+        return drawn?.kind === "open-here" && drawn.focusOnly === true
+          ? drawn
+          : { kind: "not-checked" };
       };
       // What a click does when no lookup answered and a computer serves the
       // chat: the committed rule for each.
@@ -649,24 +602,33 @@ export function useAgentAddressOpen(args: {
             listed:
               handle === null || canvasHostId === null
                 ? "absent"
-                : listedAgentMatch(
-                    handle.store.getState(),
-                    shown,
-                    canvasHostId,
-                  ),
+                : listedAgentMatchIn(handle, shown, canvasHostId),
           }),
         );
       };
-      const actOnServingPeer = async (
-        lookup: AddressLookup,
-        servingNow: () => ChatServingForOpen | null,
-      ): Promise<void> => {
-        const peer = servingNow();
-        if (peer?.kind !== "served") {
-          act({ kind: "not-checked" });
+      const servingHostNow = (): string | null =>
+        readAddressServingHost({
+          chat: {
+            hostId: shown.ownerHostId,
+            epicId: shown.identity.taskId,
+            chatId: shown.identity.chatId,
+          },
+          ownerUserId: shown.identity.ownerUserId,
+          facts: {
+            listedStore:
+              handle?.epicId === shown.identity.taskId ? handle.store : null,
+            listHostId: taskHostNow(),
+            witness: servingWitness,
+          },
+          directory,
+        });
+      const actOnServingHost = async (lookup: AddressLookup): Promise<void> => {
+        const peer = servingHostNow();
+        if (peer === null) {
+          act(decideWithoutPeer(lookup));
           return;
         }
-        if (servesFromPool(peer.hostId, shown.ownerHostId, directory)) {
+        if (peer === POOL_HOST_ID) {
           act(
             (lookup.kind === "answered"
               ? decideAnswered(lookup.response, null, true)
@@ -685,10 +647,7 @@ export function useAgentAddressOpen(args: {
         // will dial: not checked. The open is decided once, on a known line;
         // a peer whose handshake names no `chat.subscribe` line is not
         // checked.
-        const known = getNegotiatedStreamMethodVersion(
-          peer.hostId,
-          "chat.subscribe",
-        );
+        const known = getNegotiatedStreamMethodVersion(peer, "chat.subscribe");
         if (known !== null) {
           act(
             decideAnswered(lookup.response, known, false) ?? {
@@ -697,11 +656,10 @@ export function useAgentAddressOpen(args: {
           );
           return;
         }
-        await settleSharedSessionAttempt(peer.hostId, click.signal);
-        const peerNow = servingNow();
+        await settleSharedSessionAttempt(peer, click.signal);
         const line =
-          peerNow?.kind === "served" && peerNow.hostId === peer.hostId
-            ? getNegotiatedStreamMethodVersion(peerNow.hostId, "chat.subscribe")
+          servingHostNow() === peer
+            ? getNegotiatedStreamMethodVersion(peer, "chat.subscribe")
             : null;
         const verdict = decideAnswered(lookup.response, line, false);
         act(
@@ -724,81 +682,59 @@ export function useAgentAddressOpen(args: {
             return;
           }
         }
-        const servingChat = {
-          hostId: shown.ownerHostId,
-          epicId: shown.identity.taskId,
-          chatId: shown.identity.chatId,
-        };
-        const readFacts = (): ChatServingFacts => ({
-          chatHost: directory?.findById(shown.ownerHostId) ?? null,
-          listedStore: handle?.store ?? null,
-          listHostId: taskHostNow(),
-        });
-        const servingNow = (): ChatServingForOpen | null =>
-          readChatServingNow({
-            chat: servingChat,
-            witness: servingWitness,
-            readFacts,
-          });
-        const current = servingNow();
-        // The offline computer case has no asynchronous check to wait for.
-        if (
-          lookup.kind === "offline" &&
-          current?.kind === "served" &&
-          !servesFromPool(current.hostId, shown.ownerHostId, directory)
-        ) {
-          actWithoutLookup(lookup);
-          return;
-        }
-        // Keep the witness retained from the serving decision through placement.
-        await withServingDecisionRetained(placed, async (retainUntil) => {
-          // The peer that matters is the one the tile will dial: the chat's
-          // host while it is live, the pool at rest or while its owner is
-          // away. Waiting only brings the click to a point where that peer is
-          // known; the peer is then read as it stands, in the same
-          // continuation that acts.
-          const serving = await readChatServingForOpen({
-            chat: servingChat,
-            witness: servingWitness,
-            readFacts,
-            subscribeFacts: (listener) => {
-              const offDirectory = directory?.onChange(listener) ?? null;
-              const offStore = handle?.store.subscribe(listener) ?? null;
-              return () => {
-                offDirectory?.dispose();
-                offStore?.();
-              };
-            },
-            signal: click.signal,
-            retainUntil,
-          });
-          if (serving.kind === "aborted") return;
-          await actOnServingPeer(lookup, servingNow);
-        });
+        await actOnServingHost(lookup);
       };
       asking.current = true;
       pendingClicks.current.add(click);
+      // Kept through the decision and the placement or refusal it makes, so
+      // every check of the click reads the same answer for the chat id. A
+      // budget run out with the record pending, or a task handle replaced or
+      // its access lost, ends the click whatever its re-check answers later.
+      const hold =
+        ownTask === null
+          ? null
+          : holdAgentArtifactRecord(ownTask, shown.identity.chatId, {
+              signal: click.signal,
+              budget: agentArtifactRecordBudget(),
+              endsOnLive: false,
+              onEnd: () => {
+                if (!click.signal.aborted) raiseNotice(unavailableOpenNotice);
+                click.abort();
+              },
+            });
       // Once started, a re-check that cannot answer is not tried again. It
       // refuses only once the chat is known to be served by a computer.
-      const result =
+      const lookUp = (): Promise<AddressLookup> =>
         askClient === null
-          ? decideAndAct({ kind: "offline" })
+          ? Promise.resolve<AddressLookup>({ kind: "offline" })
           : reask({
               client: askClient,
               taskId: askedTaskId,
               text: askedText,
               signal: click.signal,
-            })
-              .then<AddressLookup, AddressLookup>(
-                (response) => ({ kind: "answered", response }),
-                (error: HostRpcError) =>
-                  error.code === "AGENT_REFERENCE_UNCHECKED" ||
-                  isTransientHostRpcFailure(error)
-                    ? { kind: "unchecked" }
-                    : { kind: "fault", error },
-              )
-              .then(decideAndAct);
-      void result.finally(() => {
+            }).then<AddressLookup, AddressLookup>(
+              (response) => ({ kind: "answered", response }),
+              (error: HostRpcError) =>
+                error.code === "AGENT_REFERENCE_UNCHECKED" ||
+                isTransientHostRpcFailure(error)
+                  ? { kind: "unchecked" }
+                  : { kind: "fault", error },
+            );
+      // A record not answered at the click is waited for, once and bounded,
+      // beside the re-check; one already answered decides as it always did.
+      const run = (): Promise<void> => {
+        if (hold !== null && recordPendingAtClick) {
+          return Promise.all([lookUp(), hold.settled]).then(([lookup]) =>
+            click.signal.aborted || focusLoadingTile()
+              ? undefined
+              : decideAndAct(lookup),
+          );
+        }
+        if (askClient === null) return decideAndAct({ kind: "offline" });
+        return lookUp().then(decideAndAct);
+      };
+      void run().finally(() => {
+        hold?.release();
         pendingClicks.current.delete(click);
         asking.current = false;
       });

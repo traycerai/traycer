@@ -1,7 +1,10 @@
+import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
+import { useIndexedArtifactLinkView } from "@/hooks/epic/use-indexed-artifact-link-view";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useOpenEpicId } from "@/lib/epic-selectors";
@@ -11,6 +14,7 @@ import {
 } from "@/markdown/links/markdown-link-context";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
+  artifactLinkAwaitingRecords,
   buildChatLinkPolicy,
   peekChatLinkTile,
   type ChatLinkPolicyDeps,
@@ -48,6 +52,7 @@ export function ChatMarkdownLinkProvider({
   const queryClient = useQueryClient();
   const tabHostId = useTabHostId();
   const tabHostClient = useTabHostClient();
+  const indexPathSource = useIndexArtifactPathSource();
   const computerOutOfReach = useChatComputerOutOfReach();
   const navigate = useNavigate();
   const openEpicId = useOpenEpicId();
@@ -80,8 +85,22 @@ export function ChatMarkdownLinkProvider({
     return clickTokenRef.current;
   }, []);
 
+  const { isCurrentView, isWorkspaceBindingCurrent } =
+    useIndexedArtifactLinkView({
+      source: indexPathSource,
+      epicId: openEpicId,
+      tabId,
+      artifactId: null,
+      retirePending: supersedePendingFileLink,
+      workspace: {
+        client: tabHostClient,
+        hostId: tabHostId,
+        roots: workspaceRoots,
+      },
+    });
+
   const policyDeps = useMemo<ChatLinkPolicyDeps | null>(() => {
-    if (tabHostClient === null) return null;
+    if (tabHostClient === null && indexPathSource === null) return null;
     return {
       tabId,
       hostId: tabHostId,
@@ -91,6 +110,7 @@ export function ChatMarkdownLinkProvider({
       epicHandle,
       queryClient,
       client: tabHostClient,
+      indexPathSource,
       workspaceClient: tabHostClient,
       computerOutOfReach,
       navigate,
@@ -99,6 +119,7 @@ export function ChatMarkdownLinkProvider({
     };
   }, [
     epicHandle,
+    indexPathSource,
     navigate,
     openEpicId,
     openTile,
@@ -124,14 +145,28 @@ export function ChatMarkdownLinkProvider({
       // a pure, hookless function while the cancel handle + disposed flag stay
       // owned by this component's refs and unmount effect.
       openFileLink: (link) => {
+        if (!isCurrentView()) return true;
         const reportFailure = (): void => {
           if (!link.mustExist) toast("Couldn't open link");
           else if (computerOutOfReach)
             toast("Can't reach the computer this file is on");
           else toast("This file is unavailable");
         };
+        const reportLoading = (): void => {
+          toast("Loading artifacts…");
+        };
         if (runChatLink === null) {
-          reportFailure();
+          if (
+            artifactLinkAwaitingRecords(
+              epicHandle,
+              artifactEpicIdFromLinkPath(link.path),
+            )
+          ) {
+            supersedePendingFileLink();
+            reportLoading();
+          } else {
+            reportFailure();
+          }
           return true;
         }
         return runChatLink(link, {
@@ -142,13 +177,23 @@ export function ChatMarkdownLinkProvider({
             pendingProjectedOpenCancelRef.current = cancel;
           },
           beginClick: supersedePendingFileLink,
-          isCurrent: (token) => token === clickTokenRef.current,
+          isCurrent: (token) =>
+            token === clickTokenRef.current && isCurrentView(),
+          isWorkspaceBindingCurrent,
           onAsyncFailure: reportFailure,
+          onArtifactLoading: reportLoading,
           onFileMissing: () => toast("This file isn't there anymore"),
         });
       },
     }),
-    [computerOutOfReach, runChatLink, supersedePendingFileLink],
+    [
+      computerOutOfReach,
+      epicHandle,
+      isCurrentView,
+      isWorkspaceBindingCurrent,
+      runChatLink,
+      supersedePendingFileLink,
+    ],
   );
 
   const fileLinkDrag = useMemo<ChatFileLinkDrag | null>(

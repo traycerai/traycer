@@ -1,4 +1,4 @@
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -35,6 +35,40 @@ import {
 /** Bounded concurrency so a 243-sandbox batch finishes promptly without saturating connections. */
 export const SANDBOX_DESTROY_BATCH_CONCURRENCY = 6;
 
+/** How long one read of the list, from its start, answers for a batch. */
+const LIST_GOOD_FOR_MS = 5_000;
+
+interface SharedListRead {
+  readonly answer: Promise<SandboxListFetchResult>;
+  goodUntil: number;
+}
+
+/**
+ * A large batch runs for minutes, so a target is checked on a list that was
+ * read a moment ago, not as the batch began. Targets sent together share one.
+ * A slow answer is as old as its read: the sandboxes moved on meanwhile.
+ */
+function shareListRead(
+  read: () => Promise<SandboxListFetchResult>,
+): () => Promise<SandboxListFetchResult> {
+  let latest: SharedListRead | null = null;
+  return () => {
+    if (latest !== null && Date.now() < latest.goodUntil) return latest.answer;
+    const goodUntil = Date.now() + LIST_GOOD_FOR_MS;
+    const next: SharedListRead = { answer: read(), goodUntil };
+    latest = next;
+    next.answer.then(
+      (listed) => {
+        if (listed.kind !== "ok") next.goodUntil = 0;
+      },
+      () => {
+        next.goodUntil = 0;
+      },
+    );
+    return next.answer;
+  };
+}
+
 /** One target's own outcome: a batch never reports for the set as a whole. */
 export type SandboxBatchOutcome =
   | { readonly kind: "destroyed" }
@@ -52,14 +86,13 @@ export interface SandboxBatchTarget {
   readonly hostId: string;
   readonly sandboxId: string;
   readonly name: string;
+  readonly guard: SandboxDestroyBatchGuard;
 }
 
 export interface SandboxDestroyBatchRequest {
   readonly targets: readonly SandboxBatchTarget[];
   /** The account signed in when the person confirmed the batch. */
   readonly startedBy: string | null;
-  /** `"offline"` restricts batch removal to `stopped` | `failed` (never `suspended`). */
-  readonly guard?: SandboxDestroyBatchGuard | undefined;
 }
 
 interface SandboxDestroyBatchContext {
@@ -68,14 +101,13 @@ interface SandboxDestroyBatchContext {
 }
 
 /**
- * Batch sandbox removal (`Destroy all idle` and `Remove N offline sandboxes…`):
- * snapshots the current account's authorized sandbox list ONCE before the
- * batch, checks each enumerated target against that snapshot (never waking or
- * touching an awake/automation sandbox, and under `guard: "offline"` never
- * touching a `suspended` sandbox), and runs destroys with bounded concurrency.
- * The server rechecks state (`onlyIfIdle=true` for idle batches and
- * `onlyIfIdle=offline` for `guard: "offline"` -> `409 transition_conflict`
- * becomes `skipped`) and authority per target.
+ * Batch sandbox removal (the ticked rows of Settings ▸ Sandboxes and
+ * `Remove N offline sandboxes…`): checks each enumerated target against the
+ * current account's authorized sandbox list, read a moment before, under the
+ * target's own guard (an Automations host never passes), and runs destroys
+ * with bounded concurrency. The server rechecks an `idle` or `offline`
+ * target's state (`409 transition_conflict` becomes `skipped`) and every
+ * target's authority.
  */
 export function useSandboxDestroyBatch(): UseMutationResult<
   readonly SandboxBatchResult[],
@@ -103,7 +135,7 @@ export function useSandboxDestroyBatch(): UseMutationResult<
       userId: startedBy,
     }),
     mutationFn: async (
-      { targets, startedBy, guard },
+      { targets, startedBy },
       write,
     ): Promise<readonly SandboxBatchResult[]> => {
       if (binding === null) {
@@ -117,14 +149,15 @@ export function useSandboxDestroyBatch(): UseMutationResult<
       if (targets.length === 0) return [];
       stopIfAccountChanged();
 
-      // Single pre-batch snapshot of the authorized sandbox list (eliminates
-      // the O(N) per-target `listSandboxes()` loop across 243+ sandboxes).
-      const listed = await failedOnPress(
-        write,
-        "sandboxes.list",
-        "Couldn't destroy these sandboxes.",
-        () => binding.auth.listSandboxes(),
+      const readList = shareListRead(() =>
+        failedOnPress(
+          write,
+          "sandboxes.list",
+          "Couldn't destroy these sandboxes.",
+          () => binding.auth.listSandboxes(),
+        ),
       );
+      const listed = await readList();
       stopIfAccountChanged();
 
       if (listed.kind !== "ok") {
@@ -141,11 +174,6 @@ export function useSandboxDestroyBatch(): UseMutationResult<
           ...target,
           outcome: { kind: "failed", message },
         }));
-      }
-
-      const snapshot = new Map<string, SandboxSummary>();
-      for (const row of listed.response.sandboxes) {
-        snapshot.set(row.id, row);
       }
 
       const results = new Array<SandboxBatchResult | undefined>(targets.length);
@@ -183,10 +211,9 @@ export function useSandboxDestroyBatch(): UseMutationResult<
             });
           try {
             const req: SandboxDestroyRequest = {
-              idleOnly: true,
               startedBy,
-              ...(guard === undefined ? {} : { guard }),
-              snapshot,
+              guard: target.guard,
+              readList,
             };
             const gone = await rowMutation.execute(req);
             results[index] = {
@@ -242,7 +269,7 @@ export function useSandboxDestroyBatch(): UseMutationResult<
     },
     onError: (error, _variables, context) => {
       if (!settledForStartingAccount(context)) return;
-      toastFromAuthError(error, "Couldn't destroy the idle sandboxes.");
+      toastFromAuthError(error, "Couldn't destroy these sandboxes.");
     },
   });
   return useAccountFencedMutation(mutation);

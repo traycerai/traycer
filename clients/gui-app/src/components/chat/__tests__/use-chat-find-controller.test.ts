@@ -1,4 +1,11 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -14,8 +21,9 @@ import type { StoreApi } from "zustand/vanilla";
 import { createElement, useRef } from "react";
 import type { ChatFindAdapter } from "@/components/chat/chat-find";
 import { FULLY_LOADED_TRANSCRIPT } from "@/components/chat/chat-find-index";
-import type { TileFindAdapter } from "@/stores/tile-find";
+import { useTileFindStore, type TileFindAdapter } from "@/stores/tile-find";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { TileFindBar } from "@/components/epic-canvas/tile-find/tile-find-bar";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import {
   ChatFindForceStoreContext,
@@ -31,6 +39,20 @@ import {
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find-projection";
 import { makeMessage } from "./chat-message-fixtures";
+import { chatTimelineLocationForMessage } from "@/components/chat/chat-messages-scroll-helpers";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
+import { THREAD_OPENING_FIND_ID } from "@/components/courier/courier-find-units";
+import { ThreadStartAnswerContext } from "@/components/courier/thread-start-tile-context";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 const TILE_INSTANCE_ID = "find-controller-tile";
 const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set<string>();
@@ -43,6 +65,63 @@ const NOTHING_OUTSIDE_THE_LIST = (): "unchanged" => "unchanged";
 const SUBAGENT_ID = "subagent-find-ctrl";
 const UNIQUE_NEEDLE = "find-ctrl-unique-needle-xyz";
 
+/** A thread's conversation, whose opening quotes a person's message. */
+interface ThreadChat {
+  readonly handle: OpenEpicStoreHandle;
+  readonly openingText: string;
+  readonly firstRowKey: string | null;
+}
+
+function openThreadChat(
+  openingText: string,
+  firstRowKey: string | null,
+): ThreadChat {
+  warmEpic("find-ctrl-task", [
+    chatProjection("find-ctrl-bot", { chatKind: "bot" }),
+    chatProjection("find-ctrl-thread", {
+      title: "Thread",
+      chatKind: "thread",
+      threadOf: "find-ctrl-bot",
+    }),
+  ]);
+  onTestFinished(coolAllEpics);
+  const handle = __getOpenEpicRegistryForTests().peek("find-ctrl-task");
+  if (handle === null) throw new Error("task is not warm");
+  return { handle, openingText, firstRowKey };
+}
+
+function inThreadChat(thread: ThreadChat, children: ReactNode): ReactNode {
+  return createElement(
+    EpicSessionContext.Provider,
+    { value: thread.handle },
+    createElement(
+      CourierChatScopeContext.Provider,
+      {
+        value: {
+          taskId: "find-ctrl-task",
+          chatId: "find-ctrl-thread",
+          hostId: "host-a",
+          botChatId: "find-ctrl-bot",
+          botName: "Bot",
+          botTitle: null,
+          canCreateThread: false,
+        },
+      },
+      createElement(
+        ThreadStartAnswerContext.Provider,
+        {
+          value: {
+            chatId: "find-ctrl-thread",
+            start: "present",
+            message: { from: "person", text: thread.openingText },
+          },
+        },
+        children,
+      ),
+    ),
+  );
+}
+
 describe("useChatFindController - chain-open on reveal", () => {
   let registeredAdapter: ChatFindAdapter | null;
   let scroller: HTMLElement;
@@ -50,9 +129,12 @@ describe("useChatFindController - chain-open on reveal", () => {
   let cancelManualNavigation: Mock;
   let setScrolledActiveUserMessageIdIfChanged: Mock;
   let restoreFrames: (() => void) | null;
+  // Registers with the real store, which replays the bar's search.
+  let registersInStore: boolean;
 
   beforeEach(() => {
     registeredAdapter = null;
+    registersInStore = false;
     // Matches `issueFreeTimelineNavigation`'s real contract: `afterSettle`
     // fires once row landing is done and the reader has not taken over. A
     // test that needs to hold the reveal pending, or to simulate the reader
@@ -87,16 +169,20 @@ describe("useChatFindController - chain-open on reveal", () => {
     scroller.remove();
     registeredAdapter = null;
     vi.restoreAllMocks();
+    useTileFindStore.getState().resetForTests();
   });
 
   interface ControllerScope {
     readonly openSubagentId: string | null;
     readonly getSubagentViewRoot: () => HTMLElement | null;
+    /** What the list draws; `null` is the whole transcript. */
+    readonly drawn: ReadonlyArray<ChatMessageModel> | null;
   }
 
   const TRANSCRIPT_SCOPE: ControllerScope = {
     openSubagentId: null,
     getSubagentViewRoot: () => null,
+    drawn: null,
   };
 
   function renderController(
@@ -112,6 +198,7 @@ describe("useChatFindController - chain-open on reveal", () => {
       messages: ReadonlyArray<ChatMessageModel>,
     ) => void;
     readonly rerenderScope: (scope: ControllerScope) => void;
+    readonly unmount: () => void;
   } {
     const getScroller = (): HTMLElement => scroller;
     let currentScope = initialScope;
@@ -123,6 +210,18 @@ describe("useChatFindController - chain-open on reveal", () => {
         // safe to narrow for test-only access to notifyRowsChanged (not
         // part of the base TileFindAdapter interface).
         registeredAdapter = adapter as ChatFindAdapter;
+        if (registersInStore) {
+          return useTileFindStore.getState().registerTarget({
+            tileInstanceId: TILE_INSTANCE_ID,
+            contentId: "chat-1",
+            viewTabId: "tab-1",
+            tileId: "tile-1",
+            epicId: "epic-1",
+            tileKind: "chat",
+            isEligible: true,
+            adapter,
+          });
+        }
         return () => {
           if (registeredAdapter === adapter) {
             registeredAdapter = null;
@@ -160,6 +259,9 @@ describe("useChatFindController - chain-open on reveal", () => {
         const currentMessages = props.messages;
         const messagesRef = useRef(currentMessages);
         messagesRef.current = currentMessages;
+        const drawn = props.scope.drawn ?? currentMessages;
+        const drawnRef = useRef(drawn);
+        drawnRef.current = drawn;
         const rowIndexByKeyRef = useRef(
           new Map(
             currentMessages.map(
@@ -176,9 +278,11 @@ describe("useChatFindController - chain-open on reveal", () => {
         controller = useChatFindController({
           splitLongTurns: true,
           drawnReplyQuote: null,
+          isBotConversationRow: () => false,
           instanceId: TILE_INSTANCE_ID,
           messages: currentMessages,
-          messagesRef,
+          messagesRef: drawnRef,
+          transcriptRef: messagesRef,
           backgroundToolBlockIds: EMPTY_BACKGROUND_TOOL_BLOCK_IDS,
           backgroundToolBlockIdsRef,
           // This suite drives the legacy line, where the transcript is fully
@@ -188,7 +292,10 @@ describe("useChatFindController - chain-open on reveal", () => {
           requestIndexJump: () => undefined,
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
+          getTopVisibleMessageId: () => null,
+          getFirstRowKey: () => null,
           revealRowInSlice: NOTHING_OUTSIDE_THE_LIST,
+          openFoldOverRow: () => undefined,
           getScroller,
           scrollToLocation,
           cancelManualNavigation,
@@ -225,6 +332,7 @@ describe("useChatFindController - chain-open on reveal", () => {
         currentScope = scope;
         rendered.rerender({ messages: currentMessages, scope });
       },
+      unmount: rendered.unmount,
     };
   }
 
@@ -254,6 +362,80 @@ describe("useChatFindController - chain-open on reveal", () => {
         .getState()
         .forcedKeyIds.has(serializeChatCollapsibleKey(expectedKey)),
     ).toBe(true);
+  });
+
+  it("only counts the bar's search when the view is remounted, until the reader steps", () => {
+    registersInStore = true;
+    const rows = ["msg-user", "msg-assistant"].map((id, index) => ({
+      ...makeMessage(index, "user"),
+      id,
+      content: "needle",
+    }));
+    const firstView = renderController(rows, {
+      ...TRANSCRIPT_SCOPE,
+      drawn: rows.slice(1),
+    });
+    act(() => {
+      const bar = useTileFindStore.getState();
+      bar.openForTile(TILE_INSTANCE_ID);
+      bar.setQuery(TILE_INSTANCE_ID, "needle");
+      bar.search(TILE_INSTANCE_ID);
+    });
+    flushFrames();
+    expect(scrollToLocation).toHaveBeenCalled();
+    firstView.unmount();
+    scrollToLocation.mockClear();
+    const snapshot = () =>
+      useTileFindStore.getState().uiByTileInstanceId[TILE_INSTANCE_ID]
+        ?.lastSnapshot;
+
+    renderController(rows, TRANSCRIPT_SCOPE);
+    flushFrames();
+
+    expect(snapshot()).toMatchObject({ current: 0, total: 2 });
+    expect(scrollToLocation).not.toHaveBeenCalled();
+    act(() => {
+      useTileFindStore.getState().next(TILE_INSTANCE_ID);
+    });
+    flushFrames();
+    expect(snapshot()).toMatchObject({ current: 1, total: 2 });
+    expect(scrollToLocation).toHaveBeenCalled();
+  });
+
+  it("only counts words still waiting for their search when the view is remounted", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    registersInStore = true;
+    const rows = ["msg-user", "msg-assistant"].map((id, index) => ({
+      ...makeMessage(index, "user"),
+      id,
+      content: "needle",
+    }));
+    const firstView = renderController(rows, TRANSCRIPT_SCOPE);
+    act(() => {
+      useTileFindStore.getState().openForTile(TILE_INSTANCE_ID);
+    });
+    render(createElement(TileFindBar, { tileInstanceId: TILE_INSTANCE_ID }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "needle" },
+    });
+    const ui = () =>
+      useTileFindStore.getState().uiByTileInstanceId[TILE_INSTANCE_ID];
+
+    firstView.unmount();
+    renderController(rows, TRANSCRIPT_SCOPE);
+
+    expect(ui()?.lastSnapshot).toMatchObject({ current: 0, total: 2 });
+    const searched = ui()?.currentRequestId;
+    act(() => {
+      vi.runAllTimers();
+    });
+    flushFrames();
+    expect(ui()?.currentRequestId).toBe(searched);
+    expect(ui()?.lastSnapshot).toMatchObject({ current: 0, total: 2 });
+    expect(scrollToLocation).not.toHaveBeenCalled();
   });
 
   it("does not re-force-open on a passive reconcile of the same target", () => {
@@ -416,6 +598,7 @@ describe("useChatFindController - chain-open on reveal", () => {
       const { getAdapter } = renderController(transcriptWithCard(), {
         openSubagentId: CARD_ID,
         getSubagentViewRoot: () => root,
+        drawn: null,
       });
       const adapter = getAdapter();
 
@@ -434,6 +617,27 @@ describe("useChatFindController - chain-open on reveal", () => {
       expect(cancelManualNavigation).not.toHaveBeenCalled();
     });
 
+    it("searches the open card in a list that draws no cards", () => {
+      const root = viewRoot();
+      const transcript = transcriptWithCard();
+      const { getAdapter } = renderController(transcript, {
+        openSubagentId: CARD_ID,
+        getSubagentViewRoot: () => root,
+        drawn: transcript.slice(0, 1),
+      });
+
+      act(() => {
+        void getAdapter().search({
+          requestId: 1,
+          query: "needle",
+          matchCase: false,
+        });
+      });
+
+      expect(getAdapter().getSnapshot().total).toBe(1);
+      expect(getAdapter().getSnapshot().activeUnitId).toBe("segment:card-text");
+    });
+
     it("re-runs an active query when the open card changes", () => {
       const root = viewRoot();
       // One stable getter across scopes, as ChatMessages passes: a new
@@ -441,7 +645,7 @@ describe("useChatFindController - chain-open on reveal", () => {
       const getSubagentViewRoot = (): HTMLElement => root;
       const { getAdapter, rerenderScope } = renderController(
         transcriptWithCard(),
-        { openSubagentId: null, getSubagentViewRoot },
+        { openSubagentId: null, getSubagentViewRoot, drawn: null },
       );
       const adapter = getAdapter();
 
@@ -455,11 +659,21 @@ describe("useChatFindController - chain-open on reveal", () => {
       expect(adapter.getSnapshot().total).toBe(2);
 
       act(() =>
-        rerenderScope({ openSubagentId: CARD_ID, getSubagentViewRoot }),
+        rerenderScope({
+          openSubagentId: CARD_ID,
+          getSubagentViewRoot,
+          drawn: null,
+        }),
       );
       expect(getAdapter().getSnapshot().total).toBe(1);
 
-      act(() => rerenderScope({ openSubagentId: null, getSubagentViewRoot }));
+      act(() =>
+        rerenderScope({
+          openSubagentId: null,
+          getSubagentViewRoot,
+          drawn: null,
+        }),
+      );
       expect(getAdapter().getSnapshot().total).toBe(2);
     });
   });
@@ -523,6 +737,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
         then: () => void,
         onCancel: () => void,
       ) => "revealing" | "blocked" | "unchanged";
+      readonly thread: ThreadChat | null;
     } | null,
   ): {
     readonly getAdapter: () => ChatFindAdapter;
@@ -550,6 +765,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     } | null = null;
 
     function Wrapper(props: { readonly children: ReactNode }) {
+      const thread = sliceOptions?.thread ?? null;
       return createElement(
         ChatFindForceTileInstanceIdContext.Provider,
         { value: TILE_INSTANCE_ID },
@@ -559,7 +775,9 @@ describe("useChatFindController - deferred settle gates reveal", () => {
           createElement(
             TileFindContext.Provider,
             { value: tileFindContext },
-            props.children,
+            thread === null
+              ? props.children
+              : inThreadChat(thread, props.children),
           ),
         ),
       );
@@ -581,9 +799,11 @@ describe("useChatFindController - deferred settle gates reveal", () => {
         controller = useChatFindController({
           splitLongTurns: true,
           drawnReplyQuote: null,
+          isBotConversationRow: () => false,
           instanceId: TILE_INSTANCE_ID,
           messages,
           messagesRef,
+          transcriptRef: messagesRef,
           backgroundToolBlockIds: EMPTY_BACKGROUND_TOOL_BLOCK_IDS,
           backgroundToolBlockIdsRef,
           getFindCoverageMessage: NO_COVERAGE_MESSAGE,
@@ -591,8 +811,11 @@ describe("useChatFindController - deferred settle gates reveal", () => {
           requestIndexJump: () => undefined,
           requestIndexRead: () => undefined,
           rowIndexByKeyRef,
+          getTopVisibleMessageId: () => null,
+          getFirstRowKey: () => sliceOptions?.thread?.firstRowKey ?? null,
           revealRowInSlice:
             sliceOptions?.revealRowInSlice ?? NOTHING_OUTSIDE_THE_LIST,
+          openFoldOverRow: () => undefined,
           getScroller,
           scrollToLocation,
           cancelManualNavigation,
@@ -932,6 +1155,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     const { getAdapter, getController } = renderController(messages, {
       rowIndexByKey: new Map(),
       revealRowInSlice,
+      thread: null,
     });
     const adapter = getAdapter();
 
@@ -998,6 +1222,7 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     const { getAdapter, getController } = renderController(messages, {
       rowIndexByKey,
       revealRowInSlice,
+      thread: null,
     });
     const adapter = getAdapter();
 
@@ -1047,6 +1272,121 @@ describe("useChatFindController - deferred settle gates reveal", () => {
     expect(capturedThens).toHaveLength(1);
     act(() => capturedThens[0]());
     expect(scrollToLocation).toHaveBeenCalledTimes(1);
+  });
+  describe("in a thread, with the opening above the rows", () => {
+    const OPENING_NEEDLE = "opening-needle";
+    const CENTERED = { block: "center", inline: "nearest", behavior: "auto" };
+
+    /** The opening's element, standing outside every row; returns its scroll. */
+    function mountOpening(): Mock {
+      const opening = document.createElement("div");
+      opening.dataset.chatFindUnit = THREAD_OPENING_FIND_ID;
+      opening.textContent = OPENING_NEEDLE;
+      const scrollIntoView = vi.fn();
+      opening.scrollIntoView = scrollIntoView;
+      scroller.append(opening);
+      return scrollIntoView;
+    }
+
+    function search(adapter: ChatFindAdapter): void {
+      act(() => {
+        void adapter.search({
+          requestId: 1,
+          query: OPENING_NEEDLE,
+          matchCase: false,
+        });
+      });
+    }
+
+    const rows = transcriptWithOffscreenText("msg-first", OPENING_NEEDLE);
+    const firstRowLocation = chatTimelineLocationForMessage(
+      "msg-first",
+      new Map([["msg-first", 0]]),
+      false,
+    );
+
+    it("counts a match in it first, and reaches it by the first row and then its own element", () => {
+      const thread = openThreadChat(OPENING_NEEDLE, "msg-first");
+      const scrollOpeningIntoView = mountOpening();
+      const { getAdapter } = renderController(rows, {
+        thread,
+      });
+      const adapter = getAdapter();
+
+      search(adapter);
+      expect(adapter.getSnapshot()).toMatchObject({
+        total: 2,
+        activeUnitId: THREAD_OPENING_FIND_ID,
+      });
+      flushFrames();
+
+      expect(scrollToLocation).toHaveBeenCalledExactlyOnceWith(
+        firstRowLocation,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(scrollOpeningIntoView).toHaveBeenCalledWith(CENTERED);
+      expect(adapter.getSnapshot().exactHighlight).toBe("painted");
+
+      act(() => {
+        void adapter.next();
+      });
+      expect(adapter.getSnapshot().activeUnitId).toBe(
+        chatFindSegmentUnitId("msg-first-seg"),
+      );
+    });
+
+    it("brings a first row outside the list's slice into it on the way", () => {
+      const thread = openThreadChat(OPENING_NEEDLE, "msg-first");
+      const scrollOpeningIntoView = mountOpening();
+      const rowIndexByKey = new Map<string, number>();
+      const capturedThens: Array<() => void> = [];
+      const revealRowInSlice = vi.fn(
+        (
+          rowKey: string,
+          then: () => void,
+          _onCancel: () => void,
+        ): "revealing" | "blocked" | "unchanged" => {
+          rowIndexByKey.set(rowKey, 0);
+          capturedThens.push(then);
+          return "revealing";
+        },
+      );
+      const { getAdapter } = renderController(rows, {
+        rowIndexByKey,
+        revealRowInSlice,
+        thread,
+      });
+
+      search(getAdapter());
+      flushFrames();
+      expect(revealRowInSlice).toHaveBeenCalledExactlyOnceWith(
+        "msg-first",
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(scrollOpeningIntoView).not.toHaveBeenCalled();
+
+      act(() => capturedThens[0]());
+      flushFrames();
+
+      expect(scrollToLocation).toHaveBeenCalledExactlyOnceWith(
+        firstRowLocation,
+        expect.any(Function),
+        expect.any(Function),
+      );
+      expect(scrollOpeningIntoView).toHaveBeenCalledWith(CENTERED);
+    });
+
+    it("is not counted while the chat has no row to reach it by", () => {
+      const { getAdapter } = renderController([], {
+        thread: openThreadChat(OPENING_NEEDLE, null),
+      });
+
+      search(getAdapter());
+
+      expect(getAdapter().getSnapshot().total).toBe(0);
+    });
   });
 });
 

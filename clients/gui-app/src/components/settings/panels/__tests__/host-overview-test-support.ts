@@ -62,6 +62,8 @@ export interface OverviewHostFixture {
   readonly restartTransitionIds: () => readonly string[];
   /** How many times `host.status` was answered — the released-floor method. */
   readonly hostStatusCalls: () => number;
+  /** Every method this fixture's host was asked, in call order. */
+  readonly requestedMethods: () => readonly string[];
 }
 
 export function hostUpdateAttempt(
@@ -395,6 +397,11 @@ export function buildOverviewHostFixture(options: {
     version: options.hostVersion ?? "1.5.0",
     transportDialability: "dialable",
   };
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => `req-${options.hostId}`,
+    handlers: { ...handlers, ...options.overrideHandlers },
+  });
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: options.invalidator ?? {
@@ -405,11 +412,7 @@ export function buildOverviewHostFixture(options: {
     // find. `bind()` used to satisfy that lookup through the client's own
     // slot-reading fallback.
     findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => `req-${options.hostId}`,
-      handlers: { ...handlers, ...options.overrideHandlers },
-    }),
+    messenger,
   });
 
   client.setRequestContext(
@@ -429,6 +432,7 @@ export function buildOverviewHostFixture(options: {
     restartCalls: () => restartCalls,
     restartTransitionIds: () => [...restartTransitionIds],
     hostStatusCalls: () => hostStatusCalls,
+    requestedMethods: () => messenger.calls.map((call) => call.method),
   };
 }
 

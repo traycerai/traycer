@@ -4,6 +4,7 @@ import type {
 } from "@traycer-clients/shared/auth/request-context-provider";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
+  personalSandboxEntry,
   poolEntry,
   teamSandboxEntry,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -47,8 +48,15 @@ export const cloudChatListTestState: {
   requestCount: number;
 } = { data: undefined, requestCount: 0 };
 
-export const hostDirectoryTestState = {
+export type RunningSandbox = "personal" | "team";
+
+export const hostDirectoryTestState: {
+  teamSandboxForCurrentChat: boolean;
+  /** The chat's host as a sandbox with a ready session; `null` is a computer. */
+  runningSandbox: RunningSandbox | null;
+} = {
   teamSandboxForCurrentChat: false,
+  runningSandbox: null,
 };
 
 function requestContextFor(userId: string | null) {
@@ -108,8 +116,15 @@ const MOCK_TEAM_SANDBOX_ENTRY = {
   ...teamSandboxEntry,
   hostId: HOST_ID,
 };
+const RUNNING_SANDBOX_ENTRIES = {
+  personal: { ...personalSandboxEntry, hostId: HOST_ID },
+  team: MOCK_TEAM_SANDBOX_ENTRY,
+};
 export const MOCK_HOST_DIRECTORY = {
+  hasConcludedDiscovery: () => true,
+  hasFailedDiscovery: () => false,
   onChange: () => ({ dispose() {} }),
+  knownHostIds: () => [MOCK_HOST_ENTRY.hostId, poolEntry.hostId],
   getLocalEntry: () =>
     hostDirectoryTestState.teamSandboxForCurrentChat ? null : MOCK_HOST_ENTRY,
   getLocalHostId: () =>
@@ -118,6 +133,10 @@ export const MOCK_HOST_DIRECTORY = {
       : MOCK_HOST_ENTRY.hostId,
   findById: (hostId: string) => {
     if (hostId === MOCK_HOST_ENTRY.hostId) {
+      const { runningSandbox } = hostDirectoryTestState;
+      if (runningSandbox !== null) {
+        return RUNNING_SANDBOX_ENTRIES[runningSandbox];
+      }
       return hostDirectoryTestState.teamSandboxForCurrentChat
         ? MOCK_TEAM_SANDBOX_ENTRY
         : MOCK_HOST_ENTRY;
@@ -135,6 +154,8 @@ export const MOCK_HOST_BINDING = {
   },
   auth: {
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
+    // Nobody for the connector settings, which then read nothing.
+    currentAuthEra: () => ({ identity: null, credentialGeneration: 1 }),
     getRequestContextProvider: () => ({
       current: () => requestContextFor(originSignInTestState.userId),
       onChange: (listener: RequestContextListener) => {
@@ -143,6 +164,7 @@ export const MOCK_HOST_BINDING = {
           originSignInTestState.listeners.delete(listener);
         };
       },
+      onBearerRotated: () => () => undefined,
     }),
     environmentCloud: () => {
       const generation = originSignInTestState.generation;
@@ -183,7 +205,10 @@ export const MOCK_HOST_BINDING = {
                     hostId: HOST_ID,
                     displayName: "Team sandbox",
                     environmentId: TEAM_ENVIRONMENT_OWNER_ID,
-                    state: "suspended",
+                    state:
+                      hostDirectoryTestState.runningSandbox === null
+                        ? "suspended"
+                        : "awake",
                   }),
                 ],
               },

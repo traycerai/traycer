@@ -8,7 +8,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { useContext, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { insertTid } from "@traycer/html-source";
+import { insertTid, type HtmlSource } from "@traycer/html-source";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { AnchoredDraftTidInsertion } from "@/components/comments/anchored-draft-popover";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -59,8 +59,8 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
   },
 }));
 vi.mock("@/components/comments/frame-comment-pins", () => ({
-  FrameCommentPins: (props: { readonly source: string | null }) => {
-    mocks.pinsSource = props.source;
+  FrameCommentPins: (props: { readonly source: HtmlSource | null }) => {
+    mocks.pinsSource = props.source?.text ?? null;
     return null;
   },
 }));
@@ -127,9 +127,12 @@ function commentView(source: SandboxSource): CanvasCommentView {
     commenting: false,
     setCommenting: () => undefined,
     order: [BOARD],
+    drawn: { pages: [""], boards: [BOARD] },
     sourceForBoard: (path) => (path === BOARD ? source : null),
     revealBoard: () => true,
-    revealCanvasPoint: () => true,
+    notePages: new Map(),
+    placedNotesOn: () => new Map(),
+    revealCanvasPin: () => true,
     clearNodeSelection: () => undefined,
   };
 }

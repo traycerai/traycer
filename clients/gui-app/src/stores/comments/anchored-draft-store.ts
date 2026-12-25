@@ -12,6 +12,8 @@ export type AnchoredDraftAnchor =
       readonly x: number;
       readonly y: number;
       readonly label: string;
+      /** The drawn item the comment is on, if any. */
+      readonly noteId?: string;
     }
   | {
       readonly kind: "element";
@@ -75,26 +77,35 @@ interface AnchoredDraftState {
   readonly clearDraft: (epicId: string, draftId: string) => void;
   readonly clearDrafts: () => void;
 }
-const openDraftDiscards = new Map<
-  string,
-  { readonly draftId: string; readonly discard: () => boolean }
->();
+/** What the box showing a task's open draft does when asked from outside it. */
+interface OpenDraftBox {
+  readonly draftId: string;
+  /** Closes the box, asking before it drops typed text. False if it stays. */
+  readonly discard: () => boolean;
+  /** Takes the keyboard, with the caret where it was. */
+  readonly focus: () => void;
+}
+const openDraftBoxes = new Map<string, OpenDraftBox>();
+
+/** Lets a box answer for the task's open draft. Returns the release. */
+export function registerOpenDraftBox(
+  epicId: string,
+  box: OpenDraftBox,
+): () => void {
+  openDraftBoxes.set(epicId, box);
+  return () => {
+    if (openDraftBoxes.get(epicId) === box) openDraftBoxes.delete(epicId);
+  };
+}
 
 /**
- * Lets the box showing a task's open draft answer for it when another view
- * starts a comment, with the box's own discard. Returns the release.
+ * Gives the keyboard back to the open draft's box, for a press that leaves the
+ * box open: a press on a canvas takes the keyboard to the canvas.
  */
-export function registerOpenDraftDiscard(
-  epicId: string,
-  draftId: string,
-  discard: () => boolean,
-): () => void {
-  const entry = { draftId, discard };
-  openDraftDiscards.set(epicId, entry);
-  return () => {
-    if (openDraftDiscards.get(epicId) === entry)
-      openDraftDiscards.delete(epicId);
-  };
+export function focusOpenDraft(epicId: string): void {
+  const current = useAnchoredDraftStore.getState().byEpicId[epicId];
+  const box = openDraftBoxes.get(epicId);
+  if (box !== undefined && box.draftId === current?.draftId) box.focus();
 }
 
 /**
@@ -118,18 +129,34 @@ export function yieldOpenDraft(
   if (current === undefined) return true;
   if (current.submitting === true) return false;
   if (keepsOpenDraft) return true;
-  const entry = openDraftDiscards.get(epicId);
-  if (entry?.draftId === current.draftId) return entry.discard();
+  const box = openDraftBoxes.get(epicId);
+  if (box?.draftId === current.draftId) return box.discard();
   return (
     current.content === undefined ||
     window.confirm("Discard this comment draft? Unsaved text will be lost.")
   );
 }
 
+const draftTurns = new Map<string, symbol>();
+
+/**
+ * Takes the task's turn to open a draft, for an opener that waits for its page
+ * between the press and the box. The answer tells whether the turn still
+ * holds: it ends as soon as anything else in the task, in whichever view, asks
+ * for a draft or opens one, so a late answer never replaces a newer box.
+ */
+export function takeDraftTurn(epicId: string): () => boolean {
+  const turn = Symbol("draft turn");
+  draftTurns.set(epicId, turn);
+  return () => draftTurns.get(epicId) === turn;
+}
+
 export const useAnchoredDraftStore = create<AnchoredDraftState>((set) => ({
   byEpicId: {},
-  setDraft: (epicId, draft) =>
-    set((state) => ({ byEpicId: { ...state.byEpicId, [epicId]: draft } })),
+  setDraft: (epicId, draft) => {
+    takeDraftTurn(epicId);
+    set((state) => ({ byEpicId: { ...state.byEpicId, [epicId]: draft } }));
+  },
   updateDraft: (epicId, draftId, patch) =>
     set((state) => {
       const current = state.byEpicId[epicId];
@@ -142,7 +169,8 @@ export const useAnchoredDraftStore = create<AnchoredDraftState>((set) => ({
       };
     }),
   clearDrafts: () => {
-    openDraftDiscards.clear();
+    openDraftBoxes.clear();
+    draftTurns.clear();
     set({ byEpicId: {} });
   },
   clearDraft: (epicId, draftId) =>

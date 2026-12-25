@@ -70,6 +70,7 @@ function sendWithWorkspace(
 ) {
   return r.send.sendChatDraft(draft, {
     settings: SETTINGS,
+    showsAnotherPick: false,
     threadIsAway: false,
     workspaceMode: deriveWorkspaceMode(1, workspace.worktreeIntent),
     ...workspace,
@@ -119,6 +120,7 @@ describe("the first Send of a thread draft", () => {
 
     await r.send.sendChatDraft(draft, {
       settings: SETTINGS,
+      showsAnotherPick: false,
       threadIsAway: true,
       workspaceMode: "folderless",
       worktreeIntent: null,
@@ -208,6 +210,39 @@ describe("the first Send of a thread draft", () => {
 
     expect(dispatch).not.toHaveBeenCalled();
     expect((await stored(r, draft)).submission).toBeNull();
+  });
+
+  it("keeps the message it starts from for the account that sent it, not one signed in since", async () => {
+    const r = await rig();
+    const { useKeptThreadStartMessage } =
+      await import("@/stores/courier/thread-start-message-store");
+    const { act, renderHook } = await import("@testing-library/react");
+    const startMessage = { from: "bot", text: "The plan is ready" } as const;
+    const draft = await r.store.createChatDraft(
+      {
+        ...THREAD_TARGET,
+        thread: { botChatId: BOT, anchorMessageId: "anchor-1", anchorAt: 1 },
+        startMessage,
+      },
+      null,
+    );
+    await r.store.editChatDraft(draft, { content: doc("hello") });
+    const { dispatch, started, answer } = held();
+    const sending = sendOf(r, await stored(r, draft), dispatch);
+    await started;
+    const sender = r.auth.useAuthStore.getState().profile;
+    if (sender === null) throw new Error("nobody is signed in");
+
+    r.auth.useAuthStore.setState({ profile: { ...sender, userId: "other" } });
+    answer({ chatId: draft.chatId, resolution: "created" });
+    await sending;
+
+    const { result } = renderHook(() =>
+      useKeptThreadStartMessage(EPIC, draft.chatId),
+    );
+    expect(result.current).toBeNull();
+    act(() => r.auth.useAuthStore.setState({ profile: sender }));
+    expect(result.current).toEqual(startMessage);
   });
 
   it("sends only the settings the person set, and the mask that says which", async () => {
@@ -421,6 +456,7 @@ describe("the first Send of a bot draft", () => {
     await expect(
       r.send.sendChatDraft(draft, {
         settings: null,
+        showsAnotherPick: false,
         threadIsAway: false,
         workspaceMode: null,
         flushLocalDraft: null,
@@ -465,6 +501,7 @@ describe("the first Send of a bot draft", () => {
 
       await r.send.sendChatDraft(draft, {
         settings: SETTINGS,
+        showsAnotherPick: false,
         threadIsAway: false,
         workspaceMode: deriveWorkspaceMode(folders, null),
         flushLocalDraft: null,

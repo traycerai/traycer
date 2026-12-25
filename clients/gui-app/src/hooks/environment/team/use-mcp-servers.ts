@@ -194,7 +194,7 @@ async function createConnectorServer(
   }
   const serverId = saved.serverId;
   if (serverId === null) throw hostClientUnavailableError(SAVE_METHOD);
-  await handOver(action.environmentId);
+  handOver(action.environmentId);
   return { reason: null, sent: true };
 }
 
@@ -210,7 +210,7 @@ async function performConnectorAction(
       action.serverId,
       action.fence?.stamp ?? null,
     );
-    await handOver(action.environmentId);
+    handOver(action.environmentId);
     return {
       reason: null,
       sent: true,
@@ -340,7 +340,7 @@ export function useConnectorAction(
 }
 
 /**
- * The names of the MCP servers whose credential is the secret `secretId`, in
+ * The names of the MCP servers whose credential is one of `secretIds`, in
  * `environment`. Empty until known, and while `enabled` is false.
  */
 export function useSecretMcpServerNames(
@@ -348,7 +348,7 @@ export function useSecretMcpServerNames(
     readonly environmentId: string | null;
     readonly resolved: boolean;
   },
-  secretId: string,
+  secretIds: readonly string[],
   enabled: boolean,
 ): readonly string[] {
   const { environmentId, resolved } = environment;
@@ -362,11 +362,13 @@ export function useSecretMcpServerNames(
     poll: false,
   });
   if (!enabled || environmentId === null) return NO_SERVER_NAMES;
+  const ids = new Set(secretIds);
   return (servers.data ?? [])
     .filter(
       (server) =>
         server.credential.kind === "secret" &&
-        server.credential.secretId === secretId,
+        server.credential.secretId !== null &&
+        ids.has(server.credential.secretId),
     )
     .map((server) => server.name);
 }
@@ -443,7 +445,7 @@ export function useConfigurationMcpServerSave(
               request.serverId === null ||
               seenItemRevision !== null
             ) {
-              await handOver(request.environmentId);
+              handOver(request.environmentId);
               return { ...saved, enableOutcome: null };
             }
             try {
@@ -456,7 +458,7 @@ export function useConfigurationMcpServerSave(
                 },
                 fence?.stamp ?? null,
               );
-              await handOver(request.environmentId);
+              handOver(request.environmentId);
               return {
                 ...saved,
                 enableOutcome:

@@ -6,7 +6,7 @@
  * admit work through the single `reserveLandingImageBudget` below - there is no
  * second budget authority.
  *
- * `landing-image-gc.ts` imports `landingLiveImageRootHashes` from here for its
+ * `landing-image-gc.ts` imports `landingLiveRootHashes` from here for its
  * own orphan-reconcile sweep; this module never touches storage or deletion
  * itself, only admission math.
  *
@@ -21,7 +21,7 @@
  *
  * This module deliberately has NO static import of `landing-draft-store.ts`.
  * That store imports `landing-image-gc.ts`, which imports this module for
- * `landingLiveImageRootHashes` - a static import back to the store here would
+ * `landingLiveRootHashes` - a static import back to the store here would
  * close a cycle (store → gc → budget → store) and risk a temporal-dead-zone
  * read of the store binding during startup reconcile. Instead
  * `landing-draft-store.ts` calls `registerLandingDraftRootSource` once, right
@@ -34,12 +34,14 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { fileHashesFromContent } from "@/lib/composer/file-attachments";
 import { PREPARED_IMAGE_MAX_BYTES } from "@/lib/composer/composer-image-preparation-session";
 import {
   hasLandingImageBytes,
   landingImageSizesHydrated,
   measuredLandingImageSize,
 } from "@/lib/composer/landing-image-store";
+import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { preferenceLedgerHeld } from "@/lib/persist/preference-storage";
@@ -98,6 +100,36 @@ export function registerExtraImageRootSource(
   source: ExtraImageRootSource,
 ): void {
   extraRootSources.push(source);
+}
+
+const unchargedRootSources: ExtraImageRootSource[] = [];
+
+/**
+ * Roots every sweep keeps and the byte budget does not count: a source that
+ * cannot tell an image's hash from an attached file's.
+ */
+export function registerUnchargedRootSource(
+  source: ExtraImageRootSource,
+): void {
+  unchargedRootSources.push(source);
+}
+
+/**
+ * Documents a store holds whose bytes this partition must keep: their images,
+ * which the byte budget counts, and their attached files, which it does not.
+ */
+export interface ContentRootSource {
+  /** Throws as {@link ExtraImageRootSource.hashes} does. */
+  contents(): ReadonlyArray<JsonContent>;
+}
+
+const contentRootSources: ContentRootSource[] = [];
+
+export function registerContentRootSource(source: ContentRootSource): void {
+  contentRootSources.push(source);
+  extraRootSources.push({
+    hashes: () => source.contents().flatMap(blobHashesFromContent),
+  });
 }
 
 /**
@@ -266,19 +298,46 @@ function imageHashesOf(content: JsonContent): Set<string> {
 }
 
 /**
- * Every hash that must NOT be collected: union of all persisted drafts'
- * content and every keyed live runtime. Exposed (read-only) for
- * `landing-image-gc.ts`'s orphan-reconcile sweep and used internally here to
- * skip charging a reservation candidate that is already live.
+ * Every image that must NOT be collected: union of all persisted drafts'
+ * content, every keyed live runtime and every registered source. The byte
+ * budget counts the same set without the uncharged sources.
  *
  * Whole or not at all: where a registered source cannot read what it holds,
  * this throws {@link LandingImageRootsUnreadableError} rather than answer
  * without it.
  */
 export function landingLiveImageRootHashes(): Set<string> {
-  return readImageRoots(false);
+  const roots = readImageRoots(false);
+  for (const source of unchargedRootSources) {
+    for (const hash of readRootSource(source)) roots.add(hash);
+  }
+  return roots;
 }
 
+function readRootSource(source: ExtraImageRootSource): ReadonlyArray<string> {
+  try {
+    return source.hashes();
+  } catch (cause) {
+    throw new LandingImageRootsUnreadableError(cause);
+  }
+}
+
+/**
+ * Every hash `landing-image-gc.ts`'s orphan-reconcile sweep must keep: the
+ * images above, and the files attached to the same documents.
+ */
+export function landingLiveRootHashes(): Set<string> {
+  const roots = landingLiveImageRootHashes();
+  const documents = [
+    ...currentDrafts().map((draft) => draft.content),
+    ...draftRuntimeRegistry.liveContents(),
+    ...contentRootSources.flatMap((source) => source.contents()),
+  ];
+  for (const hash of documents.flatMap(fileHashesFromContent)) roots.add(hash);
+  return roots;
+}
+
+/** The roots the byte budget charges. */
 function readImageRoots(allowHeldRoots: boolean): Set<string> {
   const roots = new Set<string>();
   for (const draft of currentDrafts()) {
@@ -288,10 +347,10 @@ function readImageRoots(allowHeldRoots: boolean): Set<string> {
   for (const source of extraRootSources) {
     let hashes: ReadonlyArray<string>;
     try {
-      hashes = source.hashes();
+      hashes = readRootSource(source);
     } catch (cause) {
       if (allowHeldRoots) continue;
-      throw new LandingImageRootsUnreadableError(cause);
+      throw cause;
     }
     for (const hash of hashes) roots.add(hash);
   }

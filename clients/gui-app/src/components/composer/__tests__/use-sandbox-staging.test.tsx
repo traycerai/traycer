@@ -140,8 +140,6 @@ const mocks = vi.hoisted(() => ({
   defaults: {} as Record<string, SandboxConfigurationDefaults>,
   costs: null as UserSandboxCost | null,
   openSettings: vi.fn<(opts: { readonly section: string | null }) => void>(),
-  /** Whether the directory has a row for the composer's host. */
-  directoryNamesHost: true,
   teamBalancesMc: new Map<string, number>(),
 }));
 
@@ -220,23 +218,6 @@ vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
   useConfigurationBillingUrl: () => "https://example.test/billing",
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
-vi.mock("@/components/settings/host-scope/use-host-options", async () => {
-  const { hostOptionsFixture, hostScopeOptionFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const named = hostOptionsFixture({
-    hosts: [
-      hostScopeOptionFixture({
-        hostId: "laptop",
-        name: "Laptop",
-        isLocalMachine: false,
-      }),
-    ],
-  });
-  const unlisted = hostOptionsFixture({ hosts: [] });
-  return {
-    useHostOptions: () => (mocks.directoryNamesHost ? named : unlisted),
-  };
-});
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: mocks.openSettings }),
 }));
@@ -528,7 +509,6 @@ beforeEach(() => {
   mocks.defaults = {};
   mocks.costs = null;
   mocks.openSettings.mockClear();
-  mocks.directoryNamesHost = true;
   mocks.teamBalancesMc = new Map();
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
@@ -548,12 +528,16 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
 });
 
-function PoolPicker(props: { readonly hasDraft: boolean }) {
+function PoolPicker(props: {
+  readonly hasDraft: boolean;
+  readonly computer: HostScopeOption;
+  readonly landingDraftId: string | null;
+}) {
   const unavailable = usePoolComputerUnavailable(null);
   usePoolSandboxDefault({
-    hosts: [LAPTOP],
+    hosts: [props.computer],
     surfaceKey: SURFACE,
-    landingDraftId: null,
+    landingDraftId: props.landingDraftId,
     active: true,
     pinnedHostId: null,
     unavailable,
@@ -577,7 +561,9 @@ describe("a pool composer", () => {
     });
     expect(authority.snapshot().servingPeer?.kind).toBe("pool");
     authority.publishRegistry(null);
-    const view = render(<PoolPicker hasDraft={false} />);
+    const view = render(
+      <PoolPicker hasDraft={false} computer={LAPTOP} landingDraftId={null} />,
+    );
     expect(readStagedSandbox(SURFACE)).toBeNull();
     act(() => {
       useAuthStore.setState({
@@ -596,7 +582,9 @@ describe("a pool composer", () => {
       void staging().composer.onPickHost(LAPTOP);
     });
     mocks.defaults.personal = TEAM_DEFAULTS;
-    view.rerender(<PoolPicker hasDraft />);
+    view.rerender(
+      <PoolPicker hasDraft computer={LAPTOP} landingDraftId={null} />,
+    );
     expect(readStagedSandbox(SURFACE)).toBeNull();
   });
 
@@ -605,7 +593,7 @@ describe("a pool composer", () => {
       [],
     );
     mocks.defaults.personal = TEAM_DEFAULTS;
-    render(<PoolPicker hasDraft />);
+    render(<PoolPicker hasDraft computer={LAPTOP} landingDraftId={null} />);
     expect(readStagedSandbox(SURFACE)).toMatchObject({
       phase: "staged",
       clientRequestId: null,
@@ -644,7 +632,7 @@ describe("a pool composer", () => {
     authority.goCold("previous");
     expect(authority.snapshot().servingPeer?.kind).toBe("pool");
     authority.publishRegistry(null);
-    render(<PoolPicker hasDraft />);
+    render(<PoolPicker hasDraft computer={LAPTOP} landingDraftId={null} />);
     expect(readStagedSandbox(SURFACE)).toBeNull();
     act(() => {
       authority.publishFleet([returningLaptop], MEMORY_HOST);
@@ -674,10 +662,15 @@ describe("a pool composer", () => {
         accountId: "u1",
       });
       authority.publishRegistry([]);
-      const view = render(<PoolPicker hasDraft={false} />);
+      const view = render(
+        <PoolPicker hasDraft={false} computer={LAPTOP} landingDraftId={null} />,
+      );
       const original = readStagedSandbox(SURFACE);
       expect(original?.target.kind).toBe("new");
-      if (kind === "typed") view.rerender(<PoolPicker hasDraft />);
+      if (kind === "typed")
+        view.rerender(
+          <PoolPicker hasDraft computer={LAPTOP} landingDraftId={null} />,
+        );
       if (kind === "confirmed")
         act(() => {
           staging().composer.onPickNew("personal");
@@ -690,10 +683,151 @@ describe("a pool composer", () => {
       });
       expect(authority.snapshot().servingPeer?.kind).toBe("computer");
       expect(readStagedSandbox(SURFACE)).toBe(
-        kind === "empty" ? null : original,
+        kind === "confirmed" ? original : null,
       );
     },
   );
+
+  it("keeps a typed draft's suggestion once its start was pressed", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [],
+      accountId: "u1",
+    });
+    authority.publishRegistry([]);
+    render(<PoolPicker hasDraft computer={LAPTOP} landingDraftId={null} />);
+    const original = readStagedSandbox(SURFACE);
+    expect(original?.target.kind).toBe("new");
+    act(() => {
+      useStagedSandboxStore.getState().report(SURFACE, { draftStart: true });
+    });
+    act(() => {
+      authority.publishFleet([returningLaptop], MEMORY_HOST);
+      authority.connectComputer(MEMORY_HOST);
+      authority.succeedDial(MEMORY_HOST);
+      authority.finishReturnDamping();
+    });
+    expect(authority.snapshot().servingPeer?.kind).toBe("computer");
+    expect(readStagedSandbox(SURFACE)?.target).toBe(original?.target);
+  });
+
+  it("keeps a typed draft's suggestion when the arriving computer is not this machine", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [],
+      accountId: "u1",
+    });
+    authority.publishRegistry([]);
+    render(
+      <PoolPicker
+        hasDraft
+        computer={{ ...LAPTOP, isLocalMachine: false }}
+        landingDraftId={null}
+      />,
+    );
+    const original = readStagedSandbox(SURFACE);
+    expect(original?.target.kind).toBe("new");
+    act(() => {
+      authority.publishFleet([{ ...returningLaptop, kind: "remote" }], null);
+      authority.connectComputer(MEMORY_HOST);
+      authority.succeedDial(MEMORY_HOST);
+      authority.finishReturnDamping();
+    });
+    expect(authority.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: MEMORY_HOST,
+    });
+    expect(readStagedSandbox(SURFACE)).toBe(original);
+  });
+
+  it("drops a landing draft's own suggestion when this computer arrives", () => {
+    const draftId = "draft-late-computer";
+    const ownKey = landingDraftOwnSurfaceKey(draftId);
+    const authority = mountTestSelectionAuthority({
+      hosts: [],
+      accountId: "u1",
+    });
+    authority.publishRegistry([]);
+    const view = render(
+      <PoolPicker
+        hasDraft={false}
+        computer={LAPTOP}
+        landingDraftId={draftId}
+      />,
+    );
+    const original = readStagedSandbox(SURFACE);
+    expect(original?.target.kind).toBe("new");
+    view.rerender(
+      <PoolPicker hasDraft computer={LAPTOP} landingDraftId={draftId} />,
+    );
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    expect(readStagedSandbox(ownKey)?.target).toBe(original?.target);
+    act(() => {
+      authority.publishFleet([returningLaptop], MEMORY_HOST);
+      authority.connectComputer(MEMORY_HOST);
+      authority.succeedDial(MEMORY_HOST);
+      authority.finishReturnDamping();
+    });
+    expect(authority.snapshot().servingPeer?.kind).toBe("computer");
+    expect(readStagedSandbox(ownKey)).toBeNull();
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+  });
+
+  it("keeps a suggested sandbox the draft was given back when this computer arrives", () => {
+    const draftId = "draft-given-back";
+    const drafts = useLandingDraftStore.getState();
+    onTestFinished(() => {
+      useLandingDraftStore.setState({
+        drafts: drafts.drafts,
+        activeDraftId: drafts.activeDraftId,
+      });
+    });
+    drafts.createDraftWithId(draftId, null);
+    function ReturnedDraft(): null {
+      useLandingReturnedSandbox(SURFACE, draftId, true);
+      return null;
+    }
+    function composer(hasDraft: boolean): ReactElement {
+      return (
+        <>
+          <ReturnedDraft />
+          <PoolPicker
+            hasDraft={hasDraft}
+            computer={LAPTOP}
+            landingDraftId={null}
+          />
+        </>
+      );
+    }
+    const authority = mountTestSelectionAuthority({
+      hosts: [],
+      accountId: "u1",
+    });
+    authority.publishRegistry([]);
+    const view = render(composer(false));
+    view.rerender(composer(true));
+    const target = readStagedSandbox(SURFACE)?.target;
+    if (target === undefined) throw new Error("expected a suggestion");
+    // A send refused before any sandbox existed: the stage leaves, and the
+    // draft is given the same target back.
+    act(() => {
+      useStagedSandboxStore.getState().clear(SURFACE);
+    });
+    expect(readStagedSandbox(SURFACE)).toBeNull();
+    act(() => {
+      drafts.setDraftReturnedSandbox(draftId, {
+        target,
+        clientRequestId: null,
+      });
+    });
+    expect(readStagedSandbox(SURFACE)?.target).toBe(target);
+    act(() => {
+      authority.publishFleet([returningLaptop], MEMORY_HOST);
+      authority.connectComputer(MEMORY_HOST);
+      authority.succeedDial(MEMORY_HOST);
+      authority.finishReturnDamping();
+    });
+    expect(authority.snapshot().servingPeer?.kind).toBe("computer");
+    expect(readStagedSandbox(SURFACE)?.target).toBe(target);
+  });
 
   it("checks only the sandbox returned by this create and leaves a subsequent manual pick alone", () => {
     const view = render(<StagingPickerHarness hosts={[LAPTOP, SUSPENDED]} />);
@@ -2891,7 +3025,7 @@ describe("useSandboxStaging a staged resting sandbox's block", () => {
 });
 
 describe("the allowance block under a stage", () => {
-  function shortAllowanceBlock(): void {
+  function shortAllowanceBlock(hosts: readonly HostScopeOption[]): void {
     mocks.user = userWith(
       userSubscription({
         totalPlanCredits: 0,
@@ -2902,7 +3036,7 @@ describe("the allowance block under a stage", () => {
       }),
       [],
     );
-    mount([LAPTOP]);
+    mount(hosts);
     act(() => {
       staging().composer.onPickNew("personal");
     });
@@ -2921,16 +3055,15 @@ describe("the allowance block under a stage", () => {
   }
 
   it("offers the host the surface falls back to by name, and pressing it takes the stage off", () => {
-    shortAllowanceBlock();
+    shortAllowanceBlock([LAPTOP]);
 
     fireEvent.click(screen.getByRole("button", { name: "Use Laptop" }));
 
     expect(useStagedSandboxStore.getState().bySurface[SURFACE]).toBeUndefined();
   });
 
-  it("says Use another host when the directory has no row for it", () => {
-    mocks.directoryNamesHost = false;
-    shortAllowanceBlock();
+  it("says Use another host when the list has no row for it", () => {
+    shortAllowanceBlock([]);
 
     expect(
       screen.getByRole("button", { name: "Use another host" }),

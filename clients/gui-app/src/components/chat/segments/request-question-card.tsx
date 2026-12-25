@@ -1,5 +1,5 @@
 import { use, useState, type ReactNode } from "react";
-import { Check, Clock } from "lucide-react";
+import { Check, Clock, Star } from "lucide-react";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -53,6 +53,16 @@ import {
   REQUEST_END_TARGET,
   REQUEST_PRIMARY_TARGET,
 } from "@/components/chat/segments/request-look";
+import {
+  questionBodyFindUnitId,
+  questionIndexOfFindUnit,
+  questionLabelFindUnitId,
+  questionTitleFindUnitId,
+} from "@/components/chat/segments/question-find-units";
+import {
+  useCardFind,
+  type CardFind,
+} from "@/stores/chats/chat-find-force-store-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -87,11 +97,6 @@ function answerOf(
     optionIds: [...draft.optionIds],
     text: draft.otherSelected && text.length > 0 ? text : null,
   };
-}
-
-/** Short enough to answer in one view: a text field or a choice of two. */
-function isShortField(field: RequestField): boolean {
-  return field.type === "text" || field.options.length <= 2;
 }
 
 /**
@@ -164,6 +169,7 @@ function OpenQuestionCard(props: {
   };
   return (
     <QuestionCardBody
+      requestId={requestId}
       input={input}
       draftOf={draftOf}
       disabled={!mayAnswer || session.busy}
@@ -270,6 +276,7 @@ function SettledQuestionCard(props: {
   else if (settlement.outcome === "skipped") frozen = "skipped";
   return (
     <QuestionCardBody
+      requestId={props.requestId}
       input={input}
       draftOf={(field) =>
         draftFromValue(field, settledFieldValue(settlement, field))
@@ -534,11 +541,11 @@ interface CardActions {
 }
 
 /**
- * The open question in the request shell: what it asks, the fields (all at
- * once when every one is short, else paged), the option the agent
- * recommends, and the actions in the footer.
+ * The open question in the request shell: what it asks, the fields (one per
+ * page), the option the agent recommends, and the actions in the footer.
  */
 function QuestionCardBody(props: {
+  readonly requestId: string;
   readonly input: ChatRequestInput;
   readonly draftOf: (field: RequestField) => FieldDraft;
   readonly disabled: boolean;
@@ -555,23 +562,26 @@ function QuestionCardBody(props: {
     readonly outcomeLine: string | null;
   } | null;
 }): ReactNode {
-  const { input, actions, settled } = props;
-  const [page, setPage] = useState(0);
-  const paged = input.fields.length > 1 && !input.fields.every(isShortField);
-  const safePage = Math.min(page, input.fields.length - 1);
-  const shown = paged ? [input.fields[safePage]] : input.fields;
+  const { requestId, input, actions, settled } = props;
+  const find = useCardFind(requestId);
+  const { page: safePage, setPage } = useQuestionPage(
+    requestId,
+    input.fields.length,
+    find,
+  );
+  const paged = input.fields.length > 1;
+  const field = input.fields[safePage];
   // A frozen card's footer is the last page's: what was sent, or skipped.
-  const isLast =
-    settled !== null || !paged || safePage === input.fields.length - 1;
+  const isLast = settled !== null || safePage === input.fields.length - 1;
   // A page shows one field: with no title of its own, that field's question
   // is what the page asks.
-  const titleIsLabel = input.title === null && shown.length === 1;
-  const title = titleIsLabel ? shown[0].label : input.title;
+  const titleIsLabel = input.title === null;
   const next = (): void => setPage(safePage + 1);
   const onEnter = enterAction(props.disabled, isLast, actions, next);
   const sentence = settled && settled.outcomeLine;
   return (
     <RequestShell
+      find={find}
       label="Question from the agent"
       kind="Question"
       askedAt={props.askedAt}
@@ -601,22 +611,74 @@ function QuestionCardBody(props: {
         )
       }
     >
-      {title === null ? null : <RequestAsk>{title}</RequestAsk>}
-      {shown.map((field) => (
-        <FieldControl
-          key={field.fieldId}
-          field={field}
-          showLabel={!titleIsLabel}
-          draft={props.draftOf(field)}
-          disabled={props.disabled}
-          mentionRoots={props.mentionRoots}
-          onEnter={onEnter}
-          onChange={(draft) => props.onChange(field.fieldId, draft)}
-        />
-      ))}
+      <QuestionTitle
+        requestId={requestId}
+        input={input}
+        field={titleIsLabel ? field : null}
+      />
+      <FieldControl
+        key={field.fieldId}
+        findUnits={{
+          label: questionLabelFindUnitId(requestId, safePage),
+          body: questionBodyFindUnitId(requestId, safePage),
+        }}
+        field={field}
+        showLabel={!titleIsLabel}
+        draft={props.draftOf(field)}
+        disabled={props.disabled}
+        mentionRoots={props.mentionRoots}
+        onEnter={onEnter}
+        onChange={(draft) => props.onChange(field.fieldId, draft)}
+      />
       {sentence === null ? null : <RequestWhy>{sentence}</RequestWhy>}
     </RequestShell>
   );
+}
+
+/** What the card asks: `field`'s question where the page shows it alone, else the title. */
+function QuestionTitle(props: {
+  readonly requestId: string;
+  readonly input: ChatRequestInput;
+  readonly field: RequestField | null;
+}): ReactNode {
+  const { field, input, requestId } = props;
+  const title = field === null ? input.title : field.label;
+  if (title === null) return null;
+  return (
+    <div
+      data-chat-find-unit={
+        field === null
+          ? questionTitleFindUnitId(requestId)
+          : questionLabelFindUnitId(requestId, input.fields.indexOf(field))
+      }
+    >
+      <RequestAsk>{title}</RequestAsk>
+    </div>
+  );
+}
+
+/**
+ * The page a card of `count` questions shows. A match on another page turns the
+ * card as the reader would, so it stays there after find.
+ */
+function useQuestionPage(
+  requestId: string,
+  count: number,
+  find: CardFind | null,
+): { readonly page: number; readonly setPage: (page: number) => void } {
+  const [page, setPage] = useState(0);
+  const matched =
+    find === null
+      ? null
+      : questionIndexOfFindUnit(requestId, count, find.activeUnitId);
+  if (matched !== null && matched !== page) setPage(matched);
+  return {
+    page: Math.min(page, count - 1),
+    setPage: (next) => {
+      find?.release();
+      setPage(next);
+    },
+  };
 }
 
 /**
@@ -718,6 +780,7 @@ function skipLabel(frozen: FrozenAnswer, paged: boolean): string {
 
 /** One field's control, with the agent's recommendation tagged beside it. */
 function FieldControl(props: {
+  readonly findUnits: { readonly label: string; readonly body: string };
   readonly field: RequestField;
   readonly showLabel: boolean;
   readonly draft: FieldDraft;
@@ -726,7 +789,7 @@ function FieldControl(props: {
   readonly onEnter: (() => void) | null;
   readonly onChange: (next: FieldDraft) => void;
 }): ReactNode {
-  const { field, draft, onChange } = props;
+  const { field, findUnits, draft, onChange } = props;
   // The custom-answer field opens for typing only when the person picks it,
   // never because a card with a typed answer scrolled into view.
   const [otherPicked, setOtherPicked] = useState(false);
@@ -738,48 +801,57 @@ function FieldControl(props: {
   const recommendedText =
     recommended === null || recommended.text === null ? null : (
       <span className="min-w-0 text-ui-xs break-words text-muted-foreground">
-        Recommended: {recommended.text}
+        <span data-find-skip="">Recommended: </span>
+        {recommended.text}
       </span>
     );
-  const label = (
-    <>
-      {props.showLabel ? (
-        <span className="text-foreground/90">{field.label}</span>
-      ) : null}
-      {field.details === null ? null : (
-        <InterviewMarkdown
-          markdown={field.details}
-          className="text-muted-foreground"
-        />
-      )}
-    </>
-  );
-  if (field.type === "text") {
-    return (
-      <div className="flex flex-col gap-1.5">
-        {label}
-        <div
-          role="presentation"
-          onMouseDown={focusAnswerOnFramePress}
-          className={cn(
-            "flex w-full min-w-0 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30",
-            props.disabled && "bg-input/50 dark:bg-input/80",
-          )}
-        >
-          <RequestAnswerEditor
-            content={draft.content}
-            text={draft.text}
-            accessibleName={field.label}
-            placeholder={OTHER_PLACEHOLDER}
-            disabled={props.disabled}
-            startLive={false}
-            mentionRoots={props.mentionRoots}
-            onChange={editText}
-            onEnter={props.onEnter}
-          />
-        </div>
+  const label = props.showLabel ? (
+    <span data-chat-find-unit={findUnits.label} className="text-foreground/90">
+      {field.label}
+    </span>
+  ) : null;
+  const details =
+    field.details === null ? null : (
+      <InterviewMarkdown
+        markdown={field.details}
+        className="text-muted-foreground"
+      />
+    );
+  const inBody = (body: ReactNode): ReactNode => (
+    <div className="flex flex-col gap-1.5">
+      {label}
+      <div
+        data-chat-find-unit={findUnits.body}
+        className="flex flex-col gap-1.5"
+      >
+        {details}
+        {body}
         {recommendedText}
       </div>
+    </div>
+  );
+  if (field.type === "text") {
+    return inBody(
+      <div
+        role="presentation"
+        onMouseDown={focusAnswerOnFramePress}
+        className={cn(
+          "flex w-full min-w-0 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30",
+          props.disabled && "bg-input/50 dark:bg-input/80",
+        )}
+      >
+        <RequestAnswerEditor
+          content={draft.content}
+          text={draft.text}
+          accessibleName={field.label}
+          placeholder={OTHER_PLACEHOLDER}
+          disabled={props.disabled}
+          startLive={false}
+          mentionRoots={props.mentionRoots}
+          onChange={editText}
+          onEnter={props.onEnter}
+        />
+      </div>,
     );
   }
   const multi = field.type === "multiChoice";
@@ -796,9 +868,8 @@ function FieldControl(props: {
         : [...draft.optionIds, optionId],
     });
   };
-  return (
-    <div className="flex flex-col gap-1.5">
-      {label}
+  return inBody(
+    <>
       <ul className="m-0 flex list-none flex-col gap-1.5 pl-0">
         {field.options.map((option) => (
           <li key={option.id}>
@@ -855,8 +926,7 @@ function FieldControl(props: {
           onEdit={editText}
         />
       ) : null}
-      {recommendedText}
-    </div>
+    </>,
   );
 }
 
@@ -874,11 +944,13 @@ function OtherAnswer(props: {
   const { draft } = props;
   if (!draft.otherSelected) {
     return (
-      <OtherPickRow
-        disabled={props.disabled}
-        recommendedTag={props.recommendedTag}
-        onSelect={props.onSelect}
-      />
+      <div data-find-skip="" className="contents">
+        <OtherPickRow
+          disabled={props.disabled}
+          recommendedTag={props.recommendedTag}
+          onSelect={props.onSelect}
+        />
+      </div>
     );
   }
   return (
@@ -898,11 +970,23 @@ function OtherAnswer(props: {
   );
 }
 
-/** "Recommended" next to the option or answer the agent recommends. */
+/**
+ * "Recommended" at the far end of the row of the option or answer the agent
+ * recommends, wherever that row's text ends. On a narrow card a star stands
+ * for the word, which would take the option's own room; the word stays for a
+ * screen reader.
+ */
 function RecommendedTag(): ReactNode {
   return (
-    <span className="pointer-events-none relative z-10 shrink-0 text-ui-xs text-muted-foreground">
-      Recommended
+    <span
+      data-find-skip=""
+      className="pointer-events-none relative z-10 ml-auto flex shrink-0 items-center text-ui-xs text-muted-foreground"
+    >
+      <Star
+        aria-hidden
+        className="hidden size-3.5 fill-warning text-warning @max-md:block"
+      />
+      <span className="@max-md:sr-only">Recommended</span>
     </span>
   );
 }

@@ -45,6 +45,7 @@ function candidate(
     providerId,
     path: fields.path ?? null,
     pickedAt: fields.pickedAt ?? null,
+    serverRank: null,
   };
 }
 
@@ -70,6 +71,7 @@ function githubCandidate(fields: {
     providerId: "pull-requests",
     path: null,
     pickedAt: null,
+    serverRank: null,
   };
 }
 
@@ -451,5 +453,42 @@ describe("search-only text", () => {
 
     expect(ranked.matchedCount).toBe(0);
     expect(ranked.entries).toHaveLength(1);
+  });
+});
+
+describe("server-ranked rows", () => {
+  function serverRanked(
+    fields: { id: string; label: string },
+    serverRank: number,
+  ): RootSearchCandidate {
+    return { ...candidate("artifacts", fields), serverRank };
+  }
+
+  it("counts a row its source matched but the fuzzy pass cannot see, ahead of the appended rows", () => {
+    const candidates = [
+      candidate("files", { id: "f1", label: "zz-unrelated.bin" }),
+      serverRanked({ id: "a1", label: "Unrelated title" }, 0),
+    ];
+    const ranked = rankRootSearchEntries(candidates, "auth");
+
+    expect(ranked.matchedCount).toBe(1);
+    expect(ranked.entries.map((row) => row.label)).toEqual([
+      "Unrelated title",
+      "zz-unrelated.bin",
+    ]);
+  });
+
+  it("keeps the source's order among them inside the slots they hold", () => {
+    const candidates = [
+      serverRanked({ id: "a1", label: "xx authentic" }, 0),
+      candidate("files", { id: "f1", label: "auth guide" }),
+      serverRanked({ id: "a2", label: "Auth" }, 1),
+    ];
+
+    expect(rankedLabels(candidates, "auth")).toEqual([
+      "xx authentic",
+      "auth guide",
+      "Auth",
+    ]);
   });
 });

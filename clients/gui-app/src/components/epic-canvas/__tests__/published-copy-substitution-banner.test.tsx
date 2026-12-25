@@ -24,6 +24,7 @@ import type { CloudChatRead } from "@traycer-clients/shared/cloud-chat/cloud-cha
 import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
 import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
 import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
+import { useReportChatTileKeepsScreen } from "@/lib/chats/chat-tile-flag";
 import { resetChatRemoteDeletionRegistryForTesting } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import type { CloudChatTranscriptState } from "@/lib/chats/cloud-chat-transcript-state";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -47,6 +48,8 @@ interface TestState {
   readonly missingArtifactIds: Set<string>;
   /** Chat ids the cloud list carries as the viewer's own. */
   readonly cloudKnownChatIds: Set<string>;
+  /** Chat ids whose session their host closed as not visible. */
+  readonly notVisibleChatIds: Set<string>;
 }
 
 const testState = vi.hoisted((): TestState => ({
@@ -54,6 +57,7 @@ const testState = vi.hoisted((): TestState => ({
   unreachableHostIds: new Set(),
   missingArtifactIds: new Set(),
   cloudKnownChatIds: new Set(),
+  notVisibleChatIds: new Set(),
 }));
 
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
@@ -76,6 +80,12 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
   >()),
   useExistingChatSessionHandle: () => null,
   useExistingChatSessionFatalClose: () => null,
+  useExistingChatSessionClosure: (_epicId: string, chatId: string) => ({
+    fatalClose: testState.notVisibleChatIds.has(chatId)
+      ? { code: "CHAT_NOT_VISIBLE", reason: "not visible" }
+      : null,
+    poolIdentityMismatch: false,
+  }),
 }));
 
 // Both the canvas (for the bound host) and the copy tile (for the owner host)
@@ -236,6 +246,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
     // the tile renderer's import of it resolves.
     ChatTile: () => null,
     ChatTileSessionView: () => <div data-testid="chat-tile-session-view" />,
+    SandboxEndActions: () => null,
     ChatDeadTileBannerContainer: (props: {
       readonly hostLabel: string;
       readonly reason: ChatDeadTileBannerReason;
@@ -252,7 +263,6 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
         environmentOwned={false}
         showsPublishedCopy={props.showsPublishedCopy}
         onAction={() => undefined}
-        continueTargetLabel={null}
         actionPending={false}
         className={undefined}
         testId={props.testId}
@@ -283,6 +293,12 @@ function activeTabBody(): ReactNode {
   );
 }
 
+/** What a mounted live tile says while it keeps its screen. */
+function KeepsScreen(): ReactNode {
+  useReportChatTileKeepsScreen(CHAT.instanceId, true);
+  return null;
+}
+
 describe("published-copy substitution renders exactly one dead-tile banner", () => {
   afterEach(() => {
     cleanup();
@@ -290,6 +306,7 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
     testState.unreachableHostIds.clear();
     testState.missingArtifactIds.clear();
     testState.cloudKnownChatIds.clear();
+    testState.notVisibleChatIds.clear();
     resetChatRemoteDeletionRegistryForTesting();
   });
 
@@ -340,6 +357,35 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
       expect(screen.getByTestId("chat-tile-session-view")).not.toBeNull();
     });
     expect(screen.queryByTestId("tile-surface-slot")).toBeNull();
+  });
+
+  it("keeps a live tile that keeps its screen while its host reads unreachable", () => {
+    testState.unreachableHostIds.add(CHAT.hostId);
+
+    render(
+      <>
+        <KeepsScreen />
+        {activeTabBody()}
+      </>,
+    );
+
+    expect(screen.getByTestId("tile-surface-slot")).not.toBeNull();
+    expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
+  });
+
+  it("still swaps in the copy for a chat its host closed as not visible, though the tile keeps its screen", async () => {
+    testState.notVisibleChatIds.add(CHAT.id);
+
+    render(
+      <>
+        <KeepsScreen />
+        {activeTabBody()}
+      </>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-tile-session-view")).not.toBeNull();
+    });
   });
 
   it("for a same-host offline owner with a cloud copy: still one banner", async () => {

@@ -1,13 +1,19 @@
 import { isManagedGithubSecret } from "@/components/settings/secrets/listed-secrets";
 import { useState, type ReactNode } from "react";
+import type { ListedSecretRemoval } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   EnvironmentSecretsVerifyResponse,
-  EnvironmentSecretRemovalV12,
   EnvironmentSecret,
 } from "@traycer/protocol/host/environment-schemas";
 import { ReplaceSecretValueDialog } from "@/components/settings/secrets/replace-secret-value-dialog";
+import {
+  secretComputersOf,
+  useSavedSecretComputers,
+  useSecretComputersView,
+} from "@/components/settings/secrets/secret-computers";
+import { SecretReceivedLines } from "@/components/settings/secrets/secret-computers-lines";
 import { SecretRotationStatus } from "@/components/settings/secrets/secret-rotation-status";
 import { SecretVersionsList } from "@/components/settings/secrets/secret-versions-list";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -15,7 +21,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useSecretRemovalRetry } from "@/components/settings/details/use-secret-removal-retry";
-import { useSecretRowActions } from "@/components/settings/secrets/use-secret-row-actions";
+import {
+  secretRemoveErrorLine,
+  useSecretRowActions,
+} from "@/components/settings/secrets/use-secret-row-actions";
 import { removalWithFailures } from "@/components/settings/secrets/secret-removal-lines";
 import { SecretRemovalStatus } from "@/components/settings/secrets/secret-removal-status";
 import { SettingsDetailsButton } from "@/components/settings/details/settings-details-button";
@@ -28,10 +37,11 @@ import {
 } from "@/lib/sandboxes/secret-verify-copy";
 import {
   SECRET_RECOVERY_FALLBACK,
-  SECRET_RECOVERY_STEPS,
   SECRET_RECOVERY_TITLE,
   SECRET_REVOKED_LABEL,
   secretAddedClause,
+  secretReceivedLines,
+  secretRecoverySteps,
   secretRemovePreview,
   secretUsedByLine,
   secretRowDetail,
@@ -60,19 +70,23 @@ function Spinner(props: { readonly busy: boolean }): ReactNode {
 }
 
 /** If the secret leaked: the order that closes it fastest, open beside the versions. */
-function RecoveryOrder(): ReactNode {
+function RecoveryOrder(props: { readonly secretId: string }): ReactNode {
+  const computers = secretComputersOf(useSecretComputersView(), props.secretId);
   return (
     <div className="flex flex-col gap-1" data-testid="secret-recovery">
       <p className="text-ui-xs font-medium text-foreground">
         {SECRET_RECOVERY_TITLE}
       </p>
       <ol className="flex list-decimal flex-col gap-0.5 pl-5 text-ui-xs text-muted-foreground">
-        {SECRET_RECOVERY_STEPS.map((step) => (
+        {secretRecoverySteps(computers?.release === "released").map((step) => (
           <li key={step} className="max-w-[72ch]">
             {step}
           </li>
         ))}
       </ol>
+      <SecretReceivedLines
+        lines={secretReceivedLines(computers?.receivedBy ?? [])}
+      />
       <p className="max-w-[72ch] text-ui-xs text-muted-foreground">
         {SECRET_RECOVERY_FALLBACK}
       </p>
@@ -95,8 +109,9 @@ function removalFailure(
     | ResponseOfMethod<HostRpcRegistry, "environment.secrets.destroy">
     | undefined,
   error: Error | null,
+  secretName: string,
 ): string | null {
-  if (error !== null) return error.message;
+  if (error !== null) return secretRemoveErrorLine(error, secretName);
   if (answer?.outcome === "refused")
     return (
       secretChangeRefusalLine("destroy", answer.code) ??
@@ -119,6 +134,8 @@ function SecretRowIdentity(props: {
   readonly secret: EnvironmentSecret;
   readonly revoked: boolean;
   readonly origin: string | null;
+  /** Why the environment's computers don't get it; null when they do. */
+  readonly sandboxesOnly: string | null;
 }): ReactNode {
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
@@ -137,6 +154,14 @@ function SecretRowIdentity(props: {
           <Badge variant="outline">{SECRET_REVOKED_LABEL}</Badge>
         ) : null}
       </span>
+      {props.sandboxesOnly === null ? null : (
+        <span
+          className="max-w-[72ch] text-ui-xs text-muted-foreground"
+          data-testid="secret-row-sandboxes-only"
+        >
+          {props.sandboxesOnly}
+        </span>
+      )}
     </div>
   );
 }
@@ -256,7 +281,7 @@ function SecretDetailsControls(props: {
             hostId={props.hostId}
             onChanged={props.onChanged}
           />
-          <RecoveryOrder />
+          <RecoveryOrder secretId={props.secret.secretId} />
         </>
       )}
     </div>
@@ -313,13 +338,14 @@ export function SecretRow(props: {
   // author is not on the wire.
   const byYou = source.kind === "host" || source.configuration === "personal";
   const { current, first, removal } = secretRowVersions(actions.versions.data);
+  const computers = useSavedSecretComputers(secret.secretId);
   const revoked = secret.revoked || removal !== null;
   const writable = !revoked && !isManagedGithubSecret(secret);
   const openDialog = writable ? dialog : null;
   const usedBy = secretUsedByLine(
     useSecretMcpServerNames(
       addressed,
-      secret.secretId,
+      [secret.secretId],
       openDialog === "remove",
     ),
   );
@@ -328,7 +354,11 @@ export function SecretRow(props: {
     actions.verify.error,
     secret.protocol,
   );
-  const removeError = removalFailure(actions.remove.data, actions.remove.error);
+  const removeError = removalFailure(
+    actions.remove.data,
+    actions.remove.error,
+    secret.name,
+  );
   const remove = (): void => {
     if (!writable || actions.currentVersionId === null) return;
     actions.remove.mutate(
@@ -360,6 +390,7 @@ export function SecretRow(props: {
           origin={
             current === undefined ? null : secretValueOrigin(current, byYou)
           }
+          sandboxesOnly={computers.sandboxesOnly}
         />
         <SecretRowControls
           writable={writable}
@@ -459,6 +490,15 @@ export function SecretRow(props: {
                   : secretAddedClause(first.createdAt, byYou),
               version: current === undefined ? null : current.ordinal,
             })}
+            {computers.removeLines.map((removeLine) => (
+              <span
+                key={removeLine}
+                className="block wrap-anywhere"
+                data-testid="secret-remove-computers"
+              >
+                {removeLine}
+              </span>
+            ))}
           </>
         }
         cascadeSummary={null}
@@ -488,7 +528,7 @@ export function SecretRow(props: {
 function SecretRowRemoval(props: {
   readonly environmentId: string | null;
   readonly secretId: string;
-  readonly removal: EnvironmentSecretRemovalV12;
+  readonly removal: ListedSecretRemoval;
   readonly hostName: (hostId: string) => string;
   readonly pending: boolean;
 }): ReactNode {

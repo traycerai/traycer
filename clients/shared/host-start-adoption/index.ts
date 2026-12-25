@@ -111,6 +111,17 @@ export interface HostStartAdoptionLease {
   cancel(): Promise<void>;
 }
 
+/** The lease as its publisher holds it. */
+export interface PublishedHostStartAdoptionLease extends HostStartAdoptionLease {
+  /**
+   * Take the grant back, for a publisher that no longer needs its child.
+   * `false` means the grant was no longer there to take: a supervisor has
+   * claimed it and is spawning under it, so the publisher owes it the live
+   * capability until `waitForSpawn` settles.
+   */
+  withdraw(): Promise<boolean>;
+}
+
 export interface HostStartAdoptionGrant {
   /**
    * The publisher's `--lifecycle-origin`, or `null` when the proof was
@@ -162,7 +173,7 @@ export async function publishHostStartAdoption(
   home: string,
   serviceLabel: string,
   origin: HostStartOrigin,
-): Promise<HostStartAdoptionLease> {
+): Promise<PublishedHostStartAdoptionLease> {
   if (serviceLabel.length === 0) {
     throw new Error("host-start adoption requires a service label");
   }
@@ -192,10 +203,11 @@ export async function publishHostStartAdoption(
   } finally {
     await rm(temporary, { force: true }).catch(() => undefined);
   }
+  let cancelled = false;
   return {
     waitForSpawn: async (): Promise<number> => {
       const deadline = Date.now() + HOST_START_ADOPTION_ACK_WAIT_MS;
-      while (Date.now() < deadline) {
+      while (!cancelled && Date.now() < deadline) {
         const acknowledgementFile = await readAcknowledgement(acknowledgement);
         if (acknowledgementFile !== null) {
           if (acknowledgementFile.nonce !== nonce) {
@@ -218,7 +230,13 @@ export async function publishHostStartAdoption(
       );
       throw timeout;
     },
+    withdraw: async (): Promise<boolean> => {
+      if (!(await removeAdoptionIfNonce(path, nonce))) return false;
+      cancelled = true;
+      return true;
+    },
     cancel: async (): Promise<void> => {
+      cancelled = true;
       // Do not delete a later service edge's proof if this holder happens to
       // issue launches serially across an async controller boundary. The
       // nonce is the lease identity; the fixed discovery path is not.
@@ -336,7 +354,7 @@ export async function consumeHostStartAdoption(
   // `readOrphanedProof`. Ahead of the label check for the reason expiry is:
   // whose grant a dead parent's proof was is not a routing question. A LIVE
   // parent still refuses below, nonce or no nonce.
-  if (pending.kind === "valid" && expectedNonce === null) {
+  if (pending.kind === "valid" && pending.file.nonce !== expectedNonce) {
     const orphan = await readOrphanedProof(pending.file, home);
     if (orphan !== null) return orphan;
   }
@@ -457,10 +475,7 @@ export async function consumeHostStartAdoption(
         reason: "host-start adoption is bound to another service launch",
       };
     }
-    const parentLive = await validateUpdateMutationCapabilityAdoption(
-      parsed.adoption,
-      home,
-    );
+    const parentLive = await publisherIsLive(parsed.adoption, home);
     if (!parentLive) {
       await abandon();
       return {
@@ -474,11 +489,7 @@ export async function consumeHostStartAdoption(
         origin: parsed.origin,
         acknowledgeSpawn: async (): Promise<boolean> => {
           if (!claimed) return false;
-          const parentStillLive =
-            await validateUpdateMutationCapabilityAdoption(
-              parsed.adoption,
-              home,
-            );
+          const parentStillLive = await publisherIsLive(parsed.adoption, home);
           if (!parentStillLive) {
             await abandon();
             return false;
@@ -550,10 +561,7 @@ async function readAdoptionNonce(
   ) {
     return null;
   }
-  return (await validateUpdateMutationCapabilityAdoption(
-    pending.file.adoption,
-    home,
-  ))
+  return (await publisherIsLive(pending.file.adoption, home))
     ? pending.file.nonce
     : null;
 }
@@ -576,18 +584,19 @@ async function readPendingAdoption(path: string): Promise<PendingAdoptionRead> {
 }
 
 /**
- * For a NONCE-LESS launch only: `absent` when the pending proof's publisher no
- * longer holds the capability it was issued under, `error` when that could not
- * be checked, `null` when the parent is live and the caller's refusal stands.
+ * For a launch that does not hold the pending proof's nonce: `absent` when the
+ * proof's publisher no longer holds the capability it was issued under, `error`
+ * when that could not be checked, `null` when the parent is live and the
+ * caller's refusal stands.
  *
  * A proof whose parent capability is not live cannot be a live publisher's
  * intent. Reading it as ABSENT sends the launch down the ordinary admission
  * path, which is exactly what a launch with no proof at all gets, so this
  * removes a refusal without granting anything a proof-less launch does not
  * already have. Without it, a publisher that died between publishing and its
- * child's consume refused every nonce-less launch until the proof expired -
- * and the grant window has grown from 60s to 224s
- * (`HOST_START_ADOPTION_MAX_AGE_MS`).
+ * child's consume refuses every such launch until the proof expires
+ * (`HOST_START_ADOPTION_MAX_AGE_MS`), which outlasts a supervisor's whole
+ * relaunch budget.
  *
  * Deliberately the predicate `readHostStartAdoptionNonce` applies before it
  * hands a launcher a nonce, so a launch that got no nonce BECAUSE the parent
@@ -596,8 +605,9 @@ async function readPendingAdoption(path: string): Promise<PendingAdoptionRead> {
  * ordinary admission contends that very lock, so a live holder misread here
  * still stops the launch there.
  *
- * A nonce-BEARING launch never comes here. It was handed that nonce by a live
- * parent, and a mismatch against a live parent's proof still refuses.
+ * A launch that holds another nonce comes here too: its own proof is spent or
+ * replaced, so it is in the position of a launch with none. A mismatch against
+ * a LIVE parent's proof still refuses.
  *
  * The proof is left in place. Removal belongs to its publisher's `cancel`,
  * and a dead publisher's proof expires by age (and the next publish replaces
@@ -610,10 +620,7 @@ async function readOrphanedProof(
 ): Promise<HostStartAdoptionConsumeResult | null> {
   let parentLive: boolean;
   try {
-    parentLive = await validateUpdateMutationCapabilityAdoption(
-      file.adoption,
-      home,
-    );
+    parentLive = await publisherIsLive(file.adoption, home);
   } catch {
     return {
       kind: "error",
@@ -621,6 +628,31 @@ async function readOrphanedProof(
     };
   }
   return parentLive ? null : { kind: "absent" };
+}
+
+/**
+ * Whether the grant's publisher still holds the capability it was issued
+ * under: the lock names it, and that process still exists. The lock file alone
+ * is no evidence. A publisher that was killed leaves its lock file behind, and
+ * only the next contender replaces it. An identity that cannot be read counts
+ * as live, so the caller's refusal stands.
+ */
+async function publisherIsLive(
+  adoption: UpdateMutationCapabilityAdoption,
+  home: string,
+): Promise<boolean> {
+  if (!(await validateUpdateMutationCapabilityAdoption(adoption, home))) {
+    return false;
+  }
+  const verdict = await verifyProcessIdentityAsync({
+    pid: adoption.holder.pid,
+    startedAtMs: adoption.holder.processStartedAtMs,
+    startIdentity: adoption.holder.processStartIdentity,
+  });
+  if (verdict === "dead" || verdict === "alive-different") return false;
+  // Asked again: a publisher that gives up while its identity is being read
+  // releases the lock, and its process can still be there.
+  return validateUpdateMutationCapabilityAdoption(adoption, home);
 }
 
 async function hasLivePublisher(
@@ -704,33 +736,34 @@ async function readAcknowledgement(
   }
 }
 
+/** Whether this nonce's proof was there and is gone. */
 async function removeAdoptionIfNonce(
   path: string,
   nonce: string,
-): Promise<void> {
+): Promise<boolean> {
   const claimed = `${path}.${process.pid}.${randomUUID()}.cleanup`;
   try {
     // Rename is the same one-winner claim primitive used by the child. A
     // read-then-rm would let this old lease erase a newer publisher's proof.
     await rename(path, claimed);
-  } catch (error) {
-    if (isMissing(error)) return;
-    return;
+  } catch {
+    return false;
   }
   const claimedRead = await readRegularFileNoFollow(claimed);
   if (claimedRead.kind !== "text") {
     await rm(claimed, { force: true }).catch(() => undefined);
-    return;
+    return false;
   }
   const parsed = parseAdoption(claimedRead.text);
   if (parsed?.nonce === nonce) {
     await rm(claimed, { force: true }).catch(() => undefined);
-    return;
+    return true;
   }
   // A different publisher won the shared discovery name. Preserve its proof
   // if nobody has since supplied another one; otherwise discard only our
   // private cleanup claim, never the current canonical name.
   await restoreClaimToVacantPath(claimed, path);
+  return false;
 }
 
 // Put a privately-named claim back at the fixed discovery path ONLY if that

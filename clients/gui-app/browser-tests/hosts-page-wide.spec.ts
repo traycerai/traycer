@@ -15,7 +15,7 @@ test("Hosts uses a wide column and keeps all tabs on one row", async ({
   expect((await shell.boundingBox())?.width).toBeGreaterThan(1024);
 
   const triggers = page.locator("[data-slot=tabs-trigger]");
-  await expect(triggers).toHaveCount(7);
+  await expect(triggers).toHaveCount(6);
   const tops = await triggers.evaluateAll((nodes) =>
     nodes.map((node) => node.getBoundingClientRect().top),
   );
@@ -28,7 +28,7 @@ test("a narrow host detail keeps its selected section as it widens", async ({
   await page.setViewportSize({ width: 1024, height: 768 });
   await page.goto(fixture("hosts-page-wide"));
   const select = page.getByTestId("host-overview-tab-select");
-  await expect(select).toHaveText("Worktrees");
+  await expect(select).toHaveText("Ports");
   await select.click();
   await page.getByRole("option", { name: "Diagnostics" }).click();
   await expect(
@@ -40,7 +40,7 @@ test("a narrow host detail keeps its selected section as it widens", async ({
   ).toBeVisible();
   await expect(select).toHaveCount(0);
   const tabs = page.getByRole("tab");
-  await expect(tabs).toHaveCount(7);
+  await expect(tabs).toHaveCount(6);
   const tops = await tabs.evaluateAll((nodes) =>
     nodes.map((node) => node.getBoundingClientRect().top),
   );

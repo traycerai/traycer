@@ -83,6 +83,8 @@ export interface CommentComposerProps {
    *  by inline reply composers. */
   readonly focusOnMount: boolean;
   readonly submitLabel: string;
+  /** A save that Submit started is under way, which its button shows. While
+   *  `sharedDraft` is pending for anything else, the button is only off. */
   readonly isPending: boolean;
   /** Called with the parsed JSONContent on submit. The composer leaves
    *  network state to the caller - it does not clear itself, so the caller
@@ -106,8 +108,9 @@ export interface CommentComposerHandle {
   isDirty(): boolean;
   /** The document as typed so far, for a destination other than Submit. */
   getContent(): JsonContent;
-  /** Imperatively focus the editor (used after Submit so the user can keep
-   *  typing in the next reply slot without click-fishing). */
+  /** Imperatively focus the editor, with the caret where it was (used after
+   *  Submit so the user can keep typing in the next reply slot without
+   *  click-fishing, and after a press that leaves the box open). */
   focus(): void;
 }
 
@@ -119,6 +122,31 @@ interface SuggestionRenderState {
   }>;
   readonly command: (attrs: { id: string; label: string }) => void;
   readonly clientRect: (() => DOMRect | null) | null;
+}
+
+function SubmitButton(props: {
+  readonly label: string;
+  readonly isPending: boolean;
+  readonly disabled: boolean;
+  readonly onSubmit: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      size="sm"
+      disabled={props.disabled || props.isPending}
+      onClick={props.onSubmit}
+    >
+      {props.isPending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      {props.label}
+    </Button>
+  );
 }
 
 /**
@@ -457,10 +485,14 @@ export function CommentComposer(props: CommentComposerProps) {
         setHasUserEdits(false);
       },
       focus() {
-        editor?.commands.focus("end");
+        // A composer that is opening is about to take the keyboard by itself.
+        // Asked as well, it would take it twice, the second time from whatever
+        // was given it in between.
+        if (editor === null || (focusOnMount && !editor.isInitialized)) return;
+        editor.commands.focus();
       },
     }),
-    [editor],
+    [editor, focusOnMount],
   );
 
   if (editor === null) return null;
@@ -487,21 +519,12 @@ export function CommentComposer(props: CommentComposerProps) {
             Cancel
           </Button>
         )}
-        <Button
-          type="button"
-          size="sm"
-          disabled={isEmpty || isPending}
-          onClick={() => void submitFromEditor()}
-        >
-          {isPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          {submitLabel}
-        </Button>
+        <SubmitButton
+          label={submitLabel}
+          isPending={isPending}
+          disabled={isEmpty || props.sharedDraft?.pending === true}
+          onSubmit={() => void submitFromEditor()}
+        />
       </div>
       {suggestionState === null ? null : (
         <CommentMentionPortal

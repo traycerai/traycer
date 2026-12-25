@@ -39,6 +39,9 @@ const mocks = vi.hoisted(() => ({
   corruptContent: "corrupted-bytes-not-matching-sha256",
   versionsManifest: null as CliVersionsManifest | null,
   downloadContent: "staged-cli-bytes-1.5.0",
+  // What reached the disk and what moved, in order: a `sync:<path>` once a
+  // flush returned, a `rename:<from>><to>` once a rename did.
+  diskEvents: [] as string[],
 }));
 
 vi.mock("../../store/cli-binary-version", () => ({
@@ -53,6 +56,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        await sync();
+        mocks.diskEvents.push(`sync:${String(args[0])}`);
+      };
+      return handle;
+    },
     rename: async (src: PathLike, dest: PathLike): Promise<void> => {
       const target = mocks.failRenameOnceFor;
       if (target !== null && src === target.src && dest === target.dest) {
@@ -63,7 +75,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         err.code = "EXDEV";
         throw err;
       }
-      return actual.rename(src, dest);
+      await actual.rename(src, dest);
+      mocks.diskEvents.push(`rename:${String(src)}>${String(dest)}`);
     },
     copyFile: async (
       src: PathLike,
@@ -226,6 +239,7 @@ describe("cross-filesystem CLI binary publication (CLI-014)", () => {
     mocks.corruptContent = "corrupted-bytes-not-matching-sha256";
     mocks.versionsManifest = null;
     mocks.downloadContent = "staged-cli-bytes-1.5.0";
+    mocks.diskEvents = [];
   });
 
   afterEach(() => {
@@ -291,6 +305,58 @@ describe("cross-filesystem CLI binary publication (CLI-014)", () => {
       const manifest = readManifest();
       expect(manifest.version).toBe("1.5.0");
       expect(manifest.pendingUpgrade).toBeNull();
+    },
+  );
+
+  // Windows opens no folder, so it has no folder flush.
+  it.skipIf(process.platform === "win32").each([
+    ["a rename", false],
+    ["a copy from another volume", true],
+  ])(
+    "has the new program on the disk before it takes the live name by %s, and the folder after",
+    async (_label, crossVolume) => {
+      const liveDir = join(workHome, "bin");
+      const liveBinaryPath = join(liveDir, "traycer");
+      mkdirSync(liveDir, { recursive: true });
+      writeFileSync(liveBinaryPath, "old-live-bytes");
+      const stagedBinaryPath = join(workHome, "traycer-1.5.0");
+      writeFileSync(stagedBinaryPath, "staged-new-bytes-1.5.0");
+      writeManifest({
+        version: "1.4.0",
+        installedAt: "2026-04-01T00:00:00Z",
+        binaryPath: liveBinaryPath,
+        source: "manual",
+        pendingUpgrade: {
+          version: "1.5.0",
+          stagedBinaryPath,
+          stagedAt: "2026-05-10T00:00:00Z",
+          reason: "binary-locked",
+        },
+      });
+      if (crossVolume) {
+        mocks.failRenameOnceFor = {
+          src: stagedBinaryPath,
+          dest: liveBinaryPath,
+        };
+      }
+
+      const { finalizePendingCliUpgrade } = await import("../cli-upgrade");
+      await finalizePendingCliUpgrade({ environment: "production" });
+
+      const published = mocks.diskEvents.findIndex(
+        (event) =>
+          event.startsWith("rename:") && event.endsWith(`>${liveBinaryPath}`),
+      );
+      expect(published).toBeGreaterThanOrEqual(0);
+      const source = mocks.diskEvents[published].slice(
+        "rename:".length,
+        -`>${liveBinaryPath}`.length,
+      );
+      expect(source === stagedBinaryPath).toBe(!crossVolume);
+      expect(mocks.diskEvents.slice(0, published)).toContain(`sync:${source}`);
+      expect(mocks.diskEvents.slice(published + 1)).toContain(
+        `sync:${liveDir}`,
+      );
     },
   );
 

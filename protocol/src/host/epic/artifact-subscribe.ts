@@ -66,6 +66,7 @@ import {
   epicLaneTextFrameFields,
 } from "@traycer/protocol/host/epic/lane-cursor";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { epicIndexIdentityGuardSchema } from "@traycer/protocol/host/epic/index-export";
 
 /**
  * The state a reattaching client already holds for THIS body, so the host can
@@ -478,13 +479,17 @@ export type ArtifactSubscribeUnavailableCodeV12 = z.infer<
   typeof artifactSubscribeUnavailableCodeSchemaV12
 >;
 
+const artifactSubscribeUnavailableFrameSchemaV12 = lazySchema(() =>
+  artifactSubscribeUnavailableFrameSchemaV10.extend({
+    code: artifactSubscribeUnavailableCodeSchemaV12,
+  }),
+);
+
 export const artifactSubscribeServerFrameSchemaV12 = lazySchema(() =>
   // Read inside the thunk, as `@1.1` does: a module-scope `.options` read
   // builds the earlier unions at import.
   z.discriminatedUnion("kind", [
-    artifactSubscribeUnavailableFrameSchemaV10.extend({
-      code: artifactSubscribeUnavailableCodeSchemaV12,
-    }),
+    artifactSubscribeUnavailableFrameSchemaV12,
     ...artifactSubscribeServerFrameSchemaV11.options.filter(
       (option) => option !== artifactSubscribeUnavailableFrameSchemaV10,
     ),
@@ -967,5 +972,122 @@ export const artifactSubscribeV18 = defineStreamRpcContract({
   },
   openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
   serverFrameSchema: artifactSubscribeServerFrameSchemaV18,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV18,
+});
+
+// ─── `artifact.subscribe@1.9` - the identity guard ─────────────────────────
+//
+// A guarded read binds the open to one incarnation of the artifact.
+// `@1.9` carries the guard on the open and adds the code that refuses it.
+//
+// @1.0-@1.8 stay installed and FROZEN: a peer below `@1.9` neither reads the
+// guard nor sends the code.
+
+/**
+ * The minor from which the open carries `identityGuard` and the server may
+ * answer `identityChanged`. A client sends a non-null guard only on a
+ * subscription that negotiated at least this minor; a producer sends the code
+ * only there.
+ */
+export const ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR = 9;
+
+/**
+ * `@1.0`'s open and the guard. The key is required from `@1.9`: an open that
+ * reaches the server without it was dropped by a relay parsing an earlier
+ * minor, and is refused rather than served unguarded.
+ *
+ * - `null` - an ordinary open, served exactly as below `@1.9`.
+ * - a guard - the body is served only while the artifact at `artifactId` is
+ *   the incarnation the guard names:
+ *   - The serving computer checks the guard before it sends anything for the
+ *     body: no `doc`, `docUpdate`, `docAck`, `awareness` or `bodySync`, whether
+ *     the body would come from a fresh load, a cache, or a room or lease it
+ *     already holds open.
+ *   - It answers a guard that does not name the artifact there now with a
+ *     terminal `identityChanged`, a deleted artifact with `artifactNotFound`,
+ *     and a guard from another backend or history with
+ *     `staleAuthorityEpoch`. None sends a byte of the body.
+ *   - The body stays guarded while the subscription lives: should the
+ *     artifact at that id become another incarnation, the subscription ends
+ *     with `identityChanged` instead of serving it.
+ *
+ * The client never downgrades a guarded open. It opens one only through a
+ * subscribe pinned at {@link ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR}, on
+ * every reconnect too, so a peer below it is refused before any subscribe is
+ * sent; a transport that cannot pin refuses the open. The app then skips the
+ * read and never opens without the guard in its place. A body for a guarded read is
+ * never taken from a subscription opened without that guard, the app's own
+ * open tiles included.
+ */
+export const artifactSubscribeOpenRequestSchemaV19 = lazySchema(() =>
+  artifactSubscribeOpenRequestSchemaV10.extend({
+    identityGuard: epicIndexIdentityGuardSchema.nullable(),
+  }),
+);
+export type ArtifactSubscribeOpenRequestV19 = z.infer<
+  typeof artifactSubscribeOpenRequestSchemaV19
+>;
+
+/**
+ * `@1.2`'s codes and one more:
+ *
+ * - `identityChanged` - the artifact at this id is not the incarnation the
+ *   open's guard names: it was deleted and replaced, or replaced in place.
+ *   Always terminal (`terminal: true`), and sent only on a guarded open. The
+ *   read skips this body; reattaching with the same guard is never served
+ *   the replacement.
+ */
+export const artifactSubscribeUnavailableCodeSchemaV19 = lazySchema(() =>
+  z.enum([
+    ...artifactSubscribeUnavailableCodeSchemaV12.options,
+    "identityChanged",
+  ]),
+);
+export type ArtifactSubscribeUnavailableCodeV19 = z.infer<
+  typeof artifactSubscribeUnavailableCodeSchemaV19
+>;
+
+function refineIdentityChangedIsTerminal(
+  frame: {
+    readonly code: ArtifactSubscribeUnavailableCodeV19;
+    readonly terminal: boolean;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (frame.code !== "identityChanged" || frame.terminal) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["terminal"],
+    message: "`identityChanged` ends the subscription.",
+  });
+}
+
+export const artifactSubscribeServerFrameSchemaV19 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    artifactSubscribeUnavailableFrameSchemaV10
+      .extend({ code: artifactSubscribeUnavailableCodeSchemaV19 })
+      .superRefine(refineIdentityChangedIsTerminal),
+    ...artifactSubscribeServerFrameSchemaV18.options.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        typeof artifactSubscribeUnavailableFrameSchemaV12
+      > => option !== artifactSubscribeUnavailableFrameSchemaV12,
+    ),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV19 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV19
+>;
+
+export const artifactSubscribeV19 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV19,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV19,
   clientFrameSchema: artifactSubscribeClientFrameSchemaV18,
 });

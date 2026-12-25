@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { HtmlSource } from "@traycer/html-source";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type {
@@ -6,6 +7,7 @@ import type {
   CanvasElementLocator,
 } from "@/lib/sandbox/canvas-bridge";
 import { frameCommentStatus } from "@/lib/comments/frame-comment-positions";
+import { stackPinsOnOneSpot } from "@/lib/comments/stack-comment-pins";
 import {
   useCommentThreadsStore,
   useActiveThreadId,
@@ -107,28 +109,19 @@ function pinPosition(
     : { x, y, width: 0, height: 0 };
 }
 
-/**
- * Comments on one element measure the same box, so their pins would land on
- * one spot and hide each other. Each later pin there steps down, lowest number
- * on top, so a new comment leaves the earlier pins where they were.
- */
-function stackPinsOnOneSpot(
-  pins: readonly { threadId: string; box: CanvasBox; number: number }[],
-): readonly {
-  threadId: string;
-  box: CanvasBox;
-  number: number;
-  stacked: number;
-}[] {
-  const taken = new Map<string, number>();
-  return [...pins]
-    .sort((a, b) => a.number - b.number)
-    .map((pin) => {
-      const spot = `${Math.round(pin.box.x)}:${Math.round(pin.box.y)}`;
-      const stacked = taken.get(spot) ?? 0;
-      taken.set(spot, stacked + 1);
-      return { ...pin, stacked };
-    });
+/** A box outside the view still has a place: the page can bring it back. */
+function unplacedThreads(
+  threads: readonly CommentThreadWire[],
+  measured: readonly { threadId: string; box: CanvasBox }[],
+): readonly string[] {
+  const placed = new Set(
+    measured.flatMap(({ threadId, box }) =>
+      box.width > 0 && box.height > 0 ? [threadId] : [],
+    ),
+  );
+  return threads.flatMap(({ threadId }) =>
+    placed.has(threadId) ? [] : [threadId],
+  );
 }
 
 function samePins(
@@ -152,15 +145,17 @@ export function FrameCommentPins(props: {
   readonly artifactType: "canvas" | "html";
   readonly ordered: readonly OrderedFrameThread[];
   readonly threads: readonly CommentThreadWire[];
-  readonly source: string | null;
+  readonly source: HtmlSource | null;
   readonly bridge: SandboxBridgeHost | null;
   readonly frame: HTMLIFrameElement | null;
   /** Where a comment's element is in a page that does not have its id. */
   readonly locateWithoutId: LocateWithoutId;
+  /** Hears which comments' elements a loaded page does not have. */
+  readonly onUnplaced: (threadIds: readonly string[]) => void;
   readonly onActivate: (threadId: string) => void;
 }) {
   const { epicId, threads, source, bridge, frame, onActivate } = props;
-  const { locateWithoutId } = props;
+  const { locateWithoutId, onUnplaced } = props;
   const layer = useRef<HTMLDivElement | null>(null);
   const [pins, setPins] = useState<
     readonly { threadId: string; box: CanvasBox }[]
@@ -194,6 +189,9 @@ export function FrameCommentPins(props: {
         return;
       }
       pending = true;
+      // A page still loading answers every box with none, and so does one that
+      // gives way to the next page, or is about to, before its answers are in.
+      const measuredPage = bridge.servedDocumentGeneration();
       void readPinBoxes(bridge, present, locateWithoutId, () => active)
         .then((measured) => {
           const container = layer.current;
@@ -205,6 +203,13 @@ export function FrameCommentPins(props: {
           // Pins stay on the canvas whatever the mode, so most measurements
           // find them where they were: those render nothing.
           setPins((previous) => (samePins(previous, next) ? previous : next));
+          // A frame hidden without a layout has no place for any element.
+          if (
+            bridge.documentSettled() &&
+            bridge.servedDocumentGeneration() === measuredPage &&
+            frame.clientWidth > 0
+          )
+            onUnplaced(unplacedThreads(present, measured));
         })
         .catch(() => {
           // A replacement frame will start a new measurement cycle.
@@ -236,7 +241,7 @@ export function FrameCommentPins(props: {
       window.removeEventListener("scroll", update, true);
       stopPageLayout();
     };
-  }, [present, bridge, frame, locateWithoutId]);
+  }, [present, bridge, frame, locateWithoutId, onUnplaced]);
   return (
     <div
       ref={layer}
@@ -292,6 +297,7 @@ export function FrameCommentPins(props: {
               <PendingPinChip
                 threadId={pin.threadId}
                 status={pendingStatuses.get(pin.threadId)}
+                side="left"
               />
             </button>
           ))}

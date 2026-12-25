@@ -1,4 +1,4 @@
-import type { ListChatRecordsResponseV113 } from "@traycer/protocol/host/epic/chat-records";
+import type { ListChatRecordsResponseV116 } from "@traycer/protocol/host/epic/chat-records";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import {
@@ -30,7 +30,6 @@ import {
   DRAFT_LIST_OPTIONS,
   RELEASED_DRAFT_UPSERT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   DesktopStateTestAuthSession,
@@ -59,6 +58,7 @@ import {
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 const harness = createMirroredDraftDeliveryHarness();
 
@@ -863,11 +863,7 @@ function registerResumedOpenings(
       ).toBe(true);
       await main.flush();
       if (surface === "modal") {
-        expect(
-          JSON.parse(
-            await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-          ),
-        ).toMatchObject({
+        expect(JSON.parse(savedLandingSends(main.directory))).toMatchObject({
           body: {
             chatSends: [{ drafts: [{ draftId: hostDraftId, target }] }],
           },
@@ -935,7 +931,7 @@ function registerResumedOpenings(
         chats: [],
         publicationRedirectRevision: null,
       };
-      const late = Promise.withResolvers<ListChatRecordsResponseV113>();
+      const late = Promise.withResolvers<ListChatRecordsResponseV116>();
       const readySibling = timing === "with a dialable sibling";
       const refusedReturn = timing === "after an unavailable return";
       const twoWindows = [
@@ -948,8 +944,8 @@ function registerResumedOpenings(
       ].includes(timing);
       const list = vi.fn(
         ():
-          | ListChatRecordsResponseV113
-          | Promise<ListChatRecordsResponseV113> => {
+          | ListChatRecordsResponseV116
+          | Promise<ListChatRecordsResponseV116> => {
           if (
             timing === "after a slow reply" ||
             timing === "after a transport timeout"
@@ -967,6 +963,7 @@ function registerResumedOpenings(
                 title: "",
                 isTitleEditedByUser: false,
                 parentChatId: null,
+                parentKind: "none",
                 createdAt: sentAt,
                 updatedAt: sentAt,
                 archived: false,
@@ -1169,12 +1166,7 @@ function registerResumedOpenings(
               { draftId: hostDraftId, deleteTarget: target },
             ]);
             expect(
-              JSON.parse(
-                await readFile(
-                  join(restarted.directory, "landing-sends.json"),
-                  "utf8",
-                ),
-              ),
+              JSON.parse(savedLandingSends(restarted.directory)),
             ).toMatchObject({ body: { chatSends: [] } });
           });
           await confirmModalDraftDelete(
@@ -1372,11 +1364,7 @@ function registerResumedQueueEdits(
         intent,
       );
       await main.flush();
-      expect(
-        JSON.parse(
-          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-        ),
-      ).toMatchObject({
+      expect(JSON.parse(savedLandingSends(main.directory))).toMatchObject({
         body: { chatSends: [{ drafts: [{ draftId, target }] }] },
       });
       await ledger.close();
@@ -1576,12 +1564,7 @@ function registerResumedQueueEdits(
       expect(reader.session.sent).toEqual([]);
       if (outcome === "previous prompt") {
         expect(
-          JSON.parse(
-            await readFile(
-              join(restarted.directory, "landing-sends.json"),
-              "utf8",
-            ),
-          ),
+          JSON.parse(savedLandingSends(restarted.directory)),
         ).toMatchObject({ body: { chatSends: [] } });
         const opened = await openRenderer(
           restarted,

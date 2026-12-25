@@ -420,6 +420,34 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     element.setAttribute("data-tid", params.tid);
     return { stamped: true };
   };
+  /** Changes one of an element's own texts as its file has it by now, with the
+   * element's id and the place of everything after it. */
+  const setText = (params: Record<string, unknown>) => {
+    const { index, before, after, tid, shifts } = params;
+    const element = locate(params);
+    // An emptied element gets its text back in a node of its own.
+    const isEmptied = before === "" && element?.childNodes.length === 0;
+    const node = isEmptied
+      ? document.createTextNode("")
+      : Array.from(element?.childNodes ?? [])
+          .filter((child) => child.nodeType === Node.TEXT_NODE)
+          .find((_child, place) => place === index);
+    if (
+      node === undefined ||
+      node.textContent !== before ||
+      typeof after !== "string" ||
+      typeof tid !== "string" ||
+      !Array.isArray(shifts)
+    )
+      return { changed: false };
+    // The file has no text node where there is no text.
+    if (after === "") node.remove();
+    else node.textContent = after;
+    if (isEmptied) element.append(node);
+    element?.setAttribute("data-tid", tid);
+    shifts.filter(record).forEach(shiftMarkers);
+    return { changed: true };
+  };
   // The page's script can have copied the element since, with its id.
   const unstampTid = (params: Record<string, unknown>) => {
     if (typeof params.tid !== "string") return { unstamped: false };
@@ -464,6 +492,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       selectTextRange(params);
       return {};
     },
+    "traycer/canvas/clear-text-selection": () => {
+      window.getSelection()?.removeAllRanges();
+      return {};
+    },
     "traycer/canvas/retype-at": retypeAt,
     "traycer/canvas/set-text-selection-target": setTextSelectionTarget,
     "traycer/canvas/describe-element": describeElement,
@@ -478,6 +510,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/stamp-tid": stampTid,
     "traycer/canvas/unstamp-tid": unstampTid,
+    "traycer/canvas/set-text": setText,
     "traycer/canvas/shift-markers": shiftMarkers,
     "traycer/canvas/navigate": navigate,
     "traycer/canvas/set-mode": (params) => {
@@ -489,6 +522,15 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/set-covered": (params) => {
       if (typeof params.covered !== "boolean") return null;
       covered = params.covered;
+      return {};
+    },
+    "traycer/canvas/scroll-position": () => ({
+      x: window.scrollX,
+      y: window.scrollY,
+    }),
+    "traycer/canvas/scroll-to": ({ x, y }) => {
+      if (typeof x !== "number" || typeof y !== "number") return null;
+      window.scrollTo({ left: x, top: y, behavior: "instant" });
       return {};
     },
   };
@@ -1053,6 +1095,13 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       for (const error of startupErrors.splice(0))
         notify("traycer/canvas/page-error", { ...error });
       selectionObserver.observe(document.documentElement);
+      // A board that waits out of sight paints nothing. The browser hands out
+      // this entry once the first paint is on the screen, however long a large
+      // board takes to draw, which no animation frame can tell.
+      new PerformanceObserver((_entries, observer) => {
+        observer.disconnect();
+        notify("traycer/canvas/painted", {});
+      }).observe({ type: "paint", buffered: true });
     },
     { once: true },
   );

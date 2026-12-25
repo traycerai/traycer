@@ -767,7 +767,8 @@ export async function openReleaseRig(
     const releaseLease = shownBy.store
       .getState()
       .acquireArtifactBodyLease(artifactId);
-    const unmount = shownBy.observeMountedBody?.(artifactId);
+    // The tile shows the seeded spec as a spec.
+    const unmount = shownBy.observeMountedBody?.(artifactId, "spec");
     let unregisterHandoff: (() => void) | null = null;
     let unsubscribeForBody: (() => void) | null = null;
     const ensureHandoff = (): boolean => {
@@ -1244,6 +1245,7 @@ export async function openReleaseRig(
     computerRef.taken = 0;
     computerRef.answers = true;
     computerRef.position = seed.position;
+    await seed.beforeSeed?.({ lane: next.lane, guid: next.guid });
     await act(async () => {
       sendDoc(next.lane, next.guid, doc, {
         position: seed.position,

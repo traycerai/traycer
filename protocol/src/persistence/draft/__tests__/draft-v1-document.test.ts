@@ -169,6 +169,67 @@ describe("draft/v1 document envelope", () => {
     expect(serializeDraftHeadDocument(decoded.record)).toBe(marked);
   });
 
+  it("keeps each interview answer's exact choice when labels repeat", () => {
+    const head: DraftHeadRecord = {
+      ...INTERVIEW_HEAD,
+      portable: {
+        pageIndex: 1,
+        answers: [
+          {
+            questionIdentity: "question-1",
+            selected: ["a"],
+            selectedOptionIndices: [1],
+            otherText: "",
+            otherSelected: false,
+          },
+          {
+            questionIdentity: "question-2",
+            selected: ["a"],
+            selectedOptionIndices: [],
+            otherText: "",
+            otherSelected: false,
+          },
+        ],
+      },
+    };
+    const bytes = serializeDraftHeadDocument(head);
+    const decoded = decodeDraftHeadDocument(bytes);
+    if (decoded.status !== "ok") throw new Error(decoded.diagnostic);
+    expect(decoded.record).toEqual(head);
+    expect(serializeDraftHeadDocument(decoded.record)).toBe(bytes);
+  });
+
+  it("leaves the bytes of an interview head without the exact choice alone", () => {
+    expect(serializeDraftHeadDocument(INTERVIEW_HEAD)).toBe(
+      '{"dialect":"draft/v1","hostLocal":{"hostId":"host-1","workspace":null},"kind":"interview","lastTouchedAt":1753000000000,"parts":[],"portable":{"answers":[{"otherSelected":false,"otherText":"","selected":["a"]}],"pageIndex":0},"schemaVersion":{"major":1,"minor":0},"target":{"blockId":"block-1","chatId":"chat-1","epicId":"epic-1"}}',
+    );
+  });
+
+  it.each([COMPOSER_HEAD, INTERVIEW_HEAD])(
+    "keeps hostLocal.supersedes on a $kind head",
+    (base) => {
+      const head: DraftHeadRecord = {
+        ...base,
+        hostLocal: { ...base.hostLocal, supersedes: "draft-ancestor" },
+      };
+      const bytes = serializeDraftHeadDocument(head);
+      const decoded = decodeDraftHeadDocument(bytes);
+      if (decoded.status !== "ok") throw new Error(decoded.diagnostic);
+      expect(decoded.record).toEqual(head);
+      expect(serializeDraftHeadDocument(decoded.record)).toBe(bytes);
+    },
+  );
+
+  it("refuses an empty or null hostLocal.supersedes", () => {
+    for (const supersedes of ["", null]) {
+      const result = draftHeadSchema.safeParse({
+        ...COMPOSER_HEAD,
+        hostLocal: { ...COMPOSER_HEAD.hostLocal, supersedes },
+      });
+      expect(result.success).toBe(false);
+    }
+  });
+
   it("defaults omitted portable.closed to false and round-trips closed:true", () => {
     const omitted = draftComposerPortableSchema.parse({
       content: EMPTY_DOC,

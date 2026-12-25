@@ -1,6 +1,7 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserCdpTarget } from "@traycer/protocol/host/browser/contracts";
+import { isRecord } from "../../guards";
 import { BrowserDebugSession } from "../browser-debug-session";
 import {
   DesktopTouchZoom,
@@ -13,7 +14,9 @@ import type {
   DesktopTouchViewportMetrics,
 } from "../desktop-touch-frames";
 import {
+  createHarness,
   FakeWebContents,
+  type FakeDebugger,
   type RecordedCommand,
 } from "./browser-debug-session-test-support";
 
@@ -538,6 +541,8 @@ const SECOND_FINGER_PLAN: DesktopTouchPlan = {
   recipient: { kind: "top" },
   sessionId: undefined,
   localPoints: null,
+  rootFrameId: null,
+  outerFrames: [],
   numbers: new Map([
     [1, 0],
     [2, 1],
@@ -616,13 +621,14 @@ function makeZoomPort(): {
       bindingListeners.add(listener);
       return () => bindingListeners.delete(listener);
     },
-    cancelTouch: async () => {
+    cancelTouch: async (sessionId) => {
       await port.sendCommand(
         "Input.dispatchTouchEvent",
         { type: "touchCancel", touchPoints: [] },
-        undefined,
+        sessionId,
       );
     },
+    isEmbedPinchFree: () => true,
     onRenewed: () => () => undefined,
     now: () => 1000,
   };
@@ -1016,6 +1022,46 @@ describe("DesktopTouchZoom", () => {
       },
     ]);
 
+    release();
+  });
+
+  it("keeps the point between two fingers in place where the window draws the page smaller than a quarter", async () => {
+    const html = makeElement({ localName: "html" });
+    const body = makeElement({ localName: "body", parentElement: html });
+    const harness = new TouchZoomVmHarness({
+      guestWidth: 390,
+      guestHeight: 844,
+      contentWidth: 390,
+      contentHeight: 844,
+      viewportMeta: "width=device-width, initial-scale=1",
+      elementAt: () => body,
+    });
+    const release = await harness.ready();
+    const first = { id: 1, x: 100, y: 400 };
+
+    await dispatchTouch(harness.session, "touchStart", [first], 1, 0.2);
+    await dispatchTouch(
+      harness.session,
+      "touchStart",
+      [first, { id: 2, x: 200, y: 400 }],
+      1.01,
+      0.2,
+    );
+    await dispatchTouch(
+      harness.session,
+      "touchMove",
+      [
+        { id: 1, x: 50, y: 400 },
+        { id: 2, x: 250, y: 400 },
+      ],
+      1.02,
+      0.2,
+    );
+
+    // At twice the size the view goes to (75, 200): 150 and 400 px, a quarter of each.
+    expect(harness.wheelCommandsSent().map(({ params }) => params)).toEqual([
+      expect.objectContaining({ deltaX: 38, deltaY: 100 }),
+    ]);
     release();
   });
 
@@ -2427,3 +2473,543 @@ describe("a gesture on a tab that meets a page load", () => {
     expect(tab.harness.scaleCommandsSent()).not.toEqual([]);
   });
 });
+
+describe("DesktopTouchZoom on an embedded page", () => {
+  const SESSION = "session-embed";
+  const ON_EMBED: DesktopTouchPlan = {
+    ...SECOND_FINGER_PLAN,
+    recipient: {
+      kind: "oopif",
+      session: { sessionId: SESSION, isLive: () => true },
+    },
+    sessionId: SESSION,
+    // Read from the fake page at each step, which the zoom moves.
+    viewport: null,
+  };
+
+  /** One step of fingers at `xs`, as the debug session gives it to the zoom. */
+  async function step(
+    zoom: DesktopTouchZoom,
+    plan: DesktopTouchPlan,
+    type: "touchStart" | "touchMove" | "touchEnd",
+    xs: readonly number[],
+    counts: readonly [number, number],
+    atSeconds: number,
+  ) {
+    const input = {
+      type,
+      touchPoints: xs.map((x, index) => ({ id: index + 1, x, y: 400 })),
+    };
+    const stepPlan = {
+      ...plan,
+      previousContactCount: counts[0],
+      nextContactCount: counts[1],
+    };
+    const { suppressRawTouch } = await zoom.beforeTouchDispatch(
+      input,
+      stepPlan,
+    );
+    // The fake page scrolls by a wheel's delta over 0.4, the guest's scale.
+    const outcome = await zoom.afterTouchDispatched(
+      input,
+      stepPlan,
+      atSeconds,
+      0.4,
+      1,
+      false,
+    );
+    return { suppressRawTouch, outcome };
+  }
+
+  /** Two fingers land 100 apart; `spread` puts them 200 apart. */
+  async function fingersDown(zoom: DesktopTouchZoom) {
+    await step(zoom, ON_EMBED, "touchStart", [150, 250], [0, 2], 1);
+    return () => step(zoom, ON_EMBED, "touchMove", [100, 300], [2, 2], 1.01);
+  }
+
+  const cancelSessions = (commands: readonly RecordedCommand[]) =>
+    commands
+      .filter(({ params }) => params["type"] === "touchCancel")
+      .map(({ sessionId }) => sessionId);
+
+  it("zooms once the embedded page lets go, cancels there, and keeps the rest of the gesture from it", async () => {
+    const { commands, port } = makeZoomPort();
+    let isFree = false;
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      isEmbedPinchFree: () => isFree,
+    });
+    const spread = await fingersDown(zoom);
+
+    await expect(spread()).resolves.toEqual({
+      suppressRawTouch: false,
+      outcome: {},
+    });
+    expect(appliedScales(commands)).toEqual([]);
+    expect(cancelSessions(commands)).toEqual([]);
+
+    isFree = true;
+    await expect(spread()).resolves.toMatchObject({
+      outcome: { pageScaleFactor: 2 },
+    });
+    expect(cancelSessions(commands)).toEqual([SESSION]);
+    // The tab's page is told that it heard no finger.
+    expect(
+      commands
+        .map(({ params }) => String(params["expression"]))
+        .find((expression) => expression.includes("?.pinchPolicy(")),
+    ).toContain(", true) ?? null");
+    await expect(spread()).resolves.toMatchObject({ suppressRawTouch: true });
+    await expect(
+      step(zoom, ON_EMBED, "touchEnd", [], [2, 0], 1.05),
+    ).resolves.toMatchObject({ suppressRawTouch: true });
+    zoom.dispose();
+  });
+
+  it("does not zoom when the tab's own page refuses", async () => {
+    const { commands, port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      sendCommand: async (method, params, sessionId) => {
+        const sent = await port.sendCommand(method, params, sessionId);
+        return String(params["expression"]).includes("?.pinchPolicy(")
+          ? { result: { value: { allowed: false, minScale: 1, maxScale: 5 } } }
+          : sent;
+      },
+    });
+    const spread = await fingersDown(zoom);
+
+    await spread();
+
+    expect(appliedScales(commands)).toEqual([]);
+    expect(cancelSessions(commands)).toEqual([]);
+    zoom.dispose();
+  });
+
+  it.each([
+    { pinch: "on the tab's page", isEmbedded: false, allowed: false },
+    { pinch: "on an embedded page", isEmbedded: true, allowed: true },
+  ])(
+    "counts the tab page's refused two-finger moves only for a pinch $pinch",
+    async ({ isEmbedded, allowed }) => {
+      const body = makeElement({ localName: "body" });
+      const harness = new TouchZoomVmHarness({
+        guestWidth: 390,
+        guestHeight: 844,
+        contentWidth: 390,
+        contentHeight: 844,
+        viewportMeta: "width=device-width, initial-scale=1",
+        elementAt: () => body,
+        onTouchEvent: (_type, count) => count >= 2,
+      });
+      const release = await harness.ready();
+      const fingers = [
+        { id: 1, x: 100, y: 200 },
+        { id: 2, x: 200, y: 200 },
+      ];
+      await dispatchTouch(
+        harness.session,
+        "touchStart",
+        fingers.slice(0, 1),
+        1,
+        1,
+      );
+      await dispatchTouch(harness.session, "touchStart", fingers, 1.01, 1);
+      await dispatchTouch(harness.session, "touchMove", fingers, 1.02, 1);
+
+      const answer = await harness.webContents.debugger.sendCommand(
+        "Runtime.evaluate",
+        {
+          expression: `globalThis.traycerDesktopTouchZoom?.pinchPolicy(100, 200, 200, 200, false, ${isEmbedded})`,
+        },
+        undefined,
+      );
+
+      // The fake page answers with the script's own promise.
+      const value = Reflect.get(
+        Object(Reflect.get(Object(answer), "result")),
+        "value",
+      );
+      await expect(value).resolves.toMatchObject({ allowed });
+      release();
+    },
+  );
+
+  it("zooms without the answer to its cancel in the embedded page", async () => {
+    const { port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom({
+      ...port,
+      cancelTouch: () => new Promise<void>(() => undefined),
+    });
+    const spread = await fingersDown(zoom);
+
+    await expect(spread()).resolves.toMatchObject({
+      outcome: { pageScaleFactor: 2 },
+    });
+    zoom.dispose();
+  });
+
+  it("moves the page under the one finger a pinch leaves", async () => {
+    const { commands, port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom(port);
+    await (
+      await fingersDown(zoom)
+    )();
+    await step(zoom, ON_EMBED, "touchEnd", [300], [2, 1], 1.02);
+    await step(zoom, ON_EMBED, "touchMove", [100], [1, 1], 1.03);
+    commands.length = 0;
+
+    await step(zoom, ON_EMBED, "touchMove", [60], [1, 1], 1.04);
+
+    expect(commands.map(({ params }) => params["type"])).toContain(
+      "mouseWheel",
+    );
+    zoom.dispose();
+  });
+
+  it("takes no tap of its own from a finger on an embedded page after one whose lift never came", async () => {
+    vi.useFakeTimers();
+    const { port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom(port);
+    let settled = 0;
+    zoom.subscribe({
+      pageScale: () => undefined,
+      tapSettled: () => {
+        settled += 1;
+      },
+    });
+    // A long press took the lift of this finger on the tab's page.
+    await step(zoom, SECOND_FINGER_PLAN, "touchStart", [100], [0, 1], 1);
+
+    await step(zoom, ON_EMBED, "touchStart", [100], [0, 1], 2);
+    const lift = await step(zoom, ON_EMBED, "touchEnd", [], [1, 0], 2.03);
+    await vi.runAllTimersAsync();
+
+    expect(lift.outcome).toEqual({});
+    expect(settled).toBe(0);
+    zoom.dispose();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    { taps: "two on the embedded page", on: [ON_EMBED, ON_EMBED] },
+    {
+      taps: "one on the embedded page between two on the tab's",
+      on: [SECOND_FINGER_PLAN, ON_EMBED, SECOND_FINGER_PLAN],
+    },
+  ])("takes no double tap from quick taps: $taps", async ({ on }) => {
+    const { commands, port } = makeZoomPort();
+    const zoom = new DesktopTouchZoom(port);
+    let atSeconds = 1;
+
+    for (const plan of on) {
+      await step(zoom, plan, "touchStart", [100], [0, 1], atSeconds);
+      await step(zoom, plan, "touchEnd", [], [1, 0], atSeconds + 0.03);
+      atSeconds += 0.08;
+    }
+
+    expect(
+      commands.filter(({ params }) => isDoubleTapPolicyCall(params)),
+    ).toEqual([]);
+    expect(appliedScales(commands)).toEqual([]);
+    zoom.dispose();
+  });
+});
+
+describe("one finger dragging a zoomed page a phone holds", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A page zoomed to 2 that the window draws `windowScale` large. */
+  async function zoomedTab(refusesTheMove: boolean, windowScale: number) {
+    const harness = createHarness();
+    const debug = harness.webContents.debugger;
+    Object.defineProperty(harness.webContents, "mainFrame", {
+      value: { processId: 1, framesInSubtree: [{ processId: 1 }] },
+    });
+    let scrolled = 0;
+    debug.onSendCommand = (command) => {
+      if (command.params["type"] === "mouseWheel")
+        scrolled += Number(command.params["deltaY"] ?? 0);
+      if (command.method === "Page.getLayoutMetrics")
+        debug.responses.set(command.method, {
+          cssVisualViewport: {
+            pageX: 0,
+            pageY: scrolled,
+            offsetX: 0,
+            offsetY: 0,
+            scale: 2,
+            clientWidth: 200,
+            clientHeight: 300,
+          },
+          cssLayoutViewport: { clientWidth: 400, clientHeight: 600 },
+          cssContentSize: { width: 400, height: 4000 },
+        });
+    };
+    debug.responses.set("DOM.getNodeForLocation", {
+      frameId: "root",
+      backendNodeId: 1,
+    });
+    debug.responses.set("Page.createIsolatedWorld", { executionContextId: 3 });
+    debug.responses.set("Runtime.evaluate:moveHeard.then", {
+      result: { value: refusesTheMove },
+    });
+    debug.responses.set("DOM.resolveNode", { object: { objectId: "under" } });
+    // One answer for both scripts: the list of hosts, and whose the drag is.
+    debug.responses.set("Runtime.callFunctionOn", {
+      result: {
+        value: { verdict: "top", isOnSlider: false, locked: null },
+        objectId: "hosts",
+      },
+    });
+    debug.responses.set("Runtime.getProperties", { result: [] });
+    const lease = harness.session.acquire();
+    await lease.ready();
+    await harness.session.setTouchEmulation(true);
+    debug.commands.length = 0;
+    let seconds = 1;
+    /** A finger at `y` of the phone's tile, 16 ms after the last step. */
+    const step = async (
+      type: "touchStart" | "touchMove" | "touchEnd",
+      y: number,
+    ): Promise<void> => {
+      seconds += 0.016;
+      await dispatchTouch(
+        harness.session,
+        type,
+        type === "touchEnd" ? [] : [{ id: 1, x: 50, y: y / 2 }],
+        seconds,
+        windowScale,
+      );
+    };
+    const sent = () =>
+      debug.commands
+        .filter((command) => command.method === "Input.dispatchTouchEvent")
+        .map((command) => command.params);
+    const wheels = () =>
+      debug.commands.filter(
+        (command) => command.params["type"] === "mouseWheel",
+      );
+    return { harness, debug, step, sent, wheels };
+  }
+
+  it.each([{ zoom: 0.8 }, { zoom: 1.25 }])(
+    "sends the page just past Chromium's slop as the window draws it, at window zoom $zoom",
+    async ({ zoom }) => {
+      const tab = await zoomedTab(false, 0.5);
+      vi.spyOn(tab.harness.webContents, "getZoomFactor").mockReturnValue(zoom);
+      await tab.harness.session.setViewportDensityOverride({
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2.5,
+        scale: 1.5,
+        boxScale: 1.5,
+      });
+      await tab.step("touchStart", 300);
+
+      await tab.step("touchMove", 260);
+
+      // The page is zoomed to 2, and a point is sent by the density over the zoom.
+      const [landing, ahead] = tab.sent().map(firstY);
+      const tilePx = ((Number(landing) - Number(ahead)) * 2) / (1.5 / zoom);
+      // The window draws a px of the tile 0.5 * 1.5 large, whatever its zoom:
+      // 15 px of the window, and 2 of the tile.
+      expect(tilePx * 0.5 * 1.5).toBeCloseTo(15 + 2 * 0.5 * 1.5);
+    },
+  );
+
+  it.each([
+    {
+      page: "zoomed to 2, drawn at half size",
+      pageZoom: 2,
+      windowScale: 0.5,
+      sent: ["touchStart", "touchMove", "touchCancel"],
+    },
+    {
+      page: "zoomed to 0.8, drawn at full size",
+      pageZoom: 0.8,
+      windowScale: 1,
+      sent: ["touchStart", "touchMove"],
+    },
+  ])(
+    "judges a drag by the window's scale alone on a page $page without a density",
+    async ({ pageZoom, windowScale, sent }) => {
+      const tab = await zoomedTab(false, windowScale);
+      vi.spyOn(tab.harness.webContents, "getZoomFactor").mockReturnValue(
+        pageZoom,
+      );
+      await tab.step("touchStart", 300);
+
+      await tab.step("touchMove", 260);
+
+      expect(tab.sent().map((params) => params["type"])).toEqual(sent);
+    },
+  );
+
+  it("moves the page with wheels after one far move and a cancel, and sends no lift", async () => {
+    const tab = await zoomedTab(false, 0.5);
+    await tab.step("touchStart", 300);
+    await tab.step("touchMove", 290);
+    await tab.step("touchMove", 280);
+    await tab.step("touchMove", 260);
+    await tab.step("touchEnd", 260);
+
+    expect(tab.sent()).toMatchObject([
+      { type: "touchStart" },
+      { type: "touchMove", touchPoints: [{ y: 145 }] },
+      { type: "touchMove", touchPoints: [{ y: 134 }] },
+      { type: "touchCancel", touchPoints: [] },
+    ]);
+    expect(tab.wheels()[0]?.params).toMatchObject({
+      x: 416,
+      y: 616,
+      deltaY: 3,
+    });
+  });
+
+  it.each([
+    {
+      cause: "a wheel turn",
+      ends: true,
+      act: (session: BrowserDebugSession) =>
+        session.dispatch(ROOT_TARGET, {
+          kind: "cdpDispatchMouseEvent",
+          type: "mouseWheel",
+          x: 1,
+          y: 1,
+          button: null,
+          clickCount: null,
+          deltaX: 0,
+          deltaY: 1,
+        }),
+    },
+    {
+      cause: "a click",
+      ends: true,
+      act: (session: BrowserDebugSession) =>
+        session.dispatch(ROOT_TARGET, {
+          kind: "cdpDispatchMouseEvent",
+          type: "mousePressed",
+          x: 1,
+          y: 1,
+          button: "left",
+          clickCount: 1,
+          deltaX: null,
+          deltaY: null,
+        }),
+    },
+    {
+      cause: "the mouse only moving",
+      ends: false,
+      act: (session: BrowserDebugSession) =>
+        session.dispatch(ROOT_TARGET, {
+          kind: "cdpDispatchMouseEvent",
+          type: "mouseMoved",
+          x: 1,
+          y: 1,
+          button: null,
+          clickCount: null,
+          deltaX: null,
+          deltaY: null,
+        }),
+    },
+    {
+      cause: "a new page size",
+      ends: true,
+      act: (session: BrowserDebugSession) =>
+        session.dispatch(ROOT_TARGET, {
+          kind: "cdpSetDeviceMetricsOverride",
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 3,
+          mobile: true,
+        }),
+    },
+    {
+      cause: "a new density override",
+      ends: true,
+      act: (session: BrowserDebugSession) =>
+        session.setViewportDensityOverride(null),
+    },
+    {
+      cause: "a hand-back",
+      ends: true,
+      // Held before it turns touch off, which would end a glide by itself.
+      act: async (session: BrowserDebugSession, debug: FakeDebugger) => {
+        debug.deferResponse("Emulation.setPageScaleFactor", undefined);
+        void session.resetTouchViewport();
+        await debug.until(() =>
+          debug.commands.some(
+            (command) => command.method === "Emulation.setPageScaleFactor",
+          ),
+        );
+      },
+    },
+    {
+      cause: "a new page",
+      ends: true,
+      act: (session: BrowserDebugSession) =>
+        Promise.resolve(session.notifyTouchNavigationStarted()),
+    },
+  ])("glides after the lift, and $cause: ends it $ends", async (row) => {
+    vi.useFakeTimers();
+    const tab = await zoomedTab(false, 0.5);
+    await tab.step("touchStart", 300);
+    for (const y of [284, 268, 252, 236, 220]) await tab.step("touchMove", y);
+    await tab.step("touchEnd", 220);
+    await vi.advanceTimersByTimeAsync(50);
+
+    await row.act(tab.harness.session, tab.debug);
+    const before = tab.wheels().length;
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(tab.wheels().length === before).toBe(row.ends);
+  });
+
+  it("still lifts the finger when the place owed to the page is refused, and takes the next tap as a first finger", async () => {
+    const tab = await zoomedTab(true, 0.5);
+    const key = "Input.dispatchTouchEvent:root";
+    let refused = 0;
+    const answer = tab.debug.onSendCommand;
+    tab.debug.onSendCommand = (command) => {
+      answer?.(command);
+      const [point] = Array.isArray(command.params["touchPoints"])
+        ? command.params["touchPoints"]
+        : [];
+      // The finger's own place, 275 on the tile.
+      if (isRecord(point) && point["y"] === 137.5) {
+        refused += 1;
+        tab.debug.failures.set(key, new Error("Invalid parameters"));
+      } else tab.debug.failures.delete(key);
+    };
+    await tab.step("touchStart", 300);
+    await tab.step("touchMove", 280);
+    await tab.step("touchMove", 275);
+
+    await tab.step("touchEnd", 275);
+
+    expect(refused).toBe(1);
+    expect(tab.sent().at(-1)).toMatchObject({ type: "touchEnd" });
+
+    tab.debug.commands.length = 0;
+    await tab.step("touchStart", 300);
+    await tab.step("touchEnd", 300);
+    expect(tab.sent().map((params) => params["type"])).toEqual([
+      "touchStart",
+      "touchEnd",
+    ]);
+    expect(
+      tab.debug.commands.filter(
+        (command) => command.method === "DOM.getNodeForLocation",
+      ),
+    ).not.toEqual([]);
+  });
+});
+
+/** Where a sent touch step put its first finger down the page. */
+function firstY(params: Record<string, unknown>): number {
+  const points = params["touchPoints"];
+  const [point] = Array.isArray(points) ? points : [];
+  return isRecord(point) ? Number(point["y"]) : Number.NaN;
+}

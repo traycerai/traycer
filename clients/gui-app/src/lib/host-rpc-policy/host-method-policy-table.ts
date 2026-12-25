@@ -1320,6 +1320,13 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Deleting an artifact and exactly the subtree the person confirmed. Each
+  // confirmed delete is its own action, so none may replace another.
+  "epic.index.deleteSubtree": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Updating artifact status persists workflow state.
   "epic.updateArtifactStatus": {
     mode: "fifo",
@@ -1554,6 +1561,13 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: { kind: "fixed", intervalMs: 15 * SECOND_MS },
   },
   "epic.resolveArtifactByPath": { ...LATEST_SCHEDULING, poll: null },
+  // The artifact index questions. Not polled: the index lane's level
+  // revisions and deletions signal say when an answer may have moved.
+  "epic.index.resolvePaths": { ...LATEST_SCHEDULING, poll: null },
+  "epic.index.searchTitles": { ...LATEST_SCHEDULING, poll: null },
+  "epic.index.summarizeSubtrees": { ...LATEST_SCHEDULING, poll: null },
+  "epic.index.canExportSelection": { ...LATEST_SCHEDULING, poll: null },
+  "epic.index.firstOpenable": { ...LATEST_SCHEDULING, poll: null },
   "epic.searchArtifacts": { ...LATEST_SCHEDULING, poll: null },
   // The workspace context the decomposed lanes fetch at tab open. A read, so
   // `latest`; `poll: null` because it is refetched on EVENTS - a reconnect, or
@@ -1753,6 +1767,17 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "drafts.listForHost": { ...LATEST_SCHEDULING, poll: null },
+  "drafts.saveForHost": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "drafts.deleteForHost": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "drafts.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "drafts.deleteChecked": {
     mode: "fifo",
@@ -1772,6 +1797,14 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "drafts.readBlob": { ...LATEST_SCHEDULING, poll: null },
+  // Asked once before each send, and again after an upload. The host may be
+  // fetching a file of the chat from the cloud before it can answer, so it gets
+  // the budget of a file read.
+  "drafts.findFiles": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: CHAT_FILE_READ_RESPONSE_TIMEOUT_MS,
+    poll: null,
+  },
   // Polled: no host-pushed invalidation channel exists for this event today
   // (see the implementation report), so without a cadence a fork detected
   // after this query first cached would never surface. 45s sits between the
@@ -2545,10 +2578,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Asks for a read begun after the save it follows: one already sent, which
-  // the other modes may answer it with, could have begun before that save.
+  // Asks for a read begun after the save it follows, so it never shares one
+  // already sent. Nor does it wait for that one's answer: a host that holds new
+  // turns for a read holds them from the moment it is asked. A later read has
+  // every earlier save.
   "environment.readNow": {
-    mode: "fifo",
+    mode: "newest",
     joinResponseTimeoutMs: null,
     poll: null,
   },
@@ -2977,6 +3012,36 @@ export const HOST_METHOD_POLL_TABLE = {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
+  },
+  "host.factory.dashboard.edit": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.undo": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.request": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.copyLayout": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.factory.dashboard.layoutDefault": {
+    mode: (params) => (params.action === "read" ? "latest" : "fifo"),
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "host.work.agents": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    poll: { kind: "fixed", intervalMs: 15 * MINUTE_MS },
   },
 } satisfies Pick<HostMethodPolicyTable, ClientHostUnaryRpcMethod>;
 

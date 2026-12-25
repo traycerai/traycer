@@ -16,6 +16,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import type { ChatFindAdapter } from "@/components/chat/chat-find";
 import {
   __getOpenEpicRegistryForTests,
   handleHostIds,
@@ -225,6 +226,33 @@ export function mount(initial: SceneProps): Mounted {
   };
 }
 
+/** {@link mount} in a tile that offers find, and the adapter the list registers. */
+export function mountWithFind(
+  initial: SceneProps,
+): Mounted & { readonly adapter: () => ChatFindAdapter } {
+  let registered: ChatFindAdapter | null = null;
+  const mounted = mount({
+    ...initial,
+    tileFind: {
+      tileInstanceId: "instance-fold",
+      registerAdapter: (adapter) => {
+        // A chat's list registers only its own ChatFindAdapter.
+        registered = adapter as ChatFindAdapter;
+        return () => {
+          if (registered === adapter) registered = null;
+        };
+      },
+    },
+  });
+  return {
+    ...mounted,
+    adapter: () => {
+      if (registered === null) throw new Error("the list registered no find");
+      return registered;
+    },
+  };
+}
+
 function noViewportReport(): void {}
 
 export function scene(
@@ -243,6 +271,7 @@ export function scene(
     courierSkin: true,
     visible: true,
     getMessageActions: null,
+    tileFind: null,
     onVisibleOrdinalRangeChange: noViewportReport,
   };
 }

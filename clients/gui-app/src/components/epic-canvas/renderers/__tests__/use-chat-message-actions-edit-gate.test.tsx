@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import { useReducer, type ReactNode } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
@@ -11,9 +12,11 @@ import {
   useChatMessageActions,
   type ChatMessageActionsInput,
 } from "@/components/epic-canvas/renderers/use-chat-message-actions";
-import type {
-  ChatTileUiAction,
-  InlineEditState,
+import {
+  chatTileUiReducer,
+  createInitialChatTileUiState,
+  type ChatTileUiAction,
+  type InlineEditState,
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import { COURIER_REPLY_TO_ATTR } from "@traycer/protocol/host/courier/reply-quote";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
@@ -106,6 +109,8 @@ function inputWith(
     dispatchUi: () => undefined,
     activeInlineEdit: null,
     canModifyMessages: true,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -335,6 +340,129 @@ function openEdit(input: ChatMessageActionsInput, messageId: string) {
   }
   return { editing: actions.editing, result };
 }
+
+describe("an open edit while the chat's agent is being installed", () => {
+  function pressSave(sendWaits: boolean) {
+    const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => null);
+    const input = inputWith({
+      sendWaits,
+      // Unchanged, so it does not lock the other messages' actions.
+      activeInlineEdit: { ...editOf("mine-after"), dirty: false },
+      chatActions: fakeChatActions(editUserMessage),
+      messages: [sentBy("me", "mine", 1), sentBy("me", "mine-after", 2)],
+    });
+    const { editing, result } = openEdit(input, "mine-after");
+    act(() => {
+      editing.onSubmit();
+    });
+    return { editing, editUserMessage, result };
+  }
+
+  it("holds Save and sends nothing, while Delete and another message's Edit stay", () => {
+    const { editing, editUserMessage, result } = pressSave(true);
+
+    expect(editing.canSubmit).toBe(false);
+    expect(editUserMessage).not.toHaveBeenCalled();
+    const open = result.current.messageActionsFor(rowFor("mine-after"));
+    const other = result.current.messageActionsFor(rowFor("mine"));
+    if (open?.type !== "user" || other?.type !== "user") {
+      throw new Error("Expected user actions");
+    }
+    expect(open.onDeleteRequest).toBeInstanceOf(Function);
+    expect(other.onEdit).toBeInstanceOf(Function);
+  });
+
+  it("sends the edit once it is installed", () => {
+    const { editing, editUserMessage } = pressSave(false);
+
+    expect(editing.canSubmit).toBe(true);
+    expect(editUserMessage).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * An edit whose Save has asked the revert question while the agent was
+   * ready, over the tile's own UI state.
+   */
+  function askRevertQuestion() {
+    const { window, messages } = windowWithAGap();
+    const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => null);
+    const input = inputWith({
+      messages,
+      transcriptWindow: window,
+      chatActions: fakeChatActions(editUserMessage),
+    });
+    const { result, rerender } = renderHook(
+      (props: { readonly agentInstalling: boolean }) => {
+        const [ui, dispatchUi] = useReducer(chatTileUiReducer, {
+          ...createInitialChatTileUiState(),
+          inlineEdit: editOf("m-1"),
+        });
+        return useChatMessageActions({
+          ...input,
+          sendWaits: props.agentInstalling,
+          sendWaitsRefusal: () =>
+            props.agentInstalling ? "Preparing Codex… 40%" : null,
+          dispatchUi,
+          activeInlineEdit: ui.inlineEdit,
+          revertOnEditOpen: ui.revertOnEditOpen,
+          revertOnEditRevertArtifacts: ui.revertOnEditRevertArtifacts,
+        });
+      },
+      { wrapper, initialProps: { agentInstalling: false } },
+    );
+    const actions = result.current.messageActionsFor(rowFor("m-1"));
+    if (actions?.type !== "user" || actions.editing === null) {
+      throw new Error("Expected the open edit");
+    }
+    const { onSubmit } = actions.editing;
+    act(() => {
+      onSubmit();
+    });
+    expect(result.current.revertOnEdit.open).toBe(true);
+    expect(editUserMessage).not.toHaveBeenCalled();
+    return { editUserMessage, result, rerender };
+  }
+
+  interface RevertAnswers {
+    readonly onRevert: (revertArtifacts: boolean) => void;
+    readonly onDontRevert: () => void;
+  }
+
+  it.each([
+    ["Revert", (question: RevertAnswers) => question.onRevert(true)],
+    ["Don't revert", (question: RevertAnswers) => question.onDontRevert()],
+  ] as const)(
+    "says why and keeps the edit when %s answers a question asked before the install began",
+    (_name, answer) => {
+      const { editUserMessage, result, rerender } = askRevertQuestion();
+      rerender({ agentInstalling: true });
+      const toastsBefore = toast.getToasts().length;
+
+      act(() => {
+        answer(result.current.revertOnEdit);
+      });
+
+      expect(editUserMessage).not.toHaveBeenCalled();
+      expect(toast.getToasts().slice(toastsBefore)).toEqual([
+        expect.objectContaining({ title: "Preparing Codex… 40%" }),
+      ]);
+      expect(result.current.revertOnEdit.open).toBe(false);
+      const actions = result.current.messageActionsFor(rowFor("m-1"));
+      if (actions?.type !== "user") throw new Error("Expected user actions");
+      expect(actions.editing).not.toBeNull();
+    },
+  );
+
+  it("sends the edit once when the revert question is answered with no install", () => {
+    const { editUserMessage, result } = askRevertQuestion();
+
+    act(() => {
+      result.current.revertOnEdit.onDontRevert();
+    });
+
+    expect(editUserMessage).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("a message whose rows below are not all loaded", () => {
   it("still offers Edit, and sending its edit asks the revert question instead of sending", () => {

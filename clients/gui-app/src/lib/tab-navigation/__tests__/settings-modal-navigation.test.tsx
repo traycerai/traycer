@@ -6,6 +6,7 @@
  * through the real router, the real tab navigation controller and its route
  * bridge; the resize-driven hook is covered in `settings-page-becomes-modal`.
  */
+import { useRef } from "react";
 import {
   act,
   cleanup,
@@ -38,7 +39,6 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { Route as DiagnosticsRoute } from "@/routes/settings.diagnostics";
 import { Route as MachineSetupRoute } from "@/routes/settings.machine-setup";
-import { Route as WorktreesRoute } from "@/routes/settings.worktrees";
 import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
@@ -62,15 +62,18 @@ import {
 /** The Sandboxes page's own tab state, and the watcher that spends its reveal. */
 function SandboxesPageProbe() {
   const { tab, selectTab } = useSandboxesTab("personal");
-  useSettingsAnchorReveal("sandboxes");
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal("sandboxes", paneRef);
   return (
-    <button
-      type="button"
-      data-testid="sandboxes-tab"
-      onClick={() => selectTab("list")}
-    >
-      {tab}
-    </button>
+    <div ref={paneRef}>
+      <button
+        type="button"
+        data-testid="sandboxes-tab"
+        onClick={() => selectTab("list")}
+      >
+        {tab}
+      </button>
+    </div>
   );
 }
 
@@ -104,7 +107,6 @@ function buildRouter(initialEntries: ReadonlyArray<string>) {
   const aliases = [
     ["diagnostics", DiagnosticsRoute],
     ["machine-setup", MachineSetupRoute],
-    ["worktrees", WorktreesRoute],
   ] as const;
   const redirects = aliases.map(([section, route]) =>
     createRoute({
@@ -208,9 +210,9 @@ afterEach(() => {
 
 it.each([
   ["diagnostics", DESKTOP_WIDTH],
-  ["worktrees", PHONE_WIDTH],
+  ["diagnostics", PHONE_WIDTH],
 ] as const)(
-  "applies the %s redirect only when the Settings entry is admitted",
+  "applies the %s redirect only when the Settings entry is admitted, at width %i",
   async (tab, width) => {
     setWindowWidth(width);
     const epicPath = seedEpicTab();

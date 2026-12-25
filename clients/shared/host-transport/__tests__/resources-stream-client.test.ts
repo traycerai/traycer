@@ -317,7 +317,7 @@ describe("ResourcesStreamClient", () => {
     expect(parseText(sockets[0].textSent[1])).toEqual({
       kind: "subscribe",
       method: "resources.subscribe",
-      schemaVersion: { major: 1, minor: 7 },
+      schemaVersion: { major: 1, minor: 8 },
       params: {
         epicId: "epic-1",
         scope: { kind: "epic", epicId: "epic-1" },
@@ -557,6 +557,38 @@ describe("ResourcesStreamClient", () => {
     oldClient.setDemand("interactive");
     expect(old.sockets[0].textSent).toHaveLength(2);
     oldClient.close();
+  });
+
+  it("asks only an @1.8 host for current names, and only while open", () => {
+    const refreshNames = { kind: "refreshNames", hasBinaryPayload: false };
+    function clientAt(minor: number) {
+      const { factory, sockets } = makeFactory();
+      const client = new ResourcesStreamClient({
+        wsStreamClient: makeWsStreamClient(factory),
+        scope: { kind: "global" },
+        callbacks: trackScopeSupport().callbacks,
+      });
+      completeHandshakeAt(sockets[0], { major: 1, minor });
+      return {
+        client,
+        sent: () => sockets[0].textSent.slice(2).map(parseText),
+      };
+    }
+
+    const latest = clientAt(8);
+    latest.client.refreshNames();
+    latest.client.refreshNames();
+    expect(latest.sent()).toEqual([refreshNames, refreshNames]);
+    latest.client.close();
+    latest.client.refreshNames();
+    expect(
+      latest.sent().filter(({ kind }) => kind === "refreshNames"),
+    ).toHaveLength(2);
+
+    const older = clientAt(7);
+    older.client.refreshNames();
+    expect(older.sent()).toEqual([]);
+    older.client.close();
   });
 
   it("backfills harnessId to null for a pre-1.3 (harnessId-less) frame", () => {

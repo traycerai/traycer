@@ -13,16 +13,22 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HtmlSource } from "@traycer/html-source";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { FrameCommentPins } from "@/components/comments/frame-comment-pins";
 import type { OrderedFrameThread } from "@/components/comments/use-ordered-frame-threads";
-import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import {
+  SandboxBridgeHost,
+  type SandboxServedPages,
+} from "@/lib/sandbox/bridge-host";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 
 const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "html-1";
-const SOURCE = `<p data-tid="open-tid">one</p><p data-tid="resolved-tid">two</p>`;
+const SOURCE = new HtmlSource(
+  `<p data-tid="open-tid">one</p><p data-tid="resolved-tid">two</p>`,
+);
 
 vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
   useFrameCommentThreads: () => [openThread, resolvedThread],
@@ -54,14 +60,17 @@ const ordered: readonly OrderedFrameThread[] = [
   { thread: resolvedThread, number: 2 },
 ];
 
-function createBridge(box: CanvasBox | null): SandboxBridgeHost {
-  const bridge = new SandboxBridgeHost({
+function bridgeTo(
+  pages: SandboxServedPages | null,
+  post: (message: unknown) => void,
+): SandboxBridgeHost {
+  return new SandboxBridgeHost({
     document: {
       kind: "served",
       canvas: true,
       nonce: "n",
       forwardedShortcuts: [],
-      pages: null,
+      pages,
     },
     hostContext: {
       theme: "light",
@@ -71,7 +80,7 @@ function createBridge(box: CanvasBox | null): SandboxBridgeHost {
       platform: "desktop",
     },
     hostVersion: "9.9.9",
-    post: () => undefined,
+    post,
     events: {
       onStatus: () => undefined,
       onSize: () => undefined,
@@ -83,6 +92,10 @@ function createBridge(box: CanvasBox | null): SandboxBridgeHost {
     },
     appRequests: null,
   });
+}
+
+function createBridge(box: CanvasBox | null): SandboxBridgeHost {
+  const bridge = bridgeTo(null, () => undefined);
   vi.spyOn(bridge, "elementBox").mockResolvedValue(box);
   return bridge;
 }
@@ -101,6 +114,7 @@ function pins(onActivate: (threadId: string) => void, box: CanvasBox | null) {
       bridge={createBridge(box)}
       frame={document.createElement("iframe")}
       locateWithoutId={() => null}
+      onUnplaced={() => undefined}
       onActivate={onActivate}
     />
   );
@@ -128,6 +142,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -212,6 +227,187 @@ describe("<FrameCommentPins />", () => {
     });
   });
 
+  it("does not call a comment unplaced for a page that gave way before answering", async () => {
+    vi.useFakeTimers();
+    const questions: Array<{ readonly id: unknown }> = [];
+    const bridge = bridgeTo(
+      {
+        treePath: "site",
+        onNavigate: () => undefined,
+        onPageMissing: () => undefined,
+        onPageUnreachable: () => undefined,
+      },
+      (message) => {
+        if (
+          typeof message === "object" &&
+          message !== null &&
+          "method" in message &&
+          message.method === "traycer/canvas/element-box" &&
+          "id" in message
+        )
+          questions.push({ id: message.id });
+      },
+    );
+    const openPage = (): void => {
+      bridge.frameLoaded();
+      bridge.receive({
+        jsonrpc: "2.0",
+        method: "traycer/notifications/document-ready",
+        params: { nonce: "n", height: 100 },
+      });
+    };
+    /** The page's answer to the newest box question. */
+    const answer = (box: CanvasBox | null) =>
+      act(async () => {
+        bridge.receive({
+          jsonrpc: "2.0",
+          id: questions.at(-1)?.id,
+          result: { box, nonce: "n" },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    const onUnplaced = vi.fn<(threadIds: readonly string[]) => void>();
+    openPage();
+    render(
+      <FrameCommentPins
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifactType="html"
+        ordered={ordered}
+        threads={[openThread]}
+        source={SOURCE}
+        bridge={bridge}
+        frame={document.createElement("iframe")}
+        locateWithoutId={() => null}
+        onUnplaced={onUnplaced}
+        onActivate={() => undefined}
+      />,
+    );
+    expect(questions).toHaveLength(1);
+
+    // The next page is ready before the old one's question has settled.
+    await act(async () => {
+      openPage();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(bridge.status).toBe("ready");
+    expect(onUnplaced).not.toHaveBeenCalled();
+
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(questions).toHaveLength(2);
+    await answer(null);
+    expect(onUnplaced.mock.calls).toEqual([[["open"]]]);
+    bridge.dispose();
+  });
+
+  it("does not call a comment unplaced while its canvas page takes long to reload", async () => {
+    vi.useFakeTimers();
+    let unloading = false;
+    const unanswered = vi.fn();
+    const bridge = bridgeTo(null, (message) => {
+      if (
+        typeof message !== "object" ||
+        message === null ||
+        !("method" in message) ||
+        !("id" in message)
+      )
+        return;
+      // The page takes the new query, then hears nothing more until it is back.
+      if (unloading && message.method !== "traycer/canvas/navigate") {
+        if (message.method === "traycer/canvas/element-box") unanswered();
+        return;
+      }
+      bridge.receive({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: { box: null, nonce: "n" },
+      });
+    });
+    const openPage = (query: string): void => {
+      unloading = false;
+      bridge.frameLoaded();
+      bridge.receive({
+        jsonrpc: "2.0",
+        method: "traycer/notifications/document-ready",
+        params: { nonce: "n", height: 100, url: `https://board.test/${query}` },
+      });
+    };
+    const onUnplaced = vi.fn<(threadIds: readonly string[]) => void>();
+    openPage("");
+    unloading = true;
+    await expect(
+      bridge.navigateCanvas({ search: "?state=2", hash: "" }),
+    ).resolves.toBe(true);
+    render(
+      <FrameCommentPins
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifactType="canvas"
+        ordered={ordered}
+        threads={[openThread]}
+        source={SOURCE}
+        bridge={bridge}
+        frame={document.createElement("iframe")}
+        locateWithoutId={() => null}
+        onUnplaced={onUnplaced}
+        onActivate={() => undefined}
+      />,
+    );
+
+    // Past the time limit of the first question, so a second one is out.
+    await act(() => vi.advanceTimersByTimeAsync(5_500));
+    expect(unanswered).toHaveBeenCalledTimes(2);
+    expect(bridge.status).toBe("ready");
+    expect(onUnplaced).not.toHaveBeenCalled();
+
+    await act(async () => {
+      openPage("?state=2");
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(onUnplaced).toHaveBeenCalledWith(["open"]);
+    bridge.dispose();
+  });
+
+  it("does not call a comment unplaced while its frame is hidden without a layout", async () => {
+    vi.useFakeTimers();
+    const width = vi
+      .spyOn(Element.prototype, "clientWidth", "get")
+      .mockReturnValue(0);
+    const bridge = createBridge(null);
+    const measured = vi.spyOn(bridge, "elementBox").mockResolvedValue(null);
+    bridge.frameLoaded();
+    bridge.receive({
+      jsonrpc: "2.0",
+      method: "traycer/notifications/document-ready",
+      params: { nonce: "n", height: 100 },
+    });
+    expect(bridge.status).toBe("ready");
+    const onUnplaced = vi.fn<(threadIds: readonly string[]) => void>();
+    render(
+      <FrameCommentPins
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifactType="html"
+        ordered={ordered}
+        threads={[openThread]}
+        source={SOURCE}
+        bridge={bridge}
+        frame={document.createElement("iframe")}
+        locateWithoutId={() => null}
+        onUnplaced={onUnplaced}
+        onActivate={() => undefined}
+      />,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(measured).toHaveBeenCalled();
+    expect(onUnplaced).not.toHaveBeenCalled();
+
+    width.mockReturnValue(800);
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    expect(onUnplaced).toHaveBeenCalledWith(["open"]);
+    bridge.dispose();
+  });
+
   // Pins step down only from a pin already on their spot: threads on two
   // different elements keep their own corners.
   it("leaves pins on different elements where their elements are", async () => {
@@ -236,6 +432,7 @@ describe("<FrameCommentPins />", () => {
         bridge={bridge}
         frame={document.createElement("iframe")}
         locateWithoutId={() => null}
+        onUnplaced={() => undefined}
         onActivate={() => undefined}
       />,
     );

@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
@@ -502,11 +503,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   }),
 }));
 
-// The agent gates read the placement host's own lists; nothing here stages a
-// sandbox or sits on one, so none of them holds or refuses a send.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   useStagedSendSignInCheck: () => ({
     check: () => null,
@@ -954,16 +950,20 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
     await importOriginal<typeof import("@/stores/epics/canvas/store")>();
   return {
     ...actual,
-    useEpicCanvasStore: {
-      ...actual.useEpicCanvasStore,
-      getState: () => ({
-        ...actual.useEpicCanvasStore.getState(),
-        openTabOrder: ["tab-1"],
-        tabsById: { "tab-1": { epicId: "epic-1" } },
-        markChatTitlePending: vi.fn(),
-        clearChatTitlePending: vi.fn(),
-      }),
-    },
+    useEpicCanvasStore: Object.assign(
+      (selector: Parameters<typeof actual.useEpicCanvasStore>[0]) =>
+        actual.useEpicCanvasStore(selector),
+      actual.useEpicCanvasStore,
+      {
+        getState: () => ({
+          ...actual.useEpicCanvasStore.getState(),
+          openTabOrder: ["tab-1"],
+          tabsById: { "tab-1": { epicId: "epic-1" } },
+          markChatTitlePending: vi.fn(),
+          clearChatTitlePending: vi.fn(),
+        }),
+      },
+    ),
   };
 });
 vi.mock("@/stores/epics/initial-chat-handoff-store", () => ({
@@ -995,6 +995,7 @@ function Harness() {
               parentId={null}
               hostId={testState.overrideHostId}
               dismissPickerRef={dismissPickerRef}
+              inTile={false}
               onSubmitted={testState.onSubmitted}
             />
           </NewConversationTransientContext.Provider>
@@ -1007,7 +1008,9 @@ function Harness() {
 function ModalHostHarness() {
   return (
     <SurfacePresentationBoundary visible focused>
-      <NewConversationModalHost epicId="epic-1" tabId="tab-1" active />
+      <EpicSurfaceActiveContext value>
+        <NewConversationModalHost epicId="epic-1" tabId="tab-1" />
+      </EpicSurfaceActiveContext>
     </SurfacePresentationBoundary>
   );
 }

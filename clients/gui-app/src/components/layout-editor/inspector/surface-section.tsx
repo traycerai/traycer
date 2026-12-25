@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from "react";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { useLayoutFormHost } from "@/components/layout-editor/inspector/layout-form-host";
 import { RegionDisplayControl } from "@/components/layout-editor/inspector/region-controls";
 import { UsageProfilesList } from "@/components/layout-editor/inspector/usage-profiles";
@@ -29,6 +29,7 @@ import {
   PositionHostRow,
   PositionSideRow,
 } from "@/components/layout-editor/inspector/rows/position-row";
+import { RowFieldset } from "@/components/layout-editor/inspector/rows/row-fieldset";
 import { StyleRow } from "@/components/layout-editor/inspector/rows/style-row";
 import { SurfaceAreaRows } from "@/components/layout-editor/inspector/rows/surface-placement-rows";
 import { SortableList } from "@/components/layout-editor/inspector/sortable-list";
@@ -86,7 +87,7 @@ import {
 } from "@/stores/layout/layout-store";
 
 /**
- * One area's form, the same in Settings > Layout and the editor inspector
+ * One area's form, the same in Settings' Layout tab and the editor inspector
  * (L-03): the area's own rows, then its regions as rows of one list per order
  * group (L-92, L-95).
  *
@@ -146,7 +147,7 @@ export function SurfaceSection(props: {
       ...BARE_ROW,
       hint,
       availability: regionFacts(regionId).availability(context),
-      control: regionHasDisplayControl(regionId, narrow) ? (
+      control: regionHasDisplayControl(regionId) ? (
         <RegionDisplayControl regionId={regionId} values={values} />
       ) : null,
       revert: changed ? (
@@ -258,10 +259,8 @@ function SurfaceOrderList(props: {
   const headed = orderGroupHeaded(group, narrow);
   const moved = headed && reorderedGroups(arrangement).includes(group);
   return (
-    // A list with no header still starts on a rule, as every other row does.
-    <div
-      className={cn("flex flex-col", !headed && "border-t border-border/40")}
-    >
+    // Ruled off from what follows, as a row is.
+    <div className="flex flex-col border-b border-border/40 last:border-b-0">
       {headed ? (
         <div className="border-b border-border/40">
           <OrderGroupHeader
@@ -411,11 +410,12 @@ function RegionRowDetail(props: {
       {rows.map((ordered) => {
         const gated = gates.length > 0 && !outlivesGate(ordered.availability);
         return (
-          <fieldset
+          <RowFieldset
             key={ordered.row.id}
             disabled={gated}
             aria-describedby={gated ? gates.join(" ") : undefined}
-            className="m-0 min-w-0 border-0 p-0"
+            // The rule between two rows: each is alone in its own group.
+            className="border-b border-border/40 last:border-b-0"
           >
             <DetailRowView
               ordered={ordered}
@@ -423,7 +423,7 @@ function RegionRowDetail(props: {
               snapshot={snapshot}
               context={context}
             />
-          </fieldset>
+          </RowFieldset>
         );
       })}
     </div>
@@ -445,7 +445,7 @@ function GateHint(props: {
       <p
         id={props.id}
         className={cn(
-          "ml-11 max-w-[72ch] text-pretty text-muted-foreground",
+          "ml-5.5 max-w-[72ch] text-pretty text-muted-foreground",
           page ? "text-ui-sm" : "text-ui-xs",
         )}
       >
@@ -580,19 +580,34 @@ function ReadingSection(props: {
         selected && "bg-foreground/6 shadow-[inset_2px_0_0_var(--ring)]",
       )}
     >
-      <div className={cn("flex items-center gap-2", gutter.row)}>
+      <div
+        className={cn(
+          "flex items-center gap-2 border-b border-border/40",
+          gutter.row,
+        )}
+      >
         <facts.icon aria-hidden className="size-3.5 text-muted-foreground" />
-        <h3 className="font-medium text-foreground">{facts.name}</h3>
-        {changed ? (
-          <span className="-my-1 flex shrink-0">
-            <RevertButton
-              label={`Revert ${facts.name}`}
-              onRevert={() => {
-                revertRegion(regionId);
-              }}
-            />
-          </span>
-        ) : null}
+        {/* The arrow follows the last word, as in a form row's name. */}
+        <div>
+          <h3
+            className={cn(
+              "inline font-medium text-foreground",
+              changed && "pr-8",
+            )}
+          >
+            {facts.name}
+          </h3>
+          {changed ? (
+            <span className="-ml-6 inline-flex h-lh items-center align-top">
+              <RevertButton
+                label={`Revert ${facts.name}`}
+                onRevert={() => {
+                  revertRegion(regionId);
+                }}
+              />
+            </span>
+          ) : null}
+        </div>
         <div className="ml-auto flex items-center gap-2 text-muted-foreground">
           <label htmlFor={showId}>Show</label>
           <Switch

@@ -270,6 +270,7 @@ function queueInput(
     persistChatRunSettings: () => undefined,
     onEditedRowLeftQueue: () => undefined,
     personWriteRefusal: () => null,
+    sendWaitsRefusal: () => null,
     ...overrides,
   };
 }
@@ -323,6 +324,8 @@ function actionInput(
     dispatchUi: () => undefined,
     activeInlineEdit: null,
     canModifyMessages: true,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,

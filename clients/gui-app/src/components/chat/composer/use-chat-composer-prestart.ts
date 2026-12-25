@@ -19,6 +19,8 @@ export function prestartCatalogReady(
   hostId: string | null,
 ): boolean {
   const { catalog, selection } = toolbar;
+  // The host cannot start an agent that is still downloading there.
+  if (toolbar.pickDownloading) return false;
   return (
     catalog.defaultsSignedOutAccount !== true ||
     catalogSettledFor(toolbar, hostId) ||
@@ -82,7 +84,12 @@ export function useChatComposerPrestart(input: {
   }, [chatId]);
   const requestPrestart = useCallback(
     (settings: ChatRunSettings) => {
-      if (!focused || resting || prestartSupport !== true) return;
+      if (!focused) return;
+      if (resting) {
+        deferredChatIdRef.current = chatId;
+        return;
+      }
+      if (prestartSupport !== true) return;
       if (!storedDraft) return;
       if (
         readStagedWorktreeIntent({

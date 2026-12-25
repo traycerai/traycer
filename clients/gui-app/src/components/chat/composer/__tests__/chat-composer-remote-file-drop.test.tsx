@@ -165,6 +165,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxHostListed: () => false,
   useSandboxRow: () => undefined,
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -538,6 +539,7 @@ function composerElement(
       isActive
       sendDisabled={false}
       sendDisabledHint={null}
+      sendDisabledNotice="toast"
       mentionRoots={[]}
       runWorkingDirectory={null}
       fallbackToGlobalMentionRoots={false}

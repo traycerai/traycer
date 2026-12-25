@@ -1,7 +1,7 @@
-import {
-  sendCheckedDraftDelete,
-  type DraftDeleteSelection,
-} from "./checked-draft-delete";
+import type { DraftDeleteSelection } from "./checked-draft-delete";
+import { fileHashesFromContent } from "@/lib/composer/file-attachments";
+import { holdDraftFiles } from "@/lib/composer/landing-image-store";
+import { draftPlace, type DraftPlace } from "./draft-place";
 import {
   afterPhoneDraftSave,
   pendingPhoneDraftWrite,
@@ -13,7 +13,6 @@ import {
   type WritePress,
 } from "@/hooks/use-write-press";
 import {
-  draftMirrorRequestLifetime,
   draftMirrorWriteIsCurrent,
   draftMirrorWriteSignal,
   mirroredDraftWriteSignal,
@@ -35,7 +34,6 @@ import {
 import {
   isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
-  RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
 } from "@/lib/drafts/draft-capability";
 import {
   accountWriteLifetimeCurrent,
@@ -152,6 +150,34 @@ export type DraftRowDeleteOutcome =
       readonly undo: DraftUndo | null;
       readonly expireUndo?: () => void;
     };
+
+/**
+ * An offered Undo that keeps the deleted draft's files on this device: no draft
+ * names them until it is used, so a sweep would remove them. `release` ends
+ * that, once the draft is back or the offer is over.
+ */
+function undoKeepingFiles(
+  release: () => void,
+  undo: DraftUndo,
+  expireUndo: () => void,
+): { readonly undo: DraftUndo; readonly expireUndo: () => void } {
+  const settled = (restored: boolean): boolean => {
+    if (restored) release();
+    return restored;
+  };
+  return {
+    undo: (press) => {
+      const restored = undo(press);
+      return restored instanceof Promise
+        ? restored.then(settled)
+        : settled(restored);
+    },
+    expireUndo: () => {
+      release();
+      expireUndo();
+    },
+  };
+}
 
 /**
  * Open a chat row: activate its epic's header tab and land the chat tile on
@@ -381,22 +407,21 @@ function deleteLandingDraftWithUndo(
   let undoAvailable = true;
   return {
     deleted: true,
-    undo: untilCleared(signal, () => {
-      if (!undoAvailable || !canRestore()) return false;
-      const restoredId = restoreLandingDraft(draft, key, canRestore);
-      if (restoredId === null) return false;
-      undoAvailable = false;
-      retirement?.restore(restoredId);
-      return true;
-    }),
-    ...(retirement === undefined
-      ? {}
-      : {
-          expireUndo: () => {
-            undoAvailable = false;
-            retirement.finish();
-          },
-        }),
+    ...undoKeepingFiles(
+      holdDraftFiles(fileHashesFromContent(draft.content)),
+      untilCleared(signal, () => {
+        if (!undoAvailable || !canRestore()) return false;
+        const restoredId = restoreLandingDraft(draft, key, canRestore);
+        if (restoredId === null) return false;
+        undoAvailable = false;
+        retirement?.restore(restoredId);
+        return true;
+      }),
+      () => {
+        undoAvailable = false;
+        retirement?.finish();
+      },
+    ),
   };
 }
 
@@ -568,6 +593,7 @@ export function deleteComposerDraftRow(
   const before = readComposerDraftSnapshot(address);
   if (before.draftId !== row.draftId || !draftMirrorWriteIsCurrent(signal))
     return { deleted: false };
+  const releaseFiles = holdDraftFiles(fileHashesFromContent(before.content));
   const removed = deleteListedComposerDraft(
     address,
     before,
@@ -577,37 +603,55 @@ export function deleteComposerDraftRow(
     row.deleteWitness ?? null,
   );
   const finish = (accepted: boolean): DraftRowDeleteOutcome => {
-    if (!accepted || !draftMirrorWriteIsCurrent(signal))
+    if (!accepted || !draftMirrorWriteIsCurrent(signal)) {
+      releaseFiles();
       return { deleted: false };
+    }
     // Another tab may have detached a newer document while Retry waited.
     // Detach alone also leaves a null ID, but keeps the document intact.
     const cleared = readComposerDraftSnapshot(address);
-    const undo =
+    const offer =
       row.foreign ||
       cleared.draftId !== null ||
       cleared.revision !== before.revision + 1 ||
       !sameDraftHostContent(cleared.content, EMPTY_COMPOSER_DRAFT.content) ||
       cleared.browserAnnotations.length > 0
         ? null
-        : untilCleared(signal, (press) =>
-            undoListedComposerDraft(address, cleared, () =>
-              restoreComposerDraft(address, before, {
-                hostId: row.ownerHostId,
-                client,
-                press,
-              }),
+        : undoKeepingFiles(
+            releaseFiles,
+            untilCleared(signal, (press) =>
+              undoListedComposerDraft(address, cleared, () =>
+                restoreComposerDraft(address, before, {
+                  hostId: row.ownerHostId,
+                  client,
+                  press,
+                }),
+              ),
             ),
+            () => undefined,
           );
-    if (row.ownerHostId === null) return { deleted: true, undo };
+    if (offer === null) releaseFiles();
+    const outcome: DraftRowDeleteOutcome =
+      offer === null
+        ? { deleted: true, undo: null }
+        : { deleted: true, ...offer };
+    if (row.ownerHostId === null) return outcome;
     if (hasDraftMirrorSession(row.ownerHostId)) {
       // Serialize the receipt behind this host's in-flight writes.
       void retrySubmittedDraftDelete(row.draftId);
-    } else if (client !== null) {
-      settleComposerDelete(client, row.draftId, row.ownerHostId, signal);
+    } else {
+      const place = draftPlace(row.ownerHostId, client);
+      if (place !== null)
+        settleComposerDelete(place, row.draftId, row.ownerHostId, signal);
     }
-    return { deleted: true, undo };
+    return outcome;
   };
-  return typeof removed === "boolean" ? finish(removed) : removed.then(finish);
+  return typeof removed === "boolean"
+    ? finish(removed)
+    : removed.then(finish, (error: unknown) => {
+        releaseFiles();
+        throw error;
+      });
 }
 
 /**
@@ -636,14 +680,16 @@ function restoreComposerDraft(
   useComposerDraftStore
     .getState()
     .replaceDraft(address, before.content, before.selection);
-  if (ownerHostId === null || client === null) return;
+  if (ownerHostId === null) return;
+  const place = draftPlace(ownerHostId, client);
+  if (place === null) return;
   // A mounted composer's own session already took the restore through
   // `notifyDraftLocalEdit`; a second upsert here would race its flush.
   if (composerBoundHostId(address) !== null) return;
   const after = readComposerDraftSnapshot(address);
   if (after.draftId === null) return;
   publishRestoredDraft(
-    { hostId: ownerHostId, client, press },
+    { hostId: ownerHostId, place, press },
     composerDraftWrite({
       draftId: after.draftId,
       kind: "chat-composer",
@@ -684,14 +730,14 @@ function restoreComposerDraft(
 function publishRestoredDraft(
   owner: {
     readonly hostId: string;
-    readonly client: VersionedHostRequester<HostRpcRegistry>;
+    readonly place: DraftPlace;
     readonly press: WritePress;
   },
   write: DraftWrite,
   apply: (document: DraftDocument, sessionOwner: string | null) => void,
   ownsRestore: () => boolean,
 ): void {
-  const { hostId, client, press } = owner;
+  const { place, press } = owner;
   const accountOwner = currentDraftBlobOwnerId();
   const lifetime = captureDraftMirrorApplyLifetime();
   const sameOwner = (): boolean =>
@@ -713,8 +759,8 @@ function publishRestoredDraft(
     try {
       if (!ready()) return;
       await putDraftBlobsForWrite(
-        hostId,
-        blobClientOnPress(press, client),
+        place.hostId,
+        blobClientOnPress(press, place.client),
         write,
         {
           ownerUserId: accountOwner,
@@ -749,7 +795,7 @@ function publishRestoredDraft(
  * session for that host mounts next to retry.
  */
 function settleComposerDelete(
-  client: VersionedHostRequester<HostRpcRegistry>,
+  place: DraftPlace,
   draftId: string,
   hostId: string,
   signal: AbortSignal,
@@ -766,28 +812,19 @@ function settleComposerDelete(
     if (!sameOwner()) return;
     const receipt = pendingSubmittedDraftDelete(draftId);
     if (receipt?.hostId !== hostId || receipt !== selected) return;
-    const options = {
-      ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-      ...draftMirrorRequestLifetime(signal),
-    };
     const answer = receipt.retract
-      ? client.requestAsVersion("drafts.retract", { draftId }, options)
+      ? place.retract(draftId, signal)
       : dispatchComposerDelete(draftId, hostId, sameOwner, {
           send: async () => {
             try {
-              const response = await client.requestAsVersion(
-                "drafts.delete",
-                { draftId },
-                options,
-              );
+              const response = await place.delete(draftId, signal);
               return response.deleted ? "deleted" : "absent";
             } catch (error: unknown) {
               if (isDraftDeleteAbsent(error)) return "absent";
               throw error;
             }
           },
-          sendChecked: (command) =>
-            sendCheckedDraftDelete(client, command, signal),
+          sendChecked: (command) => place.deleteChecked(command, signal),
         });
     const ownsReceipt = () =>
       sameOwner() && pendingSubmittedDraftDelete(draftId) === receipt;
@@ -850,19 +887,16 @@ export function deleteNewChatDraftRow(
   useNewConversationModalStore.getState().clearDraft(row.epicId, press);
   const cleared =
     useNewConversationModalStore.getState().draftPatchesByEpicId[row.epicId];
-  if (!routed && client !== null && row.ownerHostId !== null) {
+  const place =
+    routed || row.ownerHostId === null
+      ? null
+      : draftPlace(row.ownerHostId, client);
+  if (place !== null) {
     const current = captureDraftMirrorApplyLifetime();
     afterPhoneDraftSave(row.draftId, () => {
       if (!current() || findNewChatByDraftId(row.draftId) !== null) return;
-      void client
-        .requestAsVersion(
-          "drafts.delete",
-          { draftId: row.draftId },
-          {
-            ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(draftMirrorWriteSignal()),
-          },
-        )
+      void place
+        .delete(row.draftId, draftMirrorWriteSignal())
         .catch((error: unknown) => {
           if (isDraftsCapabilityMissing(error)) return;
           appLogger.warn("[drafts] direct new-chat draft delete failed", {
@@ -875,17 +909,21 @@ export function deleteNewChatDraftRow(
   if (content === null) return { deleted: true, undo: null };
   return {
     deleted: true,
-    undo: untilCleared(signal, (press) => {
-      if (
-        useNewConversationModalStore.getState().draftPatchesByEpicId[
-          row.epicId
-        ] !== cleared
-      ) {
-        return false;
-      }
-      restoreNewChatDraft(row, before, content, { client, press });
-      return true;
-    }),
+    ...undoKeepingFiles(
+      holdDraftFiles(fileHashesFromContent(content)),
+      untilCleared(signal, (press) => {
+        if (
+          useNewConversationModalStore.getState().draftPatchesByEpicId[
+            row.epicId
+          ] !== cleared
+        ) {
+          return false;
+        }
+        restoreNewChatDraft(row, before, content, { client, press });
+        return true;
+      }),
+      () => undefined,
+    ),
   };
 }
 
@@ -919,7 +957,9 @@ function restoreNewChatDraft(
   if (patch.selection !== null) store.setSelection(epicId, patch.selection);
   store.setReturnedSandbox(epicId, patch.returnedSandbox ?? null);
   recordNewChatAuthoredEdit(epicId);
-  if (ownerHostId === null || client === null) return;
+  if (ownerHostId === null) return;
+  const place = draftPlace(ownerHostId, client);
+  if (place === null) return;
   if (newChatBoundHostId(epicId) !== null) return;
   const after =
     useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
@@ -927,7 +967,7 @@ function restoreNewChatDraft(
     return;
   }
   publishRestoredDraft(
-    { hostId: ownerHostId, client, press },
+    { hostId: ownerHostId, place, press },
     composerDraftWrite({
       draftId: after.draftId,
       kind: "new-chat",

@@ -12,7 +12,11 @@ import {
   type HostDirectoryEntry,
   type PoolHostDirectoryEntry,
 } from "./host-directory";
-import { isRemoteHostDirectoryEntry } from "./remote-fetcher";
+import {
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+  type RemoteHostSandboxFacts,
+} from "./remote-fetcher";
 import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-stream-version-registry";
 
 /**
@@ -34,14 +38,16 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   agent's chat. The send contract authorizes only a local sender, and
  *   cross-host delivery happens from there; the pool refuses it.
  * - `selected-host` - Input-device RPCs (`speech.*`) go to the effective
- *   computer regardless of the caller's target. Sandboxes and the pool
- *   cannot serve input devices.
+ *   host regardless of the caller's target. The pool cannot serve input
+ *   devices.
  * - `account-wide` - methods a computer could answer:
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
  *   (`epic.getChatTitle`), the notification cloud feed
  *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
  *   `environment.binding.read`, `organization.*`, `autoPolicy.*` and
- *   `chatAutoArchive.*` (the account's auto-archive policy), a
+ *   `chatAutoArchive.*` (the account's auto-archive policy), a dashboard's
+ *   layout in a person's other tasks (`host.factory.dashboard.copyLayout`,
+ *   `.layoutDefault`), which a team's computer may not write, a
  *   configuration's own cloud state (its records, secrets, members, host
  *   list, history, plans and skills: what
  *   its Settings pages read and edit, so they work with no host running it; a
@@ -58,8 +64,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
- *   agent guide (`environment.configuration.guide.*`), so it works with no
- *   computer of the team running. Always the pool in a build with one.
+ *   agent guide (`environment.configuration.guide.*`) and a person's drafts
+ *   for a team's computer (`drafts.*ForHost`), so both work with no computer
+ *   of the team running. Always the pool in a build with one.
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor method `host.status`.
@@ -78,9 +85,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   a reference names (`agent.resolveReference`), and a canvas with its board
  *   edits (`canvas.subscribe`, `epic.editArtboard`).
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
- *   it while it is live, the pool at rest (a team sandbox that is not awake,
- *   or a machine that dropped the chat's records). Which one is the caller's
- *   choice ({@link chatServingHostId}); both are allowed here. The
+ *   it while it runs and has the chat, the pool otherwise. Which one is the
+ *   caller's choice; both are allowed here. The
  *   whole-download pair (`epic.resolveCloudChatHead`,
  *   `epic.readCloudChatPart`) too: the pool serves it for a chat at rest that
  *   its index cannot open. And a chat's image and file reads
@@ -376,8 +382,8 @@ export function decideHostRpcDispatch(
         ? dispatchToTarget(target)
         : { kind: "dispatch", entry: plan.pool };
     case "selected-host":
-      // The selected-host rule exists so that a sandbox or the pool never
-      // serves an input device.
+      // The selected-host rule exists so that the pool never serves an input
+      // device.
       if (selectedHost === null || !servesInputDevices(selectedHost)) {
         return {
           kind: "refuse",
@@ -521,14 +527,15 @@ export function hostRpcServingTierHostId(
 }
 
 /**
- * Whether a host may serve the person's input devices: a machine the person
- * holds. A sandbox is never one, whoever owns it, and neither is the pool.
+ * Whether a host may serve the person's input devices: any host but the
+ * pool.
  */
 export function servesInputDevices(entry: HostDirectoryEntry): boolean {
-  if (entry.kind === "local" || entry.kind === "mock") {
-    return true;
-  }
-  return isRemoteHostDirectoryEntry(entry) && entry.sandbox === null;
+  return (
+    entry.kind === "local" ||
+    entry.kind === "mock" ||
+    isRemoteHostDirectoryEntry(entry)
+  );
 }
 
 /** Whether `entry` is a sandbox a team owns. */
@@ -539,6 +546,19 @@ export function isTeamSandboxHostDirectoryEntry(
     isRemoteHostDirectoryEntry(entry) &&
     entry.sandbox !== null &&
     entry.sandbox.ownerTeamId !== null
+  );
+}
+
+/** Whether `entry` is a sandbox a person owns alone. */
+export function isPersonalSandboxHostDirectoryEntry(
+  entry: HostDirectoryEntry,
+): entry is RemoteHostDirectoryEntry & {
+  readonly sandbox: RemoteHostSandboxFacts;
+} {
+  return (
+    isRemoteHostDirectoryEntry(entry) &&
+    entry.sandbox !== null &&
+    entry.sandbox.ownerTeamId === null
   );
 }
 
@@ -556,68 +576,12 @@ export function isMachineHostDirectoryEntry(
   return isRemoteHostDirectoryEntry(entry) && entry.sandbox === null;
 }
 
-/** One chat, as the readiness witness is asked about it. */
+/** One chat on one host. */
 export interface ChatServingKey {
   /** The host that runs the chat (the tab's host). */
   readonly hostId: string;
   readonly epicId: string;
   readonly chatId: string;
-  /** This tile is holding its published row on the pool while the owner is away. */
-  readonly offlineOwner?: boolean;
-}
-
-/**
- * - `live` - the chat's host is awake and serves it, live turn included.
- * - `at-rest` - the chat's history is published and the pool serves it.
- * - `unknown` - the witness has no answer yet; read as at rest.
- */
-export type ChatServingVerdict = "live" | "at-rest" | "unknown";
-
-/**
- * The per-chat readiness witness that chooses live versus at-rest serving.
- * Published by the readiness work (P8); this module only consumes it. Until a
- * witness is wired the binding passes `null` and every chat stays on its own
- * host.
- */
-export interface ChatServingWitness {
-  verdictFor(chat: ChatServingKey): ChatServingVerdict;
-  /** Fires when any verdict may have changed. Returns the unsubscribe. */
-  subscribe(listener: () => void): () => void;
-}
-
-/**
- * The peer a chat's transcript stream (`chat.subscribe`, `chat.locateRow`) is
- * opened on. A change of answer is a resubscribe to the other peer, as on a
- * reconnect.
- *
- * Only a chat the caller asks the witness about ever moves, and the caller
- * asks about two kinds: a team sandbox's chat, which is at rest while its
- * sandbox is not awake, and a machine's chat the caller has reason to think
- * the machine dropped the records of (cold eviction). A machine's chat moves
- * only on the machine's own eviction fact: the witness answers `live` for it
- * until the machine has reported the chat evicted, and again once the machine
- * has brought it back, which a caller may learn from the machine's own answer
- * before the witness does and pass as `live`. A published machine chat can
- * also move on the selection authority's lease verdict. A personal
- * sandbox's chat is never asked about, so it stays on its own host.
- * Cross-host continuation is a clone, never a move.
- *
- * `verdict` is the witness's answer for `chat`, `null` when the caller does
- * not ask the witness about it (or has none). It is the value and never the
- * witness: a compiled caller memoizes on what it passes, and the witness keeps
- * one identity while its verdicts move, so a caller handed the witness kept
- * its first answer for good.
- */
-export function chatServingHostId(
-  chat: ChatServingKey,
-  verdict: ChatServingVerdict | null,
-  plan: HostRpcTierPlan,
-): string {
-  if (chat.offlineOwner === true && plan.pool !== null) return POOL_HOST_ID;
-  if (verdict === null || plan.pool === null) {
-    return chat.hostId;
-  }
-  return verdict === "live" ? chat.hostId : POOL_HOST_ID;
 }
 
 export const HOST_UNARY_RPC_ROUTES = {
@@ -715,12 +679,18 @@ export const HOST_UNARY_RPC_ROUTES = {
   // published rows whose computer has no live session.
   "drafts.delete": "addressed-peer",
   "drafts.deleteChecked": "target-host",
+  // A person's drafts for a team's computer live in their cloud rows only.
+  "drafts.deleteForHost": "pool-only",
+  // Asked of the computer a message is about to go to, about that computer.
+  "drafts.findFiles": "target-host",
   "drafts.list": "addressed-peer",
+  "drafts.listForHost": "pool-only",
   // A whole draft lives only in its cloud row; callers address the pool.
   "drafts.mutateWhole": "addressed-peer",
   "drafts.putBlob": "addressed-peer",
   "drafts.readBlob": "addressed-peer",
   "drafts.retract": "target-host",
+  "drafts.saveForHost": "pool-only",
   "drafts.upsert": "addressed-peer",
   "editor.openPaths": "target-host",
   // A named host's binding from the account's records: the Settings host
@@ -832,6 +802,15 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.getTaskContexts": "addressed-peer",
   "epic.getWorkspaceContext": "target-host",
   "epic.grantAccess": "addressed-peer",
+  // The artifact index questions and the checked delete follow the computer
+  // serving the task's index lane (`epic.index.subscribe`), which answers them
+  // from the same index and honours the subtree tokens it minted.
+  "epic.index.canExportSelection": "addressed-peer",
+  "epic.index.deleteSubtree": "addressed-peer",
+  "epic.index.firstOpenable": "addressed-peer",
+  "epic.index.resolvePaths": "addressed-peer",
+  "epic.index.searchTitles": "addressed-peer",
+  "epic.index.summarizeSubtrees": "addressed-peer",
   // On the chat's own host: the pool holds the copy, never the records.
   "epic.hydrateChat": "target-host",
   // Kept files are on the computer that kept them.
@@ -919,8 +898,13 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.communicationGraph.readPairPage": "addressed-peer",
   "host.doctor": "target-host",
   "host.effectiveSettings.read": "target-host",
+  "host.factory.dashboard.copyLayout": "account-wide",
+  "host.factory.dashboard.edit": "target-host",
   "host.factory.dashboard.get": "target-host",
+  "host.factory.dashboard.layoutDefault": "account-wide",
+  "host.factory.dashboard.request": "target-host",
   "host.factory.dashboard.reset": "target-host",
+  "host.factory.dashboard.undo": "target-host",
   "host.factory.metrics": "target-host",
   "host.factory.metrics.custom": "target-host",
   "host.factory.metrics.publish": "target-host",
@@ -968,6 +952,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.usage.sandboxResources": "addressed-peer",
   "host.usage.sandboxSummary": "addressed-peer",
   "host.usage.summary": "addressed-peer",
+  "host.work.agents": "target-host",
   "host.work.items.attention": "target-host",
   "host.work.items.list": "target-host",
   "host.work.items.read": "target-host",
@@ -1141,6 +1126,8 @@ export const HOST_STREAM_RPC_ROUTES = {
   "drafts.subscribe": "target-host",
   "epic.communicationGraph.subscribe": "target-host",
   "epic.create.subscribe": "target-host",
+  "epic.index.exportSelection": "addressed-peer",
+  "epic.index.subscribe": "addressed-peer",
   "epic.state.subscribe": "addressed-peer",
   "epic.status.subscribe": "addressed-peer",
   "epic.subscribe": "target-host",
@@ -1168,6 +1155,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "nativeCapture.open": "target-host",
   "notifications.subscribe": "target-host",
   "organization.subscribe": "account-wide",
+  "pageEgress.openForSession": "target-host",
   "pr.subscribeDetail": "target-host",
   "pr.subscribeListForEpic": "target-host",
   "providers.changed": "target-host",

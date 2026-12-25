@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -92,7 +93,7 @@ describe("Remove N offline sandboxes", () => {
       [failed, stopped, changed, automation].map(offered),
       () => undefined,
     );
-    const names = screen.getByTestId("sandbox-destroy-all-idle-targets");
+    const names = screen.getByTestId("sandbox-remove-offline-targets");
     expect(names.textContent).toContain("failed-box");
     expect(names.textContent).toContain("stopped-box");
     expect(names.textContent).toContain("suspended-box");
@@ -201,7 +202,7 @@ describe("Remove N offline sandboxes", () => {
       () => undefined,
     );
     const lines = [
-      ...screen.getByTestId("sandbox-destroy-all-idle-targets").children,
+      ...screen.getByTestId("sandbox-remove-offline-targets").children,
     ].map((line) => line.textContent);
     expect(lines).toEqual(["Venuea1b2", "Venuec3d4"]);
   });
@@ -225,18 +226,7 @@ describe("Remove N offline sandboxes", () => {
     expect(destroySandbox).not.toHaveBeenCalled();
   });
 
-  it("closes an unsubmitted offer when the configuration role is revoked", () => {
-    const stopped = row("stopped-box", "stopped", "agent");
-    const onOpenChange = vi.fn();
-    const demote = renderDialog([offered(stopped)], onOpenChange);
-    demote();
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(screen.getByTestId("confirm-action").hasAttribute("disabled")).toBe(
-      true,
-    );
-  });
-
-  it("keeps a pending removal and its result after demotion, then blocks Retry", async () => {
+  it("lets a member who lost their configuration role still Retry a failed removal", async () => {
     const stopped = row("stopped-box", "stopped", "agent");
     vi.spyOn(AuthService.prototype, "listSandboxes").mockResolvedValue({
       kind: "ok",
@@ -267,8 +257,8 @@ describe("Remove N offline sandboxes", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
     const retry = screen.getByTestId("confirm-action");
     expect(retry.textContent).toContain("Retry");
-    expect(retry.hasAttribute("disabled")).toBe(true);
+    expect(retry.hasAttribute("disabled")).toBe(false);
     fireEvent.click(retry);
-    expect(destroySandbox).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(destroySandbox).toHaveBeenCalledTimes(2));
   });
 });
