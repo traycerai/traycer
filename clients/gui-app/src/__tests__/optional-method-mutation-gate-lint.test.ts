@@ -133,6 +133,10 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
     "reachable from two reads with no control to hide: a post-write consistency read inside the already-gated useEpicArchiveChatMutation (use-epic-chat-mutations.ts), and useEpicDiscardCreatedIfEmpty's emptiness read, where an E_HOST_UNSUPPORTED rejects as a failed read that keeps the Task (use-epic-batch-delete-mutation.ts)",
   "chat.continueHere":
     "target-choice gate plus call-and-catch: useChatMoveDestinations offers no host known to lack the method (use-chat-move-destinations.ts), and onError turns E_HOST_UNSUPPORTED into the dialog's refusal, which offers Clone (use-chat-continue-here.ts)",
+  "epic.getTaskContexts":
+    "call-and-offer: Tracy's row asks for the task only with no computer serving, and a failed lookup opens nothing and offers to connect one (use-tracy-entry.ts)",
+  "epic.openAssistant":
+    "call-and-toast: Tracy's row is the only way to the person's assistant, so it stays, and onError says it did not open (use-epic-open-assistant-mutation.ts)",
   "epic.recordViewed":
     "doc comment: the local-home arm exists on every host this client negotiates with, unlike epic.setPinned's cloud arm (use-epic-record-viewed-mutation.ts)",
   "epic.reorderPinned":

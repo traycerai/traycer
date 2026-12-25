@@ -3,6 +3,7 @@ import type { StripItem } from "@/stores/tabs/layout";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
+import { stripDropLine, type StripDropLine } from "./strip-drop-line";
 
 /** One strip item as every presentation walks it, independent of layout. */
 export interface StripRow {
@@ -16,20 +17,45 @@ export interface StripRow {
 /**
  * Walks the strip's items once, pairing each with the member offset the
  * Alt-digit badges count from. `headerItemIds` and `layoutItems` are
- * index-aligned.
+ * index-aligned. The `leftOut` items have a fixed row of their own: they get
+ * no row here and no digit before the tabs, and the rest keep their strip index.
  */
 export function stripRowsOf(
   headerItemIds: ReadonlyArray<string>,
   layoutItems: ReadonlyArray<StripItem>,
+  leftOut: ReadonlySet<string>,
 ): ReadonlyArray<StripRow> {
   const rows: Array<StripRow> = [];
   let memberOffset = 0;
   headerItemIds.forEach((itemId, stripIndex) => {
+    if (leftOut.has(itemId)) return;
     const layoutItem = layoutItems.at(stripIndex);
     rows.push({ itemId, stripIndex, memberOffset });
     memberOffset += layoutItem === undefined ? 0 : tabMemberCount(layoutItem);
   });
   return rows;
+}
+
+/**
+ * Where the line of a drop at `dropIndex` is drawn, by drawn row. A strip tab's
+ * reorder counts the rows drawn; a tile dropped on the strip lands by strip
+ * index, which counts the items left out as well.
+ */
+export function stripRowsDropLine(
+  rows: ReadonlyArray<StripRow>,
+  dropIndex: number | null,
+  dragSourceItemId: string | null,
+): StripDropLine | null {
+  const sourceIndex = rows.findIndex((row) => row.itemId === dragSourceItemId);
+  const drawnIndex =
+    dropIndex === null || dragSourceItemId !== null
+      ? dropIndex
+      : rows.filter((row) => row.stripIndex < dropIndex).length;
+  return stripDropLine(
+    rows.length,
+    drawnIndex,
+    sourceIndex < 0 ? null : sourceIndex,
+  );
 }
 
 function tabMemberCount(item: StripItem): number {

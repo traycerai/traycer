@@ -300,6 +300,8 @@ function artifactUnavailable(
 
 export interface SandboxFrameProps {
   readonly onHtmlZoom?: (scale: number) => void;
+  /** The title of the served plain-html page on show, empty without one. */
+  readonly onHtmlTitle?: (title: string) => void;
   /** Where the reader is on a served plain-html page, after each scroll. */
   readonly onHtmlScroll?: (scroll: SandboxHtmlScroll) => void;
   readonly onCanvasZoom?: (gesture: CanvasZoomGesture) => void;
@@ -963,6 +965,9 @@ function SandboxFrameInstance(props: {
   const onHtmlZoom = useEffectEvent((scale: number) =>
     outward()?.onHtmlZoom?.(scale),
   );
+  const onHtmlTitle = useEffectEvent((title: string) =>
+    outward()?.onHtmlTitle?.(title),
+  );
   const onHtmlScroll = useEffectEvent((scroll: SandboxHtmlScroll) =>
     outward()?.onHtmlScroll?.(scroll),
   );
@@ -1133,6 +1138,7 @@ function SandboxFrameInstance(props: {
       post: (message) => postToFrame(iframe, message),
       events: {
         onHtmlZoom,
+        onHtmlTitle,
         onHtmlScroll,
         onCanvasZoom,
         onCanvasPan,

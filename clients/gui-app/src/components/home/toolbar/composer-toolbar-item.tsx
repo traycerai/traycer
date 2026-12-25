@@ -1,12 +1,14 @@
 import type { ReactNode } from "react";
+import {
+  ComposerAccess,
+  ComposerAccessLive,
+} from "@/components/home/toolbar/composer-access";
 import { ComposerAttachImageButton } from "@/components/home/toolbar/composer-attach-image-button";
 import { ComposerMicSlot } from "@/components/home/toolbar/composer-mic-button";
 import { ComposerModelPicker } from "@/components/home/toolbar/composer-model-picker";
 import { ToolbarLoadingButton } from "@/components/home/toolbar/toolbar-buttons";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
-import { PermissionsPicker } from "@/components/home/pickers/permissions-picker";
 import type { PermissionMode } from "@/components/home/data/landing-options";
-import type { AutoJudgeBilling } from "@/lib/auto-mode/auto-judge-billing";
 import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-availability";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
@@ -30,7 +32,6 @@ export interface ComposerToolbarItemsProps {
   readonly catalogSupportedModes: ReadonlyArray<PermissionMode> | null;
   readonly hostKnowsAutoMode: boolean | null;
   readonly turnActive: boolean;
-  readonly judgeBilling: AutoJudgeBilling | null;
   readonly onOpenPermissionSettings: (() => void) | null;
   readonly settingsLocked: boolean;
   readonly settingsPending: boolean;
@@ -66,23 +67,10 @@ export function renderToolbarItem(
         />
       );
     case "access":
-      if (props.settingsPending)
-        return <ToolbarLoadingButton label="Permissions" />;
-      return (
-        <PermissionsPicker
-          value={props.permission}
-          disabled={props.settingsLocked}
-          onChange={props.onPermissionChange}
-          supportedPermissionModes={props.supportedPermissionModes}
-          harnessLabel={props.harnessLabel}
-          catalogSupportedModes={props.catalogSupportedModes}
-          hostKnowsAutoMode={props.hostKnowsAutoMode}
-          turnActive={props.turnActive}
-          judgeBilling={props.judgeBilling}
-          closeFocus="composer"
-          onOpenPermissionSettings={props.onOpenPermissionSettings}
-          interactive
-        />
+      return props.presentation ? (
+        <ComposerAccess {...props} judgeBilling={null} />
+      ) : (
+        <ComposerAccessLive {...props} />
       );
     case "model":
       return props.settingsPending ? (

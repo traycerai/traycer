@@ -86,6 +86,7 @@ import {
   type TreeDeleteDisclosure,
 } from "@/lib/epic-tree-cascade";
 import { useEpicNodeArchived, useEpicNodeHostId } from "@/lib/epic-selectors";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -181,7 +182,10 @@ export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
     staleTime: undefined,
   });
   const teamOnly = taskSharesOnlyWithTeam(collaboratorsQuery.data);
-  const visibilitySupport = teamOnly ? "hidden" : hostVisibilitySupport;
+  // The assistant task is never shared, so its chats have no one to share with.
+  const assistantTask = useIsAssistantTask(epicId);
+  const visibilitySupport =
+    teamOnly || assistantTask ? "hidden" : hostVisibilitySupport;
   const hierarchyHost = useChatPrivacyHierarchyHost(sessionHostClient);
   const hasCollaborators =
     !teamOnly && taskHasCollaborators(collaboratorsQuery.data);

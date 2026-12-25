@@ -272,6 +272,9 @@ export function FrameCommentPins(props: {
               )}
               className={cn(
                 "canvas-nopan touch-auto pointer-events-auto absolute flex size-6 -translate-x-full items-center justify-center rounded-full border border-primary bg-primary text-xs font-medium text-primary-foreground shadow-sm",
+                // Easier to hit with a finger than it looks, and no taller than
+                // the gap to a pin stacked under it.
+                "pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-1",
                 // Above its neighbours, so its ring is not cut off by a pin
                 // stacked on the same spot.
                 (flash?.threadId === pin.threadId ||

@@ -8,6 +8,7 @@ import {
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { FaultyLandingSendsFs } from "./landing-sends-test-main";
 import { UndeliveredSendsTestMain } from "./undelivered-sends-test-main";
 import {
@@ -159,6 +160,31 @@ async function endedStart(input: {
     openings,
     notices,
     end: () => returnPendingSandboxSend(sendId),
+    // As this window sees it: main puts the draft back for the other one, and
+    // the held send is gone.
+    anotherWindowGivesBack: () => {
+      const answer = ledger.openWindow("other-window").landingSends.call({
+        kind: "prepare-sandbox-draft-return",
+        sandboxSendId: sendId,
+        accountId: target.accountId,
+        address: {
+          kind: "new-chat",
+          key: stampDraftKey(target.accountId, address.epicId),
+        },
+      });
+      expect(answer).toMatchObject({ returned: "slot" });
+      usePendingSandboxSendStore.getState().remove(sendId);
+    },
+    // Below what the box shows, as typing there does.
+    typeInNewBot: (text: string) => {
+      const shown =
+        newBot.getState().draftPatchesByEpicId[address.epicId]?.content;
+      newBot.getState().setContent(address.epicId, {
+        type: "doc",
+        content: [...(shown?.content ?? []), ...composerDoc(text).content],
+      });
+      modal.recordNewChatAuthoredEdit(address.epicId);
+    },
     startPageContents: () =>
       landing.useLandingDraftStore
         .getState()
@@ -222,7 +248,55 @@ it("leaves another draft in the New bot box alone and keeps the message and the 
   expect(o.startPageContents()).toEqual([messageThen(TYPED)]);
 });
 
-it("keeps the typed text in a Start-page draft of its own when the message arrives after the wait is over, and neither replaces the other", async () => {
+it("has the message and the typed text in the New bot box before main's copy of the draft arrives, and once each after it does", async () => {
+  const o = await endedStart({
+    typed: TYPED,
+    pressed: true,
+    otherDraft: false,
+  });
+  o.notices.hold();
+  o.end();
+  await o.ended;
+  await o.main.flush();
+
+  expect(o.notices.count()).toBeGreaterThan(0);
+  expect(o.newBotContent()).toEqual(messageThen(TYPED));
+  expect(o.startPageContents()).toEqual([]);
+
+  o.notices.release();
+  const saved = await o.saved();
+
+  expect(o.newBotContent()).toEqual(messageThen(TYPED));
+  expect(saved.split("fix the login bug")).toHaveLength(2);
+  expect(saved.split(TYPED)).toHaveLength(2);
+});
+
+it("keeps what is typed into the New bot box before main's copy of the draft arrives", async () => {
+  const more = "And more.";
+  const o = await endedStart({
+    typed: TYPED,
+    pressed: true,
+    otherDraft: false,
+  });
+  o.notices.hold();
+  o.end();
+  await o.ended;
+  await o.main.flush();
+  expect(o.notices.count()).toBeGreaterThan(0);
+
+  o.typeInNewBot(more);
+  o.notices.release();
+  const saved = await o.saved();
+
+  expect(o.newBotContent()).toEqual({
+    type: "doc",
+    content: [...messageThen(TYPED).content, ...composerDoc(more).content],
+  });
+  expect(saved.split("fix the login bug")).toHaveLength(2);
+  expect(saved.split(more)).toHaveLength(2);
+});
+
+it("keeps the typed text in a Start-page draft of its own when a message another window gave back arrives after the wait, and neither replaces the other", async () => {
   const o = await endedStart({
     typed: TYPED,
     pressed: true,
@@ -233,7 +307,7 @@ it("keeps the typed text in a Start-page draft of its own when the message arriv
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   cleanup.push(() => vi.useRealTimers());
   o.notices.hold();
-  o.end();
+  o.anotherWindowGivesBack();
   await o.main.flush();
   expect(o.notices.count()).toBeGreaterThan(0);
 
@@ -245,13 +319,13 @@ it("keeps the typed text in a Start-page draft of its own when the message arriv
   o.notices.release();
   const saved = await o.saved();
 
-  expect(o.newBotContent()).toEqual(messageThen(null));
+  expect(o.newBotContent()).toEqual(MESSAGE_CONTENT);
   expect(saved).toContain("fix the login bug");
   expect(saved).not.toContain(TYPED);
   expect(o.startPageContents()).toEqual([composerDoc(TYPED)]);
 });
 
-it("puts what was typed during the wait below the message", async () => {
+it("puts what was typed during the wait for another window's give-back below the message", async () => {
   const longer = `${TYPED} And more.`;
   const o = await endedStart({
     typed: TYPED,
@@ -259,7 +333,7 @@ it("puts what was typed during the wait below the message", async () => {
     otherDraft: false,
   });
   o.notices.hold();
-  o.end();
+  o.anotherWindowGivesBack();
   await o.main.flush();
   expect(o.notices.count()).toBeGreaterThan(0);
 

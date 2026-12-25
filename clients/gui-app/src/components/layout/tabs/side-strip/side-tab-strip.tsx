@@ -18,6 +18,8 @@ import {
 } from "@/components/ui/hover-card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
+import { useMobileDrawerTaskPainted } from "@/components/layout/shell/mobile-drawer-history-state";
+import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-history";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
@@ -35,6 +37,7 @@ import {
 } from "./fixed-system-items";
 import {
   useMobileStripForm,
+  type MobileStripForm,
   useSetMobileSidebarDocked,
   useSideStripCollapseOffered,
   useSideStripDrawnCollapsed,
@@ -94,9 +97,12 @@ export function SideTabStrip(props: {
   const hydrated = useWindowsBridgeHydrated();
   const persistedStripCount = useTabsStore((state) => state.stripOrder.length);
   const mobileForm = useMobileStripForm();
-  // The desktop list's rail and sections leave out the fixed Settings and
-  // History rows' items; the phone's open-tab rows keep every tab.
-  const fixedSystemItems = useFixedSystemItemIds(mobileForm === null);
+  // The desktop list's rail and sections leave out the items drawn as fixed
+  // rows; the phone shell draws no such rows.
+  const fixedSystemItems = useFixedSystemItemIds(
+    mobileForm === null,
+    controller.tracyItemIds,
+  );
   const collapsed = useSideStripDrawnCollapsed();
   const storedWidthPx = useSideTabStripStore((state) => state.widthPx);
   const widthPx =
@@ -136,7 +142,7 @@ export function SideTabStrip(props: {
       <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
         <nav
           ref={bindStrip}
-          aria-label={mobileForm === null ? "Tasks" : "Tabs"}
+          aria-label="Tasks"
           data-testid="side-tab-strip"
           data-edge={edge}
           data-collapsed={collapsed}
@@ -177,28 +183,19 @@ export function SideTabStrip(props: {
                 homeTabDrawn={controller.homeTabDrawn}
                 homeIsActive={controller.homeIsActive}
                 onHomeTab={controller.onHomeTab}
+                tracy={controller.tracy}
                 onNewTab={controller.onNewTab}
                 tabs={controller.tabs}
                 onCloseTab={controller.onClose}
                 onToggleCollapsed={hideSidebar ?? onToggleCollapsed}
-                taskCount={controller.tabs.length}
-                openTabRows={mobileForm !== null}
+                taskHistory={mobileForm !== null}
               />
             </TooltipProvider>
             <TabStripIndicatorScope indicators={controller.indicators}>
               <FixedSystemItemsContext value={fixedSystemItems}>
                 <StripSectionsScope controller={controller}>
                   {mobileForm !== null && hydrated ? (
-                    // The phone shell switches and starts tasks from its rows,
-                    // so it keeps the open tabs. Its rows
-                    // read their tasks' failures as the desktop list's do.
-                    <StripChatIndicatorScope tabs={controller.tabs}>
-                      <SideStripRowList
-                        controller={controller}
-                        edge={edge}
-                        variant={variant}
-                      />
-                    </StripChatIndicatorScope>
+                    <StripTaskHistory form={mobileForm} />
                   ) : (
                     <TaskListBody
                       controller={controller}
@@ -262,6 +259,32 @@ function useHideMobileSidebar(): (() => void) | null {
 }
 
 /**
+ * The phone shell's rows: the task history in place of the open tabs. Its
+ * query waits for the first task to paint, unless the sidebar is on screen
+ * before that, and once mounted the list stays.
+ */
+function StripTaskHistory(props: {
+  readonly form: MobileStripForm;
+}): ReactNode {
+  const over = useMobileNavStore((state) => state.open);
+  const setOver = useMobileNavStore((state) => state.setOpen);
+  const painted = useMobileDrawerTaskPainted();
+  const shown = props.form === "expanded" || over;
+  const [mounted, setMounted] = useState(shown || painted);
+  if ((shown || painted) && !mounted) setMounted(true);
+  if (!mounted) return null;
+  return (
+    <SidebarTaskHistory
+      onNavigate={() => {
+        setOver(false);
+      }}
+      shown={shown}
+      surface="strip"
+    />
+  );
+}
+
+/**
  * The open tabs, once the windows bridge has hydrated: the task list, or on
  * the rail, which has no room for its titles, the tabs' tiles.
  */
@@ -293,9 +316,13 @@ function TaskListBody(props: {
 
 /**
  * The ids of the strip items the desktop list draws as fixed rows
- * (`FixedSystemItemsContext`); none when `desktop` is false.
+ * (`FixedSystemItemsContext`), Tracy's among them; none when `desktop` is
+ * false.
  */
-function useFixedSystemItemIds(desktop: boolean): ReadonlySet<string> {
+function useFixedSystemItemIds(
+  desktop: boolean,
+  tracyItemIds: ReadonlySet<string>,
+): ReadonlySet<string> {
   const fixedSettings = useTabsStore((state) =>
     fixedSystemTabItemId(state, "settings"),
   );
@@ -303,12 +330,13 @@ function useFixedSystemItemIds(desktop: boolean): ReadonlySet<string> {
     fixedSystemTabItemId(state, "history"),
   );
   return useMemo(() => {
-    if (!desktop || (fixedSettings === null && fixedHistory === null))
-      return NO_FIXED_SYSTEM_ITEMS;
-    return new Set(
-      [fixedSettings, fixedHistory].filter((id): id is string => id !== null),
-    );
-  }, [desktop, fixedHistory, fixedSettings]);
+    if (!desktop) return NO_FIXED_SYSTEM_ITEMS;
+    if (fixedSettings === null && fixedHistory === null) return tracyItemIds;
+    return new Set([
+      ...tracyItemIds,
+      ...[fixedSettings, fixedHistory].filter((id) => id !== null),
+    ]);
+  }, [desktop, fixedHistory, fixedSettings, tracyItemIds]);
 }
 
 /**

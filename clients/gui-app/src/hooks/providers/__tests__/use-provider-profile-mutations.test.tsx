@@ -51,7 +51,7 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 }));
 
 vi.mock("@/hooks/environment/use-settings-save", () => ({
-  useSettingsSave: () => vi.fn(),
+  useKeptSettingsSave: () => vi.fn(),
   useSettingsItemExists: () => vi.fn(),
 }));
 
