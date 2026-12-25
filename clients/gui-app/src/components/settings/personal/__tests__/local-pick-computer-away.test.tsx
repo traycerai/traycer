@@ -661,26 +661,29 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
     },
   );
 
-  it("Secrets on a computer online and below the minimum version asks to update it, and offers no move", async () => {
-    world.minimumHostVersion = "1.4.0";
-    world.awayAppVersion = "1.3.0";
-    recordRegionManifests();
-    localPick();
-    setHostLists({ awayConnectivity: "connectable", leases: [] });
-    const harness = mountWindowHost({
-      "environment.status": () => NOT_MOVED_STATUS,
-    });
-    nameAwayHostInHarnessDirectory();
-    render(settingsPage(harness, "secrets"));
+  it.each(MOVE_PAGES)(
+    "$name on a computer online and below the minimum version asks to update it, and offers no move",
+    async (page) => {
+      world.minimumHostVersion = "1.4.0";
+      world.awayAppVersion = "1.3.0";
+      recordRegionManifests();
+      localPick();
+      setHostLists({ awayConnectivity: "connectable", leases: [] });
+      const harness = mountWindowHost({
+        "environment.status": () => NOT_MOVED_STATUS,
+      });
+      nameAwayHostInHarnessDirectory();
+      render(settingsPage(harness, page.section));
 
-    const notice = await screen.findByTestId("host-scope-update-needed");
-    expect(
-      within(notice).getByRole("button", { name: "Update now" }),
-    ).not.toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Move to Personal" }),
-    ).toBeNull();
-  });
+      const notice = await screen.findByTestId("host-scope-update-needed");
+      expect(
+        within(notice).getByRole("button", { name: "Update now" }),
+      ).not.toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Move to Personal" }),
+      ).toBeNull();
+    },
+  );
 
   it("Secrets on a computer whose move stopped after its secrets moved shows the stopped move, and Personal shows the secrets", async () => {
     world.activeHostId = WINDOW_HOST_ID;
@@ -727,48 +730,49 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
   });
 
   // Every corner raises the floor to 1.4.0. A listed-offline computer is away
-  // whatever its version, unless a lease shows it serving; an online one
-  // below the floor is not away, so it gets the Move offer and its status
-  // read, as it does on main.
+  // whatever its version, unless a lease shows it serving; a reachable one
+  // below the floor is not away and is asked to update instead of seeing the
+  // Move offer.
   it.each([
     {
       name: "listed offline and current",
       connectivity: "offline" as const,
       version: "1.4.2",
       servingLease: false,
-      away: true,
+      shown: "away" as const,
     },
     {
       name: "listed offline and below the minimum version",
       connectivity: "offline" as const,
       version: "1.3.0",
       servingLease: false,
-      away: true,
+      shown: "away" as const,
     },
     {
       name: "listed offline on a stale row and below the minimum version, with a serving lease",
       connectivity: "offline" as const,
       version: "1.3.0",
       servingLease: true,
-      away: false,
+      shown: "update" as const,
     },
     {
       name: "online and below the minimum version",
       connectivity: "connectable" as const,
       version: "1.3.0",
       servingLease: false,
-      away: false,
+      shown: "update" as const,
     },
     {
       name: "online and current",
       connectivity: "connectable" as const,
       version: "1.4.2",
       servingLease: false,
-      away: false,
+      shown: "offer" as const,
     },
   ])(
     "Sandboxes on a computer $name",
-    async ({ connectivity, version, servingLease, away }) => {
+    async ({ connectivity, version, servingLease, shown }) => {
+      const away = shown === "away";
       world.minimumHostVersion = "1.4.0";
       world.awayAppVersion = version;
       recordRegionManifests();
@@ -798,7 +802,7 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
           await vi.advanceTimersByTimeAsync(0);
         });
 
-        if (away) {
+        if (shown === "away") {
           // Its detail line names the registry row's state, which this
           // computer's version changes, so only the title is held.
           expect(
@@ -808,9 +812,22 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
           ).not.toBeNull();
           expect(screen.queryByTestId("local-move-page-move")).toBeNull();
           expect(screen.queryByTestId("local-move-page")).toBeNull();
+          expect(screen.queryByTestId("host-scope-update-needed")).toBeNull();
+        } else if (shown === "update") {
+          expect(
+            within(screen.getByTestId("host-scope-update-needed")).getByRole(
+              "button",
+              { name: "Update now" },
+            ),
+          ).not.toBeNull();
+          expect(
+            screen.queryByRole("button", { name: "Move to Personal" }),
+          ).toBeNull();
+          expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
         } else {
           expect(screen.getByTestId("local-move-page-move")).not.toBeNull();
           expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
+          expect(screen.queryByTestId("host-scope-update-needed")).toBeNull();
         }
         // Past the steady poll lane: a status read still enabled would have fired.
         await act(async () => {
