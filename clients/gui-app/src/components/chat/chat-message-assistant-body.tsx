@@ -24,7 +24,10 @@ import {
 } from "./segments/request-shell";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
-import { isWorkerSkillSegment } from "./segments/worker-skills";
+import {
+  isWorkerSkillSegment,
+  workerSkillChanges,
+} from "./segments/worker-skills";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { useScrollToChatBlock } from "@/components/chat/chat-scroll-to-block";
@@ -148,7 +151,6 @@ import { ProviderNoticeSegment } from "./segments/provider-notice-segment";
 import { ReasoningSegment } from "./segments/reasoning-segment";
 import { SandboxGroupSegment } from "./segments/sandbox-group-segment";
 import { SkillsLine } from "./segments/skills-line";
-import { workerSkillsRun } from "./segments/worker-skills";
 import { SubagentSegment } from "./segments/subagent-segment";
 import { TextSegment } from "./segments/text-segment";
 import { TodoSegment } from "./segments/todo-segment";
@@ -560,7 +562,7 @@ export function AssistantMessageBody({
             return (
               <SkillsLine
                 key={key}
-                run={workerSkillsRun(item.segments)}
+                changes={workerSkillChanges(item.segments)}
                 findUnitId={chatFindSegmentUnitId(item.id)}
               />
             );

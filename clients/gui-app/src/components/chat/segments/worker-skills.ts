@@ -5,7 +5,11 @@ import type {
   SkillChangeWorker,
   ToolSegment,
 } from "@/stores/composer/chat-store";
-import type { AgentSkillChange } from "./skill-change-standing";
+import type {
+  AgentSkillChange,
+  SkillChangeStanding,
+  SkillWorker,
+} from "./skill-change-standing";
 
 /** A skill change one of the chat's workers made. */
 export type WorkerSkillSegment = ToolSegment & {
@@ -23,54 +27,51 @@ export function isWorkerSkillSegment(
   );
 }
 
-/** The change `stamp` of `segment`, the bot's own or a worker's. */
+/** The change `stamp` of `segment`, by `by` where the line says who made it. */
 export function agentSkillChange(
   segment: ToolSegment,
   stamp: ToolCallSkillChange,
+  by: SkillWorker | null,
 ): AgentSkillChange {
   return {
     ...stamp,
     settles:
       segment.skillChangeSettles ?? isSkillSettlingToolName(segment.toolName),
+    by,
   };
 }
 
-/** The changes a skills line stands for. */
-export interface SkillsRun {
-  /** In order, and all made in one environment. */
-  readonly changes: readonly AgentSkillChange[];
-  /** The same changes as workers made them, where the line says who did; else `null`. */
-  readonly byWorkers: readonly WorkerSkillSegment[] | null;
-}
+/** Each worker's change, one object for as long as its segment is held. */
+const changes = new WeakMap<WorkerSkillSegment, AgentSkillChange>();
 
-/** The line of neighbouring changes by workers, which says who made them. */
-export function workerSkillsRun(
+/** The changes a row of workers draws, which says who made them. */
+export function workerSkillChanges(
   segments: readonly WorkerSkillSegment[],
-): SkillsRun {
-  return {
-    changes: segments.map((segment) =>
-      agentSkillChange(segment, segment.skillChange),
-    ),
-    byWorkers: segments,
-  };
+): readonly AgentSkillChange[] {
+  return segments.map((segment) => {
+    const held = changes.get(segment);
+    if (held !== undefined) return held;
+    const change = agentSkillChange(segment, segment.skillChange, {
+      worker: segment.skillChangeBy,
+      changedAt: segment.startedAt,
+    });
+    changes.set(segment, change);
+    return change;
+  });
 }
 
-/** One of the workers behind some changes, and when it made its latest. */
-export interface SkillWorker {
-  readonly worker: SkillChangeWorker;
-  readonly changedAt: number;
-}
-
-/** The workers behind `changes`, each once, in the order they first made one. */
-export function skillWorkersOf(
-  changes: readonly WorkerSkillSegment[],
+/**
+ * The workers behind `made`, each once, in the order they first made a change,
+ * with their latest. None for the bot's own changes.
+ */
+export function workersBehind(
+  made: readonly SkillChangeStanding[],
 ): readonly SkillWorker[] {
   // A Map keeps the place a worker was first put in.
   const workers = new Map(
-    changes.map(({ skillChangeBy, startedAt }) => [
-      skillChangeBy.chatId,
-      { worker: skillChangeBy, changedAt: startedAt },
-    ]),
+    made.flatMap(({ change: { by } }) =>
+      by === null ? [] : [[by.worker.chatId, by] as const],
+    ),
   );
   return [...workers.values()];
 }

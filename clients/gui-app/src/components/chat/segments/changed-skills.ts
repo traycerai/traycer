@@ -3,6 +3,7 @@ import type {
   SkillChangeOutcome,
   SkillChangeStanding,
 } from "./skill-change-standing";
+import { skillWorkersPhrase, workersBehind } from "./worker-skills";
 
 /**
  * What a run did to a skill: what the changes that took effect left it as, or,
@@ -16,7 +17,7 @@ export interface ChangedSkill {
   readonly name: string;
   /** `null` when its changes only waited. */
   readonly done: SkillDone | null;
-  /** How many of its changes updated it, not counting an accept. */
+  /** How many of its changes updated it. */
   readonly updates: number;
   /** Where its latest change stands, or the one that waits when there is one. */
   readonly outcome: SkillChangeOutcome;
@@ -26,33 +27,38 @@ export interface ChangedSkill {
   readonly reviewable: boolean;
 }
 
-/** The skills of a run, each once, the one it changed last first. */
-export function changedSkills(
-  standings: readonly SkillChangeStanding[],
-): readonly ChangedSkill[] {
-  const counted = standings.filter(
-    (standing, index) =>
-      !standing.onlyDecides ||
-      !holdsProposal(standings.slice(0, index), standing.change.skillId),
+/**
+ * What a line counts of a run, for what was done, who did it and when alike:
+ * a decision on a change the run holds is no change of its own, since that one
+ * says what became of it.
+ */
+export function madeChanges(
+  run: readonly SkillChangeStanding[],
+): readonly SkillChangeStanding[] {
+  return run.filter(
+    ({ onlyDecides, accepts, change: { skillId } }, index) =>
+      !onlyDecides ||
+      !run.slice(0, index).some(
+        // One that was live here at once can still have waited for others.
+        ({ change }) =>
+          change.skillId === skillId &&
+          (change.waiting || change.version === accepts),
+      ),
   );
+}
+
+/** The skills of {@link madeChanges}, each once, the one changed last first. */
+export function changedSkills(
+  made: readonly SkillChangeStanding[],
+): readonly ChangedSkill[] {
   const skillIds = new Set(
-    counted.toReversed().map(({ change }) => change.skillId),
+    made.toReversed().map(({ change }) => change.skillId),
   );
   return [...skillIds].map((skillId) =>
     changedSkill(
       skillId,
-      counted.filter(({ change }) => change.skillId === skillId),
+      made.filter(({ change }) => change.skillId === skillId),
     ),
-  );
-}
-
-/** Whether one of `standings` is a change of the skill that waited, and so says what was decided on it. */
-function holdsProposal(
-  standings: readonly SkillChangeStanding[],
-  skillId: string,
-): boolean {
-  return standings.some(
-    ({ change }) => change.waiting && change.skillId === skillId,
   );
 }
 
@@ -70,10 +76,7 @@ function changedSkill(
     updates: ofSkill.filter(
       (standing) =>
         standing.outcome === "applied" &&
-        standing.change.operation === "update" &&
-        // It made nothing new, and the change it accepted may be counted too:
-        // one can be live here while it waits for other environments.
-        !standing.onlyDecides,
+        standing.change.operation === "update",
     ).length,
     outcome,
     opens,
@@ -127,7 +130,7 @@ const DONE_VERBS = {
  * What a line says about a run, in the order it is drawn: "Updated" ✨
  * "notes", or "Created" ✨ "1 skill" ", updated 2, 1 waiting for approval".
  */
-export interface SkillsSentence {
+interface SkillsSentence {
   readonly verb: string;
   /** Behind the skill mark: the one skill's name, or how many. */
   readonly skills: string;
@@ -135,12 +138,40 @@ export interface SkillsSentence {
   readonly rest: string;
 }
 
-export function skillsSentence(
-  skills: readonly ChangedSkill[],
-): SkillsSentence {
+function skillsSentence(skills: readonly ChangedSkill[]): SkillsSentence {
   return skills.length === 1
     ? oneSkillSentence(skills[0])
     : severalSkillsSentence(skills);
+}
+
+/**
+ * What a line says, in the order it is drawn. A line of workers' changes starts
+ * with `who`, which is `null` for the bot's own.
+ */
+export function skillsLineWords(
+  made: readonly SkillChangeStanding[],
+  skills: readonly ChangedSkill[],
+) {
+  const sentence = skillsSentence(skills);
+  const workers = workersBehind(made);
+  if (workers.length === 0) return { who: null, ...sentence };
+  return {
+    ...sentence,
+    who: skillWorkersPhrase(workers),
+    verb: `${sentence.verb.charAt(0).toLowerCase()}${sentence.verb.slice(1)}`,
+  };
+}
+
+/** The skills and the workers a line counts instead of naming, which its menus list; empty when it names each. */
+export function countedNames(
+  made: readonly SkillChangeStanding[],
+  skills: readonly ChangedSkill[],
+): string {
+  const workers = workersBehind(made);
+  return [
+    ...(skills.length === 1 ? [] : skills.map(({ name }) => name)),
+    ...(workers.length === 1 ? [] : workers.map(({ worker }) => worker.name)),
+  ].join("\n");
 }
 
 /** Where a change that waited can stand, short of having taken effect. */

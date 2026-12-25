@@ -102,7 +102,7 @@ import {
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
 import { skillsLineFindText } from "@/components/chat/segments/skills-line-find";
-import { workerSkillsRun } from "@/components/chat/segments/worker-skills";
+import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import type {
   ChatRequestInput,
@@ -816,7 +816,7 @@ function workerSkillsSearchUnits(
   return compactUnits([
     chatFindUnit({
       unitId: chatFindSegmentUnitId(item.id),
-      text: skillsLineFindText(workerSkillsRun(item.segments)),
+      text: skillsLineFindText(workerSkillChanges(item.segments)),
       owningChain: [],
     }),
   ]);
@@ -976,7 +976,7 @@ function segmentSearchUnits(
     return compactUnits([
       chatFindUnit({
         unitId: chatFindSegmentUnitId(segment.id),
-        text: skillsLineFindText({ changes: skillChanges, byWorkers: null }),
+        text: skillsLineFindText(skillChanges),
         owningChain: parentChain,
       }),
     ]);
@@ -1494,8 +1494,8 @@ function subagentConversationSearchUnits(
     if (item.kind === "activity_group") {
       return activityGroupSearchUnits(item.group, reading, bodyChain);
     }
-    if (item.kind === "sandbox_group") return [];
-    if (item.kind === "worker_skills") return workerSkillsSearchUnits(item);
+    if (item.kind === "sandbox_group" || item.kind === "worker_skills")
+      return [];
     if (item.kind === "promoted_subagent") {
       return subagentSegmentSearchUnits({
         segment: item.segment,

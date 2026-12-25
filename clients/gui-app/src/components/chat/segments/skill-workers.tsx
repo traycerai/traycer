@@ -11,14 +11,17 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
 import type { SkillChangeWorker } from "@/stores/composer/chat-store";
-import type { SkillChangeStanding, SkillHome } from "./skill-change-standing";
+import type {
+  SkillChangeStanding,
+  SkillHome,
+  SkillWorker,
+} from "./skill-change-standing";
 import { useOpenAfterMenu } from "./use-open-after-menu";
 import { skillOpener } from "./use-skill-change-standings";
 import {
   shortWorkerName,
-  skillWorkersOf,
   skillWorkersPhrase,
-  type WorkerSkillSegment,
+  workersBehind,
 } from "./worker-skills";
 
 /** The one worker a row names, which opens its chat. */
@@ -73,13 +76,12 @@ export function SkillWorkerLink(props: {
  * and when, in the order they were made. A press opens that change.
  */
 export function WorkerChangesButton(props: {
-  readonly byWorkers: readonly WorkerSkillSegment[];
-  /** Where each of those changes stands. */
-  readonly standings: readonly SkillChangeStanding[];
+  readonly made: readonly SkillChangeStanding[];
+  /** The row only counts the skills, so each change says which it is of. */
   readonly namesSkills: boolean;
   readonly home: SkillHome | null;
 }): ReactNode {
-  const { byWorkers, standings, namesSkills, home } = props;
+  const { made, namesSkills, home } = props;
   const [open, setOpen] = useState(false);
   const { triggerRef, openAfterMenu, onCloseAutoFocus } = useOpenAfterMenu();
   return (
@@ -101,7 +103,7 @@ export function WorkerChangesButton(props: {
           className="pointer-events-auto relative min-w-8 shrink"
         >
           <span className="min-w-0 truncate font-normal text-foreground/75 underline decoration-foreground/30 underline-offset-2">
-            {skillWorkersPhrase(skillWorkersOf(byWorkers))}
+            {skillWorkersPhrase(workersBehind(made))}
           </span>
         </Button>
       </DropdownMenuTrigger>
@@ -110,29 +112,33 @@ export function WorkerChangesButton(props: {
         onCloseAutoFocus={onCloseAutoFocus}
         className="w-max max-w-[min(90vw,36rem)]"
       >
-        {byWorkers.map((segment, index) => (
-          <WorkerChangeItem
-            key={segment.id}
-            segment={segment}
-            standing={standings[index]}
-            namesSkill={namesSkills}
-            home={home}
-            openAfterMenu={openAfterMenu}
-          />
-        ))}
+        {made.flatMap((standing) =>
+          standing.change.by === null
+            ? []
+            : [
+                <WorkerChangeItem
+                  key={standing.change.version}
+                  standing={standing}
+                  by={standing.change.by}
+                  namesSkill={namesSkills}
+                  home={home}
+                  openAfterMenu={openAfterMenu}
+                />,
+              ],
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
 function WorkerChangeItem(props: {
-  readonly segment: WorkerSkillSegment;
   readonly standing: SkillChangeStanding;
+  readonly by: SkillWorker;
   readonly namesSkill: boolean;
   readonly home: SkillHome | null;
   readonly openAfterMenu: (open: () => void) => void;
 }): ReactNode {
-  const { segment, standing } = props;
+  const { standing, by } = props;
   const open = skillOpener(props.home, {
     skillId: standing.change.skillId,
     opens: standing.opens,
@@ -145,7 +151,7 @@ function WorkerChangeItem(props: {
       }}
     >
       <span className="min-w-0 flex-auto truncate pr-6">
-        {shortWorkerName(segment.skillChangeBy.name)}
+        {shortWorkerName(by.worker.name)}
       </span>
       {props.namesSkill ? (
         <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
@@ -154,9 +160,9 @@ function WorkerChangeItem(props: {
       ) : null}
       <span className="shrink-0 text-ui-xs text-muted-foreground">
         <ChatMessageTimestamp
-          timestamp={segment.startedAt}
+          timestamp={by.changedAt}
           separated={false}
-          instanceId={segment.id}
+          instanceId={standing.change.version}
         />
       </span>
     </DropdownMenuItem>

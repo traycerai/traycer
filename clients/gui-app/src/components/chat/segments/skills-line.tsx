@@ -10,26 +10,28 @@ import {
 import { FIND_BLOCK_ATTR } from "@/lib/find-engine/find-blocks";
 import { cn } from "@/lib/utils";
 import { FindMirror } from "@/markdown/components/find-mirror";
-import { changedSkills, type ChangedSkill } from "./changed-skills";
+import {
+  changedSkills,
+  countedNames,
+  madeChanges,
+  skillsLineWords,
+  type ChangedSkill,
+} from "./changed-skills";
 import { ChangedSkillsMenu } from "./changed-skills-menu";
 import { SkillWorkerLink, WorkerChangesButton } from "./skill-workers";
-import {
-  countedNames,
-  skillsLineWords,
-  useKeepDrawnText,
-} from "./skills-line-find";
-import type { SkillChangeStanding, SkillHome } from "./skill-change-standing";
+import { useKeepDrawnText } from "./skills-line-find";
+import type {
+  AgentSkillChange,
+  SkillChangeStanding,
+  SkillHome,
+} from "./skill-change-standing";
 import { useOpenAfterMenu } from "./use-open-after-menu";
 import {
   skillOpener,
   useSkillChangeStandings,
   useSkillHome,
 } from "./use-skill-change-standings";
-import {
-  skillWorkersOf,
-  type SkillsRun,
-  type WorkerSkillSegment,
-} from "./worker-skills";
+import { workersBehind } from "./worker-skills";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
@@ -43,19 +45,20 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * there in place of the caret and does the same. A decision changes the
  * sentence by itself. The row never wraps: its words shorten instead.
  *
- * Where the run says which workers made it, the sentence starts with them: a
- * single one by name, which opens its chat, or how many, which opens each of
- * their changes, by whom and when.
+ * Where the changes say which workers made them, the sentence starts with
+ * them: a single one by name, which opens its chat, or how many, which opens
+ * each of their changes, by whom and when.
  */
 export function SkillsLine(props: {
-  readonly run: SkillsRun;
+  /** In order, and all made in one environment. */
+  readonly changes: readonly AgentSkillChange[];
   readonly findUnitId: string;
 }): ReactNode {
-  const home = useSkillHome(props.run.changes);
+  const home = useSkillHome(props.changes);
   return (
     <SkillsLineAt
       key={home?.environment.environmentId}
-      run={props.run}
+      changes={props.changes}
       home={home}
       findUnitId={props.findUnitId}
     />
@@ -63,22 +66,22 @@ export function SkillsLine(props: {
 }
 
 function SkillsLineAt(props: {
-  readonly run: SkillsRun;
+  readonly changes: readonly AgentSkillChange[];
   readonly home: SkillHome | null;
   readonly findUnitId: string;
 }): ReactNode {
-  const { run, home } = props;
+  const { changes, home } = props;
   const [menuOpen, setMenuOpen] = useState(false);
-  const standings = useSkillChangeStandings(run.changes, home);
-  const skills = changedSkills(standings);
-  useKeepDrawnText(run, skills);
+  const made = madeChanges(useSkillChangeStandings(changes, home));
+  const skills = changedSkills(made);
+  useKeepDrawnText(changes, made, skills);
   const counts = skills.length > 1;
-  const names = countedNames(run, skills);
+  const byWorkers = workersBehind(made).length > 0;
   const open = counts ? () => setMenuOpen(true) : skillOpener(home, skills[0]);
   return (
     <div
-      data-courier-skill-line={run.byWorkers === null ? "" : undefined}
-      data-worker-skills-line={run.byWorkers === null ? undefined : ""}
+      data-courier-skill-line={byWorkers ? undefined : ""}
+      data-worker-skills-line={byWorkers ? "" : undefined}
       // On touch Review gets a finger-sized hit area, the row's height
       // unchanged.
       data-mobile-shell-touch-scope=""
@@ -87,7 +90,7 @@ function SkillsLineAt(props: {
       className={cn(
         "relative flex w-full justify-start py-0.5 pointer-coarse:z-10",
         // Its time gives way first where the row is narrow.
-        run.byWorkers !== null && "@container",
+        byWorkers ? "@container" : null,
       )}
     >
       {/* What a reader's place holds on to when the row is at the top of the
@@ -104,7 +107,7 @@ function SkillsLineAt(props: {
         {counts ? (
           <SkillsMenuButton
             skills={skills}
-            byWorkers={run.byWorkers}
+            made={made}
             home={home}
             open={menuOpen}
             onOpenChange={setMenuOpen}
@@ -121,14 +124,17 @@ function SkillsLineAt(props: {
           />
         )}
         <SkillsLineWords
-          run={run}
-          standings={standings}
+          made={made}
           skills={skills}
-          home={home}
+          who={
+            byWorkers ? (
+              <SkillsLineWorkers made={made} namesSkills={counts} home={home} />
+            ) : null
+          }
           onOpen={open}
           instanceId={props.findUnitId}
         />
-        <FindMirror text={names} />
+        <FindMirror text={countedNames(made, skills)} />
       </div>
     </div>
   );
@@ -137,7 +143,7 @@ function SkillsLineAt(props: {
 /** The button a row that counts its skills is, behind its words: a menu of them. */
 function SkillsMenuButton(props: {
   readonly skills: readonly ChangedSkill[];
-  readonly byWorkers: readonly WorkerSkillSegment[] | null;
+  readonly made: readonly SkillChangeStanding[];
   readonly home: SkillHome | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -171,7 +177,7 @@ function SkillsMenuButton(props: {
       >
         <ChangedSkillsMenu
           skills={skills}
-          byWorkers={props.byWorkers}
+          made={props.made}
           home={props.home}
           openAfterMenu={openAfterMenu}
         />
@@ -182,15 +188,16 @@ function SkillsMenuButton(props: {
 
 /** What the row says, over the button it is. */
 function SkillsLineWords(props: {
-  readonly run: SkillsRun;
-  readonly standings: readonly SkillChangeStanding[];
+  readonly made: readonly SkillChangeStanding[];
   readonly skills: readonly ChangedSkill[];
-  readonly home: SkillHome | null;
+  /** Who made the changes, where the sentence starts with it, or `null`. */
+  readonly who: ReactNode;
   readonly onOpen: (() => void) | null;
   readonly instanceId: string;
 }): ReactNode {
-  const { run, skills, onOpen } = props;
-  const { verb, skills: named, rest } = skillsLineWords(run, skills);
+  const { made, skills, who, onOpen } = props;
+  const { verb, skills: named, rest } = skillsLineWords(made, skills);
+  const last = made[made.length - 1].change.by;
   return (
     <p
       className={cn(
@@ -202,20 +209,15 @@ function SkillsLineWords(props: {
     >
       {/* The mark leads a sentence that starts with who did it, and otherwise
           stands with what the sentence is about. */}
-      {run.byWorkers === null ? null : (
+      {who === null ? null : (
         <>
           <Sparkles className="mr-1 size-3.5 shrink-0" aria-hidden />
-          <SkillsLineWorkers
-            byWorkers={run.byWorkers}
-            standings={props.standings}
-            namesSkills={skills.length > 1}
-            home={props.home}
-          />
+          {who}
         </>
       )}
       {/* The names give way before the words between them do. */}
       <span className="min-w-0 truncate">{verb}</span>
-      {run.byWorkers === null ? (
+      {who === null ? (
         <Sparkles className="size-3.5 shrink-0" aria-hidden />
       ) : null}
       {skills.length === 1 ? (
@@ -236,13 +238,13 @@ function SkillsLineWords(props: {
           {rest}
         </span>
       )}
-      {run.byWorkers === null || skills.length > 1 ? null : (
+      {last === null || skills.length > 1 ? null : (
         <span
           data-find-skip=""
           className="pointer-events-auto relative hidden shrink-0 @lg:inline"
         >
           <ChatMessageTimestamp
-            timestamp={run.byWorkers[run.byWorkers.length - 1].startedAt}
+            timestamp={last.changedAt}
             separated
             instanceId={props.instanceId}
           />
@@ -258,16 +260,13 @@ function SkillsLineWords(props: {
   );
 }
 
-/** Who made the changes, at the start of the sentence. */
+/** Who made the changes: one worker by name, or how many. */
 function SkillsLineWorkers(props: {
-  readonly byWorkers: readonly WorkerSkillSegment[];
-  /** Where each of those changes stands. */
-  readonly standings: readonly SkillChangeStanding[];
-  /** The row only counts the skills, so its list of changes names them. */
+  readonly made: readonly SkillChangeStanding[];
   readonly namesSkills: boolean;
   readonly home: SkillHome | null;
 }): ReactNode {
-  const workers = skillWorkersOf(props.byWorkers);
+  const workers = workersBehind(props.made);
   return workers.length === 1 ? (
     <SkillWorkerLink worker={workers[0].worker} />
   ) : (

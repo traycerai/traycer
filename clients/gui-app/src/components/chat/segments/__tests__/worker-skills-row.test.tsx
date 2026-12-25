@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -24,6 +24,8 @@ import type { TeamPageHarness } from "@/components/settings/environment/__tests_
 import {
   historyVersion,
   listedSkill,
+  mountSkillsPageBesideChat,
+  NOBODY,
   SIGNED_IN_USER,
   SkillStoreShell,
   unmountSkillsPage,
@@ -37,6 +39,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntentStore,
@@ -62,11 +65,21 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   useNavigate: () => vi.fn(),
 }));
 
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } =
+    await import("@/components/settings/skill-store/__tests__/diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   unmountSkillsPage();
   coolAllEpics();
   resetSettingsOpenIntentForTests();
+  useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
   canvas.openTile.mockClear();
 });
 
@@ -120,6 +133,43 @@ function proposed(
     minute,
     change({ skillId, version: `${skillId}-proposed`, waiting: true }),
   );
+}
+
+/** The accept or decline of what waited on `skillId`, as {@link decideInStore} records it. */
+function decision(
+  chatId: keyof typeof WORKERS,
+  minute: number,
+  skillId: string,
+): WorkerSkillChange {
+  return { ...updated(chatId, minute, skillId), settles: true };
+}
+
+/** Records that the {@link decision} at `minute` ended the wait of the change of {@link proposed}. */
+function decideInStore(
+  shell: SkillStoreShell,
+  minute: number,
+  skillId: string,
+  decided: "accepted" | "declined",
+): void {
+  shell.histories.set(skillId, [
+    historyVersion({
+      version: `${skillId}-proposed`,
+      shared: false,
+      decided,
+    }),
+    historyVersion({
+      version: `${skillId}-at-${String(minute)}`,
+      settled:
+        decided === "accepted"
+          ? {
+              took: "request",
+              request: `${skillId}-proposed`,
+              by: NOBODY,
+              reason: "Fine as it is.",
+            }
+          : { took: "nothing" },
+    }),
+  ]);
 }
 
 /** What the bot did itself, `minute` minutes into the turn: a change of its own to `skillId`. */
@@ -363,34 +413,76 @@ describe("what a row of workers' skill changes says", () => {
 
   it("does not count a worker's own accept of what it proposed", async () => {
     const shell = new SkillStoreShell();
-    shell.histories.set("notes", [
-      historyVersion({
-        version: "notes-proposed",
-        shared: false,
-        decided: "accepted",
-      }),
-      historyVersion({
-        version: "notes-at-2",
-        settled: {
-          took: "request",
-          by: { person: null, bot: null },
-          reason: "Fine as it is.",
-        },
-      }),
-    ]);
+    decideInStore(shell, 2, "notes", "accepted");
     const harness = await mountDetailed(
       shell,
       turnWith(
         [],
-        [
-          proposed("reword", 1, "notes"),
-          { ...updated("reword", 2, "notes"), settles: true },
-        ],
+        [proposed("reword", 1, "notes"), decision("reword", 2, "notes")],
       ),
     );
 
     await whenHistoryDrawn(shell, harness);
     expect(rowSays(onlyRow())).toMatch(/^Reword steps updated notes · /);
+  });
+
+  it.each([
+    ["accepted", "Reword steps updated notes · "],
+    ["declined", "Reword steps proposed a change to notes · declined"],
+  ] as const)(
+    "names only the worker that proposed a change another worker %s",
+    async (decided, words) => {
+      const shell = new SkillStoreShell();
+      decideInStore(shell, 2, "notes", decided);
+      const harness = await mountDetailed(
+        shell,
+        turnWith(
+          [],
+          [proposed("reword", 1, "notes"), decision("tidy", 2, "notes")],
+        ),
+      );
+
+      await whenHistoryDrawn(shell, harness);
+      expect(rowSays(onlyRow())).toContain(words);
+    },
+  );
+
+  it.each<
+    readonly [string, readonly WorkerSkillChange[], readonly string[], string]
+  >([
+    [
+      "leaves out a worker that only decided what another on the row proposed",
+      [
+        proposed("reword", 1, "notes"),
+        updated("links", 2, "drafts"),
+        decision("tidy", 3, "notes"),
+      ],
+      ["Reword steps notes minute 1", "Check links drafts minute 2"],
+      "Reword steps",
+    ],
+    [
+      "counts a worker that only decided, where the proposal is not on the row",
+      [updated("links", 2, "drafts"), decision("tidy", 3, "notes")],
+      ["Check links drafts minute 2", "Tidy folders notes minute 3"],
+      "Tidy folders",
+    ],
+  ])("%s", async (_what, changes, listed, besideNotes) => {
+    const user = userEvent.setup();
+    const shell = new SkillStoreShell();
+    decideInStore(shell, 3, "notes", "accepted");
+    const harness = await mountDetailed(shell, turnWith([], changes));
+
+    await whenHistoryDrawn(shell, harness);
+    expect(rowSays(onlyRow())).toBe("2 workers updated 2 skills");
+    await user.click(screen.getByRole("button", { name: "2 workers" }));
+    expect(entriesSay()).toEqual(listed);
+    await user.keyboard("{Escape}");
+    await user.click(
+      screen.getByRole("button", { name: "Show these 2 skills" }),
+    );
+    expect(
+      screen.getByRole("menuitem", { name: /^notes/ }).textContent,
+    ).toContain(besideNotes);
   });
 
   it("cuts a long name before its bracket, and says the whole name on hover", async () => {
@@ -621,6 +713,46 @@ describe("the row with the keyboard", () => {
     }
   });
 
+  it.each(["2 workers", "Show these 2 skills"])(
+    "has the focus back on “%s” when the skill opened from its list is closed, and opens nothing at a later Escape",
+    async (name) => {
+      const user = userEvent.setup();
+      const shell = storeWaitingOn(["plan"], true);
+      shell.addVersion("plan-v1", { "SKILL.md": "now\n" }, {});
+      shell.addVersion("plan-proposed", { "SKILL.md": "proposed\n" }, {});
+      mountSkillsPageBesideChat(
+        shell,
+        "admin",
+        detailed(
+          turnWith(
+            [],
+            [updated("reword", 1, "notes"), proposed("tidy", 2, "plan")],
+          ),
+        ),
+      );
+      await screen.findByRole("table", { name: "Skills" });
+      await within(onlyRow()).findByRole("button", { name: "Review" });
+      const button = within(onlyRow()).getByRole("button", { name });
+      const openList = async (): Promise<HTMLElement> => {
+        act(() => button.focus());
+        await user.keyboard("{Enter}");
+        return screen.findByRole("menu");
+      };
+
+      await user.click(within(await openList()).getByText("plan"));
+      await screen.findByRole("dialog", { name: "plan" });
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(button));
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      await openList();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(button));
+      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
   it("stops at who and at what, and nowhere else", async () => {
     const user = userEvent.setup();
     await mountDetailed(
@@ -667,6 +799,18 @@ describe("the row with the keyboard", () => {
 });
 
 describe("find in the Detailed view", () => {
+  /** The one row of `turn` as find searches it. */
+  function searchedRow(turn: readonly ChatMessage[]) {
+    const { units } = buildChatFindRows(
+      turn,
+      "tile",
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    )[0];
+    expect(units).toHaveLength(1);
+    return units[0];
+  }
+
   it.each<readonly [string, readonly WorkerSkillChange[], readonly string[]]>([
     [
       "a row that names its worker and its skill",
@@ -687,22 +831,16 @@ describe("find in the Detailed view", () => {
       const turn = turnWith([], changes);
       await mountDetailed(new SkillStoreShell(), turn);
 
-      const { units } = buildChatFindRows(
-        turn,
-        "tile",
-        new Set(),
-        PLAIN_FIND_RENDERING,
-      )[0];
-      expect(units).toHaveLength(1);
+      const { text, unitId } = searchedRow(turn);
       const unit = document.querySelector<HTMLElement>(
-        `[data-chat-find-unit="${units[0].unitId}"]`,
+        `[data-chat-find-unit="${unitId}"]`,
       );
       if (unit === null) throw new Error("find has nowhere to land");
       const highlighter = new ChatFindHighlighter();
       expect(
         queries.map((query) => ({
           query,
-          counted: findTextMatches(units[0].text, query, false).length,
+          counted: findTextMatches(text, query, false).length,
           marked: highlighter.paint({
             root: unit,
             query,
@@ -714,4 +852,19 @@ describe("find in the Detailed view", () => {
       ).toEqual(queries.map((query) => ({ query, counted: 1, marked: true })));
     },
   );
+
+  it("counts a change that joined the row while it was out of view", async () => {
+    const first = updated("reword", 1, "notes");
+    await mountDetailed(new SkillStoreShell(), turnWith([], [first]));
+    cleanup();
+
+    const { text } = searchedRow(
+      turnWith([], [first, updated("tidy", 2, "drafts")]),
+    );
+    for (const query of ["Tidy folders", "drafts"])
+      expect([query, findTextMatches(text, query, false).length]).toEqual([
+        query,
+        1,
+      ]);
+  });
 });
