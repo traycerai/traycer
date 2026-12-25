@@ -202,6 +202,7 @@ function AddedRequest(
           type="button"
           size="xs"
           variant="outline"
+          className="relative @max-xs:before:absolute @max-xs:before:-inset-x-2 @max-xs:before:-inset-y-2.5 @max-xs:before:content-['']"
           onClick={(event) => void openLink(url, "auth", event)}
         >
           <span className="@max-xs:sr-only">Open in {service}</span>
