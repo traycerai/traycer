@@ -28,10 +28,11 @@ import {
   commitFencedWrite,
   matchesProviderItemWriteReads,
 } from "@/hooks/environment/await-fresh-configuration-reads";
+import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
-  useEnvironmentCloud,
-  useEnvironmentCloudQuery,
-} from "@/hooks/environment/use-environment-cloud";
+  useEnvironmentItemsQuery,
+  type ItemsPage,
+} from "@/hooks/environment/use-environment-items-query";
 import { useOneConfigurationWrite } from "@/hooks/environment/use-one-configuration-write";
 import { useCanEditConfigurationNow } from "@/components/settings/environment/configuration-source";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -233,6 +234,29 @@ export function readSkillProviderToggle(
 }
 
 /**
+ * A computer's page: its variables, its environment's providers, and the
+ * accounts, which decide whether a provider without a row of its own is on. The
+ * page and all its tabs draw from the one read, so moving between them waits
+ * for nothing.
+ */
+const COMPUTER_PAGE: ItemsPage = {
+  name: "host-overrides-env-items",
+  kinds: [
+    "managed_profile",
+    "env_override",
+    "variable",
+    "shell",
+    "pack_policy",
+    "mcp_server",
+    "provider_enabled",
+    "provider_auto_judge",
+    "provider_options",
+    "model_provider_config",
+    "skill_provider_toggle",
+  ],
+};
+
+/**
  * Reads an environment's configuration items by explicit `environmentId`
  * (for Host tabs that know their bound environment id directly).
  */
@@ -240,13 +264,11 @@ export function useEnvironmentItemsByIdQuery(args: {
   readonly environmentId: string | null;
   readonly enabled: boolean;
 }): UseQueryResult<readonly ConfigurationItem[], HostRpcError> {
-  return useEnvironmentCloudQuery({
-    method: "environment.configuration.items",
-    params: { environmentId: args.environmentId ?? "" },
-    cacheKeyIdentity: ["host-overrides-env-items"],
-    mapResponse: (response) => response.items,
+  return useEnvironmentItemsQuery({
+    page: COMPUTER_PAGE,
+    environmentId: args.environmentId ?? "",
     enabled: args.enabled && args.environmentId !== null,
-    poll: false,
+    mapItems: (items) => items,
   });
 }
 

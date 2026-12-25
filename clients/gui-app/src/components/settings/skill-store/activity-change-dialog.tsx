@@ -20,7 +20,7 @@ import { MovedChips, SkillVersionComparison } from "./skill-version-comparison";
 
 type ViewedSkill = Pick<ActivitySkill, "skillId" | "name" | "owner">;
 
-/** The row View was pressed on, and what it shows of it. */
+/** The row that was pressed, and what it opens on. */
 export interface ViewedChange {
   readonly skill: ViewedSkill;
   /** What happened and who did it, said beside the skill's name. */

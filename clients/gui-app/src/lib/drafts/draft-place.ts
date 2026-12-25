@@ -19,6 +19,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { resolvePoolTierHostClient } from "@/lib/host/binding-host-client";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
+import { cloudDraftChanges } from "./cloud-draft-changes";
 import {
   sendCheckedDraftDelete,
   type CheckedDeleteResult,
@@ -219,12 +220,16 @@ function cloudDraftPlace(hostId: string): DraftPlace | null {
       };
     },
     save: async (draft, lifetime, supersedesRevision) => {
-      const answer = await refusalIsNoAnswer(() =>
-        client.requestAsVersion(
-          "drafts.saveForHost",
-          { hostId, draft, supersedesRevision },
-          { ...CLOUD_DRAFT_OPTIONS, ...lifetime },
-        ),
+      const answer = await cloudDraftChanges.ownWrite(
+        () =>
+          refusalIsNoAnswer(() =>
+            client.requestAsVersion(
+              "drafts.saveForHost",
+              { hostId, draft, supersedesRevision },
+              { ...CLOUD_DRAFT_OPTIONS, ...lifetime },
+            ),
+          ),
+        ({ outcome, change }) => (outcome === "saved" ? change : null),
       );
       const stored = numberedByCloud(answer.draft);
       if (answer.outcome === "conflict") throw new CloudDraftConflict(stored);
@@ -318,12 +323,16 @@ async function deleteCloudDraftWith(
   expectedRevision: number | null,
   signal: AbortSignal,
 ): Promise<"deleted" | "conflict"> {
-  const answer = await refusalIsNoAnswer(() =>
-    client.requestAsVersion(
-      "drafts.deleteForHost",
-      { draftId, expectedRevision },
-      { ...CLOUD_DRAFT_OPTIONS, ...draftMirrorRequestLifetime(signal) },
-    ),
+  const answer = await cloudDraftChanges.ownWrite(
+    () =>
+      refusalIsNoAnswer(() =>
+        client.requestAsVersion(
+          "drafts.deleteForHost",
+          { draftId, expectedRevision },
+          { ...CLOUD_DRAFT_OPTIONS, ...draftMirrorRequestLifetime(signal) },
+        ),
+      ),
+    (deletion) => (deletion.outcome === "deleted" ? deletion.change : null),
   );
   return answer.outcome;
 }

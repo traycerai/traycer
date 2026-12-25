@@ -3360,6 +3360,27 @@ export class OpenEpicSessionRegistry {
   }
 
   /**
+   * Whether `userId` lost `epicId` is asked: kept on the device until it is
+   * answered, so an app that ends first asks again after its next start.
+   */
+  openAccessQuestion(userId: string, epicId: string): void {
+    this.heldBodyJournal?.openAccessQuestion(userId, epicId);
+  }
+
+  /** `userId` can open `epicId`: its drafts stay. A purge closes it otherwise. */
+  closeAccessQuestion(userId: string, epicId: string): void {
+    this.heldBodyJournal?.closeAccessQuestion(userId, epicId);
+  }
+
+  /** The tasks of `userId` with drafts on the device and a question open. */
+  tasksWithOpenAccessQuestion(userId: string): Promise<readonly string[]> {
+    return (
+      this.heldBodyJournal?.tasksWithOpenAccessQuestion(userId) ??
+      Promise.resolve([])
+    );
+  }
+
+  /**
    * Purge all device and in-memory drafts for `(userId, epicId)` after a
    * person-scoped denial confirms removal. Guarded against sign-out / account
    * switches (`expectedDisposalGeneration` + signed-in `userId` + per-entry

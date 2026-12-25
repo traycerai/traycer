@@ -422,7 +422,11 @@ const motion = vi.hoisted((): { enabled: boolean } => ({ enabled: false }));
 vi.mock("@/lib/animation/use-motion-enabled", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/animation/use-motion-enabled")>();
-  return { ...actual, useMotionEnabled: () => motion.enabled };
+  return {
+    ...actual,
+    useMotionEnabled: () => motion.enabled,
+    useMotionPreference: () => motion.enabled,
+  };
 });
 
 /**
@@ -731,6 +735,7 @@ vi.mock("@/hooks/home/use-history-query", async () => {
         isFetching: false,
         error: null,
         refetch: () => Promise.resolve(),
+        refetchOnScreen: () => Promise.resolve(),
         refetchTasks: () => Promise.resolve(),
         fetchNextPage: () => undefined,
         hasNextPage: false,
