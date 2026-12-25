@@ -1334,20 +1334,23 @@ function routeEpicChatNotification(
     parkChatTranscriptJump(payload, context);
     return true;
   }
+  const waitsForBot = waitsForAssistantBot(payload, context);
   // A fresh tile is opened through a hostless epic intent. Park its jump only
-  // when the window is already addressing the chat's target host; a
-  // different-host tile with the same chat id must never consume the target.
+  // when the window is already addressing the chat's target host, or the focus
+  // below is bound to it; a different-host tile with the same chat id must
+  // never consume the target.
   if (
     context.targetHostId !== null &&
-    context.targetHostId === context.effectiveHostId
+    (waitsForBot || context.targetHostId === context.effectiveHostId)
   ) {
     parkChatTranscriptJump(payload, context);
   }
-  // A confirmed chat (a review decision's sender) keeps its host through the
-  // hostless open below: its focus is bound to that host, so only that chat
-  // there answers it, never a same-id record of another host.
+  // A confirmed chat (a review decision's sender), and a prompt that waits for
+  // the assistant's bot, keep their host through the hostless open below: the
+  // focus is bound to that host, so only that chat there answers it, never a
+  // same-id record of another host.
   if (
-    context.confirmedChat &&
+    (waitsForBot || context.confirmedChat) &&
     context.targetHostId !== null &&
     payload.chatId !== undefined
   ) {
@@ -1385,6 +1388,21 @@ function routeEpicChatNotification(
 }
 
 /**
+ * Whether the row's chat, on the one host that can answer it, is left to the
+ * assistant task's address: that opens it once the task's bot is known.
+ */
+function waitsForAssistantBot(
+  payload: ChatNotificationPayload,
+  context: ChatNotificationRouteContext,
+): boolean {
+  return (
+    context.requiresTargetHost &&
+    payload.chatId !== undefined &&
+    roleOnAssistantScreen(payload.epicId, payload.chatId) === "unknown"
+  );
+}
+
+/**
  * A row whose chat host is authoritative, with no tile of the chat bound to
  * that host on this device: opens the chat bound to it through the tile-open
  * seam, so the prompt lands on the host that can answer it whatever host the
@@ -1405,7 +1423,7 @@ function routeChatOnTargetHost(
     chatId === undefined ||
     targetHostId === null ||
     isOpenEpicChatPendingMove(payload.epicId, chatId, targetHostId) ||
-    // The task's address asks for it instead, once its bot is known.
+    // `waitsForAssistantBot`: the task's address asks for it instead.
     roleOnAssistantScreen(payload.epicId, chatId) === "unknown"
   )
     return false;

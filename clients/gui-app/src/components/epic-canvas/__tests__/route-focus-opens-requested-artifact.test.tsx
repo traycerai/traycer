@@ -79,7 +79,10 @@ import { dismissPip, getPipSnapshot } from "@/lib/browser-view/pip/pip-store";
 import { setMobileApp } from "@/lib/mobile-app";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import {
+  chatTranscriptJumpKey,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-transcript-jump-store";
 import { unsentDraft } from "@/stores/comments/__tests__/anchored-draft-fixtures";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -2534,6 +2537,63 @@ describe("route focus opens the requested artifact", () => {
         expect(modalTile()?.id).toBe(WORKER_ID);
       });
       expect(openTiles(TAB_ID)).toEqual([]);
+    });
+
+    it("keeps an approval to its own computer while the bot is not known, then opens it in the modal", async () => {
+      const originHostId = "host-2";
+      const handle = openSession();
+      const cached = record({ id: WORKER_ID, type: "chat" });
+      chatListState.authoritative = false;
+      recordsStore.set([cached]);
+      const jumps = useChatTranscriptJumpStore.getState().requestsByChatId;
+      onTestFinished(() => {
+        useChatTranscriptJumpStore.setState({ requestsByChatId: jumps });
+      });
+
+      act(() => {
+        routeNotificationForHost(
+          navigateMock as UseNavigateResult<string>,
+          {
+            kind: "approval",
+            epicId: ASSISTANT_ID,
+            chatId: WORKER_ID,
+            approvalId: "approval-1",
+            sessionId: undefined,
+            artifactId: undefined,
+          },
+          5_350,
+          { originHostId, effectiveHostId: HOST_ID },
+        );
+      });
+      mountHook({
+        ...routeFocusIntentFromSearch(searchFromLastNavigate()),
+        epicId: ASSISTANT_ID,
+      });
+      act(() => {
+        holdChats(handle, originHostId);
+      });
+
+      expect(modalTile()).toBeNull();
+
+      act(() => {
+        chatListState.authoritative = true;
+        recordsStore.set([
+          cached,
+          record({ id: WORKER_ID, type: "chat", hostId: originHostId }),
+        ]);
+      });
+
+      await waitFor(() => {
+        expect(modalTile()).toMatchObject({
+          id: WORKER_ID,
+          hostId: originHostId,
+        });
+      });
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey(originHostId, WORKER_ID)
+        ]?.target,
+      ).toEqual({ kind: "approval", approvalId: "approval-1" });
     });
 
     it("flashes a notified comment thread on the artifact in the modal, without opening the comments panel", async () => {

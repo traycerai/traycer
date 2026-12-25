@@ -37,8 +37,9 @@ export function assistantBotChatId(state: TaskChatCensusState): string | null {
 
 /**
  * The one tile the assistant's canvas draws: its bot's chat, or `null` while
- * the canvas has no tab for it. Until the bot is known, the chat in front where
- * the task keeps its bots: a saved layout can have a worker's chat in front.
+ * the canvas has no tab for it. Until the bot is known, the chat in front of the
+ * pane the layout keeps for bots, or one still opening: any other chat in a
+ * saved layout can be a worker's.
  */
 export function assistantChatTile(
   canvas: EpicCanvasState,
@@ -54,10 +55,11 @@ export function assistantChatTile(
   const front = selectMobileTile(
     bots === null ? canvas : { ...canvas, activePaneId: bots.id },
   );
-  return front !== null &&
-    (tileChatId(front.ref) !== null || front.ref.type === "chat-opening")
-    ? front
-    : null;
+  if (front === null) return null;
+  const drawn =
+    front.ref.type === "chat-opening" ||
+    (bots !== null && tileChatId(front.ref) !== null);
+  return drawn ? front : null;
 }
 
 /** Whether a tile shows `chatId`. One still opening has its chat's id already. */

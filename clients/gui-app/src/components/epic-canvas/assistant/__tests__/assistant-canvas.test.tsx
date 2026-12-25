@@ -73,6 +73,13 @@ const BOT_CHAT: EpicCanvasTileRef = {
   ownerUserId: USER_ID,
 };
 
+const WORKER_CHAT: EpicCanvasTileRef = {
+  ...BOT_CHAT,
+  id: "worker-1",
+  instanceId: "worker-tile",
+  name: "Worker",
+};
+
 const viewport = vi.hoisted(() => ({ phone: false }));
 
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
@@ -342,23 +349,17 @@ describe("the assistant's canvas", () => {
   });
 
   it("draws the chat where the task keeps its bots, while its records name no bot", () => {
-    const worker: EpicCanvasTileRef = {
-      ...BOT_CHAT,
-      id: "worker-1",
-      instanceId: "worker-tile",
-      name: "Worker",
-    };
     renderCanvasWithChats(
       ASSISTANT_ID,
       {
         root: group("g-split", "horizontal", [
           { ...pane("p-bots", [BOT_CHAT.instanceId]), role: "bots" },
-          pane("p-threads", [worker.instanceId]),
+          pane("p-threads", [WORKER_CHAT.instanceId]),
         ]),
         activePaneId: "p-threads",
         tilesByInstanceId: {
           [BOT_CHAT.instanceId]: BOT_CHAT,
-          [worker.instanceId]: worker,
+          [WORKER_CHAT.instanceId]: WORKER_CHAT,
         },
         sizesByGroupId: {},
       },
@@ -366,7 +367,50 @@ describe("the assistant's canvas", () => {
     );
 
     expect(screen.getByTestId(`body-${BOT_CHAT.id}`)).toBeTruthy();
-    expect(screen.queryByTestId(`body-${worker.id}`)).toBeNull();
+    expect(screen.queryByTestId(`body-${WORKER_CHAT.id}`)).toBeNull();
+  });
+
+  it("draws no chat of a layout without a pane for bots, until its records name the bot, then the bot's", () => {
+    renderCanvasWithChats(
+      ASSISTANT_ID,
+      {
+        root: pane("p-chat", [WORKER_CHAT.instanceId, BOT_CHAT.instanceId]),
+        activePaneId: "p-chat",
+        tilesByInstanceId: {
+          [WORKER_CHAT.instanceId]: WORKER_CHAT,
+          [BOT_CHAT.instanceId]: BOT_CHAT,
+        },
+        sizesByGroupId: {},
+      },
+      { allIds: [], byId: {} },
+    );
+
+    expect(screen.queryByTestId(`body-${WORKER_CHAT.id}`)).toBeNull();
+    expect(screen.queryByTestId(`body-${BOT_CHAT.id}`)).toBeNull();
+
+    act(() => {
+      session?.handle.store.setState({
+        chats: {
+          allIds: [BOT_CHAT.id, WORKER_CHAT.id],
+          byId: {
+            [BOT_CHAT.id]: chatProjection(BOT_CHAT.id, {
+              title: "Tracy",
+              userId: USER_ID,
+              hostId: TEST_HOST_ID,
+            }),
+            [WORKER_CHAT.id]: chatProjection(WORKER_CHAT.id, {
+              title: "Worker",
+              parentId: BOT_CHAT.id,
+              userId: USER_ID,
+              hostId: TEST_HOST_ID,
+            }),
+          },
+        },
+      });
+    });
+
+    expect(screen.getByTestId(`body-${BOT_CHAT.id}`)).toBeTruthy();
+    expect(screen.queryByTestId(`body-${WORKER_CHAT.id}`)).toBeNull();
   });
 
   it("shows what the chat opens in a modal, over a chat that stays mounted", async () => {
