@@ -23,7 +23,7 @@ import {
   draftOf,
   expectRetainedDraftToast,
   mountOnThePool,
-  mountOnThePoolBoundTo,
+  mountOnItsHost,
   observeSentMessages,
   openStream,
   pendingRows,
@@ -207,12 +207,7 @@ describe("a message sent to a chat the pool serves because its host dropped the 
 
 it("keeps a manual send's folder consent open when access is refused", async () => {
   stageRebind();
-  await mountOnThePoolBoundTo(
-    HOST_ID,
-    { ownerHostId: HOST_ID, state: "live", catchingUp: null },
-    ADMITTED_SAVED_CREATOR_ACCESS,
-    TEAM_CREATOR_CHAT_SOURCE,
-  );
+  await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
   openStream(
     streams[0],
     ADMITTED_SAVED_CREATOR_ACCESS,
