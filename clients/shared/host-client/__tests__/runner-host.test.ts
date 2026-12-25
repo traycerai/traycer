@@ -5,6 +5,11 @@ import type {
 } from "../../platform/runner-host";
 import { mockLocalHostEntry } from "../mock/mock-host-directory";
 import { MockRunnerHost } from "../mock/mock-runner-host";
+import {
+  ENVIRONMENT_PROVIDERS_RESULT,
+  ENVIRONMENT_SECRETS_ANSWERS,
+  environmentProvidersFetch,
+} from "../../test-fixtures/environment-providers-answers";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -33,6 +38,7 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
       { status: 200, body: { builds: [] } },
       { status: 200, body: { text: "build log", before: null, detail: null } },
       { status: 200, body: { buildId: "build-new" } },
+      { status: 200, body: { buildIds: ["build-new"] } },
       {
         status: 200,
         body: {
@@ -95,6 +101,9 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
       host.rebuildSandboxSetup("bearer", "env-1", approval),
     ).resolves.toEqual({ kind: "ok", value: { buildId: "build-new" } });
     await expect(
+      host.cancelSandboxSetupBuild("bearer", "env-1", approval),
+    ).resolves.toEqual({ kind: "ok", value: { buildIds: ["build-new"] } });
+    await expect(
       host.useSandboxSetupBuild("bearer", "env-1", "build-1", 7),
     ).resolves.toEqual({
       kind: "ok",
@@ -114,6 +123,11 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
       },
       {
         url: "https://server.test.invalid/api/sandboxes/setup/environments/env-1/rebuild",
+        method: "POST",
+        body: JSON.stringify(approval),
+      },
+      {
+        url: "https://server.test.invalid/api/sandboxes/setup/environments/env-1/cancel",
         method: "POST",
         body: JSON.stringify(approval),
       },
@@ -487,6 +501,31 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
     ).resolves.toEqual({ kind: "restarted" });
     expect(host.requestHostRespawnCalls).toBe(1);
   });
+
+  it.each(ENVIRONMENT_SECRETS_ANSWERS)(
+    "counts an environment's providers from $server",
+    async ({ secrets }) => {
+      const fetchMock = vi.fn<typeof fetch>(environmentProvidersFetch(secrets));
+      vi.stubGlobal("fetch", fetchMock);
+      const host = new MockRunnerHost({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      });
+
+      await expect(
+        host.getEnvironmentProviders("bearer-1", "env-acme"),
+      ).resolves.toEqual(ENVIRONMENT_PROVIDERS_RESULT);
+      expect(fetchMock.mock.calls.map(([input]) => input)).toEqual([
+        "http://localhost:5005/api/v3/environments/env-acme/secrets?omit=holders,removed",
+        "http://localhost:5005/api/v3/environments/env-acme/secrets/harness-connections",
+      ]);
+    },
+  );
 
   it("reflects the authnBaseUrl option on the constructed host", () => {
     const host = new MockRunnerHost({

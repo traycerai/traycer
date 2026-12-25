@@ -2,6 +2,7 @@ import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cos
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
+  sendOnPress,
   useWritePress,
   type WritePress,
 } from "@/hooks/use-write-press";
@@ -13,6 +14,7 @@ import {
 import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import {
   SANDBOX_ANSWER_ONCE_RECORDED_KEY,
+  SANDBOX_REFUSAL_CODE_BUSY,
   SANDBOX_REFUSAL_CODE_NOT_FOUND,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   type SandboxLifecycleVerb,
@@ -33,15 +35,25 @@ import {
   sandboxWakeRequestPending,
 } from "@/lib/sandboxes/sandbox-wake-request";
 import { followPressedWake } from "@/lib/sandboxes/sandbox-wake";
-import { useHostBinding, type HostDirectoryService } from "@/lib/host";
+import { suspendAskedSessions } from "@/lib/sandboxes/suspend-asked-sessions";
+import {
+  useHostBinding,
+  type HostDirectoryService,
+  type HostRpcRegistry,
+} from "@/lib/host";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
 import {
   authQueryKeys,
   sandboxMutationKeys,
   sandboxQueryKeys,
 } from "@/lib/query-keys";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import { recordSandboxRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  listedSandboxState,
+  recordSandboxRowAnswer,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
 import {
@@ -70,13 +82,28 @@ const PRESS_REQUEST: SandboxLifecycleVerbRequest = {
   [SANDBOX_ANSWER_ONCE_RECORDED_KEY]: true,
 };
 
+const CONFIRMED_PRESS_REQUEST: SandboxLifecycleVerbRequest = {
+  ...PRESS_REQUEST,
+  force: true,
+};
+
+/**
+ * A Suspend whose question named every open session. It is sent as a plain
+ * one, and confirmed only if the server refuses it for those sessions alone.
+ */
+interface AskedSuspend {
+  readonly askedSessions: readonly string[];
+}
+
 // Retry always uses the plain lifecycle verb, never the confirmation.
-type SandboxVerbPress = SandboxLifecycleVerb | "force-suspend";
+type SandboxVerbPress = SandboxLifecycleVerb | "force-suspend" | AskedSuspend;
 
 interface SandboxVerbContext {
   readonly directory: HostDirectoryService | null;
   /** The account signed in when the verb started. */
   readonly userId: string | null;
+  /** The state it was listed in when the verb was pressed; `null` if unlisted. */
+  readonly pressedFrom: HostSandboxState | null;
 }
 
 /**
@@ -113,10 +140,19 @@ export function useSandboxVerb(
     SandboxVerbContext
   >(press, {
     mutationKey: sandboxMutationKeys.verb(sandboxId),
-    onMutate: (): SandboxVerbContext => ({
-      directory: binding === null ? null : binding.directory,
-      userId: signedInUserId(),
-    }),
+    onMutate: (): SandboxVerbContext => {
+      const userId = signedInUserId();
+      return {
+        directory: binding === null ? null : binding.directory,
+        userId,
+        pressedFrom: listedSandboxState(
+          queryClient,
+          binding,
+          sandboxId,
+          userId,
+        ),
+      };
+    },
     mutationFn: (action, write) =>
       onWritePress(
         write,
@@ -129,7 +165,8 @@ export function useSandboxVerb(
           const { auth } = binding;
           const startedFor = signedInUserId();
           const force = action === "force-suspend";
-          const verb = force ? "suspend" : action;
+          const confirmed = force || typeof action === "object";
+          const verb = confirmed ? "suspend" : action;
           if (
             force &&
             !mayConfirmSuspend(queryClient, auth, target, startedFor)
@@ -137,15 +174,21 @@ export function useSandboxVerb(
             throw new Error(
               "This sandbox changed. Check its status and try again.",
             );
-          const result =
+          const send = (request: SandboxLifecycleVerbRequest) =>
+            auth.runSandboxVerb(
+              sandboxId,
+              verb,
+              request,
+              SANDBOX_VERB_FETCH_TIMEOUT_MS,
+            );
+          let result =
             verb === "start" || verb === "resume"
               ? await directWake(queryClient, auth, target, verb)
-              : await auth.runSandboxVerb(
-                  sandboxId,
-                  verb,
-                  force ? { ...PRESS_REQUEST, force: true } : PRESS_REQUEST,
-                  SANDBOX_VERB_FETCH_TIMEOUT_MS,
-                );
+              : await send(force ? CONFIRMED_PRESS_REQUEST : PRESS_REQUEST);
+          if (await yesAnswers(result, action, target, binding))
+            result = await sendOnPress(write, "sandboxes.verb", null, () =>
+              send(CONFIRMED_PRESS_REQUEST),
+            );
           if (result === null) return { kind: "observed" };
           if (result.kind === "ok") {
             // The server's own row, from the answer to this press, never a
@@ -164,7 +207,7 @@ export function useSandboxVerb(
                   row: result.sandbox,
                 });
             }
-            return verbOutcome(result, force);
+            return verbOutcome(result, confirmed);
           }
           if (
             result.kind === "refused" &&
@@ -191,12 +234,43 @@ export function useSandboxVerb(
   return useAccountFencedMutation(mutation);
 }
 
+/**
+ * Whether the yes already given answers this refusal: the sessions the
+ * question named are all that keeps the sandbox in use, as its host says now.
+ * The list the question showed can be a poll old.
+ */
+async function yesAnswers(
+  result: SandboxLifecycleVerbFetchResult | null,
+  action: SandboxVerbPress,
+  target: string | SandboxSummary,
+  binding: Pick<HostRuntimeBinding<HostRpcRegistry>, "hostClient">,
+): Promise<boolean> {
+  if (
+    typeof action !== "object" ||
+    typeof target === "string" ||
+    result?.kind !== "refused" ||
+    result.code !== SANDBOX_REFUSAL_CODE_BUSY ||
+    result.forceSuspendSupported !== true
+  )
+    return false;
+  const status = await resolveNamedHostClient(binding, target.hostId)
+    ?.request("host.status", {})
+    .catch(() => null);
+  // In use with no agent or terminal at work: something the list leaves out.
+  if (!status?.busySessionCount) return false;
+  const open = suspendAskedSessions(
+    status.sessions,
+    status.busyBreakdown?.shells ?? null,
+  );
+  return open !== null && open.every((id) => action.askedSessions.includes(id));
+}
+
 function verbOutcome(
   result: Extract<SandboxLifecycleVerbFetchResult, { kind: "ok" }>,
-  force: boolean,
+  confirmed: boolean,
 ): SandboxVerbOutcome {
   if (!result.settled) return { kind: "moving" };
-  if (force && result.state !== "suspended" && result.state !== "stopped")
+  if (confirmed && result.state !== "suspended" && result.state !== "stopped")
     return { kind: "observed" };
   return { kind: "settled", state: result.state };
 }

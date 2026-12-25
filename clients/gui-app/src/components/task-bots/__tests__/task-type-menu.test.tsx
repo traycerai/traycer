@@ -13,6 +13,9 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import { TaskOrganizationMenu } from "@/components/organization/task-organization-menu";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ListedTask } from "../listed-task";
 import { TaskTypeMenu } from "../task-type-menu";
 import { useTaskKindControl } from "../use-task-kind-control";
@@ -111,7 +114,10 @@ beforeEach(() => {
   fixture.mutateAsync.mockReset().mockResolvedValue(undefined);
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+});
 
 describe("TaskTypeMenu", () => {
   it("renders without an OrganizationProvider", async () => {
@@ -119,6 +125,37 @@ describe("TaskTypeMenu", () => {
     await openType();
     expect(screen.getByTestId("task-type-trigger-task-1")).toBeTruthy();
   });
+
+  it.each([
+    ["another task", "task-1", true],
+    ["the assistant task", assistantTaskIdFor("viewer"), false],
+  ])(
+    "offers Type in a task's menu everywhere but the assistant task: %s",
+    (_task, taskId, offered) => {
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "viewer" },
+      });
+      render(
+        <DropdownMenu defaultOpen>
+          <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <TaskOrganizationMenu
+              taskId={taskId}
+              canEdit
+              title="Task"
+              dropdown
+              includeType
+              rightsUnknown={false}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>,
+      );
+
+      expect(screen.queryByTestId(`task-type-trigger-${taskId}`) !== null).toBe(
+        offered,
+      );
+    },
+  );
 
   it("keeps the control disabled while a fresh task read is pending and after a failed read", async () => {
     fixture.listed = taskListed({ reading: true });

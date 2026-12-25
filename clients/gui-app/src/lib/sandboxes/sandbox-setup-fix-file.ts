@@ -1,9 +1,11 @@
+import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { FileAttachmentAttrs } from "@traycer/protocol/common/file-attachment";
 import type { SandboxSetupBuildLogPage } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import {
   FILE_ATTACHMENT_NODE_TYPE,
   fileAttachmentAttrsOf,
+  type ComposerFileAttachmentAttrs,
 } from "@/lib/composer/file-attachments";
 import { bytesToBase64Async } from "@/lib/composer/image-base64";
 import { sha256Hex } from "@/lib/composer/landing-image-store";
@@ -11,6 +13,7 @@ import type {
   PutFileBlob,
   FileAttachmentUploadTarget,
 } from "@/lib/composer/file-attachment-upload";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import type { AuthService } from "@/lib/auth/auth-service";
 import {
   BUILD_LOG_FILE_NAME,
@@ -78,6 +81,38 @@ export async function setupFixFileBytes(
     before = page.before;
   } while (before !== null);
   return encoder.encode(header + tail);
+}
+
+/** A build's log, as the file a message about the build carries. */
+export interface SandboxSetupFixLog {
+  readonly source: SandboxSetupFixFile;
+  readonly attrs: ComposerFileAttachmentAttrs;
+  readonly bytes: ImageBytes;
+}
+
+export async function readSetupFixLog(
+  auth: AuthService,
+  environmentId: string,
+  build: { readonly buildId: string; readonly versionId: string },
+): Promise<SandboxSetupFixLog> {
+  const cloud = auth.environmentCloud();
+  const { buildId, versionId } = build;
+  const source = { environmentId, buildId, versionId, nodeId: uuidv4() };
+  const bytes = await setupFixFileBytes(auth, source);
+  const hash = await sha256Hex(bytes);
+  if (!cloud.onOriginSignIn()) throw new Error("Could not load setup.");
+  return {
+    source,
+    attrs: {
+      id: source.nodeId,
+      hash,
+      fileName: BUILD_LOG_FILE_NAME,
+      mediaType: "text/plain",
+      size: bytes.length,
+      uploadState: null,
+    },
+    bytes,
+  };
 }
 
 /** A removed chip has no delivery obligation. An existing chip must match the acknowledged bytes. */

@@ -51,8 +51,7 @@ const status = vi.hoisted<{
   error: null,
 }));
 
-// No directory entry and no witness: the chat stays on its own host, which
-// is what `useChatServingHostId` answers in production today.
+// No directory entry and no witness: the chat is read from its own host.
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => null,
 }));

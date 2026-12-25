@@ -17,6 +17,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
 import { ChatComposer } from "@/components/chat/composer/chat-composer";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
@@ -335,6 +336,7 @@ export function Fixture(): ReactElement {
             <CourierSkinContext value={skin}>
               <ChatSessionMessagesSurface
                 oldHistory={null}
+                workerSkillChanges={NO_WORKER_SKILL_CHANGES}
                 snapshotLoaded={state.snapshotLoaded}
                 messageInput
                 layoutHandleRef={null}
@@ -393,6 +395,7 @@ export function Fixture(): ReactElement {
                     isActive
                     sendDisabled={false}
                     sendDisabledHint={null}
+                    sendDisabledNotice="toast"
                     mentionRoots={[]}
                     runWorkingDirectory={null}
                     fallbackToGlobalMentionRoots={false}
@@ -409,6 +412,7 @@ export function Fixture(): ReactElement {
                     steerProtocolSupported={false}
                     autoPermissionModeProtocolSupported={null}
                     ultracodeProtocolSupported={false}
+                    supplyFiles={() => null}
                     getDraftBlobBridgeSupported={() => false}
                     getActiveTurnForSteer={() => null}
                     editingQueueItemId={null}

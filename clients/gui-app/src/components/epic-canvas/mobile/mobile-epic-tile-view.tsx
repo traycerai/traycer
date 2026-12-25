@@ -6,6 +6,7 @@ import {
   useEffectEvent,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
@@ -21,6 +22,9 @@ import {
   MobileSecondaryTileClose,
   MobileTileSplitButton,
 } from "@/components/epic-canvas/mobile/mobile-tile-header-actions";
+import { TileBarSlotContext } from "@/components/epic-canvas/mobile/tile-bar-slot-context";
+import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
+import { TileScreenContext } from "@/components/epic-canvas/mobile/tile-screen-context";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import {
   tileChatId,
@@ -33,17 +37,12 @@ import {
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { MobileDrawerTaskPaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
-import {
-  isEpicArtifactKind,
-  isMarkdownArtifactKind,
-} from "@/lib/artifacts/node-display";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import { holdsItselfReadOnly } from "@/components/epic-canvas/canvas/tile-read-only";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  useEpicHostTransportStatus,
-  useEpicSnapshotLoaded,
-} from "@/lib/epic-selectors";
+import { useEpicHostTransportStatus, useEpicShown } from "@/lib/epic-selectors";
 import { usePublishSurfaceSync } from "@/hooks/sync/use-publish-surface-sync";
 import { SURFACE_SYNC_RANK } from "@/stores/sync/surface-sync-store";
 import { useStreamSyncingSpell } from "@/hooks/sync/use-stream-syncing-spell";
@@ -51,13 +50,16 @@ import {
   KEYBOARD_FOCUS_OWNER_PROPS,
   useShortKeyboardViewport,
 } from "@/hooks/ui/use-keyboard-focus-layout";
+import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
 import { isMobileApp } from "@/lib/mobile-app";
+import { TakesSystemBackContext } from "@/lib/system-back-claims";
 import { cn } from "@/lib/utils";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
 import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { useFillScreen } from "@/stores/layout/screen-filling-tile-store";
 import { firstPaneId } from "@/stores/epics/canvas/tile-tree";
 import type { TileLayoutNode } from "@/stores/epics/canvas/types";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -140,14 +142,14 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   // panels are all served by the GUI↔host stream, so that is the one whose
   // absence makes what they are showing stale.
   const epicTransportStatus = useEpicHostTransportStatus();
-  const epicSnapshotLoaded = useEpicSnapshotLoaded();
+  const epicShown = useEpicShown();
   const paneVisible = usePaneVisible();
   // Before the empty-pane early return, like the insets above: hooks are
   // unconditional, and this one owns a clock that must not be re-timed by a
   // render path changing under it.
   const epicSpell = useStreamSyncingSpell({
     status: epicTransportStatus,
-    hasContent: epicSnapshotLoaded,
+    hasContent: epicShown,
     identity: epicId,
   });
   // The session's own wake, not the app-wide one - this view always sits under
@@ -176,7 +178,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   // switcher mounts alongside it: on an empty pane the list's create row is how
   // the user gets a tab back, so it has to stay reachable.
   if (selection === null) {
-    const emptyPanePainted = paneVisible && epicSnapshotLoaded;
+    const emptyPanePainted = paneVisible && epicShown;
     return (
       <>
         <MobileDrawerTaskPaintReporter ready={emptyPanePainted} />
@@ -197,7 +199,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   // other kind the selected tile's chrome is the first content.
   const tileChromePainted =
     paneVisible &&
-    epicSnapshotLoaded &&
+    epicShown &&
     selection.ref.type !== "chat" &&
     selection.ref.type !== "published-chat" &&
     !isEpicArtifactKind(selection.ref.type);
@@ -215,6 +217,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
         form={form}
         keyboardInset={keyboardInset}
         keyboardOpen={keyboardOpen}
+        alone={chooser.oneTile}
         engaged={secondary === null || engagedSlot === "primary"}
         onEngage={setEngagedSlot}
         trailing={
@@ -247,6 +250,7 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
           form={form}
           keyboardInset={keyboardInset}
           keyboardOpen={keyboardOpen}
+          alone={false}
           engaged={engagedSlot === "secondary"}
           onEngage={setEngagedSlot}
           trailing={<MobileSecondaryTileClose tabId={tabId} />}
@@ -328,6 +332,8 @@ function usePublishEngagedTile(args: {
 interface SplitChooser {
   /** Whether the second pane shows the list right now. */
   readonly drawn: boolean;
+  /** Whether the first tile has the row to itself. */
+  readonly oneTile: boolean;
   /** Opens it; `null` where it is not offered: two tiles show, or only one fits. */
   readonly onSplit: (() => void) | null;
   readonly close: () => void;
@@ -351,7 +357,12 @@ function useSplitChooser(
   const close = useCallback(() => setChoosing(false), []);
   const offered = splitFits && secondary === null;
   const drawn = choosing && offered;
-  return { drawn, onSplit: offered && !drawn ? open : null, close };
+  return {
+    drawn,
+    oneTile: secondary === null && !drawn,
+    onSplit: offered && !drawn ? open : null,
+    close,
+  };
 }
 
 function SplitChooserPane(props: {
@@ -415,6 +426,8 @@ function MobileTilePane(props: {
   readonly form: MobileTileListForm;
   readonly keyboardInset: number;
   readonly keyboardOpen: boolean;
+  /** Whether no other tile, nor the list for a second one, shows beside it. */
+  readonly alone: boolean;
   readonly engaged: boolean;
   readonly onEngage: (slot: MobileTileSlot) => void;
   readonly trailing: ReactNode;
@@ -443,32 +456,36 @@ function MobileTilePane(props: {
     () => useMobileTaskPanelStore.getState().openFrom(tabId, slot),
     [slot, tabId],
   );
+  const { tileRef, takesSystemBack } = useTakesSystemBack(engaged);
+  // State, not a ref: what is portalled into it is published during render.
+  const [dock, setDock] = useState<HTMLElement | null>(null);
+  const dockFilled = useHasChildren(dock);
+  const coveredPx = coveredByBrowserKeyboard(
+    isTerminalTile || dockFilled,
+    keyboardInset,
+  );
+  const { dockFillsScreen, barHidden, askForWholeScreen } = useWholeScreenOwner(
+    { dockFilled, form, alone: props.alone },
+  );
+  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   return (
     <div
+      ref={tileRef}
+      data-mobile-tile=""
       className={cn(
-        "flex h-full min-h-0 min-w-0 flex-1 flex-col",
+        "group/tile flex h-full min-h-0 min-w-0 flex-1 flex-col",
         slot === "secondary" && "border-l border-canvas-border/70",
       )}
       data-testid={
         slot === "primary" ? "mobile-epic-tile-view" : "mobile-epic-second-tile"
       }
+      data-dock-fills-screen={dockFillsScreen}
       onPointerDownCapture={() => onEngage(slot)}
       onFocusCapture={() => onEngage(slot)}
-      // iOS Safari overlays the soft keyboard instead of resizing the page,
-      // which would hide the key bar behind it. The measured inset pads the
-      // covered strip, lifting the bar to the visible bottom and shrinking
-      // the terminal through the normal resize sync. Browser-only: the
-      // installed app also overlays (iOS `resize: none`), but there the
-      // shell's safe-height tokens already subtract `--keyboard-inset`, so
-      // padding here again would double it.
-      style={
-        !isMobileApp() && isTerminalTile && keyboardInset > 0
-          ? { paddingBottom: keyboardInset }
-          : undefined
-      }
+      style={coveredPx > 0 ? { paddingBottom: coveredPx } : undefined}
     >
       <div inert={readOnly}>{children}</div>
-      <div inert={readOnly}>
+      <div inert={readOnly} hidden={barHidden}>
         <MobileCurrentTileBar
           epicId={epicId}
           tabId={tabId}
@@ -476,6 +493,7 @@ function MobileTilePane(props: {
           inHeader={false}
           onSwitch={form === "pane" ? openTaskPanel : null}
           railEngaged={paneVisible && !readOnly ? engaged : undefined}
+          onSlotElement={setBarSlot}
           // Split and close stay with the tile they affect.
           trailing={trailing}
         />
@@ -491,31 +509,44 @@ function MobileTilePane(props: {
         />
       ) : null}
       <div
-        className="relative min-h-0 flex-1"
-        inert={
-          readOnly ? !isMarkdownArtifactKind(selection.ref.type) : undefined
-        }
+        // A tile keeps its own padding however little height it is left, and
+        // clipped, that padding cannot reach over the dock below.
+        className="relative min-h-0 flex-1 overflow-clip"
+        inert={readOnly ? !holdsItselfReadOnly(selection.ref.type) : undefined}
         {...(isTerminalTile ? KEYBOARD_FOCUS_OWNER_PROPS : null)}
       >
-        <TabBodySelectedContext.Provider value>
-          <MobileTileOpenTargetContext value={openTarget}>
-            <ActiveTabBody
-              activeTab={selection.ref}
-              epicId={epicId}
-              groupId={selection.paneId}
-              tabId={tabId}
-              selected
-              // The tile the person is in IS the epic's active surface, so it is
-              // globally active (drives focused-composer registration). Unlike
-              // desktop it is not gated on `activePaneId`, which can lag the
-              // shown tile in the fallback-pane case. This is a pure render prop
-              // - no store write - so flipping back to desktop re-derives
-              // activation from the real `activePaneId`.
-              globallyActive={engaged}
-            />
-          </MobileTileOpenTargetContext>
-        </TabBodySelectedContext.Provider>
+        <TakesSystemBackContext value={takesSystemBack}>
+          <TabBodySelectedContext.Provider value>
+            <MobileTileOpenTargetContext value={openTarget}>
+              <TileDockContext value={dock}>
+                <TileBarSlotContext value={barSlot}>
+                  <TileScreenContext value={askForWholeScreen}>
+                    <ActiveTabBody
+                      activeTab={selection.ref}
+                      epicId={epicId}
+                      groupId={selection.paneId}
+                      tabId={tabId}
+                      selected
+                      // The tile the person is in IS the epic's active surface, so it is
+                      // globally active (drives focused-composer registration). Unlike
+                      // desktop it is not gated on `activePaneId`, which can lag the
+                      // shown tile in the fallback-pane case. This is a pure render prop
+                      // - no store write - so flipping back to desktop re-derives
+                      // activation from the real `activePaneId`.
+                      globallyActive={engaged}
+                    />
+                  </TileScreenContext>
+                </TileBarSlotContext>
+              </TileDockContext>
+            </MobileTileOpenTargetContext>
+          </TabBodySelectedContext.Provider>
+        </TakesSystemBackContext>
       </div>
+      <div
+        ref={setDock}
+        data-mobile-shell-touch-scope=""
+        className="shrink-0 bg-popover text-popover-foreground not-empty:border-t not-empty:pb-[calc(max(0px,var(--safe-area-inset-bottom)-var(--keyboard-inset))+0.5rem)]"
+      />
       {/* Terminal TUIs are driven by keys phone keyboards don't have; the key
         bar injects them. Rendered as a shrink-0 sibling so its height comes
         out of the terminal box above, which drives the existing
@@ -531,6 +562,84 @@ function MobileTilePane(props: {
       ) : null}
     </div>
   );
+}
+
+/**
+ * What takes the phone's whole screen from the app's header and the tile's own
+ * bar, if anything does:
+ *
+ * - The dock, on a phone held sideways with the keyboard up. That can leave as
+ *   little as 110 px: room for what the dock holds and a few lines of what it
+ *   is about, and no row more.
+ * - What the tile shows, where it asks for it. A phone shows one tile and has
+ *   no height to spare for the rows above it. A wider pane keeps them.
+ */
+function useWholeScreenOwner(tile: {
+  readonly dockFilled: boolean;
+  readonly form: MobileTileListForm;
+  readonly alone: boolean;
+}) {
+  const [asked, askForWholeScreen] = useState(false);
+  const shortLandscape = useShortLandscape();
+  const shortKeyboardViewport = useShortKeyboardViewport();
+  const paneVisible = usePaneVisible();
+  const dockFillsScreen =
+    tile.dockFilled && shortLandscape && shortKeyboardViewport;
+  const onPhone = tile.form === "bar" || shortLandscape;
+  const barHidden = dockFillsScreen || (asked && tile.alone && onPhone);
+  useFillScreen(barHidden && paneVisible);
+  return { dockFillsScreen, barHidden, askForWholeScreen };
+}
+
+/**
+ * Whether the phone's Back is for this tile. A tap that goes from one tile's
+ * page straight into the other's is heard by neither tile, since both pages
+ * are documents of their own. Which of them has the focus is known all the
+ * same, so that is asked first.
+ */
+function useTakesSystemBack(engaged: boolean) {
+  const [tile, tileRef] = useState<HTMLElement | null>(null);
+  const takesSystemBack = useCallback((): boolean => {
+    const focused = document.activeElement;
+    const tileOfPage =
+      focused instanceof HTMLIFrameElement
+        ? focused.closest("[data-mobile-tile]")
+        : null;
+    return tileOfPage === null ? engaged : tileOfPage === tile;
+  }, [engaged, tile]);
+  return { tileRef, takesSystemBack };
+}
+
+function useHasChildren(element: HTMLElement | null): boolean {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const observer = new MutationObserver(onChange);
+      if (element !== null) observer.observe(element, { childList: true });
+      return () => observer.disconnect();
+    },
+    [element],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => element !== null && element.childElementCount > 0,
+    () => false,
+  );
+}
+
+/**
+ * How much of a tile the keyboard covers, for a tile with something at its
+ * foot: a terminal's key bar, or what its dock holds. iOS Safari overlays the
+ * soft keyboard instead of resizing the page, so the covered strip is padded,
+ * which lifts them to the visible bottom and shrinks the terminal through the
+ * normal resize sync. Browser-only: the installed app also overlays (iOS
+ * `resize: none`), but there the shell's safe-height tokens already subtract
+ * `--keyboard-inset`, so padding here again would double it.
+ */
+function coveredByBrowserKeyboard(
+  hasFoot: boolean,
+  keyboardInset: number,
+): number {
+  return hasFoot && !isMobileApp() ? keyboardInset : 0;
 }
 
 interface MobileEmptyEpicPaneProps {

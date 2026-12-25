@@ -612,6 +612,8 @@ interface HostEvidence {
   effectiveSessionLostAt: number | null;
   /** This outage's silence deadline actually declared the effective host dead. */
   silenceDead: boolean;
+  /** The host's last answer was that nobody is signed in on it. */
+  nobodySignedIn: boolean;
 }
 
 function emptyHostEvidence(): HostEvidence {
@@ -626,6 +628,7 @@ function emptyHostEvidence(): HostEvidence {
     provedAliveAtLeastOnce: false,
     effectiveSessionLostAt: null,
     silenceDead: false,
+    nobodySignedIn: false,
   };
 }
 
@@ -1212,6 +1215,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       case "host-absence-ended":
         this.endAbsence(attachment, report.hostId, report.parkId);
         break;
+      case "nobody-signed-in":
+        this.ingestNobodySignedIn(report.hostId);
+        break;
     }
     this.commit("failover");
   }
@@ -1608,6 +1614,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // and a successful ensure.
     evidence.effectiveSessionLostAt = null;
     evidence.silenceDead = false;
+    evidence.nobodySignedIn = false;
     if (hostId !== this.fleet.localHostId) return true;
     // Bumped BEFORE the clear so an ensure still in flight can tell that its
     // own failure - whenever it lands - post-dates this moment.
@@ -1932,6 +1939,18 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       evidence.finalStopEnsureHoldUntil =
         this.options.clock.now() + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
     }
+  }
+
+  private ingestNobodySignedIn(hostId: string): void {
+    // This machine's own host answers its sign-in here, and is never a fallback.
+    if (
+      hostId === POOL_HOST_ID ||
+      hostId === this.fleet.localHostId ||
+      this.dropsAsOutsideFleet(hostId, "nobody-signed-in")
+    ) {
+      return;
+    }
+    this.hostEvidence(hostId).nobodySignedIn = true;
   }
 
   private ingestRestartIntent(
@@ -2370,6 +2389,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       incumbent?.kind === "computer" &&
       incumbent.hostId !== this.selection.effectiveHostId &&
       this.allowsAutomaticFallback(incumbent.hostId) &&
+      !this.nobodySignedInOn(incumbent.hostId) &&
       ((incumbentLease?.status === "restarting-expected" &&
         !restartingHere(incumbentLease)) ||
         (incumbentLease?.status === "connecting" &&
@@ -2379,12 +2399,30 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return incumbent;
     }
 
+    // While convergeReady runs in the background for a local host that already
+    // hit confirmed offline death after serving, let another ready computer or
+    // the open pool serve (keeping the hold only when no fallback is ready).
+    // Brief disconnects and normal restarts lack confirmed-death evidence, so
+    // they keep their hold and never bounce.
+    const hasReadyFallback = (): boolean =>
+      (poolOpen && discoverySettled) ||
+      this.firstReadyComputer(
+        leases,
+        this.failoverRemoteOrder ?? this.mruEffectiveHostIds,
+      ) !== null;
+    const ensuringHere = (lease: HostLeaseSnapshot | null): boolean =>
+      lease?.status === "connecting" &&
+      this.isLocalDeadUnderEnsure(lease.hostId, now) &&
+      this.servedByComputer &&
+      hasReadyFallback();
+
     // With the cloud open, a computer that has never served this identity is
     // starting, not reconnecting: the launch's own computer serves no hold.
     const heldEffective =
       (effective?.status === "restarting-expected" &&
         !restartingHere(effective)) ||
       (effective?.status === "connecting" &&
+        !ensuringHere(effective) &&
         ((incumbentLease?.hostId === effective.hostId &&
           (this.servedByComputer || !poolOpen)) ||
           (!poolOpen &&
@@ -2686,6 +2724,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    *  - An incumbent held usable ONLY by the engine's own in-flight ensure: NO
    *    window either. If the local identity changes mid-boot, only a live
    *    session on the old host justifies waiting for the new target.
+   *  - An incumbent nobody is signed in on: NO window. It serves nobody.
    */
   private applyDamping(
     desired: string | null,
@@ -2706,7 +2745,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       !this.isUsable(effectiveHostId, leases) ||
       (desired !== targetHostId &&
         !this.hasProvedAliveAtLeastOnce(effectiveHostId)) ||
-      this.isHeldOnlyByOwnEnsure(effectiveHostId)
+      this.isHeldOnlyByOwnEnsure(effectiveHostId) ||
+      this.nobodySignedInOn(effectiveHostId)
     ) {
       this.pendingDampingDeadline = null;
       return desired;
@@ -2738,6 +2778,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private hasProvedAliveAtLeastOnce(hostId: string): boolean {
     return this.evidence.get(hostId)?.provedAliveAtLeastOnce === true;
+  }
+
+  /** Whether the host said nobody is signed in on it, and no session stands. */
+  private nobodySignedInOn(hostId: string): boolean {
+    return (
+      this.evidence.get(hostId)?.nobodySignedIn === true &&
+      !this.hasLiveSession(hostId)
+    );
   }
 
   /**
@@ -2893,14 +2941,48 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // ineligible and ∅ universal. Unknown stays selectable - it just stops
     // outranking evidence. When nothing is proved, every host is equally
     // unknown and the second pass reproduces the previous order exactly.
-    const proved = this.firstUsableRemote(
+    const pick = this.firstProvedOrUsableRemote(
       localHostId,
       leases,
       remoteOrder,
-      (hostId) => this.hasProvedCompatible(hostId),
+      () => true,
     );
-    if (proved !== null) return proved;
-    return this.firstUsableRemote(localHostId, leases, remoteOrder, () => true);
+    if (pick === null || !this.nobodySignedInOn(pick)) return pick;
+    // An app without a host of its own (a phone, a browser) leaves this
+    // computer only for one the relay has not reported off, and otherwise keeps
+    // naming it, so its window can say that nobody is signed in there. A
+    // machine with its own host waits for that one instead.
+    const other = this.firstProvedOrUsableRemote(
+      localHostId,
+      leases,
+      remoteOrder,
+      (hostId) =>
+        !this.nobodySignedInOn(hostId) &&
+        (localHostId !== null || !this.isRelayRefused(hostId)),
+    );
+    return other ?? (localHostId === null ? pick : null);
+  }
+
+  private firstProvedOrUsableRemote(
+    localHostId: string | null,
+    leases: readonly HostLeaseSnapshot[],
+    remoteOrder: readonly string[],
+    admits: (hostId: string) => boolean,
+  ): string | null {
+    return (
+      this.firstUsableRemote(
+        localHostId,
+        leases,
+        remoteOrder,
+        (hostId) => admits(hostId) && this.hasProvedCompatible(hostId),
+      ) ?? this.firstUsableRemote(localHostId, leases, remoteOrder, admits)
+    );
+  }
+
+  private isRelayRefused(hostId: string): boolean {
+    return this.fleet.hosts.some(
+      (entry) => entry.hostId === hostId && entry.route === "relay-refused",
+    );
   }
 
   /**
@@ -3408,6 +3490,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       if (silenceDead) {
         return { hostId, status: "dead", dead: { reason: "offline" } };
       }
+      if (evidence !== null && silenceExpired && this.isIncumbentHost(hostId)) {
+        evidence.silenceDead = true;
+        return { hostId, status: "dead", dead: { reason: "offline" } };
+      }
       // The engine's own provisioning request is in flight (D14). It outranks
       // the expected-outage arm below deliberately: that arm's signal is the
       // HostController mutation lane, which THIS request drives, so deferring
@@ -3497,6 +3583,26 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private isLocalNeverDialed(hostId: string): boolean {
     return !this.evidence.has(hostId) && !this.hasLiveSession(hostId);
+  }
+
+  /**
+   * Whether the local host carries confirmed offline-death evidence currently
+   * masked only by its in-flight `localEnsureToken`.
+   */
+  private isLocalDeadUnderEnsure(hostId: string, now: number): boolean {
+    if (
+      hostId !== this.fleet.localHostId ||
+      this.localEnsureToken?.hostId !== hostId ||
+      this.hasLiveSession(hostId)
+    ) {
+      return false;
+    }
+    const evidence = this.evidence.get(hostId) ?? null;
+    return (
+      this.localEnsureFailedAt(now) ||
+      (evidence !== null &&
+        evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK)
+    );
   }
 
   /** Whether a failed ensure is still holding the local lease dead. */
@@ -3780,7 +3886,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const hostId = served.hostId;
       const lease = this.leaseFor(hostId, leases);
       if (
-        lease?.dead?.reason === "offline" &&
+        (lease?.dead?.reason === "offline" ||
+          this.isLocalDeadUnderEnsure(hostId, now)) &&
         this.allowsAutomaticFallback(hostId) &&
         this.hasProvedAliveAtLeastOnce(hostId) &&
         !this.departures.has(hostId)

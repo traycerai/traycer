@@ -3,27 +3,50 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   screen,
   within,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { toast } from "sonner";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { FailedCommentToasts } from "@/components/canvas-artifact/failed-comment-toasts";
+import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
+import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
+import { composerEditorAt } from "@/components/comments/__tests__/comment-submit-test-support";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
+import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   chatProjection,
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  answerError,
+  ARTIFACT_ID as CANVAS_ID,
+  closeCommentSession,
+  CONTENT,
+  EPIC_ID as COMMENT_EPIC_ID,
+  openCommentSession,
+  pressComment,
+  type CommentSession,
+} from "@/lib/comments/__tests__/pending-comment-test-support";
+import {
+  clearCommentEditorRegistryForTests,
+  registerCommentEditor,
+} from "@/lib/comments/comment-editor-registry";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
+  getOpenEpicRegistry,
   EpicSessionPresentationContext,
   type EpicSessionPresentation,
   handleHostIds,
@@ -34,7 +57,9 @@ import {
   useCourierDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { readPendingComment } from "@/stores/comments/pending-comment-store";
+import { useEpicCanvas, useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   initialChatHandoffKey,
   registerInitialChatHandoff,
@@ -44,6 +69,7 @@ import {
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -555,5 +581,306 @@ describe("the phone's task drawer for an older task whose first message is still
     expect(
       renderHook(() => useNewTaskHandoff(EPIC_ID)).result.current,
     ).toBeNull();
+  });
+});
+
+describe("a failed comment and the phone's drawer", () => {
+  const CANVAS_TILE = "drawer-escape-canvas-tile";
+  let session: CommentSession;
+  let commentTabId = "";
+
+  /**
+   * jsdom computes no animation, so the drawer would leave the moment it
+   * closes. Its content and overlay report one that changes on close instead,
+   * which Radix plays out, keeping them mounted, until `animationend`.
+   */
+  let animation = "enter";
+  const width = window.innerWidth;
+
+  beforeEach(() => {
+    animation = "enter";
+    const computed = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      (element, pseudo) => {
+        const real = computed(element, pseudo);
+        const slot = element.getAttribute("data-slot");
+        if (slot !== "sheet-content" && slot !== "sheet-overlay") return real;
+        return new Proxy(real, {
+          get: (target, property) => {
+            if (property === "animationName") return animation;
+            const value: unknown = Reflect.get(target, property);
+            if (typeof value !== "function") return value;
+            return (...args: ReadonlyArray<unknown>): unknown =>
+              Reflect.apply(value, target, args);
+          },
+        });
+      },
+    );
+    session = openCommentSession();
+    // The box focuses its field a frame after it mounts.
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+        "Date",
+        "performance",
+      ],
+    });
+  });
+
+  afterEach(() => {
+    window.innerWidth = width;
+    toast.dismiss();
+    cleanup();
+    vi.restoreAllMocks();
+    clearCommentEditorRegistryForTests();
+    useAnchoredDraftStore.setState({ byEpicId: {} });
+    useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+    closeCommentSession();
+  });
+
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const openDraft = () =>
+    useAnchoredDraftStore.getState().byEpicId[COMMENT_EPIC_ID];
+
+  /** The canvas open in the task, with one comment the computer refused. */
+  async function refuseCommentOnCanvas() {
+    const handle = getOpenEpicRegistry().peek(COMMENT_EPIC_ID);
+    if (handle === null) throw new Error("the task is not open");
+    handle.store.setState({
+      snapshotLoaded: true,
+      artifacts: {
+        allIds: [CANVAS_ID],
+        byId: {
+          [CANVAS_ID]: {
+            id: CANVAS_ID,
+            kind: "canvas",
+            title: "Canvas",
+            folderName: "canvas",
+            parentId: null,
+            artifactRoomId: null,
+            createdAt: 1,
+            updatedAt: 1,
+            status: null,
+            createdManually: false,
+          },
+        },
+      },
+    });
+    commentTabId = useEpicCanvasStore
+      .getState()
+      .openEpicTab(COMMENT_EPIC_ID, "Task");
+    useEpicCanvasStore.getState().openTileInTab(commentTabId, {
+      id: CANVAS_ID,
+      instanceId: CANVAS_TILE,
+      type: "canvas",
+      name: "Canvas",
+      hostId: HOST_ID,
+    });
+    useLeftPanelStore.getState().setActivePanelId(commentTabId, "comments");
+    registerCommentEditor({
+      epicId: COMMENT_EPIC_ID,
+      artifactId: CANVAS_ID,
+      tileId: CANVAS_TILE,
+      isActive: true,
+      draftOwner: { tileId: CANVAS_TILE },
+      reveal: () => true,
+    });
+    session.answer = answerError("E_INVALID_ARGUMENT");
+    const entry = await pressComment({ tileId: CANVAS_TILE });
+    await advance(0);
+    return { handle, threadId: entry.request.ids.threadId };
+  }
+
+  /**
+   * The drawer on the comments of the canvas on screen, holding the refused
+   * comment, beside the box that canvas's tile would draw.
+   */
+  async function renderRefusedInDrawer(): Promise<string> {
+    const { handle, threadId } = await refuseCommentOnCanvas();
+    useMobileTaskPanelStore.getState().setOpen(commentTabId, true);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <EpicSessionContext.Provider value={handle}>
+            <EpicViewTabContext.Provider value={commentTabId}>
+              <SnapshotLoadingProvider
+                value={{ snapshotLoaded: true, snapshotFetchError: null }}
+              >
+                <MobileTaskPanelDrawer
+                  epicId={COMMENT_EPIC_ID}
+                  tabId={commentTabId}
+                  slot="primary"
+                  frontInstanceId={CANVAS_TILE}
+                  frontChat={null}
+                />
+                <AnchoredDraftPopover
+                  epicId={COMMENT_EPIC_ID}
+                  artifactId={CANVAS_ID}
+                  tileId={CANVAS_TILE}
+                  hostClient={session.client}
+                  onCreated={() => undefined}
+                  onClosed={() => undefined}
+                  sendToChat={null}
+                />
+              </SnapshotLoadingProvider>
+            </EpicViewTabContext.Provider>
+          </EpicSessionContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await advance(0);
+    return threadId;
+  }
+
+  function pressEdit(): void {
+    animation = "exit";
+    fireEvent.click(
+      within(drawer()).getByRole("button", { name: "Edit", hidden: true }),
+    );
+  }
+
+  async function endExit(): Promise<void> {
+    const leaving = document.querySelectorAll(
+      '[data-slot="sheet-content"], [data-slot="sheet-overlay"]',
+    );
+    const done = new Event("animationend", { bubbles: true });
+    Object.defineProperty(done, "animationName", { value: "exit" });
+    act(() => {
+      leaving.forEach((element) => element.dispatchEvent(done));
+    });
+    await advance(0);
+  }
+
+  it("reopens the box, focused, only once the drawer is gone, without asking to discard", async () => {
+    const confirm = vi.spyOn(window, "confirm");
+    const threadId = await renderRefusedInDrawer();
+
+    pressEdit();
+    await advance(1_000);
+
+    expect(drawer()).toBeTruthy();
+    expect(openDraft()).toBeUndefined();
+    expect(readPendingComment(COMMENT_EPIC_ID, threadId)).not.toBeNull();
+
+    await endExit();
+    await advance(100);
+
+    expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+    expect(openDraft()?.content).toEqual(CONTENT);
+    expect(screen.getByRole("dialog", { name: "New comment" })).toBeTruthy();
+    const field = composerEditorAt(0).view.dom;
+    expect(field.textContent).toBe("Needs attention");
+    expect(document.activeElement).toBe(field);
+    expect(readPendingComment(COMMENT_EPIC_ID, threadId)).toBeNull();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("leaves the comment pending when the drawer is opened again before it was gone", async () => {
+    const threadId = await renderRefusedInDrawer();
+
+    pressEdit();
+    animation = "enter";
+    act(() => {
+      useMobileTaskPanelStore.getState().setOpen(commentTabId, true);
+    });
+    await advance(1_000);
+    expect(openDraft()).toBeUndefined();
+    expect(readPendingComment(COMMENT_EPIC_ID, threadId)).not.toBeNull();
+
+    animation = "exit";
+    fireEvent.keyDown(drawer(), { key: "Escape" });
+    await endExit();
+
+    expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+    expect(openDraft()).toBeUndefined();
+    expect(readPendingComment(COMMENT_EPIC_ID, threadId)).not.toBeNull();
+  });
+
+  it("ends with the drawer open on Show comment while another tile is in front", async () => {
+    window.innerWidth = 390;
+    const { handle } = await refuseCommentOnCanvas();
+    useEpicCanvasStore.getState().openTileInTab(commentTabId, {
+      id: "drawer-escape-spec",
+      instanceId: "drawer-escape-spec-tile",
+      type: "spec",
+      name: "Spec",
+      hostId: HOST_ID,
+    });
+    // A canvas that no longer has the comment's board, so no pin marks it.
+    const registry = new CanvasFrameRegistry();
+    registry.setView({
+      tool: "select",
+      play: false,
+      playedBoard: null,
+      commenting: false,
+      setCommenting: () => undefined,
+      order: [],
+      drawn: { pages: [""], boards: [] },
+      sourceForBoard: () => null,
+      revealBoard: () => false,
+      notePages: new Map(),
+      placedNotesOn: () => new Map(),
+      revealCanvasPin: () => false,
+      clearNodeSelection: () => undefined,
+    });
+    const frontTile = (): string | null => {
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[commentTabId];
+      return canvas === undefined
+        ? null
+        : (selectMobileTile(canvas)?.ref.instanceId ?? null);
+    };
+    function DrawerOverFrontTile(): ReactNode {
+      const canvas = useEpicCanvas(commentTabId);
+      return (
+        <MobileTaskPanelDrawer
+          epicId={COMMENT_EPIC_ID}
+          tabId={commentTabId}
+          slot="primary"
+          frontInstanceId={selectMobileTile(canvas)?.ref.instanceId ?? null}
+          frontChat={null}
+        />
+      );
+    }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <EpicSessionContext.Provider value={handle}>
+            <EpicViewTabContext.Provider value={commentTabId}>
+              <SnapshotLoadingProvider
+                value={{ snapshotLoaded: true, snapshotFetchError: null }}
+              >
+                <DrawerOverFrontTile />
+                <FailedCommentToasts
+                  scope={{
+                    epicId: COMMENT_EPIC_ID,
+                    artifactId: CANVAS_ID,
+                    artifactTitle: "Canvas",
+                    artifactType: "canvas",
+                    hostId: HOST_ID,
+                    viewTabId: commentTabId,
+                  }}
+                  registry={registry}
+                />
+                <Toaster />
+              </SnapshotLoadingProvider>
+            </EpicViewTabContext.Provider>
+          </EpicSessionContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await advance(1_100);
+    expect(frontTile()).toBe("drawer-escape-spec-tile");
+    expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Show comment" }));
+    await advance(1_000);
+
+    expect(frontTile()).toBe(CANVAS_TILE);
+    expect(drawer()).toBeTruthy();
   });
 });

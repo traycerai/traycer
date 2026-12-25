@@ -94,7 +94,11 @@ interface PagesOptions {
   /** What the frame reports as the page comments go on. */
   readonly onCommentPage: ((page: ProvenPage | null) => void) | null;
   /** What the surface around the frame provides to open a page's link; `null` provides none. */
-  readonly openArtifactLink: ((link: SandboxArtifactLink) => void) | null;
+  readonly openArtifactLink:
+    | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
+    | null;
+  /** The artifact whose reader finds their place again when it is shown again. */
+  readonly keepPlaceFor: string | undefined;
 }
 
 const FILLING_ONE_PAGE: PagesOptions = {
@@ -106,6 +110,7 @@ const FILLING_ONE_PAGE: PagesOptions = {
   overlay: null,
   onCommentPage: null,
   openArtifactLink: null,
+  keepPlaceFor: undefined,
 };
 
 function renderPages(overrides: Partial<PagesOptions>) {
@@ -140,6 +145,7 @@ function renderPages(overrides: Partial<PagesOptions>) {
         overlay={options.overlay}
         sourceEquivalent={undefined}
         menuItems={options.menuItems}
+        keepPlaceFor={options.keepPlaceFor}
       />
     </ArtifactExpansion>
   );
@@ -410,6 +416,26 @@ describe("the floating controls chip", () => {
   });
 });
 
+describe("the page's name in a phone's row", () => {
+  it("takes a title the page reports later, and goes back to the file's name on an empty one", () => {
+    vi.stubGlobal("innerWidth", 390);
+    const { report } = renderPages({
+      pages: ["index.html", "q3-findings.html"],
+    });
+    report((page) => page.onNavigate("q3-findings.html"));
+    const row = screen.getByRole("toolbar", {
+      name: "HTML artifact controls",
+    });
+    expect(within(row).getByText("Q3 findings")).toBeTruthy();
+
+    act(() => frameProps().onHtmlTitle?.("Revenue by region"));
+    expect(within(row).getByText("Revenue by region")).toBeTruthy();
+
+    act(() => frameProps().onHtmlTitle?.(""));
+    expect(within(row).getByText("Q3 findings")).toBeTruthy();
+  });
+});
+
 describe("the reader's place across a reload", () => {
   const PLACE = {
     top: 1200,
@@ -536,6 +562,30 @@ describe("the reader's place across a reload", () => {
     expect(restore).toHaveBeenCalledExactlyOnceWith(trailing, {
       onlyIfAtTop: false,
     });
+  });
+});
+
+describe("an artifact shown again on a version with fewer pages", () => {
+  it("goes Back past the pages the version lacks, and never to the page on show", async () => {
+    const user = userEvent.setup();
+    const before = renderPages({
+      pages: ["index.html", "report.html", "extra.html"],
+      keepPlaceFor: "kept-artifact",
+    });
+    before.report((page) => page.onNavigate("report.html"));
+    before.report((page) => page.onNavigate("extra.html"));
+    before.report((page) => page.onNavigate("report.html"));
+    cleanup();
+
+    const { navigation } = renderPages({
+      pages: ["index.html", "report.html"],
+      keepPlaceFor: "kept-artifact",
+    });
+    expect(navigation().path).toBe("report.html");
+    await user.click(button("Back"));
+
+    expect(navigation().path).toBe("index.html");
+    expect(button("Back").disabled).toBe(true);
   });
 });
 
@@ -994,19 +1044,22 @@ describe("a link on a page that leads out of the artifact", () => {
     pagePath: "site/index.html",
     pageUrl: "traycer-artifact://artifact-a1--m1/site/index.html",
   };
+  const DOCUMENT = new AbortController();
   function clickLink(): void {
     const onArtifactLink = frames.latest?.onArtifactLink;
     if (onArtifactLink === undefined) throw new Error("expected a link hook");
-    act(() => onArtifactLink(LINK));
+    act(() => onArtifactLink(LINK, DOCUMENT.signal));
   }
 
   it("reaches the opener the surface around the frame provides", () => {
-    const open = vi.fn<(link: SandboxArtifactLink) => void>();
+    const open =
+      vi.fn<(link: SandboxArtifactLink, documentSignal: AbortSignal) => void>();
     renderPages({ openArtifactLink: open });
 
     clickLink();
 
-    expect(open).toHaveBeenCalledExactlyOnceWith(LINK);
+    // The frame's own document signal reaches the opener with the link.
+    expect(open).toHaveBeenCalledExactlyOnceWith(LINK, DOCUMENT.signal);
     expect(frames.toast).not.toHaveBeenCalled();
   });
 

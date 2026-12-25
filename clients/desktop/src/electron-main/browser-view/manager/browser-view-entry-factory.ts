@@ -44,6 +44,7 @@ import {
 } from "./browser-view-entry-registry";
 import type { NativeCaptureNavigationEvent } from "../capture/native-capture-source";
 import type { BrowserViewFind } from "./browser-view-find";
+import type { BrowserViewGuestThrottling } from "./browser-view-guest-throttling";
 import type { MouseSender } from "./browser-view-mouse-aim";
 import type {
   BrowserViewDesktopInput,
@@ -77,6 +78,7 @@ function failedLoadReason(errorDescription: string): string {
 
 interface BrowserViewEntryFactoryOptions {
   readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
+  readonly throttling: BrowserViewGuestThrottling;
   readonly annotations: BrowserViewAnnotationHost;
   readonly find: BrowserViewFind;
   readonly popups: BrowserViewPopups;
@@ -155,6 +157,7 @@ interface BrowserViewEntryFactoryOptions {
  */
 export class BrowserViewEntryFactory {
   private readonly entries: BrowserViewEntryRegistry<BrowserViewEntry>;
+  private readonly throttling: BrowserViewGuestThrottling;
   private readonly annotations: BrowserViewAnnotationHost;
   private readonly find: BrowserViewFind;
   private readonly popups: BrowserViewPopups;
@@ -212,6 +215,7 @@ export class BrowserViewEntryFactory {
 
   constructor(options: BrowserViewEntryFactoryOptions) {
     this.entries = options.entries;
+    this.throttling = options.throttling;
     this.annotations = options.annotations;
     this.find = options.find;
     this.popups = options.popups;
@@ -345,9 +349,13 @@ export class BrowserViewEntryFactory {
             case "touchEnd":
               if (!isFromDebugger(input)) releasePress("touch");
               break;
-            // `touchScrollStarted` can stay away in a pinch.
+            // `touchScrollStarted` can stay away in a pinch, but this one also
+            // comes for a scroll that a style then refuses.
             case "gestureScrollBegin":
               entry.debugSession?.notifyTouchScrollStarted();
+              break;
+            case "touchScrollStarted":
+              entry.debugSession?.notifyTouchScrollStepped();
               break;
             case "touchCancel":
               if (pressed === "touch") cancelPress();
@@ -370,6 +378,7 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
+          this.throttling.pageArrived(entry);
           this.agentFocus.frameCommitted(
             entry,
             { processId, routingId },
@@ -431,6 +440,7 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
+          this.throttling.pageArrived(entry);
           this.agentFocus.frameCommitted(
             entry,
             { processId, routingId },

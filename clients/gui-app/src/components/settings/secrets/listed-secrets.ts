@@ -27,6 +27,30 @@ export function isEnvironmentListedSecret(secret: {
   return isListedSecret(secret) && !SIGN_IN_KINDS.has(secret.kind);
 }
 
+/** A live secret, as every list of them names it. */
+export interface NamedSecret {
+  readonly secretId: string;
+  readonly name: string;
+}
+
+/**
+ * The key a create saved although its answer was lost: one listed `now` that
+ * was not in `before`, what its press was made on. A key that already had the
+ * name proves nothing, and neither does an unknown `before`.
+ */
+export function secretSavedSince<Listed extends NamedSecret>(
+  before: readonly NamedSecret[] | null,
+  now: readonly Listed[],
+  name: string,
+): Listed | null {
+  if (before === null) return null;
+  const known = new Set(before.map((secret) => secret.secretId));
+  return (
+    now.find((secret) => secret.name === name && !known.has(secret.secretId)) ??
+    null
+  );
+}
+
 /** Connect owns these values and their lifetime, regardless of the displayed name. */
 export function isManagedGithubSecret(secret: {
   readonly kind: string;

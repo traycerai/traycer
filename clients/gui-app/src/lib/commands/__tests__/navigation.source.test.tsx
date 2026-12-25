@@ -179,7 +179,6 @@ describe("navigationSource", () => {
       "browser-agent-access",
       "agent-definitions",
       "machine-setup",
-      "worktrees",
       "diagnostics",
     ]) {
       expect(ids, retired).not.toContain(`nav:settings/${retired}`);
@@ -210,7 +209,7 @@ describe("navigationSource", () => {
     expect(badgeOf("agents")).toBe("Environment");
     expect(badgeOf("devices")).toBe("Account");
     expect(badgeOf("host")).toBe("Environment");
-    expect(badgeOf("worktrees")).toBeUndefined();
+    expect(badgeOf("worktrees")).toBe("Environment");
     expect(badgeOf("diagnostics")).toBeUndefined();
   });
 });

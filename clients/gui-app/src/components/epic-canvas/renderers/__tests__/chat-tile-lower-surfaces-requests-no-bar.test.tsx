@@ -153,6 +153,7 @@ const SCOPE = {
   hostId: "host-a",
   servingHostId: "host-a",
   computerOutOfReach: false,
+  imageWaitsFor: null,
   hostVersion: null,
   client: null,
 };
@@ -290,6 +291,7 @@ function surfaceProps(
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: PARENT,
       isActive: true,

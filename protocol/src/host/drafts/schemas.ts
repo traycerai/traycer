@@ -10,6 +10,7 @@ import {
   type DraftDialectKind,
   type DraftSurfaceKind,
 } from "@traycer/protocol/persistence/draft/schemas";
+import { MAX_FILE_ATTACHMENTS_PER_MESSAGE } from "@traycer/protocol/common/file-attachment";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
@@ -118,10 +119,12 @@ const draftDocumentCommonFields = {
    * Host-authored echo of `DraftWrite.supersedes`, also set by a host
    * re-mint: the ancestor draft id this row replaces. A client that still
    * has the ancestor open re-keys that tab onto this row in place (the
-   * upsert precedes the ancestor's delete frame). Cleared to `null`
-   * once the supersession debt is paid, so a cold `drafts.list` never
-   * re-keys on a stale pointer. Defaulted on the wire, not required: a host
-   * that predates supersession still lists and echoes its rows.
+   * upsert precedes the ancestor's delete frame). The host clears it to
+   * `null` once the supersession debt is paid, so a cold `drafts.list` never
+   * re-keys on a stale pointer. A draft saved straight to Traycer cloud keeps
+   * its pointer in the head instead (`DraftHostLocal.supersedes`). Defaulted
+   * on the wire, not required: a host that predates supersession still lists
+   * and echoes its rows.
    */
   supersedes: lazySchema(() => z.string().min(1).nullable().default(null)),
 } as const;
@@ -139,10 +142,9 @@ const draftWriteCommonFields = {
   /**
    * Write-plane only. An ancestor draft id whose cloud row this host
    * retracts once the written draft is first published or deleted. Sent on
-   * the fork's FIRST upsert and `null` on every other write. Never enters
-   * the `draft/v1` head; the dialect and its `{1,0}` pin do not change.
-   * Defaulted on the wire, like the document's echo: a write that omits it
-   * owes nothing.
+   * the fork's FIRST upsert and `null` on every other write. A host never
+   * puts it in the `draft/v1` head it publishes. Defaulted on the wire, like
+   * the document's echo: a write that omits it owes nothing.
    */
   supersedes: lazySchema(() => z.string().min(1).nullable().default(null)),
 } as const;
@@ -667,6 +669,93 @@ export const draftsReadBlobResponseSchemaV11 = lazySchema(() =>
 );
 export type DraftsReadBlobResponseV11 = z.infer<
   typeof draftsReadBlobResponseSchemaV11
+>;
+
+/**
+ * Which of one message's attached files this host lacks, asked just before the
+ * message goes to it. The host looks where a turn looks: the caller's own
+ * staged files, the task's file store, and the chat's published copy, which it
+ * fetches as a turn does. It does not look in the caller's cloud drafts.
+ *
+ * `epicId` and `chatId` are `null` while there is no task or chat yet. A caller
+ * who cannot open the task is answered from their own staged files alone.
+ */
+export const draftsFindFilesRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1).nullable(),
+    chatId: z.string().min(1).nullable(),
+    /** One per distinct `(sha256, fileName)`, as the message limit counts them. */
+    files: z
+      .array(
+        z.object({
+          sha256: draftBlobSha256Schema,
+          fileName: z.string().min(1),
+        }),
+      )
+      .min(1)
+      .max(MAX_FILE_ATTACHMENTS_PER_MESSAGE),
+  }),
+);
+export type DraftsFindFilesRequest = z.infer<
+  typeof draftsFindFilesRequestSchema
+>;
+
+/**
+ * A digest in neither list is on the host. The two lists share none:
+ * `missing` is a definite answer, while `unread` names the files whose task or
+ * published copy could not be read just now, so asking again can answer.
+ */
+export const draftsFindFilesResponseSchema = lazySchema(() =>
+  z.object({
+    missing: z
+      .array(draftBlobSha256Schema)
+      .max(MAX_FILE_ATTACHMENTS_PER_MESSAGE),
+    unread: z
+      .array(draftBlobSha256Schema)
+      .max(MAX_FILE_ATTACHMENTS_PER_MESSAGE),
+  }),
+);
+export type DraftsFindFilesResponse = z.infer<
+  typeof draftsFindFilesResponseSchema
+>;
+
+/**
+ * The largest attached file Traycer cloud's pool carries, up
+ * (`drafts.putBlob`) or down (`drafts.readFile`). A larger one reaches a
+ * computer only from a device that holds it.
+ */
+export const POOL_FILE_MAX_BYTES = 16 * 1024 * 1024;
+const POOL_FILE_MAX_BASE64_LENGTH = Math.ceil(POOL_FILE_MAX_BYTES / 3) * 4;
+
+/**
+ * One file the caller attached to a draft of theirs, from their cloud drafts.
+ * The pool alone serves it: a team's computer cannot read a person's drafts, so
+ * the app carries the file there.
+ */
+export const draftsReadFileRequestSchema = lazySchema(() =>
+  z.object({ sha256: draftBlobSha256Schema }),
+);
+export type DraftsReadFileRequest = z.infer<typeof draftsReadFileRequestSchema>;
+
+/**
+ * `missing` is a definite answer, and covers a file larger than the pool
+ * carries. A read that failed is an RPC error.
+ */
+export const draftsReadFileResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("ok", [
+    z.object({
+      ok: z.literal(true),
+      /** Base64 of the RAW bytes, which `sha256` is over. */
+      bytesBase64: z.string().max(POOL_FILE_MAX_BASE64_LENGTH),
+    }),
+    z.object({
+      ok: z.literal(false),
+      reason: z.literal("missing"),
+    }),
+  ]),
+);
+export type DraftsReadFileResponse = z.infer<
+  typeof draftsReadFileResponseSchema
 >;
 
 const textFrameFields = {

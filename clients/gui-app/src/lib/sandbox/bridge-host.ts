@@ -11,6 +11,7 @@ import {
   parseCanvasPageActivity,
   parseCanvasPageError,
   parseCanvasRelativeLink,
+  parseCanvasScroll,
   parseCanvasTextSelection,
   type CanvasBox,
   type CanvasElement,
@@ -19,6 +20,7 @@ import {
   type CanvasMode,
   type CanvasPageActivity,
   type CanvasPageError,
+  type CanvasScroll,
   type CanvasTextSelection,
 } from "./canvas-bridge";
 import type { ResolvedTheme } from "@/lib/theme-applier";
@@ -27,6 +29,10 @@ import {
   type ForwardedShortcut,
 } from "@/lib/sandbox/forwarded-shortcuts";
 import type { SandboxNetworkPolicy } from "@/lib/sandbox/mcp-csp";
+import type {
+  PageFindCommand,
+  PageFindReport,
+} from "@/lib/sandbox/page-find-prelude";
 import type { SandboxPermission } from "@/lib/sandbox/sandbox-url";
 import type { SandboxTheme } from "@/lib/sandbox/theme-map";
 import { MAX_EMBEDDED_DOWNLOAD_BYTES } from "@/lib/sandbox/download-limits";
@@ -163,14 +169,20 @@ export interface SandboxBridgeEvents {
   readonly onCanvasZoom?: (gesture: CanvasZoomGesture) => void;
   /** A playing board's wheel gesture it had no room to scroll by. */
   readonly onCanvasPan?: (gesture: CanvasPanGesture) => void;
+  /** The canvas document's first paint is on the screen. */
+  readonly onPainted?: () => void;
   readonly onHtmlZoom?: (scale: number) => void;
+  readonly onHtmlTitle?: (title: string) => void;
   readonly onHtmlScroll?: (scroll: SandboxHtmlScroll) => void;
   readonly onDoubleClick?: (element: CanvasElement) => void;
   readonly onTextSelection?: (selection: CanvasTextSelection | null) => void;
   readonly onPageError?: (error: CanvasPageError) => void;
   readonly onRelativeLink?: (href: string) => void;
   /** Only from the proven page of a served plain-html artifact. */
-  readonly onArtifactLink?: (link: SandboxArtifactLink) => void;
+  readonly onArtifactLink?: (
+    link: SandboxArtifactLink,
+    documentSignal: AbortSignal,
+  ) => void;
   /** A video in the proven page took the floating picture-in-picture window. */
   readonly onPictureInPictureEntered?: () => void;
   /**
@@ -274,6 +286,8 @@ const MAX_OPEN_CANVAS_REQUESTS = 32;
 /** From mount until the written page proves itself with its nonce. */
 export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
+/** A page that hangs must not hold up the one that replaces it. */
+const SCROLL_POSITION_TIMEOUT_MS = 500;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
  * ready after this long is a document without the prelude: a child
@@ -454,6 +468,17 @@ function parseHtmlScroll(params: unknown): SandboxHtmlScroll | null {
   };
 }
 
+function parseFindReport(params: unknown): PageFindReport | null {
+  if (!isRecord(params)) return null;
+  const requestId = finiteSize(params.requestId);
+  const current = finiteSize(params.current);
+  const total = finiteSize(params.total);
+  const shownAt = typeof params.shownAt === "number" ? params.shownAt : null;
+  return requestId === null || current === null || total === null
+    ? null
+    : { requestId, current, total, shownAt };
+}
+
 function finiteSize(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? value
@@ -528,6 +553,7 @@ export class SandboxBridgeHost {
   private readies = 0;
   /** Documents begun so far; also tells one page's ping from the next's. */
   private documents = 1;
+  private artifactLinkLifetime = new AbortController();
   private canvasDocumentUrl: string | null = null;
   private canvasReload: {
     readonly url: string;
@@ -572,6 +598,24 @@ export class SandboxBridgeHost {
     CanvasPageActivity
   >();
   private pageActivityFrame: number | null = null;
+  private readonly findReportListeners = new Set<
+    (report: PageFindReport) => void
+  >();
+
+  /**
+   * Hears the finder of whichever page is on show; returns the way to stop
+   * listening.
+   */
+  onFindReport(listener: (report: PageFindReport) => void): () => void {
+    this.findReportListeners.add(listener);
+    return () => this.findReportListeners.delete(listener);
+  }
+
+  /** Every served page carries the finder. */
+  find(command: PageFindCommand): void {
+    if (this.phase !== "ready") return;
+    this.post({ jsonrpc: "2.0", method: "traycer/find", params: command });
+  }
 
   /**
    * Hears what a commentable html page reports while the app has it in Edit;
@@ -606,6 +650,13 @@ export class SandboxBridgeHost {
     readonly end: { readonly x: number; readonly y: number };
   }): Promise<boolean> {
     return this.canvasRequest("select-text-range", points).then(
+      (result) => result !== null,
+    );
+  }
+
+  /** Lets go of the text selected in the page, as a press in it would. */
+  clearTextSelection(): Promise<boolean> {
+    return this.canvasRequest("clear-text-selection", {}).then(
       (result) => result !== null,
     );
   }
@@ -656,6 +707,11 @@ export class SandboxBridgeHost {
     return this.canvasRequest("reveal-element", locator).then(
       (result) => result?.revealed === true,
     );
+  }
+
+  /** Brings an element into view only if some of it is out of it. */
+  async keepElementInView(locator: CanvasElementLocator): Promise<void> {
+    await this.canvasRequest("keep-element-in-view", locator);
   }
 
   /** Writes a source-inserted tid onto the live element, avoiding a reload. */
@@ -776,6 +832,24 @@ export class SandboxBridgeHost {
     });
   }
 
+  /**
+   * How far the page and the lists inside it are scrolled, `null` when it does
+   * not answer.
+   */
+  scrollPosition(): Promise<CanvasScroll | null> {
+    return this.canvasRequestWithin(
+      "scroll-position",
+      {},
+      SCROLL_POSITION_TIMEOUT_MS,
+    ).then(parseCanvasScroll);
+  }
+
+  scrollTo(position: CanvasScroll): Promise<boolean> {
+    return this.canvasRequest("scroll-to", position).then(
+      (result) => result !== null,
+    );
+  }
+
   /** A board is the canvas's own document: one page, never navigated. */
   private isCanvasBoard(): boolean {
     return (
@@ -829,6 +903,14 @@ export class SandboxBridgeHost {
     method: string,
     params: object,
   ): Promise<Record<string, unknown> | null> {
+    return this.canvasRequestWithin(method, params, PING_TIMEOUT_MS);
+  }
+
+  private canvasRequestWithin(
+    method: string,
+    params: object,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown> | null> {
     if (
       !this.canvasEnabled() ||
       this.canvasResponses.size >= MAX_OPEN_CANVAS_REQUESTS
@@ -841,7 +923,7 @@ export class SandboxBridgeHost {
         this.canvasResponses.delete(id);
         settle(null);
         this.sendImages();
-      }, PING_TIMEOUT_MS);
+      }, timeoutMs);
       this.canvasResponses.set(id, { timer, settle });
       this.post({
         jsonrpc: "2.0",
@@ -883,6 +965,11 @@ export class SandboxBridgeHost {
     if (gesture !== null) this.options.events.onCanvasZoom?.(gesture);
   }
 
+  private receiveCanvasRelativeLink(params: unknown): void {
+    const href = parseCanvasRelativeLink(params);
+    if (href !== null) this.options.events.onRelativeLink?.(href);
+  }
+
   private receiveCanvasPan(params: unknown): void {
     const gesture = parseCanvasPanGesture(params);
     if (gesture !== null) this.options.events.onCanvasPan?.(gesture);
@@ -916,9 +1003,10 @@ export class SandboxBridgeHost {
       this.receiveCanvasZoom(params);
     } else if (method === "traycer/canvas/pan") {
       this.receiveCanvasPan(params);
+    } else if (method === "traycer/canvas/painted") {
+      this.options.events.onPainted?.();
     } else if (method === "traycer/canvas/relative-link") {
-      const href = parseCanvasRelativeLink(params);
-      if (href !== null) this.options.events.onRelativeLink?.(href);
+      this.receiveCanvasRelativeLink(params);
     } else {
       const activity = parseCanvasPageActivity(method, params);
       if (activity !== null) this.receivePageActivity(activity);
@@ -969,6 +1057,8 @@ export class SandboxBridgeHost {
   private beginPage(): void {
     this.documents += 1;
     this.phase = "delivered";
+    this.cancelArtifactLinkReads();
+    this.artifactLinkLifetime = new AbortController();
     this.earlyError = false;
     this.initialized = false;
     this.crashed = false;
@@ -1104,6 +1194,11 @@ export class SandboxBridgeHost {
       return method !== null && BEFORE_DOCUMENT_PROOF.has(method);
     }
     return true;
+  }
+
+  /** Retires link clicks as soon as the frame starts leaving this document. */
+  cancelArtifactLinkReads(): void {
+    this.artifactLinkLifetime.abort();
   }
 
   /**
@@ -1253,6 +1348,7 @@ export class SandboxBridgeHost {
   dispose(): void {
     if (this.phase === "disposed") return;
     this.phase = "disposed";
+    this.cancelArtifactLinkReads();
     for (const timer of this.timers) window.clearTimeout(timer);
     this.timers.clear();
     this.dropPageActivity();
@@ -1360,7 +1456,7 @@ export class SandboxBridgeHost {
     }
   }
 
-  /** The viewer script's one notification carries a scroll or a zoom. */
+  /** The viewer script's one notification carries a scroll, or a zoom and the page's title. */
   private relayHtmlView(params: unknown): void {
     const scroll = isRecord(params) ? parseHtmlScroll(params.scroll) : null;
     if (scroll !== null) {
@@ -1370,8 +1466,16 @@ export class SandboxBridgeHost {
     const scale = parseHtmlZoom(params);
     if (scale === null) return;
     this.options.events.onHtmlZoom?.(scale);
+    if (isRecord(params) && typeof params.title === "string")
+      this.options.events.onHtmlTitle?.(params.title.trim().slice(0, 200));
     // A zoom moves every box on the page, whether or not it also scrolled.
     if (this.canvasEnabled()) this.receivePageActivity({ kind: "layout" });
+  }
+
+  private relayFindReport(params: unknown): void {
+    const report = parseFindReport(params);
+    if (report === null) return;
+    for (const listener of this.findReportListeners) listener(report);
   }
 
   /**
@@ -1395,11 +1499,14 @@ export class SandboxBridgeHost {
     }
     const page = parseArtifactAddress(params.page);
     if (page === null) return;
-    this.options.events.onArtifactLink?.({
-      href: params.href,
-      pagePath: page.path,
-      pageUrl: params.page,
-    });
+    this.options.events.onArtifactLink?.(
+      {
+        href: params.href,
+        pagePath: page.path,
+        pageUrl: params.page,
+      },
+      this.artifactLinkLifetime.signal,
+    );
   }
 
   /** Only the page that proved itself with the armed nonce reports these. */
@@ -1450,6 +1557,9 @@ export class SandboxBridgeHost {
         return;
       case "traycer/notifications/html-view":
         this.relayHtmlView(params);
+        return;
+      case "traycer/notifications/find":
+        this.relayFindReport(params);
         return;
       case "ui/notifications/initialized":
         this.onInitialized();
@@ -1669,6 +1779,7 @@ export class SandboxBridgeHost {
   private markCrashed(): void {
     if (this.crashed || this.phase === "disposed") return;
     this.crashed = true;
+    this.cancelArtifactLinkReads();
     this.options.events.onStatus("crashed");
   }
 

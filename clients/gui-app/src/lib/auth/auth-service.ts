@@ -5135,6 +5135,15 @@ export class AuthService
     );
   }
 
+  cancelSandboxSetupBuild(
+    environmentId: string,
+    approval: SandboxSetupApproval,
+  ) {
+    return this.withSandboxSetupBuildBearer("write", (bearer) =>
+      this.runnerHost.cancelSandboxSetupBuild(bearer, environmentId, approval),
+    );
+  }
+
   selectSandboxSetupBuild(
     environmentId: string,
     buildId: string,
@@ -5571,7 +5580,7 @@ export class AuthService
       this.supportsCapacityWait();
     let result: SandboxLifecycleVerbFetchResult;
     if (
-      verb === "suspend" &&
+      (verb === "suspend" || verb === "stop") &&
       typeof request === "object" &&
       request?.force === true
     )
@@ -5821,7 +5830,7 @@ export class AuthService
     callerSignal: AbortSignal | null,
   ): Promise<ProfileRecordEnablementResult> {
     const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "failed" };
+    if (bearer === null) return { kind: "failed", mayHaveLanded: false };
     return setProfileRecordColorViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
@@ -5841,7 +5850,7 @@ export class AuthService
     callerSignal: AbortSignal | null,
   ): Promise<ProfileRecordEnablementResult> {
     const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "failed" };
+    if (bearer === null) return { kind: "failed", mayHaveLanded: false };
     const result = await setProfileRecordEnabledViaHttp(
       this.runnerHost.authnBaseUrl,
       bearer,
@@ -5854,7 +5863,7 @@ export class AuthService
       callerSignal,
     );
     return result.kind === "unauthorized" || result.kind === "not-found"
-      ? { kind: "failed" }
+      ? { kind: "failed", mayHaveLanded: false }
       : result;
   }
 

@@ -66,6 +66,7 @@ import {
   epicLaneTextFrameFields,
 } from "@traycer/protocol/host/epic/lane-cursor";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { epicIndexIdentityGuardSchema } from "@traycer/protocol/host/epic/index-export";
 
 /**
  * The state a reattaching client already holds for THIS body, so the host can
@@ -478,13 +479,17 @@ export type ArtifactSubscribeUnavailableCodeV12 = z.infer<
   typeof artifactSubscribeUnavailableCodeSchemaV12
 >;
 
+const artifactSubscribeUnavailableFrameSchemaV12 = lazySchema(() =>
+  artifactSubscribeUnavailableFrameSchemaV10.extend({
+    code: artifactSubscribeUnavailableCodeSchemaV12,
+  }),
+);
+
 export const artifactSubscribeServerFrameSchemaV12 = lazySchema(() =>
   // Read inside the thunk, as `@1.1` does: a module-scope `.options` read
   // builds the earlier unions at import.
   z.discriminatedUnion("kind", [
-    artifactSubscribeUnavailableFrameSchemaV10.extend({
-      code: artifactSubscribeUnavailableCodeSchemaV12,
-    }),
+    artifactSubscribeUnavailableFrameSchemaV12,
     ...artifactSubscribeServerFrameSchemaV11.options.filter(
       (option) => option !== artifactSubscribeUnavailableFrameSchemaV10,
     ),
@@ -927,14 +932,18 @@ export type ArtifactSessionRecordV18 = z.infer<
   typeof artifactSessionRecordSchemaV18
 >;
 
+const artifactSubscribeSessionRecordsFrameSchemaV18 = lazySchema(() =>
+  artifactSubscribeSessionRecordsFrameSchemaV17.extend({
+    /** As in `@1.7`. `nothing` only where the question named `heldSince`. */
+    records: z
+      .array(artifactSessionRecordSchemaV18.nullable().catch(null))
+      .max(MAX_ARTIFACT_SESSION_RECORDS),
+  }),
+);
+
 export const artifactSubscribeServerFrameSchemaV18 = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    artifactSubscribeSessionRecordsFrameSchemaV17.extend({
-      /** As in `@1.7`. `nothing` only where the question named `heldSince`. */
-      records: z
-        .array(artifactSessionRecordSchemaV18.nullable().catch(null))
-        .max(MAX_ARTIFACT_SESSION_RECORDS),
-    }),
+    artifactSubscribeSessionRecordsFrameSchemaV18,
     ...artifactSubscribeServerFrameSchemaV17.options.filter(
       (
         option,
@@ -967,5 +976,197 @@ export const artifactSubscribeV18 = defineStreamRpcContract({
   },
   openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
   serverFrameSchema: artifactSubscribeServerFrameSchemaV18,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV18,
+});
+
+// ─── `artifact.subscribe@1.9` - the identity guard ─────────────────────────
+//
+// A guarded read binds the open to one incarnation of the artifact.
+// `@1.9` carries the guard on the open and adds the code that refuses it.
+//
+// @1.0-@1.8 stay installed and FROZEN: a peer below `@1.9` neither reads the
+// guard nor sends the code.
+
+/**
+ * The minor from which the open carries `identityGuard` and the server may
+ * answer `identityChanged`. A client sends a non-null guard only on a
+ * subscription that negotiated at least this minor; a producer sends the code
+ * only there.
+ */
+export const ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR = 9;
+
+/**
+ * `@1.0`'s open and the guard. The key is required from `@1.9`: an open that
+ * reaches the server without it was dropped by a relay parsing an earlier
+ * minor, and is refused rather than served unguarded.
+ *
+ * - `null` - an ordinary open, served exactly as below `@1.9`.
+ * - a guard - the body is served only while the artifact at `artifactId` is
+ *   the incarnation the guard names:
+ *   - The serving computer checks the guard before it sends anything for the
+ *     body: no `doc`, `docUpdate`, `docAck`, `awareness` or `bodySync`, whether
+ *     the body would come from a fresh load, a cache, or a room or lease it
+ *     already holds open.
+ *   - It answers a guard that does not name the artifact there now with a
+ *     terminal `identityChanged`, a deleted artifact with `artifactNotFound`,
+ *     and a guard from another backend or history with
+ *     `staleAuthorityEpoch`. None sends a byte of the body.
+ *   - The body stays guarded while the subscription lives: should the
+ *     artifact at that id become another incarnation, the subscription ends
+ *     with `identityChanged` instead of serving it.
+ *
+ * The client never downgrades a guarded open. It opens one only through a
+ * subscribe pinned at {@link ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR}, on
+ * every reconnect too, so a peer below it is refused before any subscribe is
+ * sent; a transport that cannot pin refuses the open. The app then skips the
+ * read and never opens without the guard in its place. A body for a guarded read is
+ * never taken from a subscription opened without that guard, the app's own
+ * open tiles included.
+ */
+export const artifactSubscribeOpenRequestSchemaV19 = lazySchema(() =>
+  artifactSubscribeOpenRequestSchemaV10.extend({
+    identityGuard: epicIndexIdentityGuardSchema.nullable(),
+  }),
+);
+export type ArtifactSubscribeOpenRequestV19 = z.infer<
+  typeof artifactSubscribeOpenRequestSchemaV19
+>;
+
+/**
+ * `@1.2`'s codes and one more:
+ *
+ * - `identityChanged` - the artifact at this id is not the incarnation the
+ *   open's guard names: it was deleted and replaced, or replaced in place.
+ *   Always terminal (`terminal: true`), and sent only on a guarded open. The
+ *   read skips this body; reattaching with the same guard is never served
+ *   the replacement.
+ */
+export const artifactSubscribeUnavailableCodeSchemaV19 = lazySchema(() =>
+  z.enum([
+    ...artifactSubscribeUnavailableCodeSchemaV12.options,
+    "identityChanged",
+  ]),
+);
+export type ArtifactSubscribeUnavailableCodeV19 = z.infer<
+  typeof artifactSubscribeUnavailableCodeSchemaV19
+>;
+
+function refineIdentityChangedIsTerminal(
+  frame: {
+    readonly code: ArtifactSubscribeUnavailableCodeV19;
+    readonly terminal: boolean;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (frame.code !== "identityChanged" || frame.terminal) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["terminal"],
+    message: "`identityChanged` ends the subscription.",
+  });
+}
+
+export const artifactSubscribeServerFrameSchemaV19 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    artifactSubscribeUnavailableFrameSchemaV10
+      .extend({ code: artifactSubscribeUnavailableCodeSchemaV19 })
+      .superRefine(refineIdentityChangedIsTerminal),
+    ...artifactSubscribeServerFrameSchemaV18.options.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        typeof artifactSubscribeUnavailableFrameSchemaV12
+      > => option !== artifactSubscribeUnavailableFrameSchemaV12,
+    ),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV19 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV19
+>;
+
+export const artifactSubscribeV19 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV19,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV19,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV18,
+});
+
+// ─── `artifact.subscribe@1.10` - records that could not be read ────────────
+//
+// Below `@1.10` a document whose records the server could not read is missing
+// from the answer, like one the server never looked for. `@1.10` names it.
+//
+// @1.0-@1.9 stay installed and FROZEN: a peer below `@1.10` gets the answer
+// without the entry.
+
+/**
+ * The minor from which a `sessionRecords` answer names the documents whose
+ * records the server could not read. A producer sends the entry only on a
+ * subscription that negotiated at least this minor.
+ */
+export const ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR = 10;
+
+export const artifactSessionRecordSchemaV110 = lazySchema(() =>
+  z.discriminatedUnion("result", [
+    ...artifactSessionRecordSchemaV18.options,
+    /**
+     * The records of `docGuid` could not be read, so it is not known what the
+     * served document took in of it. `none` says they were read and name
+     * nothing.
+     */
+    z.object({
+      result: z.literal("unread"),
+      docGuid: artifactSeedCoverageSchema.shape.docGuid,
+      /** Whether the same question may be answered differently shortly. */
+      askAgain: z.boolean(),
+    }),
+  ]),
+);
+export type ArtifactSessionRecordV110 = z.infer<
+  typeof artifactSessionRecordSchemaV110
+>;
+
+const artifactSubscribeSessionRecordsFrameSchemaV110 = lazySchema(() =>
+  artifactSubscribeSessionRecordsFrameSchemaV18.extend({
+    /**
+     * A server that sends `unread` names every document of the question once.
+     * An entry this reader cannot read is `null`, as in `@1.7`.
+     */
+    records: z
+      .array(artifactSessionRecordSchemaV110.nullable().catch(null))
+      .max(MAX_ARTIFACT_SESSION_RECORDS),
+  }),
+);
+
+export const artifactSubscribeServerFrameSchemaV110 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    artifactSubscribeSessionRecordsFrameSchemaV110,
+    ...artifactSubscribeServerFrameSchemaV19.options.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        typeof artifactSubscribeSessionRecordsFrameSchemaV18
+      > => option !== artifactSubscribeSessionRecordsFrameSchemaV18,
+    ),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV110 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV110
+>;
+
+export const artifactSubscribeV110 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV19,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV110,
   clientFrameSchema: artifactSubscribeClientFrameSchemaV18,
 });

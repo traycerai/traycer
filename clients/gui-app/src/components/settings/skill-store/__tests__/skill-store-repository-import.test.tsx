@@ -562,25 +562,47 @@ describe("Add skill from a repository", () => {
     expect(last.getAttribute("aria-checked")).toBe("true");
   });
 
+  it.each<{
+    readonly who: string;
+    readonly role: "admin" | "editor";
+    readonly source: typeof BRANCH_SCAN_SOURCE | typeof PINNED_SCAN_SOURCE;
+  }>([
+    { who: "a member", role: "editor", source: BRANCH_SCAN_SOURCE },
+    {
+      who: "an admin who links a tag or a commit",
+      role: "admin",
+      source: PINNED_SCAN_SOURCE,
+    },
+  ])(
+    "says to $who that no skills were found, and offers no Follow",
+    async ({ role, source }) => {
+      const shell = new SkillStoreShell();
+      shell.reviewer = role === "admin";
+      shell.onRepositoryScan = () =>
+        answered({
+          outcome: "empty",
+          source,
+          mayPropose: true,
+          isPublic: false,
+        });
+      mountSkillsPage(shell, "team", role);
+      const user = userEvent.setup();
+      const dialog = await openAddSkillDialog(user);
+
+      await submitRepoInput(user, dialog, "acme/empty-repo");
+
+      expect(
+        await within(dialog).findByText(
+          "No skills found here. A skill folder needs a SKILL.md with a name and a description.",
+        ),
+      ).toBeTruthy();
+      expect(
+        within(dialog).queryByRole("button", { name: "Follow" }),
+      ).toBeNull();
+    },
+  );
+
   it.each([
-    {
-      name: "empty repository",
-      input: "acme/empty-repo",
-      answer: { outcome: "empty", source: BRANCH_SCAN_SOURCE },
-      message:
-        "No skills found here. A skill folder needs a SKILL.md with a name and a description.",
-    },
-    {
-      name: "an empty list of unreadable skills",
-      input: "acme/empty-repo",
-      answer: {
-        outcome: "empty",
-        source: BRANCH_SCAN_SOURCE,
-        unreadable: [],
-      },
-      message:
-        "No skills found here. A skill folder needs a SKILL.md with a name and a description.",
-    },
     {
       name: "invalid input",
       input: "not a repo url",
@@ -605,12 +627,13 @@ describe("Add skill from a repository", () => {
     expect(await within(dialog).findByText(message)).toBeTruthy();
   });
 
-  it("says why each skill could not be read, in place of No skills found, where none could", async () => {
+  it("says to a member why each skill could not be read, in place of No skills found, where none could", async () => {
     const messages = [
       "The header of skills/deploy/SKILL.md is not valid. Put a description with a colon in quotes.",
       "skills/ship/SKILL.md is too large to read.",
     ];
     const shell = new SkillStoreShell();
+    shell.reviewer = false;
     shell.onRepositoryScan = () =>
       answered({
         outcome: "empty",
@@ -620,7 +643,7 @@ describe("Add skill from a repository", () => {
           message,
         })),
       });
-    mountSkillsPage(shell, "team", "admin");
+    mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
     const dialog = await openAddSkillDialog(user);
 
@@ -852,7 +875,7 @@ describe("the keyboard after Find skills", () => {
     },
     {
       ends: "no skills",
-      answer: answered({ outcome: "empty", source: BRANCH_SCAN_SOURCE }),
+      answer: answered({ outcome: "empty", source: PINNED_SCAN_SOURCE }),
     },
   ])(
     "is back in the field after each of two searches that end in $ends",
@@ -900,7 +923,7 @@ describe("the keyboard after Find skills", () => {
     try {
       const shell = new SkillStoreShell();
       shell.onRepositoryScan = () =>
-        answered({ outcome: "empty", source: BRANCH_SCAN_SOURCE });
+        answered({ outcome: "empty", source: PINNED_SCAN_SOURCE });
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
       const dialog = await openAddSkillDialog(user);

@@ -150,6 +150,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
       submitTarget: target,
       hostLabelFor: () => target.hostLabel,
       followsEffective: true,
+      nothingCanTake: false,
+      ownerPending: false,
+      thisComputerAllowed: true,
     };
   },
 }));
@@ -167,9 +170,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     isPending: false,
     mutateAsync: testState.createChat,
   }),
-}));
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
 }));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   useStagedSendSignInCheck: () => ({

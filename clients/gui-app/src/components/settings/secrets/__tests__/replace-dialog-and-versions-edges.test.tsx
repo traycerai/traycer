@@ -28,10 +28,12 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { ReplaceSecretValueDialog } from "@/components/settings/secrets/replace-secret-value-dialog";
 import { SecretVersionsList } from "@/components/settings/secrets/secret-versions-list";
 import {
+  authnAnswer,
   mountTeamPage,
   personalPoolSource,
   requireTeamHostClient,
   resetTeamPageHarness,
+  type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { SECRET_REPLACE_STALE } from "@/lib/sandboxes/secrets-page-copy";
@@ -61,6 +63,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 
 const HOST_ID = "host-edges";
 const TYPED = "sk_live_EDGE_VALUE_77aa";
+const SECRET_PATH = "/api/v3/environments/env-personal/secrets/sec-1";
 
 function secretFixture(
   overrides: Partial<EnvironmentSecretV12>,
@@ -117,6 +120,7 @@ function buttonOf(element: HTMLElement): HTMLButtonElement {
 interface DialogMount {
   readonly requests: EnvironmentSecretsReplaceValueRequest[];
   readonly onReplaced: Mock<() => void>;
+  readonly harness: TeamPageHarness;
 }
 
 function mountDialog(
@@ -143,7 +147,7 @@ function mountDialog(
     />,
     { wrapper: harness.Wrapper },
   );
-  return { requests, onReplaced };
+  return { requests, onReplaced, harness };
 }
 
 function typeValue(value: string): void {
@@ -221,6 +225,24 @@ describe("the Replace value dialog's answers", () => {
       expect(mounted.onReplaced).toHaveBeenCalledOnce();
     });
     expect(screen.queryByTestId("replace-secret-note")).toBeNull();
+  });
+});
+
+describe("the Replace value dialog when authn is unavailable", () => {
+  it("says the change is unconfirmed after a 503", async () => {
+    const mounted = mountDialog(secretFixture({}), () =>
+      Promise.reject(new Error("must not be asked")),
+    );
+    mounted.harness.cloudResponses.set(`PATCH ${SECRET_PATH}`, () =>
+      authnAnswer(503, { code: "unavailable", error: "Unavailable" }),
+    );
+    typeValue(TYPED);
+
+    fireEvent.click(replaceButton());
+
+    expect((await screen.findByTestId("replace-secret-note")).textContent).toBe(
+      "Couldn't confirm this change. Try again.",
+    );
   });
 });
 
@@ -428,7 +450,7 @@ function mountVersions(
   secret: EnvironmentSecretV12,
   versions: SecretVersion[],
   undoAnswer: EnvironmentSecretsUndoResponse,
-): void {
+): TeamPageHarness {
   const harness = mountTeamPage(personalPoolSource(), {
     "environment.secrets.versions": () => ({ versions, removal: null }),
     "environment.secrets.undo": () => undoAnswer,
@@ -444,6 +466,7 @@ function mountVersions(
     />,
     { wrapper: harness.Wrapper },
   );
+  return harness;
 }
 
 describe("a secret's versions, at their edges", () => {
@@ -462,6 +485,27 @@ describe("a secret's versions, at their edges", () => {
 
     expect((await screen.findByTestId("secret-version-note")).textContent).toBe(
       "That didn't go through.",
+    );
+  });
+
+  it("says an undo authn answered with a 503 is unconfirmed", async () => {
+    const harness = mountVersions(
+      secretFixture({}),
+      [
+        versionFixture({ versionId: "ver-3", ordinal: 3, current: true }),
+        versionFixture({ versionId: "ver-2", ordinal: 2 }),
+      ],
+      { outcome: "refused", code: "version_destroyed" },
+    );
+    harness.cloudResponses.set(`POST ${SECRET_PATH}/versions/ver-2/undo`, () =>
+      authnAnswer(503, { code: "unavailable", error: "Unavailable" }),
+    );
+
+    const rows = await screen.findAllByTestId("secret-version");
+    fireEvent.click(within(rows[1]).getByTestId("secret-version-undo"));
+
+    expect((await screen.findByTestId("secret-version-note")).textContent).toBe(
+      "Couldn't confirm this change. Try again.",
     );
   });
 

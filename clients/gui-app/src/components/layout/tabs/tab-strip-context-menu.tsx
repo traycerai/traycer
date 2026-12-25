@@ -42,6 +42,7 @@ import {
   usePoolTaskPinReading,
   type TaskPinnedState,
 } from "@/hooks/epic/use-epic-task-pinned-states-query";
+import { useStartPageSent } from "@/hooks/sandboxes/use-start-page-opening";
 import { useEpicPinLocalHomeSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
 import {
   authorizesCloudCapability,
@@ -540,7 +541,9 @@ export function TabContextMenuContent(
   const preservedOrphan = usePreservedOrphanSession(tab);
 
   const showDuplicate = tab.canDuplicate;
-  const showOpenInNewWindow = tab.canOpenInNewWindow;
+  // Its task may exist by now, and only this window learns of it.
+  const messageSent = useStartPageSent(tab.kind === "draft" ? tab.id : null);
+  const showOpenInNewWindow = tab.canOpenInNewWindow && !messageSent;
   let epicMenu: ReactNode = null;
   if (tab.kind === "epic") {
     const epicMenuProps = {
@@ -722,16 +725,17 @@ function TabStripPlacementMenuItems(): ReactNode {
 }
 
 /**
- * Home's right-click menu: Home's own layout verbs, the tabs' placement, then
- * the way into the layout editor on Home - the region menu every other piece
- * of chrome has, with the placement group added.
+ * The right-click menu of Home and of Tracy: the row's own layout verbs, the
+ * tabs' placement, then the way into the layout editor on that row - the
+ * region menu every other piece of chrome has, with the placement group added.
  */
-export function HomeTabContextMenu(props: {
+export function FixedTabContextMenu(props: {
+  readonly regionId: "homeTab" | "tracyTab";
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <LayoutRegionContextMenuWithItems
-      regionId="homeTab"
+      regionId={props.regionId}
       extraItems={
         <>
           <TabStripPlacementMenuItems />

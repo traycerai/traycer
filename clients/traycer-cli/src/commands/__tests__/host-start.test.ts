@@ -1,8 +1,16 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { PassThrough } from "node:stream";
 import { createInterface } from "node:readline";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { constants as osConstants } from "node:os";
@@ -14,6 +22,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
 import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
@@ -91,7 +100,11 @@ import {
   HOST_CRASH_REPORT_TIMEOUT_MS,
   type HostCrashTelemetry,
 } from "../../host/crash-telemetry";
-import { hostHomeDir, hostStopIntentPath } from "../../store/paths";
+import {
+  hostHomeDir,
+  hostInstallDir,
+  hostStopIntentPath,
+} from "../../store/paths";
 import { withDevDesktopSlotAsync as withDevDesktopSlot } from "@traycer-clients/shared/test-fixtures/dev-desktop-slot";
 import type { ProbeMarker } from "@traycer-clients/shared/host-lifecycle";
 import type {
@@ -106,8 +119,25 @@ import type {
   HostStartAdoptionGrant,
 } from "../../host/host-start-adoption";
 import * as hostStartAdoptionModule from "../../host/host-start-adoption";
-import { publishHostStartAdoption as publishAtHome } from "@traycer-clients/shared/host-start-adoption";
+import {
+  publishHostStartAdoption as publishAtHome,
+  type HostStartAdoptionLease,
+} from "@traycer-clients/shared/host-start-adoption";
 import { withUpdateContender } from "@traycer-clients/shared/host-update";
+import {
+  updateAttemptLockPath,
+  updateAttemptRecordPath,
+} from "@traycer-clients/shared/host-update/paths";
+import {
+  endGrantPublishers,
+  startGrantPublisher,
+} from "../../host/__tests__/fixtures/grant-publisher";
+import { __setBootIdForTest } from "@traycer/protocol/config/boot-id";
+import {
+  currentInstallArch,
+  currentInstallPlatform,
+} from "../../installer/install";
+import { writeHostInstallRecord } from "../../manifest/host-install";
 
 // The fake service controller writes real stop intent into the test directory.
 // Give it the same outside-cgroup admission on every machine.
@@ -551,6 +581,8 @@ function makeRunStubs(
       reason: "no-journal" as const,
     }),
     readInstallRecord: async () => installRecord,
+    // The default reads the real host home and moves its install folders.
+    restoreInstallOfCutOffUpdate: async () => undefined,
     pathExists: async (p: string) =>
       (existsOverride ?? ((q: string) => q === installRecord?.executablePath))(
         p,
@@ -650,6 +682,10 @@ function makeRunStubs(
     },
     resumeCrashReports: async (environment) => {
       recorded.resumedCrashReports.push(environment);
+    },
+    // Unset, a start collects this test worker's whole heap.
+    releaseStartMemory: () => {
+      recorded.sequence.push("release-start-memory");
     },
     // Unset, a labelled start rewrites the developer's real service
     // definition.
@@ -4441,6 +4477,42 @@ describe("runHostStart - a child ending during admission's own post-spawn await"
     expect(recorded.markers.some((marker) => marker.phase === "exited")).toBe(
       true,
     );
+  });
+
+  it("keeps the last error lines of a host that dies during admission's post-spawn await", async () => {
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    // A real process: only Node's own child handling throws away the output
+    // of a pipe nobody listens to when the child exits.
+    const admitAfterTheHostDied: Partial<RunHostStartDeps> = {
+      ...deps,
+      spawn: () =>
+        spawn(
+          process.execPath,
+          [
+            "-e",
+            'process.stderr.write("why it died\\n"); process.exitCode = 7;',
+          ],
+          { stdio: ["ignore", "ignore", "pipe"] },
+        ),
+      admitHostStartSpawn: async (_environment, run) => {
+        const spawned = await run();
+        await new Promise((resolve) => spawned.once("close", resolve));
+        return { kind: "ran", result: spawned };
+      },
+    };
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          admitAfterTheHostDied,
+        ),
+      recorded,
+    );
+
+    const crashed = recorded.markers.find((m) => m.phase === "crashed");
+    expect(String(crashed?.fields.stderrTail)).toContain("why it died");
+    expect(recorded.crashReports[0]?.stderrEmpty).toBe(false);
   });
 });
 
@@ -8402,6 +8474,146 @@ describe("runHostStart - host-start adoption handoff", () => {
   });
 });
 
+/** Run `body` as a living command that offers its grant to this very service. */
+async function withOfferedGrant(
+  body: (lease: HostStartAdoptionLease) => Promise<void>,
+): Promise<void> {
+  const home = hostHomeDir("production");
+  const outcome = await withUpdateContender(
+    {
+      hostHomeDir: home,
+      reason: "nonce-test",
+      waitMs: 0,
+      pollIntervalMs: 10,
+      admission: "recovery-maintenance",
+    },
+    async (capability) => {
+      const lease = await publishAtHome(
+        capability,
+        home,
+        LABELLED_START.serviceLabel,
+        "terminal",
+      );
+      try {
+        await body(lease);
+      } finally {
+        await lease.cancel();
+      }
+    },
+  );
+  expect(outcome.kind).toBe("ran");
+}
+
+describe("runHostStart - a killed command's grant", () => {
+  const exec = "/opt/traycer/host/install/traycer-host";
+  const home = (): string => hostHomeDir("production");
+
+  afterEach(async () => {
+    await endGrantPublishers();
+    rmSync(updateAttemptLockPath(home()), { force: true });
+    rmSync(join(home(), ".host-start-adoption.json"), { force: true });
+  });
+
+  it("parks a start under a mode other than Background with no desktop running", async () => {
+    const publisher = await startGrantPublisher(
+      home(),
+      LABELLED_START.serviceLabel,
+    );
+    await publisher.publish();
+    await publisher.kill();
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+
+    await runUntilExit(
+      () =>
+        runHostStart(LABELLED_START, {
+          ...withLifecyclePolicy(
+            deps,
+            "linked",
+            hostStartAdoptionModule.consumeHostStartAdoption,
+            async () => ({ kind: "absent" }),
+            async () => "indeterminate",
+          ),
+          admitHostStartSpawn: defaultRunHostStartDeps.admitHostStartSpawn,
+        }),
+      recorded,
+    );
+
+    expect(recorded.exited).toBe(0);
+    expect(recorded.loggerInfos).toContainEqual({
+      message: "Host supervisor parked by lifecycle policy",
+      fields: { mode: "linked" },
+    });
+    expect(recorded.markers).toEqual([]);
+    expect(recorded.spawnCalls).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "ends the host when the command is killed between the claim and the acknowledgement, and the next try runs exactly one",
+    async () => {
+      const publisher = await startGrantPublisher(
+        home(),
+        LABELLED_START.serviceLabel,
+      );
+      const nonce = await publisher.publish();
+      const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+      const hosts: ChildProcess[] = [];
+      const ends: Promise<unknown>[] = [];
+      onTestFinished(async () => {
+        for (const host of hosts) host.kill("SIGKILL");
+        await Promise.all(ends);
+      });
+      const secondAdmitted = Promise.withResolvers<void>();
+      const exited = runUntilExit(
+        () =>
+          runHostStart(
+            { ...LABELLED_START, adoptionNonce: nonce },
+            {
+              ...deps,
+              maxRelaunches: 1,
+              spawn: () => {
+                const host = spawn(
+                  process.execPath,
+                  ["-e", "setInterval(() => {}, 1000)"],
+                  { stdio: "ignore" },
+                );
+                hosts.push(host);
+                ends.push(once(host, "exit"));
+                return host;
+              },
+              admitHostStartSpawn: async (options, run, beside, handoff) => {
+                const admission =
+                  await defaultRunHostStartDeps.admitHostStartSpawn(
+                    options,
+                    async () => {
+                      const host = await run();
+                      if (hosts.length === 1) await publisher.kill();
+                      return host;
+                    },
+                    beside,
+                    handoff,
+                  );
+                secondAdmitted.resolve();
+                return admission;
+              },
+            },
+          ),
+        recorded,
+      );
+      await secondAdmitted.promise;
+
+      expect(hosts).toHaveLength(2);
+      await ends[0];
+      expect(hosts[0].signalCode).toBe("SIGTERM");
+      expect(hosts[1].killed).toBe(false);
+      expect(hosts[1].exitCode).toBeNull();
+
+      hosts[1].kill("SIGKILL");
+      await exited;
+      expect(hosts).toHaveLength(2);
+    },
+  );
+});
+
 describe("runHostStart - nonce-less service refusal", () => {
   const exec = "/opt/traycer/host/install/traycer-host";
 
@@ -8473,105 +8685,99 @@ describe("runHostStart - nonce-less service refusal", () => {
     },
   );
 
-  it.each([
-    [false, 66, 1],
-    [true, 80, 0],
-  ] as const)(
-    "Windows retry promise %s exits %i",
-    async (launcherRetry, expected, sleeps) => {
-      const home = hostHomeDir("production");
-      const outcome = await withUpdateContender(
-        {
-          hostHomeDir: home,
-          reason: "nonce-test",
-          waitMs: 0,
-          pollIntervalMs: 10,
-          admission: "recovery-maintenance",
-        },
-        async (capability) => {
-          const lease = await publishAtHome(
-            capability,
-            home,
-            LABELLED_START.serviceLabel,
-            "terminal",
-          );
-          try {
-            const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-            const sleep = vi.fn(async () => undefined);
-            await runUntilExit(
-              () =>
-                runHostStart(
-                  { ...LABELLED_START, launcherRetry },
-                  {
-                    ...withLifecyclePlatform(deps, "win32"),
-                    maxRelaunches: 1,
-                    sleep,
-                    admitHostStartSpawn:
-                      defaultRunHostStartDeps.admitHostStartSpawn,
-                  },
-                ),
-              recorded,
-            );
-            expect(recorded.exited).toBe(expected);
-            expect(sleep).toHaveBeenCalledTimes(sleeps);
-          } finally {
-            await lease.cancel();
-          }
-        },
+  it("leaves the retry to the Windows launcher that promised one", async () => {
+    await withOfferedGrant(async () => {
+      const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+      const sleep = vi.fn(async () => undefined);
+      await runUntilExit(
+        () =>
+          runHostStart(
+            { ...LABELLED_START, launcherRetry: true },
+            {
+              ...withLifecyclePlatform(deps, "win32"),
+              maxRelaunches: 1,
+              sleep,
+              admitHostStartSpawn: defaultRunHostStartDeps.admitHostStartSpawn,
+            },
+          ),
+        recorded,
       );
-      expect(outcome.kind).toBe("ran");
+      expect(recorded.exited).toBe(80);
+      expect(sleep).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    {
+      label: "a Windows start without a nonce or a launcher's retry",
+      platform: "win32",
+      nonce: null,
+    },
+    {
+      label: "a start with an older nonce",
+      platform: "linux",
+      nonce: "11111111-1111-4111-8111-111111111111",
+    },
+  ] as const)(
+    "refuses $label, and its relaunch starts one host under the grant on offer",
+    async ({ platform, nonce }) => {
+      await withOfferedGrant(async (lease) => {
+        const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+        const scripted = withScriptedAttempts(deps, [
+          { code: 0, signal: null },
+        ]);
+        const sleep = vi.fn(async () => undefined);
+        await runUntilExit(
+          () =>
+            runHostStart(
+              { ...LABELLED_START, adoptionNonce: nonce, launcherRetry: false },
+              {
+                ...withLifecyclePlatform(scripted.deps, platform),
+                maxRelaunches: 1,
+                sleep,
+                admitHostStartSpawn:
+                  defaultRunHostStartDeps.admitHostStartSpawn,
+              },
+            ),
+          recorded,
+        );
+        expect(
+          recorded.markers.slice(0, 3).map((marker) => marker.phase),
+        ).toEqual(["starting", "failed-to-spawn", "starting"]);
+        expect(sleep).toHaveBeenCalledOnce();
+        expect(recorded.spawnCalls).toHaveLength(1);
+        expect(await lease.waitForSpawn()).toBe(process.pid);
+      });
     },
   );
 
-  it("keeps the old path after a child has run", async () => {
-    const home = hostHomeDir("production");
-    const outcome = await withUpdateContender(
-      {
-        hostHomeDir: home,
-        reason: "nonce-test",
-        waitMs: 0,
-        pollIntervalMs: 10,
-        admission: "recovery-maintenance",
-      },
-      async (capability) => {
-        const lease = await publishAtHome(
-          capability,
-          home,
-          LABELLED_START.serviceLabel,
-          "terminal",
-        );
-        try {
-          const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
-          const scripted = withScriptedAttempts(deps, [
-            { code: 9, signal: null },
-          ]);
-          const sleep = vi.fn(async () => undefined);
-          let admits = 0;
-          await runUntilExit(
-            () =>
-              runHostStart(LABELLED_START, {
-                ...scripted.deps,
-                maxRelaunches: 1,
-                sleep,
-                admitHostStartSpawn: async (...args) => {
-                  admits += 1;
-                  if (admits === 1)
-                    return { kind: "ran", result: await args[1]() };
-                  return defaultRunHostStartDeps.admitHostStartSpawn(...args);
-                },
-              }),
-            recorded,
-          );
-          expect(recorded.exited).toBe(66);
-          expect(recorded.spawnCalls).toHaveLength(1);
-          expect(recorded.lifecycleRecordWrites).toHaveLength(1);
-          expect(sleep).toHaveBeenCalledOnce();
-        } finally {
-          await lease.cancel();
-        }
-      },
-    );
-    expect(outcome.kind).toBe("ran");
+  it("starts the next host under the grant on offer after a child has run", async () => {
+    await withOfferedGrant(async (lease) => {
+      const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+      const scripted = withScriptedAttempts(deps, [
+        { code: 9, signal: null },
+        { code: 0, signal: null },
+      ]);
+      const sleep = vi.fn(async () => undefined);
+      let admits = 0;
+      await runUntilExit(
+        () =>
+          runHostStart(LABELLED_START, {
+            ...scripted.deps,
+            maxRelaunches: 1,
+            sleep,
+            admitHostStartSpawn: async (...args) => {
+              admits += 1;
+              if (admits === 1) return { kind: "ran", result: await args[1]() };
+              return defaultRunHostStartDeps.admitHostStartSpawn(...args);
+            },
+          }),
+        recorded,
+      );
+      expect(sleep).toHaveBeenCalledOnce();
+      expect(recorded.spawnCalls).toHaveLength(2);
+      expect(await lease.waitForSpawn()).toBe(process.pid);
+    });
   });
 
   it("keeps the first-attempt failure for a label-derived probe", async () => {
@@ -8623,8 +8829,8 @@ describe("runHostStart - nonce-less service refusal", () => {
     expect(outcome.kind).toBe("ran");
   });
 
-  it.each(["mismatched nonce", "different label", "malformed proof"])(
-    "keeps the relaunch path for %s",
+  it.each(["different label", "malformed proof"])(
+    "keeps the relaunch refused for %s",
     async (scenario) => {
       const home = hostHomeDir("production");
       const outcome = await withUpdateContender(
@@ -8654,10 +8860,7 @@ describe("runHostStart - nonce-less service refusal", () => {
                 scenario === "different label"
                   ? "other-label"
                   : LABELLED_START.serviceLabel,
-              adoptionNonce:
-                scenario === "mismatched nonce"
-                  ? "11111111-1111-4111-8111-111111111111"
-                  : null,
+              adoptionNonce: null,
             };
             await runUntilExit(
               () =>
@@ -9233,6 +9436,28 @@ describe("runHostStart - lifecycle observer and teardown", () => {
     expect(rig.counts.cancelled).toBe(1);
     expect(rig.counts.watchClosed).toBeGreaterThanOrEqual(1);
     expect(recorded.lifecycleRecordRemovals).toEqual([process.pid]);
+  });
+
+  it("gives the start's memory back once the first tick is done, and again when it starts another host", async () => {
+    const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const rig = makeLifecycleRig(deps, child, "linked");
+    const releases = () =>
+      recorded.sequence.filter((step) => step === "release-start-memory");
+    await startAndArm(rig);
+    await flush();
+    expect(releases()).toHaveLength(0);
+
+    await fireTick(rig);
+    await fireTick(rig);
+    expect(releases()).toHaveLength(1);
+
+    child.emit("exit", RESTART_EXIT_CODE, null);
+    await vi.waitFor(() => {
+      expect(recorded.spawnCalls).toHaveLength(2);
+      expect(releases()).toHaveLength(2);
+    });
+    child.emit("exit", 0, null);
+    await waitForExit(recorded);
   });
 
   // A foreground (ungranted) run is never adoptable (runIsAdoptable in
@@ -10194,6 +10419,7 @@ describe("defaultRunHostStartDeps.admitHostStartSpawn - a handed-off grant is ho
       () => undefined,
       {
         attemptId: "fallback-spawn",
+        isRelaunch: false,
         consumed: { kind: "grant", grant },
         onGranted: (origin) => onGrantedCalls.push(origin),
         stopRequested: async () => null,
@@ -10681,5 +10907,174 @@ describe("runHostStart - advisory work after an admitted manual start", () => {
     });
     expect(JSON.stringify(recorded.loggerWarns)).not.toContain(diagnostic);
     expect(JSON.stringify(recorded.loggerDebugs)).toContain(diagnostic);
+  });
+});
+
+describe("runHostStart - an update the machine went down in", () => {
+  const exec = "/opt/traycer/host/install/traycer-host";
+
+  function removeHostHome(): void {
+    rmSync(hostHomeDir("production"), { recursive: true, force: true });
+  }
+
+  beforeEach(removeHostHome);
+
+  afterEach(() => {
+    __setBootIdForTest(undefined);
+    removeHostHome();
+  });
+
+  it("restores the install before it resolves what to start", async () => {
+    const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    let restored = false;
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          withChildExit(
+            {
+              ...deps,
+              restoreInstallOfCutOffUpdate: async () => {
+                restored = true;
+              },
+              // Nothing is installed until the restore has run.
+              readInstallRecord: async () =>
+                restored ? sampleRecord(exec) : null,
+            },
+            child,
+            0,
+            null,
+          ),
+        ),
+      recorded,
+    );
+
+    expect(recorded.errors).toEqual([]);
+    expect(recorded.spawnCalls.map((call) => call.command)).toEqual([exec]);
+  });
+
+  it("starts anyway, with one warning, when the restore fails", async () => {
+    const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          withChildExit(
+            {
+              ...deps,
+              restoreInstallOfCutOffUpdate: async () => {
+                throw new Error("the disk said no");
+              },
+            },
+            child,
+            0,
+            null,
+          ),
+        ),
+      recorded,
+    );
+
+    expect(recorded.spawnCalls.map((call) => call.command)).toEqual([exec]);
+    expect(recorded.loggerWarns).toEqual([
+      {
+        message: "Could not check the install an update was replacing",
+        fields: { environment: "production", error: "the disk said no" },
+      },
+    ]);
+  });
+
+  async function writeInstall(version: string): Promise<void> {
+    const installDir = hostInstallDir("production");
+    const executablePath = join(installDir, "traycer-host");
+    mkdirSync(installDir, { recursive: true });
+    writeFileSync(executablePath, `host ${version}`);
+    await writeHostInstallRecord("production", {
+      ...sampleRecord(executablePath),
+      version,
+      platform: currentInstallPlatform(),
+      arch: currentInstallArch(),
+      executableSha256: createHash("sha256")
+        .update(`host ${version}`)
+        .digest("hex"),
+    });
+  }
+
+  function writeRecordOfAnotherBoot(phase: "applying" | "preparing"): void {
+    mkdirSync(hostHomeDir("production"), { recursive: true });
+    writeFileSync(
+      updateAttemptRecordPath(hostHomeDir("production")),
+      `${JSON.stringify({
+        schemaVersion: 2,
+        attemptId: "attempt-1",
+        generation: 1,
+        sequence: 1,
+        trigger: "manual",
+        targetVersion: "2.0.0",
+        phase,
+        execution: "active",
+        continuation: null,
+        progress: null,
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        completedAt: null,
+        error: null,
+        bootId: "boot-a",
+      })}\n`,
+    );
+    __setBootIdForTest("boot-b");
+  }
+
+  /** The start with the real restore, resolution and admission. */
+  async function startFromDisk(): Promise<string[]> {
+    const { child, recorded, deps } = makeRunStubs(null, null);
+    const {
+      admitHostStartSpawn: _admit,
+      readInstallRecord: _read,
+      pathExists: _exists,
+      restoreInstallOfCutOffUpdate: _restore,
+      ...stubbed
+    } = deps;
+    const spawned: string[] = [];
+    const wired = withChildExit(stubbed, child, 0, null);
+    const spawn = wired.spawn;
+    if (spawn === undefined) throw new Error("test spawn dependency missing");
+
+    await runUntilExit(
+      () =>
+        runHostStart(
+          { environment: "production", cwd: null },
+          {
+            ...wired,
+            spawn: (command, args, options) => {
+              spawned.push(readFileSync(command, "utf8"));
+              return spawn(command, args, options);
+            },
+          },
+        ),
+      recorded,
+    );
+    return spawned;
+  }
+
+  it("starts the previous host where the swap left a truncated one", async () => {
+    await writeInstall("1.0.0");
+    renameSync(
+      hostInstallDir("production"),
+      `${hostInstallDir("production")}.old-1000`,
+    );
+    await writeInstall("2.0.0");
+    writeFileSync(join(hostInstallDir("production"), "traycer-host"), "host");
+    writeRecordOfAnotherBoot("applying");
+
+    expect(await startFromDisk()).toEqual(["host 1.0.0"]);
+  });
+
+  it("starts the installed host where the update was still preparing", async () => {
+    await writeInstall("1.0.0");
+    writeRecordOfAnotherBoot("preparing");
+
+    expect(await startFromDisk()).toEqual(["host 1.0.0"]);
   });
 });

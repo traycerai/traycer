@@ -13,7 +13,6 @@ import {
   type MockHandlerMap,
 } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { TaskDashboardDialog } from "@/components/factory-dashboard/task-dashboard-dialog";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   type RequestOfMethod,
@@ -39,12 +38,14 @@ type UsageSummaryResponse = ResponseOfMethod<
 const mocks = vi.hoisted(() => ({
   sandboxRows: [] as SandboxSummary[],
   sandboxListError: false,
+  sandboxListPending: false,
   sandboxListRetainsCachedData: false,
   sandboxListFetching: false,
   sandboxListStale: false,
   taskHosts: ["host-sbx-1"] as string[],
   endedTaskHosts: [] as string[],
   taskHostsDenied: false,
+  taskHostsStale: false,
   taskHostsResolved: true,
   queryStaleTime: 0,
   endpointAvailable: true,
@@ -103,12 +104,13 @@ vi.mock("@/components/sandboxes/sandbox-usage-detail", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({
     data:
-      mocks.sandboxListError && !mocks.sandboxListRetainsCachedData
+      mocks.sandboxListPending ||
+      (mocks.sandboxListError && !mocks.sandboxListRetainsCachedData)
         ? undefined
         : { sandboxes: mocks.sandboxRows },
-    isSuccess: !mocks.sandboxListError,
+    isSuccess: !mocks.sandboxListError && !mocks.sandboxListPending,
     isError: mocks.sandboxListError,
-    isFetching: mocks.sandboxListFetching,
+    isFetching: mocks.sandboxListFetching || mocks.sandboxListPending,
     isStale: mocks.sandboxListStale,
     dataUpdatedAt: 100,
   }),
@@ -134,6 +136,7 @@ vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
             }
           : null,
       })),
+      ...(mocks.taskHostsStale ? { stale: true } : {}),
     };
   },
 }));
@@ -195,12 +198,14 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   mocks.sandboxRows = [];
   mocks.sandboxListError = false;
+  mocks.sandboxListPending = false;
   mocks.sandboxListRetainsCachedData = false;
   mocks.sandboxListFetching = false;
   mocks.sandboxListStale = false;
   mocks.taskHosts = ["host-sbx-1"];
   mocks.endedTaskHosts = [];
   mocks.taskHostsDenied = false;
+  mocks.taskHostsStale = false;
   mocks.taskHostsResolved = true;
   mocks.queryStaleTime = 0;
   mocks.endpointAvailable = true;
@@ -323,7 +328,7 @@ type SandboxUsageResponse = ResponseOfMethod<
 >;
 
 const FIRST_PAGE: Pick<SandboxUsageRequest, "page" | "sandboxId"> = {
-  page: { limit: 10, cursor: null },
+  page: { limit: 10, cursor: null, sortBy: "charge" },
   sandboxId: null,
 };
 
@@ -343,17 +348,6 @@ const factory: { handlers: MockHandlerMap<HostRpcRegistry> } = {
 };
 
 function renderDialog(
-  handler: (request: UsageSummaryRequest) => UsageSummaryResponse,
-  sandboxHandler:
-    | ((
-        request: SandboxUsageRequest,
-      ) => SandboxUsageResponse | Promise<SandboxUsageResponse>)
-    | undefined,
-) {
-  return renderSurface("usage", handler, sandboxHandler);
-}
-function renderSurface(
-  viewKind: "usage" | "dashboard",
   handler: (request: UsageSummaryRequest) => UsageSummaryResponse,
   sandboxHandler:
     | ((
@@ -410,26 +404,17 @@ function renderSurface(
     });
   const onOpenChange = vi.fn();
   const dialog = (): ReactNode =>
-    viewKind === "dashboard"
-      ? createElement(TaskDashboardDialog, {
-          hostId: mockLocalHostEntry.hostId,
-          viewTabId: "view-tab",
-          epicId: "epic-1",
-          client,
-          open: true,
-          onOpenChange,
-        })
-      : createElement(EpicUsageDialog, {
-          epicId: "epic-1",
-          client,
-          open: true,
-          onOpenChange,
-          chatTitles: new Map([["chat-1", "Chat chat-1"]]),
-          selectedSandboxId: mocks.selectedSandboxId,
-          onSandboxOverview: mocks.taskNavigation
-            ? mocks.overviewAction
-            : undefined,
-        });
+    createElement(EpicUsageDialog, {
+      epicId: "epic-1",
+      client,
+      open: true,
+      onOpenChange,
+      chatTitles: new Map([["chat-1", "Chat chat-1"]]),
+      selectedSandboxId: mocks.selectedSandboxId,
+      onSandboxOverview: mocks.taskNavigation
+        ? mocks.overviewAction
+        : undefined,
+    });
   const view = render(dialog(), { wrapper });
   return {
     onOpenChange,
@@ -445,7 +430,6 @@ export {
   usageSummaryResponse,
   firstArgAt,
   renderDialog,
-  renderSurface,
   FIRST_PAGE,
   type UsageSummaryRequest,
   type UsageSummaryResponse,

@@ -26,13 +26,17 @@ import type { CanvasSelection } from "./canvas-selection-store";
 export function canvasSelectionAnnotationRecord(
   scope: CanvasAnnotationScope,
   selection: CanvasSelection,
-  source: EpicReadArtifactObjectResponse | undefined,
+  served: {
+    readonly source: EpicReadArtifactObjectResponse | undefined;
+    /** What the board is read under now (`canvasSourceAuthority`). */
+    readonly authority: number | null;
+  },
   comment: string,
 ): CanvasAnnotationRecord {
   // The computer reports a text it saved, or an id, seconds later.
   const text =
-    insertedText(selection, selection.servedSha256) ??
-    (source?.kind === "text" ? source.text : null);
+    insertedText(selection, selection.servedSha256, served.authority) ??
+    (served.source?.kind === "text" ? served.source.text : null);
   if (!selection.element.generated && text === null)
     throw new Error("The artboard source is still loading. Try again.");
   return {

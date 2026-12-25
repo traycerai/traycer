@@ -11,9 +11,11 @@ import {
   SIGNED_IN_USER,
   SkillStoreShell,
   answered,
+  byAgent,
   byBot,
   byBotChat,
   bySource,
+  byWorkerOf,
   chooseSkillMode,
   closeModeSelect,
   findListRow,
@@ -401,8 +403,9 @@ const UNOPENABLE_LINE = "A bot proposed a change in pull request #15.";
 function skillWithPullRequests(fields: Partial<ListedSkill>): ListedSkill {
   return followedSkill({
     pullRequests: [
-      pullRequest(12, byBot("Scribe")),
-      pullRequest(15, byBotChat("chat-closed", null, null)),
+      // Each proposed by a worker, and shown as the worker's bot.
+      pullRequest(12, byAgent({})),
+      pullRequest(15, byAgent({ botName: null })),
     ],
     ...fields,
   });
@@ -459,6 +462,103 @@ describe("pull requests open on a followed skill", () => {
       expect(
         linkOpen.openLink.mock.calls.map(([url, kind]) => [url, kind]),
       ).toEqual([[`https://github.com/${REPOSITORY}/pull/15`, "github"]]);
+    },
+  );
+
+  /** A bot as a server that names several sends each: by its chat. */
+  const named = (name: string) => byBotChat(`chat-${name}`, name, null);
+  const UNOPENABLE = byBotChat("chat-closed", null, null);
+  const ANOTHER_UNOPENABLE = byBotChat("chat-private", null, null);
+
+  it.each<{
+    readonly who: string;
+    readonly by: PullRequest["by"];
+    readonly alsoBy: readonly PullRequest["by"][];
+    readonly line: string;
+  }>([
+    {
+      who: "two bots",
+      by: named("Scribe"),
+      alsoBy: [named("Wren")],
+      line: "Scribe and Wren proposed changes in pull request #12.",
+    },
+    {
+      who: "workers of two bots",
+      by: byWorkerOf(named("Scribe"), {}),
+      alsoBy: [byWorkerOf(named("Wren"), {})],
+      line: "Scribe and Wren proposed changes in pull request #12.",
+    },
+    {
+      who: "three bots",
+      by: named("Scribe"),
+      alsoBy: [named("Wren"), named("Robin")],
+      line: "Scribe and 2 more proposed changes in pull request #12.",
+    },
+    {
+      who: "two bots and one they may not open",
+      by: named("Scribe"),
+      alsoBy: [UNOPENABLE, named("Wren")],
+      line: "Scribe and 2 more proposed changes in pull request #12.",
+    },
+    {
+      who: "one they may not open, then a named one",
+      by: UNOPENABLE,
+      alsoBy: [named("Wren")],
+      line: "Wren and a bot proposed changes in pull request #12.",
+    },
+    {
+      who: "a named one and two they may not open",
+      by: named("Wren"),
+      alsoBy: [UNOPENABLE, ANOTHER_UNOPENABLE],
+      line: "Wren and 2 bots proposed changes in pull request #12.",
+    },
+    {
+      who: "two they may not open",
+      by: UNOPENABLE,
+      alsoBy: [ANOTHER_UNOPENABLE],
+      line: "2 bots proposed changes in pull request #12.",
+    },
+    {
+      who: "three they may not open",
+      by: UNOPENABLE,
+      alsoBy: [ANOTHER_UNOPENABLE, byBotChat("chat-third", null, null)],
+      line: "3 bots proposed changes in pull request #12.",
+    },
+    {
+      who: "two agents of one task, with no bot known, named once",
+      by: byAgent({
+        chatId: "chat-first",
+        botChatId: null,
+        botName: null,
+        taskName: "Release 2.1",
+      }),
+      alsoBy: [
+        byAgent({
+          chatId: "chat-second",
+          botChatId: null,
+          botName: null,
+          taskName: "Release 2.1",
+        }),
+      ],
+      line: "Release 2.1 proposed changes in pull request #12.",
+    },
+    {
+      who: "one bot, whose name begins small",
+      by: named("release-bot"),
+      alsoBy: [],
+      line: "release-bot proposed a change in pull request #12.",
+    },
+  ])(
+    "names who proposed changes on one pull request, telling those they may not open once: $who",
+    async ({ by, alsoBy, line }) => {
+      const skill = followedSkill({
+        pullRequests: [{ ...pullRequest(12, by), alsoBy }],
+      });
+      mountSkillsPage(shellFollowing(skill, MAY_PROPOSE), "team", "admin");
+
+      const dialog = await openDeploy(userEvent.setup());
+
+      expect(within(dialog).getByText(line)).toBeTruthy();
     },
   );
 

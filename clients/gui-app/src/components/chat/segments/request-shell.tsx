@@ -12,6 +12,11 @@ import {
 import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
 import { useMessageTime } from "@/lib/relative-time";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
+import {
+  type CardFind,
+  useCardFind,
+  useOpenedByFind,
+} from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
 
 /**
@@ -27,10 +32,11 @@ export type RequestKindLabel =
   | "Question"
   | "Secret"
   | "Trigger"
-  | "Connector";
+  | "Connector"
+  | "Dashboard";
 
 interface ProposalRequest {
-  readonly kind: "Trigger" | "Connector";
+  readonly kind: "Trigger" | "Connector" | "Dashboard";
   readonly readOnly: boolean;
   readonly subject: string;
   readonly verdict: string | null;
@@ -40,26 +46,38 @@ interface ProposalRequest {
   readonly footer: ReactNode;
 }
 
+const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
+  Trigger: "Proposed trigger",
+  Connector: "Proposed connector",
+  Dashboard: "Dashboard request",
+};
+
 export type RenderProposalRequest = (request: ProposalRequest) => ReactNode;
 
 export function ProposalRequestShell({
+  blockId,
   request,
   askedAt,
 }: {
+  readonly blockId: string;
   readonly request: ProposalRequest;
   readonly askedAt: number | null;
 }) {
+  const find = useCardFind(blockId);
   const { kind, readOnly, verdict, subject, body, footer, verdictNotice } =
     request;
   const muted =
     verdict === "Dismissed" ||
     verdict === "Removed" ||
     verdict === "Disconnected" ||
-    verdict === "Paused";
+    verdict === "Paused" ||
+    verdict === "Discarded" ||
+    verdict === "Closed";
   return (
     <RequestShell
+      find={find}
       readOnly={readOnly}
-      label={kind === "Trigger" ? "Proposed trigger" : "Proposed connector"}
+      label={PROPOSAL_LABEL[kind]}
       kind={kind}
       askedAt={askedAt}
       aside={null}
@@ -122,6 +140,11 @@ export function RequestShell(props: {
   readonly children: ReactNode;
   readonly footer: ReactNode;
   readonly settled: RequestSettledHead | null;
+  /**
+   * How find reaches the units its body marks, `null` for a card whose body
+   * marks none. The row and the footer around the body are never searched.
+   */
+  readonly find: CardFind | null;
 }): ReactNode {
   if (props.settled !== null) {
     return <SettledShell {...props} settled={props.settled} />;
@@ -129,7 +152,7 @@ export function RequestShell(props: {
   return (
     <section
       aria-label={props.label}
-      data-find-skip=""
+      data-find-skip={props.find === null ? "" : undefined}
       data-request-card=""
       // A request is the agent speaking: it is a bot bubble, in both views,
       // as wide as the column. The bottom scroll margin clears the "Jump to
@@ -140,7 +163,10 @@ export function RequestShell(props: {
         COURIER_BOT_BUBBLE,
       )}
     >
-      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground [&>time]:ml-auto [&>time]:max-w-full [&>time]:text-right [&>time]:whitespace-normal">
+      <div
+        data-find-skip=""
+        className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground [&>time]:ml-auto [&>time]:max-w-full [&>time]:text-right [&>time]:whitespace-normal"
+      >
         {props.readOnly ? null : (
           <span className="inline-flex shrink-0 items-center gap-2 font-medium text-warning-foreground">
             <span
@@ -171,7 +197,10 @@ function RequestBody(props: {
     <>
       <div className="flex min-w-0 flex-col gap-2">{props.children}</div>
       {props.footer === null ? null : (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 pt-1">
+        <div
+          data-find-skip=""
+          className="flex min-w-0 flex-wrap items-center gap-2 pt-1"
+        >
           {props.footer}
         </div>
       )}
@@ -193,15 +222,16 @@ function SettledShell(props: {
   readonly children: ReactNode;
   readonly footer: ReactNode;
   readonly settled: RequestSettledHead;
+  readonly find: CardFind | null;
 }): ReactNode {
-  const { settled } = props;
-  const [open, setOpen] = useState(false);
+  const { find, settled } = props;
+  const [open, setOpen] = useOpenedByFind(find, useState(false));
   const bodyId = useId();
   const Icon = settled.icon;
   return (
     <section
       aria-label={props.label}
-      data-find-skip=""
+      data-find-skip={find === null ? "" : undefined}
       data-request-card=""
       data-settled=""
       data-open={open}
@@ -212,7 +242,10 @@ function SettledShell(props: {
         !open && "border-input/60 pointer-fine:hover:border-input",
       )}
     >
-      <div className="relative flex min-h-6 min-w-0 items-center gap-2">
+      <div
+        data-find-skip=""
+        className="relative flex min-h-6 min-w-0 items-center gap-2"
+      >
         <button
           type="button"
           data-settled-toggle=""
@@ -383,6 +416,46 @@ const VERDICT_CLASS: Record<VerdictKind, string> = {
 };
 
 /**
+ * How a line takes a subject longer than it: `cut` to one line, `wrap`ped
+ * whole, or wrapped only in a narrow column (`wrap-narrow`).
+ */
+type SubjectFit = "cut" | "wrap-narrow" | "wrap";
+
+/**
+ * Wrapped, the verdict and the subject run on as one text, with `join` between
+ * them. A cut line is two parts, a gap apart.
+ */
+const SUBJECT_FIT: Record<
+  SubjectFit,
+  Record<"join" | "row" | "mark" | "text" | "verdict" | "subject", string>
+> = {
+  cut: {
+    join: "",
+    row: "min-h-7",
+    mark: "self-center",
+    text: "contents",
+    verdict: "shrink-0 whitespace-nowrap",
+    subject: "min-w-0 flex-1 truncate",
+  },
+  "wrap-narrow": {
+    join: " ",
+    row: "min-h-7 @max-md:min-h-0",
+    mark: "self-center @max-md:mt-0.75 @max-md:self-start",
+    text: "contents @max-md:block @max-md:min-w-0 @max-md:flex-1 @max-md:wrap-anywhere",
+    verdict: "shrink-0 whitespace-nowrap @max-md:whitespace-normal",
+    subject: "min-w-0 flex-1 truncate @max-md:whitespace-normal",
+  },
+  wrap: {
+    join: " ",
+    row: "",
+    mark: "mt-0.75 self-start",
+    text: "min-w-0 flex-1 whitespace-pre-line wrap-anywhere",
+    verdict: "",
+    subject: "",
+  },
+};
+
+/**
  * A settled request, or anything else that is history, as one line: icon,
  * verdict, what it was about, the time at the column's edge, and a chevron
  * when there is more to read. The line opens downward: it stays a line, and
@@ -394,8 +467,9 @@ export function OutcomeLine(props: {
   readonly tone: OutcomeTone;
   readonly verdict: string;
   readonly verdictKind: VerdictKind;
-  /** What it was about, cut to the line. */
+  /** What it was about. */
   readonly subject: ReactNode;
+  readonly subjectFit: SubjectFit;
   /** Whether the subject is a command or a name, set in mono. */
   readonly mono: boolean;
   readonly at: number | null;
@@ -406,100 +480,97 @@ export function OutcomeLine(props: {
    * first opens, and keeps them from then on.
    */
   readonly detailsMount: "with-line" | "when-opened";
+  /** A control beside the line's own button, never inside it. */
+  readonly action: ReactNode;
   readonly notice: ReactNode;
   /**
    * Open at mount: a row a reader asked to see in an activity group. Turning
    * true later opens the line; turning false leaves it as the reader has it.
    */
   readonly initiallyOpen: boolean;
+  /** How find opens the line, `null` for one whose details it does not read. */
+  readonly find: CardFind | null;
   /**
-   * The row's find unit, for a line find indexes (its verdict and subject);
+   * The row's find unit, for a line whose subject find indexes;
    * `null` keeps the whole line out of find.
    */
   readonly findUnitId: string | null;
 }): ReactNode {
-  const [open, setOpen] = useLineOpen(props.initiallyOpen);
+  const [open, setOpen] = useOpenedByFind(
+    props.find,
+    useLineOpen(props.initiallyOpen),
+  );
   // In an activity group's bounded live window the line does not open where
   // it stands: the click opens the group with this line opened in it.
   const promote = useLiveActivityPromote();
   const detailsId = useId();
   const Icon = props.icon;
   const opens = props.details !== null;
+  const fit = SUBJECT_FIT[props.subjectFit];
   const row = (
     <>
       <Icon
-        className={cn("size-3.5 shrink-0 self-center", TONE_CLASS[props.tone])}
+        className={cn("size-3.5 shrink-0", fit.mark, TONE_CLASS[props.tone])}
         aria-hidden
       />
-      <span
-        className={cn(
-          "shrink-0 font-medium whitespace-nowrap text-foreground",
-          VERDICT_CLASS[props.verdictKind],
-        )}
-      >
-        {props.verdict}
-      </span>
-      <span
-        className={cn(
-          "min-w-0 flex-1 truncate",
-          // The verdict's line height; the row's fixed height keeps a line
-          // with a command as tall as one without, on the same baseline.
-          props.mono && "font-mono text-code-sm leading-5",
-        )}
-      >
-        {props.subject}
-      </span>
+      <OutcomeText {...props} />
       {props.at === null ? null : <RequestTime at={props.at} />}
       {/* A line with nothing to open keeps the chevron's room, so every
           line's time ends at the same place. */}
       {opens ? (
         <ChevronRight
           className={cn(
-            "size-3.5 shrink-0 self-center transition-transform duration-150 ease-out motion-reduce:transition-none",
+            "size-3.5 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none",
+            fit.mark,
             open && "rotate-90",
           )}
           aria-hidden
         />
       ) : (
-        <span aria-hidden className="size-3.5 shrink-0 self-center" />
+        <span aria-hidden className={cn("size-3.5 shrink-0", fit.mark)} />
       )}
     </>
   );
   const findable = props.findUnitId !== null;
-  const rowClass =
-    "flex h-7 w-full min-w-0 items-baseline gap-2 rounded-md px-1 py-1 text-left text-ui-sm text-muted-foreground";
+  const rowClass = cn(
+    "flex w-full min-w-0 items-baseline gap-2 rounded-md px-1 py-1 text-left text-ui-sm text-muted-foreground",
+    fit.row,
+  );
   return (
     <div
       data-find-skip={findable ? undefined : ""}
       data-request-line=""
       className="flex w-full min-w-0 flex-col"
     >
-      {opens ? (
-        <button
-          type="button"
-          // A promote opens the group, not this line: it discloses nothing.
-          aria-expanded={promote === null ? open : undefined}
-          aria-controls={promote === null ? detailsId : undefined}
-          data-activity-row-trigger=""
-          data-testid={promote === null ? undefined : "activity-row-promote"}
-          data-chat-find-unit={props.findUnitId ?? undefined}
-          data-find-include={findable ? "true" : undefined}
-          onClick={promote ?? (() => setOpen(!open))}
-          className={cn(
-            rowClass,
-            "outline-none pointer-fine:hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/40 active:bg-foreground/8",
-          )}
-        >
-          {row}
-        </button>
-      ) : (
-        <div
-          data-chat-find-unit={props.findUnitId ?? undefined}
-          className={rowClass}
-        >
-          {row}
-        </div>
-      )}
+      <div className="flex min-w-0 items-center">
+        {opens ? (
+          <button
+            type="button"
+            // A promote opens the group, not this line: it discloses nothing.
+            aria-expanded={promote === null ? open : undefined}
+            aria-controls={promote === null ? detailsId : undefined}
+            data-activity-row-trigger=""
+            data-testid={promote === null ? undefined : "activity-row-promote"}
+            data-chat-find-unit={props.findUnitId ?? undefined}
+            data-find-include={findable ? "true" : undefined}
+            onClick={promote ?? (() => setOpen(!open))}
+            className={cn(
+              rowClass,
+              "outline-none pointer-fine:hover:bg-foreground/5 focus-visible:ring-3 focus-visible:ring-ring/40 active:bg-foreground/8",
+            )}
+          >
+            {row}
+          </button>
+        ) : (
+          <div
+            data-chat-find-unit={props.findUnitId ?? undefined}
+            className={rowClass}
+          >
+            {row}
+          </div>
+        )}
+        {props.action}
+      </div>
       {props.notice === null ? null : (
         <div className="flex min-w-0 flex-col gap-1.5 pt-0.5 pr-1 pb-1 pl-6.5">
           {props.notice}
@@ -537,6 +608,44 @@ function useLineOpen(initiallyOpen: boolean) {
     if (initiallyOpen) setOpen(true);
   }
   return [open, setOpen] as const;
+}
+
+/** A line's verdict and what it was about. */
+function OutcomeText(props: {
+  readonly verdict: string;
+  readonly verdictKind: VerdictKind;
+  readonly subject: ReactNode;
+  readonly subjectFit: SubjectFit;
+  readonly mono: boolean;
+}): ReactNode {
+  const { subject } = props;
+  const fit = SUBJECT_FIT[props.subjectFit];
+  return (
+    <span className={fit.text}>
+      <span
+        className={cn(
+          "font-medium text-foreground",
+          fit.verdict,
+          VERDICT_CLASS[props.verdictKind],
+        )}
+        // How it came out, which find leaves out as every card's verdict is.
+        data-find-skip=""
+      >
+        {props.verdict}
+      </span>
+      {subject === null ? null : fit.join}
+      <span
+        className={cn(
+          fit.subject,
+          // The verdict's line height; the row's fixed height keeps a line
+          // with a command as tall as one without, on the same baseline.
+          props.mono && "font-mono text-code-sm leading-5",
+        )}
+      >
+        {subject}
+      </span>
+    </span>
+  );
 }
 
 function LineDetails(props: {

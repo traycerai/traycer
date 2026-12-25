@@ -882,6 +882,7 @@ function mountSubmit(input: MountSubmitInput): {
         hasPendingApprovals: props.hasPendingApprovals,
         sendDisabled: props.sendDisabled,
         sendDisabledHint: null,
+        sendNoticeRef: null,
         workspaceBlocked: props.workspaceBlocked,
         imagesUnsupported: false,
         attachmentPreparationPending: false,
@@ -891,6 +892,7 @@ function mountSubmit(input: MountSubmitInput): {
         queueEditTargetId: null,
         // The gate is off in these fixtures: they predate it and assert the
         // inline behaviour, which is what `false` preserves exactly.
+        supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => false,
         getSteerWithOtherSettingsEndsTurn: () => props.settingsEndTurn,
       }),

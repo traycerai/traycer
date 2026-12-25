@@ -35,9 +35,12 @@
  */
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import { epicStateSubscribeV14 } from "@traycer/protocol/host/epic/state-subscribe";
+import {
+  epicStateSubscribeV14,
+  epicStateSubscribeV20,
+} from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeV10 } from "@traycer/protocol/host/epic/status-subscribe";
-import { artifactSubscribeV10 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { artifactSubscribeV19 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
   StreamCloseReason,
   StreamConnectionStatus,
@@ -78,6 +81,16 @@ export const EPIC_WORKER_STREAM_METHOD_LIST: readonly EpicWorkerStreamMethod[] =
       Object.hasOwn(EPIC_WORKER_STREAM_METHODS, key),
   );
 
+type SingleMajorMethod = Exclude<
+  EpicWorkerStreamMethod,
+  "epic.state.subscribe"
+>;
+
+export const OPEN_PARAMS_SCHEMA_SOURCES = {
+  "epic.status.subscribe": epicStatusSubscribeV10,
+  "artifact.subscribe": artifactSubscribeV19,
+} satisfies Record<SingleMajorMethod, { readonly openRequestSchema: unknown }>;
+
 /**
  * The open-request schema each method's params are narrowed with, main-side.
  *
@@ -104,28 +117,45 @@ export const EPIC_WORKER_STREAM_METHOD_LIST: readonly EpicWorkerStreamMethod[] =
  * line/version and reddens when one is added.
  */
 export const OPEN_PARAMS_PARSERS: {
-  readonly [M in EpicWorkerStreamMethod]: (
+  readonly [M in SingleMajorMethod]: (
     value: unknown,
   ) => ParamsOf<HostStreamRpcRegistry, M>;
 } = {
-  "epic.state.subscribe": (value) =>
-    epicStateSubscribeV14.openRequestSchema.parse(value),
   "epic.status.subscribe": (value) =>
-    epicStatusSubscribeV10.openRequestSchema.parse(value),
+    OPEN_PARAMS_SCHEMA_SOURCES["epic.status.subscribe"].openRequestSchema.parse(
+      value,
+    ),
   "artifact.subscribe": (value) =>
-    artifactSubscribeV10.openRequestSchema.parse(value),
+    OPEN_PARAMS_SCHEMA_SOURCES["artifact.subscribe"].openRequestSchema.parse(
+      value,
+    ),
 };
 
-/** The contracts the parsers name, exposed so the drift pin can compare them. */
-export const OPEN_PARAMS_SCHEMA_SOURCES: {
-  readonly [M in EpicWorkerStreamMethod]: {
-    readonly openRequestSchema: unknown;
-  };
-} = {
-  "epic.state.subscribe": epicStateSubscribeV14,
-  "epic.status.subscribe": epicStatusSubscribeV10,
-  "artifact.subscribe": artifactSubscribeV10,
-};
+/**
+ * The worker can offer a cursor before the real socket has chosen the wire
+ * major. It pushes both candidates so each subscribe can use that socket's
+ * version without a worker round trip. A plain subscribe has just one candidate.
+ */
+export function parseStateOpenParams(
+  value: unknown,
+  version: SchemaVersion | null,
+  withParamsProvider: boolean,
+): ParamsOf<HostStreamRpcRegistry, "epic.state.subscribe"> {
+  const major = version?.major;
+  if (major !== 1 && major !== 2) throw new Error("Unknown state stream major");
+  const key = major === 1 ? "state1" : "state2";
+  let params = value;
+  if (withParamsProvider) {
+    if (typeof value !== "object" || value === null || !(key in value))
+      throw new Error("State stream params are missing the negotiated major");
+    params = Object.getOwnPropertyDescriptor(value, key)?.value;
+  }
+  const schema =
+    major === 1
+      ? epicStateSubscribeV14.openRequestSchema
+      : epicStateSubscribeV20.openRequestSchema;
+  return schema.parse(params);
+}
 
 /**
  * The close a subscribe outside the union produces.
@@ -136,6 +166,14 @@ export const OPEN_PARAMS_SCHEMA_SOURCES: {
  * that is perfectly capable of a method the PROXY simply does not carry.
  */
 export const STREAM_PROXY_UNKNOWN_METHOD_CODE = "PROXY_METHOD_NOT_CARRIED";
+
+/**
+ * The close a guarded body open produces when the
+ * stream transport cannot pin a schema version. Terminal, so the caller skips
+ * the read rather than open it unguarded; its own code for the same reason as
+ * {@link STREAM_PROXY_UNKNOWN_METHOD_CODE}.
+ */
+export const STREAM_PROXY_CANNOT_PIN_CODE = "PROXY_CANNOT_PIN_VERSION";
 
 /**
  * Opens one subscription.
@@ -180,6 +218,10 @@ export interface StreamProxyOpen {
    * but not nothing, and it must not be described as nothing.
    */
   readonly withParamsProvider: boolean;
+  /** A task-selected state open asks main for this line and one declaration. */
+  readonly requiredStateVersion?: SchemaVersion;
+  /** The main-side status cycle the task used to select this state line. */
+  readonly stateSelectionCycle?: number;
 }
 
 /** A fresh reading of a worker-side params provider. */
@@ -209,6 +251,8 @@ export interface StreamProxyFrame {
   readonly streamId: number;
   readonly envelope: StreamFrameEnvelope;
   readonly binaryPayload: Uint8Array | null;
+  /** Main's current authorization proof for a status frame, or null if retired. */
+  readonly selectionCycle?: number | null;
 }
 
 /**
@@ -230,6 +274,8 @@ export interface StreamProxyStatus {
   readonly continuity: StreamContinuity;
   /** The main-thread session's `hasSentOpenRequest()` at this transition. */
   readonly openRequestSent: boolean;
+  /** Preserves an attested proof when a held status subscription continues. */
+  readonly selectionCycle?: number;
   /** Only supplied for a status stream's open transition. */
   readonly handshakeSupport?: Readonly<
     Partial<Record<EpicWorkerStreamMethod, boolean>>

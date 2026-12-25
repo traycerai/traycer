@@ -27,6 +27,7 @@ function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
     id,
     title: id,
     parentId: null,
+    parentKind: "none",
     threadOf: null,
     chatKind: null,
     appearance: undefined,
@@ -67,7 +68,7 @@ function inputOf(chats: ReadonlyArray<TaskChatRow>, reads: Reads) {
     turn,
     working: new Set([...turn, ...(reads.background ?? [])]),
   };
-  const ids = { artifactIds: [], uncheckedChatIds: [] };
+  const ids = { uncheckedChatIds: [] };
   return {
     chats,
     ...ids,
@@ -552,7 +553,6 @@ describe("a bot's archived threads", () => {
   it("lists an archived bot's archived threads, most recently archived first, as rows and as ids", () => {
     const [archived] = archivedTaskBots({
       chats,
-      artifactIds: [],
       uncheckedChatIds: [],
     });
 
@@ -574,7 +574,6 @@ describe("a bot's archived threads", () => {
         }),
         chat("bare-bot", { chatKind: "bot", archivedAt: 5, title: "" }),
       ],
-      artifactIds: [],
       uncheckedChatIds: [],
     });
 
@@ -618,7 +617,6 @@ describe("a bot's archived threads", () => {
         }),
         chat("older-host-bot", { chatKind: "bot", archivedAt: 5 }),
       ],
-      artifactIds: [],
       uncheckedChatIds: [],
     });
 
@@ -628,6 +626,23 @@ describe("a bot's archived threads", () => {
       "older-host-bot",
       "written-bot",
     ]);
+  });
+
+  it("leaves out an archived unlabelled chat whose parent's kind is unconfirmed, and lists one whose kind is settled", () => {
+    const archived = archivedTaskBots({
+      chats: [
+        chat("top", {}),
+        chat("settled", { archivedAt: 5 }),
+        chat("pending", {
+          parentId: "top",
+          parentKind: "unconfirmed",
+          archivedAt: 6,
+        }),
+      ],
+      uncheckedChatIds: [],
+    });
+
+    expect(archived.map((entry) => entry.chat.id)).toEqual(["settled"]);
   });
 
   it("leaves out an agent that states a parent bot and a chat the host is still moving", () => {

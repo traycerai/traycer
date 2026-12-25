@@ -1,9 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import {
-  parseHtmlSource,
-  type HtmlElement,
-  type HtmlSourceDocument,
-} from "@traycer/html-source";
+import type { HtmlElement, HtmlSource } from "@traycer/html-source";
 import {
   EPIC_READ_ARTIFACT_OBJECT_RANGE_MAX_BYTES,
   EPIC_READ_ARTIFACT_OBJECT_TEXT_MAX_BYTES,
@@ -12,13 +8,15 @@ import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
 import { savedTid } from "@/lib/comments/board-file-order";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
-import type { CanvasSelectionFrame } from "./canvas-frame-registry";
+import {
+  adoptedTextAt,
+  type CanvasSelectionFrame,
+} from "./canvas-frame-registry";
 import type { CanvasSelection } from "./canvas-selection-store";
 
 export interface CanvasBoardDocument {
   readonly sha256: string;
   readonly text: string;
-  readonly parsed: HtmlSourceDocument;
 }
 export async function readCanvasBoardDocument(
   source: SandboxSource,
@@ -62,7 +60,7 @@ export async function readCanvasBoardDocument(
     fatal: true,
     ignoreBOM: true,
   }).decode(bytes);
-  return { sha256: entry.sha256, text, parsed: parseHtmlSource(text) };
+  return { sha256: entry.sha256, text };
 }
 
 type BoardTextFrame = Pick<CanvasSelectionFrame, "adoptedText" | "source">;
@@ -84,9 +82,11 @@ function boardSourceKey(
 export function loadedBoardText(
   queryClient: QueryClient,
   selection: CanvasSelection,
-  { adoptedText, source }: BoardTextFrame,
+  frame: BoardTextFrame,
 ): string | null {
-  if (adoptedText?.sha256 === selection.servedSha256) return adoptedText.text;
+  const adopted = adoptedTextAt(frame, selection.servedSha256);
+  if (adopted !== null) return adopted;
+  const { source } = frame;
   if (source === null) return null;
   return (
     queryClient.getQueryData<CanvasBoardDocument>(
@@ -104,8 +104,10 @@ export async function readBoardText(
   selection: BoardRevision,
   frames: readonly BoardTextFrame[],
 ): Promise<string> {
-  for (const { adoptedText, source } of frames) {
-    if (adoptedText?.sha256 === selection.servedSha256) return adoptedText.text;
+  for (const frame of frames) {
+    const adopted = adoptedTextAt(frame, selection.servedSha256);
+    if (adopted !== null) return adopted;
+    const { source } = frame;
     if (
       source?.kind !== "artifact" ||
       source.manifest.files[source.entryPath]?.sha256 !== selection.servedSha256
@@ -165,12 +167,12 @@ export async function boardTextAfter(
 }
 
 export function canvasSourceElement(
-  document: CanvasBoardDocument,
+  source: HtmlSource,
   element: CanvasElement,
 ): HtmlElement | null {
   if (element.generated) return null;
   const tid = savedTid(element.tid);
-  const matches = document.parsed.elements.filter((candidate) =>
+  const matches = source.document.elements.filter((candidate) =>
     tid !== null
       ? candidate.effectiveTid === tid
       : candidate.startTag?.start === element.marker &&

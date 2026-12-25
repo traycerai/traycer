@@ -1,11 +1,5 @@
 import "./environment-mcp-servers-test-support";
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
@@ -16,11 +10,11 @@ import {
   catalogueEntryById,
   connectedOAuthAuthnServer,
   mountEnvPage,
-  requireSingleItem,
   rereadServices,
   serverDeclaration,
   settled,
 } from "./environment-connectors-plain-row-support";
+import { connectorNamed } from "./connector-list-test-support";
 
 // No service, category or address holds either word.
 const WORKSPACE = "Harbor Quill";
@@ -79,6 +73,8 @@ describe("searching Connectors by a workspace name", () => {
       name: "Linear",
       listed: false,
       tools: { status: "disconnected", serverId: null },
+      // Its tools aren't connected, so the row stays unfinished and names none.
+      shows: false,
     },
     {
       row: "a listed server's row",
@@ -86,17 +82,19 @@ describe("searching Connectors by a workspace name", () => {
       name: "Linear",
       listed: true,
       tools: { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
+      shows: true,
     },
     {
       row: "a service with no tools",
       catalogueId: "teams",
-      name: "Teams",
+      name: "Microsoft Teams",
       listed: false,
       tools: null,
+      shows: true,
     },
   ] as const)(
     "finds $row by the workspace name only while it shows it",
-    async ({ catalogueId, name, listed, tools }) => {
+    async ({ catalogueId, name, listed, tools, shows }) => {
       const linear = serverDeclaration(
         SELECTED_TOOLS_SERVER_ID,
         "linear",
@@ -119,7 +117,7 @@ describe("searching Connectors by a workspace name", () => {
       const search = await screen.findByRole("searchbox", {
         name: "Search connectors",
       });
-      await waitFor(() => requireSingleItem(name));
+      await waitFor(() => connectorNamed(name));
       await settled(harness);
       const find = (value: string) =>
         fireEvent.change(search, { target: { value } });
@@ -127,22 +125,20 @@ describe("searching Connectors by a workspace name", () => {
       find("quill");
       expect(screen.queryAllByRole("listitem")).toEqual([]);
       find(name);
-      expect(within(requireSingleItem(name)).queryByText(WORKSPACE)).toBeNull();
+      expect(connectorNamed(name).textContent).not.toContain(WORKSPACE);
 
       status = "connected";
       find("");
       await rereadServices(harness);
+      await settled(harness);
       await waitFor(() =>
-        expect(
-          within(requireSingleItem(name)).queryByText(WORKSPACE),
-        ).not.toBeNull(),
+        expect(connectorNamed(name).textContent.includes(WORKSPACE)).toBe(
+          shows,
+        ),
       );
 
       find("quill");
-      expect(screen.queryAllByRole("listitem")).toHaveLength(1);
-      expect(
-        within(requireSingleItem(name)).queryByText(WORKSPACE),
-      ).not.toBeNull();
+      expect(screen.queryAllByRole("listitem")).toHaveLength(shows ? 1 : 0);
       find(name);
       expect(screen.queryAllByRole("listitem")).toHaveLength(1);
     },

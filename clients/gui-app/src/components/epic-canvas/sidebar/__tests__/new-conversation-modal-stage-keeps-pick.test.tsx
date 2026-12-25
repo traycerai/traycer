@@ -283,11 +283,11 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
       submitTarget: target,
       hostLabelFor: () => "Studio Mac",
       followsEffective: true,
+      nothingCanTake: false,
+      ownerPending: false,
+      thisComputerAllowed: true,
     };
   },
-}));
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
 }));
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
   useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
@@ -524,6 +524,7 @@ function Harness() {
               parentId={null}
               hostId={null}
               dismissPickerRef={dismissPickerRef}
+              inTile={false}
               onSubmitted={vi.fn()}
             />
           </NewConversationTransientContext.Provider>

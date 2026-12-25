@@ -36,7 +36,20 @@ it("does not send a mounted modal's pending file attachment after another window
     parked.push(() => bridge.releaseCleared());
     return bridge;
   });
-  const modal = await openModalWindow(main, "preferences-open", onTestFinished);
+  const modal = await openModalWindow(
+    main,
+    {
+      // A person's own computer takes a file while the message is written.
+      install: async () => {
+        const { installHostDirectoryRows, sandboxHostEntry } =
+          await import("@/lib/sandboxes/__tests__/sandbox-host-directory-fixture");
+        installHostDirectoryRows([
+          sandboxHostEntry(testState.placementHostId, null),
+        ]);
+      },
+    },
+    onTestFinished,
+  );
   open.mockRestore();
 
   const { readFileAttachmentUploadStatus } =

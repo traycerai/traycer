@@ -1,7 +1,6 @@
 import { canvasQueryKeys } from "@/lib/query-keys/canvas-query-keys";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
-import { parseHtmlSource } from "@traycer/html-source";
 import {
   adoptedFrameText,
   type CanvasFrameRegistry,
@@ -29,10 +28,7 @@ export function useCanvasBoardDocument(
   const { source, sha256 } = frame;
   const text = active ? adoptedFrameText(frame) : null;
   const adopted = useMemo(
-    () =>
-      text === null || sha256 === null
-        ? null
-        : { sha256, text, parsed: parseHtmlSource(text) },
+    () => (text === null || sha256 === null ? null : { sha256, text }),
     [text, sha256],
   );
   const hash =

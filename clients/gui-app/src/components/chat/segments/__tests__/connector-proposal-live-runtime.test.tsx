@@ -1,3 +1,4 @@
+import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   installLiveHarness,
   proposalDirectory,
@@ -471,7 +472,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
         expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
       );
       expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
-      expect(screen.getByText("Connect GitHub to Personal")).toBeTruthy();
+      expect(
+        screen.getByText(markedLine("Connect GitHub to Personal")),
+      ).toBeTruthy();
       for (const name of ["Copy link", "Enter return code", "Refresh"]) {
         expect(screen.queryByRole("button", { name })).toBeNull();
       }
@@ -526,7 +529,7 @@ describe("ConnectorProposalLive while the services read fails", () => {
     expect(card.botRefreshes()).toBe(0);
   });
 
-  it("leaves no dead Cancel after a cancel the outage refused, and restores the waiting controls on a good read", async () => {
+  it("leaves no dead Cancel after a cancel the outage refused, and offers to cancel again on a good read", async () => {
     let outage = false;
     harness.servicesRoute = () =>
       outage ? jsonResponse(503, { code: "server_error" }) : githubServices([]);
@@ -575,8 +578,8 @@ describe("ConnectorProposalLive while the services read fails", () => {
       window.dispatchEvent(new Event("focus"));
     });
 
-    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(await screen.findByText("Couldn't cancel")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel again" })).toBeTruthy();
     expect(wireCalls(wire, "cancel")).toHaveLength(1);
     expect(card.botRefreshes()).toBe(0);
   });

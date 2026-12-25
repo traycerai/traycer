@@ -1,6 +1,7 @@
 import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-playback-controls";
 import {
   Suspense,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -532,7 +533,7 @@ function TopLevelSurfaceMount(props: {
                   mount.activity.visible ? <DelayedRoutePendingScreen /> : null
                 }
               >
-                <TabSurface tab={mount.tab} />
+                <TabSurface tab={mount.tab} visible={mount.activity.visible} />
               </Suspense>
             </SurfacePresentationBoundary>
           </TabSurfaceActivityProvider>
@@ -763,7 +764,23 @@ function useFillableSlotDropActive(
   );
 }
 
-function TabSurface(props: { readonly tab: HeaderTab }): ReactNode {
+interface TabSurfaceProps {
+  readonly tab: HeaderTab;
+  readonly visible: boolean;
+}
+
+/**
+ * The host draws on every switch, for every mounted tab. The page of a tab that
+ * was hidden and stays hidden is not drawn with it. One being shown is, so
+ * nothing it reads while drawing is older than its showing.
+ */
+const TabSurface = memo(
+  TabSurfaceBody,
+  (previous, next) =>
+    !previous.visible && !next.visible && previous.tab === next.tab,
+);
+
+function TabSurfaceBody(props: TabSurfaceProps): ReactNode {
   switch (props.tab.kind) {
     case "epic":
       return <EpicTabSurface tab={props.tab} />;

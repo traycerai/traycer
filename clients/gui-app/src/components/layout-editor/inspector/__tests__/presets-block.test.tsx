@@ -16,6 +16,7 @@ import {
 } from "@/components/layout-editor/inspector/presets-block";
 import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import { LAYOUT_PRESET_IDS, PRESET_LABELS } from "@/lib/layout/layout-presets";
+import { EMPTY_THEME_LIBRARY } from "@/lib/themes/theme-library-operations";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { DEFAULT_SIDEBAR_WIDTH_PX } from "@/stores/epics/left-panel-store";
@@ -23,6 +24,8 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 
 const toast = vi.hoisted(() => Object.assign(vi.fn(), { dismiss: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
@@ -32,6 +35,8 @@ beforeEach(() => {
   useLayoutStore.setState({
     ...DEFAULT_LAYOUT_SNAPSHOT,
   });
+  useSettingsStore.setState(useSettingsStore.getInitialState(), true);
+  useThemeLibraryStore.setState(EMPTY_THEME_LIBRARY);
   useLayoutEditorStore.getState().endSession();
   toast.mockClear();
   toast.dismiss.mockClear();
@@ -228,6 +233,31 @@ describe("Reset layout's confirm, in both hosts (L-20, P-6)", () => {
   );
 });
 
+describe("Reset layout and what is not layout", () => {
+  it("leaves the themes and the fonts as they are", () => {
+    useSettingsStore.setState({ uiFontFamily: "Inter", codeFontSize: 14 });
+    useThemeLibraryStore.setState({
+      selected: { light: null, dark: "dracula" },
+      promptFontSize: 18,
+      contrast: 110,
+    });
+    const settings = useSettingsStore.getState();
+    const library = useThemeLibraryStore.getState();
+    act(() => {
+      useLayoutStore.getState().setArrangement({
+        ...DEFAULT_ARRANGEMENT,
+        sidebarSide: "left",
+      });
+    });
+    render(<ResetLayoutButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Reset layout…" }));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("right");
+    expect(useSettingsStore.getState()).toBe(settings);
+    expect(useThemeLibraryStore.getState()).toBe(library);
+  });
+});
+
 describe("Reset layout… tracks resetWouldChange, not just the visible dot (item 6)", () => {
   it("stays disabled for a dividerSeq-only difference, and enables for a stored-choice-only one", () => {
     act(() => {
@@ -295,7 +325,7 @@ describe("a preset card: one inert miniature, then the name and its aria-describ
       const control = applyButton(name);
       const card = cardOf(name);
 
-      const miniatures = within(card).getAllByTestId("preset-miniature");
+      const miniatures = within(card).getAllByTestId("app-miniature");
       expect(miniatures).toHaveLength(1);
       expect(miniatures[0].hasAttribute("inert")).toBe(true);
       expect(card.children[0]).toBe(miniatures[0]);
@@ -353,7 +383,7 @@ describe("selected state: aria-current and the check mark on exactly the applied
 
 describe("keyboard applies a preset exactly like a click, as one undo step (R2-B)", () => {
   it.each(["{Enter}", " "] as const)(
-    "key %j applies the preset, replaces density, and offers Undo/View changes",
+    "key %j applies the preset, replaces density, and offers Undo alone when nothing is left to view",
     async (key) => {
       act(() => {
         useLayoutEditorStore.getState().beginSession({
@@ -378,14 +408,14 @@ describe("keyboard applies a preset exactly like a click, as one undo step (R2-B
         string,
         {
           readonly action: { readonly label: string };
-          readonly cancel: { readonly label: string };
+          readonly cancel: undefined;
         },
       ];
       expect(message).toBe(
         "Compact applied. Placement, order and panels kept.",
       );
       expect(options.action.label).toBe("Undo");
-      expect(options.cancel.label).toBe("View changes");
+      expect(options.cancel).toBeUndefined();
     },
   );
 
@@ -399,21 +429,21 @@ describe("keyboard applies a preset exactly like a click, as one undo step (R2-B
 });
 
 describe("a preset's miniature draws that PRESET's density, not the current one (R2-B)", () => {
-  it("Compact's miniature folds the dock to chips while Default's still shows full rows", () => {
+  it("Default's miniature folds the dock to chips while Detailed's shows full rows", () => {
     render(<PresetsBlock reveal={vi.fn()} />);
 
     const defaultMiniature = within(cardOf("Default")).getByTestId(
-      "preset-miniature",
+      "app-miniature",
     );
-    const compactMiniature = within(cardOf("Compact")).getByTestId(
-      "preset-miniature",
+    const detailedMiniature = within(cardOf("Detailed")).getByTestId(
+      "app-miniature",
     );
 
     expect(
-      within(defaultMiniature).queryByTestId("app-frame-dock-chips"),
+      within(detailedMiniature).queryByTestId("app-frame-dock-chips"),
     ).toBeNull();
     expect(
-      within(compactMiniature).getByTestId("app-frame-dock-chips"),
+      within(defaultMiniature).getByTestId("app-frame-dock-chips"),
     ).not.toBeNull();
   });
 });
@@ -422,7 +452,7 @@ describe("a preset's miniature of the task's side column", () => {
   it("draws the task's name row above the row of panel icons", () => {
     render(<PresetsBlock reveal={vi.fn()} />);
 
-    const miniature = within(cardOf("Default")).getByTestId("preset-miniature");
+    const miniature = within(cardOf("Default")).getByTestId("app-miniature");
     const icon = miniature.querySelector('[data-layout-depiction="rail"]');
     // The task's panel is the picture's one column drawn at the sidebar's
     // default width; the strip beside it names the task too.
@@ -436,5 +466,24 @@ describe("a preset's miniature of the task's side column", () => {
     expect(
       name.compareDocumentPosition(icon) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).not.toBe(0);
+  });
+});
+
+describe("what a preset replaces", () => {
+  it("says what a preset replaces in the inspector and not on the page", () => {
+    const { rerender } = render(<PresetsBlock reveal={() => undefined} />);
+    expect(
+      screen.getByText(/Applying a preset replaces display and style choices/),
+    ).toBeTruthy();
+    rerender(
+      <LayoutFormHostContext value="page">
+        <PresetsBlock reveal={() => undefined} />
+      </LayoutFormHostContext>,
+    );
+    expect(
+      screen.queryByText(
+        /Applying a preset replaces display and style choices/,
+      ),
+    ).toBeNull();
   });
 });

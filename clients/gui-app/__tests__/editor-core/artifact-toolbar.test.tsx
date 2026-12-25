@@ -93,6 +93,7 @@ function RefOwnedToolbarHarness({
             commentAction={null}
             sendToAction={null}
             suppressBubbleMenu={false}
+            dock={null}
           />
         </>
       ) : null}
@@ -147,6 +148,7 @@ describe("ArtifactToolbar", () => {
           commentAction={null}
           sendToAction={null}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>,
     );
@@ -182,6 +184,7 @@ describe("ArtifactToolbar", () => {
           commentAction={null}
           sendToAction={null}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>,
     );
@@ -207,6 +210,7 @@ describe("ArtifactToolbar", () => {
           commentAction={{ onStart: () => {} }}
           sendToAction={null}
           suppressBubbleMenu
+          dock={null}
         />
       </EditorContext.Provider>,
     );
@@ -239,6 +243,7 @@ describe("ArtifactToolbar", () => {
           commentAction={null}
           sendToAction={null}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>,
       { container: scrollContainer },
@@ -442,6 +447,7 @@ describe("ArtifactToolbar", () => {
           commentAction={null}
           sendToAction={null}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>,
       { container: scrollContainer },
@@ -466,6 +472,7 @@ describe("ArtifactToolbar", () => {
           commentAction={null}
           sendToAction={null}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>,
     );
@@ -495,6 +502,7 @@ describe("ArtifactToolbar", () => {
           commentAction={null}
           sendToAction={null}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>,
     );

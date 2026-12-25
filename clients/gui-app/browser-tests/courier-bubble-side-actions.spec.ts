@@ -1256,57 +1256,6 @@ test.describe("the hover area, desktop 1280x900", () => {
       .toEqual([firstRow, otherRow].sort());
   });
 
-  test("a sandbox tools update above a message leaves its empty side active and shows no actions over the update", async ({
-    page,
-  }) => {
-    await openSide(page, "&toolswitch=1");
-    const subject = await subjectOf(page, OWN_ONE.text);
-    await page.locator(SCROLLER).evaluate((el) => el.scrollTo({ top: 0 }));
-    await nextFrames(page, 6);
-
-    const update = page.getByText("Tools updated", { exact: true });
-    await expect(update).toBeVisible();
-    const sameListItem = await subject.group.evaluate((group) => {
-      const updateEl = Array.from(document.querySelectorAll("span")).find(
-        (el) => el.textContent === "Tools updated",
-      );
-      const updateItem = updateEl?.closest('[style*="absolute"]') ?? null;
-      const rowItem = group.closest('[style*="absolute"]') ?? null;
-      return updateItem !== null && updateItem === rowItem;
-    });
-    expect(sameListItem).toBe(true);
-
-    await pointAway(page);
-    const pane = await boxOf(page.locator(PANE));
-    const group = await boxOf(subject.group);
-    const bubble = await boxOf(subject.bubble);
-    const updateBox = await boxOf(update);
-    const ownY = Math.round((bubble.top + bubble.bottom) / 2);
-    const updateY = Math.round((updateBox.top + updateBox.bottom) / 2);
-    const inColumn = group.left + 20;
-    const farLeft = pane.left + 12;
-    expect(inColumn).toBeLessThan(bubble.left - 200);
-    expect(farLeft).toBeLessThan(group.left - 40);
-
-    const ownRow = (await readRowHover(page, ownY)).rowAtY;
-    expect(ownRow).toBeTruthy();
-
-    await page.mouse.move(inColumn, ownY);
-    await expect
-      .poll(async () => (await readRowHover(page, ownY)).shown)
-      .toEqual([ownRow]);
-
-    await page.mouse.move(farLeft, ownY);
-    await expect
-      .poll(async () => (await readRowHover(page, ownY)).shown)
-      .toEqual([ownRow]);
-
-    await page.mouse.move(farLeft, updateY);
-    await expect
-      .poll(async () => (await readRowHover(page, updateY)).shown)
-      .toEqual([]);
-  });
-
   test("scrolling under a still pointer on the empty side hands over to the message now under the pointer", async ({
     page,
   }) => {

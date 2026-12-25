@@ -386,6 +386,7 @@ const providerMocks = vi.hoisted(() => {
       auth: {
         setProfileRecordEnabled: SetProfileRecordEnabled;
         chosenSignIn: () => ChosenSignIn;
+        getIdentityGeneration: () => number;
         signInCurrent: (chosen: ChosenSignIn) => boolean;
         isIdentityCurrent: (generation: number) => boolean;
         environmentCloud: () => Pick<EnvironmentCloud, "onOriginSignIn">;
@@ -673,6 +674,7 @@ vi.mock(
             };
       },
       useProviderProfileEnablementPending: () => () => false,
+      useProviderProfileSwitchHeld: () => () => false,
     };
   },
 );
@@ -1493,6 +1495,7 @@ vi.mock(
     >()),
     useHostEnvironmentBindings: () => ({
       byHostId: new Map(),
+      accountByHostId: new Map(),
       ownSettingsHostIds: [],
       failedHostIds: [],
       retryFailed: () => undefined,
@@ -1914,6 +1917,7 @@ function renderAccountEnablementPage(options: AccountEnablementPageOptions) {
     hostClient: client,
     auth: {
       setProfileRecordEnabled: providerMocks.setProfileRecordEnabled,
+      getIdentityGeneration: () => 1,
       chosenSignIn: () => ({
         identityGeneration: 1,
         accountGeneration: 0,

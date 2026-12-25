@@ -84,6 +84,8 @@ export interface LogicalStreamInit {
    * the local one, never passes `null`.
    */
   readonly paramsProvider: (onWireVersion: SchemaVersion) => unknown;
+  readonly claimDeclaration?: (() => boolean) | undefined;
+  readonly declarationStillAuthorized?: (() => boolean) | undefined;
   /** On-wire negotiated subscribe version (recomputed at open against the host). */
   readonly schemaVersion: SchemaVersion;
   /** Exact client version that must be served, or null for normal negotiation. */
@@ -102,6 +104,8 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   readonly method: string;
   readonly qos: QosClassValue;
   private readonly paramsProvider: (onWireVersion: SchemaVersion) => unknown;
+  private readonly claimDeclaration: (() => boolean) | undefined;
+  readonly declarationStillAuthorized: (() => boolean) | undefined;
   private schemaVersion: SchemaVersion;
   readonly requiredSchemaVersion: SchemaVersion | null;
   /**
@@ -135,11 +139,15 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   /** {@link IStreamSession.hasSentOpenRequest}. */
   private openRequestSent = false;
   declare private firstDial?: StreamDialCapture;
+  /** The connection {@link openRequestSent} went out on first. */
+  private firstRequestDial: StreamDialCapture["dial"];
 
   constructor(init: LogicalStreamInit) {
     this.currentStreamId = init.streamId;
     this.method = init.method;
     this.paramsProvider = init.paramsProvider;
+    this.claimDeclaration = init.claimDeclaration;
+    this.declarationStillAuthorized = init.declarationStillAuthorized;
     this.schemaVersion = init.schemaVersion;
     this.requiredSchemaVersion = init.requiredSchemaVersion;
     this.qos = init.qos;
@@ -151,12 +159,17 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     return this.paramsProvider(onWireVersion);
   }
 
+  mayDeclare(): boolean {
+    return this.claimDeclaration?.() ?? true;
+  }
+
   get streamId(): number {
     return this.currentStreamId;
   }
 
   captureFirstSubscribeDial(capture: StreamDialCapture): void {
-    if (!this.openRequestSent) this.firstDial = capture;
+    if (this.openRequestSent) capture.dial = this.firstRequestDial;
+    else this.firstDial = capture;
   }
 
   recordPoolStreamHandshake(
@@ -303,6 +316,7 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
       this.firstDial.dial = socket.dialTiming;
       delete this.firstDial;
     }
+    if (!this.openRequestSent) this.firstRequestDial = socket.dialTiming;
     this.openRequestSent = true;
   }
 

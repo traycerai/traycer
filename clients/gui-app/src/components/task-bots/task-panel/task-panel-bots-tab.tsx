@@ -68,7 +68,7 @@ import { useVirtualRowPin } from "@/components/task-bots/task-panel/task-panel-v
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
-  addBotAction,
+  useAddBotAction,
   useBotStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -80,6 +80,10 @@ import {
   useRecordWriteServingHostId,
 } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import {
+  useOpenBotSkills,
+  type OpenBotSkills,
+} from "@/hooks/skill-store/use-open-bot-skills";
 import {
   readHostMethodSupport,
   useHostSupportsMethod,
@@ -109,10 +113,7 @@ import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { subscribeRecordWriteRouting } from "@/lib/host/owner-gone-write-routing";
 import { isEditableRole } from "@/lib/epic-permissions";
-import {
-  useEpicPermissionRole,
-  useEpicSnapshotLoaded,
-} from "@/lib/epic-selectors";
+import { useEpicPermissionRole, useEpicShown } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -241,14 +242,20 @@ export function TaskPanelBotsTab(props: {
 }): ReactNode {
   const { frontBotId, ...body } = props;
   const chatSharing = useChatSharingValue(props.epicId);
+  const { open: openSkills } = useOpenBotSkills();
   return (
     <SidebarChatSharingContext.Provider value={chatSharing}>
-      <FrontBotContext value={frontBotId}>
-        <BotsTabBody {...body} />
-      </FrontBotContext>
+      <OpenBotSkillsContext value={openSkills}>
+        <FrontBotContext value={frontBotId}>
+          <BotsTabBody {...body} />
+        </FrontBotContext>
+      </OpenBotSkillsContext>
     </SidebarChatSharingContext.Provider>
   );
 }
+
+/** Opens a bot's skills. One for all rows, so of two bots pressed in turn the last one opens. */
+const OpenBotSkillsContext = createContext<OpenBotSkills>(() => {});
 
 /**
  * The bot whose tab is in front in the task's bots pane, read by the rows
@@ -394,7 +401,7 @@ function TaskBotsList(
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
-  const loaded = useEpicSnapshotLoaded();
+  const taskShown = useEpicShown();
   const canEdit = isEditableRole(useEpicPermissionRole());
   const sessionHostId = useEpicSessionHostId();
   // While one of the list's bots is dragged, the list stays as the drag found
@@ -459,7 +466,7 @@ function TaskBotsList(
     () => supportByHost(restoreSupport),
     [restoreSupport],
   );
-  const empty = props.bots.length === 0 && !loaded;
+  const empty = props.bots.length === 0 && !taskShown;
   // A teammate's threads are listed under All threads only: the person
   // started none of them. The person's own under a teammate's bot, which only
   // a team's computer has, are listed either way. Each of their bots is its
@@ -1338,7 +1345,7 @@ function TaskBotsHeading(props: {
 }): ReactNode {
   const teammates = use(TeammateTaskBotsContext);
   const closeDrawer = useTaskPanelDrawerClose();
-  const addBot = addBotAction;
+  const addBot = useAddBotAction(props.epicId);
   return (
     <PanelListHeading
       label="Bots"
@@ -1705,6 +1712,7 @@ function TaskBotRow(props: {
   );
   const title = displayTitle(bot.chat.title, "bot");
   const holdAnchor = use(OverlayAnchorHoldContext);
+  const openSkills = use(OpenBotSkillsContext);
   const mobileTarget = use(MobileTileOpenTargetContext);
   const powers = useChatRowPowers(bot.chat.id, bot.chat.hostId);
   const setAside = powers === "set-aside";
@@ -1731,6 +1739,12 @@ function TaskBotRow(props: {
       menuRow.current?.querySelector<HTMLElement>("[data-row-menu-trigger]") ??
       null,
     holdAnchor,
+    openSkills: () =>
+      openSkills({
+        taskId: epicId,
+        chatId: bot.chat.id,
+        hostId: bot.chat.hostId,
+      }),
     privacy: privacy.control,
   };
   const {

@@ -83,6 +83,7 @@ const state = vi.hoisted(() => ({
       profile: "primary" | "isolated",
     ) => void;
     readonly isCurrentPrimaryPartition: (partition: string) => boolean;
+    readonly holdWindowDrawing: (windowId: string) => { release(): void };
     readonly resolvePartition: (
       input: BrowserViewEnsureTab,
     ) => string | Promise<string>;
@@ -593,9 +594,11 @@ import {
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { BrowserSessionsClientFrame } from "@traycer/protocol/host/browser/contracts";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { BrowserWindow } from "electron";
 import { log } from "../../app/logger";
 import { createElectronTabs } from "../../browser-sessions/browser-sessions-electron-tabs";
 import { FakeTunnelSessionPort } from "../../browser-view/remote-network/__tests__/tunnel-test-helpers";
+import { PageWithHosts } from "../../windows/__tests__/page-with-hosts";
 import { registerBrowserViewIpc } from "../browser-view-ipc";
 import { registerDesktopStateIpc } from "../desktop-state-ipc";
 
@@ -1270,6 +1273,7 @@ describe("remote-network IPC wiring", () => {
       canAcceptCreate: () => true,
       tabs: port,
       connectionId: () => "connection-1",
+      sendsFingerPairs: () => false,
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
         userId: null,
@@ -1760,5 +1764,29 @@ describe("remote-network IPC wiring", () => {
         (removal) => removal.removalId,
       ),
     ).toEqual(["primary-removal-1"]);
+  });
+
+  it("lets go of a closing window whose page is already destroyed", () => {
+    const bridge = makeBridge({ userId: null, token: null, verified: false });
+    const page = new PageWithHosts();
+    const window = Object.assign(new BrowserWindow({}), {
+      isDestroyed: () => false,
+      webContents: page,
+    });
+    registerBrowserViewIpc({
+      ...bridge,
+      windowRegistry: {
+        ...bridge.windowRegistry,
+        getRecordById: () => ({ window }),
+      },
+    } as never);
+    disposers.push(...bridge.disposeFns);
+    const hold = state.managerOptions?.holdWindowDrawing("window-1");
+    if (hold === undefined) throw new Error("missing holdWindowDrawing");
+    expect(page.getBackgroundThrottling()).toBe(false);
+
+    page.destroy();
+
+    expect(() => hold.release()).not.toThrow();
   });
 });

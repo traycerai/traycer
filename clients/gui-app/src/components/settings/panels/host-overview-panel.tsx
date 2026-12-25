@@ -54,10 +54,7 @@ import {
   hostPolicyWritable,
   useHostPolicyWriteRoute,
 } from "@/hooks/auth/use-host-policy-write-route";
-import {
-  hostOverviewTabFillsPane,
-  type HostOverviewTab,
-} from "@/components/settings/panels/host-overview.definitions";
+import { type HostOverviewTab } from "@/components/settings/panels/host-overview.definitions";
 import {
   HostOverviewHeaderActions,
   HostOverviewNameAction,
@@ -93,7 +90,7 @@ import { useOverviewInventoryBinding } from "@/components/settings/panels/use-ov
 import { LocalPackageManagerUpgradeDot } from "@/components/settings/panels/host-settings-package-manager-upgrade-hint";
 import {
   useCanEditConfiguration,
-  useCanEditConfigurationNow,
+  useLiveFlag,
   useConfigurationEnvironmentId,
   useConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
@@ -108,7 +105,6 @@ import {
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
 import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variables-tab";
 import { HostDiagnosticsTab } from "@/components/settings/panels/diagnostics-settings-panel";
-import { HostWorktreesTab } from "@/components/settings/panels/worktrees-settings-panel";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useHostOverviewUpdates } from "@/components/settings/panels/host-overview-updates-state";
 import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
@@ -284,8 +280,6 @@ export function HostOverviewPanel(props: {
   const isMobile = useIsMobileViewport();
   const embedded = useHostsListNavigation() !== null && !isMobile;
   const servedByCloud = useServedByCloud();
-  const canEdit = useCanEditConfiguration();
-  const canEditNow = useCanEditConfigurationNow();
   const configSource = useConfigurationSource();
   const configEnvironmentId = useConfigurationEnvironmentId();
   const configName = useConfigurationName();
@@ -295,6 +289,12 @@ export function HostOverviewPanel(props: {
   const focusKey = useHostsPageStore((state) => state.focusKey);
   const selectProvider = useHostsPageStore((state) => state.selectProvider);
   const host = scope.host;
+  const sandbox = host?.sandbox ?? null;
+  const mayChangeConfiguration = useCanEditConfiguration();
+  // Whoever may use a sandbox may stop and destroy it, so restarting and
+  // renaming it ask no role either.
+  const canEdit = sandbox !== null || mayChangeConfiguration;
+  const canEditNow = useLiveFlag(canEdit);
   // Another host the account lists as offline is not asked for its held plan: the
   // read needs only an address, which an offline host keeps, so it would dial it.
   // This app failing to reach a host is not enough: one that holds a plan refuses
@@ -526,10 +526,9 @@ export function HostOverviewPanel(props: {
   // ONE verdict for every update control on this host: for a team's sandbox
   // it is the server's (the rule its stop and destroy use), so the switch,
   // Update now, Install and Apply now are enabled together or not at all.
-  const rawPolicyWritable = hostPolicyWritable(
+  const policyWritable = hostPolicyWritable(
     useHostPolicyWriteRoute(scope.hostId),
   );
-  const policyWritable = canEdit && rawPolicyWritable;
 
   // The status read's HEALTH, carried beside its value to every consumer
   // that DISPATCHES on it: the drain count (`liveBusySessionCount`), the
@@ -1617,6 +1616,7 @@ export function HostOverviewPanel(props: {
   // withheld rather than simply lose its controls.
   const legacyDebtRestart =
     !statusLive ||
+    !canEdit ||
     !policyWritable ||
     capabilityRestartDegrade !== null ||
     anyPending ||
@@ -1715,6 +1715,7 @@ export function HostOverviewPanel(props: {
   // offered only when no stage waits; see the card's `onForceRestart`.
   const parkForceRestart =
     statusLive &&
+    canEdit &&
     policyWritable &&
     capabilityRestartDegrade === null &&
     !anyPending &&
@@ -1813,6 +1814,7 @@ export function HostOverviewPanel(props: {
   ): ReactNode => (
     <HostOverviewHeaderActions
       hostName={displayName}
+      canEdit={canEdit}
       primaryAction={
         <>
           {primaryAction}
@@ -2122,7 +2124,7 @@ export function HostOverviewPanel(props: {
       shownFromRow={props.shownFromRow}
       hasPageContext={pageCtx !== null}
       duplicateNameCount={pageCtx?.duplicateNameCount ?? 1}
-      canEdit={canEdit}
+      canEdit={mayChangeConfiguration}
       environmentId={effectiveEnvironmentId}
       environmentName={effectiveEnvironmentName}
       isTeamEnvironment={isTeamEnvironment}
@@ -2191,7 +2193,7 @@ export function HostOverviewPanel(props: {
     <HostProvidersTab
       environmentId={effectiveEnvironmentId}
       hostId={host.hostId}
-      canEdit={canEdit}
+      canEdit={mayChangeConfiguration}
       providerId={providerId}
       segment={segment}
       focusKey={focusKey}
@@ -2203,14 +2205,9 @@ export function HostOverviewPanel(props: {
     <HostVariablesTab
       environmentId={effectiveEnvironmentId}
       hostId={host.hostId}
-      canEdit={canEdit}
+      canEdit={mayChangeConfiguration}
       focusKey={focusKey}
     />
-  );
-  const worktreesTab = (
-    <HostOverviewTabSections fillsPane>
-      <HostWorktreesTab scope={scope} />
-    </HostOverviewTabSections>
   );
   const portsTab = (
     <HostOverviewPortsTab
@@ -2342,7 +2339,6 @@ export function HostOverviewPanel(props: {
         healthAction={<HostUpdateRequiredSlot host={host} />}
         lifecycleLine={host.isLocalMachine ? <HostLifecycleModeLine /> : null}
         embedded={embedded}
-        fillsPane={hostOverviewTabFillsPane(props.tab)}
       >
         {notices}
         {host.sandbox === null ? null : (
@@ -2377,7 +2373,6 @@ export function HostOverviewPanel(props: {
             updates: updatesTab,
             providers: providersTab,
             variables: variablesTab,
-            worktrees: worktreesTab,
             ports: portsTab,
             simulators: simulatorsTab,
             data: dataTab,

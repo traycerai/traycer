@@ -5,6 +5,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import type { TiptapEditorHTMLElement } from "@tiptap/core";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -245,11 +246,15 @@ function draftIn(page: Page, title: string): Locator {
   );
 }
 
-async function closeCard(page: Page, title: string): Promise<void> {
-  const close = raisedCard(page, title).getByRole("button", {
+function closeButton(page: Page, title: string): Locator {
+  return raisedCard(page, title).getByRole("button", {
     name: "Close",
     exact: true,
   });
+}
+
+async function closeCard(page: Page, title: string): Promise<void> {
+  const close = closeButton(page, title);
   await close.focus();
   await page.keyboard.press("Enter");
   await expect(raisedCard(page, title)).toHaveCount(0);
@@ -689,59 +694,86 @@ test("a page that grows as its preview leaves the transcript's top moves no scro
   expect(Math.abs(after - before)).toBeLessThan(1);
 });
 
-// The phone layout has no Expand: it cannot raise a surface over the task.
-for (const viewport of [
-  { width: 900, height: 700, expandButtons: 1 },
-  { width: 390, height: 700, expandButtons: 0 },
-]) {
-  test(`an inline preview's controls stay at the transcript's top until the preview ends, ${String(viewport.width)}px wide`, async ({
-    page,
-  }) => {
-    await page.setViewportSize(viewport);
-    await openAt(page, `${fixture("chat-artifact-card")}?tall`);
-    await bringIntoView(page, CARD_A);
-    const preview = card(page, CARD_A);
-    const frame = page.locator(`iframe[title="${CARD_A}"]`);
-    const toolbar = preview.getByRole("toolbar", {
-      name: "HTML artifact controls",
-    });
-    // The toolbar's row, which is what sticks.
-    const row = toolbar.locator("xpath=..");
-    const scroller = page.locator(transcriptNode());
-    await expect
-      .poll(async () => (await boxOf(frame)).height)
-      .toBeGreaterThan(viewport.height * 2);
-
-    // Before any scrolling inside it, the row has its own room above the page
-    // and is on show with no pointer over the card.
-    await scrollEdgeTo(page, preview, "top", 40);
-    await expect(toolbar).toHaveCSS("opacity", "1");
-    await expect(toolbar.getByRole("button", { name: "Expand" })).toHaveCount(
-      viewport.expandButtons,
-    );
-    expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
-      (await boxOf(frame)).top,
-    );
-
-    // Far down the page the row holds the transcript's top, over the frame,
-    // and its control takes the pointer there. Open in panel is on the row at
-    // every width.
-    await scrollEdgeTo(page, preview, "top", -viewport.height);
-    const scrollportTop = (await boxOf(scroller)).top;
-    expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
-    expect(Math.abs((await boxOf(row)).top - scrollportTop)).toBeLessThan(1);
-    await toolbar.getByRole("button", { name: "Open in panel" }).click({
-      trial: true,
-    });
-
-    // It leaves with the preview's end rather than staying over what follows.
-    await scrollEdgeTo(page, preview, "bottom", 10);
-    expect((await boxOf(row)).top).toBeLessThan((await boxOf(scroller)).top);
-    expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
-      (await boxOf(preview)).bottom + 1,
-    );
+test("an inline preview's controls stay at the transcript's top until the preview ends", async ({
+  page,
+}) => {
+  const viewport = { width: 900, height: 700 };
+  await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+  await bringIntoView(page, CARD_A);
+  const preview = card(page, CARD_A);
+  const frame = page.locator(`iframe[title="${CARD_A}"]`);
+  const toolbar = preview.getByRole("toolbar", {
+    name: "HTML artifact controls",
   });
-}
+  // The toolbar's row, which is what sticks.
+  const row = toolbar.locator("xpath=..");
+  const scroller = page.locator(transcriptNode());
+  await expect
+    .poll(async () => (await boxOf(frame)).height)
+    .toBeGreaterThan(viewport.height * 2);
+
+  // Before any scrolling inside it, the row has its own room above the page
+  // and is on show with no pointer over the card.
+  await scrollEdgeTo(page, preview, "top", 40);
+  await expect(toolbar).toHaveCSS("opacity", "1");
+  await expect(toolbar.getByRole("button", { name: "Expand" })).toHaveCount(1);
+  expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
+    (await boxOf(frame)).top,
+  );
+
+  // Far down the page the row holds the transcript's top, over the frame,
+  // and its control takes the pointer there.
+  await scrollEdgeTo(page, preview, "top", -viewport.height);
+  const scrollportTop = (await boxOf(scroller)).top;
+  expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
+  expect(Math.abs((await boxOf(row)).top - scrollportTop)).toBeLessThan(1);
+  await toolbar.getByRole("button", { name: "Open in panel" }).click({
+    trial: true,
+  });
+
+  // It leaves with the preview's end rather than staying over what follows.
+  await scrollEdgeTo(page, preview, "bottom", 10);
+  expect((await boxOf(row)).top).toBeLessThan((await boxOf(scroller)).top);
+  expect((await boxOf(row)).bottom).toBeLessThanOrEqual(
+    (await boxOf(preview)).bottom + 1,
+  );
+});
+
+// A phone's card is a preview: one button over its corner, and no row.
+test("a phone preview's Open button stays at the transcript's top until the preview ends", async ({
+  page,
+}) => {
+  const viewport = { width: 390, height: 700 };
+  await page.setViewportSize(viewport);
+  await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+  await bringIntoView(page, CARD_A);
+  const preview = card(page, CARD_A);
+  const frame = page.locator(`iframe[title="${CARD_A}"]`);
+  const open = preview.getByRole("button", { name: `Open ${CARD_A}` });
+  const scroller = page.locator(transcriptNode());
+  await expectTallFrame(page, viewport.height * 2);
+
+  await scrollEdgeTo(page, preview, "top", 40);
+  await expect(preview.getByRole("toolbar")).toHaveCount(0);
+  // It takes no room from the page.
+  expect((await boxOf(open)).top).toBeGreaterThanOrEqual(
+    (await boxOf(frame)).top,
+  );
+
+  await scrollEdgeTo(page, preview, "top", -viewport.height);
+  const scrollportTop = (await boxOf(scroller)).top;
+  expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
+  expect((await boxOf(open)).top).toBeGreaterThanOrEqual(scrollportTop);
+  expect((await boxOf(open)).top - scrollportTop).toBeLessThan(16);
+  await open.click({ trial: true });
+
+  // It leaves with the preview's end rather than staying over what follows.
+  await scrollEdgeTo(page, preview, "bottom", 10);
+  expect((await boxOf(open)).top).toBeLessThan((await boxOf(scroller)).top);
+  expect((await boxOf(open)).bottom).toBeLessThanOrEqual(
+    (await boxOf(preview)).bottom,
+  );
+});
 
 test("a blocker that lowers a raised card keeps its draft, its row and the approval", async ({
   page,
@@ -993,4 +1025,82 @@ test("an empty parked draft is replaced without a question", async ({
   await closeCard(page, CARD_B);
   await expandCard(page, CARD_A);
   await expect(draftIn(page, CARD_A)).toHaveCount(0);
+});
+
+interface FieldFocusWindow extends Window {
+  __fieldFocus?: {
+    /** The field has been asked for the keyboard since its editor opened. */
+    askedSinceOpen: boolean;
+    /** Lands the held requests and holds none from then on. */
+    readonly letThrough: () => void;
+  };
+}
+
+/**
+ * Lets a comment field take the keyboard the first time it is asked to, and
+ * holds every later request until `letThrough`, so the test says when a second
+ * one lands. A busy machine does that by chance.
+ */
+async function holdLaterFieldRequests(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const focus: unknown = Reflect.get(HTMLElement.prototype, "focus");
+    if (typeof focus !== "function") throw new Error("no focus to hold");
+    const held: (() => void)[] = [];
+    let asked = false;
+    let released = false;
+    const state = {
+      askedSinceOpen: false,
+      letThrough: (): void => {
+        released = true;
+        for (const request of held.splice(0)) request();
+      },
+    };
+    HTMLElement.prototype.focus = function (
+      this: TiptapEditorHTMLElement,
+      options: FocusOptions | undefined,
+    ) {
+      const request = (): void => {
+        Reflect.apply(focus, this, [options]);
+      };
+      if (this.dataset.slot !== "comment-composer-editor") {
+        request();
+        return;
+      }
+      if (this.editor?.isInitialized === true) state.askedSinceOpen = true;
+      if (!asked || released) request();
+      else held.push(request);
+      asked = true;
+    };
+    (window as FieldFocusWindow).__fieldFocus = state;
+  });
+}
+
+test("Close keeps the keyboard it is given once a new comment's field has had it", async ({
+  page,
+}) => {
+  await open(page);
+  await bringIntoView(page, CARD_A);
+  await raiseCard(page, CARD_A);
+  await holdLaterFieldRequests(page);
+  await pickElement(page, CARD_A, "#known");
+  await expect(draftText(page)).toBeFocused();
+  // Wait for the field's own request. The editor library queues it for the
+  // next frame and marks the editor initialized in the same step, so that flag
+  // alone is a frame early. A request made of an initialized editor is that
+  // one, or one landing in the same frame.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as FieldFocusWindow).__fieldFocus?.askedSinceOpen,
+      ),
+    )
+    .toBe(true);
+
+  await closeButton(page, CARD_A).focus();
+  await page.evaluate(() =>
+    (window as FieldFocusWindow).__fieldFocus?.letThrough(),
+  );
+  await page.keyboard.press("Enter");
+
+  await expect(raisedCard(page, CARD_A)).toHaveCount(0);
 });

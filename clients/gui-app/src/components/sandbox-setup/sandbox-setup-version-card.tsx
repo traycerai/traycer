@@ -9,9 +9,11 @@ import type {
   SandboxSetupVersion,
 } from "./sandbox-setup-account";
 import {
+  sandboxSetupAbout,
   sandboxSetupFailingLabel,
   sandboxSetupNotRunLabel,
   sandboxSetupRepositoryWords,
+  sandboxSetupVersionName,
 } from "./sandbox-setup-card-model";
 import { SandboxSetupChecksRow } from "./sandbox-setup-checks-row";
 import { SandboxSetupInstallsRow } from "./sandbox-setup-installs-row";
@@ -19,10 +21,12 @@ import { SandboxSetupScriptRow } from "./sandbox-setup-script-row";
 
 const pills = {
   decide: { label: "Needs your decision", variant: "warning" },
+  sendable: { label: "Needs someone who can save", variant: "warning" },
   waiting: { label: "Waiting for an editor", variant: "warning" },
   changed: { label: "Setup changed", variant: "warning" },
   replaced: { label: "Replaced", variant: "secondary" },
   saved: { label: "Saved", variant: "success" },
+  unused: { label: "Saved, not in use", variant: "secondary" },
   failed: { label: "Image did not build", variant: "destructive" },
 } as const;
 
@@ -66,21 +70,26 @@ export function SandboxSetupVersionCard(props: {
   readonly repositories: readonly SandboxSetupRepository[];
   /** `null` where the viewer cannot read what the setup holds. */
   readonly version: SandboxSetupVersion | null;
+  /** Absent for a proposal written before versions were counted. */
+  readonly versionNumber: number | undefined;
   readonly badge: ReactNode;
   /** Said in place of the setup's own summary; empty to say neither. */
   readonly note: string | null;
   /** A paragraph of its own, above the rows. */
   readonly message: string | null;
+  /** It can no longer be decided, so nothing in it calls for attention. */
+  readonly past: boolean;
   /** Drawn under the setup's own rows. */
   readonly lastRow: ReactNode;
   readonly footer: ReactNode;
 }) {
   const { version, message, lastRow } = props;
+  const name = sandboxSetupVersionName(props.versionNumber);
   const environment = useSandboxSetupEnvironment(props.environmentId);
-  const title = `Setup for ${sandboxSetupRepositoryWords(props.repositories, version?.content.repositories ?? [])}`;
+  const title = `Setup for ${sandboxSetupRepositoryWords(props.repositories, version)}`;
   const about = [
     environment.name,
-    props.note ?? version?.content.card.summary ?? null,
+    props.note ?? (version === null ? null : sandboxSetupAbout(version)),
   ].filter((part) => part !== null && part !== "");
   return (
     <section
@@ -94,10 +103,17 @@ export function SandboxSetupVersionCard(props: {
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <div className="me-auto min-w-0 font-medium wrap-anywhere">{title}</div>
+        {name === null ? null : <Badge variant="outline">{name}</Badge>}
         {props.badge}
       </div>
       {about.length === 0 ? null : (
-        <p className="text-ui-xs text-muted-foreground wrap-anywhere">
+        <p
+          className={cn(
+            "text-ui-xs text-muted-foreground wrap-anywhere",
+            // A note can hold what a person wrote, in their own lines.
+            props.note !== null && "whitespace-pre-line",
+          )}
+        >
           {about.join(" · ")}
         </p>
       )}
@@ -112,7 +128,10 @@ export function SandboxSetupVersionCard(props: {
                 environmentId={props.environmentId}
                 version={version}
               />
-              <SandboxSetupChecksRow content={version.content} />
+              <SandboxSetupChecksRow
+                content={version.content}
+                past={props.past}
+              />
               <SandboxSetupScriptRow version={version} />
             </>
           )}

@@ -68,7 +68,9 @@ interface Harness {
   >;
   readonly onPageError: Mock<(error: CanvasPageError) => void>;
   readonly onRelativeLink: Mock<(href: string) => void>;
-  readonly onArtifactLink: Mock<(link: SandboxArtifactLink) => void>;
+  readonly onArtifactLink: Mock<
+    (link: SandboxArtifactLink, documentSignal: AbortSignal) => void
+  >;
   readonly onDoubleClick: Mock<(element: CanvasElement) => void>;
   readonly onShortcut: Mock<(press: SandboxShortcutPress) => void>;
   /** The newest request posted with this method. */
@@ -96,7 +98,8 @@ function createHarness(options: {
     vi.fn<(selection: CanvasTextSelection | null) => void>();
   const onPageError = vi.fn<(error: CanvasPageError) => void>();
   const onRelativeLink = vi.fn<(href: string) => void>();
-  const onArtifactLink = vi.fn<(link: SandboxArtifactLink) => void>();
+  const onArtifactLink =
+    vi.fn<(link: SandboxArtifactLink, documentSignal: AbortSignal) => void>();
   const onDoubleClick = vi.fn<(element: CanvasElement) => void>();
   const onShortcut = vi.fn<(press: SandboxShortcutPress) => void>();
   const host = new SandboxBridgeHost({
@@ -1518,11 +1521,42 @@ describe("artifact links from a served html artifact page", () => {
 
     harness.host.receive(link({}));
 
-    expect(harness.onArtifactLink).toHaveBeenCalledExactlyOnceWith({
-      href: "../sibling/index.html",
-      pagePath: "a/b/index.html",
-      pageUrl: PAGE,
-    });
+    expect(harness.onArtifactLink).toHaveBeenCalledExactlyOnceWith(
+      {
+        href: "../sibling/index.html",
+        pagePath: "a/b/index.html",
+        pageUrl: PAGE,
+      },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("hands each report its document's signal: aborted when the next document begins, the new document's live until disposal", () => {
+    const harness = htmlPage(true);
+    harness.host.receive(link({}));
+    const first = harness.onArtifactLink.mock.calls[0][1];
+
+    // The frame's load of the document already proven does not end it.
+    harness.host.frameLoaded();
+    expect(first.aborted).toBe(false);
+    // A further load is the next document.
+    harness.host.frameLoaded();
+    expect(first.aborted).toBe(true);
+
+    harness.host.receive(
+      notification("traycer/notifications/document-ready", {
+        nonce: NONCE,
+        height: 10,
+      }),
+    );
+    harness.host.receive(link({}));
+    const second = harness.onArtifactLink.mock.calls[1][1];
+    expect(second).not.toBe(first);
+    expect(second.aborted).toBe(false);
+
+    harness.host.dispose();
+    expect(second.aborted).toBe(true);
+    expect(first.aborted).toBe(true);
   });
 
   it.each([

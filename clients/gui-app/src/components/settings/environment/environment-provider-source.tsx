@@ -67,7 +67,6 @@ import {
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useConfigurationProviderItemsQuery } from "@/hooks/environment/team/use-provider-items-query";
 import { useConfigurationPlansQuery } from "@/hooks/environment/team/use-plans-query";
-import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import {
   ENVIRONMENT_ITEM_WRITE_FAILED,
@@ -75,8 +74,9 @@ import {
   resolveCloudProviderEnabled,
   usePutProviderEnvironmentItemMutation,
 } from "@/hooks/environment/use-provider-environment-items";
+import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import type { HostRpcRegistry } from "@/lib/host";
 import { Button } from "@/components/ui/button";
 import { ChevronDown } from "lucide-react";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
@@ -1699,10 +1699,21 @@ function useProviderRailRows(
   keyQuery: UseQueryResult<EnvironmentProfileRecords, HostRpcError>,
   computers: readonly EnvironmentProviderComputer[],
 ): readonly ProviderRailRow[] {
+  const source = useConfigurationSource();
   const plans = useConfigurationPlansQuery().data?.plans ?? null;
-  const secrets =
-    useEnvironmentSecretsQuery(useHostClient()).data?.secrets ?? null;
   const keyRecords = keyQuery.isError ? null : (keyQuery.data ?? null);
+  // Only an environment without key records has its keys read from its secrets.
+  const list = useEnvironmentCloudQuery({
+    method: "environment.secrets.list",
+    params: {
+      environmentId: source.kind === "pool" ? source.environmentId : null,
+    },
+    cacheKeyIdentity: [],
+    mapResponse: (response) => response,
+    enabled: source.kind === "pool" && keyRecords?.profileSyncEnabled === false,
+    poll: false,
+  });
+  const secrets = list.data?.secrets ?? null;
   return providerRailRows({ items, plans, secrets, keyRecords, computers });
 }
 

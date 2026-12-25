@@ -68,6 +68,7 @@ function retypeField(
   request: RetypeRequest | null,
   selection: CanvasSelection | null,
   document: CanvasBoardDocument | undefined,
+  registry: CanvasFrameRegistry,
 ): RetypeField | null {
   if (
     request === null ||
@@ -75,7 +76,10 @@ function retypeField(
     document?.sha256 !== selection.servedSha256
   )
     return null;
-  const source = canvasSourceElement(document, selection.element);
+  const source = canvasSourceElement(
+    registry.parsedText(selection.boardPath, document.text),
+    selection.element,
+  );
   const target = source === null ? null : canvasRetypeTarget(source);
   return target === null ? null : { request, selection, target };
 }
@@ -152,7 +156,6 @@ export function CanvasEditingOverlay(
     readonly onEscape: () => void;
   },
 ) {
-  useSyncExternalStore(props.registry.subscribe, props.registry.getSnapshot);
   const selection = useCanvasSelectionStore((state) =>
     boardSelection(state, props.scope.artifactId, props.boardPath),
   );
@@ -178,11 +181,14 @@ export function CanvasEditingOverlay(
     registry.get(boardPath),
   );
   const request = currentRetype(selection, entry, generation);
-  // Comment mode comes from the registry this component already subscribes
-  // to, not a prop: a memoized board node can render before the editor's
-  // effect publishes the new view, and a prop captured then would stay stale.
-  const commenting = props.registry.view?.commenting === true;
-  const field = retypeField(request, selection, document.data);
+  // Comment mode comes from the registry, not a prop: a memoized board node
+  // can render before the editor's effect publishes the new view, and a prop
+  // captured then would stay stale.
+  const commenting = useSyncExternalStore(
+    registry.subscribe,
+    () => registry.view?.commenting === true,
+  );
+  const field = retypeField(request, selection, document.data, registry);
   const opened = !computerNeeded && showsSourceText(field) ? field : null;
   // Beside the selection's own controls, which go with the selection.
   const unsaved = (

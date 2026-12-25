@@ -38,7 +38,19 @@ import {
 
 type Card = SandboxSetupVersion["content"]["card"];
 type VersionFields = Pick<SandboxSetupVersion, "sourceHostId" | "current"> &
-  Partial<Pick<SandboxSetupVersion, "state" | "approver">>;
+  Partial<
+    Pick<
+      SandboxSetupVersion,
+      | "state"
+      | "approver"
+      | "sender"
+      | "sentAt"
+      | "versionNumber"
+      | "replacedBy"
+      | "discarder"
+      | "discardedAt"
+    >
+  >;
 type Answer = { readonly status: number; readonly text: string };
 
 const state = vi.hoisted(() => ({
@@ -52,10 +64,13 @@ const state = vi.hoisted(() => ({
   runningId: null as string | null,
   /** Answers the read of `inUseId`. */
   readInUse: null as (() => Promise<Answer>) | null,
+  /** The viewer may not read what a version holds. */
+  hidesContent: false,
 }));
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({ auth: state.auth }),
+  useHostClient: () => null,
 }));
 
 vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-environment", () => ({
@@ -117,7 +132,12 @@ function cloud(): EnvironmentCloud {
               history: [],
             }
           : state.version;
-      return Promise.resolve({ status: 200, text: JSON.stringify(body) });
+      return Promise.resolve({
+        status: 200,
+        text: JSON.stringify(body, (key, value: unknown) =>
+          state.hidesContent && key === "content" ? undefined : value,
+        ),
+      });
     },
   };
 }
@@ -244,6 +264,7 @@ beforeEach(() => {
   state.approved = null;
   state.runningId = null;
   state.readInUse = null;
+  state.hidesContent = false;
   state.auth = {
     environmentCloud: cloud,
     listSandboxes: () =>
@@ -253,6 +274,11 @@ beforeEach(() => {
       }),
     listSandboxSetupBuilds: () =>
       Promise.resolve({ kind: "ok", value: { builds: state.builds } }),
+    readSandboxSetupBuildLog: () =>
+      Promise.resolve({
+        kind: "ok",
+        value: { text: "install failed", before: null, detail: null },
+      }),
   };
   useAuthStore
     .getState()
@@ -481,18 +507,45 @@ describe("what saving a proposed setup sets off", () => {
     },
   );
 
+  it("takes the cost away while a reason to decline is asked", async () => {
+    const pin = stubPinnedFooter();
+    state.builds = usualBuilds;
+    const view = renderProposal(moves, {
+      ...here,
+      state: "sent",
+      sentAt: new Date(MINUTE).toISOString(),
+      sender: {
+        userId: "33333333-3333-4333-8333-333333333333",
+        displayName: "Alex Kim",
+      },
+    });
+    await screen.findByText(/about 6 min, 12 credits/);
+    pin(view.container, screen.getByRole("button", { name: "Save" }))(0);
+    const cost = () => screen.queryByText(/^Builds an image/);
+    expect(cost()).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(screen.getByRole("textbox")).toBeTruthy();
+    expect(cost()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(cost()).not.toBeNull();
+  });
+
   const added = "about 6 min, 12 credits.";
 
   it.each([
     {
       when: "tools are only added",
       card: adds,
+      builds: usualBuilds,
       awake: 1,
       cost: `Builds an image: ${added} Running sandboxes then get more tools.`,
     },
     {
       when: "what changes is not known",
       card: { installed: [{ tool: "node", version: "24", unpinned: false }] },
+      builds: usualBuilds,
       awake: 1,
       cost: `Builds an image: ${added} Running sandboxes then use this setup's tools.`,
     },
@@ -503,23 +556,37 @@ describe("what saving a proposed setup sets off", () => {
           { tool: "node", version: "24", onSandbox: "24", unpinned: false },
         ],
       },
+      builds: usualBuilds,
       awake: 1,
       cost: `Builds an image: ${added}`,
     },
     {
       when: "no sandbox is running",
       card: moves,
+      builds: usualBuilds,
       awake: 0,
       cost: `Builds an image: ${added}`,
     },
+    {
+      when: "no image has been made here",
+      card: moves,
+      builds: [],
+      awake: 0,
+      cost: "Builds an image.",
+    },
   ])(
     "says over a pinned footer what saving costs when $when",
-    async ({ card, awake, cost }) => {
+    async ({ card, builds, awake, cost }) => {
       const pin = stubPinnedFooter();
-      state.builds = usualBuilds;
+      state.builds = builds;
       state.sandboxes = awake === 0 ? [] : [sandbox("here", { hostId: HERE })];
       const view = renderProposal(card, here);
-      await screen.findByText(/about 6 min, 12 credits/);
+      const usual = builds.length === 0 ? "." : `: ${added}`;
+      await vi.waitFor(() =>
+        expect(paragraph(/^New sandboxes/)).toBe(
+          `New sandboxes start with this setup once its image is built${usual}`,
+        ),
+      );
       // The list has answered: its count is drawn, or the paragraph is gone.
       await vi.waitFor(() =>
         expect(
@@ -699,9 +766,12 @@ describe("a saved setup", () => {
     readonly build: SandboxSetupBuild;
     readonly approver: typeof editor;
     readonly runningId: string | null;
+    readonly card: Partial<Card>;
+    /** The setup saved last, which is another once this one is replaced. */
+    readonly savedId: string;
   }) {
     state.approved = {
-      versionId,
+      versionId: input.savedId,
       repositories,
       approvalNumber: 2,
       approvedAt: new Date(MINUTE).toISOString(),
@@ -710,20 +780,22 @@ describe("a saved setup", () => {
     };
     state.runningId = input.runningId;
     state.builds = [input.build];
-    return renderProposal(
-      {},
-      { ...here, state: "approved", approver: input.approver },
-    );
+    return renderProposal(input.card, {
+      ...here,
+      state: "approved",
+      approver: input.approver,
+    });
   }
 
   const line = () => screen.findByRole("button", { name: /^Setup saved/ });
   const card = () => screen.getByRole("region", { name: /^Setup for / });
+  const button = (name: string) => screen.queryByRole("button", { name });
 
   /** Opens the line once it follows its image, as `status`. */
   async function openLine(status: string): Promise<void> {
     const shut = await line();
     await vi.waitFor(() =>
-      expect(shut.textContent).toBe(`Setup saved by Editor${status}`),
+      expect(shut.textContent).toBe(`Setup saved by Editor ${status}`),
     );
     fireEvent.click(shut);
   }
@@ -758,6 +830,8 @@ describe("a saved setup", () => {
       build: queued,
       approver: editor,
       runningId,
+      card: {},
+      savedId: versionId,
     });
     const shut = await line();
 
@@ -765,7 +839,7 @@ describe("a saved setup", () => {
     await vi.waitFor(
       () => {
         expect(client.isFetching()).toBe(0);
-        expect(shut.textContent).toBe(`Setup saved by Editor${status}`);
+        expect(shut.textContent).toBe(`Setup saved by Editor ${status}`);
       },
       { timeout: 1_000 },
     );
@@ -783,7 +857,13 @@ describe("a saved setup", () => {
       value: "Ready",
     },
   ])("says $value of an image $when", async ({ build, value }) => {
-    renderSaved({ build, approver: editor, runningId: null });
+    renderSaved({
+      build,
+      approver: editor,
+      runningId: null,
+      card: {},
+      savedId: versionId,
+    });
     await openLine("Image ready");
 
     expect(
@@ -791,30 +871,117 @@ describe("a saved setup", () => {
     ).toBe(`Image${value}`);
   });
 
+  const WAITS =
+    "Nothing has changed on any sandbox yet. New sandboxes start with this setup";
+  const then = (running: string) =>
+    `${WAITS}, and running ones ${running}, once the image is ready.`;
+  const installs = (
+    tool: string,
+    version: string,
+    onSandbox: string | null,
+  ): Partial<Card> => ({
+    installed: [{ tool, version, onSandbox, unpinned: false }],
+  });
+  const node24 = installs("node", "24", "26");
+
   it.each([
     {
+      when: "a tool changes",
       build: queued,
+      card: node24,
+      inUse: null,
       runningId: null,
       status: "Image: queued",
-      effect:
-        "Nothing has changed on any sandbox yet. New sandboxes start with this setup, and running ones switch tools, once the image is ready.",
+      effect: then("switch tools"),
     },
     {
+      when: "tools are only added",
       build: building,
+      card: installs("jq", "1", null),
+      inUse: null,
+      runningId: null,
+      status: "Image: building",
+      effect: then("get more tools"),
+    },
+    {
+      when: "no tool changes",
+      build: queued,
+      card: node24,
+      inUse: node24,
+      runningId: inUseId,
+      status: "Image: queued",
+      effect: `${WAITS} once the image is ready. Running ones keep the tools they have.`,
+    },
+    {
+      when: "the setup in use is unread",
+      build: queued,
+      card: node24,
+      inUse: "unread" as const,
+      runningId: inUseId,
+      status: "Image: queued",
+      effect: then("use this setup's tools"),
+    },
+    {
+      when: "an image of it is in use",
+      build: building,
+      card: node24,
+      inUse: null,
       runningId: versionId,
       status: "Image: building",
       effect: "New sandboxes start with the new image once it is ready.",
     },
   ])(
-    "says under a $build.state image: $effect",
-    async ({ build, runningId, status, effect }) => {
-      renderSaved({ build, approver: editor, runningId });
+    "says under a $build.state image when $when",
+    async ({ build, card: proposed, inUse, runningId, status, effect }) => {
+      if (inUse === "unread")
+        state.readInUse = () => new Promise<Answer>(() => undefined);
+      else if (inUse !== null) {
+        const text = JSON.stringify(versionReply(inUseId, inUse, here));
+        state.readInUse = () => Promise.resolve({ status: 200, text });
+      }
+      renderSaved({
+        build,
+        approver: editor,
+        runningId,
+        card: proposed,
+        savedId: versionId,
+      });
       await openLine(status);
 
+      await vi.waitFor(() =>
+        expect(
+          within(card()).getByText(/New sandboxes start with/, {
+            selector: "p",
+          }).textContent,
+        ).toBe(effect),
+      );
+    },
+  );
+
+  it.each([
+    { build: own({}), value: "Ready · built in 6 min · 12 credits" },
+    { build: failed, value: "Failed" },
+  ])(
+    "says nothing of sandboxes once a newer setup replaces one that $build.state",
+    async ({ build, value }) => {
+      renderSaved({
+        build,
+        approver: editor,
+        runningId: null,
+        card: {},
+        savedId: inUseId,
+      });
+      const shut = await line();
+      fireEvent.click(shut);
+
+      await vi.waitFor(() =>
+        expect(
+          within(card()).getByRole("button", { name: /^Image/ }).textContent,
+        ).toBe(`Image${value}`),
+      );
       expect(
-        within(card()).getByText(/New sandboxes start with/, { selector: "p" })
-          .textContent,
-      ).toBe(effect);
+        within(card()).queryByText(/[Ss]andboxes/, { selector: "p" }),
+      ).toBeNull();
     },
   );
 
@@ -875,7 +1042,13 @@ describe("a saved setup", () => {
           vi.restoreAllMocks();
         });
       }
-      renderSaved({ build: failed, approver, runningId });
+      renderSaved({
+        build: failed,
+        approver,
+        runningId,
+        card: {},
+        savedId: versionId,
+      });
       // A failed image opens its line.
       await screen.findByRole("region", { name: /^Setup for / });
 
@@ -889,6 +1062,89 @@ describe("a saved setup", () => {
       );
     },
   );
+
+  const replaced = {
+    ...here,
+    state: "approved" as const,
+    approver: editor,
+    versionNumber: 3,
+    replacedBy: {
+      versionId: "66666666-6666-4666-8666-666666666666",
+      versionNumber: 4,
+    },
+  };
+
+  it.each([
+    { reads: "can", hidesContent: false },
+    { reads: "cannot", hidesContent: true },
+  ])(
+    "keeps the failed image of a replaced setup the viewer $reads read, with its log",
+    async ({ hidesContent }) => {
+      state.hidesContent = hidesContent;
+      // An editor, with a newer setup saved and an earlier one that built.
+      state.approved = {
+        versionId: replaced.replacedBy.versionId,
+        repositories,
+        approvalNumber: 3,
+        approvedAt: new Date(MINUTE).toISOString(),
+        approver: editor,
+        script: null,
+      };
+      state.builds = [failed, built("earlier", 6, 12, { approvalNumber: 1 })];
+      renderProposal({}, replaced);
+
+      const shut = await screen.findByRole("button", { name: /^Setup v3/ });
+      expect(shut.textContent).toBe(
+        "Setup v3 · saved, then replaced by v4 · api",
+      );
+      fireEvent.click(shut);
+
+      expect(
+        (await within(card()).findByRole("button", { name: /^Image/ }))
+          .textContent,
+      ).toBe("ImageFailed");
+      for (const name of [
+        "Rebuild",
+        "Ask the bot to fix",
+        "Go back to the previous setup",
+      ])
+        expect(button(name)).toBeNull();
+      expect(
+        screen.queryByText(
+          /nothing uses it|still in use|New sandboxes|running sandboxes/i,
+        ),
+      ).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Open log" }));
+      expect(
+        await within(screen.getByRole("dialog")).findByText("install failed"),
+      ).toBeTruthy();
+    },
+  );
+
+  it("gives a discarded proposal no image, though a build of it is listed", async () => {
+    state.builds = [failed];
+    // Makes the render part of the answer, so none is left to draw after it.
+    notifyManager.setScheduler((callback) => callback());
+    onTestFinished(() => {
+      notifyManager.setScheduler(defaultScheduler);
+    });
+    const { client } = renderProposal(
+      {},
+      {
+        ...here,
+        state: "discarded",
+        versionNumber: 3,
+        discarder: editor,
+        discardedAt: new Date(MINUTE).toISOString(),
+      },
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Setup v3/ }));
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+
+    expect(card()).toBeTruthy();
+    expect(within(card()).queryByRole("button", { name: /^Image/ })).toBeNull();
+  });
 });
 
 describe("which tools a save changes on running sandboxes", () => {
@@ -948,6 +1204,12 @@ describe("which tools a save changes on running sandboxes", () => {
       when: "one of a tool's two versions goes",
       proposed: [node],
       inUse: card([{ tool: "node", version: "22" }, node]),
+      changes: { kind: "unknown" },
+    },
+    {
+      when: "the setup in use was edited in Settings, which lists no tools",
+      proposed: [{ ...node, onSandbox: "24" }],
+      inUse: card([]),
       changes: { kind: "unknown" },
     },
     {

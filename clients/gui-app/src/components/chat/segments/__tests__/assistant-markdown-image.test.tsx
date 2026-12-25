@@ -210,12 +210,12 @@ describe("AssistantMarkdownImage source classification matrix", () => {
       context: undefined,
     });
 
-    expect(screen.getByRole("status").textContent).toContain("Loading image");
+    expect(screen.getByRole("status").textContent).toContain("Loading image…");
     const img = screen.getByRole("img", { name: "diagram" });
     expect(img.getAttribute("src")).toBe("https://cdn.example.com/shot.png");
 
     fireEvent.load(img);
-    expect(screen.queryByText("Loading image")).toBeNull();
+    expect(screen.queryByText("Loading image…")).toBeNull();
     expect(screen.getByRole("img", { name: "diagram" })).toBeTruthy();
   });
 
@@ -450,9 +450,7 @@ describe("AssistantMarkdownImage source classification matrix", () => {
       },
     });
 
-    expect(screen.getByRole("status").textContent).toContain(
-      "Waiting for image sync",
-    );
+    expect(screen.getByRole("status").textContent).toContain("Loading image…");
     expect(screen.queryByRole("img")).toBeNull();
     expect(document.querySelector("[data-assistant-image-failure]")).toBeNull();
   });
@@ -477,10 +475,10 @@ describe("AssistantMarkdownImage source classification matrix", () => {
       },
     });
 
-    expect(screen.queryByText("Waiting for image sync")).toBeNull();
+    expect(screen.queryByText("Loading image…")).toBeNull();
     expect(
       screen.getByRole("status", {
-        name: "missing image: This image is no longer available.",
+        name: "missing image: Image unavailable",
       }),
     ).toBeTruthy();
   });
@@ -517,7 +515,7 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     },
     {
       state: "not-found" as const,
-      reason: "This image is no longer available.",
+      reason: "Image unavailable",
     },
   ])("renders quiet terminal failure text for $state", ({ state, reason }) => {
     renderImage({

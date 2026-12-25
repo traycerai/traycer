@@ -10,6 +10,7 @@ import type {
   CanvasLayoutSnapshot,
   CanvasNote,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
+import type { CanvasRetypeChange } from "./canvas-inline-text-edit";
 
 export interface CanvasWriteRefusal {
   readonly reason: CanvasWriteRefusalReason;
@@ -96,4 +97,14 @@ export interface CanvasLayoutStorePort {
   readonly removePage: (pageId: string) => void;
   readonly undo: () => void;
   readonly redo: () => void;
+  /** Makes a retype of a board's text, sent now, a step to undo. */
+  readonly recordText: (sent: CanvasRetypeChange) => void;
+  /** Its answer: the id its element has now, or null when it is not saved. */
+  readonly settleText: (sent: CanvasRetypeChange, tid: string | null) => void;
+  /** Undo or redo could not send this text, and can try again. */
+  readonly putBackText: (sent: CanvasRetypeChange) => void;
+  /** Sets what sends the texts that undo and redo put back. */
+  readonly sendTextsWith: (
+    send: (change: CanvasRetypeChange) => void,
+  ) => () => void;
 }

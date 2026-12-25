@@ -413,14 +413,14 @@ export const PERSIST_STORES = [
     leaf: "delivery-restore-ack",
     kind: "static",
   },
-  {
-    camelName: "artifactReadState",
-    leaf: "artifact-read-state",
-    kind: "static",
-  },
   { camelName: "gitPanel", leaf: "git-panel", kind: "static" },
   { camelName: "prPanel", leaf: "pr-panel", kind: "static" },
   { camelName: "prPresence", leaf: "pr-presence", kind: "static" },
+  {
+    camelName: "dashboardPreferences",
+    leaf: "dashboard-preferences",
+    kind: "static",
+  },
   {
     camelName: "initialChatHandoff",
     leaf: "initial-chat-handoffs",
@@ -439,6 +439,8 @@ export const PERSIST_STORES = [
     leaf: "pending-sandbox-sends",
     kind: "static",
   },
+  // Messages a chat could not deliver, kept there as "Not sent".
+  { camelName: "unsentMessages", leaf: "unsent-messages", kind: "static" },
   { camelName: "leftPanel", leaf: "left-panel", kind: "static" },
   { camelName: "commGraphPanel", leaf: "comm-graph-panel", kind: "static" },
   {

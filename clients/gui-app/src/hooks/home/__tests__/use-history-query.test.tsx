@@ -15,7 +15,6 @@ import type {
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
-import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import type {
   TaskLabel,
@@ -23,6 +22,7 @@ import type {
 } from "@traycer/protocol/host/organization/schemas";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { ListCloudTasksRequest } from "@/lib/cloud-epic-tasks-query";
+import type { ListedTaskKind } from "@/lib/epics/listed-task-kind";
 import {
   DEFAULT_HISTORY_SEARCH,
   patchHistorySearch,
@@ -399,6 +399,7 @@ describe("useHistoryQuery", () => {
           query: "task-history",
         }),
         nowMs: Date.now(),
+        filterOptions: true,
       }),
     );
     expect(result.current.localContextMatchKey).toBe('["epic-alpha","local"]');
@@ -535,7 +536,7 @@ describe("useHistoryQuery", () => {
 
   it.each<{
     readonly label: string;
-    readonly taskKinds: ReadonlyArray<TaskKind>;
+    readonly taskKinds: ReadonlyArray<ListedTaskKind>;
     readonly labelNames: ReadonlyArray<string>;
     readonly mode: "any" | "all";
     readonly shown: ReadonlyArray<string>;
@@ -1237,6 +1238,68 @@ describe("useHistoryQuery", () => {
     });
   });
 
+  describe("searching", () => {
+    const searching = (): string => screen.getByTestId("searching").textContent;
+    const typed = patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
+      query: "beta",
+    });
+
+    it("is true while a typed query debounces", () => {
+      const { rerender } = render(
+        <HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />,
+      );
+
+      rerender(<HistoryQueryHarness search={typed} />);
+
+      expect(searching()).toBe("true");
+    });
+
+    it.each([
+      {
+        state: "fetches with placeholder data",
+        isFetching: true,
+        isPlaceholderData: true,
+        taskContextsFetching: false,
+      },
+      {
+        state: "hydrates local matches",
+        isFetching: false,
+        isPlaceholderData: false,
+        taskContextsFetching: true,
+      },
+    ])("is true while a typed query $state", (held) => {
+      testState.isFetching = held.isFetching;
+      testState.isPlaceholderData = held.isPlaceholderData;
+      testState.taskContextsFetching = held.taskContextsFetching;
+
+      render(<HistoryQueryHarness search={typed} />);
+
+      expect(searching()).toBe("true");
+    });
+
+    it.each([
+      { read: "the list with no query", search: DEFAULT_HISTORY_SEARCH },
+      { read: "an already answered query", search: typed },
+    ])("is false while $read is re-read", ({ search }) => {
+      testState.isFetching = true;
+
+      render(<HistoryQueryHarness search={search} />);
+
+      expect(screen.getByTestId("fetching").textContent).toBe("true");
+      expect(searching()).toBe("false");
+    });
+
+    it("is false as soon as a typed query is cleared", () => {
+      const { rerender } = render(<HistoryQueryHarness search={typed} />);
+
+      rerender(<HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />);
+
+      // The debounced value still holds the old query.
+      expect(screen.getByTestId("fetching").textContent).toBe("true");
+      expect(searching()).toBe("false");
+    });
+  });
+
   describe("completeness union", () => {
     // `data.completeness` must be the union `useCloudEpicTasksQuery`
     // computes across the first page AND every retained "Show more" tail
@@ -1389,6 +1452,46 @@ describe("useHistoryQuery", () => {
         "traycer/gui-app|aaa/local-repo",
       );
     });
+  });
+
+  it("answers the same rows with no filter options when the caller draws none", () => {
+    testState.response = {
+      tasks: testState.tasks,
+      hasMore: false,
+      facets: {
+        repos: [
+          { repoIdentifier: { owner: "traycer", repo: "gui-app" }, count: 1 },
+        ],
+        workspaces: [
+          {
+            workspaceIdentifier: { hostId: "host-1", workspacePath: "/repo" },
+            count: 1,
+          },
+        ],
+        ownershipScopes: [],
+      },
+    };
+    const queried = (filterOptions: boolean) =>
+      renderHook(() =>
+        useHistoryQuery({
+          search: DEFAULT_HISTORY_SEARCH,
+          nowMs: Date.now(),
+          filterOptions,
+        }),
+      ).result.current.data;
+
+    const listed = queried(true);
+    const bare = queried(false);
+
+    expect(listed?.availableRepos).toEqual(["traycer/gui-app"]);
+    expect(listed?.availableWorkspaces).toHaveLength(1);
+    expect(bare?.availableRepos).toEqual([]);
+    expect(bare?.availableWorkspaces).toEqual([]);
+    expect(bare?.items).toEqual(listed?.items);
+    expect(bare?.items.map((item) => item.epicId)).toEqual([
+      "epic-beta",
+      "epic-alpha",
+    ]);
   });
 
   describe("chat-host filter", () => {
@@ -1608,7 +1711,7 @@ describe("useHistoryQuery", () => {
   it("derives the same cloud request as the drawer and the History surface for the default search", () => {
     render(
       <>
-        {/* Mirrors DrawerTaskList's call (mobile-nav-drawer.tsx): nowMs is
+        {/* Mirrors SidebarTaskHistory's call (sidebar-task-history.tsx): nowMs is
             always null there. */}
         <HistoryQueryHarness search={DEFAULT_HISTORY_SEARCH} />
         {/* Mirrors the History surface's call (epics-list-panel.tsx): a real
@@ -1637,7 +1740,11 @@ describe("useHistoryQuery", () => {
     it("requests and returns recent when epic.listTasks is absent from the negotiated manifest", () => {
       testState.listTasksVersion = false;
       const { result } = renderHook(() =>
-        useHistoryQuery({ search: createdSearch, nowMs: null }),
+        useHistoryQuery({
+          search: createdSearch,
+          nowMs: null,
+          filterOptions: true,
+        }),
       );
 
       expect(testState.requestCalls.at(-1)?.sort).toBe("recent");
@@ -1648,7 +1755,11 @@ describe("useHistoryQuery", () => {
     it("requests created-desc on a host at epic.listTasks 1.11", () => {
       testState.listTasksVersion = { major: 1, minor: 11 };
       const { result } = renderHook(() =>
-        useHistoryQuery({ search: createdSearch, nowMs: null }),
+        useHistoryQuery({
+          search: createdSearch,
+          nowMs: null,
+          filterOptions: true,
+        }),
       );
 
       expect(testState.requestCalls.at(-1)?.sort).toBe("created-desc");
@@ -1704,6 +1815,7 @@ describe("useHistoryQuery", () => {
           query: "context-peer-branch",
         }),
         nowMs: null,
+        filterOptions: true,
       }),
     );
 
@@ -1759,6 +1871,7 @@ describe("useHistoryQuery", () => {
           query: "context-refresh-branch",
         }),
         nowMs: null,
+        filterOptions: true,
       }),
     );
     await waitFor(() => {
@@ -1883,7 +1996,11 @@ describe("useHistoryQuery", () => {
     });
     const { result, rerender } = renderHook(
       ({ nextSearch }: { readonly nextSearch: HistorySearchState }) =>
-        useHistoryQuery({ search: nextSearch, nowMs: Date.now() }),
+        useHistoryQuery({
+          search: nextSearch,
+          nowMs: Date.now(),
+          filterOptions: true,
+        }),
       { initialProps: { nextSearch: search } },
     );
 
@@ -1919,7 +2036,11 @@ describe("useHistoryQuery", () => {
     });
     const { result, rerender } = renderHook(
       ({ nextSearch }: { readonly nextSearch: HistorySearchState }) =>
-        useHistoryQuery({ search: nextSearch, nowMs: Date.now() }),
+        useHistoryQuery({
+          search: nextSearch,
+          nowMs: Date.now(),
+          filterOptions: true,
+        }),
       { initialProps: { nextSearch: search } },
     );
 
@@ -1947,7 +2068,11 @@ function joined(
 function HistoryQueryHarness(props: {
   readonly search: HistorySearchState;
 }): ReactElement {
-  const result = useHistoryQuery({ search: props.search, nowMs: null });
+  const result = useHistoryQuery({
+    search: props.search,
+    nowMs: null,
+    filterOptions: true,
+  });
   return (
     <div>
       <button
@@ -1961,13 +2086,14 @@ function HistoryQueryHarness(props: {
       <button
         type="button"
         onClick={() => {
-          void result.refetchTasks();
+          void result.refetchTasks(0);
         }}
       >
         Refresh tasks
       </button>
       <div data-testid="pending">{String(result.isPending)}</div>
       <div data-testid="fetching">{String(result.isFetching)}</div>
+      <div data-testid="searching">{String(result.isSearching)}</div>
       <div data-testid="host-requires-cloud-to-list">
         {String(result.data?.hostRequiresCloudToList ?? false)}
       </div>
@@ -2063,7 +2189,11 @@ function HistorySurfaceHarness(props: {
   readonly search: HistorySearchState;
   readonly nowMs: number;
 }): null {
-  useHistoryQuery({ search: props.search, nowMs: props.nowMs });
+  useHistoryQuery({
+    search: props.search,
+    nowMs: props.nowMs,
+    filterOptions: true,
+  });
   return null;
 }
 

@@ -23,6 +23,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
 import {
   ChatComposer,
   type ChatComposerSubmitInput,
@@ -78,6 +79,7 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A SEND INTO A CHAT, end to end: the real chat session store, fed scripted
@@ -361,7 +363,7 @@ const driver: SendDriver = {
   open,
   send: (text, options) => {
     const sent = handle.store.getState().sendMessage({
-      content: promptContent(text, options.image),
+      content: sendable(promptContent(text, options.image)),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: [],
@@ -452,7 +454,7 @@ const queryClient = createPageQueryClient();
  */
 function submitFromComposer(input: ChatComposerSubmitInput): boolean {
   const sent = handle.store.getState().sendMessage({
-    content: input.content,
+    content: sendable(input.content),
     sender: { type: "user", userId: OWNER_ID },
     settings: input.settings,
     attachments: input.attachments,
@@ -583,6 +585,7 @@ export function Fixture(): ReactElement {
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatSessionMessagesSurface
           oldHistory={null}
+          workerSkillChanges={NO_WORKER_SKILL_CHANGES}
           snapshotLoaded={state.snapshotLoaded}
           messageInput
           layoutHandleRef={null}
@@ -673,6 +676,7 @@ export function Fixture(): ReactElement {
               isActive
               sendDisabled={false}
               sendDisabledHint={null}
+              sendDisabledNotice="toast"
               mentionRoots={[]}
               runWorkingDirectory={null}
               fallbackToGlobalMentionRoots={false}
@@ -689,6 +693,7 @@ export function Fixture(): ReactElement {
               steerProtocolSupported={false}
               autoPermissionModeProtocolSupported={null}
               ultracodeProtocolSupported={false}
+              supplyFiles={() => null}
               getDraftBlobBridgeSupported={() => false}
               getActiveTurnForSteer={() => null}
               editingQueueItemId={null}

@@ -6,7 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { HostReachabilityStatus } from "@/hooks/agent/use-host-reachability";
-import { useOwnerSandboxOpensLive } from "@/hooks/chats/use-owner-sandbox-opens-live";
+import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -43,8 +43,14 @@ export function usePublishedChatLiveConversion(input: {
 }): void {
   const { node, epicId, viewTabId, paneId } = input;
   const ownerHostId = node.ownerHostId.length > 0 ? node.ownerHostId : null;
-  const ownerSandboxOpensLive = useOwnerSandboxOpensLive(ownerHostId);
   const ownerPoolState = useChatOwnerPoolState(ownerHostId);
+  const published =
+    useEpicChatRecordHead(
+      epicId,
+      node.ownerUserId,
+      ownerHostId,
+      node.chatId,
+    ) !== null;
   const handle = use(EpicSessionContext);
   const store =
     handle !== null && handle.epicId === epicId ? handle.store : null;
@@ -71,13 +77,14 @@ export function usePublishedChatLiveConversion(input: {
   const ownerCanServe =
     ownerPoolState === "ready" ||
     ((ownerPoolState === "legacy" || ownerPoolState === "holding") &&
-      (input.ownerStatus === "reachable" || ownerSandboxOpensLive));
+      input.ownerStatus === "reachable");
   const opensLive =
     ownerHostId !== null &&
     ownerCanServe &&
     !input.ownerRefusesStore &&
     !input.ownerIsThisHost &&
     recordOnOwner;
+  const refPoolState = published ? ownerPoolState : "legacy";
   const converted = useRef(false);
   useEffect(() => {
     if (!opensLive || converted.current) return;
@@ -95,7 +102,7 @@ export function usePublishedChatLiveConversion(input: {
         ownerIsUnreachable: false,
         ownerRefusesStore: false,
         sessionHostId: node.hostId,
-        ownerPoolState,
+        ownerPoolState: refPoolState,
       }),
     );
   }, [
@@ -109,6 +116,6 @@ export function usePublishedChatLiveConversion(input: {
     node.name,
     node.ownerUserId,
     node.hostId,
-    ownerPoolState,
+    refPoolState,
   ]);
 }

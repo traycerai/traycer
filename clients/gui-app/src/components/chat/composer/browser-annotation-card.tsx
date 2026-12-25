@@ -9,7 +9,10 @@ import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { type ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
-import { useImageBlobUrl } from "@/lib/attachments/use-image-blob-url";
+import {
+  useImageBlobUrl,
+  useImageBlobUrlState,
+} from "@/lib/attachments/use-image-blob-url";
 import { useLiveBrowserSession } from "@/lib/browser-view/sessions/use-live-browser-session";
 import {
   formatAnnotationCounts,
@@ -63,8 +66,8 @@ function BrowserSourceAnnotationCard(
   const stalenessCopy =
     staleness === null ? "" : ANNOTATION_STALENESS_COPY[staleness];
   const secondary = stalenessCopy.length > 0 ? stalenessCopy : countsLine;
-  const comment =
-    record.comment.trim().length > 0 ? record.comment.trim() : "No comment";
+  const written = record.comment.trim();
+  const comment = written.length > 0 ? written : "No comment";
   const title = [comment, countsLine, stalenessCopy]
     .filter((part) => part.length > 0)
     .join(" · ");
@@ -75,7 +78,7 @@ function BrowserSourceAnnotationCard(
         data-testid="browser-annotation-card"
         data-annotation-id={record.annotationId}
         data-annotation-tab={record.source.tabId}
-        className="group flex h-10 max-w-[min(70vw,16rem)] shrink-0 items-center gap-2 rounded-lg bg-foreground/5 p-1 pe-1.5"
+        className="group flex min-h-10 max-w-[min(70vw,16rem)] shrink-0 items-center gap-2 rounded-lg bg-foreground/5 p-1 pe-1.5"
       >
         <div
           className={cn(
@@ -97,11 +100,15 @@ function BrowserSourceAnnotationCard(
           )}
         </div>
         <div className="flex min-w-0 flex-1 items-baseline gap-1">
-          <p className="min-w-0 truncate text-ui-sm font-medium text-foreground">
+          <p
+            data-find-skip={written.length > 0 ? undefined : ""}
+            className="min-w-0 truncate text-ui-sm font-medium text-foreground"
+          >
             {comment}
           </p>
           {secondary.length > 0 ? (
             <span
+              data-find-skip=""
               className={cn(
                 "max-w-24 shrink-0 truncate text-ui-xs text-muted-foreground",
                 staleness !== null && "text-warning-foreground",
@@ -137,7 +144,7 @@ function CanvasAnnotationCard(
   },
 ) {
   const { record } = props;
-  const blobUrl = useImageBlobUrl(
+  const blob = useImageBlobUrlState(
     record.imageHash,
     "image/png",
     props.imageFetcher,
@@ -145,8 +152,16 @@ function CanvasAnnotationCard(
   const src =
     (record.imageHash === null
       ? null
-      : props.sessionObjectUrl(record.imageHash)) ?? blobUrl;
+      : props.sessionObjectUrl(record.imageHash)) ?? blob.url;
   const { title, label } = canvasAnnotationCardText(record);
+  let thumbnail = <ImageOff className="size-4 text-muted-foreground" />;
+  if (src !== null) {
+    thumbnail = <img src={src} alt="" className="size-full object-cover" />;
+  } else if (record.imageHash !== null && blob.status === "loading") {
+    thumbnail = (
+      <div className="size-full animate-pulse bg-foreground/10" aria-hidden />
+    );
+  }
   return (
     <div
       data-testid="browser-annotation-card"
@@ -155,11 +170,7 @@ function CanvasAnnotationCard(
       className="group flex max-w-sm shrink-0 items-center gap-2 rounded-lg bg-foreground/5 p-1 pe-1.5"
     >
       <div className="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded bg-foreground/8">
-        {src === null ? (
-          <ImageOff className="size-4 text-muted-foreground" />
-        ) : (
-          <img src={src} alt="" className="size-full object-cover" />
-        )}
+        {thumbnail}
       </div>
       <div className="flex min-w-0 flex-col">
         <TooltipWrapper label={title} side="top" sideOffset={6} align="start">

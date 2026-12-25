@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import type { HostNotificationsCloudFeedRowV113 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV114 } from "@traycer/protocol/host/notifications/contracts";
 import { createIndexedDbViewReplicaBackend } from "@traycer-clients/shared/view-replica/indexeddb-backend";
 import { ViewReplicaStore } from "@traycer-clients/shared/view-replica/store";
 import {
@@ -35,7 +35,7 @@ function address() {
 /** A previous session's replica: on disk, not in this memory. */
 async function seedPreviousSession(
   entryIds: readonly string[],
-  extraRows: readonly HostNotificationsCloudFeedRowV113[],
+  extraRows: readonly HostNotificationsCloudFeedRowV114[],
 ): Promise<void> {
   const previous = new ViewReplicaStore(
     createIndexedDbViewReplicaBackend(
@@ -113,7 +113,7 @@ describe("notification feed replica", () => {
 
   it("paints an ordinary row and a task move request together after a cold start", async () => {
     const ordinary = feedRow("entry-1");
-    const moveRequest: HostNotificationsCloudFeedRowV113 = {
+    const moveRequest: HostNotificationsCloudFeedRowV114 = {
       ...ordinary,
       entryId: "move-1",
       entry: {

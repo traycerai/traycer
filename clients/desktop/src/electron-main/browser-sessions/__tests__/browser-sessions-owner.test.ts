@@ -31,6 +31,8 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { log } from "../../app/logger";
 import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
+// Loaded with this file: a directory answering with a remote row waits for it.
+import "../personal-remote-transport";
 import {
   BrowserSessionsRegistry,
   FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,
@@ -417,6 +419,35 @@ describe("the browser.sessions jar plane lives in main", () => {
     ]);
     expect(operations).toEqual(["resetNativeInput", "cdpRequest"]);
     registry.dispose();
+  });
+
+  it("forwards sendsFingerPairs from the stream client's negotiated version to CDP dispatch", async () => {
+    const session = await openLiveStream(harness, registry, "window-1");
+    session.emit(createTabFrame(), null);
+    await vi.waitFor(() => expect(harness.tabs.ensured).toHaveLength(1));
+
+    const request = (requestId: string): BrowserSessionsServerFrame => ({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId,
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: { kind: "cdpGetFrameTree" },
+    });
+
+    session.emit(request("cdp-unnegotiated"), null);
+    session.negotiatedSchemaVersion = { major: 2, minor: 12 };
+    session.emit(request("cdp-212"), null);
+    session.negotiatedSchemaVersion = { major: 2, minor: 13 };
+    session.emit(request("cdp-213"), null);
+
+    await vi.waitFor(() => expect(harness.tabs.cdp).toHaveLength(3));
+    expect(harness.tabs.cdp).toEqual([
+      { tabId: "tab-1", sendsFingerPairs: false },
+      { tabId: "tab-1", sendsFingerPairs: false },
+      { tabId: "tab-1", sendsFingerPairs: true },
+    ]);
   });
 
   it("keeps a STANDING capture request instead of answering it", async () => {

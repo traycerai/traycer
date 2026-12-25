@@ -6,6 +6,7 @@ import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-co
 import { useChatHydrateMutation } from "@/hooks/chats/use-chat-hydrate-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostBinding } from "@/lib/host";
+import { reopenRefusedChat } from "@/lib/registries/chat-session-registry";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import {
@@ -16,6 +17,11 @@ import {
   holdComposerContentImageRoots,
   releaseComposerContentImageRoots,
 } from "@/lib/composer/composer-content-image-roots";
+import {
+  messageFilesReturnReason,
+  showMessageFilesRefusal,
+  type MessageFilesRefusal,
+} from "@/lib/composer/message-files";
 import { reportableWarningToast } from "@/lib/reportable-error-toast";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import {
@@ -23,9 +29,11 @@ import {
   showErrorNoticeToast,
 } from "@/lib/toast/chat-error-notice-toast";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { displacedRestorationNotice } from "@/stores/chats/chat-queue-reconciler";
 import type { PendingUserMessage } from "@/stores/chats/chat-session-store";
 import { giveBackToComposer } from "@/stores/composer/composer-draft-store";
+import { useKeptPicksStore } from "@/stores/composer/kept-picks-store";
 
 /** A message held until the chat's host holds the chat again. */
 export interface ParkedEvictedSend {
@@ -60,8 +68,18 @@ export interface EvictedChatSend {
   ) => boolean;
   /** Takes the oldest message only when no earlier send awaits `settle`. */
   readonly take: () => readonly ParkedEvictedSend[];
+  /** Whether a taken message is still this hook's to send, not handed back. */
+  readonly holds: (send: ParkedEvictedSend) => boolean;
   /** How a taken message went: one that was not accepted comes back. */
   readonly settle: (send: ParkedEvictedSend, accepted: boolean) => void;
+  /**
+   * A taken message whose files its computer did not get comes back with the
+   * reason, and the messages behind it come back too, so none overtakes it.
+   */
+  readonly returnForFiles: (
+    send: ParkedEvictedSend,
+    refusal: MessageFilesRefusal,
+  ) => void;
   /** Returns all unsent messages, including one taken for folder consent. */
   readonly handBackParked: () => void;
   /** The host refused a message on its ack instead of the request. */
@@ -130,7 +148,11 @@ function imageRootsHolder(send: ParkedEvictedSend): string {
  * wins, and the message is stated in a toast that quotes it, the rule a failed
  * send's restoration follows. Answers whether the composer took it.
  */
-function handBack(address: ChatDraftAddress, send: ParkedEvictedSend): boolean {
+function handBack(
+  address: ChatDraftAddress,
+  send: ParkedEvictedSend,
+  reason: string,
+): boolean {
   if (!send.onOriginSignIn()) {
     releaseComposerContentImageRoots(imageRootsHolder(send));
     return false;
@@ -146,7 +168,7 @@ function handBack(address: ChatDraftAddress, send: ParkedEvictedSend): boolean {
       displacedRestorationNotice(
         send.row.clientActionId,
         restore.content,
-        EVICTED_SEND_FAILED_MESSAGE,
+        reason,
         false,
       ),
       false,
@@ -159,7 +181,7 @@ function handBack(address: ChatDraftAddress, send: ParkedEvictedSend): boolean {
 
 /** {@link handBack}, for a failure nothing else has told the person about. */
 function failSend(address: ChatDraftAddress, send: ParkedEvictedSend): void {
-  if (!handBack(address, send)) return;
+  if (!handBack(address, send, EVICTED_SEND_FAILED_MESSAGE)) return;
   reportableWarningToast(
     EVICTED_SEND_FAILED_MESSAGE,
     undefined,
@@ -172,10 +194,10 @@ function failSend(address: ChatDraftAddress, send: ParkedEvictedSend): void {
  * (cold eviction). The pool serving the transcript takes no message, so the
  * message is parked and drawn as a pending send, and the host is asked for the
  * chat (`epic.hydrateChat`). The host's answer is the release: the tile holds
- * the chat on its host (`holdChatOnItsHost`) whatever the witness still reads,
+ * the chat on its host (`holdChatOnItsHost`) whatever its list still says,
  * its session moves there, and the session view sends the parked messages by
  * the ordinary road once that session can act (`take`). The hold ends when the
- * witness stops reading the chat at rest, or the tile closes.
+ * list stops saying that the chat was dropped, or the tile closes.
  *
  * Held by the tile above its session, so a parked message outlives the
  * session's move from the pool to the host. The composer has cleared by then,
@@ -190,11 +212,14 @@ export function useEvictedChatSend(input: {
   readonly chatId: string;
   /** The chat's own host: the tab's host. */
   readonly hostId: string;
-  /** `useChatEvictionServing`'s two answers. */
+  /** The tile's box is open for a chat its host dropped. */
   readonly served: boolean;
+  /** `useDroppedChat`'s `held`. */
   readonly held: boolean;
+  /** The host was asked for the chat and refuses it. */
+  readonly hostRefuses: boolean;
 }): EvictedChatSend {
-  const { epicId, chatId, hostId, served, held } = input;
+  const { epicId, chatId, hostId, served, held, hostRefuses } = input;
   const auth = useHostBinding()?.auth ?? null;
   const { mutate: hydrate } = useChatHydrateMutation({
     client: useHostClientForHostId(hostId),
@@ -236,6 +261,13 @@ export function useEvictedChatSend(input: {
   }, [replaceParked]);
 
   const hasParked = parked.length > 0;
+  const userId = useAuthStore((state) => state.profile?.userId ?? null);
+  useEffect(() => {
+    if (!hasParked) return;
+    return useKeptPicksStore
+      .getState()
+      .park({ userId, epicId, chatId, hostId });
+  }, [hasParked, userId, epicId, chatId, hostId]);
   useEffect(() => {
     if (!hasParked || auth === null) return;
     const unsubscribe = auth
@@ -244,6 +276,14 @@ export function useEvictedChatSend(input: {
     retireEndedOrigins();
     return unsubscribe;
   }, [auth, hasParked, retireEndedOrigins]);
+
+  const handBackParked = useCallback((): void => {
+    const sends = parkedRef.current;
+    if (sends.length === 0) return;
+    takenRef.current.clear();
+    replaceParked([]);
+    for (const failed of sends) failSend({ epicId, chatId }, failed);
+  }, [chatId, epicId, replaceParked]);
 
   const refuse = useCallback(() => {
     setAskFirst(true);
@@ -271,6 +311,11 @@ export function useEvictedChatSend(input: {
         {
           onSuccess: () => {
             if (parkedRef.current[0] !== send || !send.onOriginSignIn()) return;
+            // What the host refused before it had the chat again.
+            if (!reopenRefusedChat({ epicId, chatId, hostId })) {
+              handBackParked();
+              return;
+            }
             if (releaseHoldRef.current === null) {
               releaseHoldRef.current = holdChatOnItsHost({
                 hostId,
@@ -290,7 +335,8 @@ export function useEvictedChatSend(input: {
             }
             replaceParked([]);
             toastFromHostError(error, EVICTED_SEND_FAILED_MESSAGE);
-            for (const failed of sends) handBack({ epicId, chatId }, failed);
+            for (const failed of sends)
+              handBack({ epicId, chatId }, failed, EVICTED_SEND_FAILED_MESSAGE);
             if (isEvictedChatRefusal(error.code)) refuse();
           },
         },
@@ -301,6 +347,7 @@ export function useEvictedChatSend(input: {
       auth,
       chatId,
       epicId,
+      handBackParked,
       hostId,
       hydrate,
       refuse,
@@ -320,6 +367,11 @@ export function useEvictedChatSend(input: {
     return [send];
   }, [retireEndedOrigins]);
 
+  const holds = useCallback(
+    (send: ParkedEvictedSend): boolean => takenRef.current.has(send),
+    [],
+  );
+
   const settle = useCallback(
     (send: ParkedEvictedSend, accepted: boolean): void => {
       retireEndedOrigins();
@@ -333,16 +385,28 @@ export function useEvictedChatSend(input: {
     [chatId, epicId, replaceParked, retireEndedOrigins],
   );
 
-  const handBackParked = useCallback((): void => {
-    const sends = parkedRef.current;
-    if (sends.length === 0) return;
-    takenRef.current.clear();
-    replaceParked([]);
-    for (const failed of sends) failSend({ epicId, chatId }, failed);
-  }, [chatId, epicId, replaceParked]);
+  const returnForFiles = useCallback(
+    (send: ParkedEvictedSend, refusal: MessageFilesRefusal): void => {
+      retireEndedOrigins();
+      if (!takenRef.current.delete(send)) return;
+      const behind = parkedRef.current.filter((waiting) => waiting !== send);
+      replaceParked([]);
+      const address = { epicId, chatId };
+      if (handBack(address, send, messageFilesReturnReason(refusal)))
+        showMessageFilesRefusal(refusal, "message");
+      for (const waiting of behind) failSend(address, waiting);
+    },
+    [chatId, epicId, replaceParked, retireEndedOrigins],
+  );
 
-  // The hold ends once the witness alone no longer reads the chat at rest.
-  // Re-checked when a hold starts too, since the witness may have caught up
+  // The host has the chat's records again and still refuses to open it.
+  const refused = ready && hostRefuses;
+  useEffect(() => {
+    if (refused) handBackParked();
+  }, [refused, handBackParked]);
+
+  // The hold ends once the list no longer says the chat was dropped.
+  // Re-checked when a hold starts too, since the list may have caught up
   // before the host answered.
   useEffect(() => {
     if (held) return;
@@ -372,10 +436,24 @@ export function useEvictedChatSend(input: {
       ready,
       park,
       take,
+      holds,
       settle,
+      returnForFiles,
       handBackParked,
       refuse,
     }),
-    [parks, served, parked, ready, park, take, settle, handBackParked, refuse],
+    [
+      parks,
+      served,
+      parked,
+      ready,
+      park,
+      take,
+      holds,
+      settle,
+      returnForFiles,
+      handBackParked,
+      refuse,
+    ],
   );
 }

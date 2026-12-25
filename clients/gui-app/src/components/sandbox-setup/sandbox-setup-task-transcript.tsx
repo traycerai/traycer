@@ -24,7 +24,10 @@ import {
 import { SandboxSetupOffer } from "./sandbox-setup-offer";
 import { SandboxSetupProposalCard } from "./sandbox-setup-proposal-card";
 import { SandboxSetupTaskLink } from "./sandbox-setup-task-link";
-import { SandboxSetupTranscriptContext } from "./sandbox-setup-transcript-context";
+import {
+  SandboxSetupSelectedContext,
+  SandboxSetupTranscriptContext,
+} from "./sandbox-setup-transcript-context";
 
 type TaskCard = Extract<SandboxSetupTaskCard, { kind: "offer" | "review" }>;
 type Origin = Pick<SandboxSetupDraftOrigin, "hostId" | "epicId">;
@@ -106,21 +109,17 @@ export function SandboxSetupTaskTranscript(
       readingWidth.maxWidth,
     ],
   );
-  const transcript = useMemo(() => {
-    const toolSwitches = answer === null ? [] : (task?.toolSwitches ?? []);
-    const showCards = cards.length > 0 && answer !== null;
-    return showCards || toolSwitches.length > 0
-      ? {
-          cards: showCards ? renderCards : null,
-          binding: worktreeBinding,
-          toolSwitches,
-        }
-      : null;
-  }, [answer, cards.length, renderCards, task, worktreeBinding]);
+  const showCards = cards.length > 0 && answer !== null;
+  const transcript = useMemo(
+    () => (showCards ? { cards: renderCards, binding: worktreeBinding } : null),
+    [renderCards, showCards, worktreeBinding],
+  );
   return (
-    <SandboxSetupTranscriptContext value={transcript}>
-      {children}
-    </SandboxSetupTranscriptContext>
+    <SandboxSetupSelectedContext value={task?.selected ?? null}>
+      <SandboxSetupTranscriptContext value={transcript}>
+        {children}
+      </SandboxSetupTranscriptContext>
+    </SandboxSetupSelectedContext>
   );
 }
 

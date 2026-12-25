@@ -283,8 +283,10 @@ describe("a ready list row over a projection chat the host is converting", () =>
       publicId: "pub-1",
     });
 
-    expect(listedAgentMatch(state(false), agent, HOST_ID)).toBe("same");
-    expect(listedAgentMatch(state(true), agent, HOST_ID)).toBe("collides");
+    expect(listedAgentMatch(state(false), agent, HOST_ID, null)).toBe("same");
+    expect(listedAgentMatch(state(true), agent, HOST_ID, null)).toBe(
+      "collides",
+    );
   });
 });
 

@@ -392,6 +392,34 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
   });
 });
 
+describe("TransportEvidenceRelay - a computer nobody is signed in on", () => {
+  it("moves the app to another computer, and back once a session to the first opens", async () => {
+    const fixture = buildFixture();
+    const { kernel } = fixture.newKernel();
+    fixture.relay.bind(kernel);
+    await kernel.start();
+    expect(fixture.engine.snapshot().effectiveHostId).toBe(HOST_ID);
+
+    fixture.fleet.publish(0, null, [
+      { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
+      { hostId: "other", kind: "remote", teamOwned: false, route: "relay" },
+    ]);
+    fixture.relay.sessionEstablished(HOST_ID, "s1", "remote-relay", undefined);
+    fixture.relay.sessionLost(HOST_ID, "s1", "remote-relay");
+    await settle();
+    expect(fixture.engine.snapshot().effectiveHostId).toBe(HOST_ID);
+
+    fixture.relay.reportNobodySignedIn(HOST_ID);
+    await settle();
+    expect(fixture.engine.snapshot().effectiveHostId).toBe("other");
+
+    fixture.relay.sessionEstablished(HOST_ID, "s2", "remote-relay", undefined);
+    await settle();
+    expect(fixture.engine.snapshot().effectiveHostId).toBe(HOST_ID);
+    fixture.dispose();
+  });
+});
+
 describe("TransportEvidenceRelay - currentSessionIdFor (P5.2 T6-T8)", () => {
   it("T6/P5: sessionEstablished names the session for its host; an unknown host answers null", () => {
     const relay = new TransportEvidenceRelay();

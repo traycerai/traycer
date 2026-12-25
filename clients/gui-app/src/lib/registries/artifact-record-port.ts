@@ -1,0 +1,232 @@
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import {
+  indexPinOf,
+  isHeldRangeCurrent,
+  type ArtifactIndexState,
+  type ArtifactPinAnswer,
+} from "@/stores/epics/artifact-index/artifact-index-store";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  PENDING_ARTIFACT_RECORD,
+  type ArtifactRecord,
+  type ArtifactRecordPort,
+} from "@/stores/epics/open-epic/artifact-record";
+
+/** What one handle's record port is built from, all read when asked. */
+export interface ArtifactRecordSources {
+  /**
+   * Whether the handle's session reads its artifacts through the index lane
+   * (`artifact-index-seam.ts`): `null` while its transport cannot say.
+   */
+  readonly readsThroughLane: () => boolean | null;
+  /** The index session open for the handle now, `null` before it opens. */
+  readonly session: () => ArtifactIndexSession | null;
+  /** Calls `listener` whenever either of the above may answer differently. */
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+interface BoundSession {
+  readonly session: ArtifactIndexSession;
+  readonly releases: Map<string, () => void>;
+  readonly unsubscribe: () => void;
+}
+
+/**
+ * One handle's artifact records, pinned rows and listed rows from its index
+ * lane. A handle that does not read through the lane answers `null`, and its
+ * store reads the projection. One that does answers `pending` until its index
+ * session opens and the pin answers. Held pins follow the handle's index
+ * session when it opens or is replaced.
+ */
+export function createArtifactRecordPort(
+  sources: ArtifactRecordSources,
+): ArtifactRecordPort {
+  const holds = new Map<string, number>();
+  const listeners = new Set<() => void>();
+  let bound: BoundSession | null = null;
+  /** The lane decision `read` last answered by, while watching. */
+  let decision: boolean | null = null;
+  let stopWatching: (() => void) | null = null;
+  /** Stale negative answers already asked again: each is asked once. */
+  const refreshedNegatives = new WeakSet<ArtifactPinAnswer>();
+
+  const notify = (): void => {
+    for (const listener of [...listeners]) listener();
+  };
+
+  function unbind(): void {
+    if (bound === null) return;
+    bound.unsubscribe();
+    for (const release of bound.releases.values()) release();
+    bound = null;
+  }
+
+  /**
+   * Binds the session the handle reads through now; `true` when `read` may
+   * answer differently: the session moved, or the lane decision did, which
+   * turns `pending` into the projection's answer with no session at all.
+   */
+  function rebind(): boolean {
+    const previous = decision;
+    decision = sources.readsThroughLane();
+    const next = decision === true ? sources.session() : null;
+    if ((bound?.session ?? null) === next) return decision !== previous;
+    unbind();
+    if (next !== null) {
+      bound = {
+        session: next,
+        releases: new Map(
+          [...holds.keys()].map((artifactId) => [
+            artifactId,
+            next.acquirePin(artifactId, "row"),
+          ]),
+        ),
+        unsubscribe: next.store.subscribe(notify),
+      };
+    }
+    return true;
+  }
+
+  /** Watches the handle's session while anything listens or holds. */
+  function settleWatching(): void {
+    const wanted = listeners.size > 0 || holds.size > 0;
+    if (wanted && stopWatching === null) {
+      stopWatching = sources.subscribe(() => {
+        if (rebind()) notify();
+      });
+      rebind();
+    } else if (!wanted && stopWatching !== null) {
+      stopWatching();
+      stopWatching = null;
+      unbind();
+    }
+  }
+
+  /** The index session the handle reads through now, `null` if none. */
+  function laneSession(): ArtifactIndexSession | null {
+    return sources.readsThroughLane() === true ? sources.session() : null;
+  }
+
+  return {
+    read(artifactId) {
+      const throughLane = sources.readsThroughLane();
+      if (throughLane === false) return null;
+      const session = throughLane === null ? null : sources.session();
+      if (session === null) return PENDING_ARTIFACT_RECORD;
+      return recordOf(session, artifactId);
+    },
+    pinnedRow(artifactId) {
+      const session = laneSession();
+      if (session === null) return null;
+      const view = readArtifactPin(session, artifactId, "row");
+      return view.state === "live" ? view.row : null;
+    },
+    listedArtifact(artifactId) {
+      const session = laneSession();
+      return session === null
+        ? null
+        : (listedArtifactsOf(session.store.getState(), artifactId)[0] ?? null);
+    },
+    listedUnder(artifactId, parentId, identity) {
+      const session = laneSession();
+      return (
+        session !== null &&
+        listedArtifactsOf(session.store.getState(), artifactId).some(
+          (artifact) =>
+            artifact.parentId === parentId &&
+            artifact.kind === identity.kind &&
+            artifact.createdAt === identity.createdAt,
+        )
+      );
+    },
+    authorityEpoch: () =>
+      laneSession()?.store.getState().authorityEpoch ?? null,
+    answerConfirmed: (artifactId) =>
+      laneSession()?.pinAnswerConfirmed(artifactId) ?? false,
+    refreshNegative(artifactId) {
+      const session = laneSession();
+      if (session === null) return;
+      const state = session.store.getState();
+      const answer = indexPinOf(state, artifactId)?.answer ?? null;
+      if (
+        answer === null ||
+        answer.state === "live" ||
+        !state.indexConfirmed ||
+        refreshedNegatives.has(answer) ||
+        session.pinAnswerConfirmed(artifactId)
+      )
+        return;
+      refreshedNegatives.add(answer);
+      session.reanswerPin(artifactId);
+    },
+    hold(artifactId) {
+      holds.set(artifactId, (holds.get(artifactId) ?? 0) + 1);
+      settleWatching();
+      if (bound !== null && !bound.releases.has(artifactId)) {
+        bound.releases.set(
+          artifactId,
+          bound.session.acquirePin(artifactId, "row"),
+        );
+      }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const count = (holds.get(artifactId) ?? 1) - 1;
+        if (count > 0) {
+          holds.set(artifactId, count);
+          return;
+        }
+        holds.delete(artifactId);
+        bound?.releases.get(artifactId)?.();
+        bound?.releases.delete(artifactId);
+        settleWatching();
+      };
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      settleWatching();
+      return () => {
+        listeners.delete(listener);
+        settleWatching();
+      };
+    },
+  };
+}
+
+/** Every row current ranges of held levels list for the artifact. */
+export function listedArtifactsOf(
+  state: ArtifactIndexState,
+  artifactId: string,
+): EpicIndexArtifact[] {
+  const listed: EpicIndexArtifact[] = [];
+  for (const level of Object.values(state.levels)) {
+    for (const range of level.ranges) {
+      if (!isHeldRangeCurrent(level, range)) continue;
+      for (const row of range.rows) {
+        if (row.row === "artifact" && row.artifact.id === artifactId) {
+          listed.push(row.artifact);
+        }
+      }
+    }
+  }
+  return listed;
+}
+
+function recordOf(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): ArtifactRecord {
+  const view = readArtifactPin(session, artifactId, "row");
+  switch (view.state) {
+    case "live":
+      return { state: "live", kind: view.row.artifact.kind };
+    case "deleted":
+      return { state: "deleted" };
+    case "unknownId":
+      return { state: "unknown" };
+    case "pending":
+      return PENDING_ARTIFACT_RECORD;
+  }
+}

@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/sidebar";
 import { TreeChevronSpacer } from "@/components/ui/tree-chevron";
 import { ArtifactRowView } from "@/components/epic-canvas/sidebar/artifact-row-view";
+import { POINTER_ARTIFACT_ROW_HEIGHT } from "@/components/epic-canvas/sidebar/artifact-tree-surface";
 import { ChatRowView } from "@/components/epic-canvas/sidebar/chat-row-view";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import {
@@ -429,6 +430,7 @@ function SampleArtifactsBody(): ReactNode {
         >
           <div
             className={artifactRowClassName({
+              heightClass: POINTER_ARTIFACT_ROW_HEIGHT.className,
               isDragging: false,
               padRightClass: "pr-2",
               selectionMode: false,
@@ -453,7 +455,6 @@ function SampleArtifactsBody(): ReactNode {
               }
               statusValue={null}
               showStatusDot={false}
-              unreadMarkerVariant={null}
             />
           </div>
         </SampleTreeItem>

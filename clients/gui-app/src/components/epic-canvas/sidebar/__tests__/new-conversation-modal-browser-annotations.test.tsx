@@ -1,3 +1,4 @@
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import { useRef, useState } from "react";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -301,6 +302,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
     submitTarget: PLACEMENT_TARGET,
     hostLabelFor: () => PLACEMENT_TARGET.hostLabel,
     followsEffective: true,
+    nothingCanTake: false,
+    ownerPending: false,
+    thisComputerAllowed: true,
   }),
 }));
 
@@ -318,11 +322,6 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => HOST_ID,
 }));
 
-// The agent gates read the placement host's own lists; nothing here stages a
-// sandbox or sits on one, so none of them holds or refuses a send.
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
   useStagedSendSignInCheck: () => ({
     check: () => null,
@@ -574,14 +573,19 @@ vi.mock(
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
 }));
-vi.mock("@/stores/epics/canvas/store", () => ({
-  useEpicCanvasStore: {
-    getState: () => ({
-      markChatTitlePending: vi.fn(),
-      clearChatTitlePending: vi.fn(),
-    }),
-  },
-}));
+vi.mock("@/stores/epics/canvas/store", () => {
+  const canvas = {
+    canvasByTabId: {},
+    markChatTitlePending: vi.fn(),
+    clearChatTitlePending: vi.fn(),
+  };
+  return {
+    useEpicCanvasStore: Object.assign(
+      (selector: (state: typeof canvas) => unknown) => selector(canvas),
+      { getState: () => canvas },
+    ),
+  };
+});
 
 // Local crop bytes are read through the `landing-image-store` the composers use.
 const imageStoreMocks = vi.hoisted(() => ({
@@ -704,6 +708,7 @@ function Harness() {
                 parentId={null}
                 hostId={null}
                 dismissPickerRef={dismissPickerRef}
+                inTile={false}
                 onSubmitted={testState.onSubmitted}
               />
             </NewConversationTransientContext.Provider>
@@ -752,7 +757,9 @@ function renderOpenedModalWithBinding(
     <HostRuntimeContext.Provider value={binding}>
       <QueryClientProvider client={QUERY_CLIENT}>
         <SurfacePresentationBoundary visible focused>
-          <NewConversationModalHost epicId={EPIC_ID} tabId="tab-1" active />
+          <EpicSurfaceActiveContext value>
+            <NewConversationModalHost epicId={EPIC_ID} tabId="tab-1" />
+          </EpicSurfaceActiveContext>
           <Toaster />
         </SurfacePresentationBoundary>
       </QueryClientProvider>

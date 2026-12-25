@@ -292,7 +292,11 @@ function WarmSidebarCache({
   readonly environmentIds: readonly string[];
 }) {
   const envList = useEnvironmentListQuery(true);
-  const hostLists = useEnvironmentHostLists(environmentIds, envList.isSuccess);
+  const hostLists = useEnvironmentHostLists(
+    environmentIds,
+    envList.isSuccess,
+    "listed",
+  );
   const ready =
     envList.isSuccess &&
     environmentIds.every((id) => hostLists.hostsByEnvironmentId.has(id));
@@ -2189,7 +2193,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     expect(
       within(dialog).getByText(`Move ${TEST_HOST_NAME} to Personal`),
     ).toBeTruthy();
-    const subtitle = within(dialog).getByText(
+    const subtitle = await within(dialog).findByText(
       "1 setting moves · 7 items stay host-only · 1 setting replaced",
     );
     expect(subtitle.textContent).not.toContain(TEST_HOST_NAME);
@@ -2378,7 +2382,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
 
     const dialog = await screen.findByTestId("one-plan-move-dialog");
     expect(
-      within(dialog).getByText(
+      await within(dialog).findByText(
         "2 settings replaced · 3 items stay host-only · 1 setting already the same",
       ),
     ).toBeTruthy();

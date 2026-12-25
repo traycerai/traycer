@@ -1,5 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { insertTid, type EditResult } from "@traycer/html-source";
+import {
+  insertTid,
+  type EditResult,
+  type HtmlSource,
+} from "@traycer/html-source";
 import {
   boardIsReloading,
   followInsertedIds,
@@ -16,6 +20,7 @@ import type {
   StampFailure,
   StampInsertion,
 } from "@/lib/comments/element-stamp";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { NEEDS_NEW_PICK } from "./artboard-edit-refusals";
 import {
@@ -105,7 +110,7 @@ interface TriedInsertion {
 }
 
 function tryInsertion(
-  text: string,
+  source: HtmlSource,
   { servedSha256, element }: CanvasSelection,
   startTagOffset: number,
   elementId: string,
@@ -114,7 +119,7 @@ function tryInsertion(
   return {
     servedSha256,
     result: insertTid(
-      text,
+      source,
       { kind: "position", startTagOffset, tagName },
       elementId,
     ),
@@ -134,6 +139,10 @@ function stampOf(
 ): ElementStamp {
   const { picked, elementId, pressed, page, tried } = stamped;
   const { boardPath } = picked;
+  // Text this stamp derives stands only while the board is read under the
+  // authority it was pressed under; under another, its readers set it aside
+  // for the file.
+  const authority = canvasSourceAuthority(pressed.source);
   let disowned = false;
   let insertedOn: string | null = null;
   /**
@@ -162,14 +171,15 @@ function stampOf(
   /** Makes the live page the file that has the id, in one step. */
   const adopt = (
     before: CanvasSelection,
-    after: { readonly sha256: string; readonly text: string },
+    after: { readonly sha256: string; readonly source: HtmlSource },
     splice: { readonly at: number; readonly length: number },
   ): void => {
     insertedOn = before.servedSha256;
     recordInsertedId(before, before.servedSha256, {
       shifts: [splice],
       sha256After: after.sha256,
-      textAfter: after.text,
+      textAfter: after.source.text,
+      authority,
     });
     const frame = registry.get(boardPath);
     if (frame.sha256 !== before.servedSha256 || !isLive(page, frame)) return;
@@ -181,7 +191,12 @@ function stampOf(
       .then((shifted) => {
         if (!shifted) disown();
       });
-    revisions.adopt(boardPath, after);
+    registry.keepParsedText(boardPath, after.source);
+    revisions.adopt(boardPath, {
+      sha256: after.sha256,
+      text: after.source.text,
+      authority,
+    });
     moveSelection(before, after.sha256);
   };
   const insertion = async (): Promise<StampInsertion | StampFailure> => {
@@ -193,13 +208,18 @@ function stampOf(
     let current = tried;
     if (current?.servedSha256 !== servedSha256) {
       const read =
-        insertedText(before, servedSha256) ??
+        insertedText(before, servedSha256, authority) ??
         (await readBoardText(queryClient, before, [
           registry.get(boardPath),
           pressed,
         ]).catch(() => null));
       if (read === null) return "page-unreadable";
-      current = tryInsertion(read, before, startTagOffset, elementId);
+      current = tryInsertion(
+        registry.parsedText(boardPath, read),
+        before,
+        startTagOffset,
+        elementId,
+      );
     }
     const inserted = current.result;
     // The page picked in shows no id there. Either it is behind the file, or
@@ -221,7 +241,7 @@ function stampOf(
     const [splice] = inserted.splices;
     adopt(
       before,
-      { sha256: sha256After, text: inserted.text },
+      { sha256: sha256After, source: inserted.after },
       {
         at: splice.start,
         length: splice.replacement.length - (splice.end - splice.start),
@@ -274,7 +294,14 @@ export function createElementStamper(
       const { marker, tagName } = target.element;
       const text = loadedBoardText(queryClient, target, pressed);
       const tried =
-        text === null ? null : tryInsertion(text, target, marker, elementId);
+        text === null
+          ? null
+          : tryInsertion(
+              registry.parsedText(boardPath, text),
+              target,
+              marker,
+              elementId,
+            );
       if (tried?.result.ok === false)
         return NEEDS_NEW_PICK.has(tried.result.reason)
           ? "page-changed"

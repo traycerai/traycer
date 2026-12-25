@@ -1,4 +1,14 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -31,6 +41,14 @@ const TAB_ID = "tab-1";
 const SAME_EPIC_ARTIFACT_PATH = `/Users/me/.traycer/epics/${OPEN_EPIC_ID}/artifacts/some-spec/index.md`;
 const CROSS_EPIC_ARTIFACT_PATH =
   "/Users/them/.traycer/epics/epic-other/artifacts/parent/child-ticket/index.md";
+
+const taskSelection = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
+  get TASK_STATE_SELECTION_SUPPORTED() {
+    return taskSelection.enabled;
+  },
+}));
 
 const mocks = vi.hoisted(() => ({
   resolveArtifactByPath:
@@ -242,6 +260,55 @@ function nextProjectionWait(): Promise<ProjectedSidebarNodeOpenArgs> {
   );
   return wait.promise;
 }
+
+it.each(["at the click", "when the records wait expires"] as const)(
+  "reports loading for a same-task artifact link awaiting its index %s",
+  async (when) => {
+    taskSelection.enabled = true;
+    const handle = openStoreForTest({
+      epicId: OPEN_EPIC_ID,
+      userId: "owner",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => {
+      taskSelection.enabled = false;
+      handle.dispose();
+    });
+    const attest = (pair: "state1" | "state2Index1", authorityEpoch: string) =>
+      handle.store.setState({
+        snapshotLoaded: true,
+        artifactRecordMode: {
+          pair,
+          authorityEpoch,
+          replicaGeneration: 1,
+          cycle: 1,
+        },
+      });
+    const onArtifactLoading = vi.fn();
+    const open = buildChatLinkPolicy(makeDeps({ epicHandle: handle }));
+    const target = fileLink({ path: SAME_EPIC_ARTIFACT_PATH });
+    if (when === "at the click") {
+      attest("state2Index1", "paged");
+      expect(open(target, { ...lifecycle, onArtifactLoading })).toBe(true);
+      expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
+    } else {
+      attest("state1", "whole-list");
+      mocks.resolveArtifactByPath.mockResolvedValueOnce({
+        artifactId: "artifact",
+        kind: "spec",
+      });
+      const pending = nextProjectionWait();
+      expect(open(target, { ...lifecycle, onArtifactLoading })).toBe(true);
+      const wait = await pending;
+      attest("state2Index1", "paged");
+      wait.onTimeout?.();
+    }
+    expect(onArtifactLoading).toHaveBeenCalledOnce();
+    expect(onAsyncFailure).not.toHaveBeenCalled();
+    expect(openTile).not.toHaveBeenCalled();
+  },
+);
 
 function fileLink(overrides: Partial<MarkdownFileLink>): MarkdownFileLink {
   return {

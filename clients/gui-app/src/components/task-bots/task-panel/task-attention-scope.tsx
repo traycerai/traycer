@@ -23,7 +23,6 @@ import {
   useNotificationIndicatorsSnapshot,
   useChatUnreadReplies,
 } from "@/components/notifications/notification-indicator-context";
-import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
@@ -103,14 +102,14 @@ function useTaskAttention(epicId: string) {
   );
   const failures = useChatFailures(entities);
   const unread = useChatUnreadReplies(entities);
-  const artifacts = useUnreadArtifactReadTargets(epicId);
   return useMemo(() => {
     const items = taskAttention({
       chats: candidates,
       needsYou: prompts,
       failures,
       unread,
-      artifacts,
+      // The app keeps no artifact read state, so no artifact is unread.
+      artifacts: [],
     });
     const terminals = new Map<string, AttentionItem>();
     const converted = new Set(
@@ -142,16 +141,7 @@ function useTaskAttention(epicId: string) {
     return terminals.size === 0
       ? items
       : orderAttention([...items, ...terminals.values()]);
-  }, [
-    entities,
-    epicId,
-    local,
-    candidates,
-    prompts,
-    failures,
-    unread,
-    artifacts,
-  ]);
+  }, [entities, epicId, local, candidates, prompts, failures, unread]);
 }
 
 interface Props {

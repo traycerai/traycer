@@ -1,16 +1,34 @@
 import { ArrowRight, Check, Copy } from "lucide-react";
 import { useCallback } from "react";
+import { ChatSendButton } from "@/components/chat/chat-send-button";
+import { useChatSendOffReason } from "@/components/chat/chat-send-off-reason-context";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
+import type { ComposerFileAttachmentAttrs } from "@/lib/composer/file-attachments";
 import type { TraycerNextStepOption } from "@/markdown/traycer-next-steps";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { SPOKEN_CONTROL_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { cn } from "@/lib/utils";
 
+export interface NextStepSend extends TraycerNextStepOption {
+  /** Sent after the prompt. */
+  readonly file?:
+    | {
+        readonly attrs: ComposerFileAttachmentAttrs;
+        readonly bytes: ImageBytes;
+      }
+    | undefined;
+}
+
 export interface NextStepActionHandler {
   readonly canSend: boolean;
-  readonly onSend: (option: TraycerNextStepOption) => boolean;
+  /**
+   * Whether it was sent. A promise where the chat first sees to the file or asks
+   * the person, which settles with the answer.
+   */
+  readonly onSend: (step: NextStepSend) => boolean | Promise<boolean>;
 }
 
 interface NextStepsActionGroupProps {
@@ -25,6 +43,8 @@ interface NextStepsActionGroupProps {
    * (a bot's bubble); `null` keeps the button's own.
    */
   readonly rowCorner: string | null;
+  /** The find unit the steps are, `null` for steps inside a message's own. */
+  readonly findUnitId: string | null;
 }
 
 const COPIED_RESET_MS = 1600;
@@ -40,6 +60,7 @@ const handleCopyError = (): void => {
 
 export function NextStepsActionGroup(props: NextStepsActionGroupProps) {
   const actionHandler = props.actionHandler;
+  const sendOffReason = useChatSendOffReason();
   const actionsDisabled =
     !props.complete || actionHandler === null || !actionHandler.canSend;
 
@@ -47,6 +68,7 @@ export function NextStepsActionGroup(props: NextStepsActionGroupProps) {
     <div
       className="not-prose mt-2 flex flex-col items-stretch gap-2"
       data-testid="traycer-next-steps"
+      data-chat-find-unit={props.findUnitId ?? undefined}
       data-next-steps-complete={props.complete ? "true" : "false"}
       data-quote-exclude=""
     >
@@ -58,6 +80,11 @@ export function NextStepsActionGroup(props: NextStepsActionGroupProps) {
             option={option}
             complete={props.complete}
             disabled={actionsDisabled || locked}
+            offReason={
+              props.complete && actionHandler !== null && !locked
+                ? sendOffReason
+                : null
+            }
             actionHandler={actionHandler}
             blockId={props.blockId}
             onLockOption={props.onLockOption}
@@ -73,6 +100,8 @@ interface NextStepActionProps {
   readonly option: TraycerNextStepOption;
   readonly complete: boolean;
   readonly disabled: boolean;
+  /** Why it is off, where the person can do something about it. */
+  readonly offReason: string | null;
   readonly actionHandler: NextStepActionHandler | null;
   readonly blockId: string;
   readonly onLockOption: (blockId: string, optionId: string) => void;
@@ -94,8 +123,9 @@ function NextStepAction(props: NextStepActionProps) {
 
   return (
     <div className="group/next-step relative flex w-full">
-      <Button
+      <ChatSendButton
         type="button"
+        label={null}
         variant="outline"
         size="sm"
         className={cn(
@@ -103,11 +133,13 @@ function NextStepAction(props: NextStepActionProps) {
           props.corner,
         )}
         disabled={props.disabled}
+        data-find-include="true"
+        offReason={props.offReason}
         // Read aloud with the reply: the label is the step's prose.
         {...{ [SPOKEN_CONTROL_ATTR]: "" }}
         onClick={() => {
           if (props.actionHandler === null || props.disabled) return;
-          if (props.actionHandler.onSend(option)) {
+          if (props.actionHandler.onSend(option) === true) {
             props.onLockOption(props.blockId, option.id);
           }
         }}
@@ -116,7 +148,7 @@ function NextStepAction(props: NextStepActionProps) {
         <span className="min-w-0 whitespace-normal wrap-break-word">
           {option.prompt}
         </span>
-      </Button>
+      </ChatSendButton>
       <TooltipWrapper
         label={copied ? "Copied" : "Copy next step"}
         side="top"

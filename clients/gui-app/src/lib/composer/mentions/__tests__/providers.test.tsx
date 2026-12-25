@@ -48,6 +48,7 @@ function context(
       now: 0,
     },
     recentPicks: new Map(),
+    titleSearchRanks: new Map(),
     hostCount: 0,
     ...overrides,
   };
@@ -159,13 +160,13 @@ describe("mention provider registry", () => {
       labels(mentionProviderRegistry.entries(ROOT_MENTION_STEP, context({}))),
     ).toEqual([
       "Artifacts",
+      "Task",
       "Files",
       "Folders",
       "Worktrees",
       "Git",
       "Pull requests",
       "Issues",
-      "Task",
     ]);
   });
 
@@ -192,11 +193,11 @@ describe("mention provider registry", () => {
 
     expect(labels(entries)).toEqual([
       "Artifacts",
+      "Task",
       "Files",
       "Folders",
       "Worktrees",
       "Git",
-      "Task",
     ]);
   });
 
@@ -398,13 +399,13 @@ describe("mention provider registry", () => {
 
     expect(labels(entries)).toEqual([
       "Artifacts",
+      "Task",
       "Files",
       "Folders",
       "Worktrees",
       "Git",
       "Pull requests",
       "Issues",
-      "Task",
       "Workers",
       "Terminals",
     ]);

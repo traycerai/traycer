@@ -171,6 +171,7 @@ function session(
     connectionStatus: "connecting",
     retries: null,
     onRetry: vi.fn(),
+    changeHost: null,
     ...overrides,
   };
 }
@@ -1035,7 +1036,7 @@ describe("the chat's kind in the pre-content and set-aside sentences", () => {
     const rows = [
       chatRow("chat-1", {}),
       chatRow("chat-2", { chatKind: "thread" }),
-      chatRow("chat-3", { parentId: "chat-1" }),
+      chatRow("chat-3", { parentId: "chat-1", parentKind: "chat" }),
     ];
     handle.store.setState({
       chats: {

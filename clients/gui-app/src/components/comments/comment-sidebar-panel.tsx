@@ -3,7 +3,7 @@ import {
   CanvasCommentDraftContext,
   canvasCommentDraftStore,
 } from "./canvas-comment-drafts";
-import { supportsArtifactComments } from "@/lib/comments/artifact-comment-kind";
+import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
   useEpicLaneCommentThreads,
@@ -13,10 +13,7 @@ import {
   revealCommentThreadAnchor,
   requestCommentThreadAnchorReveal,
 } from "@/lib/comments/comment-editor-registry";
-import {
-  useEpicArtifact,
-  useEpicCommentRoomAvailability,
-} from "@/lib/epic-selectors";
+import { useEpicCommentRoomAvailability } from "@/lib/epic-selectors";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useArtifactAnchorPositions } from "@/stores/comments/anchor-positions-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -25,6 +22,8 @@ import { CommentSidebar } from "./comment-sidebar";
 export interface CommentSidebarPanelProps {
   readonly epicId: string;
   readonly activeArtifactId: string;
+  /** The active tile ref's type: only an artifact's threads are listed. */
+  readonly activeArtifactType: string;
 }
 
 /**
@@ -38,7 +37,10 @@ export interface CommentSidebarPanelProps {
 export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
   const { epicId, activeArtifactId } = props;
   const viewTabId = useEpicViewTabId();
-  const artifactRecord = useEpicArtifact(activeArtifactId);
+  const artifact = useArtifactCommentTarget(
+    activeArtifactId,
+    props.activeArtifactType,
+  );
   // The sidebar is a sibling of the canvas, deliberately outside every
   // `<TabHostProvider>`, so its host is the Epic SESSION's - not the app-wide
   // one, which re-points under it while this Epic keeps rendering (D15).
@@ -58,13 +60,8 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
   const anchorPositions = useArtifactAnchorPositions(epicId, activeArtifactId);
   const currentUserId = useAuthStore((state) => state.profile?.userId ?? null);
 
-  if (
-    artifactRecord === null ||
-    !("kind" in artifactRecord) ||
-    !supportsArtifactComments(artifactRecord)
-  )
-    return null;
-  const artifactKind = artifactRecord.kind;
+  if (artifact === null || !artifact.commentable) return null;
+  const artifactKind = artifact.kind;
 
   const drafts =
     artifactKind === "canvas" && hostClient !== null

@@ -9,6 +9,7 @@ import {
   HOST_CAPABILITY_MAINTENANCE_LEASE_V1,
   HOST_CAPABILITY_MAINTENANCE_LEASE_V2,
   HOST_CAPABILITY_HOST_START_ADOPTION_V2,
+  HOST_CAPABILITY_HOST_START_FINDS_ADOPTION,
   HOST_CAPABILITY_HOST_START_RETRY,
   HOST_CAPABILITY_SANDBOX_MODE,
   HOST_CAPABILITY_SERVICE_LABEL,
@@ -36,6 +37,9 @@ describe("host capability tokens", () => {
     expect(HOST_CAPABILITY_HOST_START_ADOPTION_V2).toBe(
       "host-start-adoption-v2",
     );
+    expect(HOST_CAPABILITY_HOST_START_FINDS_ADOPTION).toBe(
+      "host-start-finds-adoption",
+    );
     expect(HOST_CAPABILITY_HOST_START_RETRY).toBe("host-start-retry");
     expect(HOST_CAPABILITY_MAINTENANCE_LEASE_V1).toBe("maintenance-lease-v1");
     expect(HOST_CAPABILITY_MAINTENANCE_LEASE_V2).toBe("maintenance-lease-v2");
@@ -51,6 +55,7 @@ describe("host capability tokens", () => {
       "maintenance-lease-v2",
       "lifecycle-policy-v1",
       "sandbox-mode",
+      "host-start-finds-adoption",
     ]);
   });
 });
@@ -70,6 +75,12 @@ describe("runHostCapabilities", () => {
       runHostCapabilities({
         kind: "has",
         capability: "host-start-adoption-v2",
+      }),
+    ).toEqual({ stdout: "", exitCode: 0 });
+    expect(
+      runHostCapabilities({
+        kind: "has",
+        capability: "host-start-finds-adoption",
       }),
     ).toEqual({ stdout: "", exitCode: 0 });
     expect(
@@ -96,6 +107,7 @@ describe("runHostCapabilities", () => {
         "maintenance-lease-v2",
         "lifecycle-policy-v1",
         "sandbox-mode",
+        "host-start-finds-adoption",
       ],
     });
   });
@@ -103,7 +115,7 @@ describe("runHostCapabilities", () => {
   it("emits one token per line without --json", () => {
     expect(runHostCapabilities({ kind: "list", json: false })).toEqual({
       stdout:
-        "service-label\nhost-start-adoption-v2\nhost-start-retry\nmaintenance-lease-v1\nmaintenance-lease-v2\nlifecycle-policy-v1\nsandbox-mode\n",
+        "service-label\nhost-start-adoption-v2\nhost-start-retry\nmaintenance-lease-v1\nmaintenance-lease-v2\nlifecycle-policy-v1\nsandbox-mode\nhost-start-finds-adoption\n",
       exitCode: 0,
     });
   });
@@ -150,6 +162,17 @@ describe("`traycer host capabilities` as a subprocess", () => {
     expect(result.stdout).toBe("");
   });
 
+  it("exits 0 for host-start-finds-adoption capability", async () => {
+    const result = await execFileAsync("bun", [
+      CLI_ENTRY,
+      "host",
+      "capabilities",
+      "--has",
+      HOST_CAPABILITY_HOST_START_FINDS_ADOPTION,
+    ]);
+    expect(result.stdout).toBe("");
+  });
+
   it("exits non-zero for an unsupported capability", async () => {
     await expect(
       execFileAsync("bun", [
@@ -179,6 +202,7 @@ describe("`traycer host capabilities` as a subprocess", () => {
         "maintenance-lease-v2",
         "lifecycle-policy-v1",
         "sandbox-mode",
+        "host-start-finds-adoption",
       ],
     });
   });
@@ -227,6 +251,31 @@ describe("`traycer host capabilities` as a subprocess", () => {
         CLI_ENTRY,
       ]),
     ).resolves.toBeDefined();
+  });
+
+  it("exits 0 for --has service-label --has host-start-finds-adoption and non-zero when --has ends with an unknown token", async () => {
+    const matching = await execFileAsync("bun", [
+      CLI_ENTRY,
+      "host",
+      "capabilities",
+      "--has",
+      HOST_CAPABILITY_SERVICE_LABEL,
+      "--has",
+      HOST_CAPABILITY_HOST_START_FINDS_ADOPTION,
+    ]);
+    expect(matching.stdout).toBe("");
+
+    await expect(
+      execFileAsync("bun", [
+        CLI_ENTRY,
+        "host",
+        "capabilities",
+        "--has",
+        HOST_CAPABILITY_HOST_START_FINDS_ADOPTION,
+        "--has",
+        "nonsense",
+      ]),
+    ).rejects.toMatchObject({ code: 1 });
   });
 
   it("that same probe returns non-zero when the token is not advertised", async () => {

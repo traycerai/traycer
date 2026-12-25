@@ -3,9 +3,12 @@ import {
   browserScreencastServerFrameV25Schema,
   browserScreencastServerFrameV26Schema,
   browserScreencastServerFrameV27Schema,
+  browserScreencastServerFrameV28Schema,
   BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
+  BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
+  BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
   BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
   browserScreencastServerFrameV22Schema,
@@ -222,6 +225,36 @@ export class BrowserScreencastStreamClient {
     );
   }
 
+  /**
+   * Whether the host serves `@2.11` or later: it reads a key's `editSeq` and
+   * drops a key that is not the next operation it expects. `false` until a
+   * version is negotiated.
+   */
+  servesNumberedKeys(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR))
+    );
+  }
+
+  /**
+   * Whether the host serves `@2.12` or later: it names each page's first
+   * picture (`videoMark`) and answers `videoMarkNeeded`. `false` until a
+   * version is negotiated.
+   */
+  servesVideoMarks(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_VIDEO_MARK_MINOR))
+    );
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -232,15 +265,17 @@ export class BrowserScreencastStreamClient {
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    const schema = this.servesTouchGestures()
+    const schema = this.servesVideoMarks()
       ? browserScreencastServerFrameSchema
-      : this.servesFieldHints()
-        ? browserScreencastServerFrameV27Schema
-        : this.supportsNativeTouch()
-          ? browserScreencastServerFrameV26Schema
-          : this.servesComposition()
-            ? browserScreencastServerFrameV25Schema
-            : browserScreencastServerFrameV22Schema;
+      : this.servesTouchGestures()
+        ? browserScreencastServerFrameV28Schema
+        : this.servesFieldHints()
+          ? browserScreencastServerFrameV27Schema
+          : this.supportsNativeTouch()
+            ? browserScreencastServerFrameV26Schema
+            : this.servesComposition()
+              ? browserScreencastServerFrameV25Schema
+              : browserScreencastServerFrameV22Schema;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       // Issue paths only - a `dialogOpened` frame carries page-authored text

@@ -694,6 +694,20 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
   );
 
   bridge.handleInvoke(
+    RunnerHostInvoke.cancelSandboxSetupBuild,
+    async (_event, bearer: unknown, environmentId: unknown, input: unknown) => {
+      assertString(bearer, "cancelSandboxSetupBuild.bearer");
+      assertString(environmentId, "cancelSandboxSetupBuild.environmentId");
+      const approval = sandboxSetupApprovalSchema.parse(input);
+      return sandboxSetupBuildCalls.cancelSandboxSetupBuild(
+        bearer,
+        environmentId,
+        approval,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
     RunnerHostInvoke.useSandboxSetupBuild,
     async (
       _event,
@@ -1129,7 +1143,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       const wait =
         waitForCapacity === true &&
         (parsedVerb === "start" || parsedVerb === "resume");
-      if (parsedVerb === "suspend" && force === true)
+      if ((parsedVerb === "suspend" || parsedVerb === "stop") && force === true)
         return runSandboxVerbViaHttp(
           ...args,
           false,
@@ -1357,7 +1371,6 @@ export function registerAuthIpc(
           const host = matches[0];
           return matches.length === 1 &&
             host !== undefined &&
-            host.kind !== "sandbox" &&
             host.owner?.kind === "user" &&
             host.owner.id === profile.userId
             ? host

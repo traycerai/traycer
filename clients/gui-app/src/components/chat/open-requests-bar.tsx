@@ -25,10 +25,8 @@ import {
   useChatDockListFit,
 } from "@/components/chat/chat-dock-overlay-list";
 import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
-import {
-  RequestPermissionCard,
-  type PermissionSubject,
-} from "@/components/chat/segments/request-permission-card";
+import type { PermissionSubject } from "@/components/chat/segments/request-card-text";
+import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
 import { questionReplyText } from "@/components/chat/segments/request-question-values";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { courierBotNameOf } from "@/components/courier/use-courier-chat-scope";
@@ -426,6 +424,7 @@ function ChildRequestCard(props: {
       chatId: chat.id,
       hostId: chat.hostId,
       hostVersion: null,
+      imageWaitsFor: null,
       client: null,
     };
   }, [chat.hostId, chat.id, scope]);

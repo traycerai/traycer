@@ -1,4 +1,5 @@
 import { EMPTY_CHAT_RECORD_REFS } from "@/stores/epics/open-epic/chat-record-refs";
+import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
@@ -18,6 +19,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Profiler } from "react";
 import { create, createStore } from "zustand";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
@@ -94,6 +96,7 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   }),
 }));
 
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
 import { ReportIssueDialogHost } from "@/components/layout/dialogs/report-issue-dialog-host";
 
@@ -360,6 +363,7 @@ function createBaseRunnerHost(): IRunnerHost {
     listSandboxSetupBuilds: () => Promise.resolve({ kind: "route-missing" }),
     readSandboxSetupBuildLog: () => Promise.resolve({ kind: "route-missing" }),
     rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
+    cancelSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     getTeamChatAutoArchive: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -556,13 +560,17 @@ function createDirtyEpicHandle(
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
     displayedWriterByArtifactId: {},
+    heldForRecordsByArtifactId: {},
     epicId,
     doc,
     awareness,
     bindingVersion: 0,
     installedArm: null,
     poolTaskStatus: null,
+    artifactRecordMode: null,
+    artifactRecordDisplayMode: null,
     poolTaskUnserved: null,
+    indexWrites: NO_INDEX_WRITES,
     poolReplacementWriteEvidence: null,
     poolReplacementReparentFailures: [],
     chatSnapshotIncompleteSeq: 0,
@@ -624,6 +632,7 @@ function createDirtyEpicHandle(
     accessLost: false,
     epicDeleted: null,
     snapshotLoaded: true,
+    reloading: false,
     snapshotFetchError: null,
     migration: {
       status: "idle",
@@ -671,6 +680,8 @@ function createDirtyEpicHandle(
     preparePoolReplacementWrites: () => new Map(),
     pendingPoolReplacementAdoptions: () => [],
     retainWriteCommandSend: () => undefined,
+    dispatchLaneWrite: () => null,
+    laneWriteApplied: () => null,
     writeCommandSend: () => null,
     followReplacementWrites: () => undefined,
     retryWriteCommand: () => undefined,
@@ -759,6 +770,7 @@ function createDirtyEpicHandle(
     wakeTransport: () => undefined,
     isClean: () => !store.getState().isDirty,
     hotArtifactRoomIdsForTests: () => [],
+    ...INERT_ARTIFACT_RECORDS,
   };
 }
 
@@ -791,11 +803,21 @@ function buildEpicTask(
   };
 }
 
+/** The phase of every commit that drew the dialogs' host. */
+const dialogHostCommits: string[] = [];
+
 function buildRouter(runnerHost: IRunnerHost, initialPath: string) {
   const rootRoute = createRootRoute({
     component: () => (
       <RunnerHostProvider runnerHost={runnerHost}>
-        <DesktopDialogHost />
+        <Profiler
+          id="dialogs"
+          onRender={(_id, phase) => {
+            dialogHostCommits.push(phase);
+          }}
+        >
+          <DesktopDialogHost />
+        </Profiler>
         <ReportIssueDialogHost />
       </RunnerHostProvider>
     ),
@@ -855,6 +877,7 @@ async function flushDialogEffects(): Promise<void> {
 
 function resetStores(): void {
   cloudEpicTasks.data = [];
+  dialogHostCommits.length = 0;
   useDesktopDialogStore.getState().close();
   useDesktopDialogStore.setState({
     reportIssueAvailable: false,
@@ -881,6 +904,20 @@ describe("<DesktopDialogHost />", () => {
   afterEach(() => {
     cleanup();
     resetStores();
+  });
+
+  it("draws nothing in a task switch while no dialog is open", async () => {
+    const store = useEpicCanvasStore.getState();
+    const first = store.openEpicTab("e-first", "First");
+    store.openEpicTab("e-second", "Second");
+    renderDesktopDialogHost(createRunnerHost([], [], []), "/");
+    await waitFor(() => expect(dialogHostCommits).toContain("mount"));
+    dialogHostCommits.length = 0;
+
+    act(() => useEpicCanvasStore.getState().setActiveTab(first));
+
+    expect(useEpicCanvasStore.getState().activeTabId).toBe(first);
+    expect(dialogHostCommits).toEqual([]);
   });
 
   it("renders About Details from the desktop support snapshot", async () => {

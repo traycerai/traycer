@@ -1,12 +1,17 @@
 import type { ReactNode } from "react";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
-  renderHook,
+  renderHook as renderHookBare,
   screen,
   waitFor,
+  type RenderHookOptions,
+  type RenderHookResult,
 } from "@testing-library/react";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -17,6 +22,7 @@ import {
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  poolEntry,
   remoteEntry,
   sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -24,9 +30,13 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
+import { resetNotifiedRemovedArtifactsForTests } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
-import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
   type EpicRouteFocusIntent,
   useEpicRouteSynchronization,
@@ -54,6 +64,21 @@ import {
   type ChatMigrationResult,
 } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import {
+  forgetListedSandboxStates,
+  recordListedSandboxStates,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { offlineSandboxHost } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
+import { indexSessionOnLane } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import {
@@ -90,7 +115,12 @@ import {
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import type { TaskChatCensusState } from "@/lib/bots-in-tasks/task-chat-census";
-import { EMPTY_RECORD_STAND_INS } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_RECORD_STAND_INS,
+  type ArtifactsSlice,
+  type DeletedArtifactsSlice,
+} from "@/stores/epics/open-epic/types";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatRecordRefs } from "@/stores/epics/open-epic/chat-record-refs";
 
 type CanvasStoreSlice = Pick<
@@ -98,6 +128,8 @@ type CanvasStoreSlice = Pick<
   | "renameTab"
   | "applyNestedRouteFocus"
   | "closeCanvasTab"
+  | "replaceArtifactTileInTab"
+  | "selfDeletedArtifactIds"
   | "retireSeededOpenerPane"
   | "closedTilePayloadsByTabId"
   | "pendingCreateArtifactIds"
@@ -143,11 +175,16 @@ interface TestState {
   chatRecordListFailed: boolean;
   /** Whether the `useCloudChatList` mock has answered (`isSuccess`) yet. */
   cloudChatListAnswered: boolean;
+  /** Whether the `useCloudChatList` mock failed with a transport error. */
+  cloudChatListFailed: boolean;
+  /** What `useEpicSnapshotLoaded` answers. */
+  snapshotLoaded: boolean;
   /** The list's `refetch`. */
   refetchCloudChats: Mock<() => Promise<void>>;
   cloudArmRows: readonly CloudChatSummary[];
   cloudArmSettled: boolean;
-  servingWitness: RetainingChatServingWitness | null;
+  /** Whether the build has a pool, where a chat's tile reads its saved copy. */
+  poolConfigured: boolean;
   /** The host that owns every cloud row the mock lists. */
   cloudOwnerHostId: string;
   /** Content-activity clock of a cloud row, by chat id (default 1). */
@@ -173,10 +210,25 @@ interface TestState {
    * answer".
    */
   cloudAuthorized: boolean;
+  viewerUserId: string;
+  membersByUserId: Readonly<
+    Record<
+      string,
+      { readonly displayName: string | null; readonly avatarUrl: string | null }
+    >
+  >;
+  toastCalls: string[];
   canvasStore: CanvasStoreSlice;
-  openEpicState: Omit<TaskChatCensusState, "chats"> & {
+  openEpicState: Omit<
+    TaskChatCensusState,
+    "chats" | "artifacts" | "deletedArtifacts"
+  > & {
     chats: TaskChatCensusState["chats"];
+    artifacts: ArtifactsSlice;
+    deletedArtifacts: DeletedArtifactsSlice;
     readonly chatRecordRefs: Pick<ChatRecordRefs, "byKey">;
+    readonly chatRecordHeads: OpenEpicState["chatRecordHeads"];
+    readonly evictedChatIds: OpenEpicState["evictedChatIds"];
     readonly setLastFocusedArtifactId: Mock;
     readonly setLastFocusedThreadId: Mock;
   };
@@ -210,10 +262,12 @@ const testState = vi.hoisted<TestState>(() => ({
   chatRecordListAuthoritative: true,
   chatRecordListFailed: false,
   cloudChatListAnswered: true,
+  cloudChatListFailed: false,
+  snapshotLoaded: true,
   refetchCloudChats: vi.fn(() => Promise.resolve()),
   cloudArmRows: [],
   cloudArmSettled: true,
-  servingWitness: null,
+  poolConfigured: false,
   cloudOwnerHostId: "owner-host",
   cloudChatActivity: {},
   cloudChatParents: {},
@@ -222,10 +276,15 @@ const testState = vi.hoisted<TestState>(() => ({
   hostDirectory: {},
   lastFocusedNodeId: null,
   cloudAuthorized: true,
+  viewerUserId: "user-viewer",
+  membersByUserId: {},
+  toastCalls: [],
   canvasStore: {
     renameTab: vi.fn(),
     applyNestedRouteFocus: vi.fn(),
     closeCanvasTab: vi.fn(),
+    replaceArtifactTileInTab: vi.fn(),
+    selfDeletedArtifactIds: new Set<string>(),
     retireSeededOpenerPane: vi.fn(),
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
@@ -238,6 +297,8 @@ const testState = vi.hoisted<TestState>(() => ({
     setLastFocusedThreadId: vi.fn(),
     chats: { byId: {}, allIds: [] },
     chatRecordRefs: { byKey: {} },
+    chatRecordHeads: {},
+    evictedChatIds: new Set<string>(),
     artifacts: { byId: {}, allIds: [] },
     deletedArtifacts: { byId: {}, allIds: [] },
     chatMigration: {
@@ -310,6 +371,21 @@ vi.mock("@/lib/canvas/tile-open/open-tile", () => ({
     return { target: null, placement: { kind: "not-placed" } };
   },
 }));
+
+vi.mock("sonner", () => {
+  const toast = Object.assign(
+    (message: string) => {
+      testState.toastCalls.push(message);
+    },
+    {
+      error: vi.fn(),
+      info: vi.fn(),
+      success: vi.fn(),
+      warning: vi.fn(),
+    },
+  );
+  return { toast };
+});
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => testState.navigate,
@@ -390,7 +466,8 @@ vi.mock("@/lib/epic-selectors", () => ({
     testState.chatRecordListAuthoritative,
   useEpicChatRecordListFailed: () => testState.chatRecordListFailed,
   useEpicLastFocusedArtifactId: () => testState.lastFocusedNodeId,
-  useEpicSnapshotLoaded: () => true,
+  useEpicSnapshotLoaded: () => testState.snapshotLoaded,
+  useEpicShown: () => testState.snapshotLoaded,
   useEpicTitle: () => "",
 }));
 
@@ -448,8 +525,35 @@ vi.mock("@/lib/epic-auto-open", async (importOriginal) => {
 // other seam in this provider-less suite.
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
-  return { ...actual, useHostClient: () => null };
+  const directory = {
+    findById: (hostId: string) => testState.hostDirectory[hostId] ?? null,
+    onChange: () => ({ dispose: () => undefined }),
+    hasConcludedDiscovery: () => true,
+    hasFailedDiscovery: () => false,
+  };
+  return {
+    ...actual,
+    useHostClient: () => null,
+    useHostBinding: () => (testState.poolConfigured ? { directory } : null),
+  };
 });
+
+vi.mock(
+  "@traycer-clients/shared/host-client/host-rpc-routing",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-rpc-routing")
+      >();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        testState.poolConfigured
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
+    };
+  },
+);
 
 vi.mock("@/hooks/environment/use-environment-arms", async (importOriginal) => ({
   ...(await importOriginal<
@@ -518,10 +622,10 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
       // other flags said.
       isEnabled: true,
       isSuccess: testState.cloudChatListAnswered,
-      isError: false,
+      isError: testState.cloudChatListFailed,
       isPending: !testState.cloudChatListAnswered,
       isFetching: false,
-      error: null,
+      error: testState.cloudChatListFailed ? { code: "E_TRANSPORT" } : null,
       refetch: testState.refetchCloudChats,
     }),
     // The verdict the list above would have been gated on in production. Read
@@ -530,6 +634,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
     // are DIFFERENT reasons a real query disables and the sweep guard must
     // tell them apart (see `cloudChatListAuthorizesRecordSweep` below).
     useCloudChatHasCloudAuthorization: () => testState.cloudAuthorized,
+    useCloudChatViewerId: () => testState.viewerUserId,
     isCloudChatListSettled: (
       query: {
         readonly isEnabled: boolean;
@@ -559,6 +664,43 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
     },
   };
 });
+
+/**
+ * The route-sync hook asks the index lane's questions through Query, which the
+ * app always provides: every mount here gets this test's own client.
+ */
+let routeQueryClient: QueryClient | null = null;
+
+afterEach(() => {
+  routeQueryClient?.clear();
+  routeQueryClient = null;
+});
+
+function renderHook<Result, Props>(
+  callback: (props: Props) => Result,
+  options: RenderHookOptions<Props>,
+): RenderHookResult<Result, Props> {
+  routeQueryClient ??= createAppQueryClient();
+  const client = routeQueryClient;
+  const Inner = options.wrapper;
+  return renderHookBare(callback, {
+    ...options,
+    wrapper: (props: { readonly children: ReactNode }): ReactNode => (
+      <QueryClientProvider client={client}>
+        <PersonMembersContext.Provider value={resolveTestMember}>
+          {Inner === undefined ? (
+            props.children
+          ) : (
+            <Inner>{props.children}</Inner>
+          )}
+        </PersonMembersContext.Provider>
+      </QueryClientProvider>
+    ),
+  });
+}
+
+const resolveTestMember = (userId: string) =>
+  testState.membersByUserId[userId] ?? null;
 
 const EPIC_ID = "0b6f0c1e-7d52-4c3a-9a11-2f5d8e4b7c90";
 const TAB_ID = "route-sync-tab";
@@ -615,10 +757,12 @@ function resetStores(): void {
   testState.chatRecordListAuthoritative = true;
   testState.chatRecordListFailed = false;
   testState.cloudChatListAnswered = true;
+  testState.cloudChatListFailed = false;
+  testState.snapshotLoaded = true;
   testState.refetchCloudChats.mockClear();
   testState.cloudArmRows = [];
   testState.cloudArmSettled = true;
-  testState.servingWitness = null;
+  testState.poolConfigured = false;
   testState.cloudOwnerHostId = "owner-host";
   testState.cloudChatActivity = {};
   testState.cloudChatParents = {};
@@ -627,21 +771,32 @@ function resetStores(): void {
   testState.hostDirectory = {};
   testState.lastFocusedNodeId = null;
   testState.cloudAuthorized = true;
+  testState.viewerUserId = "user-viewer";
+  testState.membersByUserId = {};
+  testState.toastCalls.length = 0;
+  resetNotifiedRemovedArtifactsForTests();
+  resetNegotiatedStreamVersions();
   vi.mocked(testState.canvasStore.renameTab).mockClear();
   tileNavigationMocks.openTile.mockClear();
   tileNavigationMocks.navigationSeams.length = 0;
   testState.routerPathname = `/epics/${EPIC_ID}/${TAB_ID}`;
   vi.mocked(testState.canvasStore.applyNestedRouteFocus).mockClear();
   vi.mocked(testState.canvasStore.closeCanvasTab).mockClear();
+  vi.mocked(testState.canvasStore.replaceArtifactTileInTab).mockClear();
   Object.assign(testState.canvasStore, {
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
+    selfDeletedArtifactIds: new Set<string>(),
   });
+  forgetListedSandboxStates();
   testState.openEpicState.setLastFocusedArtifactId.mockClear();
   testState.openEpicState.setLastFocusedThreadId.mockClear();
   testState.openEpicState = {
     ...testState.openEpicState,
     chats: { byId: {}, allIds: [] },
+    chatRecordHeads: {},
+    artifacts: { byId: {}, allIds: [] },
+    deletedArtifacts: { byId: {}, allIds: [] },
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     ordinaryTeamCensusHostId: null,
     chatRecords: { byId: {}, allIds: [] },
@@ -800,6 +955,19 @@ function cloudRow(
   };
 }
 
+/** {@link cloudRow} of a chat with a copy in Traycer cloud. */
+function savedCloudRow(
+  chatId: string,
+  isOwnedByViewer: boolean,
+): CloudChatSummaryV13 {
+  return {
+    ...cloudRow(chatId, isOwnedByViewer),
+    headSha256: "a".repeat(64),
+    publishedAt: 1,
+    throughRecordSeq: 1,
+  };
+}
+
 function landingRecord(id: string, type: "chat" | "html" | "spec") {
   return { id, type, name: id, parentId: null, hostId: "host-1" };
 }
@@ -844,6 +1012,24 @@ function holdTaskChats(chats: ReadonlyArray<ChatProjection>): void {
     chats: {
       byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
       allIds: chats.map((chat) => chat.id),
+    },
+  };
+}
+
+/** The task's list states a copy of `chatId` in Traycer cloud. */
+function holdSavedCopy(
+  ownerUserId: string,
+  hostId: string,
+  chatId: string,
+): void {
+  testState.openEpicState = {
+    ...testState.openEpicState,
+    chatRecordHeads: {
+      [chatRecordKey(ownerUserId, hostId, chatId)]: {
+        headSha256: "a".repeat(64),
+        publishedAt: 1,
+        throughRecordSeq: 1,
+      },
     },
   };
 }
@@ -936,16 +1122,7 @@ async function withRealCanvas(
       mount: (intent) => {
         const hook = renderHook(
           (props: EpicRouteFocusIntent) => useEpicRouteSynchronization(props),
-          {
-            initialProps: intent,
-            wrapper: ({ children }: { readonly children: ReactNode }) => (
-              <ChatServingWitnessContext.Provider
-                value={testState.servingWitness}
-              >
-                {children}
-              </ChatServingWitnessContext.Provider>
-            ),
-          },
+          { initialProps: intent },
         );
         unmounts.push(hook.unmount);
         return hook;
@@ -2075,10 +2252,11 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
-  it("seeds a pool-served task's bot as its published copy while its owner is not listed here", async () => {
+  it("seeds a pool-served task's bot on its own host's tile, keyed by its owner, while that host is not listed here", async () => {
     await withRealCanvas(
       "Pool-served bots",
       async ({ store, tabId, mount }) => {
+        testState.poolConfigured = true;
         testState.sessionHostId = POOL_HOST_ID;
         testState.records = [];
         act(() => {
@@ -2091,14 +2269,21 @@ describe("useEpicRouteSynchronization", () => {
         });
 
         holdTaskChats([{ ...settledBotChat("bot-1"), hostId: "owner-host" }]);
+        holdSavedCopy("user-1", "owner-host", "bot-1");
         testState.records = [
           { ...landingRecord("bot-1", "chat"), hostId: "owner-host" },
         ];
         hook.rerender(routeIntent(tabId, seededPaneId, undefined));
 
-        expect(botsPaneChatIds(store, tabId)).toEqual([
-          `published-chat:${EPIC_ID}:user-1:bot-1`,
-        ]);
+        expect(botsPaneChatIds(store, tabId)).toEqual(["bot-1"]);
+        const tiles = store.getState().canvasByTabId[tabId]?.tilesByInstanceId;
+        expect(
+          Object.values(tiles ?? {}).find((tile) => tile?.id === "bot-1"),
+        ).toMatchObject({
+          type: "chat",
+          hostId: "owner-host",
+          ownerUserId: "user-1",
+        });
       },
     );
   });
@@ -2174,6 +2359,7 @@ describe("useEpicRouteSynchronization", () => {
           const chat = {
             ...kindlessBotChat("late-team-chat"),
             parentId: "parent-not-arrived",
+            parentKind: "none" as const,
             userId: "user-1",
             hostId: "host-1",
           };
@@ -2277,7 +2463,12 @@ describe("useEpicRouteSynchronization", () => {
     it("opens a chat under a parent the task does not hold once its computer names it unchecked, after its record arrived", async () => {
       await landWith({
         chats: [
-          { ...kindlessBotChat("main"), parentId: "elsewhere", updatedAt: 3 },
+          {
+            ...kindlessBotChat("main"),
+            parentId: "elsewhere",
+            parentKind: "none",
+            updatedAt: 3,
+          },
         ],
         result: {},
         cloudListed: true,
@@ -2297,7 +2488,12 @@ describe("useEpicRouteSynchronization", () => {
         chats: [
           { ...settledBotChat("bot-old"), updatedAt: 1 },
           { ...settledBotChat("set-aside"), updatedAt: 2 },
-          { ...kindlessBotChat("child"), parentId: "set-aside", updatedAt: 3 },
+          {
+            ...kindlessBotChat("child"),
+            parentId: "set-aside",
+            parentKind: "chat",
+            updatedAt: 3,
+          },
         ],
         result: {
           setAsideChatIds: [{ ownerUserId: "user-1", chatId: "set-aside" }],
@@ -2638,7 +2834,7 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
-  it("opens the projected environment-owned team sandbox record with its environment owner key, in the bots pane", async () => {
+  it("opens the projected environment-owned team sandbox record on its own host, in the bots pane", async () => {
     await withRealCanvas(
       "Team sandbox record",
       async ({ store, tabId, mount }) => {
@@ -2653,7 +2849,9 @@ describe("useEpicRouteSynchronization", () => {
             hostId: owner.hostId,
           },
         ];
+        testState.poolConfigured = true;
         testState.hostDirectory = { [owner.hostId]: owner };
+        holdSavedCopy("env_team", owner.hostId, "environment-chat");
         testState.openEpicState.chats = {
           allIds: ["environment-chat"],
           byId: {
@@ -2678,8 +2876,8 @@ describe("useEpicRouteSynchronization", () => {
 
         mount(routeIntent(tabId, undefined, undefined));
 
-        // A top-level chat is a bot here: it lands in the bots pane, under
-        // its environment owner as a tile would be.
+        // A top-level chat is a bot here: it lands in the bots pane. Its tile
+        // tags itself with the owner on record once it is mounted.
         await waitFor(() => {
           expect(botsPaneChatIds(store, tabId)).toEqual(["environment-chat"]);
         });
@@ -2691,7 +2889,6 @@ describe("useEpicRouteSynchronization", () => {
         ).toMatchObject({
           type: "chat",
           hostId: owner.hostId,
-          ownerUserId: "env_team",
         });
       },
     );
@@ -2715,7 +2912,9 @@ describe("useEpicRouteSynchronization", () => {
             hostId: owner.hostId,
           },
         ];
+        testState.poolConfigured = true;
         testState.hostDirectory = { [owner.hostId]: owner };
+        holdSavedCopy("env_team", owner.hostId, "environment-chat");
         testState.openEpicState.chats = {
           allIds: ["environment-chat"],
           byId: {
@@ -3156,15 +3355,16 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
-  it("opens a collaborator's published copy from pool records and preserves the first-open choice on handback", async () => {
+  it("opens a collaborator's saved chat from pool records on its own host's tile and preserves the first-open choice on handback", async () => {
     await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {
       testState.useRealResolver = true;
+      testState.poolConfigured = true;
       testState.sessionHostId = POOL_HOST_ID;
       testState.chatRecordListAuthoritative = false;
       testState.cloudChatListAnswered = false;
       testState.records = [landingRecord("spec-1", "spec")];
       const intent = routeIntent(tabId, undefined, undefined);
-      const poolChats = [cloudRow("theirs-1", false)];
+      const poolChats = [savedCloudRow("theirs-1", false)];
       const hook = mount({ ...intent, poolChats });
       expect(openedTileRefs()).toEqual([]);
 
@@ -3172,25 +3372,117 @@ describe("useEpicRouteSynchronization", () => {
       // from the editable projection, even after that projection is settled.
       testState.chatRecordListAuthoritative = true;
       hook.rerender({ ...intent, poolChats });
-      const copy = {
-        id: `published-chat:${EPIC_ID}:collaborator-1:theirs-1`,
-        type: "published-chat",
-        hostId: POOL_HOST_ID,
-        ownerHostId: "owner-host",
+      const tile = {
+        id: "theirs-1",
+        type: "chat",
+        hostId: "owner-host",
+        ownerUserId: "collaborator-1",
       };
-      await waitFor(() => expect(openedTileRefs()).toMatchObject([copy]));
+      await waitFor(() => expect(openedTileRefs()).toMatchObject([tile]));
 
       testState.sessionHostId = "owner-host";
       testState.cloudChatListAnswered = true;
       testState.cloudCollaboratorChatIds = new Set(["newer-chat"]);
       hook.rerender(intent);
-      expect(openedTileRefs()).toMatchObject([copy]);
+      expect(openedTileRefs()).toMatchObject([tile]);
+    });
+  });
+
+  /**
+   * The person's own sandbox just after a wake: the sandbox list already says
+   * awake, the host list still says offline.
+   */
+  function holdWokenSandbox(): string {
+    const owner = offlineSandboxHost("own-sandbox");
+    testState.poolConfigured = true;
+    testState.sessionHostId = POOL_HOST_ID;
+    testState.hostDirectory = { [owner.hostId]: owner };
+    recordListedSandboxStates([
+      sandboxSummaryFixture({ hostId: owner.hostId, state: "awake" }),
+    ]);
+    return owner.hostId;
+  }
+
+  it.each([
+    { publication: "a published", published: true },
+    { publication: "an unpublished", published: false },
+  ])(
+    "lands $publication bot's record on a woken sandbox in the chat tile",
+    async ({ published }) => {
+      await withRealCanvas(
+        "Pool-served bots",
+        async ({ store, tabId, mount }) => {
+          const hostId = holdWokenSandbox();
+          testState.records = [];
+          act(() => {
+            store.getState().ensureEmptyPaneInTab(tabId);
+          });
+          const seededPaneId = activePaneIdOf(store, tabId);
+          const hook = mount(routeIntent(tabId, seededPaneId, undefined));
+          await act(async () => {
+            await Promise.resolve();
+          });
+
+          holdTaskChats([{ ...settledBotChat("bot-1"), hostId }]);
+          testState.openEpicState = {
+            ...testState.openEpicState,
+            chatRecordHeads: published
+              ? {
+                  [chatRecordKey("user-1", hostId, "bot-1")]: {
+                    headSha256: "a".repeat(64),
+                    throughRecordSeq: 1,
+                    publishedAt: 1,
+                  },
+                }
+              : {},
+          };
+          testState.records = [{ ...landingRecord("bot-1", "chat"), hostId }];
+          hook.rerender(routeIntent(tabId, seededPaneId, undefined));
+
+          expect(botsPaneChatIds(store, tabId)).toEqual(["bot-1"]);
+          const [landed] = Object.values(
+            store.getState().canvasByTabId[tabId]?.tilesByInstanceId ?? {},
+          ).flatMap((tile) => (tile?.type === "chat" ? [tile] : []));
+          expect(landed.hostId).toBe(hostId);
+          expect(landed.ownerUserId).toBe(published ? "user-1" : undefined);
+        },
+      );
+    },
+  );
+
+  it("lands on a woken sandbox's chat from the cloud's list in the chat tile", async () => {
+    await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {
+      const hostId = holdWokenSandbox();
+      testState.useRealResolver = true;
+      testState.cloudChatListAnswered = false;
+      testState.records = [landingRecord("spec-1", "spec")];
+      testState.cloudChatKinds = { "own-1": { chatKind: "bot" } };
+      const intent = routeIntent(tabId, undefined, undefined);
+      const hook = mount(intent);
+
+      hook.rerender({
+        ...intent,
+        poolChats: [
+          {
+            ...cloudRow("own-1", true),
+            ownerHostId: hostId,
+            headSha256: "a".repeat(64),
+          },
+        ],
+      });
+
+      await waitFor(() => {
+        expect(openedTileRefs()).toMatchObject([
+          { id: "own-1", type: "chat", hostId, ownerUserId: "user-1" },
+        ]);
+      });
     });
   });
 
   it("lands on a spec once the pool answers with no chat records", async () => {
     await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {
       testState.useRealResolver = true;
+      testState.poolConfigured = true;
       testState.sessionHostId = POOL_HOST_ID;
       testState.cloudChatListAnswered = false;
       testState.records = [landingRecord("spec-1", "spec")];
@@ -3214,6 +3506,7 @@ describe("useEpicRouteSynchronization", () => {
             state: "suspended",
           });
           testState.useRealResolver = true;
+          testState.poolConfigured = true;
           testState.sessionHostId = POOL_HOST_ID;
           testState.cloudChatListAnswered = false;
           testState.records = [landingRecord("spec-1", "spec")];
@@ -3224,14 +3517,6 @@ describe("useEpicRouteSynchronization", () => {
           };
           testState.hostDirectory = { [owner.hostId]: sleepingOwner };
           testState.cloudArmSettled = false;
-          testState.servingWitness = {
-            verdictFor: () => "at-rest",
-            subscribe: () => () => undefined,
-            retain: () => () => undefined,
-            reopen: () => undefined,
-            servingFor: () => null,
-            endedUnservedFor: () => false,
-          };
 
           const intent = routeIntent(tabId, undefined, undefined);
           const hook = mount(intent);
@@ -3243,7 +3528,8 @@ describe("useEpicRouteSynchronization", () => {
 
           testState.cloudArmRows = [
             {
-              ...cloudRow("team-chat", false),
+              ...savedCloudRow("team-chat", false),
+              publishedAt: 2,
               ownerHostId: owner.hostId,
               identity: {
                 taskId: EPIC_ID,
@@ -3276,6 +3562,7 @@ describe("useEpicRouteSynchronization", () => {
   it("keeps waiting for the arm when the pool's only own chat has a parent, then lands on the arm's chat", async () => {
     await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {
       testState.useRealResolver = true;
+      testState.poolConfigured = true;
       testState.sessionHostId = POOL_HOST_ID;
       testState.cloudChatListAnswered = false;
       testState.cloudArmSettled = false;
@@ -3288,13 +3575,13 @@ describe("useEpicRouteSynchronization", () => {
       hook.rerender({ ...intent, poolChats });
       expect(openedTileIds()).toEqual([]);
 
-      testState.cloudArmRows = [cloudRow("env-chat", false)];
+      testState.cloudArmRows = [savedCloudRow("env-chat", false)];
       testState.cloudArmSettled = true;
       hook.rerender({ ...intent, poolChats });
 
       await waitFor(() => {
         expect(openedTileRefs()).toMatchObject([
-          { chatId: "env-chat", type: "published-chat" },
+          { id: "env-chat", type: "chat", hostId: "owner-host" },
         ]);
       });
     });
@@ -4651,11 +4938,13 @@ describe("useEpicRouteSynchronization", () => {
       overlayField.setAttribute("aria-label", "Page dialog answer");
       document.body.append(guestWrapper, overlayField);
 
-      const activation = renderHook(() =>
-        usePaneActivationOwnership({
-          active: false,
-          activate: () => undefined,
-        }),
+      const activation = renderHook(
+        () =>
+          usePaneActivationOwnership({
+            active: false,
+            activate: () => undefined,
+          }),
+        {},
       );
 
       try {
@@ -4781,6 +5070,279 @@ describe("useEpicRouteSynchronization", () => {
       throw new Error("expected navigate state updater");
     }
     expect(isRouteBookkeepingState(state({}))).toBe(true);
+  });
+  describe("the record sweep where the task is read through the index lane", () => {
+    const sessions: ArtifactIndexSession[] = [];
+    const INTENT: EpicRouteFocusIntent = {
+      epicId: EPIC_ID,
+      tabId: TAB_ID,
+      focusedAt: undefined,
+      focusArtifactId: undefined,
+      focusAgentPublicId: undefined,
+      focusThreadId: undefined,
+      focusPaneId: undefined,
+      focusTileInstanceId: undefined,
+    };
+    const KEPT = specTile("lane-kept", "inst-lane-kept", "Kept");
+    const OTHER = specTile("lane-other", "inst-lane-other", "Other");
+    const CHAT_TILE: EpicCanvasTileRef = {
+      id: "lane-chat",
+      instanceId: "inst-lane-chat",
+      type: "chat",
+      name: "Removed chat",
+      hostId: "host-1",
+    };
+
+    // The file's setup cleans up per file, not per test: a sweep left mounted
+    // would render on into the cases after it.
+    const mounted: Array<() => void> = [];
+
+    afterEach(() => {
+      for (const unmount of mounted.splice(0)) unmount();
+      for (const session of sessions.splice(0)) session.dispose();
+    });
+
+    function sessionOn(lane: FakeEpicIndexLane): ArtifactIndexSession {
+      const session = indexSessionOnLane(EPIC_ID, lane);
+      sessions.push(session);
+      return session;
+    }
+
+    function mountSweep(session: ArtifactIndexSession | null) {
+      const hook = renderHook(
+        (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+        {
+          initialProps: INTENT,
+          wrapper: ({ children }: { readonly children: ReactNode }) => (
+            <ArtifactIndexSessionContext.Provider value={session}>
+              {children}
+            </ArtifactIndexSessionContext.Provider>
+          ),
+        },
+      );
+      mounted.push(() => hook.unmount());
+      return hook;
+    }
+
+    /** The projection of a real state@2 session holds no artifact rows. */
+    function openTabs(...tabs: readonly EpicCanvasTileRef[]): void {
+      testState.autoOpenTarget = null;
+      testState.records = [];
+      setSinglePaneCanvas("lane-pane", tabs, tabs[0].instanceId);
+    }
+
+    async function answered(
+      session: ArtifactIndexSession,
+      ids: readonly string[],
+    ): Promise<void> {
+      for (const id of ids) {
+        await waitFor(() =>
+          expect(indexPinOf(session.store.getState(), id)?.answer).toBeTruthy(),
+        );
+      }
+    }
+
+    const closed = () => vi.mocked(testState.canvasStore.closeCanvasTab);
+
+    it("keeps an artifact tab the projection does not hold while its pin is live", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(KEPT.id, {})]);
+      openTabs(KEPT);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+      await answered(session, [KEPT.id]);
+
+      expect(closed()).not.toHaveBeenCalled();
+    });
+
+    it("closes an artifact tab whose pin was answered deleted, in the background too", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(KEPT.id, {})]);
+      lane.remove([markerOf(OTHER.id)]);
+      openTabs(KEPT, OTHER);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+
+      await waitFor(() =>
+        expect(closed()).toHaveBeenCalledWith(
+          TAB_ID,
+          "lane-pane",
+          OTHER.instanceId,
+        ),
+      );
+      expect(closed()).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps an artifact tab the computer does not know, for its tile to say so", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      openTabs(KEPT);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+      await answered(session, [KEPT.id]);
+
+      expect(closed()).not.toHaveBeenCalled();
+    });
+
+    it("keeps an artifact tab while its pin has no answer, and closes it when the answer is a deletion", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
+      lane.remove([markerOf(KEPT.id)]);
+      openTabs(KEPT);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+      await waitFor(() =>
+        expect(indexPinOf(session.store.getState(), KEPT.id)).not.toBeNull(),
+      );
+      expect(closed()).not.toHaveBeenCalled();
+
+      act(() => lane.flush());
+
+      await waitFor(() =>
+        expect(closed()).toHaveBeenCalledWith(
+          TAB_ID,
+          "lane-pane",
+          KEPT.instanceId,
+        ),
+      );
+    });
+
+    it("keeps an artifact tab being created on this device, whatever its pin says", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.remove([markerOf(KEPT.id)]);
+      openTabs(KEPT);
+      Object.assign(testState.canvasStore, {
+        pendingCreateArtifactIds: new Set([KEPT.id]),
+      });
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+      await answered(session, [KEPT.id]);
+
+      expect(closed()).not.toHaveBeenCalled();
+    });
+
+    it("still sweeps a chat tab by the projection, and pins none", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(KEPT.id, {})]);
+      openTabs(KEPT, CHAT_TILE);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+
+      await waitFor(() =>
+        expect(closed()).toHaveBeenCalledWith(
+          TAB_ID,
+          "lane-pane",
+          CHAT_TILE.instanceId,
+        ),
+      );
+      await answered(session, [KEPT.id]);
+      const pinned = lane.sessions.flatMap((laneSession) =>
+        laneSession
+          .sentOfKind("pin")
+          .flatMap((frame) => frame.pins.map((pin) => pin.artifactId)),
+      );
+      expect(pinned).toEqual([KEPT.id]);
+    });
+
+    describe("where the projection cannot decide", () => {
+      const cases: ReadonlyArray<{
+        readonly name: string;
+        readonly arrange: () => void;
+      }> = [
+        {
+          name: "an authorized session's cloud-chat list is still loading",
+          arrange: () => {
+            testState.cloudAuthorized = true;
+            testState.cloudChatListAnswered = false;
+          },
+        },
+        {
+          name: "an authorized session's cloud-chat list failed with a transport error",
+          arrange: () => {
+            testState.cloudAuthorized = true;
+            testState.cloudChatListAnswered = false;
+            testState.cloudChatListFailed = true;
+          },
+        },
+        {
+          name: "the task's snapshot has not loaded",
+          arrange: () => {
+            testState.snapshotLoaded = false;
+          },
+        },
+      ];
+
+      it.each(cases)(
+        "closes an artifact tab whose pin answered deleted and keeps a record-less chat tab when $name",
+        async ({ arrange }) => {
+          const lane = new FakeEpicIndexLane({
+            autoConnect: true,
+            mode: "sync",
+          });
+          lane.remove([markerOf(OTHER.id)]);
+          openTabs(OTHER, CHAT_TILE);
+          arrange();
+          const session = sessionOn(lane);
+
+          mountSweep(session);
+
+          await waitFor(() =>
+            expect(closed()).toHaveBeenCalledWith(
+              TAB_ID,
+              "lane-pane",
+              OTHER.instanceId,
+            ),
+          );
+          expect(closed()).not.toHaveBeenCalledWith(
+            TAB_ID,
+            "lane-pane",
+            CHAT_TILE.instanceId,
+          );
+        },
+      );
+    });
+
+    it("releases the pin of an artifact tab once it is closed", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(KEPT.id, {}), entryOf(OTHER.id, {})]);
+      openTabs(KEPT, OTHER);
+      const session = sessionOn(lane);
+      const hook = mountSweep(session);
+      await answered(session, [KEPT.id, OTHER.id]);
+
+      openTabs(KEPT);
+      hook.rerender(INTENT);
+
+      await waitFor(() =>
+        expect(indexPinOf(session.store.getState(), OTHER.id)).toBeNull(),
+      );
+      expect(indexPinOf(session.store.getState(), KEPT.id)).not.toBeNull();
+    });
+
+    it("does not prune a closed artifact tile from recovery, which nobody pins", async () => {
+      const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+      lane.upsert([entryOf(KEPT.id, {})]);
+      const gone = specTile("lane-recovered", "inst-lane-recovered", "Closed");
+      recordClosedHeaderTab({
+        kind: "epic",
+        tab: { epicId: EPIC_ID, tabId: "closed-view-tab", name: EPIC_ID },
+        canvas: canvasWithSingleTile(gone),
+        index: 0,
+      });
+      openTabs(KEPT);
+      const session = sessionOn(lane);
+
+      mountSweep(session);
+      await answered(session, [KEPT.id]);
+
+      expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toEqual([
+        gone.instanceId,
+      ]);
+    });
   });
 });
 
@@ -4979,5 +5541,628 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
       expect(movedHost(pane)).toBe(NEW_HOST);
       expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+describe("useEpicRouteSynchronization - removed artifact tab notices and takeovers", () => {
+  beforeEach(() => {
+    cleanup();
+    resetStores();
+  });
+  afterEach(() => {
+    cleanup();
+    resetStores();
+  });
+
+  const BASE_INTENT: EpicRouteFocusIntent = {
+    epicId: EPIC_ID,
+    tabId: TAB_ID,
+    focusedAt: undefined,
+    focusArtifactId: undefined,
+    focusAgentPublicId: undefined,
+    focusThreadId: undefined,
+    focusPaneId: undefined,
+    focusTileInstanceId: undefined,
+  };
+
+  function negotiateStateStream(minor: number): void {
+    recordNegotiatedStreamMethodVersions(
+      "host-1",
+      new Map([["epic.state.subscribe", { major: 1, minor }]]),
+    );
+  }
+
+  function fileTile(
+    id: string,
+    instanceId: string,
+    name: string,
+  ): EpicCanvasTileRef {
+    return { id, instanceId, type: "file", name, hostId: "host-1" };
+  }
+
+  it("shows one notice when returning to a task whose open tab was removed while away, and re-notifies after restore", async () => {
+    negotiateStateStream(9);
+    testState.autoOpenTarget = null;
+    testState.membersByUserId = {
+      "user-alice": { displayName: "Alice", avatarUrl: null },
+    };
+    const gone = specTile("spec-gone", "inst-spec-gone", "Design Doc");
+    testState.canvasRoot = {
+      kind: "pane",
+      id: "pane-1",
+      tabInstanceIds: [gone.instanceId],
+      activeTabId: gone.instanceId,
+      previewTabId: null,
+      activationHistory: [gone.instanceId],
+    };
+    testState.canvasTiles = { [gone.instanceId]: gone };
+    testState.openEpicState = {
+      ...testState.openEpicState,
+      deletedArtifacts: {
+        allIds: ["spec-gone"],
+        byId: {
+          "spec-gone": {
+            id: "spec-gone",
+            kind: "spec",
+            title: "Design Doc",
+            deletedAt: "2026-12-24T12:00:00.000Z",
+            status: null,
+            removedBy: { kind: "person", userId: "user-alice" },
+          },
+        },
+      },
+    };
+
+    const firstMount = renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      { initialProps: BASE_INTENT },
+    );
+    await waitFor(() => {
+      expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalledWith(
+        TAB_ID,
+        "pane-1",
+        "inst-spec-gone",
+      );
+    });
+    expect(testState.toastCalls).toEqual(["Design Doc was removed by Alice"]);
+
+    // Switching away and returning does not duplicate the notice for the same removal.
+    firstMount.unmount();
+    const secondMount = renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      { initialProps: BASE_INTENT },
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(testState.toastCalls).toEqual(["Design Doc was removed by Alice"]);
+
+    // Restoring the artifact forgets the deduplication entry, so a later removal notifies again.
+    testState.records = [{ id: "spec-gone" }];
+    testState.openEpicState = {
+      ...testState.openEpicState,
+      deletedArtifacts: { allIds: [], byId: {} },
+    };
+    secondMount.rerender(BASE_INTENT);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    testState.records = [];
+    testState.openEpicState = {
+      ...testState.openEpicState,
+      deletedArtifacts: {
+        allIds: ["spec-gone"],
+        byId: {
+          "spec-gone": {
+            id: "spec-gone",
+            kind: "spec",
+            title: "Design Doc",
+            deletedAt: "2026-12-24T12:05:00.000Z",
+            status: null,
+            removedBy: { kind: "agent" },
+          },
+        },
+      },
+    };
+    secondMount.rerender(BASE_INTENT);
+    await waitFor(() => {
+      expect(testState.toastCalls).toEqual([
+        "Design Doc was removed by Alice",
+        "Design Doc was removed by an agent",
+      ]);
+    });
+  });
+
+  it("closes an item missing without a deletion marker silently with no toast even on @1.9", async () => {
+    negotiateStateStream(9);
+    testState.autoOpenTarget = null;
+    const missing = specTile("spec-missing", "inst-spec-missing", "Missing");
+    testState.canvasRoot = {
+      kind: "pane",
+      id: "pane-1",
+      tabInstanceIds: [missing.instanceId],
+      activeTabId: missing.instanceId,
+      previewTabId: null,
+      activationHistory: [missing.instanceId],
+    };
+    testState.canvasTiles = { [missing.instanceId]: missing };
+
+    renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      { initialProps: BASE_INTENT },
+    );
+    await waitFor(() => {
+      expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalledWith(
+        TAB_ID,
+        "pane-1",
+        "inst-spec-missing",
+      );
+    });
+    expect(testState.toastCalls).toEqual([]);
+  });
+
+  it("closes silently with no toast when epic.state.subscribe negotiated below @1.9", async () => {
+    negotiateStateStream(8);
+    testState.autoOpenTarget = null;
+    const gone = fileTile("file-old", "inst-file-old", "look.css");
+    testState.canvasRoot = {
+      kind: "pane",
+      id: "pane-1",
+      tabInstanceIds: [gone.instanceId],
+      activeTabId: gone.instanceId,
+      previewTabId: null,
+      activationHistory: [gone.instanceId],
+    };
+    testState.canvasTiles = { [gone.instanceId]: gone };
+    testState.openEpicState = {
+      ...testState.openEpicState,
+      deletedArtifacts: {
+        allIds: ["file-old"],
+        byId: {
+          "file-old": {
+            id: "file-old",
+            kind: "file",
+            title: "look.css",
+            deletedAt: "2026-12-24T12:00:00.000Z",
+            status: null,
+          },
+        },
+      },
+    };
+
+    renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      { initialProps: BASE_INTENT },
+    );
+    await waitFor(() => {
+      expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalledWith(
+        TAB_ID,
+        "pane-1",
+        "inst-file-old",
+      );
+    });
+    expect(testState.toastCalls).toEqual([]);
+  });
+
+  it("shows unnamed removal when @1.9 omits removedBy or cannot resolve userId, and suppresses remote self-deletes", async () => {
+    negotiateStateStream(9);
+    testState.autoOpenTarget = null;
+    testState.viewerUserId = "user-viewer";
+
+    const unattributed = fileTile("file-disk", "inst-file-disk", "notes.txt");
+    const selfRemote = specTile("spec-self", "inst-spec-self", "Own Spec");
+    testState.canvasRoot = {
+      kind: "pane",
+      id: "pane-1",
+      tabInstanceIds: [unattributed.instanceId, selfRemote.instanceId],
+      activeTabId: unattributed.instanceId,
+      previewTabId: null,
+      activationHistory: [unattributed.instanceId],
+    };
+    testState.canvasTiles = {
+      [unattributed.instanceId]: unattributed,
+      [selfRemote.instanceId]: selfRemote,
+    };
+    testState.openEpicState = {
+      ...testState.openEpicState,
+      deletedArtifacts: {
+        allIds: ["file-disk", "spec-self"],
+        byId: {
+          "file-disk": {
+            id: "file-disk",
+            kind: "file",
+            title: "notes.txt",
+            deletedAt: "2026-12-24T12:00:00.000Z",
+            status: null,
+          },
+          "spec-self": {
+            id: "spec-self",
+            kind: "spec",
+            title: "Own Spec",
+            deletedAt: "2026-12-24T12:00:00.000Z",
+            status: null,
+            removedBy: { kind: "person", userId: "user-viewer" },
+          },
+        },
+      },
+    };
+
+    const hook = renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      { initialProps: BASE_INTENT },
+    );
+    await waitFor(() => {
+      expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalledTimes(2);
+    });
+    // Only the unattributed removal toasts; remote self-delete stays silent.
+    expect(testState.toastCalls).toEqual(["notes.txt was removed"]);
+
+    // Unresolved person id must never display the raw userId.
+    const unresolved = specTile(
+      "spec-unknown-user",
+      "inst-unknown-user",
+      "Roadmap",
+    );
+    testState.canvasRoot = {
+      kind: "pane",
+      id: "pane-1",
+      tabInstanceIds: [unresolved.instanceId],
+      activeTabId: unresolved.instanceId,
+      previewTabId: null,
+      activationHistory: [unresolved.instanceId],
+    };
+    testState.canvasTiles = { [unresolved.instanceId]: unresolved };
+    testState.openEpicState = {
+      ...testState.openEpicState,
+      deletedArtifacts: {
+        allIds: ["spec-unknown-user"],
+        byId: {
+          "spec-unknown-user": {
+            id: "spec-unknown-user",
+            kind: "spec",
+            title: "Roadmap",
+            deletedAt: "2026-12-24T12:01:00.000Z",
+            status: null,
+            removedBy: { kind: "person", userId: "user-opaque-999" },
+          },
+        },
+      },
+    };
+    hook.rerender(BASE_INTENT);
+    await waitFor(() => {
+      expect(testState.toastCalls).toEqual([
+        "notes.txt was removed",
+        "Roadmap was removed",
+      ]);
+    });
+    expect(testState.toastCalls[1]).not.toContain("user-opaque-999");
+  });
+
+  it("groups simultaneous removals into one notice and deduplicates one item open in two panes", async () => {
+    negotiateStateStream(9);
+    testState.autoOpenTarget = null;
+    testState.membersByUserId = {
+      "user-alice": { displayName: "Alice", avatarUrl: null },
+      "user-bob": { displayName: "Bob", avatarUrl: null },
+    };
+
+    // Single item open in two split panes -> one singular toast.
+    const leftCopy = specTile("spec-dup", "inst-left", "Shared Spec");
+    const rightCopy = specTile("spec-dup", "inst-right", "Shared Spec");
+    testState.canvasRoot = {
+      kind: "group",
+      id: "root-group",
+      direction: "horizontal",
+      children: [
+        {
+          kind: "pane",
+          id: "pane-left",
+          tabInstanceIds: [leftCopy.instanceId],
+          activeTabId: leftCopy.instanceId,
+          previewTabId: null,
+          activationHistory: [leftCopy.instanceId],
+        },
+        {
+          kind: "pane",
+          id: "pane-right",
+          tabInstanceIds: [rightCopy.instanceId],
+          activeTabId: rightCopy.instanceId,
+          previewTabId: null,
+          activationHistory: [rightCopy.instanceId],
+        },
+      ],
+    };
+    testState.canvasTiles = {
+      [leftCopy.instanceId]: leftCopy,
+      [rightCopy.instanceId]: rightCopy,
+    };
+    testState.openEpicState = {
+      ...testState.openEpicState,
+      deletedArtifacts: {
+        allIds: ["spec-dup"],
+        byId: {
+          "spec-dup": {
+            id: "spec-dup",
+            kind: "spec",
+            title: "Shared Spec",
+            deletedAt: "2026-12-24T12:00:00.000Z",
+            status: null,
+            removedBy: { kind: "person", userId: "user-alice" },
+          },
+        },
+      },
+    };
+    const hook = renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      { initialProps: BASE_INTENT },
+    );
+    await waitFor(() => {
+      expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalledTimes(2);
+    });
+    expect(testState.toastCalls).toEqual(["Shared Spec was removed by Alice"]);
+
+    // Multiple distinct items removed by the same person -> one grouped toast naming them.
+    const a1 = specTile("art-1", "inst-1", "One");
+    const a2 = fileTile("art-2", "inst-2", "two.png");
+    const a2Dup = fileTile("art-2", "inst-2-dup", "two.png");
+    testState.canvasRoot = {
+      kind: "pane",
+      id: "pane-1",
+      tabInstanceIds: [a1.instanceId, a2.instanceId, a2Dup.instanceId],
+      activeTabId: a1.instanceId,
+      previewTabId: null,
+      activationHistory: [a1.instanceId],
+    };
+    testState.canvasTiles = {
+      [a1.instanceId]: a1,
+      [a2.instanceId]: a2,
+      [a2Dup.instanceId]: a2Dup,
+    };
+    testState.openEpicState = {
+      ...testState.openEpicState,
+      deletedArtifacts: {
+        allIds: ["art-1", "art-2"],
+        byId: {
+          "art-1": {
+            id: "art-1",
+            kind: "spec",
+            title: "One",
+            deletedAt: "2026-12-24T12:01:00.000Z",
+            status: null,
+            removedBy: { kind: "person", userId: "user-alice" },
+          },
+          "art-2": {
+            id: "art-2",
+            kind: "file",
+            title: "two.png",
+            deletedAt: "2026-12-24T12:01:00.000Z",
+            status: null,
+            removedBy: { kind: "person", userId: "user-alice" },
+          },
+        },
+      },
+    };
+    hook.rerender(BASE_INTENT);
+    await waitFor(() => {
+      expect(testState.toastCalls).toEqual([
+        "Shared Spec was removed by Alice",
+        "2 items were removed by Alice",
+      ]);
+    });
+
+    // Multiple distinct items removed by different removers -> unnamed grouped toast.
+    const b1 = specTile("art-3", "inst-3", "Three");
+    const b2 = specTile("art-4", "inst-4", "Four");
+    testState.canvasRoot = {
+      kind: "pane",
+      id: "pane-1",
+      tabInstanceIds: [b1.instanceId, b2.instanceId],
+      activeTabId: b1.instanceId,
+      previewTabId: null,
+      activationHistory: [b1.instanceId],
+    };
+    testState.canvasTiles = {
+      [b1.instanceId]: b1,
+      [b2.instanceId]: b2,
+    };
+    testState.openEpicState = {
+      ...testState.openEpicState,
+      deletedArtifacts: {
+        allIds: ["art-3", "art-4"],
+        byId: {
+          "art-3": {
+            id: "art-3",
+            kind: "spec",
+            title: "Three",
+            deletedAt: "2026-12-24T12:02:00.000Z",
+            status: null,
+            removedBy: { kind: "person", userId: "user-alice" },
+          },
+          "art-4": {
+            id: "art-4",
+            kind: "spec",
+            title: "Four",
+            deletedAt: "2026-12-24T12:02:00.000Z",
+            status: null,
+            removedBy: { kind: "person", userId: "user-bob" },
+          },
+        },
+      },
+    };
+    hook.rerender(BASE_INTENT);
+    await waitFor(() => {
+      expect(testState.toastCalls).toEqual([
+        "Shared Spec was removed by Alice",
+        "2 items were removed by Alice",
+        "2 items were removed",
+      ]);
+    });
+  });
+
+  it("handles folder takeover: replaces tab in place without stealing focus when live, closes silently when not live, and never toasts", async () => {
+    negotiateStateStream(9);
+    testState.autoOpenTarget = null;
+    await withRealCanvas("Takeover", async ({ store, tabId, mount }) => {
+      const activeSpec = specTile("spec-active", "inst-active", "Active Spec");
+      const takenFile = fileTile("file-taken", "inst-taken", "look.css");
+      store.getState().openTileInTab(tabId, takenFile);
+      store.getState().openTileInTab(tabId, activeSpec);
+
+      // Live page in the same state -> swap inactive file tab into page without stealing focus.
+      testState.records = [{ id: "spec-active" }, { id: "page-1" }];
+      testState.openEpicState = {
+        ...testState.openEpicState,
+        artifacts: {
+          allIds: ["spec-active", "page-1"],
+          byId: {
+            "spec-active": {
+              id: "spec-active",
+              kind: "spec",
+              title: "Active Spec",
+              folderName: "active-spec",
+              parentId: null,
+              artifactRoomId: null,
+              createdAt: 1,
+              updatedAt: 1,
+              status: null,
+              createdManually: true,
+            },
+            "page-1": {
+              id: "page-1",
+              kind: "html",
+              title: "Landing Page",
+              folderName: "landing-page",
+              parentId: null,
+              artifactRoomId: null,
+              createdAt: 2,
+              updatedAt: 2,
+              status: null,
+              createdManually: false,
+            },
+          },
+        },
+        deletedArtifacts: {
+          allIds: ["file-taken"],
+          byId: {
+            "file-taken": {
+              id: "file-taken",
+              kind: "file",
+              title: "look.css",
+              deletedAt: "2026-12-24T12:00:00.000Z",
+              status: null,
+              takenOverByArtifactId: "page-1",
+            },
+          },
+        },
+      };
+
+      const intentForTab: EpicRouteFocusIntent = {
+        ...BASE_INTENT,
+        tabId,
+      };
+      const hook = mount(intentForTab);
+
+      await waitFor(() => {
+        const canvas = store.getState().canvasByTabId[tabId];
+        const pane = canvas?.root?.kind === "pane" ? canvas.root : null;
+        expect(pane?.tabInstanceIds).toHaveLength(2);
+        const tiles = pane?.tabInstanceIds.map(
+          (id) => canvas?.tilesByInstanceId[id],
+        );
+        expect(tiles?.map((t) => t?.id)).toEqual(["page-1", "spec-active"]);
+        expect(tiles?.[0]?.type).toBe("html");
+        // Active tab remains Active Spec (focus was not stolen).
+        expect(pane?.activeTabId).toBe(activeSpec.instanceId);
+      });
+      expect(testState.toastCalls).toEqual([]);
+
+      // Takeover target NOT live in the same state -> closes silently, no toast.
+      const orphanFile = fileTile("file-orphan", "inst-orphan", "orphan.css");
+      act(() => {
+        store.getState().openTileInTab(tabId, orphanFile);
+      });
+      testState.openEpicState = {
+        ...testState.openEpicState,
+        deletedArtifacts: {
+          allIds: ["file-taken", "file-orphan"],
+          byId: {
+            "file-taken": {
+              id: "file-taken",
+              kind: "file",
+              title: "look.css",
+              deletedAt: "2026-12-24T12:00:00.000Z",
+              status: null,
+              takenOverByArtifactId: "page-1",
+            },
+            "file-orphan": {
+              id: "file-orphan",
+              kind: "file",
+              title: "orphan.css",
+              deletedAt: "2026-12-24T12:01:00.000Z",
+              status: null,
+              takenOverByArtifactId: "page-missing",
+            },
+          },
+        },
+      };
+      hook.rerender(intentForTab);
+
+      await waitFor(() => {
+        const canvas = store.getState().canvasByTabId[tabId];
+        const ids = Object.values(canvas?.tilesByInstanceId ?? {}).map(
+          (tile) => tile?.id,
+        );
+        expect(ids).not.toContain("file-orphan");
+        expect(ids).not.toContain("page-missing");
+      });
+      expect(testState.toastCalls).toEqual([]);
+    });
+  });
+
+  it("suppresses notices on @1.9 when open child tabs are marked in selfDeletedArtifactIds even without removedBy", async () => {
+    negotiateStateStream(9);
+    testState.autoOpenTarget = null;
+    Object.assign(testState.canvasStore, {
+      selfDeletedArtifactIds: new Set(["folder-self", "child-self"]),
+    });
+    const child = specTile("child-self", "inst-child-self", "Nested Doc");
+    testState.canvasRoot = {
+      kind: "pane",
+      id: "pane-1",
+      tabInstanceIds: [child.instanceId],
+      activeTabId: child.instanceId,
+      previewTabId: null,
+      activationHistory: [child.instanceId],
+    };
+    testState.canvasTiles = { [child.instanceId]: child };
+    testState.openEpicState = {
+      ...testState.openEpicState,
+      deletedArtifacts: {
+        allIds: ["child-self"],
+        byId: {
+          "child-self": {
+            id: "child-self",
+            kind: "spec",
+            title: "Nested Doc",
+            deletedAt: "2026-12-24T12:00:00.000Z",
+            status: null,
+          },
+        },
+      },
+    };
+
+    renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      { initialProps: BASE_INTENT },
+    );
+    await waitFor(() => {
+      expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalledWith(
+        TAB_ID,
+        "pane-1",
+        "inst-child-self",
+      );
+    });
+    expect(testState.toastCalls).toEqual([]);
   });
 });

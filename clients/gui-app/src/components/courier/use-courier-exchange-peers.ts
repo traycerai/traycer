@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import {
   NO_EXCHANGE_PEERS,
@@ -7,7 +7,10 @@ import {
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import {
-  chatTitleKindIn,
+  chatTitleKind,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
+import {
   taskChatCensus,
   type TaskChatCensusState,
 } from "@/lib/bots-in-tasks/task-chat-census";
@@ -27,77 +30,102 @@ export function useCourierExchangePeers(): CourierExchangePeers {
   const scope = useCourierChatScope();
   const ownChat = scope?.chatId ?? null;
   const ownBot = scope?.botChatId ?? null;
-  const selector = useCallback(
-    (state: OpenEpicState) =>
-      ownChat === null || ownBot === null
-        ? ""
-        : exchangePeersKey(state, ownChat, ownBot),
+  const selector = useMemo(
+    () => exchangePeersSelector(ownChat, ownBot),
     [ownBot, ownChat],
   );
-  // A string, equal while the answer is, so a task update that moves no bot
-  // or thread hands the projection the same map.
-  const key = useMaybeEpicStore(selector, "");
-  return useMemo(() => exchangePeersFromKey(key), [key]);
+  return useMaybeEpicStore(selector, NO_EXCHANGE_PEERS);
 }
-
-const ENTRY = "\u0001";
-const PAIR = "\u0000";
 
 /** What the peers are read from: the task's chats and its chat record list. */
 export type PeersState = TaskChatCensusState &
   Pick<OpenEpicState, "chatRecordRefs">;
 
-interface PeersKeyMemo {
+/**
+ * A selector of one conversation's peers that answers the same map while its
+ * entries are equal, so a task update that moves no bot or thread hands the
+ * projection the same map.
+ */
+export function exchangePeersSelector(
+  ownChat: string | null,
+  ownBot: string | null,
+): (state: PeersState) => CourierExchangePeers {
+  if (ownChat === null || ownBot === null) return () => NO_EXCHANGE_PEERS;
+  let last: {
+    readonly botByChat: TaskPeers["botByChat"];
+    readonly peers: CourierExchangePeers;
+  } | null = null;
+  return (state) => {
+    const { ambiguous, botByChat } = taskPeers(state);
+    if (last !== null && last.botByChat === botByChat) return last.peers;
+    const next = new Map<string, string>();
+    for (const [chatId, bot] of botByChat) {
+      if (chatId === ownChat) continue;
+      // Within its own bot a line names the chat, elsewhere the bot it is of,
+      // unless that bot's id could be another owner's chat.
+      if (bot === ownBot) next.set(chatId, chatId);
+      else if (!ambiguous.has(bot)) next.set(chatId, bot);
+    }
+    const held = last?.peers ?? NO_EXCHANGE_PEERS;
+    const peers = sameEntries(held, next) ? held : next;
+    last = { botByChat, peers };
+    return peers;
+  };
+}
+
+/** The part of the peers that is the same for every conversation of a task. */
+interface TaskPeers {
   readonly census: TaskChatCensus;
-  readonly chatRecordRefs: PeersState["chatRecordRefs"];
-  readonly ownChat: string;
-  readonly ownBot: string;
-  readonly key: string;
+  readonly recordRefs: PeersState["chatRecordRefs"]["byKey"];
+  readonly ambiguous: ReadonlySet<string>;
+  /**
+   * The bot of each bot and listed thread, without the ids another owner's chat
+   * also has: such an id could be either chat.
+   */
+  readonly botByChat: ReadonlyMap<string, string>;
 }
 
 /**
- * The last key per task chats slice: a store notification that changes no
- * chat, census or record refs answers from it without walking the chats.
+ * Held per task chats slice and read by every mounted conversation: a store
+ * notification that changes no chat, census or record answers from it, and a
+ * record update that leaves the same ids ambiguous keeps its bots.
  */
-const keyByChats = new WeakMap<TaskChatCensusState["chats"], PeersKeyMemo>();
+const taskPeersByChats = new WeakMap<TaskChatCensusState["chats"], TaskPeers>();
 
-function exchangePeersKey(
-  state: PeersState,
-  ownChat: string,
-  ownBot: string,
-): string {
+function taskPeers(state: PeersState): TaskPeers {
   const census = taskChatCensus(state);
-  const memo = keyByChats.get(state.chats);
-  if (
-    memo !== undefined &&
-    memo.ownChat === ownChat &&
-    memo.ownBot === ownBot &&
-    memo.census === census &&
-    memo.chatRecordRefs === state.chatRecordRefs
-  ) {
-    return memo.key;
-  }
-  const ambiguous = ambiguousChatIds(state);
-  const entries: string[] = [];
-  for (const chatId of state.chats.allIds) {
-    if (chatId === ownChat) continue;
-    const peer = exchangePeerOf(state, chatId, ownBot);
-    // An id another owner's chat also has could be either chat, and so
-    // could a thread of such a bot: neither is named.
-    if (peer === null || ambiguous.has(chatId) || ambiguous.has(peer)) {
-      continue;
-    }
-    entries.push(`${chatId}${PAIR}${peer}`);
-  }
-  const key = entries.join(ENTRY);
-  keyByChats.set(state.chats, {
+  const recordRefs = state.chatRecordRefs.byKey;
+  const held = taskPeersByChats.get(state.chats);
+  if (held?.census === census && held.recordRefs === recordRefs) return held;
+  const ids = ambiguousChatIds(state);
+  const ambiguous =
+    held !== undefined && sameIds(held.ambiguous, ids) ? held.ambiguous : ids;
+  const next: TaskPeers = {
     census,
-    chatRecordRefs: state.chatRecordRefs,
-    ownChat,
-    ownBot,
-    key,
-  });
-  return key;
+    recordRefs,
+    ambiguous,
+    botByChat:
+      held?.census === census && held.ambiguous === ambiguous
+        ? held.botByChat
+        : botsByChat(state, census, ambiguous),
+  };
+  taskPeersByChats.set(state.chats, next);
+  return next;
+}
+
+function botsByChat(
+  state: PeersState,
+  census: TaskChatCensus,
+  ambiguous: ReadonlySet<string>,
+): ReadonlyMap<string, string> {
+  const bots = new Map<string, string>();
+  for (const chatId of state.chats.allIds) {
+    if (ambiguous.has(chatId)) continue;
+    const bot = botOfChat(state, census, chatId);
+    if (bot !== null && titleKind(state, census, bot) === "bot")
+      bots.set(chatId, bot);
+  }
+  return bots;
 }
 
 /**
@@ -106,50 +134,53 @@ function exchangePeersKey(
  * source's id, so such an id names two chats.
  */
 function ambiguousChatIds(state: PeersState): ReadonlySet<string> {
-  const owners = new Map<string, Set<string>>();
-  for (const ref of Object.values(state.chatRecordRefs.byKey)) {
-    const held = owners.get(ref.chatId) ?? new Set<string>();
-    held.add(ref.ownerUserId);
-    owners.set(ref.chatId, held);
-  }
+  const { byKey } = state.chatRecordRefs;
+  const firstOwner = new Map<string, string>();
   const ambiguous = new Set<string>();
-  for (const [chatId, held] of owners) {
+  for (const key in byKey) {
+    const { chatId, ownerUserId } = byKey[key];
+    const owner = firstOwner.get(chatId);
+    if (owner === undefined) firstOwner.set(chatId, ownerUserId);
+    else if (owner !== ownerUserId) ambiguous.add(chatId);
+  }
+  for (const [chatId, owner] of firstOwner) {
     const local = chatRow(state.chats.byId, chatId)?.userId ?? null;
-    if (held.size > 1 || (local !== null && !held.has(local))) {
-      ambiguous.add(chatId);
-    }
+    if (local !== null && local !== owner) ambiguous.add(chatId);
   }
   return ambiguous;
 }
 
-function exchangePeersFromKey(key: string): CourierExchangePeers {
-  if (key.length === 0) return NO_EXCHANGE_PEERS;
-  const peers = new Map<string, string>();
-  for (const entry of key.split(ENTRY)) {
-    const at = entry.indexOf(PAIR);
-    peers.set(entry.slice(0, at), entry.slice(at + PAIR.length));
-  }
-  return peers;
+function sameIds(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
 }
 
-/**
- * The chat a line names for a message to `chatId`: the chat itself within
- * `ownBot`, the bot it belongs to within another bot, `null` for a chat no
- * bot holds.
- */
-function exchangePeerOf(
+function sameEntries(
+  a: ReadonlyMap<string, string>,
+  b: ReadonlyMap<string, string>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, value] of a) if (b.get(key) !== value) return false;
+  return true;
+}
+
+function titleKind(
   state: TaskChatCensusState,
+  census: TaskChatCensus,
   chatId: string,
-  ownBot: string,
-): string | null {
-  const bot = botOfChat(state, chatId);
-  if (bot === null || chatTitleKindIn(state, bot) !== "bot") return null;
-  return bot === ownBot ? chatId : bot;
+): ChatTitleKind {
+  const chat = chatRow(state.chats.byId, chatId);
+  return chat === null ? "chat" : chatTitleKind(chat, census);
 }
 
 /** A bot's own chat id, a thread's bot's, and `null` for any other chat. */
-function botOfChat(state: TaskChatCensusState, chatId: string): string | null {
-  switch (chatTitleKindIn(state, chatId)) {
+function botOfChat(
+  state: TaskChatCensusState,
+  census: TaskChatCensus,
+  chatId: string,
+): string | null {
+  switch (titleKind(state, census, chatId)) {
     case "bot":
       return chatId;
     case "thread":
@@ -191,17 +222,12 @@ export function conversationSideOf(
   chat: string,
   other: string,
 ): ReadonlyArray<string> {
-  if (chatTitleKindIn(state, chat) !== "bot") return [chat];
-  if (botOfChat(state, other) === chat) return [chat];
-  const ambiguous = ambiguousChatIds(state);
-  // A bot whose id another owner's chat also has could be either, so no
-  // thread stands for it.
-  if (ambiguous.has(chat)) return [chat];
-  const threads = state.chats.allIds.filter(
-    (chatId) =>
-      !ambiguous.has(chatId) &&
-      chatTitleKindIn(state, chatId) === "thread" &&
-      listedThreadParent(state, chatId) === chat,
+  const { census, ambiguous, botByChat } = taskPeers(state);
+  if (titleKind(state, census, chat) !== "bot") return [chat];
+  if (ambiguous.has(chat) || botOfChat(state, census, other) === chat)
+    return [chat];
+  const threads = [...botByChat].flatMap(([chatId, bot]) =>
+    bot === chat && chatId !== chat ? [chatId] : [],
   );
   return [chat, ...threads];
 }

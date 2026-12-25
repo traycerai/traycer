@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The cloud's Traycer list and the sandbox configuration are the only
-// boundaries faked beside the host client; the toolbar store, the staged
-// store and the picker are real.
+// The cloud's Traycer list is the only boundary faked beside the host client;
+// the toolbar store, the staged store and the picker are real.
 const cloud = vi.hoisted(() => ({
   models: undefined as ReadonlyArray<unknown> | undefined,
-  sandboxHost: false,
 }));
 const hostBindingMock = vi.hoisted(() => ({
   current: null as { readonly hostClient: unknown } | null,
@@ -20,13 +18,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
     fetchStatus: "idle",
     isError: false,
   }),
-}));
-vi.mock("@/hooks/sandboxes/use-on-team-sandbox", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/sandboxes/use-on-team-sandbox")
-  >()),
-  useSandboxHostConfiguration: () =>
-    cloud.sandboxHost ? { kind: "personal" as const } : null,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({
@@ -325,7 +316,6 @@ beforeEach(() => {
   useStagedSandboxStore.setState({ bySurface: {} });
   useComposerHarnessMemoryStore.getState().resetForTests();
   cloud.models = undefined;
-  cloud.sandboxHost = false;
 });
 
 afterEach(() => {
@@ -335,7 +325,6 @@ afterEach(() => {
 
 describe("<HarnessModelPicker /> under a staged sandbox", () => {
   it("keeps the pick's name when the cloud list omits it", async () => {
-    cloud.sandboxHost = true;
     renderComposer([PICKED, OTHER], pickOf("trc-picked"));
     await screen.findByRole("button", { name: /^Vendor Picked Name/ });
 
@@ -349,7 +338,6 @@ describe("<HarnessModelPicker /> under a staged sandbox", () => {
   });
 
   it("shows the slug for a pick no list has named", async () => {
-    cloud.sandboxHost = true;
     cloud.models = [OTHER];
     useStagedSandboxStore.getState().stage(SURFACE, stagedTarget());
     renderComposer([OTHER], pickOf("trc-unlisted"));
@@ -361,7 +349,6 @@ describe("<HarnessModelPicker /> under a staged sandbox", () => {
   });
 
   it("shows a listed pick's own row name", async () => {
-    cloud.sandboxHost = true;
     cloud.models = [PICKED, OTHER];
     useStagedSandboxStore.getState().stage(SURFACE, stagedTarget());
     renderComposer([PICKED, OTHER], pickOf("trc-picked"));
@@ -380,7 +367,6 @@ describe("<HarnessModelPicker /> under a staged sandbox", () => {
   });
 
   it("keeps an open picker on the sandbox's start prompt until its list returns, then shows the list", async () => {
-    cloud.sandboxHost = true;
     useStagedSandboxStore.getState().stage(SURFACE, stagedTarget());
     const Wrapper = createHostWrapper([OTHER]);
     const pick = pickOf("trc-unlisted");

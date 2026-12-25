@@ -1,3 +1,4 @@
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import {
@@ -14,7 +15,7 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -337,34 +338,69 @@ vi.mock("@/components/home/composer/composer-body", async () => {
     },
   };
 });
-vi.mock("@/hooks/host/use-composer-placement", () => ({
-  useComposerPlacement: () => {
-    const target = {
-      resolvedHostId: host.poolOnly ? null : (host.placementHostId ?? HOST_ID),
-      client: host.poolOnly ? null : (host.placementClient ?? PLACEMENT_CLIENT),
-      hostLabel: "Local",
-      isPinned: false,
-      namedHostDead: false,
-    };
-    return {
-      pin: {
-        selection: null,
-        honoredSelection: null,
-        setSelection: () => undefined,
+vi.mock("@/hooks/host/use-composer-placement", async () => {
+  const { NEW_TASK } = await import("@/lib/composer/new-bot-account-facts");
+  const { newBotHost } = await import("@/lib/composer/new-bot-host");
+  const { useHostOptions } =
+    await import("@/components/settings/host-scope/use-host-options");
+  return {
+    useComposerPlacement: () => {
+      // The order for a new task decides whether a ready computer is on its way.
+      const { hosts } = useHostOptions();
+      const leases = useSelectionAuthorityStore((state) => state.leases);
+      const returnWatchHostIds = useSelectionAuthorityStore(
+        (state) => state.returnWatchHostIds,
+      );
+      const answer = newBotHost({
+        ...NEW_TASK,
+        hosts,
+        viewerId: "user-a",
+        ownersRead: true,
+        servingHostId: null,
+        leases,
+        returnWatchHostIds,
+        localHostId: HOST_ID,
+        thisComputerStarting: false,
+        sandboxList: "read",
+        unfinishedSandboxHostIds: new Set(),
+        olderHostIds: new Set(),
+        stagedAhead: false,
+      });
+      const target = {
         resolvedHostId: host.poolOnly
           ? null
           : (host.placementHostId ?? HOST_ID),
-        readResolvedHostId: () =>
-          host.poolOnly ? null : (host.placementHostId ?? HOST_ID),
+        client: host.poolOnly
+          ? null
+          : (host.placementClient ?? PLACEMENT_CLIENT),
+        hostLabel: "Local",
         isPinned: false,
-        latchOnFirstUse: () => undefined,
-      },
-      target,
-      submitTarget: target,
-      hostLabelFor: () => "Local",
-    };
-  },
-}));
+        namedHostDead: false,
+      };
+      return {
+        pin: {
+          selection: null,
+          honoredSelection: null,
+          setSelection: () => undefined,
+          resolvedHostId: host.poolOnly
+            ? null
+            : (host.placementHostId ?? HOST_ID),
+          readResolvedHostId: () =>
+            host.poolOnly ? null : (host.placementHostId ?? HOST_ID),
+          isPinned: false,
+          latchOnFirstUse: () => undefined,
+        },
+        target,
+        submitTarget: target,
+        hostLabelFor: () => "Local",
+        followsEffective: false,
+        nothingCanTake: host.poolOnly && answer.none,
+        named: false,
+        placedByRule: false,
+      };
+    },
+  };
+});
 vi.mock(
   "@/hooks/host/use-composer-surface-host-pin",
   async (importOriginal) => ({
@@ -402,9 +438,6 @@ vi.mock(
     };
   },
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
-  useSandboxAgentGate: () => ({ blocked: false, hint: null, notice: null }),
-}));
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const {
     hostOptionsFixture,
@@ -485,6 +518,9 @@ vi.mock("@/hooks/composer/use-landing-composer-paste", async (importActual) => {
 });
 vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   useResolvedWorkspaceFolders: () => ({ folders: [], isLoading: false }),
+}));
+vi.mock("@/components/epic-canvas/renderers/opening-chat-view", () => ({
+  OpeningChatView: (props: { readonly status: ReactNode }) => props.status,
 }));
 vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   deriveFolderlessAllowedWorkspaceAvailability: () => ({ disabledHint: null }),
@@ -1477,7 +1513,7 @@ describe("a landing composer with a sandbox staged", () => {
         ).toHaveLength(0);
       }
       second.unmount();
-      expect(draftById(a)?.closedOnThisDevice).toBe(true);
+      expect(draftById(a)?.closedOnThisDevice).not.toBe(true);
       const ownKey = landingDraftOwnSurfaceKey(a);
       expect(readStagedSandbox(ownKey)?.target).toBe(original);
       useLandingDraftStore.getState().openDraft(a);

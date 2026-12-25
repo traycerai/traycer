@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import type {
   IStreamSession,
@@ -37,6 +38,7 @@ import {
   CanvasOutstandingCommands,
   type CanvasEditStamp,
 } from "./canvas-outstanding-commands";
+import type { CanvasRetypeChange } from "./canvas-inline-text-edit";
 import { CanvasUndoHistory } from "./canvas-undo-history";
 
 export interface CanvasStreamClient {
@@ -96,6 +98,25 @@ function stampEdit(basePosition: number): CanvasEditStamp {
 }
 
 /**
+ * `next`, with the objects of `shown` for what it leaves as it was. Every
+ * snapshot is new objects throughout, and the canvas draws what is new.
+ */
+function keepUnchanged(
+  shown: CanvasLayoutSnapshot,
+  next: CanvasLayoutSnapshot,
+): CanvasLayoutSnapshot {
+  const kept = replaceEqualDeep(shown, next);
+  // That ignores the order of keys, and of two notes the later is on top.
+  const ids = Object.keys(next.notes);
+  if (Object.keys(kept.notes).every((id, index) => id === ids[index]))
+    return kept;
+  return {
+    ...kept,
+    notes: Object.fromEntries(ids.map((id) => [id, kept.notes[id]])),
+  };
+}
+
+/**
  * Records-backed implementation of {@link CanvasLayoutStorePort} driven over
  * `canvas.subscribe`, which the task's current peer serves. The peer owns the
  * records client and passing task presence. This store shows server snapshots
@@ -143,6 +164,7 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private savedEditSeq = 0;
   private readonly outstanding = new CanvasOutstandingCommands();
   private readonly history = new CanvasUndoHistory();
+  private sendText: ((change: CanvasRetypeChange) => void) | null = null;
   private cursorSeq = 0;
   private dragSeq = 0;
   private cursorPublished = false;
@@ -438,7 +460,10 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
         };
     this.state = {
       ...this.state,
-      layout: this.outstanding.over(this.served.layout),
+      layout: keepUnchanged(
+        this.state.layout,
+        this.outstanding.over(this.served.layout),
+      ),
       canUndo,
       canRedo,
       readOnly,
@@ -686,14 +711,43 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private step(kind: "undo" | "redo"): void {
     if (!this.canEdit()) return;
     if (this.numbered) {
-      for (const frame of this.history[kind](this.state.layout))
-        this.write(frame);
+      const step = this.history[kind](this.state.layout);
+      if ("edit" in step) this.sendText?.(step);
+      else for (const frame of step) this.write(frame);
       this.publish();
       return;
     }
     this.session?.sendClientFrame({ kind, hasBinaryPayload: false }, null);
     this.dismissWriteRefusal();
   }
+
+  readonly recordText = (sent: CanvasRetypeChange): void => {
+    if (!this.numbered) return;
+    this.history.recordText(sent);
+    this.publish();
+  };
+
+  readonly settleText = (
+    sent: CanvasRetypeChange,
+    tid: string | null,
+  ): void => {
+    this.history.settleText(sent, tid);
+    this.publish();
+  };
+
+  readonly putBackText = (sent: CanvasRetypeChange): void => {
+    this.history.putBackText(sent);
+    this.publish();
+  };
+
+  readonly sendTextsWith = (
+    send: (change: CanvasRetypeChange) => void,
+  ): (() => void) => {
+    this.sendText = send;
+    return () => {
+      this.sendText = null;
+    };
+  };
 
   /** No view shows this canvas any more: its cursor and undo history end. */
   leave(): void {

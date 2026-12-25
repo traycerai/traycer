@@ -1,4 +1,3 @@
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   liveHandleHasUnsyncedEdits,
   type HeldArtifactBody,
@@ -6,14 +5,20 @@ import {
 } from "@/stores/epics/open-epic/session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
-/** A new tile mount asks a terminally refused successor to serve the body again. */
+/**
+ * A tile shows the artifact's body, rendered as `kind`. A new mount asks for a
+ * body that was refused for good to be served again. That covers a successor
+ * that refused it, and a document that ended while it still owed typed words:
+ * its body is kept, so the tile that opens it again takes no new lease and
+ * nothing else would ask.
+ */
 export function observeArtifactBodyEditorMount(
   artifactId: string,
+  kind: string,
   active: OpenEpicStoreHandle,
   heldSource: OpenEpicStoreHandle | undefined,
 ): (() => void) | undefined {
-  if (heldSource === undefined) return active.observeMountedBody?.(artifactId);
-  const stop = heldSource.observeMountedBody?.(artifactId);
+  const stop = (heldSource ?? active).observeMountedBody?.(artifactId, kind);
   const state = active.store.getState();
   if (state.artifactRooms.stateByArtifactId[artifactId] === "unavailable") {
     state.retryArtifactBody(artifactId);
@@ -49,6 +54,7 @@ function holdMountedBodies(
     held.push({
       artifactId,
       source: outgoing,
+      sourceRecord: outgoing.confirmedArtifactRecord?.(artifactId) ?? null,
       binding,
       ownsBinding,
       release: lease.release,
@@ -67,12 +73,7 @@ export function reserveEpicSessionBodyCarry(
   const hasInheritedSources = registry
     .bodyCarrySources(epicId)
     .some((source) => source.userId === userId);
-  const carriesBodies =
-    outgoing?.userId === userId &&
-    (hasInheritedSources ||
-      outgoing.hostId === successor.hostId ||
-      outgoing.hostId === POOL_HOST_ID ||
-      successor.hostId === POOL_HOST_ID);
+  const carriesBodies = outgoing?.userId === userId;
   const heldBodies = carriesBodies
     ? holdMountedBodies(
         outgoing,

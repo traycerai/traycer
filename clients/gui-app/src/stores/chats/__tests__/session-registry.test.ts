@@ -10,12 +10,6 @@ import {
   ChatSessionRegistry,
   MAX_ACTIVE_CHAT_IDLE_DEFER_MS,
 } from "@/stores/chats/session-registry";
-import {
-  installHostDirectoryRows,
-  plainHostEntry,
-  resetHostDirectoryRows,
-  sandboxHostEntry,
-} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { DESKTOP_RETENTION_PROFILE } from "@/stores/replica-memory/retention-profile";
 import {
@@ -23,6 +17,7 @@ import {
   __setHostAgentActivityHealthForTests,
   __setHostAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const TTL_MS = 10 * 60 * 1_000;
 // High enough that existing TTL-focused tests (≤2 sessions) never hit the cap.
@@ -138,6 +133,61 @@ describe("ChatSessionRegistry", () => {
     vi.advanceTimersByTime(TTL_MS * 10);
     expect(owned.closeCount()).toBe(0);
     expect(registry.peek("epic-1", "chat-1", HOST)).not.toBeNull();
+  });
+
+  it("starts the idle window only once every lease is released", () => {
+    const registry = new ChatSessionRegistry({
+      idleTtlMs: TTL_MS,
+      maxWarmSessions: WARM_CAP,
+    });
+    const owned = createHandle("epic-1", "chat-1");
+    const target = {
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: HOST,
+      scopeKey: SCOPE,
+    };
+    registry.acquire(target, () => owned.handle);
+    registry.acquire(target, () => createHandle("epic-1", "chat-1").handle);
+
+    registry.release("epic-1", "chat-1", HOST);
+    vi.advanceTimersByTime(TTL_MS);
+    expect(owned.closeCount()).toBe(0);
+
+    registry.release("epic-1", "chat-1", HOST);
+    vi.advanceTimersByTime(TTL_MS);
+    expect(owned.closeCount()).toBe(1);
+  });
+
+  it("keeps a lease-free chat holding a prompt not yet recorded past the idle TTL", () => {
+    const registry = new ChatSessionRegistry({
+      idleTtlMs: TTL_MS,
+      maxWarmSessions: WARM_CAP,
+    });
+    const owned = createHandle("epic-1", "chat-1");
+    const acquired = registry.acquire(
+      { epicId: "epic-1", chatId: "chat-1", hostId: HOST, scopeKey: SCOPE },
+      () => owned.handle,
+    );
+    acquired.store.setState({
+      failedSendRestoration: {
+        clientActionId: "action-1",
+        messageId: null,
+        content: { type: "doc", content: [] },
+        browserAnnotations: [],
+        reason: "The host did not take the message.",
+        stated: true,
+        displacedReason: "The host did not take the message.",
+        worktreeIntent: null,
+        reasonIsRemovedProfile: false,
+      },
+    });
+
+    registry.release("epic-1", "chat-1", HOST);
+    vi.advanceTimersByTime(TTL_MS);
+
+    expect(owned.closeCount()).toBe(0);
+    expect(registry.peek("epic-1", "chat-1", HOST)).toBe(acquired);
   });
 
   // Two tiles, ONE (epic, chat), TWO hosts - which
@@ -665,7 +715,7 @@ describe("ChatSessionRegistry", () => {
         ],
       };
       const action = handle.store.getState().sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: "owner-1" },
         settings: DOCKED_SETTINGS,
         attachments: [],
@@ -1348,101 +1398,3 @@ function markRunningOnBackgroundOnly(handle: ChatSessionStoreHandle): void {
     turnInProgress: false,
   });
 }
-
-describe("ChatSessionRegistry on a sandbox host", () => {
-  const SANDBOX_HOST = "sbx-host";
-  const COMPUTER_HOST = "computer-host";
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    installHostDirectoryRows([
-      sandboxHostEntry(SANDBOX_HOST, null),
-      plainHostEntry(COMPUTER_HOST),
-    ]);
-  });
-
-  afterEach(() => {
-    resetHostDirectoryRows();
-    __resetAgentActivityStoreForTests();
-    vi.useRealTimers();
-  });
-
-  function acquireOn(hostId: string) {
-    const registry = new ChatSessionRegistry({
-      idleTtlMs: TTL_MS,
-      maxWarmSessions: WARM_CAP,
-    });
-    const owned = createHandle("epic-1", "chat-1");
-    registry.acquire(
-      { epicId: "epic-1", chatId: "chat-1", hostId, scopeKey: SCOPE },
-      () => owned.handle,
-    );
-    return { registry, owned };
-  }
-
-  it("closes the stream the moment the last lease is released, with no timer advance, and forgets the session", () => {
-    const { registry, owned } = acquireOn(SANDBOX_HOST);
-    expect(owned.closeCount()).toBe(0);
-
-    registry.releaseHandle("epic-1", "chat-1", SANDBOX_HOST, owned.handle);
-
-    expect(owned.closeCount()).toBe(1);
-    expect(registry.peek("epic-1", "chat-1", SANDBOX_HOST)).toBeNull();
-  });
-
-  it("keeps a session on a computer warm until the idle TTL, as before", () => {
-    const { registry, owned } = acquireOn(COMPUTER_HOST);
-
-    registry.release("epic-1", "chat-1", COMPUTER_HOST);
-
-    expect(owned.closeCount()).toBe(0);
-    vi.advanceTimersByTime(TTL_MS - 1);
-    expect(owned.closeCount()).toBe(0);
-    vi.advanceTimersByTime(1);
-    expect(owned.closeCount()).toBe(1);
-    expect(registry.peek("epic-1", "chat-1", COMPUTER_HOST)).toBeNull();
-  });
-
-  it("does not close it while another lease still holds it", () => {
-    const { registry, owned } = acquireOn(SANDBOX_HOST);
-    registry.acquire(
-      {
-        epicId: "epic-1",
-        chatId: "chat-1",
-        hostId: SANDBOX_HOST,
-        scopeKey: SCOPE,
-      },
-      () => createHandle("epic-1", "chat-1").handle,
-    );
-
-    registry.release("epic-1", "chat-1", SANDBOX_HOST);
-    expect(owned.closeCount()).toBe(0);
-
-    registry.release("epic-1", "chat-1", SANDBOX_HOST);
-    expect(owned.closeCount()).toBe(1);
-  });
-
-  it("keeps a chat holding a prompt not yet recorded, though it is on a sandbox", () => {
-    const { registry, owned } = acquireOn(SANDBOX_HOST);
-    const acquired = registry.peek("epic-1", "chat-1", SANDBOX_HOST);
-    if (acquired === null) throw new Error("expected the acquired session");
-    acquired.store.setState({
-      failedSendRestoration: {
-        clientActionId: "action-1",
-        messageId: null,
-        content: { type: "doc", content: [] },
-        browserAnnotations: [],
-        reason: "The host did not take the message.",
-        stated: true,
-        displacedReason: "The host did not take the message.",
-        worktreeIntent: null,
-        reasonIsRemovedProfile: false,
-      },
-    });
-
-    registry.release("epic-1", "chat-1", SANDBOX_HOST);
-
-    expect(owned.closeCount()).toBe(0);
-    expect(registry.peek("epic-1", "chat-1", SANDBOX_HOST)).not.toBeNull();
-  });
-});

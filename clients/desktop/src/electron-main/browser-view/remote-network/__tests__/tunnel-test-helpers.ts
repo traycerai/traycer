@@ -9,14 +9,20 @@ import type {
   StreamFrameEnvelope,
   StreamMethodSupport,
 } from "@traycer/protocol/host-transport/stream-session";
-import type { LoopbackTarget, TunnelSessionPort } from "../remote-host-link";
+import type {
+  EgressTarget,
+  LoopbackTarget,
+  TunnelSessionPort,
+} from "../remote-host-link";
 
 export interface RecordedClientFrame {
   readonly envelope: StreamFrameEnvelope;
   readonly binaryPayload: Uint8Array | null;
 }
 
-export class FakeTunnelStream implements IStreamSession, OutboundDebtStream {
+export class FakeTunnelStream<Target = LoopbackTarget>
+  implements IStreamSession, OutboundDebtStream
+{
   readonly sentFrames: RecordedClientFrame[] = [];
   closed = false;
   closeCalls = 0;
@@ -26,7 +32,7 @@ export class FakeTunnelStream implements IStreamSession, OutboundDebtStream {
   private status: StreamConnectionStatus = "open";
   private held = false;
 
-  constructor(readonly target: LoopbackTarget) {}
+  constructor(readonly target: Target) {}
 
   sendClientFrame(
     envelope: StreamFrameEnvelope,
@@ -137,6 +143,9 @@ export class FakeTunnelStream implements IStreamSession, OutboundDebtStream {
 
 export class FakeTunnelSessionPort implements TunnelSessionPort {
   readonly openedStreams: FakeTunnelStream[] = [];
+  readonly openedEgressStreams: FakeTunnelStream<EgressTarget>[] = [];
+  /** A computer offers no page egress unless a test says it does. */
+  egress: StreamMethodSupport = "unsupported";
   closeCalls = 0;
   private ready: boolean;
   private hostAttached: boolean;
@@ -166,6 +175,16 @@ export class FakeTunnelSessionPort implements TunnelSessionPort {
 
   tunnelSupport(): StreamMethodSupport {
     return this.support;
+  }
+
+  egressSupport(): StreamMethodSupport {
+    return this.egress;
+  }
+
+  openEgressStream(target: EgressTarget): IStreamSession {
+    const stream = new FakeTunnelStream(target);
+    this.openedEgressStreams.push(stream);
+    return stream;
   }
 
   openTunnelStream(target: LoopbackTarget): IStreamSession {

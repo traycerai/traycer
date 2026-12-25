@@ -73,7 +73,11 @@ function failedOf(directory: HostDirectoryService): boolean {
   return directory.hasFailedDiscovery();
 }
 
-function useDirectoryFlag(
+/**
+ * One answer read off the directory, again on every emit: also when the rows
+ * an emit carries are equal to the previous ones.
+ */
+export function useDirectoryFlag(
   directory: HostDirectoryService | null,
   read: (directory: HostDirectoryService) => boolean,
 ): boolean {

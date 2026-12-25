@@ -9,46 +9,38 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  HISTORY_SORT_LABELS,
+  historySortChoices,
+  type HistorySortAvailability,
+} from "@/components/epics/history-sort-choices";
 import type { HistorySortOption } from "@/components/home/data/home-page.data";
 
-interface EpicsSortMenuProps {
+interface EpicsSortMenuProps extends HistorySortAvailability {
   value: HistorySortOption;
   onChange: (next: HistorySortOption) => void;
-  /** False on a host that cannot order by creation date. */
-  createdSortAvailable: boolean;
+  /** The trigger as an icon alone, where a row has no room for the sort's name. */
+  readonly compact: boolean;
 }
 
-const SORT_LABELS: Readonly<Record<HistorySortOption, string>> = {
-  recent: "Most recent",
-  "last-viewed": "Last viewed",
-  relevance: "Relevance",
-  "created-desc": "Newest created",
-  oldest: "Oldest",
-  "title-asc": "Title A → Z",
-  "title-desc": "Title Z → A",
-};
-
-// `oldest` is no longer offered. A saved `oldest` still applies and keeps its
-// label on the trigger until another sort is picked.
-const MENU_SORTS: ReadonlyArray<HistorySortOption> = [
-  "recent",
-  "last-viewed",
-  "relevance",
-  "created-desc",
-  "title-asc",
-  "title-desc",
-];
-
 export function EpicsSortMenu(props: EpicsSortMenuProps) {
-  const { value, onChange, createdSortAvailable } = props;
-  const options = createdSortAvailable
-    ? MENU_SORTS
-    : MENU_SORTS.filter((sort) => sort !== "created-desc");
+  const { value, onChange } = props;
+  const options = historySortChoices(props);
 
-  const trigger = (
+  const trigger = props.compact ? (
+    <Button
+      type="button"
+      variant="muted"
+      size="icon-sm"
+      aria-label={`Sort: ${HISTORY_SORT_LABELS[value]}`}
+      data-testid="epics-sort-trigger"
+    >
+      <ArrowDownUp className="size-4" />
+    </Button>
+  ) : (
     <Button type="button" variant="muted" size="sm">
       <ArrowDownUp className="size-4" />
-      {SORT_LABELS[value]}
+      {HISTORY_SORT_LABELS[value]}
     </Button>
   );
   return (
@@ -68,7 +60,7 @@ export function EpicsSortMenu(props: EpicsSortMenuProps) {
         >
           {options.map((sort) => (
             <DropdownMenuRadioItem key={sort} value={sort}>
-              {SORT_LABELS[sort]}
+              {HISTORY_SORT_LABELS[sort]}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

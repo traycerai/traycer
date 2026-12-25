@@ -71,6 +71,9 @@ import {
 } from "@/markdown/links/markdown-link-context";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { isOpenableEpicNodeKind } from "@/stores/epics/canvas/types";
+import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
+import { useRegisteredArtifactIndexSession } from "@/hooks/epic/use-registered-artifact-index-session";
+import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 /**
  * What a click on a mention comes to, decided at the click from what the
@@ -116,6 +119,10 @@ const ARTIFACT_GONE: MentionOpening = {
 const ARTIFACT_NOT_HERE: MentionOpening = {
   kind: "not-allowed",
   notice: "This artifact can't be opened here",
+};
+const ARTIFACT_NOT_READY: MentionOpening = {
+  kind: "not-ready",
+  notice: "This artifact can't be opened yet",
 };
 const TERMINAL_GONE: MentionOpening = {
   kind: "gone",
@@ -339,6 +346,8 @@ function ChipControl(
   return (
     <button
       type="button"
+      // A chip's name is a word of the message it stands in.
+      data-find-include="true"
       {...rest}
       ref={buttonRef}
       className={cn(
@@ -541,14 +550,27 @@ function ArtifactChip(
   },
 ): ReactNode {
   const { access, taskId, artifactId, ...rest } = props;
+  // Where the task is read through the index lane, the chip holds the
+  // artifact's pin while it is on screen and opens on its answer.
+  const indexSession = useRegisteredArtifactIndexSession(taskId);
+  const pinned = useArtifactPinOn(indexSession, artifactId, "row");
   const viewTabId = useEpicViewTabId();
   const resolve = (): MentionOpening => {
     if (access.kind === "refused") return access.opening;
     const handle = getOpenEpicRegistry().peek(taskId);
     if (handle === null) return ARTIFACT_GONE;
-    const artifacts = handle.store.getState().artifacts.byId;
-    if (!Object.hasOwn(artifacts, artifactId)) return ARTIFACT_GONE;
-    const artifact = artifacts[artifactId];
+    let artifact: Pick<EpicIndexArtifact, "id" | "kind" | "title">;
+    if (indexSession === null) {
+      const artifacts = handle.store.getState().artifacts.byId;
+      if (!Object.hasOwn(artifacts, artifactId)) return ARTIFACT_GONE;
+      artifact = artifacts[artifactId];
+    } else {
+      if (pinned === null || pinned.state === "pending") {
+        return ARTIFACT_NOT_READY;
+      }
+      if (pinned.state !== "live") return ARTIFACT_GONE;
+      artifact = pinned.row.artifact;
+    }
     if (!isOpenableEpicNodeKind(artifact.kind)) return ARTIFACT_NOT_HERE;
     return {
       kind: "open",

@@ -863,7 +863,11 @@ function installStubFactory(): { emit: () => ResourcesStreamCallbacks } {
     if (scope.kind === "global") {
       for (const replay of said) replay(callbacks);
     }
-    return { close: () => undefined, setDemand: () => undefined };
+    return {
+      close: () => undefined,
+      setDemand: () => undefined,
+      refreshNames: () => undefined,
+    };
   });
   const say = (message: (callbacks: ResourcesStreamCallbacks) => void) => {
     if (captured === null) throw new Error("stream callbacks not wired");
@@ -5918,6 +5922,36 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
     return stub;
   }
 
+  it("asks for current names as the pointer or the keyboard reaches the button, and samples faster only once pressed", () => {
+    const asked = vi.fn();
+    const demanded = vi.fn();
+    __setResourcesStreamClientFactoryForTests(() => ({
+      close: () => undefined,
+      setDemand: demanded,
+      refreshNames: asked,
+    }));
+    render(
+      <TooltipProvider>
+        <ResourceMonitorPopover
+          trigger="header-button"
+          form="inline"
+          claimsOpenAction
+        />
+      </TooltipProvider>,
+    );
+    const button = screen.getByTestId("resource-monitor-header-button");
+    expect(asked).not.toHaveBeenCalled();
+
+    fireEvent.pointerEnter(button);
+    expect(asked).toHaveBeenCalledTimes(1);
+    fireEvent.focus(button);
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(demanded).not.toHaveBeenCalledWith("interactive");
+
+    fireEvent.click(button);
+    expect(demanded).toHaveBeenLastCalledWith("interactive");
+  });
+
   it.each(["closed", "after closing", "first sampled while open"])(
     "holds a same-transport replay after an empty tick until the next tick (%s)",
     (phase) => {
@@ -5928,7 +5962,11 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
       const streams: ResourcesStreamCallbacks[] = [];
       __setResourcesStreamClientFactoryForTests((_scope, callbacks) => {
         streams.push(callbacks);
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       });
       const mount = () =>
         render(
@@ -5998,7 +6036,11 @@ describe("ResourceMonitorPopover · header-button forms (G6)", () => {
       const streams: ResourcesStreamCallbacks[] = [];
       __setResourcesStreamClientFactoryForTests((_scope, callbacks) => {
         streams.push(callbacks);
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       });
       const ambient = { ...fakeScopedStreamBinding(), hostId: "host-a" };
       const monitor = () => (
@@ -6701,7 +6743,11 @@ it("keeps a second renderer on five-second ticks while the first follows every l
       scope: { kind: "global" },
       streamClientFactory: (_scope, callbacks) => {
         streams.push(callbacks);
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       },
     }),
   );

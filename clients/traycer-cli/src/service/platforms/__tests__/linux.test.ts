@@ -282,19 +282,27 @@ async function writeCurrentCliStub(
   leadingArgs: readonly string[],
 ): Promise<string> {
   const path = join(work, "current-cli.sh");
-  const guard = [
-    ...leadingArgs,
-    "host",
-    "capabilities",
-    "--has",
-    "service-label",
-  ]
+  const prefixGuards = [...leadingArgs, "host", "capabilities"]
     .map((arg, index) => `[ "$${index + 1}" = ${JSON.stringify(arg)} ]`)
     .join(" && ");
+  const shiftCount = leadingArgs.length + 2;
   await writeFile(
     path,
     `#!/bin/sh
-if ${guard}; then exit 0; fi
+if ${prefixGuards}; then
+  shift ${shiftCount}
+  last=""
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--has" ] && [ "$#" -ge 2 ]; then
+      last="$2"
+      shift 2
+    else
+      shift
+    fi
+  done
+  [ "$last" = "service-label" ] || [ "$last" = "host-start-adoption-v2" ] || [ "$last" = "host-start-finds-adoption" ]
+  exit $?
+fi
 printf '%s\\n' "$@" > ${JSON.stringify(recordTo)}
 `,
     "utf8",
@@ -348,7 +356,7 @@ describe("systemd unit ExecStart — executed, not grepped", () => {
 
     expect(await readFile(legacyArgs, "utf8")).toBe("host\nstart\n");
     expect(await readFile(currentArgs, "utf8")).toBe(
-      "--entry=cli-entry.js\nhost\nstart\n--service-label\nai.traycer.host.dev\n",
+      "--entry=cli-entry.js\nhost\nstart\n--service-label\nai.traycer.host.dev\n--find-adoption-nonce\n",
     );
   });
 
@@ -389,7 +397,7 @@ describe("systemd unit ExecStart — executed, not grepped", () => {
     await execFileAsync("/bin/sh", ["-c", script, currentCli]);
 
     expect(await readFile(currentArgs, "utf8")).toBe(
-      "host\nstart\n--service-label\nai.traycer.host.ab'cd\n",
+      "host\nstart\n--service-label\nai.traycer.host.ab'cd\n--find-adoption-nonce\n",
     );
   });
 
@@ -787,41 +795,6 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
     expect(commands.map((call) => call[2])).toEqual([
       "show",
       "show",
-      "show",
-      "start",
-    ]);
-    expect(commands.flat()).not.toContain("restart");
-    expect(commands.flat()).not.toContain("kill");
-  });
-
-  it("waits for the supervisor after a cooperative stop, then starts without recycling", async () => {
-    cooperativeShutdown.mockResolvedValueOnce({ kind: "stopped" });
-    const unitStates = ["active", "inactive"];
-    const commands: string[][] = [];
-    const controller = createLinuxController(async (command, args) => {
-      commands.push([command, ...args]);
-      return {
-        stdout: args.includes("is-active")
-          ? (unitStates.shift() ?? "")
-          : args.includes("--property=LoadState")
-            ? "loaded"
-            : "",
-        stderr: "",
-        exitCode: 0,
-      };
-    });
-    const label = labelFor("ai.traycer.host.dev");
-
-    const stopped = await controller.stopForRestart(label, {
-      stagedUpdate: false,
-      force: false,
-    });
-    await controller.relaunchAfterRestart(label, stopped);
-
-    expect(stopped).toEqual({ forcedRecycle: false });
-    expect(commands.slice(-4).map((command) => command[2])).toEqual([
-      "is-active",
-      "is-active",
       "show",
       "start",
     ]);

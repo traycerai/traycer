@@ -73,6 +73,7 @@ import type {
   PendingChatAction,
   PendingUserMessage,
 } from "@/stores/chats/chat-session-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 beforeEach(() => {
   toastSuccess.mockClear();
@@ -235,7 +236,7 @@ describe("refusingPersonWrites", () => {
     const restore = { content, browserAnnotations: [] };
     return [
       actions.sendMessage({
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: "u" },
         settings: SETTINGS,
         attachments: [],
@@ -244,7 +245,7 @@ describe("refusingPersonWrites", () => {
       }),
       actions.editUserMessage({
         targetMessageId: "m",
-        content,
+        content: sendable(content),
         sender: { type: "user", userId: "u" },
         settings: SETTINGS,
         revertFileChanges: false,
@@ -255,7 +256,7 @@ describe("refusingPersonWrites", () => {
       actions.submitQueueEdit({
         queueItemId: "q",
         editSessionId: "e",
-        content,
+        content: sendable(content),
         restore,
         settings: SETTINGS,
         intent: "save",

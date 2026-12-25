@@ -31,13 +31,14 @@ export type SandboxSetupRunningChanges =
 /**
  * `inUse` is the setup running sandboxes have now: `null` when there is none,
  * `undefined` when it is not known. Its tools go before `onSandbox`, which
- * leaves them out.
+ * leaves them out. One edited in Settings lists none, whatever it installs.
  */
 export function sandboxSetupRunningChanges(
   proposed: SandboxSetupToolsCard,
   inUse: SandboxSetupToolsCard | null | undefined,
 ): SandboxSetupRunningChanges {
-  if (inUse === undefined) return { kind: "unknown" };
+  if (inUse === undefined || inUse?.installed.length === 0)
+    return { kind: "unknown" };
   const before = proposed.installed.map(({ tool, version, onSandbox }) => {
     const of = (card: SandboxSetupToolsCard | null) =>
       (card?.installed ?? [])
@@ -70,6 +71,21 @@ export function sandboxSetupRunningChanges(
     kind: "adds",
     count: before.filter(({ from }) => from === null).length,
   };
+}
+
+/** What running sandboxes do, or `null` when they keep the tools they have. */
+export function sandboxSetupRunningWords(
+  changes: SandboxSetupRunningChanges,
+): string | null {
+  switch (changes.kind) {
+    case "replaces":
+      return "switch tools";
+    case "adds":
+      return changes.count === 0 ? null : "get more tools";
+    // Says no more than is known: they may have these very tools.
+    case "unknown":
+      return "use this setup's tools";
+  }
 }
 
 export function sandboxSetupHasPackages(card: SandboxSetupToolsCard): boolean {

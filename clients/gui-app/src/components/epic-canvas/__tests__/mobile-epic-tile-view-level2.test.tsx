@@ -63,6 +63,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicLiveArtifactTitleGenerating: () => false,
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
+  useEpicShown: () => true,
   useEpicHostTransportStatus: () => "open",
   useEpicTitle: () => "Release train",
 }));
@@ -336,6 +337,7 @@ function taskChat(id: string, parentId: string | null): ChatProjection {
     id,
     title: "A chat",
     parentId,
+    parentKind: parentId === null ? "none" : "chat",
     createdAt: 1,
     updatedAt: 1,
     userId: null,

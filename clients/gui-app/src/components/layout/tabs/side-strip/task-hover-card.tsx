@@ -22,7 +22,7 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { OrganizationLabelChip } from "@/components/organization/organization-metadata";
 import {
-  addBotAction,
+  useAddBotAction,
   botStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
 import {
@@ -60,7 +60,6 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
   drawnTaskLabels,
-  useOrganization,
   useTaskOrganization,
 } from "@/hooks/organization/organization-context";
 import { displayTitle } from "@/lib/display-title";
@@ -227,6 +226,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
             ? null
             : chat.threadOf,
         chatKind: chat.chatKind ?? null,
+        parentKind: chat.parentKind,
         appearance: chat.appearance,
         createdAt: chat.createdAt,
         updatedAt: chat.updatedAt,
@@ -246,7 +246,6 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
     () =>
       censusOf({
         chatIds: rows.map((row) => row.id),
-        artifactIds: null,
         uncheckedChatIds: NO_UNCHECKED_CHATS,
       }),
     [rows],
@@ -423,7 +422,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
       unreadReplies.get(chatFailureKey(thread.chat.hostId, thread.chat.id)) ===
         true,
   ).length;
-  const addBot = addBotAction;
+  const addBot = useAddBotAction(task.id);
   const botsReachable = useTaskPanelViewReachable("bots");
   const openPanel = (): void => {
     task.onOpen();
@@ -543,13 +542,9 @@ function CardEnvironmentAndLabels(props: {
   readonly taskId: string;
   readonly environmentName: string | null;
 }): ReactNode {
-  const userId = useOrganization()?.userId ?? null;
   const taskLabels = useTaskOrganization(props.taskId, undefined)?.labels;
   // The row's colour bar draws these same labels, in this order.
-  const labels = useMemo(
-    () => drawnTaskLabels(taskLabels ?? [], userId),
-    [taskLabels, userId],
-  );
+  const labels = useMemo(() => drawnTaskLabels(taskLabels ?? []), [taskLabels]);
   return (
     <>
       {props.environmentName === null ? null : (

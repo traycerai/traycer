@@ -57,6 +57,7 @@ import {
   SESSION_CLOSED_FATAL_CODE,
   SESSION_NOT_READY_FATAL_CODE,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
   STREAM_CAPABILITY_CREDENTIAL_UPDATE,
   STREAM_CAPABILITY_MUX_V1,
 } from "@traycer/protocol/framework/stream-ws-protocol";
@@ -176,6 +177,7 @@ import {
   RECONNECT_MAX_BACKOFF_MS,
   RECONNECT_STABLE_RESET_MS,
   RESTORE_STALL_LOG_AFTER_MS,
+  RELAY_WAKE_PROBE_TIMEOUT_MS,
   REASSEMBLY_PROGRESS_TIMEOUT_MS,
   SESSION_LIVENESS_PROBE_TIMEOUT_MS,
   SESSION_SILENCE_TIMEOUT_MS,
@@ -7327,6 +7329,9 @@ describe("local multiplexed RemoteSession transport", () => {
     let appliedCursor: { authorityEpoch: string; position: number } | null =
       null;
     let subscribeCount = 0;
+    const hostManifest = buildStreamManifest(hostStreamRpcRegistry, {
+      "epic.state.subscribe": [1],
+    });
 
     const session = createProtocolLocalSession({
       ...buildSessionOptions(relay, lease, null),
@@ -7377,13 +7382,12 @@ describe("local multiplexed RemoteSession transport", () => {
           const created = new FakeSocket(
             (data) => {
               if (typeof data === "string") {
-                const open = JSON.parse(data) as { readonly manifest: unknown };
                 queueMicrotask(() =>
                   created.onmessage?.({
                     type: "text",
                     data: JSON.stringify({
                       kind: "openAck",
-                      manifest: open.manifest,
+                      manifest: hostManifest,
                       capabilities: [STREAM_CAPABILITY_MUX_V1],
                       hostCredentialState: null,
                     }),
@@ -7405,6 +7409,7 @@ describe("local multiplexed RemoteSession transport", () => {
               if (message.type !== MuxFrameType.SUBSCRIBE) return;
               const parsed = z
                 .object({
+                  schemaVersion: z.object({ major: z.literal(1) }),
                   params: z.object({
                     resume: z
                       .object({
@@ -8007,6 +8012,401 @@ describe("local multiplexed RemoteSession transport", () => {
       }
     }
   });
+
+  type SleepSeenFirstBy = "the keepalive" | "the wake signal";
+
+  /** Two streams on one local connection, and two minutes of sleep. */
+  async function sleepThrough(
+    seenFirstBy: SleepSeenFirstBy,
+    capabilities: readonly string[],
+  ) {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const carriers: number[] = [];
+    const subscriptions: number[] = [];
+    const subscribed = Promise.withResolvers<void>();
+    const session = createAdmissionSession(
+      createAdmissionFixture(),
+      new FakeRelayHost(),
+      new MutableBearerLease("token", "user-1"),
+      createAdmissionSocketFactory(
+        (socket, open, carrier) => {
+          carriers.push(carrier);
+          queueMicrotask(() =>
+            socket.onmessage?.({
+              type: "text",
+              data: JSON.stringify({
+                kind: "openAck",
+                manifest: open.manifest,
+                capabilities,
+                hostCredentialState: null,
+              }),
+            }),
+          );
+        },
+        (_socket, message) => {
+          if (message.type === MuxFrameType.SUBSCRIBE) {
+            subscriptions.push(message.streamId);
+            if (subscriptions.length === 2) subscribed.resolve();
+          }
+        },
+        () => undefined,
+      ),
+      async (manifest, identity) => ({
+        frame: {
+          kind: "open",
+          token: "local-host-token",
+          manifest,
+          clientIdentity: identity,
+        },
+        mayWrite: () => true,
+        mayContinue: () => true,
+        mayWriteCredential: () => true,
+        onWritten: () => undefined,
+        onAcknowledged: () => undefined,
+        onEnded: () => undefined,
+        recoverFatal: () => "none",
+      }),
+    );
+    const consumer = new RemoteStreamClient(session);
+    const statuses: string[] = [];
+    const recoveries: string[] = [];
+    const streams = [1, 2].map((cursor) => {
+      const stream = consumer.subscribe("cursor.subscribe", { cursor });
+      stream.onStatusChange((status) => statuses.push(status));
+      return stream;
+    });
+    onTestFinished(() => {
+      for (const stream of streams) stream.close();
+      session.close();
+    });
+
+    session.start();
+    await subscribed.promise;
+    consumer.subscribeAvailabilityRecovered((kind) => recoveries.push(kind));
+    // The wall clock moves on by two minutes and no timer fires.
+    vi.setSystemTime(Date.now() + 120_000);
+    if (seenFirstBy === "the wake signal") session.wake("resume", null);
+    // Past the keepalive's next turn and past the wake probe's deadline.
+    await vi.advanceTimersByTimeAsync(RELAY_WAKE_PROBE_TIMEOUT_MS + 1_000);
+    expect(session.isReady()).toBe(true);
+    return { carriers, subscriptions, statuses, recoveries };
+  }
+
+  it.each<SleepSeenFirstBy>(["the keepalive", "the wake signal"])(
+    "keeps the one connection and its subscriptions through a sleep of the computer, seen first by %s, and has the app read again once",
+    async (seenFirstBy) => {
+      const slept = await sleepThrough(seenFirstBy, [
+        STREAM_CAPABILITY_MUX_V1,
+        STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
+      ]);
+
+      expect(slept.carriers).toEqual([0]);
+      expect(slept.subscriptions).toHaveLength(2);
+      expect(slept.statuses).not.toContain("reconnecting");
+      expect(slept.statuses).not.toContain("closed");
+      expect(slept.recoveries).toEqual(["reconnect"]);
+    },
+  );
+
+  it.each<SleepSeenFirstBy>(["the keepalive", "the wake signal"])(
+    "connects again through a sleep of the computer, seen first by %s, to a host that reads nothing again by itself",
+    async (seenFirstBy) => {
+      const slept = await sleepThrough(seenFirstBy, [STREAM_CAPABILITY_MUX_V1]);
+
+      expect(slept.carriers).toEqual([0, 1]);
+      expect(slept.subscriptions).toHaveLength(4);
+      expect(slept.recoveries).toEqual(["reconnect"]);
+    },
+  );
+
+  it("a local socket with surviveSleeps (readsAgainAfterSleep on) is not cut right after a wake when an outbound edit is sent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const carriers: number[] = [];
+    const subscriptions: number[] = [];
+    const subscribed = Promise.withResolvers<void>();
+    const editRegistry = defineVersionedStreamRpcRegistry({
+      "artifact.subscribe": {
+        1: {
+          latestMinor: 0,
+          versions: {
+            0: {
+              contract: defineStreamRpcContract({
+                method: "artifact.subscribe",
+                schemaVersion: { major: 1, minor: 0 },
+                openRequestSchema: z.object({ artifactId: z.string() }),
+                serverFrameSchema: z.object({
+                  kind: z.string(),
+                  hasBinaryPayload: z.boolean(),
+                }),
+                clientFrameSchema: z.object({
+                  kind: z.string(),
+                  hasBinaryPayload: z.boolean(),
+                }),
+              }),
+            },
+          },
+        },
+      },
+    });
+    const fixture = createAdmissionFixture();
+    const relay = new FakeRelayHost();
+    const lease = new MutableBearerLease("token", "user-1");
+    const factory = createAdmissionSocketFactory(
+      (socket, open, carrier) => {
+        carriers.push(carrier);
+        queueMicrotask(() =>
+          socket.onmessage?.({
+            type: "text",
+            data: JSON.stringify({
+              kind: "openAck",
+              manifest: open.manifest,
+              capabilities: [
+                STREAM_CAPABILITY_MUX_V1,
+                STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
+              ],
+              hostCredentialState: null,
+            }),
+          }),
+        );
+      },
+      (_socket, message) => {
+        if (message.type === MuxFrameType.SUBSCRIBE) {
+          subscriptions.push(message.streamId);
+          subscribed.resolve();
+        }
+      },
+      () => undefined,
+    );
+    const session = createProtocolLocalSession({
+      ...buildSessionOptions(relay, lease, null),
+      localUrl: () => fixture.state.endpointUrl,
+      auth: fixture.admission.auth,
+      evidence: null,
+      rpcRegistry: silenceProbeRegistry(),
+      streamRegistry: editRegistry,
+      livenessProbe: HOST_STATUS_LIVENESS_PROBE,
+      webSocketFactory: factory,
+      prepareOpen: async (manifest, identity) => ({
+        frame: {
+          kind: "open",
+          token: "local-host-token",
+          manifest,
+          clientIdentity: identity,
+        },
+        mayWrite: () => true,
+        mayContinue: () => true,
+        mayWriteCredential: () => true,
+        onWritten: () => undefined,
+        onAcknowledged: () => undefined,
+        onEnded: () => undefined,
+        recoverFatal: () => "none",
+      }),
+      onLegacyRequired: () => undefined,
+      onHostCredentialState: (state) =>
+        fixture.admission.noteCredentialState(state),
+    });
+    const stream = session.subscribe("artifact.subscribe", {
+      artifactId: "a-1",
+    });
+    onTestFinished(() => {
+      stream.close();
+      session.close();
+    });
+
+    session.start();
+    await subscribed.promise;
+    await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+    // Two minutes of sleep, then wake with readsAgainAfterSleep active.
+    vi.setSystemTime(Date.now() + 120_000);
+    session.wake("resume", null);
+    await vi.advanceTimersByTimeAsync(RELAY_WAKE_PROBE_TIMEOUT_MS + 1_000);
+    expect(session.isReady()).toBe(true);
+    expect(carriers).toEqual([0]);
+
+    // Send an outbound edit immediately after wake: must NOT cut right after wake.
+    stream.sendClientFrame(
+      { kind: "applyUpdate", hasBinaryPayload: false },
+      null,
+    );
+    await vi.advanceTimersByTimeAsync(
+      SESSION_LIVENESS_PROBE_TIMEOUT_MS + 1_000,
+    );
+    expect(session.isReady()).toBe(true);
+    expect(carriers).toEqual([0]);
+  });
+
+  /** An open stream on a local connection whose socket can refuse a message. */
+  async function openLocalStream() {
+    const order: string[] = [];
+    const connection = {
+      mayContinue: true,
+      refusesMessages: false,
+      refusesQuestions: false,
+    };
+    const message = Promise.withResolvers<void>();
+    const factory = createAdmissionSocketFactory(
+      (socket, open) =>
+        queueMicrotask(() =>
+          socket.onmessage?.({
+            type: "text",
+            data: JSON.stringify({
+              kind: "openAck",
+              manifest: open.manifest,
+              capabilities: [STREAM_CAPABILITY_MUX_V1],
+              hostCredentialState: null,
+            }),
+          }),
+        ),
+      (socket, received) => {
+        if (received.type === MuxFrameType.SUBSCRIBE) {
+          if (connection.refusesQuestions) throw new Error("socket is closing");
+          order.push(`question ${JSON.stringify(received.json)}`);
+          const snapshot = encodeMuxFrame({
+            type: MuxFrameType.STREAM_FRAME,
+            streamId: received.streamId,
+            seq: 0,
+            qos: QosClass.INTERACTIVE,
+            chunked: false,
+            chunkFirst: false,
+            chunkLast: false,
+            compressed: false,
+            json: null,
+            binary: encodeMuxMessageBody(
+              { kind: "snapshot", hasBinaryPayload: false },
+              null,
+            ),
+          });
+          queueMicrotask(() =>
+            socket.onmessage?.({ type: "binary", data: snapshot }),
+          );
+        }
+        if (received.type === MuxFrameType.STREAM_FRAME) {
+          if (connection.refusesMessages) throw new Error("socket is closing");
+          order.push("message");
+          message.resolve();
+        }
+      },
+      () => undefined,
+    );
+    const session = createAdmissionSession(
+      createAdmissionFixture(),
+      new FakeRelayHost(),
+      new MutableBearerLease("token", "user-1"),
+      factory,
+      async (manifest, identity) => ({
+        frame: {
+          kind: "open",
+          token: "local-host-token",
+          manifest,
+          clientIdentity: identity,
+        },
+        mayWrite: () => true,
+        mayContinue: () => connection.mayContinue,
+        mayWriteCredential: () => true,
+        onWritten: () => undefined,
+        onAcknowledged: () => undefined,
+        onEnded: () => undefined,
+        recoverFatal: () => "none",
+      }),
+    );
+    const client = new RemoteStreamClient(session);
+    const stream = client.subscribe("cursor.subscribe", { cursor: null });
+    const opened = Promise.withResolvers<void>();
+    const lost = Promise.withResolvers<void>();
+    stream.onServerFrame(() => undefined);
+    stream.onStatusChange((status) => {
+      if (status === "open") opened.resolve();
+      if (status !== "reconnecting") return;
+      order.push("connection lost");
+      lost.resolve();
+    });
+    onTestFinished(() => {
+      stream.close();
+      session.close();
+    });
+    session.start();
+    await opened.promise;
+    order.length = 0;
+    return {
+      order,
+      connection,
+      ask: (cursor: number) => client.subscribe("cursor.subscribe", { cursor }),
+      send: () =>
+        stream.sendClientFrame({ kind: "noop", hasBinaryPayload: false }, null),
+      message: message.promise,
+      lost: lost.promise,
+    };
+  }
+
+  it("writes a stream's message before work its sender had already queued", async () => {
+    const local = await openLocalStream();
+
+    queueMicrotask(() => local.order.push("queued work"));
+    local.send();
+    local.order.push("sender returned");
+    await local.message;
+    await Promise.resolve();
+
+    expect(local.order).toEqual(["message", "sender returned", "queued work"]);
+  });
+
+  it("asks all that one call asks before work it had already queued, in that order", async () => {
+    const local = await openLocalStream();
+
+    queueMicrotask(() => local.order.push("queued work"));
+    local.ask(1);
+    local.send();
+    local.ask(2);
+    local.order.push("sender returned");
+    await Promise.resolve();
+
+    expect(local.order).toEqual([
+      expect.stringContaining('"cursor":1'),
+      "message",
+      expect.stringContaining('"cursor":2'),
+      "sender returned",
+      "queued work",
+    ]);
+  });
+
+  it.each([
+    {
+      name: "the socket refuses the message",
+      stop: { mayContinue: true, refusesMessages: true },
+      send: "message",
+    },
+    {
+      name: "the socket refuses the question that opens another stream",
+      stop: { mayContinue: true, refusesQuestions: true },
+      send: "question",
+    },
+    {
+      name: "the connection may no longer write",
+      stop: { mayContinue: false, refusesMessages: false },
+      send: "message",
+    },
+  ])(
+    "loses the connection once, and only after the sender returned, when $name",
+    async ({ stop, send }) => {
+      const local = await openLocalStream();
+
+      Object.assign(local.connection, stop);
+      if (send === "message") local.send();
+      else local.ask(1);
+      local.order.push("sender returned");
+      await local.lost;
+      await Promise.resolve();
+
+      expect(local.order).toEqual(["sender returned", "connection lost"]);
+    },
+  );
 });
 
 describe("RemoteSession unary idempotency negotiation", () => {
@@ -13840,6 +14240,451 @@ describe("RemoteSession probed silence verdict (D4)", () => {
     },
     SILENCE_PIN_BUDGET_MS,
   );
+
+  describe("outbound STREAM_FRAME silence probe (item 3)", () => {
+    const editStreamRegistry = defineVersionedStreamRpcRegistry({
+      "artifact.subscribe": {
+        1: {
+          latestMinor: 0,
+          versions: {
+            0: {
+              contract: defineStreamRpcContract({
+                method: "artifact.subscribe",
+                schemaVersion: { major: 1, minor: 0 },
+                openRequestSchema: z.object({ artifactId: z.string() }),
+                serverFrameSchema: z.object({
+                  kind: z.string(),
+                  hasBinaryPayload: z.boolean(),
+                }),
+                clientFrameSchema: z.object({
+                  kind: z.string(),
+                  hasBinaryPayload: z.boolean(),
+                }),
+              }),
+            },
+          },
+        },
+      },
+      "canvas.subscribe": {
+        1: {
+          latestMinor: 0,
+          versions: {
+            0: {
+              contract: defineStreamRpcContract({
+                method: "canvas.subscribe",
+                schemaVersion: { major: 1, minor: 0 },
+                openRequestSchema: z.object({ artifactId: z.string() }),
+                serverFrameSchema: z.object({
+                  kind: z.string(),
+                  hasBinaryPayload: z.boolean(),
+                }),
+                clientFrameSchema: z.object({
+                  kind: z.string(),
+                  hasBinaryPayload: z.boolean(),
+                }),
+              }),
+            },
+          },
+        },
+      },
+    });
+
+    it(
+      "arms 20 s silence -> 5 s liveness probe -> session-silent rebuild when an answer-owed outbound edit goes unanswered",
+      async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const relay = new FakeRelayHost();
+        applySilenceFloor(relay, SILENCE_FLOOR_METHODS);
+        relay.streamManifest = buildStreamManifest(
+          editStreamRegistry,
+          SERVES_EVERY_INSTALLED_MAJOR,
+        );
+        relay.silentAfterReady = true;
+        const lease = new MutableBearerLease("valid-token", "user-1");
+        const recorder = new RecordingEvidence();
+        const session = new RemoteSession({
+          ...buildSessionOptions(relay, lease, null),
+          rpcRegistry: silenceProbeRegistry(),
+          streamRegistry: editStreamRegistry,
+          livenessProbe: HOST_STATUS_LIVENESS_PROBE,
+          evidence: recorder,
+        });
+        const stream = session.subscribe("artifact.subscribe", {
+          artifactId: "doc-1",
+        });
+        let initialDelivered = false;
+        stream.onServerFrame(() => {
+          initialDelivered = true;
+        });
+        try {
+          await vi.waitFor(
+            () => expect(relay.subscribeStreamIds).toHaveLength(1),
+            WAIT,
+          );
+          await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+          // Deliver initial snapshot so firstFrameDeadline is cleared.
+          await relay.sendStreamFrame(
+            relay.subscribeStreamIds[0]!,
+            { kind: "doc", hasBinaryPayload: false },
+            null,
+            QosClass.INTERACTIVE,
+          );
+          await vi.waitFor(() => expect(initialDelivered).toBe(true), WAIT);
+
+          // Simulate silent drop (power cut / sleeping remote): no inbound frames at all.
+          relay.silentAfterReady = false;
+          stream.sendClientFrame(
+            { kind: "applyUpdate", hasBinaryPayload: false },
+            null,
+          );
+
+          await vi.advanceTimersByTimeAsync(SESSION_SILENCE_TIMEOUT_MS - 1);
+          expect(hostStatusRequests(relay)).toHaveLength(0);
+
+          await vi.advanceTimersByTimeAsync(1);
+          await vi.waitFor(
+            () => expect(hostStatusRequests(relay)).toHaveLength(1),
+            WAIT,
+          );
+
+          // Probe stays unanswered through the 5 s verdict budget -> session-silent drop.
+          await vi.advanceTimersByTimeAsync(SESSION_LIVENESS_PROBE_TIMEOUT_MS);
+          await vi.waitFor(
+            () =>
+              expect(
+                recorder.callsNamed("reportDialIndeterminate").length,
+              ).toBeGreaterThanOrEqual(1),
+            WAIT,
+          );
+          relay.silentAfterReady = false;
+          await vi.waitFor(
+            () =>
+              expect(
+                recorder.callsNamed("sessionEstablished").length,
+              ).toBeGreaterThanOrEqual(2),
+            WAIT,
+          );
+          expect(relay.errors).toEqual([]);
+        } finally {
+          stream.close();
+          session.close();
+          vi.useRealTimers();
+        }
+      },
+      SILENCE_PIN_BUDGET_MS,
+    );
+
+    it(
+      "does NOT arm the silence check for fire-and-forget frames that owe no answer (awareness / presence.cursor)",
+      async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const relay = new FakeRelayHost();
+        applySilenceFloor(relay, SILENCE_FLOOR_METHODS);
+        relay.streamManifest = buildStreamManifest(
+          editStreamRegistry,
+          SERVES_EVERY_INSTALLED_MAJOR,
+        );
+        relay.silentAfterReady = true;
+        const lease = new MutableBearerLease("valid-token", "user-1");
+        const recorder = new RecordingEvidence();
+        const session = new RemoteSession({
+          ...buildSessionOptions(relay, lease, null),
+          rpcRegistry: silenceProbeRegistry(),
+          streamRegistry: editStreamRegistry,
+          livenessProbe: HOST_STATUS_LIVENESS_PROBE,
+          evidence: recorder,
+        });
+        const artifact = session.subscribe("artifact.subscribe", {
+          artifactId: "doc-1",
+        });
+        const canvas = session.subscribe("canvas.subscribe", {
+          artifactId: "canvas-1",
+        });
+        let artifactDelivered = false;
+        let canvasDelivered = false;
+        artifact.onServerFrame(() => {
+          artifactDelivered = true;
+        });
+        canvas.onServerFrame(() => {
+          canvasDelivered = true;
+        });
+        try {
+          await vi.waitFor(
+            () => expect(relay.subscribeStreamIds).toHaveLength(2),
+            WAIT,
+          );
+          await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+          await relay.sendStreamFrame(
+            relay.subscribeStreamIds[0]!,
+            { kind: "doc", hasBinaryPayload: false },
+            null,
+            QosClass.INTERACTIVE,
+          );
+          await relay.sendStreamFrame(
+            relay.subscribeStreamIds[1]!,
+            { kind: "snapshot", hasBinaryPayload: false },
+            null,
+            QosClass.INTERACTIVE,
+          );
+          await vi.waitFor(() => {
+            expect(artifactDelivered).toBe(true);
+            expect(canvasDelivered).toBe(true);
+          }, WAIT);
+
+          relay.silentAfterReady = false;
+          artifact.sendClientFrame(
+            { kind: "awareness", hasBinaryPayload: false },
+            null,
+          );
+          canvas.sendClientFrame(
+            { kind: "presence.cursor", hasBinaryPayload: false },
+            null,
+          );
+
+          await vi.advanceTimersByTimeAsync(
+            SESSION_SILENCE_TIMEOUT_MS +
+              SESSION_LIVENESS_PROBE_TIMEOUT_MS +
+              5_000,
+          );
+          expect(hostStatusRequests(relay)).toHaveLength(0);
+          expect(session.isReady()).toBe(true);
+          expect(recorder.callsNamed("sessionEstablished")).toHaveLength(1);
+          expect(relay.errors).toEqual([]);
+        } finally {
+          artifact.close();
+          canvas.close();
+          session.close();
+          vi.useRealTimers();
+        }
+      },
+      SILENCE_PIN_BUDGET_MS,
+    );
+
+    it(
+      "never declares a slow but living computer gone when the liveness probe succeeds",
+      async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const relay = new FakeRelayHost();
+        applySilenceFloor(relay, SILENCE_FLOOR_METHODS);
+        relay.streamManifest = buildStreamManifest(
+          editStreamRegistry,
+          SERVES_EVERY_INSTALLED_MAJOR,
+        );
+        const lease = new MutableBearerLease("valid-token", "user-1");
+        const recorder = new RecordingEvidence();
+        const session = new RemoteSession({
+          ...buildSessionOptions(relay, lease, null),
+          rpcRegistry: silenceProbeRegistry(),
+          streamRegistry: editStreamRegistry,
+          livenessProbe: HOST_STATUS_LIVENESS_PROBE,
+          evidence: recorder,
+        });
+        const stream = session.subscribe("artifact.subscribe", {
+          artifactId: "doc-slow",
+        });
+        let initialDelivered = false;
+        stream.onServerFrame(() => {
+          initialDelivered = true;
+        });
+        try {
+          await vi.waitFor(
+            () => expect(relay.subscribeStreamIds).toHaveLength(1),
+            WAIT,
+          );
+          await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+          await relay.sendStreamFrame(
+            relay.subscribeStreamIds[0]!,
+            { kind: "doc", hasBinaryPayload: false },
+            null,
+            QosClass.INTERACTIVE,
+          );
+          await vi.waitFor(() => expect(initialDelivered).toBe(true), WAIT);
+
+          // Host is slow to answer the edit, but alive and answers host.status probe.
+          stream.sendClientFrame(
+            { kind: "applyUpdate", hasBinaryPayload: false },
+            null,
+          );
+
+          await vi.advanceTimersByTimeAsync(SESSION_SILENCE_TIMEOUT_MS);
+          await vi.waitFor(
+            () => expect(hostStatusRequests(relay)).toHaveLength(1),
+            WAIT,
+          );
+          await vi.waitFor(
+            () =>
+              expect(
+                relay.unaryResponses.some((r) => r.method === "host.status"),
+              ).toBe(true),
+            WAIT,
+          );
+
+          await vi.advanceTimersByTimeAsync(
+            SESSION_LIVENESS_PROBE_TIMEOUT_MS + 5_000,
+          );
+          expect(session.isReady()).toBe(true);
+          expect(recorder.callsNamed("sessionEstablished")).toHaveLength(1);
+          expect(relay.errors).toEqual([]);
+        } finally {
+          stream.close();
+          session.close();
+          vi.useRealTimers();
+        }
+      },
+      SILENCE_PIN_BUDGET_MS,
+    );
+
+    it(
+      "cancels the outbound silence deadline when the host replies on that stream",
+      async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const relay = new FakeRelayHost();
+        applySilenceFloor(relay, SILENCE_FLOOR_METHODS);
+        relay.streamManifest = buildStreamManifest(
+          editStreamRegistry,
+          SERVES_EVERY_INSTALLED_MAJOR,
+        );
+        relay.silentAfterReady = true;
+        const lease = new MutableBearerLease("valid-token", "user-1");
+        const recorder = new RecordingEvidence();
+        const session = new RemoteSession({
+          ...buildSessionOptions(relay, lease, null),
+          rpcRegistry: silenceProbeRegistry(),
+          streamRegistry: editStreamRegistry,
+          livenessProbe: HOST_STATUS_LIVENESS_PROBE,
+          evidence: recorder,
+        });
+        const stream = session.subscribe("artifact.subscribe", {
+          artifactId: "doc-replied",
+        });
+        let frames = 0;
+        stream.onServerFrame(() => {
+          frames += 1;
+        });
+        try {
+          await vi.waitFor(
+            () => expect(relay.subscribeStreamIds).toHaveLength(1),
+            WAIT,
+          );
+          await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+          await relay.sendStreamFrame(
+            relay.subscribeStreamIds[0]!,
+            { kind: "doc", hasBinaryPayload: false },
+            null,
+            QosClass.INTERACTIVE,
+          );
+          await vi.waitFor(() => expect(frames).toBe(1), WAIT);
+
+          stream.sendClientFrame(
+            { kind: "applyUpdate", hasBinaryPayload: false },
+            null,
+          );
+          await vi.advanceTimersByTimeAsync(1_000);
+          await relay.sendStreamFrame(
+            relay.subscribeStreamIds[0]!,
+            { kind: "doc", hasBinaryPayload: false },
+            null,
+            QosClass.INTERACTIVE,
+          );
+          await vi.waitFor(() => expect(frames).toBe(2), WAIT);
+
+          // Now the stream goes quiet with nothing unanswered: no probe fires.
+          relay.silentAfterReady = false;
+          await vi.advanceTimersByTimeAsync(
+            SESSION_SILENCE_TIMEOUT_MS +
+              SESSION_LIVENESS_PROBE_TIMEOUT_MS +
+              5_000,
+          );
+          expect(hostStatusRequests(relay)).toHaveLength(0);
+          expect(session.isReady()).toBe(true);
+          expect(relay.errors).toEqual([]);
+        } finally {
+          stream.close();
+          session.close();
+          vi.useRealTimers();
+        }
+      },
+      SILENCE_PIN_BUDGET_MS,
+    );
+
+    it(
+      "arms the silence probe on canvas.subscribe answer-owed edits (moveBoards) when the host goes silently quiet",
+      async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const relay = new FakeRelayHost();
+        applySilenceFloor(relay, SILENCE_FLOOR_METHODS);
+        relay.streamManifest = buildStreamManifest(
+          editStreamRegistry,
+          SERVES_EVERY_INSTALLED_MAJOR,
+        );
+        relay.silentAfterReady = true;
+        const lease = new MutableBearerLease("valid-token", "user-1");
+        const recorder = new RecordingEvidence();
+        const session = new RemoteSession({
+          ...buildSessionOptions(relay, lease, null),
+          rpcRegistry: silenceProbeRegistry(),
+          streamRegistry: editStreamRegistry,
+          livenessProbe: HOST_STATUS_LIVENESS_PROBE,
+          evidence: recorder,
+        });
+        const stream = session.subscribe("canvas.subscribe", {
+          artifactId: "canvas-silent",
+        });
+        let initialDelivered = false;
+        stream.onServerFrame(() => {
+          initialDelivered = true;
+        });
+        try {
+          await vi.waitFor(
+            () => expect(relay.subscribeStreamIds).toHaveLength(1),
+            WAIT,
+          );
+          await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+          await relay.sendStreamFrame(
+            relay.subscribeStreamIds[0]!,
+            { kind: "snapshot", hasBinaryPayload: false },
+            null,
+            QosClass.INTERACTIVE,
+          );
+          await vi.waitFor(() => expect(initialDelivered).toBe(true), WAIT);
+
+          relay.silentAfterReady = false;
+          stream.sendClientFrame(
+            { kind: "moveBoards", hasBinaryPayload: false },
+            null,
+          );
+
+          await vi.advanceTimersByTimeAsync(SESSION_SILENCE_TIMEOUT_MS);
+          await vi.waitFor(
+            () => expect(hostStatusRequests(relay)).toHaveLength(1),
+            WAIT,
+          );
+          await vi.advanceTimersByTimeAsync(SESSION_LIVENESS_PROBE_TIMEOUT_MS);
+          await vi.waitFor(
+            () =>
+              expect(
+                recorder.callsNamed("reportDialIndeterminate").length,
+              ).toBeGreaterThanOrEqual(1),
+            WAIT,
+          );
+          relay.silentAfterReady = false;
+          await vi.waitFor(
+            () =>
+              expect(
+                recorder.callsNamed("sessionEstablished").length,
+              ).toBeGreaterThanOrEqual(2),
+            WAIT,
+          );
+          expect(relay.errors).toEqual([]);
+        } finally {
+          stream.close();
+          session.close();
+          vi.useRealTimers();
+        }
+      },
+      SILENCE_PIN_BUDGET_MS,
+    );
+  });
 
   it(
     "a probe answered with an error envelope does not rebuild, and a later candidate probes again",

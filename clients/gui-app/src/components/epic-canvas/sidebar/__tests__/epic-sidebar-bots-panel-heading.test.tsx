@@ -95,12 +95,21 @@ vi.mock(
     return {
       ...actual,
       useTeammateTaskBots: () =>
-        teammateTaskBots(teammateRows.value, { artifactIds: [] }, new Set()),
+        teammateTaskBots(teammateRows.value, new Set()),
     };
   },
 );
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
+}));
+
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
 }));
 
 const EPIC_ID = "bots-heading-epic";
@@ -267,6 +276,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   cleanup();
   coolAllEpics();
   queryClient.clear();
@@ -372,6 +382,14 @@ describe("the task column's Bots panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add a bot" }));
 
     expect(startNewBot).toHaveBeenCalledExactlyOnceWith(EPIC_ID);
+  });
+
+  it("offers no add button in the assistant task", () => {
+    assistant.task = true;
+    const section = renderColumnPanel("bots");
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots1");
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
   });
 
   it("draws no count until the task's records have loaded, even for a teammate's bot already listed", () => {
@@ -688,6 +706,15 @@ describe("the phone drawer's lists", () => {
     expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
       1,
     );
+  });
+
+  it("has no add button in the assistant task", () => {
+    assistant.task = true;
+    taskPanelLayout.setViewport(240);
+    render(<Lists closeDrawer={() => undefined} />, { wrapper: Providers });
+
+    expect(screen.getByText("Release helper")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
   });
 
   it("closes the phone drawer after Add, whatever bots the virtualized list already holds", () => {

@@ -37,6 +37,7 @@ const BOT: TaskChatRow = {
   id: address.chatId,
   title: "Bot",
   parentId: null,
+  parentKind: "none",
   threadOf: null,
   chatKind: "bot",
   appearance: undefined,
@@ -72,6 +73,7 @@ async function mountQueueActions(renderer: Renderer) {
       persistChatRunSettings: () => undefined,
       onEditedRowLeftQueue: () => undefined,
       personWriteRefusal: () => null,
+      sendWaitsRefusal: () => null,
     }),
   );
   onTestFinished(unmount);

@@ -10,38 +10,29 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
 import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
-import { HOST_NOT_SERVICE_RUN_CODE } from "@traycer-clients/shared/platform/host-service-notices";
-import { settledEnsureFailure } from "@/lib/host/host-ensure-failure";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
 import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
 import { useRunnerHost } from "@/providers/use-runner-host";
-import {
-  readLocalHostSnapshot,
-  useLocalHostSnapshot,
-} from "@/components/settings/panels/host-settings-panel-hooks";
+import { useLocalHostSnapshot } from "@/components/settings/panels/host-settings-panel-hooks";
 import { deriveStatus } from "@/components/settings/panels/host-settings-panel-model";
 import { useHostBinding } from "@/lib/host";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
-  buildHostScopeOptions,
-  type HostScopeOption,
-} from "@/components/settings/host-scope/host-scope-model";
+  localHostLaneFacts,
+  readHostOptions,
+} from "@/components/settings/host-scope/read-host-options";
 import { sharedHostScopeOptions } from "@/components/settings/host-scope/shared-host-scope-options";
 import {
   hostListReadiness,
   sandboxSummariesPending,
   sandboxSummariesUnread,
 } from "@/components/settings/host-scope/host-scope-status";
-import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
 import { useSandboxRows } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { hasReadyRemoteSession } from "@traycer-clients/shared/host-transport/remote/index";
 
 const NO_DIRECTORY: readonly HostDirectoryEntry[] = [];
 const NO_REGISTRY: readonly HostListItem[] = [];
@@ -134,41 +125,8 @@ function skipInstalledRecord(): Promise<HostInstalledRecord | null> {
 }
 
 /**
- * Whether a mutation lane's KIND brings the local host UP - the sense M5's
- * row means by "setting up or starting". `deregister`, `uninstallHost` and
- * `removeTraycer` are TEARDOWN lanes: they are just as busy, but crediting
- * them with "setting up" tells the person watching the row the opposite of
- * what is happening to their machine.
- *
- * Exhaustive over `MutationKind` (not an exclude-list) so a new lane kind
- * fails to compile here naming its missing arm, rather than silently
- * defaulting to one reading or the other.
- */
-function mutationBringsHostUp(kind: MutationKind): boolean {
-  switch (kind) {
-    case "ensure":
-    case "apply":
-    case "activate":
-    case "install":
-    case "register":
-    case "respawn":
-    case "recoverIfDown":
-    case "freePortAndRestart":
-      return true;
-    // `refreshService` rewrites the service definition only; the host is
-    // neither brought up nor taken down.
-    case "refreshService":
-    case "deregister":
-    case "uninstallHost":
-    case "removeTraycer":
-    case "stopHost":
-      return false;
-  }
-}
-
-/**
  * Whether a mutation lane's KIND takes the local host DOWN. Exhaustive for the
- * same reason as {@link mutationBringsHostUp}: `refreshService` does neither.
+ * same reason as `mutationBringsHostUp`: `refreshService` does neither.
  */
 function mutationTakesHostDown(kind: MutationKind): boolean {
   switch (kind) {
@@ -297,17 +255,8 @@ export function useHostOptions(): HostOptions {
   // teardown ones, and going through it here would lose the KIND this row
   // needs to tell "being installed or started" apart from "being removed".
   const controllerStatus = useRunnerHostControllerStatusQuery().data;
-  const provisioningLaneKind = controllerStatus?.mutation?.kind ?? null;
-  const localHostSettingUp =
-    provisioningLaneKind !== null && mutationBringsHostUp(provisioningLaneKind);
-  // The row's second line once an ensure has been refused over a host a
-  // person started in a terminal that does not answer: main's own words, read
-  // where "setting up" is, and gone once that host answers (main clears it).
-  const settledFailure = settledEnsureFailure(controllerStatus, false);
-  const localHostTerminalRunNote =
-    settledFailure?.code === HOST_NOT_SERVICE_RUN_CODE
-      ? settledFailure.message
-      : null;
+  const { localHostSettingUp, localHostTerminalRunNote } =
+    localHostLaneFacts(controllerStatus);
 
   // The authority's own verdicts, and the flag that says whether it has
   // reached any. These are what make every row below say the same thing the
@@ -392,49 +341,8 @@ export function useHostOptions(): HostOptions {
 
   return {
     hosts,
-    readHosts: () => {
-      if (binding === null) return [];
-      const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
-      const { attached, effectiveHostId, leases } =
-        useSelectionAuthorityStore.getState();
-      const directory = binding.directory.snapshot();
-      const registry = queryClient.getQueryData<typeof registryQuery.data>(
-        authQueryKeys.registeredHosts(binding.auth, userId),
-      );
-      const listKey = sandboxQueryKeys.list(binding.auth, userId);
-      const sandboxes = queryClient.getQueryData<SandboxListResponse | null>(
-        listKey,
-      );
-      const listState = queryClient.getQueryState(listKey);
-      const installed =
-        management === null
-          ? undefined
-          : queryClient.getQueryData<HostInstalledRecord | null>(
-              runnerQueryKeys.hostInstalledRecord(management),
-            );
-      return buildHostScopeOptions({
-        directory,
-        registry: registry?.hosts ?? [],
-        localHostId:
-          directory.find((entry) => entry.kind === "local")?.hostId ??
-          binding.directory.getLocalEntry()?.hostId ??
-          null,
-        activeHostId: effectiveHostId,
-        localService: deriveStatus(
-          readLocalHostSnapshot(runnerHost),
-          installed,
-        ),
-        localPlatform,
-        hasLiveSession: hasReadyRemoteSession,
-        leases,
-        authorityAttached: attached,
-        localHostSettingUp,
-        localHostTerminalRunNote,
-        sandboxes: sandboxes?.sandboxes ?? null,
-        sandboxListFailed: listState?.status === "error",
-        nowMs,
-      });
-    },
+    readHosts: () =>
+      readHostOptions({ binding, queryClient, runnerHost, nowMs }),
     isLoading:
       directoryQuery.isLoading || registryQuery.isLoading || sandboxesPending,
     directoryResolved: directory !== undefined || directoryQuery.isError,
@@ -450,7 +358,7 @@ export function useHostOptions(): HostOptions {
     localHost: localHostReading(
       localService,
       localHostSettingUp,
-      provisioningLaneKind,
+      controllerStatus?.mutation?.kind ?? null,
     ),
   };
 }

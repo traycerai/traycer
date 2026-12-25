@@ -17,6 +17,7 @@ import {
   target,
 } from "@/lib/persist/__tests__/mirrored-draft-delivery-test-support";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
   const { requireTeamHostClient } =
@@ -49,6 +50,7 @@ async function tileHoldingMessage() {
         hostId: mockLocalHostEntry.hostId,
         served: true,
         held: true,
+        hostRefuses: false,
       }),
     { wrapper: Wrapper },
   );
@@ -58,6 +60,7 @@ async function tileHoldingMessage() {
       result.current.park(
         {
           content,
+          files: NO_FILES,
           contentText: PUT_IN,
           attachments: [],
           settings: PICKED_SETTINGS,

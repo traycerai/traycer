@@ -222,7 +222,14 @@ vi.mock("@/hooks/epic/use-task-hosts-view", () => ({
 }));
 
 function LiveChatStatus(): ReactNode {
-  const live = useLiveChatSandboxState("epic", "chat", HOST, true);
+  const live = useLiveChatSandboxState({
+    epicId: "epic",
+    chatId: "chat",
+    hostId: HOST,
+    ownerReachable: true,
+    hostCopy: "none",
+    arrival: null,
+  });
   return <ChatLine state={live.state} reachable={live.reachable} />;
 }
 function ExistingChatStatus(): ReactNode {
@@ -237,10 +244,11 @@ function ChatLine(props: {
     reachable: props.reachable,
     ownedByViewer: true,
     environmentOwned: false,
+    startAsked: false,
   });
   return (
     <section aria-label="Chat status">
-      <ChatSandboxFooter line={view.line} />
+      <ChatSandboxFooter line={view.line} typingStarts />
       {view.line?.place === "slot" ? <p>{view.line.text}</p> : null}
       <output data-testid="chat-composer-mode">{view.composer.kind}</output>
     </section>
@@ -758,7 +766,12 @@ describe("a destroy the server answers with its row", () => {
           await actions().batch({
             startedBy: VIEWER,
             targets: [
-              { sandboxId: row.id, hostId: row.hostId, name: row.displayName },
+              {
+                sandboxId: row.id,
+                hostId: row.hostId,
+                name: row.displayName,
+                guard: "idle",
+              },
             ],
           });
       }, Promise.resolve());
@@ -863,7 +876,12 @@ describe("a destroy the server answers with its row", () => {
           await actions().batch({
             startedBy: VIEWER,
             targets: [
-              { sandboxId: row.id, hostId: row.hostId, name: row.displayName },
+              {
+                sandboxId: row.id,
+                hostId: row.hostId,
+                name: row.displayName,
+                guard: "idle",
+              },
             ],
           });
       }, Promise.resolve());
