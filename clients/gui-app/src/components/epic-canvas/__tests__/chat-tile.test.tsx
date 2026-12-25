@@ -25776,6 +25776,39 @@ describe("<ChatTile />", () => {
         },
       );
 
+      it("has no box over the sleeping sandbox for a team member on an agent's chat", async () => {
+        const chat = await mountTeamSandboxTile(
+          teamRow("suspended"),
+          { ...CHAT_ARTIFACT, ownerUserId: "env_team" },
+          null,
+          "somebody-else",
+        );
+        act(() => {
+          // Sends an earlier case's sign-in left for this window come back
+          // with the tile; only what this one holds counts.
+          usePendingSandboxSendStore.setState({ sends: {} });
+          useComposerDraftStore
+            .getState()
+            .replaceDraft(CHAT_ADDRESS, PENDING_DRAFT_CONTENT, null);
+        });
+        const frame = chat.cloudFrame();
+        await chat.emit(POOL_HOST_ID, {
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            chatRole: { kind: "agent" },
+            accessVerdict: { kind: "refused", code: "not-owner" },
+          },
+        });
+
+        expect(screen.getByText("Cloud copy")).toBeTruthy();
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        expect(useStagedSandboxStore.getState().bySurface).toEqual({});
+        expect(chatDraftPlainText()).toBe("pending message");
+      });
+
       it("gives the box over the sleeping sandbox when the list of teams answers, without a new open", async () => {
         const chat = await mountTeamSandboxChat(teamRow("suspended"));
         readTeams(null);

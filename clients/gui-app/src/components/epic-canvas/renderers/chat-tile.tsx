@@ -6851,9 +6851,16 @@ function useChatTileSessionViewModel(
   // This only chooses local capture while the read-only pool serves the chat.
   // The host's fresh access verdict still decides whether a captured send goes.
   const ownerAdmitsViewer = useChatOwnerAdmits(state.chat?.userId, isAtRest);
+  // An agent's chat takes no person's message. The copy says so in its verdict
+  // to the chat's creator only, and names the kind to everyone.
+  const isAgentChat = useStore(
+    handle.store,
+    (s) => effectiveChatRole(s).kind === "agent",
+  );
   const canParkMessage =
     isAtRest &&
     !inputClosed &&
+    !isAgentChat &&
     ownerAdmitsViewer &&
     (!isPoolAtRest || handle.poolOwnerUserId === state.chat?.userId);
   const submitMessage = useCallback(

@@ -483,6 +483,30 @@ describe("a message sent to a chat the pool serves because its host dropped the 
     expect(sendFramesOf(streams[0])).toEqual([]);
   });
 
+  it("has no box for a team member on an agent's chat its host dropped", async () => {
+    await mountOnThePool(POOL_VIEWER_ACCESS, {
+      ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
+      starterUserId: "creator-elsewhere",
+    });
+    putInComposer(FIRST_TEXT);
+    openStreamWith(
+      streams[0],
+      {
+        chatRole: { kind: "agent" },
+        accessVerdict: { kind: "refused", code: "not-owner" },
+      },
+      { ...POOL_VIEWER_ACCESS, ownerUserId: TEAM_ENVIRONMENT_OWNER_ID },
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await settleLegendList();
+
+    expect(screen.getByText("An earlier message")).not.toBeNull();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(hydrates).toEqual([]);
+    expect(streams.flatMap(sendFramesOf)).toEqual([]);
+  });
+
   it("gives the box when the list of teams answers, without a new open", async () => {
     environmentListTestState.data = undefined;
     await mountOnThePool(POOL_VIEWER_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
