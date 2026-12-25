@@ -2173,7 +2173,14 @@ function ComputerLandingComposer(
           });
         }
         if (stagedSend.intercept(launch) && stagedOwnerId !== null) {
-          openStartPageChat({ draftId: stagedOwnerId, content, settings });
+          openStartPageChat({
+            draftId: stagedOwnerId,
+            content,
+            settings,
+            ...(toolbar.accountChosen
+              ? {}
+              : { accountFollowsDefault: true as const }),
+          });
           setComposerExpanded(false);
         }
         return false;

@@ -513,6 +513,8 @@ export interface SandboxOperation {
    * suspend found the guest in use); `null` when there is none.
    */
   readonly outcomeDetail: string | null;
+  /** A wake refused for lack of room while the files of the last stop or suspend are still being saved. */
+  readonly filesStillSaving?: true;
   /**
    * The member who started it, with their name for "you" or the name; `null`
    * for a system cause (idle, resting, credits, a failure, a repair) and for
@@ -532,6 +534,7 @@ export const sandboxOperationSchema: z.ZodType<SandboxOperation> = lazySchema(
       cause: z.string().min(1),
       outcomeCause: z.string().min(1),
       outcomeDetail: z.string().nullable(),
+      filesStillSaving: z.literal(true).optional().catch(undefined),
       actor: sandboxMemberSchema.nullable(),
       gesture: sandboxVerbGestureSchema.nullable().catch(null),
     }),
@@ -1215,6 +1218,8 @@ export interface SandboxRefusalBody {
   readonly reason?: string | null;
   /** The provider failure recorded on the sandbox after a failed operation. */
   readonly failureCode?: string | null;
+  /** The row a failed operation left, where the server sends it. */
+  readonly sandbox?: Pick<SandboxSummary, "operation">;
   readonly shortfallMc?: number | null;
   readonly creditSource?: SandboxCreditSource | null;
   readonly newRateMcPerHour?: number | null;
@@ -1233,6 +1238,11 @@ export const sandboxRefusalBodySchema: z.ZodType<SandboxRefusalBody> =
       forceSuspendSupported: z.literal(true).optional(),
       reason: z.string().nullable().optional(),
       failureCode: z.string().nullable().optional(),
+      // An unreadable row must not cost the refusal its code.
+      sandbox: z
+        .object({ operation: sandboxOperationSchema.nullable() })
+        .optional()
+        .catch(undefined),
       shortfallMc: z.number().nullable().optional(),
       creditSource: z
         .enum(["personal", "team-allowance", "team"])
@@ -1252,6 +1262,8 @@ export const SANDBOX_START_SLOT_UNAVAILABLE =
   "start:firecracker-node-slot-unavailable";
 export const SANDBOX_RESUME_SLOT_UNAVAILABLE =
   "resume:firecracker-node-slot-unavailable";
+export const SANDBOX_START_UNANSWERED = "start:firecracker-node-unanswered";
+export const SANDBOX_RESUME_UNANSWERED = "resume:firecracker-node-unanswered";
 
 /**
  * The sentence for a wake refused for lack of room, or null for another
@@ -1264,6 +1276,34 @@ export function sandboxNoRoomMessage(
   return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
     failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
     ? "No room to start this sandbox right now. Its files are safe."
+    : null;
+}
+
+/**
+ * The sentence for a wake refused for lack of room while the files of the last
+ * stop or suspend are still being saved, or null otherwise.
+ */
+export function sandboxFilesStillSavingMessage(
+  failureCode: string | null | undefined,
+  filesStillSaving: boolean,
+): string | null {
+  return filesStillSaving &&
+    (failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
+      failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE)
+    ? "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes."
+    : null;
+}
+
+/**
+ * The sentence for a wake that went unanswered, or null for another failure.
+ * The sandbox reads as at rest, yet can still turn awake.
+ */
+export function sandboxWakeUnansweredMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === SANDBOX_START_UNANSWERED ||
+    failureCode === SANDBOX_RESUME_UNANSWERED
+    ? "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes."
     : null;
 }
 
@@ -1451,6 +1491,7 @@ export const sandboxHistoryEntrySchema: z.ZodType<SandboxHistoryEntry> =
       cause: z.string().min(1),
       outcomeCause: z.string().min(1),
       outcomeDetail: z.string().nullable(),
+      filesStillSaving: z.literal(true).optional().catch(undefined),
       actor: sandboxMemberSchema.nullable(),
       gesture: sandboxVerbGestureSchema.nullable().catch(null),
       untilAt: z.number().nullable(),
