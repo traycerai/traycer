@@ -143,6 +143,21 @@ const CASES: ReadonlyArray<
     retriable("This Discord server is connected in another environment"),
   ],
   [
+    failure("connector_identity_taken", {}),
+    SLACK,
+    retriable("This Slack account is linked to another Traycer account"),
+  ],
+  [
+    failure("connector_account_mismatch", {}),
+    SLACK,
+    retriable("Choose the workspace that is already connected"),
+  ],
+  [
+    failure("connector_link_unavailable", {}),
+    SLACK,
+    retriable("The connector changed while you were connecting"),
+  ],
+  [
     failure("jira_no_site", {}),
     JIRA,
     retriable("Your Jira account has no site you can connect"),
