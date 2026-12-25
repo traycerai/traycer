@@ -399,6 +399,35 @@ test.describe("with a mouse", () => {
     await expect(page.getByTestId("dashboard-tab-menu")).toBeFocused();
   });
 
+  test("a person who left a narrow tile is not called back to it", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 801, height: 844 });
+    await load(page, "surface=two&tabs=many&open=work");
+    const tile = page.getByTestId("dashboard-view-tab");
+    await tile.getByTestId("dashboard-tab-menu").click();
+    await page.getByRole("menuitem", { name: "New tab" }).click();
+    await expect(
+      tile.getByRole("textbox", { name: "What the new tab should show" }),
+    ).toBeFocused();
+    // The pixel between the two tiles, which takes no focus.
+    const box = await boxOf(tile);
+    await page.mouse.click(box.x + box.width, box.height / 2);
+    const focused = () => page.evaluate(() => document.activeElement?.tagName);
+    expect(await focused()).toBe("BODY");
+
+    await page.evaluate(() => {
+      window.__taskDashboard?.task.personEdits([
+        { op: "renameTab", tabId: "work", title: "Results" },
+      ]);
+      return window.__taskDashboard?.refresh();
+    });
+    await expect(tile.getByTestId("dashboard-tab-menu")).toHaveText("Results");
+    await nextFrames(page, 3);
+
+    expect(await focused()).toBe("BODY");
+  });
+
   test("Escape closes the menu alone, and closing the dialog returns focus", async ({
     page,
   }) => {

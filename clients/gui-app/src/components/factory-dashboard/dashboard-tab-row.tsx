@@ -40,7 +40,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { focusWentToMenu } from "@/components/factory-dashboard/dashboard-menu-focus";
-import { useKeepFocus } from "@/components/factory-dashboard/use-keep-focus";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   fitDashboardTabs,
@@ -86,6 +85,8 @@ interface DashboardTabRowProps {
   /** Puts a tab at a place in the whole order; `null` for a viewer. */
   readonly onMove: ((tabId: string, index: number) => void) | null;
   readonly naming: DashboardTabNaming | null;
+  /** Gives the open tab a focus that was on what the row no longer draws. */
+  readonly restoreFocus: () => void;
 }
 
 /**
@@ -94,6 +95,7 @@ interface DashboardTabRowProps {
  */
 export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
   const { compact, naming, onAdd, onOpen, openTabId, previewed, tabs } = props;
+  const { restoreFocus } = props;
   const room = useRef<HTMLDivElement>(null);
   const ruler = useRef<HTMLDivElement>(null);
   const fit = useTabFit({
@@ -106,16 +108,14 @@ export function DashboardTabRow(props: DashboardTabRowProps): ReactNode {
     openIndex: tabs.findIndex((tab) => tab.tabId === openTabId),
   });
   const oneMenu = compact && fit.folded.length > 0;
-  // The row folds without the frame drawing again, so it keeps its own focus.
-  const keepFocus = useKeepFocus(room);
+  // The row folds without the frame drawing again.
+  useLayoutEffect(() => restoreFocus());
   const nameField = useTabNameField(naming);
   const shown = fit.shown.map((index) => tabs[index]);
   const folded = fit.folded.map((index) => tabs[index]);
   return (
     <div
       ref={room}
-      onFocus={keepFocus.onFocus}
-      onBlur={keepFocus.onBlur}
       className={cn(
         "relative flex h-10 min-w-0 flex-1 items-stretch gap-5",
         // Three short tabs, one marked, still fit beside the range on a phone.
@@ -449,7 +449,12 @@ function TabName(props: {
           if (!focusWentToMenu(event)) finish();
         }}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (
+            event.nativeEvent.isComposing ||
+            // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports the IME-confirming Enter with isComposing already false; only keyCode 229 marks it, and there is no non-deprecated spelling
+            event.keyCode === 229
+          )
+            return;
           if (event.key === "Enter") {
             event.preventDefault();
             finish();
