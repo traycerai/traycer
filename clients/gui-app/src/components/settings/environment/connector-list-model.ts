@@ -1,7 +1,9 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
+  connectorCatalogueProvider,
   isGithubMcpUrl,
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
@@ -654,6 +656,20 @@ export function attemptFailure(
 /** "unread" when the bots couldn't be read. Null where there are none to show. */
 export type ConnectorBots = readonly ConnectorUsageBot[] | "unread" | null;
 
+/** A service's own rows in a usage answer: one, or one for a GitHub account. */
+function usageInstalls(
+  service: EnvironmentConnectorSummary,
+  usage: ConnectorUsageResponse,
+) {
+  const provider = connectorCatalogueProvider(service.catalogueId);
+  const installKey = service.events?.installs[0]?.id;
+  return usage.installs.filter(
+    (row) =>
+      row.provider === provider &&
+      (provider === "github" || row.installKey === installKey),
+  );
+}
+
 export function connectorBots(
   service: EnvironmentConnectorSummary | undefined,
   usage: ConnectorUsageRead,
@@ -663,6 +679,18 @@ export function connectorBots(
   const bots = connectorUsageBots(service, usage);
   if (bots === null) return "unread";
   return bots.length === 0 ? null : bots;
+}
+
+/** Every bot that stops with a service. Null where the read can't tell. */
+export function botsStopping(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): readonly ConnectorUsageBot[] | null {
+  if (service === undefined || usage === "loading" || usage === undefined)
+    return null;
+  return usageInstalls(service, usage).some(({ moreBots }) => moreBots)
+    ? null
+    : connectorUsageBots(service, usage);
 }
 
 /** Whether a GitHub account's tools can be listed and switched. */

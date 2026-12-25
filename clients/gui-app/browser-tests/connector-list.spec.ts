@@ -319,3 +319,37 @@ test("closing a dialog gives focus back to what opened it", async ({
   await page.keyboard.press("Escape");
   await expect(add).toBeFocused();
 });
+
+test("Disconnect keeps its buttons in view, however many bots it names", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await open(page, "manyBots");
+  await expect(buttonIn(page, "slack", "30 bots")).toBeVisible();
+
+  await buttonIn(page, "slack", "More for Slack").click();
+  await item(page, "Disconnect").click();
+
+  const dialog = page.getByRole("dialog");
+  const names = dialog.getByRole("listitem");
+  await expect(names).toHaveCount(30);
+  for (const name of ["Cancel", "Disconnect"]) {
+    const button = dialog.getByRole("button", { name, exact: true });
+    await expect(button).toBeInViewport({ ratio: 1 });
+    // Every check a press makes, the hit test included, without pressing.
+    await button.click({ trial: true });
+  }
+  // The names' parent is the part of the dialog that scrolls.
+  const scroller = dialog.getByRole("list").locator("..");
+  await expect(scroller).toHaveCSS("overflow-y", "auto");
+  for (const part of [dialog, scroller]) {
+    expect(
+      await part.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0);
+  }
+  await expect(names.last()).not.toBeInViewport();
+  await names.last().scrollIntoViewIfNeeded();
+  await expect(names.last()).toBeInViewport({ ratio: 1 });
+});

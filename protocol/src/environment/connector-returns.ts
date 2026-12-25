@@ -6,6 +6,7 @@ import {
   connectorServiceActionSnapshotReaderSchema,
   githubCommittedLinkSchema,
   githubRefusalNames,
+  isSentryOrganizationInstall,
   validGithubRefusal,
 } from "./connector-installs";
 
@@ -694,7 +695,8 @@ export function matchesConnectorReturnAuthorization(
   const destination = destinations[provider];
   return (
     result.authorizationEndpoint === undefined &&
-    url.origin === destination.origin &&
-    destination.path.test(url.pathname)
+    ((url.origin === destination.origin &&
+      destination.path.test(url.pathname)) ||
+      (provider === "sentry" && isSentryOrganizationInstall(result.url)))
   );
 }
